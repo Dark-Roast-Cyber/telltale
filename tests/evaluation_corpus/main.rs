@@ -398,10 +398,14 @@ fn canonical_efficacy_rejection_and_ambiguous_outcomes_are_not_confusion_cases()
         ] {
             let mut bad = good[1].clone();
             bad["payload"]["item"][field] = value;
-            let error = acquire(&[good[0].clone(), good[1].clone(), bad])
-                .err()
-                .expect("reject whole source after valid prefix");
-            assert!(!format!("{error:?} {error}").contains("SYNTHETIC-EFFICACY-PRIVATE"));
+            // The damaged record is reported, and never taken for a whole one.
+            let batch = acquire(&[good[0].clone(), good[1].clone(), bad]).unwrap();
+            let [unit] = &batch.quarantined[..] else {
+                panic!("{field}: one damaged record");
+            };
+            assert!(unit.is_damage(), "{field}: {}", unit.code);
+            let found = format!("{:?} {:?}", batch.quarantined, batch.observations);
+            assert!(!found.contains("SYNTHETIC-EFFICACY-PRIVATE"), "{field}");
         }
         for (status, expected) in [
             ("completed", ToolStatus::Succeeded),
@@ -873,7 +877,7 @@ fn uc001_source_coverage_rejects_missing_and_wrong_identities_and_bad_evidence()
     assert!(
         check_uc001_source_coverage(&malformed, temp.path())
             .unwrap_err()
-            .contains("source_read")
+            .contains("coverage/provenance mismatch")
     );
 }
 

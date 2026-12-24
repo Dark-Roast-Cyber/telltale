@@ -204,7 +204,7 @@ fn production_reader_limits_report_one_class_on_every_read() {
             ),
             (
                 "invalid UTF-8",
-                ["source_read", "source_read", "source_unreadable"]
+                ["source_read", "source_read", "malformed_source"]
             ),
             ("ownership conflict", ["conflicting_session_ownership"; 3]),
             ("missing", ["source_read", "source_read", "source_missing"]),

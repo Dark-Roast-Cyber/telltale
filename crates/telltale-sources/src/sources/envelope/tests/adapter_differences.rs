@@ -86,10 +86,8 @@ fn a_tool_result_part_names_its_call_with_the_adapters_key() {
 fn system_records_and_gemini_parts_are_read_only_for_qwen() {
     let system = r#"{"type":"system","sessionId":"s","subtype":"synthetic_event"}"#;
     assert!(QWEN.project_lines(&[system]).unwrap().is_empty());
-    assert_eq!(
-        OPENCLAW.project_lines(&[system]).unwrap_err().code(),
-        "unknown_discriminator"
-    );
+    let unread = OPENCLAW.try_project_lines(&[system]).unwrap();
+    assert_eq!(unread.contained.unwrap().code(), "unknown_discriminator");
 
     let parts = r#"{"type":"assistant","sessionId":"s","message":{"role":"model","parts":[{"text":"Synthetic part."}]}}"#;
     let message_parts = |harness: Harness| {

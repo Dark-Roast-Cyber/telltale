@@ -308,7 +308,7 @@ fn extension_items_of_other_kinds_and_actions_stay_quarantined_by_themselves() {
 }
 
 #[test]
-fn completed_web_search_of_another_shape_fails_the_source_without_content() {
+fn completed_web_search_of_another_shape_keeps_what_is_readable() {
     each(|source| {
         let good = || web_search(json!({"type":"search","query":"synthetic"}), json!([]));
         let mut invalid = Vec::new();
@@ -332,17 +332,26 @@ fn completed_web_search_of_another_shape_fails_the_source_without_content() {
             invalid.push(v);
         }
         // Beside its own `web.run` call the item is still checked before it
-        // is set aside, so it fails the source there too.
+        // is set aside, so it is reported there too.
         let [call, output] = web_run("call-search", Some("web"), "run");
         for bad in invalid {
-            for values in [
-                vec![meta(), bad.clone()],
-                vec![meta(), call.clone(), bad.clone(), output.clone()],
+            for (place, values) in [
+                (1, vec![meta(), bad.clone()]),
+                (2, vec![meta(), call.clone(), bad.clone(), output.clone()]),
             ] {
-                let error = acquire(source, &values).err().unwrap_or_else(|| {
-                    panic!("malformed completed search fails the source: {bad}")
-                });
-                assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+                let batch = acquire(source, &values).unwrap();
+                let id = bad["payload"]["item"]["id"] == "";
+                let code = if id {
+                    UNUSABLE_RECORD_ID
+                } else {
+                    UNUSABLE_CONTENT
+                };
+                assert_eq!(damage(&batch), [(place, code)], "{bad}");
+                let calls = if place == 1 { 0 } else { 2 };
+                assert_eq!(
+                    batch.observations.len(),
+                    calls + usize::from(id || place == 1)
+                );
             }
         }
     });

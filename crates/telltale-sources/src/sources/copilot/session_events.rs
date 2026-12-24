@@ -2,7 +2,7 @@
 //! A session header owns the file; event parent IDs order the native stream,
 //! but tool requests and completions associate by `toolCallId`, not `parentId`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
@@ -15,6 +15,7 @@ use telltale_schema::observation::{
 };
 use telltale_schema::record::RecordKind;
 
+use crate::acquisition::containment::UNREADABLE_RECORD;
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, Containment, QuarantinedUnit,
@@ -40,6 +41,7 @@ pub(crate) fn injected(event: &Value) -> Option<InjectedText> {
 
 pub(crate) fn project(
     events: &[Value],
+    undecoded: &BTreeSet<usize>,
     observed_at: &ObservedAt,
     scale: SourceScale,
     accounting: &mut AccountingBuilder,
@@ -130,6 +132,10 @@ pub(crate) fn project(
             if let Some(code) = containment.code() {
                 unit.quarantine(code, None);
             }
+            continue;
+        }
+        if undecoded.contains(&index) {
+            unit.quarantine(UNREADABLE_RECORD, None);
             continue;
         }
         if CorrelationId::source_reported(id).is_err() || !event_ids.insert(id) || !data.is_object()

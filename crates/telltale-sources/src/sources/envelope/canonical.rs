@@ -9,7 +9,9 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{
+    CanonicalError, Reading, RecordProjection, RecordProjector, mapping, readable_text,
+};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare,
@@ -52,16 +54,17 @@ impl EnvelopeCanonicalOptions {
 
 /// Map each record on its own. A record whose own values exceed a canonical
 /// bound, such as an oversized message, is quarantined so one record cannot
-/// blind the whole session. Unknown shapes, integrity failures and the
-/// source-wide retained budget still fail the source.
+/// blind the whole session. What of it maps by itself is kept. Conflicting
+/// owners and the source-wide retained budget still fail the source.
 pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
     let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
     for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
+        projector.record(record.source_sequence, |reading, unit| match reading {
+            Reading::Whole => project_record(record, options, unit),
+            Reading::Parts => project_parts(record, options, unit),
         })?;
     }
     projector.finish()
@@ -189,7 +192,13 @@ fn project_record(
                 &mut child_ordinal,
                 observations,
             )?,
-            Some("tool") => emit_generic_tool(record, options, &mut child_ordinal, observations)?,
+            Some("tool") => emit_generic_tool(
+                record,
+                options,
+                &record.tool,
+                &mut child_ordinal,
+                observations,
+            )?,
             _ => {
                 return Err(mapping(
                     "unsupported_record",
@@ -208,6 +217,65 @@ fn project_record(
             &mut child_ordinal,
             observations,
         )?;
+    }
+    Ok(())
+}
+
+/// The calls and results of a record that map by themselves, and its readable
+/// text where the record tells whose it is.
+fn project_parts(
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
+    observations: &mut crate::acquisition::CanonicalCollector,
+) -> Result<(), CanonicalError> {
+    let kind = record.discriminator.as_deref().unwrap_or_default();
+    let blocks = record.blocks.as_deref().unwrap_or_default();
+    let mut child_ordinal = 0;
+    let text = readable_text(blocks.iter().map(|block| match block {
+        ContentBlock::Text { text } => text.as_deref(),
+        _ => None,
+    }));
+    if is_message_discriminator(kind) {
+        let text = text.map(|text| ContentBlock::Text { text: Some(text) });
+        // Content that is no list is the text itself.
+        if text.is_some() || record.blocks.is_none() && record.message_content.is_some() {
+            let _ = emit_message(
+                record,
+                options,
+                text.as_slice(),
+                &mut child_ordinal,
+                observations,
+            );
+        }
+    }
+    let mut tools = Vec::new();
+    for block in blocks {
+        tools.extend(block_tool(block).ok().flatten());
+    }
+    if record.blocks.is_none() {
+        match kind {
+            "tool_call" => tools.push((record.tool.clone(), ObservationStage::ToolRequested)),
+            "tool_result" => {
+                tools.push((record.tool.clone(), ObservationStage::ToolResultReturned));
+            }
+            "tool" => {
+                let tool = record.tool.clone().with_readable_state();
+                let _ = emit_generic_tool(record, options, &tool, &mut child_ordinal, observations);
+            }
+            _ => {}
+        }
+    }
+    let calls = record.tool_calls.iter().cloned();
+    tools.extend(calls.map(|call| (call, ObservationStage::ToolRequested)));
+    for (fields, stage) in tools {
+        let _ = emit_tool(
+            record,
+            options,
+            fields.with_readable_state(),
+            stage,
+            &mut child_ordinal,
+            observations,
+        );
     }
     Ok(())
 }
@@ -454,10 +522,10 @@ fn block_tool(
 fn emit_generic_tool(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
+    fields: &ToolFields,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let fields = &record.tool;
     let has_request = fields.name.is_some() || fields.arguments_present;
     let has_result = fields.result_present || fields.error_present || fields.is_error.is_some();
     if !has_request && !has_result {

@@ -204,6 +204,7 @@ fn production_jsonl_preserves_symlink_and_directory_behavior() {
 
 #[test]
 fn production_jsonl_all_six_acquisition_semantics_identity_and_atomic_limits() {
+    use crate::acquisition::containment::{UNREADABLE_RECORD, damage};
     use crate::acquisition::{
         AcquisitionError, AcquisitionOptions, AcquisitionProgress, acquire_source,
     };
@@ -272,6 +273,10 @@ fn production_jsonl_all_six_acquisition_semantics_identity_and_atomic_limits() {
             "source_limit_exceeded BoundedSourceRead(LimitExceeded)"
         );
         fs::write(&source.path, format!("{record}\n{{malformed")).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        assert_eq!(damage(&batch), [(1, UNREADABLE_RECORD)], "{source_id}");
+        assert_eq!(batch.observations.len(), 1);
+        fs::write(&source.path, "{malformed\n[]").unwrap();
         assert_eq!(
             acquire_source(&source, options()).err(),
             Some(AcquisitionError::SourceRead)
@@ -301,7 +306,7 @@ fn production_jsonl_reads_growth_after_opened_file_metadata() {
     let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writer.write_all(&vec![b' '; RECORD_BYTES + 1]).unwrap();
     assert!(matches!(
-        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |_| {}),
+        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, true, |_| {}),
         Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded))
     ));
 }
@@ -326,8 +331,10 @@ fn production_jsonl_short_reads_interruption_and_utf8_boundary() {
         interrupted: false,
     };
     let mut values = Vec::new();
-    let bytes =
-        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |value| values.push(value)).unwrap();
+    let bytes = read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, true, |value| {
+        values.extend(value)
+    })
+    .unwrap();
     assert_eq!(
         (values, bytes),
         (vec![serde_json::json!("é中"), serde_json::json!({})], 16)

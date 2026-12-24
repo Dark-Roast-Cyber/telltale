@@ -147,23 +147,28 @@ pub(crate) fn read_jsonl_values(source: &Source) -> Result<Vec<Value>, SourceRea
         .map(|(values, _)| values)
 }
 
-/// The values and the number of bytes read, which scale the source's bounds.
+/// The values of a source of which every line decodes, and the number of bytes
+/// read.
+#[cfg(test)]
 pub(crate) fn read_jsonl_values_with_limits(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
 ) -> Result<(Vec<Value>, usize), SourceReadError> {
     let mut values = Vec::new();
-    let bytes = each_jsonl_value(source, access, |value| values.push(value))?;
+    let bytes = each_jsonl_value(source, access, true, |value| values.extend(value))?;
     Ok((values, bytes))
 }
 
 /// Reads a source to its end, passes on each value, and returns the number of
 /// bytes read. The source is closed when this returns. A failure ends the
-/// read: the caller discards what it was passed.
+/// read: the caller discards what it was passed. A line that does not decode
+/// is a failure if the read is `strict`, and is passed on as `None` otherwise,
+/// except a last line that is still being written: a later read has it whole.
 pub(crate) fn each_jsonl_value(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
-    mut visit: impl FnMut(Value),
+    strict: bool,
+    mut visit: impl FnMut(Option<Value>),
 ) -> Result<usize, SourceReadError> {
     use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
     let (file, max_bytes) = match access {
@@ -171,14 +176,19 @@ pub(crate) fn each_jsonl_value(
             let bytes = confined_file_bytes(root, &source.path, limits.bytes)
                 .map_err(SourceReadError::Bounded)?;
             check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
-            let lines = bytes
+            let whole = match bytes.iter().rposition(|byte| *byte == b'\n') {
+                Some(end) if !strict && is_unfinished(&bytes[end + 1..]) => &bytes[..end],
+                None if !strict && is_unfinished(&bytes) => &[],
+                _ => &bytes[..],
+            };
+            let lines = whole
                 .split(|b| *b == b'\n')
                 .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
             for (index, line) in lines.enumerate() {
                 if index == limits.records {
                     return Err(limit_error());
                 }
-                visit(serde_json::from_slice(line)?);
+                visit(decoded(serde_json::from_slice(line), strict)?);
             }
             return Ok(bytes.len());
         }
@@ -192,7 +202,24 @@ pub(crate) fn each_jsonl_value(
         ),
         SourceAccess::ByName => (fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES),
     };
-    read_production_jsonl(file, max_bytes, visit)
+    read_production_jsonl(file, max_bytes, strict, visit)
+}
+
+/// Whether a line that no line feed ends is the start of a value.
+fn is_unfinished(line: &[u8]) -> bool {
+    !line.iter().all(u8::is_ascii_whitespace)
+        && serde_json::from_slice::<Value>(line).is_err_and(|e| e.is_eof())
+}
+
+fn decoded(
+    value: serde_json::Result<Value>,
+    strict: bool,
+) -> Result<Option<Value>, SourceReadError> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if strict => Err(error.into()),
+        Err(_) => Ok(None),
+    }
 }
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
@@ -215,7 +242,8 @@ pub(crate) fn limit_error() -> SourceReadError {
 fn read_production_jsonl(
     mut reader: impl Read,
     source_bytes: usize,
-    mut visit: impl FnMut(Value),
+    strict: bool,
+    mut visit: impl FnMut(Option<Value>),
 ) -> Result<usize, SourceReadError> {
     let mut chunk = [0u8; 8192];
     let mut record = Vec::new();
@@ -228,7 +256,10 @@ fn read_production_jsonl(
             result => result?,
         };
         if read == 0 {
-            if let Some(value) = decode_production_record(&record, &mut count, units)? {
+            if !strict && is_unfinished(&record) {
+                return Ok(total);
+            }
+            if let Some(value) = decode_production_record(&record, &mut count, units, strict)? {
                 drop(record);
                 visit(value);
             }
@@ -249,7 +280,7 @@ fn read_production_jsonl(
                 .ok_or_else(limit_error)?;
             record.extend_from_slice(part);
             if part.last() == Some(&b'\n') {
-                let value = decode_production_record(&record, &mut count, units)?;
+                let value = decode_production_record(&record, &mut count, units, strict)?;
                 record.clear();
                 // The value of a large line stands for it from here.
                 record.shrink_to(KEPT_LINE_BYTES);
@@ -261,21 +292,29 @@ fn read_production_jsonl(
     }
 }
 
+/// Nothing for a blank line, otherwise what the line decodes to.
 fn decode_production_record(
     record: &[u8],
     count: &mut usize,
     units: usize,
-) -> Result<Option<Value>, SourceReadError> {
-    let line = std::str::from_utf8(record)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSONL UTF-8"))?;
-    if line.trim().is_empty() {
+    strict: bool,
+) -> Result<Option<Option<Value>>, SourceReadError> {
+    let line = std::str::from_utf8(record);
+    if line.is_ok_and(|line| line.trim().is_empty()) {
         return Ok(None);
     }
     *count = count
         .checked_add(1)
         .filter(|count| *count <= units)
         .ok_or_else(limit_error)?;
-    Ok(Some(serde_json::from_str(line)?))
+    match line {
+        Ok(line) => decoded(serde_json::from_str(line), strict).map(Some),
+        Err(_) if strict => {
+            let invalid = std::io::ErrorKind::InvalidData;
+            Err(std::io::Error::new(invalid, "invalid JSONL UTF-8").into())
+        }
+        Err(_) => Ok(Some(None)),
+    }
 }
 
 // Validate the opened object, not a pathname precheck. Nonblocking open avoids

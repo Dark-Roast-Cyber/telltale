@@ -204,37 +204,17 @@ fn codex_auxiliary_rejects_wrong_wrappers_and_quarantines_late_unknowns() {
     }
     for value in rejected {
         write(&value);
-        let result = acquire_source(&source, options());
-        if value["type"] == "response_item" && value["payload"]["type"] == 123 {
-            assert_eq!(result.err().unwrap().code(), "unsupported_record");
-        } else if value["payload"]["type"] == "item_completed" {
-            assert_eq!(
-                result.err().unwrap().code(),
-                "source_read",
-                "completed coordinates are missing"
-            );
-        } else {
-            match result {
-                // An unknown discriminator quarantines its record by itself;
-                // the user message is still acquired.
-                Ok(batch) => {
-                    assert_eq!(batch.observations.len(), 1, "{value}");
-                    assert_eq!(batch.quarantined.len(), 1, "{value}");
-                    assert_eq!(batch.quarantined[0].code, "unknown_discriminator");
-                    assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
-                }
-                // A wrong wrapper on a known type, or an untyped record, is
-                // still schema drift for the whole source.
-                Err(error) => {
-                    assert!(
-                        matches!(error.code(), "source_read" | "unsupported_record"),
-                        "{value}: {}",
-                        error.code()
-                    );
-                    assert!(!format!("{error:?}").contains("PRIVATE"));
-                }
-            }
+        let batch = acquire_source(&source, options()).unwrap();
+        assert_eq!(batch.observations.len(), 1, "{value}");
+        assert_eq!(batch.quarantined.len(), 1, "{value}");
+        // A wrong wrapper on a known type, an untyped record and a completed
+        // item without its coordinates are damage; an unknown type is not.
+        if batch.quarantined[0].code != "unknown_discriminator" {
+            let [(_, "unreadable_record")] = damage(&batch)[..] else {
+                panic!("{value}")
+            };
         }
+        assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
     }
     std::fs::write(&source.path, format!("{{\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"s\"}}}}\n{accepted}\n{{\"type\":\"assistant\",\"content\":[{{\"type\":\"future_block\",\"text\":\"PRIVATE\"}}]}}\n")).unwrap();
     let batch = acquire_source(&source, options()).unwrap();
@@ -297,7 +277,7 @@ fn codex_auxiliary_preserves_metadata_and_session_validation() {
 }
 
 #[test]
-fn codex_auxiliary_correction_turn_context_rejects_discriminator_wrappers() {
+fn codex_auxiliary_correction_turn_context_leaves_out_discriminator_wrappers() {
     use serde_json::json;
     let directory = tempdir().unwrap();
     let accepted = codex_auxiliary_records()
@@ -340,11 +320,20 @@ fn codex_auxiliary_correction_turn_context_rejects_discriminator_wrappers() {
         for payload in &payloads {
             let value = json!({"type":"turn_context","payload":payload});
             std::fs::write(&source.path, format!("{{\"type\":\"session_meta\",\"payload\":{{\"session_id\":\"a\"}}}}\n{{\"type\":\"user\",\"content\":\"synthetic\"}}\n{accepted}\n{value}\n")).unwrap();
-            let error = acquire_source(&source, options())
-                .err()
-                .expect("unsupported turn_context shape must reject whole acquisition");
-            assert!(matches!(error, AcquisitionError::SourceRead));
-            assert!(!format!("{error:?}").contains("PRIVATE"));
+            let batch = acquire_source(&source, options()).unwrap();
+            assert_eq!(batch.observations.len(), 1);
+            let [unit] = &batch.quarantined[..] else {
+                panic!("{payload}")
+            };
+            // A payload that is none has nothing to shadow the type.
+            let code =
+                if payload.is_object() && payload.get("payload").is_none_or(|p| p.is_object()) {
+                    "unreadable_record"
+                } else {
+                    unit.code
+                };
+            assert_eq!(unit.code, code, "{payload}");
+            assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
         }
     }
 }

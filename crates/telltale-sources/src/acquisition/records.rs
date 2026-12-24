@@ -15,7 +15,7 @@
 //! read when the record is mapped again: after the source is closed, in source
 //! order, and between projections rather than all before the first one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value;
 use telltale_schema::observation::{
@@ -24,6 +24,7 @@ use telltale_schema::observation::{
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
+use super::containment::UNUSABLE_RECORD_ID;
 use super::transcript::{InjectedText, InjectedTexts};
 use super::{
     AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
@@ -45,6 +46,11 @@ pub(crate) trait RecordReader: Clone {
     /// Sees each value while the source is read, before the first pass, and may
     /// empty what no pass reads, so that it is not held for them.
     fn observe(&mut self, _value: &mut Value) {}
+
+    /// Whether every line has to decode, as in a hook journal.
+    fn is_strict(&self) -> bool {
+        false
+    }
 
     fn read(&mut self, value: &Value) -> Result<Self::Record, SourceReadError>;
 
@@ -74,6 +80,12 @@ pub(crate) trait NativeRecord {
 
     /// The record's own coordinate, built only to report the record.
     fn native_id(&self) -> String;
+
+    /// Leaves out the id its harness gave the record and its observations are
+    /// known by, because another record has it too. Tells whether it had one.
+    fn forget_id(&mut self) -> bool {
+        false
+    }
 
     /// Whether the record may be projected together with adjacent records of
     /// which this is true as well.
@@ -141,6 +153,14 @@ impl NativeRecord for CodexNativeRecord {
         self.quarantine_native_id()
     }
 
+    fn forget_id(&mut self) -> bool {
+        let forgotten = self.completed.take().is_some();
+        if forgotten {
+            self.contained.get_or_insert(UNUSABLE_RECORD_ID);
+        }
+        forgotten
+    }
+
     fn joins_run(&self) -> bool {
         CodexNativeRecord::joins_run(self)
     }
@@ -171,6 +191,14 @@ impl NativeRecord for PiNativeRecord {
     fn native_id(&self) -> String {
         self.native_id.clone().unwrap_or_default()
     }
+
+    fn forget_id(&mut self) -> bool {
+        let forgotten = self.native_id.take().is_some();
+        if forgotten {
+            self.contained.get_or_insert(UNUSABLE_RECORD_ID);
+        }
+        forgotten
+    }
 }
 
 impl NativeRecord for EnvelopeRecord {
@@ -193,6 +221,14 @@ impl NativeRecord for EnvelopeRecord {
 
     fn native_id(&self) -> String {
         self.native_id.clone().unwrap_or_default()
+    }
+
+    fn forget_id(&mut self) -> bool {
+        let forgotten = self.native_id.take().is_some();
+        if forgotten {
+            self.contained.get_or_insert(UNUSABLE_RECORD_ID);
+        }
+        forgotten
     }
 
     /// As the record's observations report them, which are normalized.
@@ -235,12 +271,8 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
     let read_error = |error| map_source_read(error, access);
-    let mut values = HeldValues::default();
-    let bytes = each_jsonl_value(source, access, |mut value| {
-        reader.observe(&mut value);
-        values.push(&value);
-    })
-    .map_err(read_error)?;
+    let (values, bytes, no_objects) =
+        read_values(source, access, &mut reader).map_err(read_error)?;
     let mut accounting = new_accounting();
     let mut counted = Ok(());
     let mut sessions = Sessions::default();
@@ -282,7 +314,46 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         drop(value);
         run.record(record)?;
     }
-    Ok((run.finish()?, scale))
+    match run.finish() {
+        Ok(acquired) => Ok((acquired, scale)),
+        // Nothing of the source is read, so what it is not comes first.
+        Err(AcquisitionError::CanonicalMapping { .. }) if no_objects => {
+            Err(read_error(no_object(source)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn no_object(source: &Source) -> SourceReadError {
+    SourceReadError::SchemaDrift {
+        client: source.client,
+        source_id: source.source_id.clone(),
+        detail: "JSONL record envelope must be an object",
+    }
+}
+
+/// The value of each line, null for one that does not decode, which no reader
+/// takes for a record, the number of bytes read, and whether a line is no
+/// object.
+fn read_values(
+    source: &Source,
+    access: SourceAccess<'_>,
+    reader: &mut impl RecordReader,
+) -> Result<(HeldValues, usize, bool), SourceReadError> {
+    let mut values = HeldValues::default();
+    let (mut objects, mut others) = (false, false);
+    let bytes = each_jsonl_value(source, access, reader.is_strict(), |value| {
+        let mut value = value.unwrap_or_default();
+        objects |= value.is_object();
+        others |= !value.is_object();
+        reader.observe(&mut value);
+        values.push(&value);
+    })?;
+    if others && !objects {
+        // Then the source is of another form, not some of its lines damaged.
+        return Err(no_object(source));
+    }
+    Ok((values, bytes, others))
 }
 
 /// Counts, projects and accounts native records that are already in memory,
@@ -349,6 +420,14 @@ fn count(
     )
 }
 
+/// The first half of the hash that is the id of an observation known by an id
+/// of its harness. Any other is known by its place, which is its own.
+fn id_hash(observation: &CanonicalObservationV2) -> Option<u128> {
+    observation.source().native_id()?;
+    let (_, hash) = observation.observation_id().rsplit_once(':')?;
+    u128::from_str_radix(hash.get(..32)?, 16).ok()
+}
+
 /// Projects and accounts counted records given in source order.
 struct RecordRun<R, P> {
     project: P,
@@ -369,6 +448,8 @@ struct RecordRun<R, P> {
     unreadable: Option<CanonicalError>,
     /// Whether a record gave an observation.
     readable: bool,
+    /// The ids of the observations so far, see [`id_hash`].
+    ids: HashSet<u128>,
 }
 
 impl<R, P> RecordRun<R, P>
@@ -395,6 +476,7 @@ where
             unaccounted: None,
             unreadable: None,
             readable: false,
+            ids: HashSet::new(),
         }
     }
 
@@ -411,7 +493,7 @@ where
             return Ok(());
         }
         self.close_run()?;
-        self.project_records(&[record])
+        self.project_records(vec![record])
     }
 
     fn close_run(&mut self) -> Result<(), AcquisitionError> {
@@ -419,12 +501,21 @@ where
         if run.is_empty() {
             return Ok(());
         }
-        self.project_records(&run)
+        self.project_records(run)
     }
 
-    fn project_records(&mut self, records: &[R]) -> Result<(), AcquisitionError> {
+    fn project_records(&mut self, mut records: Vec<R>) -> Result<(), AcquisitionError> {
         let mut projection =
-            (self.project)(records, self.remaining).map_err(map_canonical_error)?;
+            (self.project)(&records, self.remaining).map_err(map_canonical_error)?;
+        if let [record] = &mut records[..]
+            && !projection.observations.iter().all(|new| self.is_new(new))
+            && record.forget_id()
+        {
+            // It is known by its place instead, and costs no other record.
+            projection = (self.project)(&records, self.remaining).map_err(map_canonical_error)?;
+        }
+        self.ids
+            .extend(projection.observations.iter().filter_map(id_hash));
         self.readable |= !projection.observations.is_empty();
         if self.unreadable.is_none() {
             self.unreadable = projection.contained.take();
@@ -437,7 +528,7 @@ where
         // Projection holds its observations to the limit it is given.
         self.remaining = self.remaining.saturating_sub(retained);
         if self.unaccounted.is_none()
-            && let Err(error) = self.account(records, projection)
+            && let Err(error) = self.account(&records, projection)
         {
             self.unaccounted = Some(error);
             self.observations = Vec::new();
@@ -447,12 +538,17 @@ where
         Ok(())
     }
 
+    fn is_new(&self, observation: &CanonicalObservationV2) -> bool {
+        id_hash(observation).is_none_or(|id| !self.ids.contains(&id))
+    }
+
     fn account(
         &mut self,
         records: &[R],
         projection: RecordProjection,
     ) -> Result<(), AcquisitionError> {
         let mut excluded = Excluded::new();
+        let mut partial = BTreeMap::new();
         if !self.ambiguous.is_empty() {
             for facts in records.iter().map(NativeRecord::facts) {
                 if facts
@@ -463,19 +559,23 @@ where
                 }
             }
         }
-        excluded.extend(
-            projection
-                .quarantined
-                .iter()
-                .map(|unit| (unit.source_sequence, (unit.code, unit.bound))),
-        );
+        for unit in &projection.quarantined {
+            let units = if unit.partial {
+                &mut partial
+            } else {
+                &mut excluded
+            };
+            units.insert(unit.source_sequence, (unit.code, unit.bound));
+        }
         let mut replaced = BTreeMap::<_, Vec<_>>::new();
         for unit in projection.bounded {
             replaced.entry(unit.source_sequence).or_default().push(unit);
         }
         for record in records {
             let facts = record.facts();
+            let contained = facts.contained.map(|code| (code, None));
             let replaced = replaced.get(&facts.source_sequence);
+            let partial = partial.get(&facts.source_sequence).copied();
             let unit = NativeUnit {
                 session_id: facts.session_id,
                 native_id: || record.native_id(),
@@ -484,7 +584,7 @@ where
                 tool_names: facts.tool_names,
                 timestamp: facts.timestamp,
                 texts: facts.texts,
-                replaced: replaced.is_some(),
+                replaced: replaced.is_some() || partial.is_some(),
             };
             if account_unit(
                 &mut self.accounting,
@@ -499,12 +599,12 @@ where
                         BoundedUnit::new(session_id, native_id, replaced.clone())
                     }));
                 self.quarantined
-                    .extend(facts.contained.map(|code| QuarantinedUnit {
+                    .extend(partial.or(contained).map(|(code, bound)| QuarantinedUnit {
                         session_id: facts.session_id.map(str::to_owned),
                         native_id: record.native_id(),
                         source_sequence: facts.source_sequence,
                         code,
-                        bound: None,
+                        bound,
                     }));
             }
         }
@@ -546,14 +646,10 @@ pub(crate) fn read_native_records<T: RecordReader>(
     source: &Source,
     mut reader: T,
 ) -> Result<Vec<T::Record>, SourceReadError> {
-    let mut values = Vec::new();
-    let bytes = each_jsonl_value(source, SourceAccess::ByName, |mut value| {
-        reader.observe(&mut value);
-        values.push(value);
-    })?;
-    for value in &values {
-        reader.read(value)?;
+    let (values, bytes, _) = read_values(source, SourceAccess::ByName, &mut reader)?;
+    for value in values.iter() {
+        reader.read(&value)?;
     }
     reader.rewind(bytes)?;
-    values.iter().map(|value| reader.read(value)).collect()
+    values.iter().map(|value| reader.read(&value)).collect()
 }

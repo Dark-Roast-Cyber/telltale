@@ -102,7 +102,7 @@ fn completed_native_identity_is_owner_turn_item_scoped_not_file_position() {
 }
 
 #[test]
-fn completed_ambiguous_mirrors_preserve_and_conflicting_proven_mirror_rejects() {
+fn completed_ambiguous_and_conflicting_mirrors_are_each_preserved() {
     each(|source| {
         let raw = |id: Value, turn: Value| json!({"type":"response_item","payload":{"type":"message","id":id,"role":"assistant","internal_chat_message_metadata_passthrough":{"turn_id":turn},"content":[{"type":"output_text","text":"synthetic"}]}});
         for (id, turn) in [
@@ -124,13 +124,17 @@ fn completed_ambiguous_mirrors_preserve_and_conflicting_proven_mirror_rejects() 
         }
         let mut mutated = raw(json!("same"), json!("turn-a"));
         mutated["payload"]["content"][0]["text"] = json!("mutated");
-        assert!(
-            acquire(
-                source,
-                &[meta(), mutated, completed("AgentMessage", "same")]
-            )
-            .is_err()
-        );
+        // Neither stands in for the other, in whichever order they come.
+        let mut values = [meta(), mutated, completed("AgentMessage", "same")];
+        for _ in 0..2 {
+            let batch = acquire(source, &values).unwrap();
+            assert_eq!(batch.observations.len(), 2);
+            assert_eq!(
+                damage(&batch),
+                [(1, UNUSABLE_RECORD_ID), (2, UNUSABLE_RECORD_ID)]
+            );
+            values.swap(1, 2);
+        }
         let user = json!({"type":"response_item","payload":{"type":"message","role":"user","internal_chat_message_metadata_passthrough":{"turn_id":"turn-a"},"content":[{"type":"input_text","text":"raw synthetic"}]}});
         assert_eq!(
             acquire(
@@ -174,8 +178,10 @@ fn completed_raw_mirror_cannot_ignore_explicit_thread_owner() {
                 &mut raw["payload"]
             };
             at["thread_id"] = json!("other-child");
-            let result = acquire(source, &[meta(), raw, completed("AgentMessage", "same")]);
-            assert!(result.is_err() || result.unwrap().observations.len() == 2);
+            let batch = acquire(source, &[meta(), raw, completed("AgentMessage", "same")]).unwrap();
+            // It is not said to be this thread's, nor evaluated as if it were.
+            assert_eq!(damage(&batch), [(1, UNREADABLE_RECORD)]);
+            assert_eq!(batch.observations.len(), 1);
         }
     });
 }
@@ -236,7 +242,7 @@ fn completed_unrelated_metadata_never_proves_raw_mirror_turn() {
 }
 
 #[test]
-fn completed_public_raw_turn_metadata_validation_is_source_atomic() {
+fn a_raw_message_with_an_unusable_turn_proves_no_mirror() {
     each(|source| {
         let raw = json!({"type":"response_item","payload":{"type":"message","id":"same","role":"assistant","internal_chat_message_metadata_passthrough":{"turn_id":"turn-a"},"content":[{"type":"output_text","text":"synthetic"}]}});
         let mut invalid = Vec::new();
@@ -270,10 +276,9 @@ fn completed_public_raw_turn_metadata_validation_is_source_atomic() {
             }
         }
         for bad in invalid {
-            let error = acquire(source, &[meta(), completed("AgentMessage", "same"), bad])
-                .err()
-                .expect("late raw coordinate validation must reject atomically");
-            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+            let batch = acquire(source, &[meta(), completed("AgentMessage", "same"), bad]).unwrap();
+            assert_eq!(damage(&batch), [(2, UNUSABLE_CONTENT)]);
+            assert_eq!(batch.observations.len(), 2);
         }
         for metadata in [Value::Null, json!({}), json!({"turn_id":null})] {
             let mut v = raw.clone();
@@ -304,7 +309,9 @@ fn completed_public_raw_turn_metadata_validation_is_source_atomic() {
         contradictory["payload"]["internal_chat_message_metadata_passthrough"] = Value::Null;
         contradictory["turn_id"] = json!("turn-a");
         contradictory["payload"]["turn_id"] = json!("turn-b");
-        assert!(acquire(source, &[meta(), contradictory]).is_err());
+        let batch = acquire(source, &[meta(), contradictory]).unwrap();
+        assert_eq!(damage(&batch), [(1, UNUSABLE_CONTENT)]);
+        assert_eq!(batch.observations.len(), 1);
         let mut v = raw;
         v["turn_id"] = json!("turn-a");
         v["payload"]["turn_id"] = json!("turn-a");

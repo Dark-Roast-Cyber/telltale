@@ -92,7 +92,7 @@ fn explicit_outer_record_types_cannot_be_shadowed_by_payload_types() {
 }
 
 #[test]
-fn malformed_jsonl_is_a_json_read_error() {
+fn a_source_of_no_decodable_line_is_a_read_error() {
     let source = Source {
         client: ClientId::Claude,
         kind: SourceKind::Jsonl,
@@ -102,8 +102,7 @@ fn malformed_jsonl_is_a_json_read_error() {
     let error =
         super::super::native::extract_claude_native_records(&source).expect_err("malformed");
     let message = error.to_string();
-    assert!(matches!(error, SourceReadError::Json(_)));
-    assert!(message.contains("json parse error"));
+    assert!(matches!(error, SourceReadError::SchemaDrift { .. }));
     assert!(!message.contains("malformed-source"));
 }
 

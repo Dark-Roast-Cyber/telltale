@@ -10,6 +10,7 @@ use super::EnvelopeAdapter;
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
+#[cfg(test)]
 use telltale_schema::source::Source;
 
 #[derive(Clone)]
@@ -51,6 +52,16 @@ pub(crate) struct ToolFields {
     pub(crate) is_error_present: bool,
 }
 
+impl ToolFields {
+    /// The same without an error state that is none.
+    pub(crate) fn with_readable_state(self) -> Self {
+        Self {
+            is_error_present: self.is_error.is_some(),
+            ..self
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct EnvelopeRecord {
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
@@ -78,40 +89,30 @@ pub(crate) fn extract_envelope_records(
     adapter: &'static EnvelopeAdapter,
     source: &Source,
 ) -> Result<Vec<EnvelopeRecord>, SourceReadError> {
-    crate::acquisition::read_native_records(source, EnvelopeReader::new(adapter, source))
+    crate::acquisition::read_native_records(source, EnvelopeReader::new(adapter))
 }
 
 /// Reads one record from each value; no record depends on another.
 #[derive(Clone)]
-pub(crate) struct EnvelopeReader<'a> {
+pub(crate) struct EnvelopeReader {
     adapter: &'static EnvelopeAdapter,
-    source: &'a Source,
     source_sequence: u64,
 }
 
-impl<'a> EnvelopeReader<'a> {
-    pub(crate) fn new(adapter: &'static EnvelopeAdapter, source: &'a Source) -> Self {
+impl EnvelopeReader {
+    pub(crate) fn new(adapter: &'static EnvelopeAdapter) -> Self {
         Self {
             adapter,
-            source,
             source_sequence: 0,
         }
     }
 }
 
-impl RecordReader for EnvelopeReader<'_> {
+impl RecordReader for EnvelopeReader {
     type Record = EnvelopeRecord;
 
     fn read(&mut self, value: &Value) -> Result<EnvelopeRecord, SourceReadError> {
-        let (adapter, source) = (self.adapter, self.source);
-        if !value.is_object() {
-            return Err(SourceReadError::SchemaDrift {
-                client: source.client,
-                source_id: source.source_id.clone(),
-                detail: "JSONL record envelope must be an object",
-            });
-        }
-
+        let adapter = self.adapter;
         let selected_envelope = selected_envelope(value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
         let mut containment = Containment::default();

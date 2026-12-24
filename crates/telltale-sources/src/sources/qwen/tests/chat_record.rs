@@ -144,9 +144,7 @@ fn qwen_unknown_gemini_part_fails_without_guessing() {
             r#"{"uuid":"a1","parentUuid":null,"sessionId":"s-unknown","timestamp":"2026-10-13T00:00:01.000Z","type":"assistant","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"model","parts":[{"executableCode":{"code":"synthetic payload"}}]}}"#,
         ],
     );
-    let error = QWEN
-        .try_project(&QWEN.source(path))
-        .expect_err("an unknown Gemini part must fail canonical mapping");
+    let error = QWEN.failure(&QWEN.source(path));
     assert_eq!(error.code(), "unknown_content_block");
     assert!(!error.to_string().contains("synthetic payload"));
 }

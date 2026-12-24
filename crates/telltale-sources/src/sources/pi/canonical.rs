@@ -13,7 +13,9 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{
+    CanonicalError, Reading, RecordProjection, RecordProjector, mapping, readable_text,
+};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare_in, with_source_arguments, with_source_result,
@@ -69,16 +71,17 @@ impl PiCanonicalOptions {
 /// Map each entry on its own. An entry whose type, message role or content
 /// block this adapter does not know, or whose own values exceed a canonical
 /// bound, is quarantined so one entry cannot blind the whole session.
-/// Integrity failures and the source-wide retained budget still fail the
-/// source.
+/// What of it maps by itself is kept. A missing owner and the source-wide
+/// retained budget still fail the source.
 pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
     let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
     for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
+        projector.record(record.source_sequence, |reading, unit| match reading {
+            Reading::Whole => project_record(record, options, unit),
+            Reading::Parts => project_parts(record, options, unit),
         })?;
     }
     projector.finish()
@@ -103,6 +106,9 @@ fn project_record(
     options: &PiCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
+    if !record.is_object {
+        return Err(mapping("invalid_entry", "Pi entry is not an object"));
+    }
     match record.discriminator.as_deref() {
         Some("message") => {}
         Some(kind)
@@ -135,27 +141,8 @@ fn project_record(
                 &mut child_ordinal,
                 observations,
             )?;
-            for block in record.blocks.iter().flatten() {
-                if let PiContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                    namespace,
-                } = block
-                {
-                    emit_tool_call(
-                        record,
-                        options,
-                        ToolCall {
-                            id: id.as_deref(),
-                            name: name.as_deref(),
-                            arguments: arguments.as_ref(),
-                            namespace: namespace.as_deref(),
-                        },
-                        &mut child_ordinal,
-                        observations,
-                    )?;
-                }
+            for call in record.blocks.iter().flatten().filter_map(tool_call) {
+                emit_tool_call(record, options, call, &mut child_ordinal, observations)?;
             }
             Ok(())
         }
@@ -166,19 +153,65 @@ fn project_record(
             &mut child_ordinal,
             observations,
         ),
-        Some("bashExecution") => emit_bash_execution(
-            record,
-            options,
-            record.bash.as_ref().expect("bashExecution role"),
-            &mut child_ordinal,
-            observations,
-        ),
+        Some("bashExecution") => {
+            let bash = record.bash.as_ref().expect("bashExecution role");
+            if bash.command.is_none() || bash.exit_code_present && bash.exit_code.is_none() {
+                return Err(mapping(
+                    "invalid_tool_result",
+                    "Pi shell execution has no command, or an exit code that is no integer",
+                ));
+            }
+            emit_bash_execution(record, options, bash, &mut child_ordinal, observations)
+        }
         Some(role) if METADATA_MESSAGE_ROLES.contains(&role) => Ok(()),
         _ => Err(mapping(
             "unknown_discriminator",
             "Pi message role is not supported",
         )),
     }
+}
+
+/// The calls and results of an entry that map by themselves, and its readable
+/// text.
+fn project_parts(
+    record: &PiNativeRecord,
+    options: &PiCanonicalOptions,
+    observations: &mut crate::acquisition::CanonicalCollector,
+) -> Result<(), CanonicalError> {
+    let mut child_ordinal = 0;
+    if let Some(blocks) = &record.blocks {
+        let text = readable_text(blocks.iter().map(|block| match block {
+            PiContentBlock::Text { text } => text.as_deref(),
+            _ => None,
+        }));
+        let role = match record.role.as_deref() {
+            Some("user") => MessageRole::User,
+            _ => MessageRole::Assistant,
+        };
+        if text.is_some() {
+            let message = PiNativeRecord {
+                blocks: Some(vec![PiContentBlock::Text { text }]),
+                ..record.clone()
+            };
+            let _ = emit_message(&message, options, role, &mut child_ordinal, observations);
+        }
+        if role == MessageRole::Assistant {
+            for call in blocks.iter().filter_map(tool_call) {
+                let _ = emit_tool_call(record, options, call, &mut child_ordinal, observations);
+            }
+        }
+    }
+    if let Some(result) = &record.tool_result {
+        let result = PiToolResult {
+            is_error_present: result.is_error.is_some(),
+            ..result.clone()
+        };
+        let _ = emit_tool_result(record, options, &result, &mut child_ordinal, observations);
+    }
+    if let Some(bash) = &record.bash {
+        let _ = emit_bash_execution(record, options, bash, &mut child_ordinal, observations);
+    }
+    Ok(())
 }
 
 fn emit_message(
@@ -190,6 +223,15 @@ fn emit_message(
 ) -> Result<(), CanonicalError> {
     let mut body = MessageObservation::new(role);
     if let Some(blocks) = &record.blocks {
+        if blocks
+            .iter()
+            .any(|block| matches!(block, PiContentBlock::Untyped))
+        {
+            return Err(mapping(
+                "invalid_content_block",
+                "Pi content block has no type",
+            ));
+        }
         if blocks
             .iter()
             .any(|block| matches!(block, PiContentBlock::Unknown))
@@ -277,7 +319,7 @@ fn content_part(block: &PiContentBlock) -> Result<Option<ContentPart>, Canonical
             )))
         }
         PiContentBlock::Ignored => Ok(None),
-        PiContentBlock::Unknown => Err(mapping(
+        PiContentBlock::Untyped | PiContentBlock::Unknown => Err(mapping(
             "unknown_content_block",
             "Pi content block type is not supported",
         )),
@@ -289,6 +331,23 @@ struct ToolCall<'a> {
     name: Option<&'a str>,
     arguments: Option<&'a Value>,
     namespace: Option<&'a str>,
+}
+
+fn tool_call(block: &PiContentBlock) -> Option<ToolCall<'_>> {
+    match block {
+        PiContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            namespace,
+        } => Some(ToolCall {
+            id: id.as_deref(),
+            name: name.as_deref(),
+            arguments: arguments.as_ref(),
+            namespace: namespace.as_deref(),
+        }),
+        _ => None,
+    }
 }
 
 fn emit_tool_call(
@@ -438,16 +497,10 @@ fn emit_bash_execution(
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let Some(command) = &bash.command else {
+    if bash.command.is_none() && bash.output.is_none() {
         return Err(mapping(
             "invalid_tool_result",
-            "Pi shell execution has no command",
-        ));
-    };
-    if bash.exit_code_present && bash.exit_code.is_none() {
-        return Err(mapping(
-            "invalid_tool_result",
-            "Pi shell execution exit code is not an integer",
+            "Pi shell execution has no command or output",
         ));
     }
     let observation = build_fitted(
@@ -477,12 +530,14 @@ fn emit_bash_execution(
                 builder = builder
                     .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
             }
-            builder = builder
-                .facet(
-                    "command.text",
-                    SemanticFacet::new(JsonValue::string(command)),
-                )?
-                .fact_metadata("command.text", FactMetadata::reported()?);
+            if let Some(command) = &bash.command {
+                builder = builder
+                    .facet(
+                        "command.text",
+                        SemanticFacet::new(JsonValue::string(command)),
+                    )?
+                    .fact_metadata("command.text", FactMetadata::reported()?);
+            }
             Ok(builder.build()?)
         },
     )?;

@@ -1,3 +1,4 @@
+use super::super::containment::damage;
 use super::super::*;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;

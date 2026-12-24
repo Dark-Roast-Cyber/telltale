@@ -1,6 +1,7 @@
 //! A per-record source is read, mapped, counted, projected and accounted in
 //! passes over one read of the file, with one record at a time in memory.
 
+use super::super::containment::{UNUSABLE_RECORD_ID, damage};
 use super::super::records::acquire_native_records;
 use super::super::{CanonicalError, RecordProjection, acquire_source, map_canonical_error};
 use super::*;
@@ -19,8 +20,9 @@ fn jsonl_source(client: ClientId, source_id: &str, path: PathBuf) -> Source {
     }
 }
 
-/// An adapter's source, and input that fails counting, projection and, where it
-/// can fail, accounting, with the code of each failure.
+/// An adapter's source, and input that fails counting and, where one record can
+/// fail the source later, projection and accounting, with the code of each
+/// failure.
 type PassFailures = (ClientId, &'static str, Vec<(String, &'static str)>);
 
 fn pass_failures() -> Vec<PassFailures> {
@@ -42,10 +44,6 @@ fn pass_failures() -> Vec<PassFailures> {
                     json!({"type":"user","sessionId":"a","message":{"sessionId":"b","role":"user","content":"x"}}).to_string(),
                     "conflicting_session_ownership",
                 ),
-                (
-                    json!({"type":"user","sessionId":"s","message":{"role":"other","content":"x"}}).to_string(),
-                    "unsupported_role",
-                ),
             ],
         ),
         (
@@ -57,11 +55,6 @@ fn pass_failures() -> Vec<PassFailures> {
                         "role":"user","content":"x"}}).to_string(),
                     "conflicting_session_ownership",
                 ),
-                (
-                    json!({"type":"response_item","session_id":"s","payload":{"type":"message","role":"other",
-                        "content":[{"type":"input_text","text":"x"}]}}).to_string(),
-                    "unsupported_role",
-                ),
             ],
         ),
         (
@@ -71,10 +64,6 @@ fn pass_failures() -> Vec<PassFailures> {
                 (
                     json!({"type":"user","session_id":"a","message":{"session_id":"b"},"content":"x"}).to_string(),
                     "conflicting_session_ownership",
-                ),
-                (
-                    json!({"type":"other","session_id":"s"}).to_string(),
-                    "unknown_discriminator",
                 ),
             ],
         ),
@@ -86,10 +75,6 @@ fn pass_failures() -> Vec<PassFailures> {
                     [json!({"type":"session","id":"a"}).to_string(), json!({"type":"session","id":"b"}).to_string()]
                         .join("\n"),
                     "conflicting_session_ownership",
-                ),
-                (
-                    json!({"type":"message","message":{"role":"user"}}).to_string(),
-                    "invalid_message",
                 ),
             ],
         ),
@@ -127,10 +112,10 @@ fn the_earliest_pass_that_fails_is_reported_wherever_its_failure_is() {
     for (client, source_id, failures) in pass_failures() {
         let source = jsonl_source(client, source_id, directory.path().join("synthetic.jsonl"));
         // Reading, then the mapping to native records, come first.
-        let mut passes = vec![
-            (long_line.clone(), "source_limit_exceeded"),
-            ("[]".to_owned(), "source_read"),
-        ];
+        let mut passes = vec![(long_line.clone(), "source_limit_exceeded")];
+        if failures.len() > 1 {
+            passes.push(("[]".to_owned(), "source_read"));
+        }
         passes.extend(failures);
         for (index, (_, code)) in passes.iter().enumerate() {
             // The failures of this pass and every later one, latest first.
@@ -199,7 +184,7 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         codex_completed("mirrored", "three"),
         codex_message("last", Some("t"), &["five"]),
     ];
-    // Fails projection with another code than the retained budget does.
+    // Fails projection by itself, unlike the retained budget.
     let fatal = json!({"type":"response_item","payload":{"type":"message","role":"other",
         "content":[{"type":"input_text","text":"x"}]}});
     let mut outcomes = std::collections::BTreeSet::new();
@@ -238,13 +223,27 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
                     .collect::<Vec<_>>()
             };
             let expected = project(limit)
-                .map(|whole| ids(&whole.observations))
+                .map(|whole| {
+                    let units = whole.quarantined.iter();
+                    (
+                        ids(&whole.observations),
+                        units.map(|u| (u.source_sequence, u.code)).collect(),
+                    )
+                })
                 .map_err(AcquisitionError::code);
             let actual = acquire_native_records(records.clone(), limit, |records, limit| {
                 canonical.retained_limit = limit;
                 project_codex_native_records(records, &canonical)
             })
-            .map(|acquired| ids(&acquired.observations))
+            .map(|acquired| {
+                let units = acquired.quarantined.iter();
+                (
+                    ids(&acquired.observations),
+                    units
+                        .map(|u| (u.source_sequence, u.code))
+                        .collect::<Vec<_>>(),
+                )
+            })
             .map_err(AcquisitionError::code);
             assert_eq!(actual, expected, "fatal at {position:?}, limit {limit}");
             outcomes.insert(expected.map_or_else(|code| code, |_| "ok"));
@@ -252,7 +251,7 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
     }
     assert_eq!(
         outcomes.into_iter().collect::<Vec<_>>(),
-        ["ok", "unbounded_value", "unsupported_role"]
+        ["ok", "unbounded_value"]
     );
 }
 
@@ -316,39 +315,20 @@ fn codex_mirrors_are_found_across_the_whole_rollout_in_source_order() {
     assert_eq!(texts[303], (305, "answer".into()));
     assert!(texts.is_sorted_by_key(|(sequence, _)| *sequence));
 
-    // Without the completed message the raw one stands for its event, and a
-    // disagreeing completed message on the last line fails the source.
+    // Without the completed message the raw one stands for its event, and one
+    // that disagrees on the last line stands for neither.
     lines.pop();
     let texts = message_texts(&write(&lines).unwrap());
     assert_eq!(texts[0], (2, "answer".into()));
     lines.push(codex_completed("mirrored", "another answer"));
-    assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
-
-    // The disagreement is part of reading the rollout, so it also wins over a
-    // record that failed counting or projection before either message.
-    for (failing, code) in [
-        (
-            json!({"type":"response_item","session_id":"a","payload":{"type":"message","session_id":"b"}}),
-            "conflicting_session_ownership",
-        ),
-        (
-            json!({"type":"response_item","payload":{"type":"message","role":"other",
-                "content":[{"type":"input_text","text":"x"}]}}),
-            "unsupported_role",
-        ),
-    ] {
-        let mut lines = vec![
-            lines[0].clone(),
-            failing,
-            codex_message("same", Some("t"), &["a"]),
-            codex_completed("same", "a"),
-        ];
-        assert_eq!(acquisition_error(write(&lines)).code(), code);
-        lines[2] = codex_message("same", Some("t"), &["b"]);
-        assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
-        lines.swap(2, 3);
-        assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
-    }
+    let batch = write(&lines).unwrap();
+    let texts = message_texts(&batch);
+    assert_eq!(texts[0], (2, "answer".into()));
+    assert_eq!(texts.last().unwrap(), &(305, "another answer".into()));
+    assert_eq!(
+        damage(&batch),
+        [(2, UNUSABLE_RECORD_ID), (305, UNUSABLE_RECORD_ID)]
+    );
 }
 
 /// State a rollout carries from line to line, each decided or broken by a
@@ -382,18 +362,22 @@ fn codex_ordinals_and_import_turns_hold_across_the_whole_rollout() {
     };
     let lines = numbered(meta(Value::Null), 200);
     assert_eq!(write(&lines).unwrap().observations.len(), 199);
-    // The last line alone repeats an ordinal, or has none.
+    // The last line alone repeats an ordinal, or has none: it keeps its place.
     for last in [json!(198), Value::Null] {
         let mut lines = lines.clone();
         lines[199]["ordinal"] = last;
-        assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
+        let batch = write(&lines).unwrap();
+        assert_eq!(damage(&batch), [(199, UNUSABLE_RECORD_ID)]);
+        assert_eq!(batch.observations[198].sequence(), Some(199));
     }
     // Only the last line has one.
     let mut lines = lines;
     for line in &mut lines[..199] {
         line.as_object_mut().unwrap().remove("ordinal");
     }
-    assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
+    let batch = write(&lines).unwrap();
+    assert_eq!(damage(&batch), [(199, UNUSABLE_RECORD_ID)]);
+    assert_eq!(batch.observations.len(), 199);
     // An inherited prefix up to its last ordinal, and one the file ends inside.
     let batch = write(&numbered(meta(json!(150)), 200)).unwrap();
     assert_eq!(
@@ -515,19 +499,19 @@ fn projections(
     match client {
         ClientId::Claude => run(
             &source,
-            claude::native::ClaudeReader::new(&source, ByName, false),
+            claude::native::ClaudeReader::new(&source, ByName, source_id != "claude.projects"),
             fails_at,
         ),
         ClientId::Codex => run(&source, codex::native::CodexReader::new(&source), fails_at),
-        ClientId::Pi => run(&source, pi::native::PiReader::new(&source), fails_at),
+        ClientId::Pi => run(&source, pi::native::PiReader::new(), fails_at),
         ClientId::Qwen => run(
             &source,
-            envelope::native::EnvelopeReader::new(&qwen::native::ADAPTER, &source),
+            envelope::native::EnvelopeReader::new(&qwen::native::ADAPTER),
             fails_at,
         ),
         _ => run(
             &source,
-            envelope::native::EnvelopeReader::new(&openclaw::native::ADAPTER, &source),
+            envelope::native::EnvelopeReader::new(&openclaw::native::ADAPTER),
             fails_at,
         ),
     }
@@ -556,7 +540,10 @@ fn nothing_is_projected_before_the_whole_source_is_counted() {
         let (result, runs) = projections(client, source_id, &lines, Some(3));
         assert_eq!(result.unwrap_err().code(), "synthetic_failure");
         assert_eq!(runs, [1; 3], "{client:?}");
-        for last in ["{malformed", "[]", &counting.0] {
+        // Only a hook journal fails to be read for one bad line.
+        let journal = source_id != "claude.projects" && client == ClientId::Claude;
+        let unread = ["{malformed", "[]"].iter().filter(|_| journal);
+        for last in unread.copied().chain([&*counting.0]) {
             lines.push(last.to_owned());
             let (result, runs) = projections(client, source_id, &lines, None);
             assert!(result.is_err());

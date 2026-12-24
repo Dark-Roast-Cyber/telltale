@@ -1,7 +1,8 @@
 use super::*;
+use crate::acquisition::containment::{UNREADABLE_RECORD, UNUSABLE_CONTENT, damage};
 
 #[test]
-fn malformed_content_block_envelopes_fail_acquisition_atomically() {
+fn a_content_block_that_is_none_costs_nothing_beside_it() {
     let directory = tempfile::tempdir().unwrap();
     let source = Source {
         client: ClientId::Claude,
@@ -24,48 +25,45 @@ fn malformed_content_block_envelopes_fail_acquisition_atomically() {
         json!({"type":["PRIVATE-type"],"text":"PRIVATE-block"}),
     ];
     for (case, bad) in bad_blocks.iter().enumerate() {
-        let content = json!([{"type":"text","text":"valid part before malformed tail"},bad]);
+        let call = json!({"type":"tool_use","id":"c","name":"Bash","input":{"command":"ls"}});
+        let content =
+            json!([{"type":"text","text":"before"},bad,call,{"type":"text","text":"after"}]);
         for (form, record) in conversation_forms(&content).iter().enumerate() {
             std::fs::write(&source.path, format!("{prefix}\n{record}\n")).unwrap();
-            let error = match acquire_source(&source, options()) {
-                Err(error) => error,
-                Ok(_) => panic!(
-                    "case {case}, form {form}: malformed envelope preserved a successful prefix"
+            for batch in [
+                acquire_source(&source, options()),
+                acquire_source_bounded(
+                    source.path.parent().unwrap(),
+                    &source,
+                    options(),
+                    DirectReadLimits::default(),
                 ),
-            };
-            assert_eq!(error, AcquisitionError::SourceRead);
-            assert!(!format!("{error} {error:?}").contains("PRIVATE"));
-            let bounded = match acquire_source_bounded(
-                source.path.parent().unwrap(),
-                &source,
-                options(),
-                DirectReadLimits::default(),
-            ) {
-                Err(error) => error,
-                Ok(_) => panic!(
-                    "case {case}, form {form}: bounded acquisition accepted malformed envelope"
-                ),
-            };
-            assert_eq!(
-                bounded,
-                AcquisitionError::BoundedSourceRead(
-                    crate::source_read::BoundedReadError::MalformedSource
-                )
-            );
-            let native = match super::super::native::extract_claude_native_records(&source) {
-                Err(error) => error,
-                Ok(_) => {
-                    panic!("case {case}, form {form}: extraction must reject malformed envelopes")
-                }
-            };
-            assert!(matches!(native, SourceReadError::SchemaDrift { .. }));
-            assert!(!format!("{native} {native:?}").contains("PRIVATE"));
+            ] {
+                let batch = batch.unwrap();
+                assert_eq!(
+                    damage(&batch),
+                    [(1, UNUSABLE_CONTENT)],
+                    "case {case}, form {form}"
+                );
+                let [_, message, call] = &batch.observations[..] else {
+                    panic!("case {case}, form {form}")
+                };
+                let ObservationBody::Message(message) = message.body() else {
+                    panic!("message")
+                };
+                let [text] = message.content_parts() else {
+                    panic!("one part")
+                };
+                assert_eq!(text.value(), &JsonValue::string("before\nafter"));
+                assert!(call.facets().contains_key("command.text"));
+                assert!(!format!("{:?}", batch.observations).contains("PRIVATE"));
+            }
         }
     }
 }
 
 #[test]
-fn well_formed_unknown_content_types_quarantine_only_their_record() {
+fn well_formed_unknown_content_types_are_reported_beside_the_readable_ones() {
     let directory = tempfile::tempdir().unwrap();
     let source = Source {
         client: ClientId::Claude,
@@ -74,7 +72,8 @@ fn well_formed_unknown_content_types_quarantine_only_their_record() {
         path: directory.path().join("synthetic-unknown-block.jsonl"),
     };
     let prefix = json!({"type":"user","sessionId":"synthetic","content":"valid prefix"});
-    let content = json!([{"type":"text","text":"excluded valid part"},{"type":"Future","data":"PRIVATE-unknown"}]);
+    let content =
+        json!([{"type":"text","text":"valid part"},{"type":"Future","data":"PRIVATE-unknown"}]);
     for record in conversation_forms(&content) {
         std::fs::write(&source.path, format!("{prefix}\n{record}\n")).unwrap();
         let batch = acquire_source(&source, options()).unwrap();
@@ -85,7 +84,7 @@ fn well_formed_unknown_content_types_quarantine_only_their_record() {
         assert_eq!(batch.quarantined.len(), 1);
         assert_eq!(batch.quarantined[0].code, "unknown_content_block");
         assert_eq!(batch.quarantined[0].source_sequence, 1);
-        assert_eq!(batch.observations.len(), 1);
+        assert_eq!(batch.observations.len(), 2);
         let ObservationBody::Message(message) = batch.observations[0].body() else {
             panic!("valid prefix must remain a message")
         };
@@ -95,7 +94,7 @@ fn well_formed_unknown_content_types_quarantine_only_their_record() {
 }
 
 #[test]
-fn malformed_known_part_fields_remain_atomic_mapping_failures() {
+fn a_part_with_nothing_readable_is_left_out_with_its_record() {
     let directory = tempfile::tempdir().unwrap();
     let source = Source {
         client: ClientId::Claude,
@@ -104,25 +103,16 @@ fn malformed_known_part_fields_remain_atomic_mapping_failures() {
         path: directory.path().join("PRIVATE-known-part.jsonl"),
     };
     let prefix = json!({"type":"user","sessionId":"synthetic","content":"valid prefix"});
-    for (block, code) in [
-        (json!({"type":"text","text":null}), "invalid_content_block"),
-        (
-            json!({"type":"text","text":{"PRIVATE-key":true}}),
-            "invalid_content_block",
-        ),
-        (
-            json!({"type":"tool_result","tool_use_id":"call","is_error":null}),
-            "invalid_content_block",
-        ),
+    for block in [
+        json!({"type":"text","text":null}),
+        json!({"type":"text","text":{"PRIVATE-key":true}}),
+        json!({"type":"tool_result","tool_use_id":"call","is_error":null}),
     ] {
         for record in conversation_forms(&json!([block])) {
             std::fs::write(&source.path, format!("{prefix}\n{record}\n")).unwrap();
-            let error = match acquire_source(&source, options()) {
-                Err(error) => error,
-                Ok(_) => panic!("malformed known part preserved a successful prefix"),
-            };
-            assert_eq!(error, AcquisitionError::CanonicalMapping { code });
-            assert!(!format!("{error} {error:?}").contains("PRIVATE"));
+            let batch = acquire_source(&source, options()).unwrap();
+            assert_eq!(damage(&batch), [(1, UNREADABLE_RECORD)]);
+            assert_eq!(batch.observations.len(), 1);
         }
     }
 }

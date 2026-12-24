@@ -254,10 +254,13 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
             malformed.push(wrong_owner);
         }
         for bad in malformed {
-            let error = acquire(source, &[meta(json!({})), user("supported neighbor"), bad])
-                .err()
-                .expect("malformed source must fail");
-            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+            let records = [meta(json!({})), user("supported neighbor"), bad.clone()];
+            let batch = acquire(source, &records).unwrap();
+            let [(2, code)] = damage(&batch)[..] else {
+                panic!("{bad}");
+            };
+            let kept = batch.observations.len() - 1;
+            assert_eq!(kept, usize::from(code != UNREADABLE_RECORD), "{bad}");
         }
         let mut future = search.clone();
         future["payload"]["action"] = json!({"type":"future","query":"PRIVATE"});

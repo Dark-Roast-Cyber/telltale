@@ -2,6 +2,7 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
+use crate::acquisition::containment::{UNREADABLE_RECORD, UNUSABLE_RECORD_ID};
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionMetadata, first_stated_text,
     stated_session, stated_text,
@@ -189,8 +190,11 @@ impl RecordReader for CodexReader<'_> {
         };
         if self.settled {
             record.mirrored = self.completed.mirrors(owner, &record);
-        } else if let Err(detail) = self.completed.observe(owner, &record) {
-            return Err(self.drift(detail));
+            if self.completed.disagree(owner, &record) {
+                record.contained.get_or_insert(UNUSABLE_RECORD_ID);
+            }
+        } else {
+            self.completed.observe(owner, &record);
         }
         resolve_completed_duplicates(&mut self.calls, owner, &mut record);
         Ok(record)
@@ -215,10 +219,65 @@ impl CodexReader<'_> {
     fn record(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let position = self.position;
         self.position += 1;
-        let (source_sequence, inherited_unit) = self
+        let place = self
             .ordinals
             .observe(value, position)
             .map_err(|detail| self.drift(detail))?;
+        let mut record = match self.own_record(value, position, &place) {
+            Ok(record) => record,
+            // The first record says how the others are read, and session
+            // metadata whose they are.
+            Err(detail)
+                if position == 0
+                    || value.get("type").and_then(Value::as_str) == Some("session_meta") =>
+            {
+                return Err(self.drift(detail));
+            }
+            Err(_) => self.left_out(place.sequence, UNREADABLE_RECORD),
+        };
+        if place.stated_wrong {
+            record.contained.get_or_insert(UNUSABLE_RECORD_ID);
+        }
+        Ok(record)
+    }
+
+    /// A record that is not interpreted, by its place alone.
+    fn left_out(&self, sequence: u64, code: &'static str) -> CodexNativeRecord {
+        CodexNativeRecord {
+            quarantine: Some(code),
+            ..foreign_record(
+                self.source,
+                sequence,
+                self.inherited_session_id.clone(),
+                self.inherited_root_id.clone(),
+                self.paginated,
+                None,
+                None,
+            )
+        }
+    }
+
+    fn own_record(
+        &mut self,
+        value: &Value,
+        position: u64,
+        place: &Place,
+    ) -> Result<CodexNativeRecord, &'static str> {
+        let source_sequence = place.sequence;
+        if place.inherited {
+            // Copied parent model context, never this thread's evidence: it
+            // is not interpreted, changes no ownership state, and each unit is
+            // quarantined by itself under the file's owner. The parent's own
+            // rollout is the one evaluated.
+            return if value.get("type").is_some_and(Value::is_string) {
+                Ok(self.left_out(source_sequence, "foreign_thread_item"))
+            } else {
+                Err("Codex inherited history record requires a typed envelope")
+            };
+        }
+        if !value.is_object() {
+            return Err("JSONL record envelope must be an object");
+        }
         let Self {
             source,
             ordinals,
@@ -228,41 +287,8 @@ impl CodexReader<'_> {
             import_turns,
             ..
         } = self;
-        if !value.is_object() {
-            return Err(SourceReadError::SchemaDrift {
-                client: source.client,
-                source_id: source.source_id.clone(),
-                detail: "JSONL record envelope must be an object",
-            });
-        }
-
         let record_value = codex_record_value(value);
-        let drift = |detail| SourceReadError::SchemaDrift {
-            client: source.client,
-            source_id: source.source_id.clone(),
-            detail,
-        };
-        if inherited_unit {
-            // Copied parent model context, never this thread's evidence: it
-            // is not interpreted, changes no ownership state, and each unit is
-            // quarantined by itself under the file's owner. The parent's own
-            // rollout is the one evaluated.
-            if !value.get("type").is_some_and(Value::is_string) {
-                return Err(drift(
-                    "Codex inherited history record requires a typed envelope",
-                ));
-            }
-            return Ok(foreign_record(
-                source,
-                source_sequence,
-                inherited_session_id.clone(),
-                inherited_root_id.clone(),
-                *paginated,
-                None,
-                None,
-            ));
-        }
-        let auxiliary = is_codex_auxiliary(value).map_err(drift)?;
+        let auxiliary = is_codex_auxiliary(value)?;
         if !auxiliary && codex_discriminator(value) == Some("item_completed") {
             return completed_record(
                 value,
@@ -271,9 +297,9 @@ impl CodexReader<'_> {
                 inherited_session_id.as_deref(),
                 inherited_root_id.clone(),
                 *paginated,
-            )
-            .map_err(drift);
+            );
         }
+        let mut containment = Containment::default();
         let envelope = codex_envelope(value);
         let semantic_value = codex_semantic_value(value, envelope);
         let response_message = envelope == CodexEnvelope::ResponseItem
@@ -284,7 +310,7 @@ impl CodexReader<'_> {
                 == Some("message");
         // Inter-agent messages persist as their own response item type, not as
         // a misplaced legacy event. That unmapped unit is quarantined by itself
-        // and keeps no content; a nested wrapper still fails the source below.
+        // and keeps no content; a nested wrapper is unreadable below.
         let inter_agent = envelope == CodexEnvelope::ResponseItem
             && value.get("payload").is_some_and(|p| {
                 p.get("type").and_then(Value::as_str) == Some("agent_message")
@@ -312,11 +338,11 @@ impl CodexReader<'_> {
                         .get("payload")
                         .is_some_and(|p| p.get("payload").is_some()))
             {
-                return Err(drift("Codex activity requires its exact direct wrapper"));
+                return Err("Codex activity requires its exact direct wrapper");
             }
         }
         let message_phase = if response_message || legacy_message {
-            optional_string(semantic_value, "phase").map_err(drift)?
+            containment.field(optional_string(semantic_value, "phase"))
         } else {
             None
         };
@@ -334,21 +360,21 @@ impl CodexReader<'_> {
                 .any(|key| p.get(key).is_some_and(|v| !v.is_null()))
                 && !(position == 0 && matches!(ordinals, Ordinals::Native { .. }))
         }) {
-            return Err(drift("Codex inherited history coordinates are unsupported"));
+            return Err("Codex inherited history coordinates are unsupported");
         }
-        let mut containment = Containment::default();
         let mut root = None;
         let ownership = if let Some(meta) = public_meta {
             let owner = &meta["id"];
             if stated_session(owner).is_none() {
-                return Err(drift(COORDINATE_REQUIRED));
+                return Err(COORDINATE_REQUIRED);
             }
             // A root session that cannot be one is left out: it links a thread
             // to its parent and owns nothing here.
-            root = containment
+            let mut stated = Containment::default();
+            root = stated
                 .session(meta.get("session_id"))
-                .map_err(|_| drift(COORDINATE_REQUIRED))?;
-            root = root.filter(|_| containment.code().is_none());
+                .map_err(|_| COORDINATE_REQUIRED)?
+                .filter(|_| stated.code().is_none());
             if root.is_none() && meta.get("session_id").is_some_and(|root| !root.is_null()) {
                 containment.unusable_session();
             }
@@ -403,24 +429,21 @@ impl CodexReader<'_> {
                             .is_some_and(|owner| thread != owner)
                     })
                 {
-                    return Err(drift("Codex raw response has conflicting thread ownership"));
+                    return Err("Codex raw response has conflicting thread ownership");
                 }
             }
         }
         let response_turn_id = if response_message {
-            raw_message_turn_id(value, semantic_value).map_err(drift)?
+            containment.field(raw_message_turn_id(value, semantic_value))
         } else {
             None
         };
         let mut blocks = if legacy_message {
             Some(vec![CodexContentBlock::Text {
-                text: Some(
-                    semantic_value
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| drift("Codex agent message must contain string text"))?
-                        .to_owned(),
-                ),
+                text: semantic_value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
             }])
         } else if web_search || inter_agent {
             None
@@ -431,7 +454,7 @@ impl CodexReader<'_> {
                 .map(|blocks| blocks.iter().map(codex_content_block).collect())
         };
         let (mut tool, quarantine) = if web_search {
-            web_search_fields(semantic_value).map_err(drift)?
+            web_search_fields(semantic_value, &mut containment)
         } else if auxiliary || legacy_message || inter_agent {
             (
                 CodexToolFields::default(),
@@ -454,15 +477,17 @@ impl CodexReader<'_> {
                 RecordKind::ToolCall | RecordKind::ToolResult
             );
         contain_tools(&mut containment, &mut blocks, own.then_some(&mut tool));
-        let mut response_id = (response_message || web_search)
-            .then(|| {
-                semantic_value
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|v| !v.is_empty())
-                    .map(ToOwned::to_owned)
-            })
-            .flatten();
+        let mut response_id = if web_search {
+            stated_text(semantic_value.get("id"))
+        } else if response_message {
+            semantic_value
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
         containment.record_id(&mut response_id);
         let attestation =
             ownership.and_then(|_| codex_attestation(value, semantic_value, &mut containment));
@@ -550,26 +575,20 @@ fn optional_string(value: &Value, key: &str) -> Result<Option<String>, &'static 
 
 fn web_search_fields(
     value: &Value,
-) -> Result<(CodexToolFields, Option<&'static str>), &'static str> {
-    if value.get("id").is_some_and(|id| !id.is_null()) {
-        required_string(value, "id")?;
-    }
+    containment: &mut Containment,
+) -> (CodexToolFields, Option<&'static str>) {
     let mut tool = CodexToolFields {
         name: Some("web_search".to_owned()),
-        status: optional_string(value, "status")?,
+        status: containment.field(optional_string(value, "status")),
         ..CodexToolFields::default()
     };
-    let action = match value.get("action") {
-        None | Some(Value::Null) => return Ok((tool, None)),
-        Some(action) if action.is_object() => action,
-        _ => return Err("Codex web search action must be an object"),
-    };
-    match web_search_action(action, HOSTED_SEARCH_ACTIONS)? {
-        Some(action) => {
-            tool.arguments = Some(action);
-            Ok((tool, None))
+    let action = value.get("action");
+    match web_search_action(action, HOSTED_SEARCH_ACTIONS, containment) {
+        Ok(action) => {
+            tool.arguments = action;
+            (tool, None)
         }
-        None => Ok((tool, Some("unknown_discriminator"))),
+        Err(code) => (tool, Some(code)),
     }
 }
 
@@ -589,36 +608,50 @@ const STANDALONE_SEARCH_ACTIONS: &[(&str, &[&str])] = &[
     ("other", &[]),
 ];
 
-/// The closed fields of a search action of one of `kinds`, or `None` for an
-/// action of another kind. No other member of the action is kept.
+/// The closed fields of a search action of one of `kinds`, or the code of an
+/// action of another kind. No other member of the action is kept. One that
+/// states no kind has the fields of any.
 fn web_search_action(
-    action: &Value,
+    action: Option<&Value>,
     kinds: &[(&str, &[&str])],
+    containment: &mut Containment,
 ) -> Result<Option<Value>, &'static str> {
-    let kind = action
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or("Codex web search action requires a discriminator")?;
-    let Some((_, keys)) = kinds.iter().find(|(name, _)| *name == kind) else {
-        return Ok(None);
-    };
-    let mut fields =
-        serde_json::Map::from_iter([("type".to_owned(), Value::String(kind.to_owned()))]);
-    for &key in *keys {
-        if let Some(value) = action.get(key) {
-            if !value.is_null()
-                && if key == "queries" {
-                    !value
-                        .as_array()
-                        .is_some_and(|items| items.iter().all(Value::is_string))
-                } else {
-                    !value.is_string()
-                }
-            {
-                return Err("Codex web search action field has invalid type");
-            }
-            fields.insert(key.to_owned(), value.clone());
+    let action = match action {
+        None | Some(Value::Null) => return Ok(None),
+        Some(action) if action.is_object() => action,
+        Some(_) => {
+            containment.unusable_content();
+            return Ok(None);
         }
+    };
+    let mut fields = serde_json::Map::new();
+    let keys = match action.get("type").and_then(Value::as_str) {
+        Some(kind) => {
+            fields.insert("type".to_owned(), Value::String(kind.to_owned()));
+            let known = kinds.iter().find(|(name, _)| *name == kind);
+            known.ok_or("unknown_discriminator")?.1
+        }
+        None => {
+            containment.unusable_content();
+            &["query", "queries", "url", "pattern"]
+        }
+    };
+    for &key in keys {
+        let value = match action.get(key) {
+            None => continue,
+            Some(Value::Array(items)) if key == "queries" => {
+                let texts = items.iter().filter(|item| item.is_string());
+                Value::Array(texts.cloned().collect())
+            }
+            Some(value) if value.is_null() || key != "queries" && value.is_string() => {
+                value.clone()
+            }
+            Some(_) => Value::Null,
+        };
+        if Some(&value) != action.get(key) {
+            containment.unusable_content();
+        }
+        fields.insert(key.to_owned(), value);
     }
     Ok(Some(Value::Object(fields)))
 }
@@ -628,18 +661,36 @@ fn web_search_action(
 #[derive(Clone)]
 enum Ordinals {
     Unread,
-    /// No native ordinals, and why one on a later record is refused.
-    Absent(&'static str),
+    /// No native ordinals. A later record with one is damaged, or fails the
+    /// source unless the first is session metadata that declares no inherited history.
+    Absent {
+        refusal: Option<&'static str>,
+    },
     Native {
         /// The ordinals of an inherited subagent prefix, empty without one.
         inherited: Range<u64>,
+        /// The place of the next record: its ordinal, as long as every one
+        /// before it was consecutive.
+        next: Option<u64>,
+        /// The ordinal it has to state.
         expected: Option<u64>,
     },
 }
 
+/// Where a record stands in its rollout.
+struct Place {
+    sequence: u64,
+    /// It is a unit of the inherited prefix.
+    inherited: bool,
+    /// Its own ordinal says otherwise, or nothing.
+    stated_wrong: bool,
+}
+
 impl Ordinals {
-    /// The record's source sequence, and whether it is an inherited unit.
-    fn observe(&mut self, value: &Value, position: u64) -> Result<(u64, bool), &'static str> {
+    /// The place of a record. One whose ordinal is wrong is taken in the order
+    /// it is written in, but only after the inherited prefix: before its end
+    /// no other record tells which thread it is of.
+    fn observe(&mut self, value: &Value, position: u64) -> Result<Place, &'static str> {
         let missing = "Codex native ordinal mode requires a u64 ordinal on every record";
         if matches!(self, Self::Unread) {
             let native = native_ordinals(value);
@@ -647,31 +698,46 @@ impl Ordinals {
                 let (inherited, start) = native?;
                 Self::Native {
                     inherited,
+                    next: Some(start),
                     expected: Some(start),
                 }
             } else {
-                Self::Absent(native.err().unwrap_or(missing))
+                Self::Absent {
+                    refusal: (!is_own_metadata(value)).then(|| native.err().unwrap_or(missing)),
+                }
             };
         }
         match self {
             Self::Native {
                 inherited,
+                next,
                 expected,
             } => {
-                let ordinal = value
-                    .get("ordinal")
-                    .and_then(Value::as_u64)
-                    .ok_or(missing)?;
-                if *expected != Some(ordinal) {
-                    return Err(
-                        "Codex native ordinals must start at the history base and remain consecutive",
-                    );
+                let inconsecutive =
+                    "Codex native ordinals must start at the history base and remain consecutive";
+                let sequence = next.ok_or(inconsecutive)?;
+                let ordinal = value.get("ordinal").and_then(Value::as_u64);
+                let stated_wrong = ordinal.is_none() || ordinal != *expected;
+                if stated_wrong && (position == 0 || sequence < inherited.end) {
+                    return Err(ordinal.map_or(missing, |_| inconsecutive));
                 }
-                *expected = ordinal.checked_add(1);
-                Ok((ordinal, inherited.contains(&ordinal)))
+                *next = sequence.checked_add(1);
+                // The records after a gap are consecutive again.
+                *expected = ordinal.or(*expected).and_then(|last| last.checked_add(1));
+                Ok(Place {
+                    sequence,
+                    inherited: inherited.contains(&sequence),
+                    stated_wrong,
+                })
             }
-            Self::Absent(refusal) if value.get("ordinal").is_some() => Err(refusal),
-            Self::Absent(_) | Self::Unread => Ok((position, false)),
+            Self::Absent {
+                refusal: Some(refusal),
+            } if value.get("ordinal").is_some() => Err(refusal),
+            Self::Absent { .. } | Self::Unread => Ok(Place {
+                sequence: position,
+                inherited: false,
+                stated_wrong: value.get("ordinal").is_some(),
+            }),
         }
     }
 
@@ -681,11 +747,24 @@ impl Ordinals {
         match self {
             Self::Native {
                 inherited,
-                expected: Some(next),
+                next: Some(next),
+                ..
             } if *next < inherited.end => Err("Codex subagent inherited history is incomplete"),
             _ => Ok(()),
         }
     }
+}
+
+/// Whether the first record is session metadata of a rollout that holds no
+/// history but its own.
+fn is_own_metadata(first: &Value) -> bool {
+    first.get("type").and_then(Value::as_str) == Some("session_meta")
+        && first.get("payload").is_some_and(|payload| {
+            payload.is_object()
+                && ["history_base", "subagent_history_start_ordinal"]
+                    .iter()
+                    .all(|key| payload[*key].is_null())
+        })
 }
 
 /// The inherited ordinals and the first ordinal that the first record of a
@@ -882,27 +961,34 @@ fn completed_record(
         .ok_or("Codex completed item must be an object")?;
     let mut containment = Containment::default();
     let thread = payload.get("thread_id").unwrap_or(&Value::Null);
-    // An id that cannot be one is accepted only as the file's own.
-    let (owner, _) = stated_session(thread)
-        .filter(|(id, usable)| *usable || inherited_owner == Some(id))
-        .ok_or(COORDINATE_REQUIRED)?;
-    let turn_id = required_string(payload, "turn_id")?.to_owned();
-    let item_id = required_string(item, "id")?.to_owned();
+    let (owner, usable_owner) = stated_session(thread).ok_or(COORDINATE_REQUIRED)?;
+    let mut turn_id = required_string(payload, "turn_id")
+        .ok()
+        .map(ToOwned::to_owned);
+    let item_id = required_string(item, "id").ok().map(ToOwned::to_owned);
     for envelope in [value, payload, item] {
         for key in ["session_id", "sessionID", "sessionId", "thread_id"] {
-            if let Some(id) = envelope.get(key)
-                && id != thread
-            {
-                return Err("Codex completed item has conflicting owner coordinates");
+            match envelope.get(key) {
+                Some(id) if id != thread => {
+                    if stated_session(id).is_some_and(|(_, usable)| usable) {
+                        return Err("Codex completed item has conflicting owner coordinates");
+                    }
+                    containment.unusable_session();
+                }
+                _ => {}
             }
         }
-        if let Some(turn) = envelope.get("turn_id")
-            && turn.as_str() != Some(&turn_id)
-        {
-            return Err("Codex completed item has conflicting turn coordinates");
-        }
+        turn_id = turn_id.filter(|id| {
+            envelope
+                .get("turn_id")
+                .is_none_or(|turn| turn.as_str() == Some(id))
+        });
     }
-    if let Some(file_owner) = inherited_owner.filter(|id| **id != owner) {
+    if turn_id.is_none() || item_id.is_none() {
+        // It repeats no other record then.
+        containment.unusable_record();
+    }
+    if usable_owner && let Some(file_owner) = inherited_owner.filter(|id| **id != owner) {
         // A parent thread's rollout repeats its subagents' completed items.
         return Ok(foreign_record(
             source,
@@ -911,7 +997,7 @@ fn completed_record(
             root_session_id,
             paginated,
             Some("item_completed"),
-            Some(item_id),
+            item_id,
         ));
     }
     let mut tool = CodexToolFields::default();
@@ -937,12 +1023,10 @@ fn completed_record(
                     break;
                 }
                 text.push(CodexContentBlock::Text {
-                    text: Some(
-                        part.get("text")
-                            .and_then(Value::as_str)
-                            .ok_or("Codex completed text must be a string")?
-                            .to_owned(),
-                    ),
+                    text: part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
                 });
             }
             blocks = quarantine.is_none().then_some(text);
@@ -955,25 +1039,31 @@ fn completed_record(
         Some("Reasoning") => ("reasoning", None, true),
         Some("Plan") => {
             blocks = Some(vec![CodexContentBlock::Text {
-                text: Some(
-                    item.get("text")
-                        .and_then(Value::as_str)
-                        .ok_or("Codex completed plan text must be a string")?
-                        .to_owned(),
-                ),
+                text: item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
             }]);
-            ("plan", Some("assistant"), false)
+            // Only a plan item with its ids is told from a raw record.
+            let kind = if turn_id.is_some() && item_id.is_some() {
+                "plan"
+            } else {
+                "assistant_message"
+            };
+            (kind, Some("assistant"), false)
         }
         // Lifecycle markers: a compaction point and review-mode boundaries.
         Some("ContextCompaction" | "EnteredReviewMode" | "ExitedReviewMode") => {
             ("lifecycle", None, true)
         }
         Some("McpToolCall") => {
-            completed_mcp_tool_call(item, &item_id, &mut tool)?;
+            completed_mcp_tool_call(item, &mut tool, &mut containment);
+            tool.call_id.clone_from(&item_id);
             ("tool_result", None, false)
         }
         Some("Extension") if item.get("kind").and_then(Value::as_str) == Some("web.search") => {
-            quarantine = completed_web_search(item, &item_id, &mut tool)?;
+            quarantine = completed_web_search(item, &mut tool, &mut containment);
+            tool.call_id.clone_from(&item_id);
             ("tool_result", None, false)
         }
         // An extension item of a kind this adapter does not map: a sleep, a
@@ -991,9 +1081,12 @@ fn completed_record(
                 {
                     Some(status.clone())
                 }
-                _ => return Err("Codex completed file change status is invalid"),
+                _ => {
+                    containment.unusable_content();
+                    None
+                }
             };
-            tool.result = completed_file_change_result(item)?;
+            tool.result = completed_file_change_result(item, &mut containment)?;
             if tool.result.is_none() {
                 quarantine = Some("unsupported_completed_item");
             }
@@ -1002,31 +1095,20 @@ fn completed_record(
             ("tool_result", None, false)
         }
         Some("CommandExecution") => {
-            let argv = item
-                .get("command")
-                .and_then(Value::as_array)
-                .filter(|v| !v.is_empty() && v.iter().all(Value::is_string))
-                .ok_or("Codex completed command requires structured argv")?;
-            let status = item
-                .get("status")
-                .and_then(Value::as_str)
-                .filter(|s| matches!(*s, "completed" | "failed" | "declined"))
-                .ok_or("Codex completed command status is unsupported or nonterminal")?;
+            tool.arguments = completed_argv(item.get("command"), &mut containment);
+            tool.status = terminal_status(item, &["completed", "failed", "declined"]);
+            if tool.status.is_none() {
+                containment.unusable_content();
+            }
             // The output is the direct tool result, so it gets the tool-result
             // text budget; the exit code is its own reported fact.
-            let invalid = "Codex completed command result field has invalid type";
-            let output = match item.get("aggregated_output") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(output)) => Some(Value::String(output.clone())),
-                Some(_) => return Err(invalid),
-            };
-            tool.exit_code = match item.get("exit_code") {
-                None | Some(Value::Null) => None,
-                Some(code) => Some(code.as_i64().ok_or(invalid)?),
-            };
-            tool.arguments = Some(Value::Array(argv.clone()));
-            tool.call_id = Some(item_id.clone());
-            tool.status = Some(status.to_owned());
+            let output = containment.field(optional_string(item, "aggregated_output"));
+            let output = output.map(Value::String);
+            tool.exit_code = item.get("exit_code").and_then(Value::as_i64);
+            if tool.exit_code.is_none() && !item["exit_code"].is_null() {
+                containment.unusable_content();
+            }
+            tool.call_id.clone_from(&item_id);
             tool.result_present = output.is_some();
             tool.result = output;
             tool.completed_command = true;
@@ -1038,15 +1120,13 @@ fn completed_record(
                     {
                         "truncated"
                     }
-                    Some(_) if status != "completed" => "diagnostic_or_capture",
+                    Some(_) if tool.status.as_deref() != Some("completed") => {
+                        "diagnostic_or_capture"
+                    }
                     Some(_) => "capture_completeness_unknown",
                 },
             );
-            tool.cwd = match item.get("cwd") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(v)) => Some(v.clone()),
-                _ => return Err("Codex completed command cwd must be a string"),
-            };
+            tool.cwd = containment.field(optional_string(item, "cwd"));
             ("tool_result", None, false)
         }
         _ => {
@@ -1089,7 +1169,9 @@ fn completed_record(
         blocks,
         tool,
         contribution_strings: Vec::new(),
-        completed: Some(CompletedCoordinates { turn_id, item_id }),
+        completed: turn_id
+            .zip(item_id)
+            .map(|(turn_id, item_id)| CompletedCoordinates { turn_id, item_id }),
         root_session_id,
         response_id: None,
         response_turn_id: None,
@@ -1100,6 +1182,31 @@ fn completed_record(
         // Codex completes a user message item only for a real prompt.
         injected: None,
     })
+}
+
+/// The words of a completed command, without what is no word.
+fn completed_argv(argv: Option<&Value>, containment: &mut Containment) -> Option<Value> {
+    let words = match argv {
+        Some(Value::Array(argv)) => {
+            let words: Vec<_> = argv.iter().filter(|word| word.is_string()).collect();
+            if words.len() == argv.len() && !words.is_empty() {
+                return Some(Value::Array(argv.clone()));
+            }
+            words
+        }
+        _ => Vec::new(),
+    };
+    containment.unusable_content();
+    match argv {
+        Some(Value::String(command)) => Some(serde_json::json!({ "command": command })),
+        _ if words.is_empty() => None,
+        _ => Some(words.into_iter().cloned().collect()),
+    }
+}
+
+fn terminal_status(item: &Value, statuses: &[&str]) -> Option<String> {
+    let status = item.get("status").and_then(Value::as_str)?;
+    statuses.contains(&status).then(|| status.to_owned())
 }
 
 /// A completed MCP tool call (`McpToolCallItem`). A paginated rollout persists
@@ -1113,33 +1220,39 @@ fn completed_record(
 /// call precedes the item (see [`resolve_completed_duplicates`]).
 fn completed_mcp_tool_call(
     item: &Value,
-    item_id: &str,
     tool: &mut CodexToolFields,
-) -> Result<(), &'static str> {
-    let invalid = "Codex completed MCP tool call field has invalid type";
-    let server = required_string(item, "server").map_err(|_| invalid)?;
-    let name = required_string(item, "tool").map_err(|_| invalid)?;
-    tool.status = match item.get("status").and_then(Value::as_str) {
-        Some(status @ ("completed" | "failed")) => Some(status.to_owned()),
-        _ => return Err("Codex completed MCP tool call status is unsupported or nonterminal"),
-    };
-    tool.arguments = match item.get("arguments").ok_or(invalid)? {
-        Value::Null => None,
-        arguments => Some(arguments.clone()),
-    };
+    containment: &mut Containment,
+) {
+    let server = required_string(item, "server").ok();
+    let name = required_string(item, "tool").ok();
+    tool.name = server
+        .zip(name)
+        .map(|(server, name)| format!("mcp__{server}__{name}"));
+    if tool.name.is_none() {
+        containment.tool_name(&mut None);
+    }
+    tool.status = terminal_status(item, &["completed", "failed"]);
+    if tool.status.is_none() || item.get("arguments").is_none() {
+        containment.unusable_content();
+    }
+    tool.arguments = item.get("arguments").filter(|v| !v.is_null()).cloned();
+    tool.completed_mcp = true;
     if let Some(result) = item.get("result").filter(|v| !v.is_null()) {
-        let content = result
-            .get("content")
-            .and_then(Value::as_array)
-            .ok_or(invalid)?;
         match result.get("isError") {
             None | Some(Value::Null) => {}
             Some(Value::Bool(is_error)) => {
                 tool.is_error = Some(*is_error);
                 tool.is_error_present = true;
             }
-            Some(_) => return Err(invalid),
+            Some(_) => containment.unusable_content(),
         }
+        tool.result_present = true;
+        let Some(content) = result.get("content").and_then(Value::as_array) else {
+            // It is a result, whatever its form.
+            containment.unusable_content();
+            tool.result = Some(result.clone());
+            return;
+        };
         let structured = result.get("structuredContent").filter(|v| !v.is_null());
         tool.result = Some(match structured {
             Some(structured) if content.is_empty() => structured.clone(),
@@ -1154,19 +1267,14 @@ fn completed_mcp_tool_call(
             _ => false,
         };
         tool.structured_text = serialized.filter(|_| !content.is_empty());
-        tool.result_present = true;
     }
     if let Some(error) = item.get("error").filter(|v| !v.is_null()) {
         if !error.get("message").is_some_and(Value::is_string) {
-            return Err(invalid);
+            containment.unusable_content();
         }
         tool.error = Some(error.clone());
         tool.error_present = true;
     }
-    tool.name = Some(format!("mcp__{server}__{name}"));
-    tool.call_id = Some(item_id.to_owned());
-    tool.completed_mcp = true;
-    Ok(())
 }
 
 /// Whether a content block's text repeats the structured content as JSON.
@@ -1199,42 +1307,37 @@ fn repeats_structured(text: &str, structured: &Value, serialized: &str) -> bool 
 /// item whose call is also in the source.
 fn completed_web_search(
     item: &Value,
-    item_id: &str,
     tool: &mut CodexToolFields,
-) -> Result<Option<&'static str>, &'static str> {
-    let invalid = "Codex completed web search field has invalid type";
-    let arguments = match item.get("action") {
-        None | Some(Value::Null) => None,
-        Some(action) if action.is_object() => {
-            match web_search_action(action, STANDALONE_SEARCH_ACTIONS)? {
-                Some(action) => Some(action),
-                None => return Ok(Some("unknown_discriminator")),
-            }
-        }
-        Some(_) => return Err(invalid),
+    containment: &mut Containment,
+) -> Option<&'static str> {
+    let action = item.get("action");
+    let arguments = match web_search_action(action, STANDALONE_SEARCH_ACTIONS, containment) {
+        Ok(action) => action,
+        Err(code) => return Some(code),
     };
-    let result = match item.get("results") {
-        None | Some(Value::Null) => None,
-        Some(results) if results.is_array() => Some(results.clone()),
-        Some(_) => return Err(invalid),
-    };
+    let result = item.get("results").filter(|v| !v.is_null()).cloned();
+    if result.as_ref().is_some_and(|results| !results.is_array()) {
+        containment.unusable_content();
+    }
     tool.name = Some("web_search".to_owned());
     tool.arguments = arguments;
     tool.result_present = result.is_some();
     tool.result = result;
-    tool.call_id = Some(item_id.to_owned());
     tool.completed_search = true;
-    Ok(None)
+    None
 }
 
 /// The result keeps Codex's map of changes by path when a canonical object
 /// can hold it. Otherwise the changes are listed instead, in the same order,
 /// each entry naming its `path`: when any path is too long for a key (as many
 /// absolute paths are), two paths are equal once normalized (one key would
-/// fail the whole source), or there are more than `LOCAL_MAX_OBJECT_MEMBERS`
+/// lose a change), or there are more than `LOCAL_MAX_OBJECT_MEMBERS`
 /// (32) changes (the map would be replaced). A list holds
 /// `LOCAL_MAX_ARRAY_ITEMS` (64) changes; past that it is replaced and reported.
-fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
+fn completed_file_change_result(
+    item: &Value,
+    containment: &mut Containment,
+) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item
         .get("changes")
@@ -1243,30 +1346,32 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
     let mut admitted = Vec::new();
     let mut unsupported = false;
     for (path, change) in changes {
-        let kind = change.get("type").and_then(Value::as_str).ok_or(invalid)?;
-        let text_key = match kind {
-            "add" | "delete" => "content",
-            "update" => "unified_diff",
-            _ => {
+        let kind = change.get("type").and_then(Value::as_str);
+        let mut fields = serde_json::Map::new();
+        let (keys, required): (&[_], _) = match kind {
+            Some("add" | "delete") => (&["content"], 1),
+            Some("update") => (&["unified_diff", "move_path"], 1),
+            Some(_) => {
                 unsupported = true;
                 continue;
             }
-        };
-        let text = change
-            .get(text_key)
-            .filter(|v| v.is_string())
-            .ok_or(invalid)?;
-        let mut fields = serde_json::Map::from_iter([
-            ("type".to_owned(), Value::String(kind.to_owned())),
-            (text_key.to_owned(), text.clone()),
-        ]);
-        if kind == "update"
-            && let Some(path) = change.get("move_path")
-        {
-            if !path.is_null() && !path.is_string() {
-                return Err(invalid);
+            None => {
+                containment.unusable_content();
+                (&["content", "unified_diff", "move_path"], 0)
             }
-            fields.insert("move_path".to_owned(), path.clone());
+        };
+        fields.extend(kind.map(|kind| ("type".to_owned(), Value::String(kind.to_owned()))));
+        for (index, key) in keys.iter().enumerate() {
+            match change.get(*key) {
+                Some(text @ Value::String(_)) => {
+                    fields.insert((*key).to_owned(), text.clone());
+                }
+                Some(Value::Null) if index >= required => {
+                    fields.insert((*key).to_owned(), Value::Null);
+                }
+                None if index >= required => {}
+                _ => containment.unusable_content(),
+            }
         }
         admitted.push((path, fields));
     }
@@ -1303,7 +1408,8 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
                     !value.is_string()
                 }
             {
-                return Err(invalid);
+                containment.unusable_content();
+                continue;
             }
             result.insert(key.to_owned(), value.clone());
         }
@@ -1373,41 +1479,53 @@ struct MirroredTexts {
     completed: Option<Key>,
     raw: Option<Key>,
     raw_differ: bool,
+    completed_differ: bool,
 }
 
 impl CompletedMessages {
-    /// Fails once a completed message disagrees with another one of its item
-    /// or with a raw response it mirrors.
-    fn observe(&mut self, owner: &Key, record: &CodexNativeRecord) -> Result<(), &'static str> {
+    fn observe(&mut self, owner: &Key, record: &CodexNativeRecord) {
         if let Some(key) = record.mirror_key(owner) {
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
             item.raw_differ |= item.raw.replace(texts).is_some_and(|raw| raw != texts);
-            return item.check_mirror();
+            return;
         }
-        // A quarantined completed message cannot stand in for its raw mirror.
+        // A completed message that is quarantined, or not all of whose text is
+        // readable, cannot stand in for its raw mirror.
         let (Some(coords), None) = (&record.completed, record.quarantine) else {
-            return Ok(());
+            return;
         };
+        if record.has_unreadable_text() {
+            return;
+        }
         if record.role.as_deref() == Some("assistant")
             && record.discriminator.as_deref() == Some("assistant_message")
         {
             let key = key(owner, &[&coords.turn_id, &coords.item_id]);
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
-            if item
-                .completed
-                .replace(texts)
-                .is_some_and(|previous| previous != texts)
-            {
-                return Err("Codex stable-ID completed messages disagree");
-            }
-            return item.check_mirror();
+            let previous = item.completed.replace(texts);
+            item.completed_differ |= previous.is_some_and(|previous| previous != texts);
+            return;
         }
         if record.role.as_deref() == Some("user") && record.paginated {
             self.user_turns.insert(key(owner, &[&coords.turn_id]));
         }
-        Ok(())
+    }
+
+    /// Whether the messages of the record's item are not one text. Then none
+    /// stands in for another, and each is evaluated.
+    fn disagree(&self, owner: &Key, record: &CodexNativeRecord) -> bool {
+        let completed = record
+            .completed
+            .as_ref()
+            .filter(|_| record.discriminator.as_deref() == Some("assistant_message"))
+            .map(|ids| key(owner, &[&ids.turn_id, &ids.item_id]));
+        record
+            .mirror_key(owner)
+            .or(completed)
+            .and_then(|key| self.assistant.get(&key))
+            .is_some_and(MirroredTexts::disagree)
     }
 
     fn mirrors(&self, owner: &Key, record: &CodexNativeRecord) -> bool {
@@ -1415,7 +1533,8 @@ impl CompletedMessages {
             return false;
         }
         if let Some(key) = record.mirror_key(owner) {
-            return self.assistant.contains_key(&key);
+            let item = self.assistant.get(&key);
+            return item.is_some_and(|item| !item.disagree());
         }
         record.may_be_mirrored()
             && record
@@ -1426,14 +1545,11 @@ impl CompletedMessages {
 }
 
 impl MirroredTexts {
-    fn check_mirror(&self) -> Result<(), &'static str> {
-        if self.completed.is_some()
-            && self.raw.is_some()
-            && (self.raw_differ || self.raw != self.completed)
-        {
-            return Err("Codex stable-ID message mirrors disagree");
-        }
-        Ok(())
+    fn disagree(&self) -> bool {
+        self.completed_differ
+            || self.completed.is_some()
+                && self.raw.is_some()
+                && (self.raw_differ || self.raw != self.completed)
     }
 }
 
@@ -1646,6 +1762,11 @@ impl CodexNativeRecord {
             self.response_id.as_deref()?,
         ];
         Some(key(owner, &ids))
+    }
+
+    fn has_unreadable_text(&self) -> bool {
+        let mut blocks = self.blocks.iter().flatten();
+        blocks.any(|part| matches!(part, CodexContentBlock::Text { text: None }))
     }
 
     fn has_only_message_text(&self) -> bool {
@@ -2049,8 +2170,16 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
     // the argument it is in every later shape, which has room for it.
     let command = value.get("command").and_then(Value::as_str);
     let (arguments, command) = match command {
-        Some(text) if arguments.is_none() && text.len() > LOCAL_MAX_STRING_BYTES => {
-            (Some(serde_json::json!({ "command": text })), None)
+        Some(text) if text.len() > LOCAL_MAX_STRING_BYTES => {
+            let mut members = match arguments {
+                None => serde_json::Map::new(),
+                Some(Value::Object(members)) if !members.contains_key("command") => members.clone(),
+                Some(arguments) => {
+                    serde_json::Map::from_iter([("arguments".to_owned(), arguments.clone())])
+                }
+            };
+            members.insert("command".to_owned(), Value::String(text.to_owned()));
+            (Some(Value::Object(members)), None)
         }
         _ => (arguments.cloned(), command.map(ToOwned::to_owned)),
     };

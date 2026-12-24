@@ -40,12 +40,12 @@ fn completed_messages_reasoning_coordinates_and_replay() {
 }
 
 #[test]
-fn completed_rejects_late_wrong_shapes_and_ownership_atomically() {
+fn completed_items_of_a_wrong_shape_or_owner_cost_no_other_record() {
     each(|source| {
         let good = completed("AgentMessage", "a");
         let mut invalid = Vec::new();
-        // Well-owned items this adapter cannot map are quarantined by
-        // themselves; coordinates and wrappers stay whole-source integrity.
+        // Well-owned items this adapter cannot map are quarantined, without
+        // being damage.
         let mut quarantined = Vec::new();
         for kind in ["agent_message", "Future"] {
             quarantined.push((completed(kind, "bad"), "unknown_discriminator"));
@@ -53,7 +53,7 @@ fn completed_rejects_late_wrong_shapes_and_ownership_atomically() {
         let mut extension = completed("Extension", "bad");
         extension["payload"]["item"]["arguments"] = json!({"query":"PRIVATE"});
         quarantined.push((extension, "unsupported_completed_item"));
-        // A mapped MCP call without its server, tool and status is drift.
+        // A mapped MCP call without its server, tool and status is damage.
         let mut mcp = completed("McpToolCall", "bad");
         mcp["payload"]["item"]["arguments"] = json!({"query":"PRIVATE"});
         invalid.push(mcp);
@@ -128,15 +128,18 @@ fn completed_rejects_late_wrong_shapes_and_ownership_atomically() {
         let mut ordinal = good.clone();
         ordinal["ordinal"] = json!(100);
         invalid.push(ordinal);
+        for bad in invalid {
+            let batch = acquire(source, &[meta(), good.clone(), bad.clone()]).unwrap();
+            let [(2, code)] = damage(&batch)[..] else {
+                panic!("{bad}");
+            };
+            let kept = batch.observations.len() - 1;
+            assert_eq!(kept, usize::from(code != UNREADABLE_RECORD), "{bad}");
+        }
+        // It would say whose the records after it are.
         let mut inherited = meta();
         inherited["payload"]["subagent_history_start_ordinal"] = json!(10);
-        invalid.push(inherited);
-        for bad in invalid {
-            let error = acquire(source, &[meta(), good.clone(), bad])
-                .err()
-                .expect("late whole-source rejection");
-            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
-        }
+        assert!(acquire(source, &[meta(), good.clone(), inherited]).is_err());
         for (bad, code) in quarantined {
             let batch = acquire(source, &[meta(), good.clone(), bad]).unwrap();
             assert_eq!(batch.observations.len(), 1, "{code}");
@@ -234,10 +237,11 @@ fn completed_self_contained_ordinals_preserve_accounting_coordinates_and_legacy(
 }
 
 #[test]
-fn completed_native_ordinals_reject_incomplete_or_inconsistent_sources_atomically() {
+fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
     each(|source| {
         let values = ordinal_records();
         let mut invalid = Vec::new();
+        let mut contained = Vec::new();
         for index in [0, 1, 2, 5] {
             for ordinal in [
                 Value::Null,
@@ -254,16 +258,40 @@ fn completed_native_ordinals_reject_incomplete_or_inconsistent_sources_atomicall
                 }
                 let mut v = values.clone();
                 v[index]["ordinal"] = ordinal;
-                invalid.push(v);
+                if index == 0 {
+                    invalid.push(v);
+                } else {
+                    contained.push((index, v));
+                }
             }
             let mut v = values.clone();
             v[index].as_object_mut().unwrap().remove("ordinal");
-            invalid.push(v);
+            if index == 0 {
+                // The records after it state ordinals, which it does not.
+                let batch = acquire(source, &v).unwrap();
+                assert_eq!(damage(&batch).len(), 5);
+                assert_eq!(batch.observations.len(), 3);
+            } else {
+                contained.push((index, v));
+            }
         }
         for ordinal in [3, 4] {
             let mut v = values.clone();
             v[5]["ordinal"] = json!(ordinal);
-            invalid.push(v);
+            contained.push((5, v));
+        }
+        let whole = acquire(source, &values).unwrap();
+        for (index, bad) in contained {
+            let batch = acquire(source, &bad).unwrap();
+            // The record keeps its place; the next one starts from what it says.
+            let damaged = damage(&batch);
+            assert_eq!(damaged[0], (index as u64, UNUSABLE_RECORD_ID));
+            assert!(damaged.len() <= 2);
+            let places = |batch: &AcquisitionBatch| {
+                let sources = batch.observations.iter().map(|o| o.source());
+                sources.map(|s| s.source_sequence()).collect::<Vec<_>>()
+            };
+            assert_eq!(places(&batch), places(&whole));
         }
         for mode in [Value::Null, json!("legacy"), json!("Paginated"), json!(42)] {
             let mut v = values.clone();

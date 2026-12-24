@@ -66,7 +66,7 @@ fn completed_world_state_is_opaque_auxiliary_with_truthful_ordinals() {
 }
 
 #[test]
-fn completed_world_state_rejects_wrong_shapes_and_late_failures_atomically() {
+fn completed_world_state_of_another_shape_is_left_out() {
     each(|source| {
         let good = world_state(
             true,
@@ -127,30 +127,23 @@ fn completed_world_state_rejects_wrong_shapes_and_late_failures_atomically() {
             .into_iter()
             .map(|bad| (bad, false))
             .chain(unknown.into_iter().map(|bad| (bad, true)));
-        for (bad, quarantines) in cases {
-            // A wrong world-state shape fails the source; a record whose
-            // discriminator is unknown is quarantined by itself. Neither is
-            // ever projected.
+        for (bad, unknown) in cases {
+            // A wrong world-state shape is damage; a record whose
+            // discriminator is unknown is not. Neither is ever projected.
             let label = bad.to_string();
-            match acquire(
-                source,
-                &[meta(), good.clone(), completed("UserMessage", "u"), bad],
-            ) {
-                Err(error) => {
-                    assert!(!quarantines, "{label}: {}", error.code());
-                    assert!(!format!("{error:?} {error}").contains("PRIVATE-WORLD"));
-                }
-                Ok(batch) => {
-                    assert!(quarantines, "{label}");
-                    assert_eq!(batch.observations.len(), 1);
-                    assert_eq!(batch.quarantined.len(), 1);
-                    assert_eq!(batch.quarantined[0].code, "unknown_discriminator");
-                    assert!(
-                        !format!("{:?} {:?}", batch.observations, batch.quarantined)
-                            .contains("PRIVATE-WORLD")
-                    );
-                }
+            let records = [meta(), good.clone(), completed("UserMessage", "u"), bad];
+            let batch = acquire(source, &records).unwrap();
+            assert_eq!(batch.observations.len(), 1, "{label}");
+            assert_eq!(batch.quarantined.len(), 1, "{label}");
+            if unknown {
+                assert_eq!(batch.quarantined[0].code, "unknown_discriminator");
+            } else {
+                assert_eq!(damage(&batch), [(3, UNREADABLE_RECORD)], "{label}");
             }
+            assert!(
+                !format!("{:?} {:?}", batch.observations, batch.quarantined)
+                    .contains("PRIVATE-WORLD")
+            );
         }
         let mut ordinal = vec![meta(), good.clone(), completed("UserMessage", "u")];
         for (index, value) in ordinal.iter_mut().enumerate() {
@@ -159,7 +152,12 @@ fn completed_world_state_rejects_wrong_shapes_and_late_failures_atomically() {
         for coordinate in [0, 3] {
             let mut bad = ordinal.clone();
             bad[1]["ordinal"] = json!(coordinate);
-            assert!(acquire(source, &bad).is_err());
+            let batch = acquire(source, &bad).unwrap();
+            assert_eq!(
+                damage(&batch),
+                [(1, UNUSABLE_RECORD_ID), (2, UNUSABLE_RECORD_ID)]
+            );
+            assert_eq!(batch.observations.len(), 1);
         }
         for key in ["history_base", "subagent_history_start_ordinal"] {
             let mut bad = ordinal.clone();

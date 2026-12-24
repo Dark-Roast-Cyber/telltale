@@ -54,8 +54,9 @@ pub use accounting::{
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 use containment::{
-    COLLIDING_NAMES, INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNUSABLE_CALL_ID,
-    UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, UNUSABLE_TOOL_NAME,
+    COLLIDING_NAMES, INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNREADABLE_RECORD, UNUSABLE_CALL_ID,
+    UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA,
+    UNUSABLE_TOOL_NAME,
 };
 pub(crate) use containment::{
     Containment, SessionClaim, first_stated_text, stated_session, stated_text,
@@ -140,8 +141,13 @@ pub struct QuarantinedUnit {
     /// `colliding_names` (names in its arguments or result that are one once
     /// Unicode-normalized; the values are listed under that name),
     /// `unusable_record_id` and `unusable_session_metadata` (an agent, model or
-    /// provider). `missing_session_id` (the unit states no session) and
-    /// `invalid_tool_request` (a call without a name and arguments) exclude it.
+    /// provider) and `unusable_content` (a content part, text or state that
+    /// cannot be read). `missing_session_id` (the unit states no session) and
+    /// `unreadable_record` (it is no JSON object, or of a shape its harness
+    /// does not write) exclude it. `invalid_tool_request` (a call without a
+    /// name and arguments) excludes that call. Of a unit listed as
+    /// `unbounded_value` or for an unknown content part, the calls, results and
+    /// text that map by themselves are evaluated.
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -162,6 +168,17 @@ impl QuarantinedUnit {
                 | UNUSABLE_SESSION_METADATA
                 | UNUSABLE_RECORD_ID
                 | UNUSABLE_SESSION_ID
+                | UNREADABLE_RECORD
+                | UNUSABLE_CONTENT
+        )
+    }
+
+    /// Whether damage ([`Self::is_damage`]) left some of what the unit says
+    /// unread, or all of it, and not only an id or the like.
+    pub fn is_unread(&self) -> bool {
+        matches!(
+            self.code,
+            MISSING_SESSION_ID | INVALID_TOOL_REQUEST | UNREADABLE_RECORD | UNUSABLE_CONTENT
         )
     }
 }
@@ -275,7 +292,8 @@ impl CanonicalCollector {
 #[derive(Debug)]
 pub(crate) struct RecordProjection {
     pub(crate) observations: Vec<CanonicalObservationV2>,
-    /// Records left out by themselves; every other record was still mapped.
+    /// Records left out by themselves, wholly or in part; every other record
+    /// was still mapped.
     pub(crate) quarantined: Vec<QuarantinedRecord>,
     /// Records mapped with over-bound tool values replaced; never quarantined.
     pub(crate) bounded: Vec<BoundedRecord>,
@@ -284,17 +302,38 @@ pub(crate) struct RecordProjection {
     pub(crate) contained: Option<CanonicalError>,
 }
 
-/// Coordinates of a record excluded from projection, never its content.
+/// How much of a record has to map.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reading {
+    /// The whole record, or none of it.
+    Whole,
+    /// Each part that maps by itself, after the whole record did not: a call or
+    /// result is not lost with the message it is in, nor with another one.
+    Parts,
+}
+
+/// The texts of a message that is read in parts, as one text.
+pub(crate) fn readable_text<'a>(
+    texts: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<String> {
+    let texts = texts.into_iter().flatten().collect::<Vec<_>>();
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+/// Coordinates of a record that did not map as a whole, never its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuarantinedRecord {
     pub(crate) source_sequence: u64,
     pub(crate) code: &'static str,
     pub(crate) bound: Option<CanonicalBoundContext>,
+    /// The parts of the record that map by themselves were projected.
+    pub(crate) partial: bool,
 }
 
 /// Maps records one at a time. The adapter owns the mapping of a record and
-/// which failures quarantine it (`quarantine_code`); any other failure, and
-/// the source-wide retained budget, fails the source.
+/// under which code a failure quarantines it (`quarantine_code`); any other
+/// failure of its mapping is damage. A missing owner in a file with one, and the
+/// source-wide retained budget, fail the source.
 pub(crate) struct RecordProjector {
     observations: CanonicalCollector,
     quarantined: Vec<QuarantinedRecord>,
@@ -337,46 +376,63 @@ impl RecordProjector {
         }
     }
 
-    /// Projects one record into its own collector and returns whether it was
-    /// mapped rather than quarantined.
+    /// Projects one record into its own collector, in parts where the whole
+    /// does not map, and returns whether it mapped as a whole.
     pub(crate) fn record(
         &mut self,
         source_sequence: u64,
-        project: impl FnOnce(&mut CanonicalCollector) -> Result<(), CanonicalError>,
+        project: impl Fn(Reading, &mut CanonicalCollector) -> Result<(), CanonicalError>,
     ) -> Result<bool, CanonicalError> {
         let mut unit = CanonicalCollector::default();
-        match project(&mut unit) {
-            Ok(()) => {
-                let unit = unit.finish();
-                self.bounded.extend(bounded_records(source_sequence, &unit));
-                for observation in unit {
-                    self.observations.push(observation)?;
-                }
-                Ok(true)
+        let Err(error) = project(Reading::Whole, &mut unit) else {
+            self.retain(source_sequence, unit)?;
+            return Ok(true);
+        };
+        let Some(mut code) = (self.quarantine_code)(&error).or_else(|| self.contain(&error)) else {
+            return Err(error);
+        };
+        let mut parts = CanonicalCollector::default();
+        let partial = !self.strict
+            && project(Reading::Parts, &mut parts).is_ok()
+            && !parts.observations.is_empty();
+        if partial {
+            self.retain(source_sequence, parts)?;
+            if code == UNREADABLE_RECORD {
+                code = UNUSABLE_CONTENT;
             }
-            Err(error) => match (self.quarantine_code)(&error).or_else(|| self.contain(&error)) {
-                Some(code) => {
-                    self.quarantined.push(QuarantinedRecord {
-                        source_sequence,
-                        code,
-                        bound: match &error {
-                            CanonicalError::Observation(error) => error.bound_context(),
-                            CanonicalError::Mapping { .. } => None,
-                        },
-                    });
-                    Ok(false)
-                }
-                None => Err(error),
-            },
         }
+        self.quarantined.push(QuarantinedRecord {
+            source_sequence,
+            code,
+            bound: match &error {
+                CanonicalError::Observation(error) => error.bound_context(),
+                CanonicalError::Mapping { .. } => None,
+            },
+            partial,
+        });
+        Ok(false)
     }
 
-    /// The code of a failure that excludes only its own record.
+    fn retain(
+        &mut self,
+        source_sequence: u64,
+        unit: CanonicalCollector,
+    ) -> Result<(), CanonicalError> {
+        let unit = unit.finish();
+        self.bounded.extend(bounded_records(source_sequence, &unit));
+        for observation in unit {
+            self.observations.push(observation)?;
+        }
+        Ok(())
+    }
+
+    /// The code of a failure that is its own record's only.
     fn contain(&mut self, error: &CanonicalError) -> Option<&'static str> {
-        let code = (!self.strict)
-            .then(|| containment::excluding_code(error))
-            .flatten()
-            .filter(|code| !self.owned_by_file || *code != containment::MISSING_SESSION_ID)?;
+        if self.strict {
+            return None;
+        }
+        let code = Some(containment::excluding_code(error))
+            .filter(|code| !self.owned_by_file || *code != MISSING_SESSION_ID)?;
         self.contained.get_or_insert_with(|| error.clone());
         Some(code)
     }
@@ -1044,7 +1100,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 accounting,
-                EnvelopeReader::new(adapter, source),
+                EnvelopeReader::new(adapter),
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_envelope_records(records, &canonical)
@@ -1057,7 +1113,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 accounting,
-                PiReader::new(source),
+                PiReader::new(),
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_pi_native_records(records, &canonical)
@@ -1088,13 +1144,21 @@ fn acquire_source_impl(
             (acquired, source_scale)
         }
         ClientId::Copilot => {
-            let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
-                .map_err(|error| map_source_read(error, access))?;
+            let mut events = Vec::new();
+            let mut undecoded = std::collections::BTreeSet::new();
+            let bytes = crate::source_read::each_jsonl_value(source, access, false, |event| {
+                if event.is_none() {
+                    undecoded.insert(events.len());
+                }
+                events.push(event.unwrap_or_default());
+            })
+            .map_err(|error| map_source_read(error, access))?;
             let source_scale = SourceScale::for_source_bytes(bytes);
             let mut accounting = accounting();
             let mut quarantined = Vec::new();
             let observations = session_events::project(
                 &events,
+                &undecoded,
                 &options.observed_at,
                 source_scale,
                 &mut accounting,

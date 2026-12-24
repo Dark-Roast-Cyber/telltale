@@ -301,11 +301,12 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
             std::fs::write(&source.path, format!("{prefix}\n{record}\n")).unwrap();
             acquire_source(&source, options())
         };
-        // A late bound failure quarantines that record alone; the valid
-        // message before it is still acquired and the source is partial.
-        let quarantined = |record: Value| {
+        // A late bound failure is that record's alone; the valid message before
+        // it is still acquired and the source is partial. Of the record itself
+        // `kept` observations are.
+        let quarantined = |record: Value, kept: usize| {
             let batch = acquire(record).expect("record quarantine");
-            assert_eq!(batch.observations.len(), 1);
+            assert_eq!(batch.observations.len(), 1 + kept);
             assert_eq!(batch.quarantined.len(), 1);
             assert_eq!(batch.quarantined[0].code, "unbounded_value");
             assert_eq!(batch.quarantined[0].source_sequence, 1);
@@ -380,33 +381,44 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 }
             }
         }
-        for (record, category, dimension) in [
+        for (record, dimension, kept) in [
             (
                 json!({"type":"assistant", "session_id":"synthetic", "content":vec![json!({"type":"text", "text":"x".repeat(4096)});64]}),
-                CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::EncodedBytes,
+                0,
             ),
             // Text-only parts past the part limit become one text part; a
-            // message with any other part keeps the limit.
+            // message with any other part keeps the limit, and past it its
+            // text and its calls are evaluated apart.
             (
                 json!({"type":"assistant", "session_id":"synthetic", "content":([vec![json!({"type":"text", "text":"ok"});64], vec![json!({"type":"tool_use", "name":"exec", "input":{}})]].concat())}),
-                CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::ArrayItems,
-            ),
-            // A command the record holds itself has the room of an argument.
-            (
-                json!({"type":"tool_call", "session_id":"synthetic", "name":"exec", "arguments":{}, "command":"x".repeat(4097)}),
-                CanonicalFieldCategory::CommandText,
-                BoundDimension::StringBytes,
+                2,
             ),
         ] {
             assert_eq!(
-                quarantined(record),
+                quarantined(record, kept),
                 Some(CanonicalBoundContext {
-                    category,
+                    category: CanonicalFieldCategory::MessageContentParts,
                     dimension
                 })
             );
+        }
+        // A command the record holds itself has the room of an argument,
+        // whatever arguments stand beside it.
+        let command = "x".repeat(4097);
+        for arguments in [
+            Value::Null,
+            json!({}),
+            json!({"cwd":"/synthetic"}),
+            json!({"command":"y"}),
+            json!("y"),
+        ] {
+            let record = json!({"type":"tool_call", "session_id":"synthetic", "name":"exec", "arguments":arguments, "command":command});
+            let batch = acquire(record).unwrap();
+            assert!(batch.quarantined.is_empty(), "{arguments}");
+            let text = batch.observations[1].facets()["command.text"].value();
+            assert_eq!(text, &JsonValue::string(&command), "{arguments}");
         }
         // A value of a tool part never costs a message its text: the part
         // refers to the call, which replaces and reports the value if it is
@@ -459,7 +471,8 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
         );
         assert_eq!(
             quarantined(
-                json!({"type":"user", "session_id":"synthetic", "content":"e\u{301}".repeat(87_382)})
+                json!({"type":"user", "session_id":"synthetic", "content":"e\u{301}".repeat(87_382)}),
+                0
             ),
             Some(CanonicalBoundContext {
                 category: CanonicalFieldCategory::MessageContent,

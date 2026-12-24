@@ -276,7 +276,8 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             "canonical_duplicate_observation",
         ),
         (
-            vec![message("scoped", Some("s")), message("unscoped", None)],
+            // No message states a session, so none can be reported.
+            vec![message("unscoped", None), message("other", None)],
             FailureStage::Projection,
             "event3_projection_failed",
         ),

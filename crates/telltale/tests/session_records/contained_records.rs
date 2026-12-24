@@ -9,7 +9,7 @@ use telltale_core::{SourceCoverage, SourceScan};
 
 /// Three calls, each a download that is executed: before the changed record, in
 /// it and after it.
-fn attacked() -> Vec<Stored> {
+pub(super) fn attacked() -> Vec<Stored> {
     let call = |n: usize| json!({"command":format!("echo {n}; {DOWNLOAD}")});
     stores("synthetic prompt", &[call(0), call(1), call(2)])
 }
@@ -36,7 +36,7 @@ fn unsafe_ids() -> Vec<(&'static str, Option<Value>)> {
 }
 
 /// Gives every JSON record of the store to `edit` with its position.
-fn edit(store: &Stored, mut edit: impl FnMut(usize, &mut Value)) {
+pub(super) fn edit(store: &Stored, mut edit: impl FnMut(usize, &mut Value)) {
     let path = &store.source.path;
     if store.session.is_none() {
         let mut lines: Vec<Value> = fs::read_to_string(path)
@@ -112,7 +112,7 @@ fn change_call(value: &mut Value, field: &str, to: &Option<Value>) -> usize {
 
 /// The sessions detections are reported in. Every event is a valid Event 3.0
 /// record, and every action a valid action record.
-fn detected_sessions(label: &str, scan: &SourceScan) -> Vec<String> {
+pub(super) fn detected_sessions(label: &str, scan: &SourceScan) -> Vec<String> {
     for record in scan.action_records_v2() {
         record
             .validate()
@@ -134,7 +134,7 @@ fn detected_sessions(label: &str, scan: &SourceScan) -> Vec<String> {
 
 /// The source is read, with `codes` reported, and partial exactly when there
 /// are any.
-fn assert_contained(label: &str, scan: &SourceScan, codes: &[&str]) {
+pub(super) fn assert_contained(label: &str, scan: &SourceScan, codes: &[&str]) {
     assert!(scan.failure().is_none(), "{label}: {:?}", scan.failure());
     let found: Vec<_> = scan.quarantined().iter().map(|unit| unit.code).collect();
     assert_eq!(found, codes, "{label}");

@@ -1,4 +1,7 @@
 use super::each;
+use crate::acquisition::containment::{
+    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, UNUSABLE_TOOL_NAME, damage,
+};
 use crate::acquisition::{
     AcquisitionBatch, AcquisitionOptions, AcquisitionProgress, acquire_source,
 };

@@ -21,6 +21,12 @@ use super::{AcquisitionError, CanonicalError};
 pub(crate) const UNUSABLE_SESSION_ID: &str = "unusable_session_id";
 /// The record states no session, so nothing in it can be reported.
 pub(crate) const MISSING_SESSION_ID: &str = "missing_session_id";
+/// Nothing of the record is evaluated: it does not decode, or it is of a kind,
+/// a role or a shape its harness does not write.
+pub(crate) const UNREADABLE_RECORD: &str = "unreadable_record";
+/// The record is evaluated without the text or the field that is of a shape
+/// its harness does not write.
+pub(crate) const UNUSABLE_CONTENT: &str = "unusable_content";
 /// A call with neither a tool name nor arguments.
 pub(crate) const INVALID_TOOL_REQUEST: &str = "invalid_tool_request";
 /// A call or result has no usable call id: it is linked to nothing.
@@ -159,6 +165,24 @@ impl Containment {
         }
         self.note(UNUSABLE_SESSION_METADATA);
         Ok(())
+    }
+
+    /// The ids of a record are not usable, or say different things.
+    pub(crate) fn unusable_record(&mut self) {
+        self.note(UNUSABLE_RECORD_ID);
+    }
+
+    /// A field is of a shape its harness does not write.
+    pub(crate) fn unusable_content(&mut self) {
+        self.note(UNUSABLE_CONTENT);
+    }
+
+    /// The value of a field, or none where reading it failed.
+    pub(crate) fn field<T, E>(&mut self, read: Result<Option<T>, E>) -> Option<T> {
+        read.unwrap_or_else(|_| {
+            self.unusable_content();
+            None
+        })
     }
 
     /// The id of a call or result that its format always writes.
@@ -353,17 +377,30 @@ fn is_tool_name(name: &str) -> bool {
         })
 }
 
-/// The code of a failure that leaves out its whole record, but no other: it
-/// states no session, or it holds a call of which nothing is left to evaluate.
-pub(super) fn excluding_code(error: &CanonicalError) -> Option<&'static str> {
+/// The code of a record that failed to map, whose failure is no other's.
+pub(super) fn excluding_code(error: &CanonicalError) -> &'static str {
     match error {
-        CanonicalError::Mapping { code, .. } => [MISSING_SESSION_ID, INVALID_TOOL_REQUEST]
-            .into_iter()
-            .find(|known| known == code),
-        CanonicalError::Observation(error) => {
-            (error.code() == "replay_unverifiable").then_some(MISSING_SESSION_ID)
+        CanonicalError::Mapping {
+            code: INVALID_TOOL_REQUEST,
+            ..
+        } => INVALID_TOOL_REQUEST,
+        CanonicalError::Observation(error) if error.code() == "replay_unverifiable" => {
+            MISSING_SESSION_ID
         }
+        _ => UNREADABLE_RECORD,
     }
+}
+
+/// Where a source is damaged and how it is reported, for tests: each unit
+/// once, in source order, and without the content that tests call private.
+#[cfg(test)]
+pub(crate) fn damage(batch: &super::AcquisitionBatch) -> Vec<(u64, &'static str)> {
+    let units = &batch.quarantined;
+    assert!(units.iter().all(super::QuarantinedUnit::is_damage));
+    assert!(units.is_sorted_by(|a, b| a.source_sequence < b.source_sequence));
+    assert!(!format!("{units:?}").contains("PRIVATE"));
+    let place = |unit: &super::QuarantinedUnit| (unit.source_sequence, unit.code);
+    units.iter().map(place).collect()
 }
 
 #[cfg(test)]

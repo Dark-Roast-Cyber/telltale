@@ -177,7 +177,7 @@ fn completed_file_change_preserves_native_patch_status_identity_and_accounting()
 }
 
 #[test]
-fn completed_file_change_rejects_malformed_and_preserves_neighbor_quarantine() {
+fn completed_file_change_of_another_shape_keeps_what_is_readable() {
     each(|source| {
         let good = file_change(json!({"/synthetic/a":{"type":"add","content":"ok"}}));
         let mut invalid = Vec::new();
@@ -221,10 +221,13 @@ fn completed_file_change_rejects_malformed_and_preserves_neighbor_quarantine() {
         conflict["payload"]["item"]["thread_id"] = json!("conflict");
         invalid.push(conflict);
         for bad in invalid {
-            let error = acquire(source, &[meta(), good.clone(), bad])
-                .err()
-                .expect("atomic malformed rejection");
-            assert!(!format!("{error:?} {error}").contains("/synthetic"));
+            let batch = acquire(source, &[meta(), good.clone(), bad.clone()]).unwrap();
+            assert!(!format!("{:?}", batch.quarantined).contains("/synthetic"));
+            let [(2, code)] = damage(&batch)[..] else {
+                panic!("{bad}");
+            };
+            let kept = batch.observations.len() - 1;
+            assert_eq!(kept, usize::from(code == UNUSABLE_CONTENT), "{bad}");
         }
         let mut foreign = good.clone();
         foreign["payload"]["thread_id"] = json!("foreign");

@@ -245,25 +245,83 @@ fn malformed_or_unsupported_subagent_history_boundaries_fail_the_source() {
         let mut own = child_history();
         own.push(json!({"type":"session_meta","payload":{"id":"thread-child","subagent_history_start_ordinal":1}}));
         invalid.push(subagent_rollout(json!(start), inherited.clone(), own));
-        // An inherited unit is still a typed rollout record.
-        for bad in [json!({}), json!({"type":7})] {
-            let mut prefix = inherited.clone();
-            prefix[2] = bad;
-            invalid.push(subagent_rollout(json!(start), prefix, child_history()));
+        // A wrong ordinal inside the prefix leaves open which records are the
+        // parent's, also one that would end or prolong it.
+        for index in 1..start {
+            for ordinal in [
+                json!(null),
+                json!(0),
+                json!(index + 1),
+                json!(start),
+                json!(start + 1),
+                json!(u64::MAX),
+                json!("1"),
+            ] {
+                let mut bad = subagent_rollout(json!(start), inherited.clone(), child_history());
+                bad[index as usize]["ordinal"] = ordinal;
+                invalid.push(bad);
+            }
         }
-        // Child-owned coordinates keep their checks after the boundary.
-        let mut own = child_history();
-        own[1]["payload"]["thread_id"] = json!("thread-root");
-        invalid.push(subagent_rollout(json!(start), inherited.clone(), own));
-        let mut gap = subagent_rollout(json!(start), inherited, child_history());
-        gap.last_mut().unwrap()["ordinal"] = json!(99);
-        invalid.push(gap);
         for values in invalid {
             let error = acquire(source, &values)
                 .err()
                 .unwrap_or_else(|| panic!("must fail: {}", values[0]["payload"]));
             assert!(!format!("{error:?} {error}").contains("PRIVATE"));
         }
+    });
+}
+
+#[test]
+fn a_damaged_record_moves_nothing_between_a_parent_and_its_child() {
+    each(|source| {
+        let inherited = parent_context();
+        let start = 1 + inherited.len() as u64;
+        let rollout = || subagent_rollout(json!(start), inherited.clone(), child_history());
+        let whole = acquire(source, &rollout()).unwrap();
+        let foreign = |batch: &AcquisitionBatch| {
+            let units = batch.quarantined.iter();
+            units
+                .filter(|unit| unit.code == "foreign_thread_item")
+                .count() as u64
+        };
+        let evidence = |batch: &AcquisitionBatch| {
+            let evidence = batch.observations.iter();
+            evidence
+                .map(|o| (o.observation_id().to_owned(), format!("{o:?}")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(foreign(&whole), start - 1);
+        // An inherited unit that is no typed record stays one of the prefix.
+        for (index, bad) in [(1, json!({})), (3, json!({"type":7}))] {
+            let mut values = rollout();
+            values[index] = bad;
+            values[index]["ordinal"] = json!(index);
+            let batch = acquire(source, &values).unwrap();
+            assert_eq!(foreign(&batch), start - 2);
+            assert_eq!(evidence(&batch), evidence(&whole));
+            assert!(batch.quarantined[index - 1].is_damage());
+        }
+        // After the prefix every record is the child's, whatever ordinal it
+        // claims, one of the prefix included.
+        for index in start as usize..rollout().len() {
+            for ordinal in [json!(null), json!(1), json!(99), json!(u64::MAX)] {
+                let mut values = rollout();
+                values[index]["ordinal"] = ordinal;
+                let batch = acquire(source, &values).unwrap();
+                assert_eq!(foreign(&batch), start - 1);
+                assert_eq!(evidence(&batch), evidence(&whole));
+                assert!(batch.quarantined.iter().any(|unit| unit.is_damage()));
+            }
+        }
+        // One that names the parent is not evaluated as the child's.
+        let mut values = rollout();
+        let message = values
+            .iter()
+            .rposition(|value| value["payload"]["type"] == "message")
+            .unwrap();
+        values[message]["payload"]["thread_id"] = json!("thread-root");
+        let batch = acquire(source, &values).unwrap();
+        assert_eq!(batch.observations.len(), whole.observations.len() - 1);
     });
 }
 
@@ -369,14 +427,11 @@ fn inter_agent_response_items_stay_unit_quarantined_not_legacy_events() {
                 assert!(native[2].contribution_strings.is_empty());
             }
         }
-        // An exact wrapper is required: a nested payload is still integrity drift.
+        // An exact wrapper is required: a nested payload is damage.
         let nested = json!({"type":"response_item","payload":{"type":"agent_message","payload":{"type":"agent_message","message":"PRIVATE"}}});
-        let error = acquire(
-            source,
-            &[meta(json!({})), user("supported neighbor"), nested],
-        )
-        .err()
-        .expect("nested wrapper must fail the source");
-        assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+        let records = [meta(json!({})), user("supported neighbor"), nested];
+        let batch = acquire(source, &records).unwrap();
+        assert_eq!(damage(&batch), [(2, UNREADABLE_RECORD)]);
+        assert_eq!(batch.observations.len(), 1);
     });
 }

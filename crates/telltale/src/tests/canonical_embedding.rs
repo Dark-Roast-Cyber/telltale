@@ -654,32 +654,19 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
         BaselineReplacement::NoReplacement
     );
 
-    use telltale_sources::acquisition::AcquisitionError;
-    for (invalid, expected) in [
-        (
-            serde_json::json!({"type":"future_record","sessionId":"synthetic","model":123}),
-            AcquisitionError::InvalidAttestation,
-        ),
-        (
-            serde_json::json!({"type":"future_record","sessionId":"synthetic","message":{"sessionId":"different"}}),
-            AcquisitionError::ConflictingSessionOwnership,
-        ),
-        (
-            serde_json::json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":[null]}}),
-            AcquisitionError::SourceRead,
-        ),
-    ] {
-        std::fs::write(&source.path, format!("{prefix}\n{invalid}\n")).unwrap();
-        let failed = pipeline
-            .scan_canonical_sources(std::slice::from_ref(&source), clock())
-            .unwrap();
-        let failed = failed[0].1.as_ref().err().expect(
-            "malformed envelopes and integrity failures are atomic, not NoReplacement success",
-        );
-        assert_eq!(failed.stage, canonical_runtime::FailureStage::Acquisition);
-        assert_eq!(failed.acquisition, Some(expected));
-        assert_eq!(failed.progress, AcquisitionProgress::None);
-    }
+    // A record that names two sessions fails its source whole.
+    let invalid = serde_json::json!({"type":"future_record","sessionId":"synthetic","message":{"sessionId":"different"}});
+    std::fs::write(&source.path, format!("{prefix}\n{invalid}\n")).unwrap();
+    let failed = pipeline
+        .scan_canonical_sources(std::slice::from_ref(&source), clock())
+        .unwrap();
+    let failed = failed[0].1.as_ref().err().unwrap();
+    assert_eq!(failed.stage, canonical_runtime::FailureStage::Acquisition);
+    assert_eq!(
+        failed.acquisition,
+        Some(telltale_sources::acquisition::AcquisitionError::ConflictingSessionOwnership)
+    );
+    assert_eq!(failed.progress, AcquisitionProgress::None);
 }
 
 #[test]

@@ -221,11 +221,11 @@ fn codex_instruction_roles_preserve_order_identity_and_other_accounting() {
                 assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
                 continue;
             }
-            let error = acquire_source(&source, options())
-                .err()
-                .expect("source-atomic rejection");
-            assert_eq!(error.code(), code);
-            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+            // Any other failure is the record's as well, and damage.
+            let batch = acquire_source(&source, options()).unwrap();
+            let [(_, "unreadable_record")] = damage(&batch)[..] else {
+                panic!("{code}")
+            };
         }
     }
     assert!(

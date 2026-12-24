@@ -92,7 +92,13 @@ fn completed_command_terminal_structured_and_not_invocation() {
         let mut bad = completed("CommandExecution", "call-a");
         bad["payload"]["item"]["command"] = json!(["echo"]);
         bad["payload"]["item"]["status"] = json!("in_progress");
-        assert!(acquire(source, &[meta(), bad]).is_err());
+        // A status that is none of a completed command is not one of success.
+        let batch = acquire(source, &[meta(), bad]).unwrap();
+        assert_eq!(damage(&batch), [(1, UNUSABLE_CONTENT)]);
+        let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(tool.reported_status(), Some(ToolStatus::Unknown));
     });
 }
 
@@ -205,19 +211,25 @@ fn completed_tool_bounds_missing_values_and_separate_stages() {
             // No command text is rendered from an argv with replaced words.
             assert!(!batch.observations[1].facets().contains_key("command.text"));
         }
-        for argv in [json!("echo joined"), json!([42])] {
-            assert!(
-                acquire(
-                    source,
-                    &[meta(), completed("AgentMessage", "valid"), command(argv)]
-                )
-                .is_err()
-            );
+        // What is readable of a command of another shape is still one.
+        for (argv, text) in [
+            (json!("echo joined"), Some("echo joined")),
+            (json!(["echo", 42, "a b"]), Some("echo 'a b'")),
+            (json!([42]), None),
+            (Value::Null, None),
+        ] {
+            let batch = acquire(source, &[meta(), command(argv)]).unwrap();
+            assert_eq!(damage(&batch), [(1, UNUSABLE_CONTENT)]);
+            let facet = batch.observations[0].facets().get("command.text");
+            let text = text.map(JsonValue::string);
+            assert_eq!(facet.map(|facet| facet.value()), text.as_ref());
         }
-        for key in ["exit_code", "aggregated_output"] {
+        for key in ["exit_code", "aggregated_output", "status", "cwd"] {
             let mut bad = command(json!(["echo"]));
             bad["payload"]["item"][key] = json!({"bad":"PRIVATE"});
-            assert!(acquire(source, &[meta(), bad]).is_err());
+            let batch = acquire(source, &[meta(), bad]).unwrap();
+            assert_eq!(damage(&batch), [(1, UNUSABLE_CONTENT)], "{key}");
+            assert!(batch.observations[0].facets().contains_key("command.text"));
         }
         let request = json!({"type":"response_item","payload":{"type":"function_call","id":"response-not-call","call_id":"call-a","name":"exec","arguments":{"command":"printf synthetic"}}});
         let returned = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-a","output":"synthetic"}});
@@ -650,7 +662,7 @@ fn completed_mcp_call_text_keeps_the_result_budget_and_is_replaced_past_it() {
 }
 
 #[test]
-fn completed_mcp_call_of_another_shape_fails_the_source_without_content() {
+fn completed_mcp_call_of_another_shape_keeps_what_is_readable() {
     each(|source| {
         let mut invalid = Vec::new();
         for (key, bad) in [
@@ -684,10 +696,21 @@ fn completed_mcp_call_of_another_shape_fails_the_source_without_content() {
             invalid.push(v);
         }
         for bad in invalid {
-            let error = acquire(source, &[meta(), bad])
-                .err()
-                .expect("malformed completed MCP call fails the source");
-            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+            let item = &bad["payload"]["item"];
+            let named = item["server"] == "srv" && item["tool"] == "tool";
+            let batch = acquire(source, &[meta(), bad.clone()]).unwrap();
+            let code = if named {
+                UNUSABLE_CONTENT
+            } else {
+                UNUSABLE_TOOL_NAME
+            };
+            assert_eq!(damage(&batch), [(1, code)], "{bad}");
+            let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+                panic!("tool")
+            };
+            assert_eq!(tool.name(), named.then_some("mcp__srv__tool"));
+            assert_eq!(tool.arguments().is_some(), item.get("arguments").is_some());
+            assert!(tool.result().is_some());
         }
     });
 }

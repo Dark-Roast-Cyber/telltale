@@ -3,7 +3,7 @@ use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 
 #[test]
-fn malformed_jsonl_is_a_json_read_error() {
+fn a_source_of_no_decodable_line_is_a_read_error() {
     let source = Source {
         client: ClientId::Codex,
         kind: SourceKind::Jsonl,
@@ -13,7 +13,7 @@ fn malformed_jsonl_is_a_json_read_error() {
         ),
     };
     let error = super::native::extract_codex_native_records(&source).expect_err("malformed");
-    assert!(matches!(error, SourceReadError::Json(_)));
+    assert!(matches!(error, SourceReadError::SchemaDrift { .. }));
 }
 
 #[test]

@@ -13,7 +13,9 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::CanonicalFieldCategory;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{
+    CanonicalError, Reading, RecordProjection, RecordProjector, mapping, readable_text,
+};
 use crate::tool_operation::{
     ResultText, ToolSpec, ValueBounds, build_fitted, declare, table, with_source_arguments,
     with_source_result,
@@ -82,10 +84,10 @@ impl ClaudeCanonicalOptions {
     }
 }
 
-/// Map each record on its own. A record whose type or content block this
-/// adapter does not know, or whose own values exceed a canonical bound, is
-/// quarantined so one record cannot blind the whole session. Integrity
-/// failures and the source-wide retained budget still fail the source.
+/// Map each record on its own. Of a record that does not map, the calls,
+/// results and text that map by themselves are kept, and it is quarantined, so
+/// one record cannot blind the whole session. Conflicting owners and the
+/// source-wide retained budget still fail the source.
 pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
@@ -93,8 +95,9 @@ pub(crate) fn project_claude_native_records(
     let mut projector = RecordProjector::new(options.retained_limit, quarantine_code)
         .strict(options.value_bounds == ValueBounds::Strict);
     for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
+        projector.record(record.source_sequence, |reading, unit| match reading {
+            Reading::Whole => project_record(record, options, unit),
+            Reading::Parts => project_parts(record, options, unit),
         })?;
     }
     projector.finish()
@@ -176,6 +179,15 @@ fn project_record(
 
     if blocks
         .iter()
+        .any(|block| matches!(block, ClaudeContentBlock::Untyped))
+    {
+        return Err(mapping(
+            "invalid_content_block",
+            "Claude content block has no type",
+        ));
+    }
+    if blocks
+        .iter()
         .any(|block| matches!(block, ClaudeContentBlock::Unknown))
     {
         return Err(mapping(
@@ -237,7 +249,9 @@ fn project_record(
                         emit_tool(record, options, block, &mut child_ordinal, observations)?;
                     }
                 }
-                ClaudeContentBlock::Ignored | ClaudeContentBlock::Unknown => unreachable!(),
+                ClaudeContentBlock::Ignored
+                | ClaudeContentBlock::Untyped
+                | ClaudeContentBlock::Unknown => unreachable!(),
             }
         }
         if message_required
@@ -246,6 +260,46 @@ fn project_record(
         {
             emit_message_body(record, options, body, &mut child_ordinal, observations)?;
         }
+    }
+    Ok(())
+}
+
+/// The calls and results of a record that map by themselves, and its readable
+/// text where the record tells whose it is.
+fn project_parts(
+    record: &ClaudeNativeRecord,
+    options: &ClaudeCanonicalOptions,
+    observations: &mut crate::acquisition::CanonicalCollector,
+) -> Result<(), CanonicalError> {
+    let blocks = record.blocks.as_deref().unwrap_or_default();
+    let mut child_ordinal = 0;
+    let text = readable_text(blocks.iter().map(|block| match block {
+        ClaudeContentBlock::Text { text } => text.as_deref(),
+        _ => None,
+    }));
+    if let (Ok(role), Some(_)) = (canonical_role(record), &text) {
+        let text = [ClaudeContentBlock::Text { text }];
+        let _ = emit_message(
+            record,
+            options,
+            role,
+            Some(&text),
+            &mut child_ordinal,
+            observations,
+        );
+    }
+    for block in blocks {
+        let mut block = block.clone();
+        match &mut block {
+            ClaudeContentBlock::ToolUse { .. } => {}
+            ClaudeContentBlock::ToolResult {
+                is_error,
+                is_error_present,
+                ..
+            } => *is_error_present = is_error.is_some(),
+            _ => continue,
+        }
+        let _ = emit_tool(record, options, &block, &mut child_ordinal, observations);
     }
     Ok(())
 }
@@ -347,10 +401,12 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalErro
                 JsonValue::object(fields)?,
             ))
         }
-        ClaudeContentBlock::Ignored | ClaudeContentBlock::Unknown => Err(mapping(
-            "unknown_content_block",
-            "Claude content block type is not supported",
-        )),
+        ClaudeContentBlock::Ignored | ClaudeContentBlock::Untyped | ClaudeContentBlock::Unknown => {
+            Err(mapping(
+                "unknown_content_block",
+                "Claude content block type is not supported",
+            ))
+        }
     }
 }
 

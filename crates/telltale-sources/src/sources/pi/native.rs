@@ -15,7 +15,6 @@ use crate::acquisition::{
 };
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
-use telltale_schema::source::Source;
 
 /// Entry types that carry session state, not conversation turns: they are
 /// counted and never projected as activity. `custom_message` (extension
@@ -56,6 +55,8 @@ pub(crate) enum PiContentBlock {
     /// Reasoning and image blocks carry no text or tool facts; projection
     /// drops them from the message instead of rejecting the entry.
     Ignored,
+    /// No object with a type.
+    Untyped,
     Unknown,
 }
 
@@ -80,6 +81,7 @@ pub(crate) struct PiBashExecution {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PiNativeRecord {
+    pub(crate) is_object: bool,
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
     pub(crate) source_sequence: u64,
     /// The entry's own `id`; the header's is the session ID.
@@ -109,31 +111,25 @@ pub(crate) struct PiNativeRecord {
 /// Reads the entries of one session file. The `session` headers name the
 /// session of every entry, before them too, so they are found first.
 #[derive(Clone)]
-pub(crate) struct PiReader<'a> {
-    source: &'a Source,
+pub(crate) struct PiReader {
     source_sequence: u64,
     /// The headers' session ID, or the first failure among them.
     ownership: Result<SessionClaim, AcquisitionError>,
-    /// Whether every value is an object, which is known before any is mapped.
-    objects: bool,
 }
 
-impl<'a> PiReader<'a> {
-    pub(crate) fn new(source: &'a Source) -> Self {
+impl PiReader {
+    pub(crate) fn new() -> Self {
         Self {
-            source,
             source_sequence: 0,
             ownership: Ok(SessionClaim::default()),
-            objects: true,
         }
     }
 }
 
-impl RecordReader for PiReader<'_> {
+impl RecordReader for PiReader {
     type Record = PiNativeRecord;
 
     fn observe(&mut self, value: &mut Value) {
-        self.objects &= value.is_object();
         if value.get("type").and_then(Value::as_str) == Some("session")
             && let Some(id) = value.get("id")
             && let Ok(claim) = &mut self.ownership
@@ -144,10 +140,7 @@ impl RecordReader for PiReader<'_> {
     }
 
     fn read(&mut self, value: &Value) -> Result<PiNativeRecord, SourceReadError> {
-        if !self.objects {
-            return Err(not_an_object(self.source));
-        }
-        let record = pi_native_record(self.source, value, &self.ownership, self.source_sequence)?;
+        let record = pi_native_record(value, &self.ownership, self.source_sequence);
         self.source_sequence += 1;
         Ok(record)
     }
@@ -164,11 +157,10 @@ impl RecordReader for PiReader<'_> {
 /// Entry `source_sequence` values start at `first_sequence`.
 #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
 pub(crate) fn pi_native_records(
-    source: &Source,
     values: Vec<Value>,
     owner: Option<&str>,
     first_sequence: u64,
-) -> Result<Vec<PiNativeRecord>, SourceReadError> {
+) -> Vec<PiNativeRecord> {
     let owner = owner.map(|owner| Value::String(owner.to_owned()));
     let headers = values
         .iter()
@@ -183,27 +175,15 @@ pub(crate) fn pi_native_records(
     values
         .into_iter()
         .zip(first_sequence..)
-        .map(|(value, sequence)| pi_native_record(source, &value, &ownership, sequence))
+        .map(|(value, sequence)| pi_native_record(&value, &ownership, sequence))
         .collect()
 }
 
-fn not_an_object(source: &Source) -> SourceReadError {
-    SourceReadError::SchemaDrift {
-        client: source.client,
-        source_id: source.source_id.clone(),
-        detail: "JSONL record envelope must be an object",
-    }
-}
-
 fn pi_native_record(
-    source: &Source,
     value: &Value,
     ownership: &Result<SessionClaim, AcquisitionError>,
     source_sequence: u64,
-) -> Result<PiNativeRecord, SourceReadError> {
-    if !value.is_object() {
-        return Err(not_an_object(source));
-    }
+) -> PiNativeRecord {
     let mut containment = Containment::default();
     if ownership.as_ref().is_ok_and(SessionClaim::is_marked) {
         containment.unusable_session();
@@ -224,17 +204,6 @@ fn pi_native_record(
         .and_then(Value::as_array);
     // Only mapped messages interpret this array as content blocks.
     // Metadata entries and injected-context roles remain opaque.
-    if source_blocks.is_some_and(|blocks| {
-        blocks
-            .iter()
-            .any(|block| block.get("type").and_then(Value::as_str).is_none())
-    }) {
-        return Err(SourceReadError::SchemaDrift {
-            client: source.client,
-            source_id: source.source_id.clone(),
-            detail: "Pi content block must be an object with a string type",
-        });
-    }
     let mut blocks =
         source_blocks.map(|blocks| blocks.iter().map(content_block).collect::<Vec<_>>());
     for block in blocks.iter_mut().flatten() {
@@ -306,7 +275,8 @@ fn pi_native_record(
         Err(error) => Err(*error),
     };
 
-    Ok(PiNativeRecord {
+    PiNativeRecord {
+        is_object: value.is_object(),
         attestation,
         contained: containment.code(),
         source_sequence,
@@ -324,7 +294,7 @@ fn pi_native_record(
         bash,
         contribution_strings,
         injected: None,
-    })
+    }
 }
 
 impl PiNativeRecord {
@@ -393,7 +363,7 @@ fn attestation(
 
 fn content_block(value: &Value) -> PiContentBlock {
     let Some(object) = value.as_object() else {
-        return PiContentBlock::Unknown;
+        return PiContentBlock::Untyped;
     };
     let string = |key: &str| {
         object
@@ -412,6 +382,7 @@ fn content_block(value: &Value) -> PiContentBlock {
             namespace: string("namespace"),
         },
         Some("thinking" | "image") => PiContentBlock::Ignored,
+        None => PiContentBlock::Untyped,
         _ => PiContentBlock::Unknown,
     }
 }

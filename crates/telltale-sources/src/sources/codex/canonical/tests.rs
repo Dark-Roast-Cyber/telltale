@@ -112,6 +112,7 @@ fn bound_error_debug_and_display_are_content_free() {
             source_sequence: 0,
             code: "unbounded_value",
             bound,
+            partial: false,
         }]
     );
     assert_eq!(
@@ -190,17 +191,19 @@ fn direct_source_session_id_is_used_without_filename_identity() {
 }
 
 #[test]
-fn unknown_message_role_fails_closed() {
+fn a_message_of_an_unknown_role_is_not_read_as_one() {
     let (_directory, source) = temp_source(
         "codex.sessions",
         SourceKind::Jsonl,
         r#"{"type":"message","role":"future_role","content":"Synthetic role marker."}"#,
     );
-    let error = project_codex_native_records(
+    let projection = project_codex_native_records(
         &super::super::native::extract_codex_native_records(&source).unwrap(),
         &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
     )
-    .expect_err("unknown role");
+    .unwrap();
+    assert!(projection.observations.is_empty());
+    let error = projection.contained.expect("unknown role");
     assert_eq!(error.code(), "unsupported_role");
     assert!(!error.to_string().contains("Synthetic role marker"));
 }

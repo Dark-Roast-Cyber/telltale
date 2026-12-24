@@ -14,7 +14,10 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::containment::UNUSABLE_RECORD_ID;
+use crate::acquisition::{
+    CanonicalError, Reading, RecordProjection, RecordProjector, mapping, readable_text,
+};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
@@ -46,8 +49,8 @@ impl CodexCanonicalOptions {
 /// Map each record on its own. A record whose type, completed item or content
 /// part this adapter does not map, or whose own values exceed a canonical
 /// bound, is quarantined so one record cannot blind the whole session.
-/// Integrity failures and the source-wide retained budget still fail the
-/// source.
+/// What of it maps by itself is kept. A missing owner and the source-wide
+/// retained budget still fail the source.
 pub(crate) fn project_codex_native_records(
     records: &[CodexNativeRecord],
     options: &CodexCanonicalOptions,
@@ -99,8 +102,9 @@ fn project_unit(
     options: &CodexCanonicalOptions,
     projector: &mut RecordProjector,
 ) -> Result<bool, CanonicalError> {
-    projector.record(record.source_sequence, |unit| {
-        project_record(record, options, unit)
+    projector.record(record.source_sequence, |reading, unit| match reading {
+        Reading::Whole => project_record(record, options, unit),
+        Reading::Parts => project_parts(record, options, unit),
     })
 }
 
@@ -141,7 +145,9 @@ fn project_record(
     if record.discriminator.as_deref().is_some_and(|kind| {
         !(is_known_codex_discriminator(kind)
             || is_known_canonical_discriminator(kind)
-            || kind == "plan" && record.completed.is_some())
+            // Only a completed item, one with ids of no use too.
+            || kind == "plan"
+                && (record.completed.is_some() || record.contained == Some(UNUSABLE_RECORD_ID)))
     }) {
         return Err(mapping(
             "unknown_discriminator",
@@ -289,6 +295,50 @@ fn project_record(
             "Codex record does not describe a supported message or tool",
         )),
     }
+}
+
+/// The calls and results of a record that map by themselves, and its readable
+/// text where the record tells whose it is.
+fn project_parts(
+    record: &CodexNativeRecord,
+    options: &CodexCanonicalOptions,
+    observations: &mut crate::acquisition::CanonicalCollector,
+) -> Result<(), CanonicalError> {
+    let Some(blocks) = record.blocks.as_deref().filter(|blocks| !blocks.is_empty()) else {
+        let mut record = record.clone();
+        record.tool.is_error_present = record.tool.is_error.is_some();
+        return project_record(&record, options, observations);
+    };
+    let mut child_ordinal = 0;
+    let text = readable_text(blocks.iter().map(|block| match block {
+        CodexContentBlock::Text { text } => text.as_deref(),
+        _ => None,
+    }));
+    if let (Ok(role), Some(_)) = (canonical_role(record), &text) {
+        let text = [CodexContentBlock::Text { text }];
+        let _ = emit_message(
+            record,
+            options,
+            role,
+            &text,
+            &mut child_ordinal,
+            observations,
+        );
+    }
+    for block in blocks {
+        if let Ok(Some((mut fields, stage))) = block_tool(block) {
+            fields.is_error_present = fields.is_error.is_some();
+            let _ = emit_tool(
+                record,
+                options,
+                fields,
+                stage,
+                &mut child_ordinal,
+                observations,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn is_known_canonical_discriminator(kind: &str) -> bool {
@@ -736,10 +786,9 @@ fn tool_observation(
         body = body.with_exit_code(exit_code);
         paths.push(("tool.exit_code", FactProvenance::Reported));
     }
-    if fields.completed_command
-        || fields.completed_mcp
-        || fields.completed_file_change && fields.status.is_some()
-    {
+    let completed =
+        fields.completed_command || fields.completed_mcp || fields.completed_file_change;
+    if completed && fields.status.is_some() {
         body = body.with_reported_status(match fields.status.as_deref() {
             Some("completed") => ToolStatus::Succeeded,
             Some("failed") => ToolStatus::Failed,
@@ -756,12 +805,13 @@ fn tool_observation(
         body = body.with_reported_status(ToolStatus::Failed);
         paths.push(("tool.reported_status", FactProvenance::Reported));
     } else if generic && (!has_explicit_body || !has_result && fields.is_error.is_none())
-        || fields.completed_search && !has_result
+        || (completed || fields.completed_search) && !has_result
     {
         // The source reports a state but not a success/failure fact. Unknown is
         // only a structural minimum for the Tool body; it is not execution
         // telemetry or an inferred completion status. A completed search with
         // no results is one: Codex completes the item for a failed search too.
+        // So is another item whose status is none that Codex writes.
         body = body.with_reported_status(ToolStatus::Unknown);
         paths.push(("tool.reported_status", FactProvenance::Parsed));
     }
@@ -805,13 +855,6 @@ fn tool_observation(
     if fields.completed_command {
         builder = builder
             .facet(
-                "tool.source_status",
-                SemanticFacet::new(JsonValue::string(
-                    fields.status.as_deref().expect("validated status"),
-                )),
-            )?
-            .fact_metadata("tool.source_status", FactMetadata::reported()?)
-            .facet(
                 "tool.output_fidelity",
                 SemanticFacet::new(JsonValue::string(
                     fields.output_fidelity.expect("native output fidelity"),
@@ -825,7 +868,7 @@ fn tool_observation(
         }
     }
 
-    if (fields.completed_file_change || hosted_search)
+    if (fields.completed_command || fields.completed_file_change || hosted_search)
         && let Some(status) = &fields.status
     {
         builder = builder
@@ -1006,8 +1049,9 @@ fn file_change_searchable_result(result: &JsonValue) -> Option<String> {
     };
     let mut text = String::new();
     for (path, change) in changes {
-        let JsonValue::String(kind) = &change["type"] else {
-            unreachable!("validated kind")
+        let kind = match change.get("type") {
+            Some(JsonValue::String(kind)) => kind,
+            _ => "change",
         };
         text.push_str("path\n");
         text.push_str(path);

@@ -246,10 +246,6 @@ fn a_wrong_value_in_a_naming_field_costs_at_most_its_own_record() {
             continue;
         };
         for (index, record) in records.values().iter().enumerate() {
-            // Completed items are still refused whole.
-            if record.pointer("/payload/type") == Some(&json!("item_completed")) {
-                continue;
-            }
             let owner = client.id == ClientId::Codex && index == 0;
             let mut pointers = Vec::new();
             field_pointers(record, "", &mut pointers);

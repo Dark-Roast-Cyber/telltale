@@ -62,6 +62,13 @@ impl Harness {
         )
     }
 
+    /// The failure of a source of which nothing can be read.
+    pub(crate) fn failure(self, source: &Source) -> CanonicalError {
+        let projection = self.try_project(source).unwrap();
+        assert!(projection.observations.is_empty());
+        projection.contained.expect("no record is readable")
+    }
+
     pub(crate) fn project(self, path: std::path::PathBuf) -> Vec<CanonicalObservationV2> {
         let projection = self
             .try_project(&self.source(path))
@@ -101,13 +108,13 @@ fn non_object_envelope_is_schema_drift() {
 }
 
 #[test]
-fn malformed_jsonl_is_a_json_read_error() {
+fn a_source_of_no_decodable_line_is_a_read_error() {
     for harness in HARNESSES {
         let source = harness.source(crate::test_fixture_path(
             "parser_maturity/non_discovered/malformed-known-parser.jsonl",
         ));
         let error = harness.extract(&source).err().expect("malformed");
-        assert!(matches!(error, SourceReadError::Json(_)));
+        assert!(matches!(error, SourceReadError::SchemaDrift { .. }));
     }
 }
 
@@ -321,9 +328,7 @@ fn unknown_canonical_inputs_fail_privately() {
     for harness in HARNESSES {
         let unknown =
             crate::test_fixture_path("parser_maturity/non_discovered/unknown-variant.jsonl");
-        let error = harness
-            .try_project(&harness.source(unknown.clone()))
-            .expect_err("unknown discriminator must fail canonical mapping");
+        let error = harness.failure(&harness.source(unknown.clone()));
         assert_eq!(error.code(), "unknown_discriminator");
         assert!(!error.to_string().contains("Synthetic unknown"));
         assert!(!format!("{error:?}").contains("Synthetic unknown"));
@@ -335,9 +340,7 @@ fn unknown_canonical_inputs_fail_privately() {
             r#"{"payload":{"type":"future_payload_kind","content":"Synthetic payload secret."}}"#,
         )
         .unwrap();
-        let error = harness
-            .try_project(&harness.source(path.clone()))
-            .expect_err("unknown payload discriminator must fail canonical mapping");
+        let error = harness.failure(&harness.source(path.clone()));
         assert_eq!(error.code(), "unknown_discriminator");
         assert!(!error.to_string().contains("Synthetic payload secret"));
         assert!(!format!("{error:?}").contains("payload-unknown.jsonl"));
@@ -349,9 +352,7 @@ fn unknown_canonical_inputs_fail_privately() {
             br#"{"type":"assistant","sessionId":"unknown-block","content":[{"type":"future_block","value":"synthetic payload"}]}"#,
         )
         .unwrap();
-        let error = harness
-            .try_project(&harness.source(path.clone()))
-            .expect_err("unknown content block must fail canonical mapping");
+        let error = harness.failure(&harness.source(path.clone()));
         assert_eq!(error.code(), "unknown_content_block");
         assert!(!error.to_string().contains("synthetic payload"));
     }

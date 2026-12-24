@@ -163,11 +163,10 @@ pub(crate) fn extract_openclaw_sqlite_records(
                     // A gap ends one run of entries: the entries around it keep
                     // their own store-wide sequence numbers.
                     read.records.extend(pi_native_records(
-                        source,
                         std::mem::take(&mut values),
                         Some(&session_id),
                         first,
-                    )?);
+                    ));
                     read.quarantined.push(QuarantinedUnit {
                         session_id: stated_session(&Value::String(session_id.clone()))
                             .map(|(id, _)| id),
@@ -183,7 +182,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
             sequence += 1;
         }
         read.records
-            .extend(pi_native_records(source, values, Some(&session_id), first)?);
+            .extend(pi_native_records(values, Some(&session_id), first));
         index = end;
     }
     read.bytes = rows.1;
@@ -254,27 +253,21 @@ fn read_rows(
         let (event, code) = match (text, has_json, frame, has_zstd) {
             (Some(text), true, _, _) => {
                 admit(&mut bytes, text.len())?;
-                (Some(serde_json::from_str::<Value>(&text)?), None)
+                (Some(entry(text.as_bytes())), None)
             }
             (None, true, _, _) | (_, false, None, true) => (None, Some(OVERSIZED)),
             (_, false, Some(frame), _) => {
                 let (decoded, work) = decode_event(&frame);
                 admit(&mut decode_work, work)?;
                 match decoded {
-                    Ok(entry) => {
-                        admit(&mut bytes, entry.len())?;
-                        (Some(serde_json::from_slice::<Value>(&entry)?), None)
+                    Ok(decoded) => {
+                        admit(&mut bytes, decoded.len())?;
+                        (Some(entry(&decoded)), None)
                     }
                     Err(code) => (None, Some(code)),
                 }
             }
-            (_, false, None, false) => {
-                return Err(SourceReadError::SchemaDrift {
-                    client: source.client,
-                    source_id: source.source_id.clone(),
-                    detail: "transcript event row has neither event_json nor event_zstd",
-                });
-            }
+            (_, false, None, false) => (Some(Value::Null), None),
         };
         let units = telltale_schema::observation::SourceScale::for_source_bytes(bytes)
             .apply(PRODUCTION_NATIVE_UNITS);
@@ -289,7 +282,21 @@ fn read_rows(
             code,
         });
     }
+    // Then the entries are of another form, not some of them damaged.
+    let mut entries = rows.iter().filter_map(|row| row.event.as_ref()).peekable();
+    if entries.peek().is_some() && entries.all(Value::is_null) {
+        return Err(SourceReadError::SchemaDrift {
+            client: source.client,
+            source_id: source.source_id.clone(),
+            detail: "no transcript event row holds a readable entry",
+        });
+    }
     Ok((rows, bytes))
+}
+
+/// The entry a row holds, null for one that is no JSON, which is no entry.
+fn entry(text: &[u8]) -> Value {
+    serde_json::from_slice(text).unwrap_or_default()
 }
 
 /// Adds bytes to a whole-store read total within the source bound.
@@ -353,7 +360,6 @@ pub(crate) fn read_session_transcript(
     check_columns(&snapshot)?;
     let transcript = session_window(
         &snapshot,
-        source,
         session,
         from_seq,
         limit,
@@ -374,7 +380,6 @@ const SESSION_SCAN: &str = "SELECT CASE WHEN octet_length(session_id) > ?1 THEN 
 
 fn session_window(
     snapshot: &Connection,
-    source: &Source,
     session: &str,
     from_seq: u64,
     limit: usize,
@@ -475,20 +480,14 @@ fn session_window(
                 }
             }
             (None, _, None) if compressed => Err(OVERSIZED),
-            (None, _, None) => {
-                return Err(SourceReadError::SchemaDrift {
-                    client: source.client,
-                    source_id: source.source_id.clone(),
-                    detail: "transcript event row has neither event_json nor event_zstd",
-                });
-            }
+            (None, _, None) => Ok(Vec::new()),
         };
         let entry = match loaded {
-            Ok(entry) => {
-                window.bytes += entry.len();
-                let value = serde_json::from_slice::<Value>(&entry)?;
+            Ok(text) => {
+                window.bytes += text.len();
+                let value = entry(&text);
                 let injected = injected(&value);
-                let mut records = pi_native_records(source, vec![value], Some(&stored), seq)?;
+                let mut records = pi_native_records(vec![value], Some(&stored), seq);
                 let mut record = records.pop().expect("one entry maps to one record");
                 record.injected = injected;
                 Ok(record)

@@ -423,7 +423,7 @@ fn investigation_context_occurrences_are_exact_source_facts() {
 }
 
 #[test]
-fn investigation_context_duplicate_native_coordinates_are_ambiguous() {
+fn investigation_context_finds_each_of_two_records_with_one_native_id() {
     use telltale_sources::acquisition::{
         AcquisitionOptions, DirectReadLimits, acquire_source_bounded,
     };
@@ -451,33 +451,35 @@ fn investigation_context_duplicate_native_coordinates_are_ambiguous() {
     )
     .unwrap();
     assert_eq!(batch.observations.len(), 2);
-    let id = batch.observations[0].observation_id();
-    assert_eq!(id, batch.observations[1].observation_id());
+    // The first keeps the id, the other is known by its place.
+    let ids = [0, 1].map(|index| batch.observations[index].observation_id());
+    assert_ne!(ids[0], ids[1]);
+    let native = [0, 1].map(|index| batch.observations[index].source().native_id());
+    assert_eq!(native, [Some("synthetic-duplicate"), None]);
+    assert_eq!(batch.quarantined.len(), 1);
+    assert_eq!(batch.quarantined[0].code, "unusable_record_id");
     let mut config = InvestigationConfig::new(dir.path());
     config.known_sources.push(source.clone());
     let backend = SessionInvestigator::new(config);
-    let request = ContextInvestigationRequest {
-        event: &input,
-        anchor: ContextAnchor::Occurrence(OccurrenceId(id.to_owned())),
-        before: 32,
-        after: 32,
-        content: ContextContent {
-            user_text: true,
-            ..Default::default()
-        },
-    };
-    for _ in 0..2 {
-        let result = backend.investigate_context(&request);
-        assert_eq!(
-            result,
-            ContextInvestigationResult::AnchorUnavailable(
-                AnchorUnavailableReason::AmbiguousOccurrence
-            )
-        );
-        assert_eq!(result.reason_code(), Some("ambiguous_occurrence"));
-        for excluded in ["FIRST_PRIVATE_PROSE", "SECOND_PRIVATE_PROSE", id] {
-            assert!(!format!("{result:?}").contains(excluded));
-        }
+    for (id, own) in ids
+        .into_iter()
+        .zip(["FIRST_PRIVATE_PROSE", "SECOND_PRIVATE_PROSE"])
+    {
+        let result = backend.investigate_context(&ContextInvestigationRequest {
+            event: &input,
+            anchor: ContextAnchor::Occurrence(OccurrenceId(id.to_owned())),
+            before: 0,
+            after: 0,
+            content: ContextContent {
+                user_text: true,
+                ..Default::default()
+            },
+        });
+        let ContextInvestigationResult::Found(found) = result else {
+            panic!("{own}: {result:?}")
+        };
+        let texts = found.entries.iter().map(|entry| entry.text.as_deref());
+        assert_eq!(texts.collect::<Vec<_>>(), [Some(own)]);
     }
     assert_eq!(fs::read_to_string(&source.path).unwrap(), payload);
 }

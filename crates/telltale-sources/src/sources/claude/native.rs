@@ -38,6 +38,8 @@ pub(crate) enum ClaudeContentBlock {
     /// Reasoning and media blocks carry no text or tool facts; projection
     /// drops them from the message instead of rejecting the record.
     Ignored,
+    /// No object with a type.
+    Untyped,
     Unknown,
 }
 
@@ -119,14 +121,23 @@ impl RecordReader for ClaudeReader<'_> {
         }
     }
 
+    fn is_strict(&self) -> bool {
+        self.strict
+    }
+
     fn read(&mut self, value: &Value) -> Result<ClaudeNativeRecord, SourceReadError> {
         let source = self.source;
-        let Some(envelope) = value.as_object() else {
-            return Err(SourceReadError::SchemaDrift {
-                client: source.client,
-                source_id: source.source_id.clone(),
-                detail: "JSONL record envelope must be an object",
-            });
+        // A value that is no object holds nothing any of the readings below finds.
+        let empty = Map::new();
+        let envelope = match value.as_object() {
+            None if self.strict => {
+                return Err(SourceReadError::SchemaDrift {
+                    client: source.client,
+                    source_id: source.source_id.clone(),
+                    detail: "JSONL record envelope must be an object",
+                });
+            }
+            envelope => envelope.unwrap_or(&empty),
         };
 
         // Claude names a transcript by an outer `sessionId`. Current Claude Code
@@ -153,11 +164,13 @@ impl RecordReader for ClaudeReader<'_> {
         let source_blocks = conversational.then(|| content_blocks(value)).flatten();
         // Only mapped records interpret these arrays as content-block envelopes.
         // Skipped bookkeeping and unknown record payloads remain opaque.
-        if source_blocks.is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| block.get("type").and_then(Value::as_str).is_none())
-        }) {
+        if self.strict
+            && source_blocks.is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| block.get("type").and_then(Value::as_str).is_none())
+            })
+        {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
                 source_id: source.source_id.clone(),
@@ -930,9 +943,10 @@ fn claude_message_content(value: &Value) -> Option<Value> {
 
 fn claude_content_block(value: &Value) -> ClaudeContentBlock {
     let Some(object) = value.as_object() else {
-        return ClaudeContentBlock::Unknown;
+        return ClaudeContentBlock::Untyped;
     };
     match object.get("type").and_then(Value::as_str) {
+        None => ClaudeContentBlock::Untyped,
         Some("text") => ClaudeContentBlock::Text {
             text: object
                 .get("text")
