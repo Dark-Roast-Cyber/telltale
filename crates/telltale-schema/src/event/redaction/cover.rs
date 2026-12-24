@@ -342,7 +342,7 @@ fn cut_reading(
 
 impl EvidenceExcerpt {
     /// Put `marker` over each of `spans`.
-    pub(super) fn mask(&mut self, spans: Vec<Range<usize>>, marker: &str) {
+    fn mask(&mut self, spans: Vec<Range<usize>>, marker: &str) {
         let spans = self.reaching(spans, marker);
         self.change(covered(&self.text, &spans, marker));
     }

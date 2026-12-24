@@ -261,7 +261,7 @@ fn a_value_that_a_neighbour_names_is_in_no_output() {
         "printf 'env:\n- name: DB_PASSWORD\n  value: VALUE\n' > a.yaml",
         "printf 'args:\n- --password\n- VALUE\n' > a.yaml",
         r#"run 'EnvVar(name="PGPASSWORD", value="VALUE")'"#,
-        r#"run '["sshpass","-p","VALUE","ssh","h"]'"#,
+        "printf '- name: DB_PASSWORD\n  value: VALUE two' > a.yaml",
     ] {
         let mut command = format!("{}; {DOWNLOAD}", command.replace("VALUE", VALUE));
         for _ in 0..4 {
