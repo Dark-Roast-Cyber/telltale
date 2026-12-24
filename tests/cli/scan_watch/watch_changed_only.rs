@@ -332,6 +332,14 @@ fn a_tool_result_written_beside_its_session_reads_the_session_again() {
     fs::write(results.join("toolu_1.txt"), "synthetic").unwrap();
     // The name of a transcript does not tell which session its records are of.
     watched.scans_until(&["old-a", "old-b"]);
+    // Windows tells of the directories only now, when nothing in them is new.
+    #[cfg(unix)]
+    for directory in [results.parent().unwrap(), &results] {
+        let directory = fs::File::open(directory).unwrap();
+        directory
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+    }
     watched.write("other/new.jsonl", "new");
     let scans = watched.scans_until(&["new", "old-a", "old-b"]);
     assert_eq!(parsed(&scans), 1);

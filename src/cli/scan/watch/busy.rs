@@ -18,6 +18,7 @@ pub(super) struct Busy {
     /// How long it is busy before that is reported.
     quiet: Duration,
     since: Option<Instant>,
+    limit: Duration,
     next_report: Option<Instant>,
     wait: Duration,
 }
@@ -28,6 +29,7 @@ impl Busy {
             what,
             quiet,
             since: None,
+            limit: LIMIT,
             next_report: None,
             wait: FIRST_WAIT,
         }
@@ -42,7 +44,7 @@ impl Busy {
     ) -> Result<Option<T>, Box<dyn std::error::Error>> {
         match result {
             Err(error) if crate::file_lock::is_lock_busy(&*error) => {
-                if now.duration_since(*self.since.get_or_insert(now)) >= LIMIT {
+                if now.duration_since(*self.since.get_or_insert(now)) >= self.limit {
                     return Err(format!(
                         "another Telltale process has kept the scanner state, log or outbox busy for an hour, so nothing new was reported; watch ends: {error}"
                     )
@@ -54,15 +56,25 @@ impl Busy {
                 Ok(None)
             }
             result => {
-                self.over();
+                if let Some(message) = self.ended(now) {
+                    eprintln!("{message}");
+                }
                 result.map(Some)
             }
         }
     }
 
-    /// Nothing waits any more.
-    pub(super) fn over(&mut self) {
-        *self = Self::new(self.what, self.quiet);
+    /// Forgets the wait, and gives what to say if it was reported.
+    fn ended(&mut self, now: Instant) -> Option<String> {
+        let Self { since, quiet, .. } = *self;
+        let reported = self.next_report.take().zip(since);
+        (self.since, self.wait) = (None, FIRST_WAIT);
+        // The first report moves the next one.
+        let (_, since) = reported.filter(|(next, since)| *next != *since + quiet)?;
+        let seconds = now.duration_since(since).as_secs();
+        Some(format!(
+            "telltale watch: the scanner state, log and outbox are free again after {seconds} seconds"
+        ))
     }
 
     /// What to say about a failed attempt: once, and again if it lasts.

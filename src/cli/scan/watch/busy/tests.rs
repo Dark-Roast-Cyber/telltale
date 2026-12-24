@@ -54,3 +54,30 @@ fn a_lock_that_is_never_free_ends_watch_after_an_hour() {
     let later = start + Duration::from_secs(90 * 60);
     assert!(busy.attempt::<()>(Err(LockBusy.into()), later).is_ok());
 }
+
+/// What waits can go while the lock stays: watch then looks only at the lock, and
+/// the limit still counts from the first refusal.
+#[test]
+fn the_end_of_a_wait_tells_how_long_it_lasted() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut busy = Busy::new("changes are kept", Duration::ZERO);
+    busy.limit = Duration::from_secs(20);
+    let refused = |busy: &mut Busy, now| busy.attempt::<()>(Err(LockBusy.into()), now);
+    for seconds in [0, 5, 19] {
+        assert!(refused(&mut busy, at(seconds)).is_ok());
+    }
+    assert!(refused(&mut busy, at(20)).is_err());
+    let told = busy.ended(at(21)).unwrap();
+    assert!(told.ends_with("free again after 21 seconds"), "{told}");
+    // The next wait has its own time, and one that is over is not told again.
+    assert_eq!(busy.ended(at(30)), None);
+    assert!(refused(&mut busy, at(40)).is_ok());
+    assert!(refused(&mut busy, at(59)).is_ok());
+
+    // One that was not reported is not told.
+    let mut quiet = Busy::new("delivery waits", Duration::from_secs(60));
+    assert!(refused(&mut quiet, at(0)).is_ok());
+    assert!(refused(&mut quiet, at(59)).is_ok());
+    assert_eq!(quiet.ended(at(59)), None);
+}

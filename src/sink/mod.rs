@@ -693,7 +693,11 @@ impl SinkSet {
         self.local_persistence_paths()
             .iter()
             .chain(&self.durable_outbox_path)
-            .try_for_each(|path| crate::file_lock::refuse_if_held(path))
+            .try_for_each(|path| crate::file_lock::refuse_if_held(path))?;
+        match &self.durable_outbox_path {
+            Some(path) => outbox::refuse_if_database_held(path),
+            None => Ok(()),
+        }
     }
 
     /// The canonical JSONL write when no persistent replay owns it. A failure
@@ -805,6 +809,8 @@ impl SinkSet {
 
     /// Caller holds the outbox admission owner across selection, transport, and
     /// result commit. Admission predrain must not recursively acquire that owner.
+    /// A result that cannot be recorded is never a reason to wait and try again:
+    /// that would send the same row each time.
     fn dispatch_durable_with_outbox(
         &self,
         outbox: &mut outbox::Outbox,
@@ -846,33 +852,37 @@ impl SinkSet {
                     // suppressed at ingest. Do not send those rows or create a
                     // second alert; terminalize the stale row without a new
                     // failure signal.
-                    outbox.record_delivery_at(
-                        &ready.row.event_id,
-                        sink_id,
-                        outbox::DeliveryUpdate {
-                            state: outbox::DeliveryState::Dead,
-                            attempts: attempt,
-                            next_attempt_at: None,
-                            last_error_class: None,
-                            updated_at: now,
-                        },
-                    )?;
-                    continue;
-                }
-                let result = entry.sink.emit_canonical_once(&ready.payload);
-                match result {
-                    Ok(()) => {
-                        outbox.record_delivery_at(
+                    outbox
+                        .record_delivery_at(
                             &ready.row.event_id,
                             sink_id,
                             outbox::DeliveryUpdate {
-                                state: outbox::DeliveryState::Acked,
+                                state: outbox::DeliveryState::Dead,
                                 attempts: attempt,
                                 next_attempt_at: None,
                                 last_error_class: None,
                                 updated_at: now,
                             },
-                        )?;
+                        )
+                        .map_err(after_write)?;
+                    continue;
+                }
+                let result = entry.sink.emit_canonical_once(&ready.payload);
+                match result {
+                    Ok(()) => {
+                        outbox
+                            .record_delivery_at(
+                                &ready.row.event_id,
+                                sink_id,
+                                outbox::DeliveryUpdate {
+                                    state: outbox::DeliveryState::Acked,
+                                    attempts: attempt,
+                                    next_attempt_at: None,
+                                    last_error_class: None,
+                                    updated_at: now,
+                                },
+                            )
+                            .map_err(after_write)?;
                     }
                     Err(error) => {
                         let (class, message) = delivery_error_details(error.as_ref());
@@ -909,17 +919,19 @@ impl SinkSet {
                         } else {
                             (outbox::DeliveryState::Dead, None)
                         };
-                        outbox.record_delivery_at(
-                            &ready.row.event_id,
-                            sink_id,
-                            outbox::DeliveryUpdate {
-                                state,
-                                attempts: attempt,
-                                next_attempt_at,
-                                last_error_class: Some(class),
-                                updated_at: now,
-                            },
-                        )?;
+                        outbox
+                            .record_delivery_at(
+                                &ready.row.event_id,
+                                sink_id,
+                                outbox::DeliveryUpdate {
+                                    state,
+                                    attempts: attempt,
+                                    next_attempt_at,
+                                    last_error_class: Some(class),
+                                    updated_at: now,
+                                },
+                            )
+                            .map_err(after_write)?;
                         failures.push(SinkFailure {
                             name: entry.sink.name().to_string(),
                             kind: entry.transport.to_string(),

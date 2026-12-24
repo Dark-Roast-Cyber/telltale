@@ -188,6 +188,28 @@ impl WatchInbox {
         Ok(())
     }
 
+    /// Takes the next notification, if one comes in time; `false` once there are
+    /// no more. With changes still waiting that is an error: they would never be
+    /// scanned, or watch would look for more without a pause.
+    fn receive(
+        &self,
+        pending: &mut PendingWatchChanges,
+        wait: Duration,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        match self.rx.recv_timeout(wait) {
+            Ok(event) => pending.absorb_with_filter(&event, &self.filter),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                self.take_signals(pending)?;
+                if pending.is_empty() {
+                    return Ok(false);
+                }
+                return Err("file system notifications ended while changes were waiting".into());
+            }
+        }
+        Ok(true)
+    }
+
     fn take_signals(
         &self,
         pending: &mut PendingWatchChanges,
@@ -571,6 +593,14 @@ pub(crate) fn run_watch(
             if shutdown.load(Ordering::SeqCst) {
                 break 'watch;
             }
+            // What waited is gone, but not what it waited for: the time goes on
+            // until that is free.
+            if pending.is_empty() && retry.is_some() && !waits() {
+                let free = crate::file_lock::refuse_if_held(config.execution.state_path)
+                    .and_then(|()| config.execution.sinks.refuse_if_held());
+                scan_lock.attempt(free, Instant::now())?;
+                continue 'watch;
+            }
             let newly_lost = std::mem::take(&mut *lock_lost_roots(&lost_roots));
             if !newly_lost.is_empty() {
                 if missing_roots.is_empty() {
@@ -624,15 +654,8 @@ pub(crate) fn run_watch(
             let wait = next_sqlite_recheck(&sqlite_rechecks).map_or(WATCH_SHUTDOWN_POLL, |due| {
                 due.saturating_duration_since(now).min(WATCH_SHUTDOWN_POLL)
             });
-            match inbox.rx.recv_timeout(wait) {
-                Ok(event) => pending.absorb_with_filter(&event, &inbox.filter),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    inbox.take_signals(&mut pending)?;
-                    if pending.is_empty() {
-                        break 'watch;
-                    }
-                }
+            if !inbox.receive(&mut pending, wait)? {
+                break 'watch;
             }
         }
 
@@ -669,10 +692,7 @@ pub(crate) fn run_watch(
         let mut before = None;
         let mut found_changed = BTreeSet::new();
         let targets = match action {
-            WatchScanAction::Skip => {
-                scan_lock.over();
-                continue;
-            }
+            WatchScanAction::Skip => continue,
             WatchScanAction::Targeted(sources) => ScanTargets::Targeted {
                 sources,
                 discovery: watch_discovery.clone(),
@@ -704,7 +724,6 @@ pub(crate) fn run_watch(
                         (source_index, watch_discovery) = (index, discovery);
                         #[cfg(target_os = "macos")]
                         sqlite_metadata.reconcile(&source_index);
-                        scan_lock.over();
                         last_scan_completed = Some(Instant::now());
                         continue;
                     }

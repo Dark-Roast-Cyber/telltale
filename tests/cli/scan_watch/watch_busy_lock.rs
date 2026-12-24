@@ -180,21 +180,42 @@ fn a_busy_outbox_does_not_end_an_idle_watch() {
     wait_until(&mut watch, |_| store.detections() == 2);
 }
 
-/// What is said about a scan is said once, however often the scan is tried, and a
-/// wait whose cause is gone is over.
+fn seconds_waited(watch: &WatchProcess) -> Vec<u64> {
+    let lines = watch.messages.lock().unwrap();
+    let ends = lines
+        .iter()
+        .filter_map(|line| line.split_once("are free again after "));
+    ends.map(|(_, time)| time.strip_suffix(" seconds").unwrap().parse().unwrap())
+        .collect()
+}
+
+/// What is said about a scan is said once, however often the scan is tried. A
+/// wait lasts as long as the lock is held, also when what waited is gone.
 #[test]
-fn a_wait_says_once_why_and_ends_when_nothing_is_left_to_read() {
+fn a_wait_is_said_once_and_ends_with_the_lock() {
     let store = Store::new();
     let mut watch = WatchProcess::spawn(store.command(&[]));
-    let lock = hold(&store.state());
     let gone = store.sessions().join("gone.jsonl");
+    let lock = hold(&store.state());
     store.write("gone");
     wait_until(&mut watch, |watch| busy_messages(watch) == 1);
+    fs::remove_file(&gone).unwrap();
+    // Nothing is left to scan, but the end is told.
+    thread::sleep(Duration::from_secs(4));
+    assert!(seconds_waited(&watch).is_empty());
+    drop(lock);
+    wait_until(&mut watch, |watch| seconds_waited(watch).len() == 1);
+    assert!(seconds_waited(&watch)[0] >= 4);
+    assert_eq!(store.detections(), 0);
+
+    let lock = hold(&store.state());
+    let started = Instant::now();
+    store.write("gone");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 2);
     fs::remove_file(&gone).unwrap();
     // Longer than until the next tries, which find nothing to read.
     thread::sleep(Duration::from_secs(8));
     store.write("new");
-    wait_until(&mut watch, |watch| busy_messages(watch) == 2);
 
     // More changes than are kept.
     let many = store.sessions().join("many");
@@ -213,9 +234,14 @@ fn a_wait_says_once_why_and_ends_when_nothing_is_left_to_read() {
     wait_until(&mut watch, |watch| told(watch) == 1);
     // At least one further try.
     thread::sleep(Duration::from_secs(12));
-    assert_eq!(told(&watch), 1);
+    assert_eq!((told(&watch), busy_messages(&watch)), (1, 2));
+    let held = started.elapsed().as_secs();
     drop(lock);
-    wait_until(&mut watch, |_| store.detections() == 2);
+    wait_until(&mut watch, |watch| seconds_waited(watch).len() == 2);
+    assert_eq!(store.detections(), 2);
+    // One wait, from the session that is gone to the scan of the new one.
+    let waited = seconds_waited(&watch)[1];
+    assert!(waited + 2 >= held, "{waited} {held}");
 }
 
 /// The locks of the event log and the outbox are looked at before the sessions

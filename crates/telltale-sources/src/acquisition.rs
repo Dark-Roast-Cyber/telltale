@@ -729,8 +729,8 @@ pub fn files_read_along(
     }
 }
 
-/// The directories of the sources that `path`, which is none, may be read along
-/// with, or a file in it.
+/// The directories of the sources that the file `path`, which is none, may be read
+/// along with. A directory gives none: [`files_read_along`] tells what is in it.
 #[doc(hidden)]
 pub fn read_along_for(path: &std::path::Path) -> Vec<(ClientId, std::path::PathBuf)> {
     let claude = crate::sources::claude::native::spilled_result_readers(path);

@@ -155,3 +155,48 @@ fn a_database_another_process_holds_counts_as_a_busy_lock() {
         .unwrap();
     assert_eq!(lines(&path), 1);
 }
+
+/// The row stays as it was, so whoever tries again sends it again.
+#[test]
+fn a_result_that_cannot_be_recorded_is_no_reason_to_send_again() {
+    for hold in ["BEGIN IMMEDIATE", "BEGIN; SELECT * FROM meta"] {
+        for outcome in [
+            ScriptedOutcome::Success,
+            ScriptedOutcome::Failure(DeliveryErrorClass::TransportNoResponse),
+        ] {
+            let directory = tempdir().unwrap();
+            let outbox = directory.path().join("private-outbox/outbox.sqlite");
+            seed_pending(&outbox, &[&make_health_event()], &["remote"]).unwrap();
+            let (sink, calls) = ScriptedDurableSink::new("remote", [outcome]);
+            let sinks = durable_sink_set(&outbox, sink, retry_config(3, 100));
+            let other = rusqlite::Connection::open(&outbox).unwrap();
+            other.execute_batch(hold).unwrap();
+            let error = sinks.deliver_durable().unwrap_err();
+            assert_eq!(calls.lock().unwrap().len(), 1);
+            assert!(!is_lock_busy(&*error), "{hold}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_writer_of_the_database_is_found_without_waiting_or_creating_anything() {
+    let directory = tempdir().unwrap();
+    let outbox = directory.path().join("private-outbox/outbox.sqlite");
+    let (sink, _) = ScriptedDurableSink::new("remote", []);
+    let sinks = durable_sink_set(&outbox, sink, retry_config(3, 100));
+    sinks.refuse_if_held().unwrap();
+    assert!(!outbox.parent().unwrap().exists());
+
+    drop(Outbox::open(&outbox).unwrap());
+    let files = || fs::read_dir(outbox.parent().unwrap()).unwrap().count();
+    let before = files();
+    sinks.refuse_if_held().unwrap();
+    let other = rusqlite::Connection::open(&outbox).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    assert!(is_lock_busy(&*sinks.refuse_if_held().unwrap_err()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    other.execute_batch("ROLLBACK").unwrap();
+    sinks.refuse_if_held().unwrap();
+    assert_eq!(files(), before);
+}

@@ -32,6 +32,25 @@ pub(crate) fn acquire_admission_lock(
     SidecarLock::acquire_lock_only(path)
 }
 
+/// Refuses while another process writes to the database, which it can do without
+/// the lock beside it. Creates nothing and does not wait. Anything else that is
+/// wrong with the outbox is left to its user to find.
+pub(crate) fn refuse_if_database_held(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if validate_private_database(path).is_err() {
+        return Ok(());
+    }
+    let held = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|connection| {
+            connection.busy_timeout(std::time::Duration::ZERO)?;
+            connection.execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+        })
+        .map_err(|error| storage_error("look for another writer", error));
+    match held {
+        Err(error) if crate::file_lock::is_lock_busy(&*error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Reject a durable outbox path that can resolve to the canonical JSONL
 /// journal. This runs before the outbox parent, database, or admission sidecar
 /// is created. The rollback-journal name is checked as well because the

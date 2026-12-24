@@ -2325,7 +2325,7 @@ pub(super) fn accepted_hec_response() -> String {
 pub(super) struct SwitchableStatusServer {
     pub(super) endpoint: String,
     pub(super) response: std::sync::Arc<std::sync::Mutex<String>>,
-    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(super) shutdown: mpsc::Sender<()>,
     pub(super) handle: thread::JoinHandle<()>,
 }

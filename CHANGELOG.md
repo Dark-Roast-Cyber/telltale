@@ -69,8 +69,8 @@
 - Fixed, watch: `telltale watch` ended when another Telltale process, such as a
   scheduled scan, held the scanner state, the event log or the durable outbox. It
   now keeps the changes, says so once on stderr and tries again until the other
-  is done. After an hour without one success it ends with an error and a non-zero
-  exit status, so that a service manager sees it.
+  is done, and then how long that took. After an hour without one success it ends
+  with an error and a non-zero exit status, so that a service manager sees it.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

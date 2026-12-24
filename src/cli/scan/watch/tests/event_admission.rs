@@ -341,3 +341,27 @@ fn only_unattributed_errors_and_the_watch_limit_stay_fatal() {
         assert_eq!(watch_coverage(&result, &roots), expected, "{result:?}");
     }
 }
+
+/// Asked again, the receiver answers at once, so watch must not go on.
+#[test]
+fn watch_ends_when_notifications_end() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (_error_tx, errors) = mpsc::sync_channel(1);
+    let inbox = WatchInbox {
+        rx,
+        errors,
+        overflow: Arc::default(),
+        filter: WatchPathFilter::default(),
+    };
+    let mut pending = PendingWatchChanges::default();
+    let receive = |pending: &mut _| inbox.receive(pending, Duration::ZERO);
+    assert!(receive(&mut pending).unwrap(), "none in time");
+    tx.send(change("/watch-test/session.jsonl".into())).unwrap();
+    assert!(receive(&mut pending).unwrap());
+    assert!(!pending.is_empty());
+    drop(tx);
+    let error = receive(&mut pending).unwrap_err();
+    assert!(error.to_string().contains("changes were waiting"));
+    let mut nothing = PendingWatchChanges::default();
+    assert!(!receive(&mut nothing).unwrap());
+}

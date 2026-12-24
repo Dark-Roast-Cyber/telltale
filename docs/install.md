@@ -1138,12 +1138,14 @@ Another Telltale process, such as a scheduled `scan --once`, can hold the
 scanner state, the event log or the durable outbox. Watch then keeps the
 changes, says so once on stderr, and tries again after 1 second, later up to
 every 10 seconds. Delivery of what is already in the outbox goes on where it
-can. `telltale status` does not show the wait. Watch repeats the message every
-10 minutes while this lasts, and ends with exit status 1 after one hour without
-a success. A service manager can start it again; the changes that waited are
-then read with `--initial-scan`. This also applies to the initial scan, so the
-ready line can come late. Any other failure to use the state, the log or the
-outbox ends watch at once.
+can. `telltale status` does not show the wait; watch says on stderr when it is
+over and how long it lasted. Watch repeats the message every 10 minutes while
+this lasts, and ends with exit status 1 after one hour without a success. A
+service manager can start it again; the changes that waited are then read with
+`--initial-scan`. This also applies to the initial scan, so the ready line can
+come late. Any other failure to use the state, the log or the outbox ends watch
+at once. So does a delivery whose outcome cannot be recorded, because waiting
+would send it again.
 
 Watch reads settings, environment variables and the set of discovered config
 files once, when it starts. Restart it to apply an edit to `settings.d`; a new

@@ -844,19 +844,15 @@ fn spill_directory(transcript: &Path, session_id: &str) -> Option<PathBuf> {
     Some(session_directory.join("tool-results"))
 }
 
-/// The directories whose transcripts [`resolve_spilled_results`] may read `path`
-/// for, if it is or holds a tool result: the file, its directory, or that of the
-/// session, which can be all that is known to have changed when it was filled at
-/// once. Records name their session, so any transcript beside it can be one.
+/// The directories whose transcripts [`resolve_spilled_results`] may read the
+/// file `path` for, if it is a tool result. Records name their session, so any
+/// transcript beside it can be one.
 pub(crate) fn spilled_result_readers(path: &Path) -> Option<[PathBuf; 2]> {
-    let results = path.ancestors().take(2);
-    let session = match results
-        .into_iter()
-        .find(|path| path.ends_with("tool-results"))
-    {
-        Some(results) => results.parent()?,
-        None => path.join("tool-results").is_dir().then_some(path)?,
-    };
+    let results = path.parent()?;
+    if !results.ends_with("tool-results") || path.is_dir() {
+        return None;
+    }
+    let session = results.parent()?;
     Some([session.parent()?.to_path_buf(), session.join("subagents")])
 }
 

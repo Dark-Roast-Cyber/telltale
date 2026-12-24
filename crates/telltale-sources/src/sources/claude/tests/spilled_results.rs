@@ -147,8 +147,12 @@ fn a_spilled_result_belongs_to_every_transcript_beside_its_session() {
     let result = session.join("tool-results/r.txt");
     let readers = [project.to_path_buf(), session.join("subagents")];
     let readers = readers.map(|directory| (ClientId::Claude, directory));
-    for path in [&session, &session.join("tool-results"), &result] {
+    // Also once it is gone.
+    for path in [&result, &session.join("tool-results/gone.txt")] {
         assert_eq!(read_along_for(path), readers, "{path:?}");
+    }
+    for path in [&session, &session.join("tool-results")] {
+        assert_eq!(read_along_for(path), [], "{path:?}");
     }
     for path in ["", "other", "notes.txt", "other/r.txt"] {
         assert_eq!(read_along_for(&project.join(path)), [], "{path}");
