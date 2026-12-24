@@ -81,6 +81,5 @@ fn spilled_result(source: &Source) -> Value {
 
 mod bookkeeping_records;
 mod content_blocks;
-mod parsed_value_runs;
 mod record_envelopes;
 mod spilled_results;
