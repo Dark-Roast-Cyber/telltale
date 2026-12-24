@@ -2941,6 +2941,7 @@ impl<'a> ActionEvaluator<'a> {
         // The records that would be the last to go are the first with excerpts.
         unbuilt.sort_unstable();
         let mut built = BTreeMap::new();
+        let mut texts = NeighborTexts::default();
         let left = unbuilt.len();
         for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
             let (observations, actions) = &sessions[session];
@@ -2950,7 +2951,7 @@ impl<'a> ActionEvaluator<'a> {
             let record = budget.reporting(1, left - done, |budget| {
                 let view = view(observation, budget)?;
                 let identity = replay(observation, &view, budget)?;
-                self.record(candidate, observations, &view, identity, budget)
+                self.record(candidate, observations, &view, identity, &mut texts, budget)
             })?;
             match record {
                 Some(record) => {
@@ -3009,6 +3010,7 @@ impl<'a> ActionEvaluator<'a> {
         let options = self.options;
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
+        let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
         let mut work_bytes = 0usize;
         let skips = |index: &usize| selected.is_some_and(|selected| !selected.contains(index));
@@ -3360,6 +3362,7 @@ impl<'a> ActionEvaluator<'a> {
                     observations,
                     view,
                     identity,
+                    &mut texts,
                     budget,
                 )?);
             }
@@ -3377,6 +3380,7 @@ impl<'a> ActionEvaluator<'a> {
         observations: &[&CanonicalObservationV2],
         view: &ActionView,
         identity: Option<String>,
+        texts: &mut NeighborTexts,
         budget: &mut RetentionBudget,
     ) -> Result<ActionFinding, ProcessingError> {
         let export = self.export;
@@ -3445,7 +3449,7 @@ impl<'a> ActionEvaluator<'a> {
             }
         }
         let context = if detailed {
-            context(observations, index, &self.options.context, budget)?
+            context(observations, index, &self.options.context, texts, budget)?
         } else {
             Vec::new()
         };
@@ -3692,6 +3696,7 @@ pub(crate) fn process_findings(
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
     let mut output = Vec::new();
     let mut shortened = 0;
+    let mut texts = NeighborTexts::default();
     if results.is_empty() {
         return Ok((output, shortened));
     }
@@ -3714,7 +3719,7 @@ pub(crate) fn process_findings(
         let context = if budget.keeps_detail() {
             budget.on(Account::Detail, |budget| {
                 budget.within(usize::MAX, |budget| {
-                    context(observations, index, &options.context, budget)
+                    context(observations, index, &options.context, &mut texts, budget)
                 })
             })?
         } else {
@@ -4283,16 +4288,52 @@ fn replay(
     )))
 }
 
-pub(crate) fn context(
+/// The redacted text of observations that are neighbors of several actions, so
+/// that each is redacted once and not for every action near it.
+#[derive(Default)]
+struct NeighborTexts {
+    /// By the address of an observation of the source being evaluated.
+    texts: BTreeMap<*const CanonicalObservationV2, Option<ContextProjection>>,
+    bytes: usize,
+}
+
+impl NeighborTexts {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+    fn get(
+        &mut self,
+        observation: &CanonicalObservationV2,
+        options: &ContextOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<ContextProjection>, ProcessingError> {
+        let key = std::ptr::from_ref(observation);
+        if let Some(text) = self.texts.get(&key) {
+            return Ok(text.clone());
+        }
+        let tokenized = budget.tokenized;
+        let text = try_project_context(observation, options, tokenized, &mut |bytes| {
+            budget.charge(bytes)
+        })?;
+        if self.bytes > Self::MAX_BYTES {
+            *self = Self::default();
+        }
+        self.bytes +=
+            super::retention::ITEM_BYTES + text.as_ref().map_or(0, |(_, text, _)| text.len());
+        self.texts.insert(key, text.clone());
+        Ok(text)
+    }
+}
+
+fn context(
     observations: &[&CanonicalObservationV2],
     anchor: usize,
     options: &ContextOptions,
+    texts: &mut NeighborTexts,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ActionContextEntry>, ProcessingError> {
     let start = anchor.saturating_sub(options.before);
     let end = (anchor + options.after + 1).min(observations.len());
     let mut entries = Vec::new();
-    let tokenized = budget.tokenized;
     for (index, o) in observations.iter().enumerate().take(end).skip(start) {
         budget.charge(
             o.session_id().map_or(0, |s| s.value().len())
@@ -4306,9 +4347,7 @@ pub(crate) fn context(
         {
             continue;
         }
-        let Some((kind, text, tool_name)) =
-            try_project_context(o, options, tokenized, &mut |bytes| budget.charge(bytes))?
-        else {
+        let Some((kind, text, tool_name)) = texts.get(o, options, budget)? else {
             continue;
         };
         entries.push(ActionContextEntry {
