@@ -34,13 +34,13 @@ pub(crate) const ITEM_BYTES: usize = 64;
 pub(crate) const MAX_RETAINED_PAST_BOUND_BYTES: usize = 256 * 1024 * 1024;
 
 /// What a match contributes to its session, highest last: the severity of its
-/// rule or chain, then the score.
+/// rule or chain, a chain before a single rule, then the score.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Weight(usize);
 
 impl Weight {
     const SCORES: usize = 1_000;
-    const MOST: usize = 5 * Self::SCORES - 1;
+    const MOST: usize = 2 * 5 * Self::SCORES - 1;
 
     pub(crate) fn new(severity: Severity, score: u64) -> Self {
         let severity = match severity {
@@ -52,17 +52,23 @@ impl Weight {
         };
         let score =
             usize::try_from(score).map_or(Self::SCORES - 1, |score| score.min(Self::SCORES - 1));
-        Self(severity * Self::SCORES + score)
+        Self(2 * severity * Self::SCORES + score)
     }
 
-    /// A chain that contributes is as severe as its action is reported.
-    pub(crate) fn of_chain(score: u64) -> Self {
-        let severity = if score == 0 {
-            Severity::Informational
-        } else {
-            Severity::High
-        };
-        Self::new(severity, score)
+    /// A chain that adds `score` to what its steps contribute. It is as severe as
+    /// its action is reported, or as its most severe step, and brings about the
+    /// scores of all of them. One that adds nothing ranks below every rule that
+    /// contributes.
+    pub(crate) fn of_chain(score: u64, steps: impl IntoIterator<Item = (Severity, u64)>) -> Self {
+        if score == 0 {
+            return Self::new(Severity::Informational, 0);
+        }
+        let (severity, score) = steps.into_iter().fold(
+            (Severity::High, score),
+            |(most, total), (severity, score)| (most.max(severity), total.saturating_add(score)),
+        );
+        let Self(weight) = Self::new(severity, score);
+        Self(weight + Self::SCORES)
     }
 }
 

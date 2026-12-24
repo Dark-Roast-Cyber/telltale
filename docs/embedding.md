@@ -541,18 +541,19 @@ from every observation. A source within them is unchanged.
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
   for most shell calls, so about 512 of those are kept. Every session keeps the
-  match that contributes most to it.
-  Then the first match of each rule and the matches a linked chain rests on are
-  kept in the order of what the rule or chain contributes, its severity before
-  its score, across all sessions. Then each rule keeps its last match and more
-  from both ends, every rule equally deep. Of a download that is run, only the
-  download is sure to be shown, not the command that runs it. Of several
-  downloads that are run, and of several completions of any other linked chain,
-  this holds for the first only: a later one is among the ordinary matches and
-  may not be shown, though the session is scored as before. A detection event
-  marks what it lost with
-  `evidence_omitted`, which counts evidence items;
-  `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
+  match that contributes most to it. Then the first match of each rule and the
+  matches a linked chain rests on are kept in the order of what the rule or
+  chain contributes, across all sessions: its severity, a chain before a rule
+  of the same severity, then its score, for a chain with the scores of the
+  rules it links. Then each rule keeps its last match and more from both ends,
+  every rule equally deep. An event that leaves out matches shows a download
+  that is run with the command that runs it, which other events do not name as
+  evidence. Of several downloads that are run, and of several completions of
+  any other linked chain, this holds for the first only: a later one is among
+  the ordinary matches and may not be shown, though the session is scored as
+  before. A detection event marks what it lost with `evidence_omitted`, which
+  counts evidence items; `omissions().evidence_matches` counts matches.
+  `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
   action keeps the records of the actions that support it.
   `omissions().action_records` counts the others, and

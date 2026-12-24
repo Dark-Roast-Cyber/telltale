@@ -2842,17 +2842,29 @@ struct Candidate<'a> {
     link: Option<(&'a RuleV1CompatibilityModifier, Option<Range<usize>>)>,
 }
 impl Candidate<'_> {
-    /// Its rules, then its modifiers, with what each contributes.
-    fn weights(&self) -> impl Iterator<Item = (&str, Weight)> {
-        let rules = self
-            .hits
-            .iter()
-            .map(|hit| (hit.rule.id.as_str(), super::rule_v1::rule_weight(hit.rule)));
-        rules.chain(
-            self.completed
-                .iter()
-                .map(|done| (done.modifier.id.as_str(), Weight::of_chain(done.score))),
-        )
+    /// Its rules, then its modifiers, with what each contributes. `all` holds the
+    /// session's candidates, and with them the steps of a modifier.
+    fn weights<'b>(&'b self, all: &'b [Candidate<'_>]) -> impl Iterator<Item = (&'b str, Weight)> {
+        let contribution = |hit: &Hit<'b>| super::rule_v1::rule_contribution(hit.rule);
+        let rules = self.hits.iter().map(move |hit| {
+            let (severity, score) = contribution(hit);
+            (hit.rule.id.as_str(), Weight::new(severity, score))
+        });
+        rules.chain(self.completed.iter().map(move |done| {
+            let steps = done.support.iter().filter_map(|index| {
+                let at = all.binary_search_by_key(index, |candidate| candidate.index);
+                at.ok().map(|at| &all[at])
+            });
+            let steps = std::iter::once(self)
+                .chain(steps)
+                .flat_map(|step| &step.hits)
+                .map(|hit| (hit.rule.id.as_str(), contribution(hit)))
+                .collect::<BTreeMap<_, _>>();
+            (
+                done.modifier.id.as_str(),
+                Weight::of_chain(done.score, steps.into_values()),
+            )
+        }))
     }
     fn support(&self) -> impl Iterator<Item = usize> {
         self.completed

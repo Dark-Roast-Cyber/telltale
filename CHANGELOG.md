@@ -49,9 +49,9 @@
   `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
   reported with a `canonical_process_events_omitted` scanner error.
 - Known limit, detection: a source can still be lost as a whole. A source of any
-  size is lost when its distinct tool names exceed 4 MiB. When a session holds more than it shows, the first download
-  that is run is sure to be among the evidence, but neither the command that
-  runs it nor a later such download is. See
+  size is lost when its distinct tool names exceed 4 MiB. When a session holds
+  more than it shows, the first download that is run is shown with the command
+  that runs it, but a later one may not be. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.

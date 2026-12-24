@@ -756,6 +756,16 @@ pub fn project_event3(
                 .groups()
                 .map(|group| group.matches)
                 .sum::<usize>()
+                .saturating_add(if limited {
+                    // Shown beside the matches counted.
+                    let steps = session.rules.run_steps().iter();
+                    steps
+                        .map(|item| item.occurrence)
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                } else {
+                    0
+                })
                 .saturating_sub(shown_matches(&event));
             detection_matches.push(DetectionMatches {
                 event_id: event.event_id.clone(),
@@ -1063,11 +1073,15 @@ fn evidence_at(
     session: &RuleV1SessionEvaluation,
     level: Option<Level>,
 ) -> impl Iterator<Item = &RuleV1MatchEvidence> {
-    session.detectors().iter().flat_map(move |rule| {
-        rule.evidence()
-            .iter()
-            .filter(move |item| level.is_none_or(|level| rule.group().keeps(level, item.place)))
-    })
+    session
+        .detectors()
+        .iter()
+        .flat_map(move |rule| {
+            rule.evidence()
+                .iter()
+                .filter(move |item| level.is_none_or(|level| rule.group().keeps(level, item.place)))
+        })
+        .chain(level.into_iter().flat_map(|_| session.run_steps()))
 }
 
 /// The session's rule detection event with its occurrences. Without a `level`

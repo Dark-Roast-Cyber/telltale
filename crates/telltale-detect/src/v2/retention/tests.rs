@@ -80,11 +80,19 @@ fn a_weight_is_the_severity_then_the_score() {
         Weight::new(Severity::Low, 0),
         Weight::new(Severity::Low, 90),
         Weight::new(Severity::High, 1),
-        Weight::of_chain(50),
+        Weight::new(Severity::High, 999),
+        Weight::of_chain(5, []),
+        Weight::of_chain(5, [(Severity::Low, 10), (Severity::High, 30)]),
+        Weight::of_chain(50, []),
         Weight::new(Severity::Critical, 999),
+        Weight::of_chain(5, [(Severity::Critical, 60)]),
+        Weight::of_chain(5, [(Severity::Critical, u64::MAX)]),
     ];
     assert!(ascending.is_sorted_by(|a, b| a < b));
-    assert_eq!(ascending[6], Weight(Weight::MOST));
+    assert_eq!(ascending[ascending.len() - 1], Weight(Weight::MOST));
+    // A chain that adds nothing is no reason to show its steps.
+    let nothing = Weight::of_chain(0, [(Severity::Critical, 60)]);
+    assert_eq!(nothing, Weight::default());
     assert!(Level::of(Weight(Weight::MOST)) > Level::LOWEST);
     assert_eq!(Level::of(Weight::default()), Level(DEPTH));
 }

@@ -559,9 +559,15 @@ pub(crate) struct RuleV1SessionEvaluation {
     /// The observations some rule did not read, or whose links were not read,
     /// because the source ran out of work.
     unevaluated: Vec<usize>,
+    /// What [`run_steps`] holds for an event that leaves out matches.
+    run_steps: Vec<RuleV1MatchEvidence>,
 }
 
 impl RuleV1SessionEvaluation {
+    pub(crate) fn run_steps(&self) -> &[RuleV1MatchEvidence] {
+        &self.run_steps
+    }
+
     pub(crate) fn unevaluated(&self) -> &[usize] {
         &self.unevaluated
     }
@@ -704,7 +710,9 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
     let mut matched_atomic_rule_ids = BTreeSet::new();
     // The observations each matched rule matched, for linked modifiers.
     let mut occurrences = BTreeMap::new();
-    for reading in readings {
+    let mut unshown = Vec::new();
+    for mut reading in readings {
+        unshown.append(&mut reading.unshown);
         let (aggregate, matched) = reading.finish();
         if aggregate.outcome == RuleV1DetectorOutcome::Match {
             retain_text(budget, &aggregate.detector_id)?;
@@ -770,8 +778,14 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         };
         match linked {
             Some(support) => {
-                let weight = Weight::of_chain(modifier.score);
-                for occurrence in support {
+                // Every rule that matched one of its steps.
+                let steps = plan.export.rules().iter().filter(|rule| {
+                    occurrences.get(&rule.id).is_some_and(|matched| {
+                        support.iter().any(|at| matched.binary_search(at).is_ok())
+                    })
+                });
+                let weight = Weight::of_chain(modifier.score, steps.map(rule_contribution));
+                for &occurrence in &support {
                     let kept = chain.entry(occurrence).or_default();
                     *kept = weight.max(*kept);
                 }
@@ -788,7 +802,8 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         else {
             continue;
         };
-        detector.group.weight = rule_weight(rule);
+        let (severity, score) = rule_contribution(rule);
+        detector.group.weight = Weight::new(severity, score);
         detector.group.chain = chain
             .iter()
             .filter_map(|(occurrence, weight)| {
@@ -798,6 +813,16 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
             .collect();
     }
     retention::mark_best(detectors.iter_mut().map(|detector| &mut detector.group));
+    let run_steps = {
+        // A step some other rule matched is shown by it.
+        unshown.retain(|matched| {
+            chain.contains_key(&matched.occurrence)
+                && !occurrences.iter().any(|(rule, at)| {
+                    rule != SHELL_RULE && at.binary_search(&matched.occurrence).is_ok()
+                })
+        });
+        run_steps(observations, &unshown, budget)?
+    };
     for modifier in plan
         .export
         .triggered_modifiers_without(&selected, &withheld)
@@ -869,8 +894,46 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         compatibility_score,
         compatibility_metadata,
         unevaluated,
+        run_steps,
     })
 }
+
+/// The evidence of [`SHELL_RULE`] for the steps of a linked chain that nothing
+/// else shows, as that rule shows only its first match: the command that runs a
+/// download. Only an event that leaves out other matches holds it, so it counts
+/// as detail and not against what the source may retain.
+fn run_steps(
+    observations: &[&CanonicalObservationV2],
+    unshown: &[Unheld],
+    budget: &mut RetentionBudget,
+) -> Result<Vec<RuleV1MatchEvidence>, RuleV1SessionError> {
+    let mut steps = Vec::new();
+    for &matched in unshown {
+        if !budget.limits_output() || !budget.keeps_detail() {
+            break;
+        }
+        // What it costs is not taken from what the source has without it.
+        let mut own = budget.detached();
+        let items = evidence_of(
+            SHELL_RULE,
+            observations[matched.occurrence],
+            (matched.occurrence, usize::MAX),
+            matched,
+            &mut own,
+            &mut Material::new(),
+        )
+        .map_err(|_| RuleV1SessionError::Bounds)?;
+        let bytes = items
+            .iter()
+            .map(|item| item.evidence.redacted_value.len() + 256);
+        budget.add_detail(bytes.sum());
+        steps.extend(items);
+    }
+    Ok(steps)
+}
+
+/// The rule that credits a session for its first shell command.
+const SHELL_RULE: &str = "execution.shell";
 
 /// The observations that link a modifier's steps, if any do.
 type Linked = Result<Option<Vec<usize>>, super::session::ProcessingError>;
@@ -881,6 +944,8 @@ struct DetectorReading<'a> {
     aggregate: RuleV1DetectorSessionEvaluation,
     /// The observations it matched.
     matched: Vec<usize>,
+    /// The matches it does not show whatever the source holds.
+    unshown: Vec<Unheld>,
 }
 
 /// The sanitized text and hash of each field some rule matched in one
@@ -900,6 +965,7 @@ impl<'a> DetectorReading<'a> {
                 ..RuleV1DetectorSessionEvaluation::default()
             },
             matched: Vec::new(),
+            unshown: Vec::new(),
         })
     }
 
@@ -924,8 +990,13 @@ impl<'a> DetectorReading<'a> {
             // finding. Retain its first matching observation only, but evaluate
             // and count all later observations so failures and other detectors
             // remain visible.
-            if id != "execution.shell" || self.aggregate.evaluated_match_count == 0 {
+            if id != SHELL_RULE || self.aggregate.evaluated_match_count == 0 {
                 self.show(occurrence, observation, &outcome.paths, budget, material)?;
+            } else {
+                self.unshown.push(
+                    Unheld::new(occurrence, &outcome.paths)
+                        .map_err(|_| super::session::ProcessingError::Bounds)?,
+                );
             }
             self.matched.push(occurrence);
         }
@@ -1340,9 +1411,9 @@ fn family_stages(family: ObservationFamily) -> &'static [ObservationStage] {
 }
 
 /// What a match of `rule` contributes to its session.
-pub(super) fn rule_weight(rule: &RuleV1CompatibilityRule) -> Weight {
+pub(super) fn rule_contribution(rule: &RuleV1CompatibilityRule) -> (Severity, u64) {
     let severity = Severity::parse(&rule.severity).unwrap_or(Severity::Informational);
-    Weight::new(severity, rule.score)
+    (severity, rule.score)
 }
 
 fn severity(value: &str) -> Result<Severity, RuleCompileError> {
