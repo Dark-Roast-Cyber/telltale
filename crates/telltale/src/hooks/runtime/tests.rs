@@ -563,6 +563,7 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
             action: 55,
             session: 0,
         },
+        denied_for_repeat: false,
         delivery,
         concerns: Vec::new(),
         test_signature,

@@ -134,9 +134,10 @@ impl RiskHistory {
         }
     }
 
-    /// Count a tool request: its `points` ([`Counted::action`]) at `now_second`, and a slot of its own under its decision
-    /// record ID. A request with no points still takes a slot, so benign
-    /// calls move the command windows on.
+    /// Count a tool request: its `points` ([`Counted::action`]) at
+    /// `now_second`, and a slot of its own under its decision record ID. A
+    /// request with no points still takes a slot, so benign calls move the
+    /// command windows on.
     pub(super) fn request(
         &mut self,
         now_second: i64,
@@ -377,7 +378,8 @@ pub fn decide(inputs: Inputs, thresholds: &Thresholds) -> Outcome {
 
 /// What the thresholds on more than one call add up. A stopped call completes its
 /// chain again on the next try, and each try is decided on its full score. Added up,
-/// the chain counts once, so that repeating one call does not stop unrelated ones.
+/// the chain counts once, so that repeating one call stops unrelated ones no sooner
+/// than its own points do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Counted {
     /// The call's points: its score without a chain an earlier call completed.

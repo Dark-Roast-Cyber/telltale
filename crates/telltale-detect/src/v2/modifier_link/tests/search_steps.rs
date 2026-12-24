@@ -332,7 +332,7 @@ fn used_starts_are_not_searched_for_every_end() {
             assert_eq!(links.unwrap().len(), count);
             STEPS.get() - before
         };
-        let steps = [500, 1_000, 2_000].map(steps_of);
+        let steps = [1_000, 2_000, 4_000].map(steps_of);
         assert!(steps[2] <= 8 * 2 * 4_000, "{order:?} {steps:?}");
     }
 }

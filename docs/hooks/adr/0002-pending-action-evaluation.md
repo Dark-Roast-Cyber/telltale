@@ -369,6 +369,8 @@ Consequences:
 - A denied, declined, failed or interrupted call, and one with an unknown outcome,
   leave the first step for the next try. The option can only leave more first steps
   in place, so it takes no finding away.
+- Not every way to run a file uses the download up, as in a scan. A run after a
+  successful one can be asked about again for a limited time.
 - Where a stopped call is always denied (a harness that cannot ask, or
   `hooks.ask: model`), it never finishes without a grant, so its first step is never
   used up. OpenCode and Pi report no finished calls at all. The step still leaves by
@@ -381,7 +383,10 @@ Consequences:
   tries of one command stop every unrelated scored call after them, so the rolling
   windows and the lifetime thresholds take the chain's points once per first step
   (`ActionFinding::repeated_chain_points`): what they took when a stopped call used the
-  step up. The records keep the whole score. `repeated_score` in `state.json` holds the
+  step up. A tool result that completes a chain is added up in the same way. A denial
+  counts towards `repeated_denials` only if the call would be denied on those points too;
+  otherwise three tries of one upload would have every later scored call denied for the
+  rest of the session. The records keep the whole score. `repeated_score` in `state.json` holds the
   difference for the lifetime score; it is absent until a chain repeats, and an earlier
   build that saves the session drops it.
 - Leaving stopped calls out of the history was rejected: it lowers the session's

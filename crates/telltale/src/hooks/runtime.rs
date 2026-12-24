@@ -469,6 +469,9 @@ struct RequestDecision {
     /// What the session's thresholds count, whatever the lifetime score has
     /// reached.
     counted: policy::Counted,
+    /// The call is denied, and would not be on the points that are counted. Such a
+    /// denial is not one of the repeated ones, as its points are not in the score.
+    denied_for_repeat: bool,
     delivery: Delivery,
     /// What the matched rules are about, for the reason: their categories,
     /// the highest-scoring first ([`concerns`]).
@@ -583,7 +586,9 @@ fn apply_decision(
         // (detect-only) denied nothing: counting it would escalate every
         // later scored call on a denial that never happened, in the
         // record and, once the mode changes mid-session, for real.
-        Verdict::Deny if decision.returned() => session.state.denied_attempts += 1,
+        Verdict::Deny if decision.returned() && !decision.denied_for_repeat => {
+            session.state.denied_attempts += 1;
+        }
         Verdict::Deny => {}
         Verdict::Ask => session.state.asked_attempts += 1,
         Verdict::Allow => {}
@@ -2032,6 +2037,7 @@ impl Runtime {
             action: 0,
             session: session_before.saturating_sub(session.state.repeated_score),
         };
+        let mut denied_for_repeat = false;
         let (mut outcome, rule_ids, categories, telltale) = match result {
             Ok(evaluation) if evaluation.status != EvalStatus::NotEvaluated => {
                 let rule_ids = evaluation.rule_ids();
@@ -2053,14 +2059,22 @@ impl Runtime {
                     Some(&session.state)
                 };
                 counted.action = evaluation.counted_score;
-                let outcome = self.scored_outcome(
-                    &evaluation,
-                    counted,
-                    decided_against,
-                    risk_second,
-                    separated,
-                    name_malformed,
-                );
+                let unseen = evaluation.unevaluated_focus > 0 || separated || name_malformed;
+                let decide = |action_score| {
+                    self.scored_outcome(
+                        action_score,
+                        counted,
+                        decided_against,
+                        risk_second,
+                        unseen,
+                        name_malformed,
+                    )
+                };
+                let action_score = evaluation.action_score();
+                let outcome = decide(action_score);
+                denied_for_repeat = outcome.verdict == Verdict::Deny
+                    && counted.action < action_score
+                    && decide(counted.action).verdict != Verdict::Deny;
                 (
                     outcome,
                     rule_ids,
@@ -2124,26 +2138,26 @@ impl Runtime {
             action_score,
             promotion_score,
             counted,
+            denied_for_repeat,
             delivery,
             test_signature,
         }
     }
 
-    /// The outcome for an evaluation that covered the call: the policy's
+    /// The outcome for a call evaluated to `action_score`: the policy's
     /// decision on its scores, raised to `on_unevaluable` where the
-    /// evaluation could not see all of the call. `session` is the state the
-    /// call is decided against at `risk_second`, or `None` for a call decided
-    /// on its own score, as in a fresh session.
+    /// evaluation could not see all of the call (`unseen`). `session` is the
+    /// state the call is decided against at `risk_second`, or `None` for a
+    /// call decided on its own score, as in a fresh session.
     fn scored_outcome(
         &self,
-        evaluation: &Evaluation,
+        action_score: u64,
         counted: policy::Counted,
         session: Option<&SessionState>,
         risk_second: i64,
-        separated: bool,
+        unseen: bool,
         name_malformed: bool,
     ) -> policy::Outcome {
-        let action_score = evaluation.action_score();
         let mut outcome = match session {
             Some(state) => policy::decide_with_history(
                 Inputs {
@@ -2174,8 +2188,7 @@ impl Runtime {
         // An encoded name is always noted as the basis when nothing
         // stricter than an allow decided, even if on_unevaluable is
         // allow too, so the record shows why no rule matched.
-        if ((evaluation.unevaluated_focus > 0 || separated || name_malformed)
-            && rank(unevaluable) > rank(outcome.verdict))
+        if (unseen && rank(unevaluable) > rank(outcome.verdict))
             || (name_malformed && outcome.verdict == Verdict::Allow)
         {
             outcome.verdict = unevaluable;
@@ -2403,28 +2416,28 @@ impl Runtime {
         let owner = take_result_owner(&mut session, ctx, &call_id, t);
         let (result, window_records, window_truncated) =
             self.evaluate_result(ctx, &session, &owner.journal_id, t, result_text, completion)?;
-        // Whether the result has a finding, and its score, decided once for
-        // the rolling windows and the lifetime score alike. Every result
-        // moves the windows' clock on, a clean one too.
+        // Whether the result has a finding, and the points it counts, decided
+        // once for the rolling windows and the lifetime score alike. Every
+        // result moves the windows' clock on, a clean one too.
         let finding = result
             .as_ref()
             .ok()
             .filter(|evaluation| !evaluation.focus_records.is_empty());
-        let score = finding.map_or(0, Evaluation::action_score);
+        let counted = finding.map_or(0, |evaluation| evaluation.counted_score);
         session.state.risk.result(
             now_second(),
             owner
                 .decision
                 .as_ref()
                 .map(|decision| decision.record_id.as_str()),
-            score,
+            counted,
             &self.config.thresholds,
         );
         let (response, finding_record) = match finding {
             Some(evaluation) => {
                 let info = self.evaluation_info(&result, window_records, window_truncated);
                 let (record, response) =
-                    self.result_finding(ctx, call, &mut session, evaluation, score, info);
+                    self.result_finding(ctx, call, &mut session, evaluation, info);
                 (response, Some(record))
             }
             None => (Response::None, None),
@@ -2498,7 +2511,7 @@ impl Runtime {
         Ok(evaluated)
     }
 
-    /// Add the `score` of a result that Telltale found something in
+    /// Add the score of a result that Telltale found something in
     /// (`evaluation`, described by `info`) to the session's lifetime score,
     /// and build its record and the advisory answer for the model.
     fn result_finding(
@@ -2507,11 +2520,13 @@ impl Runtime {
         call: &ToolCall,
         session: &mut SessionHandle,
         evaluation: &Evaluation,
-        score: u64,
         info: EvaluationInfo,
     ) -> (Record, Response) {
+        let score = evaluation.action_score();
         let before = session.state.cumulative_score;
         session.state.cumulative_score = before.saturating_add(score);
+        let repeated = score - evaluation.counted_score;
+        session.state.repeated_score = session.state.repeated_score.saturating_add(repeated);
         session.state.scored_actions += 1;
         let mut record = self.record(ctx, Kind::ResultFinding);
         record.action = Some(action_of(call));

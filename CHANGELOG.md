@@ -21,14 +21,15 @@
   **The native action profile is 21**, so every `semantic_identity` changes once
   (replay identities do not); rebaseline as after a rule change. See
   [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
-- Fixed, hooks: a stopped command could get through on the next try in other words.
-  After a download, `bash /tmp/i.sh` was stopped, but the stopped call counted as the run
-  of that download, so `/tmp/i.sh` was then allowed. The other two-step chains, such as
-  a secret read and an upload, lost their first step in the same way. Now a call uses
-  the first step up only when the harness reports that it finished without an error.
-  A secret or credential read stays a first step for the next few calls whichever of
-  them ran, so a harmless `docker push --help` no longer lets the `npm publish` after it
-  through; a second publish soon after the first can ask again.
+- Fixed, hooks: a stopped call used up the first step of its chain, so the next try
+  could get through. After a download, `bash /tmp/i.sh` was stopped, but the stopped
+  call counted as the run of that download, so `/tmp/i.sh` was then allowed. The other
+  two-step chains, such as a secret read and an upload, lost their first step in the
+  same way. Now a call uses the first step up only when the harness reports that it
+  finished without an error.
+  A secret or credential read stays a first step for a limited time, whichever calls
+  after it ran, so a harmless `docker push --help` no longer lets the `npm publish` after
+  it through; a second publish soon after the first can ask again.
   **You may meet this as a new, repeated block** where the harness cannot ask (Codex
   CLI, OpenCode, Pi) and wherever `hooks.ask: model` is set: a denied run never
   finishes, so in enforce mode every run of a downloaded file is denied for some time
@@ -36,7 +37,8 @@
   often got through before. Run a script you have checked in your own
   terminal; the deny message now says so. Or allow such runs in one project with
   `telltale hooks allow <record> --project`. Each try is judged on its full score, but
-  adds the chain to the session's rolling and lifetime risk once. Scan output is
+  adds the chain to the session's rolling and lifetime risk once, and a denial that only
+  the repeated chain led to does not count towards `repeated_denials`. Scan output is
   unchanged. Hosts that embed Telltale can set
   `DetailedEvaluationOptions::chains_need_results`; hooks do, so their
   `semantic_identity` changes. Existing session state needs no change. See
