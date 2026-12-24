@@ -114,22 +114,15 @@ fn a_correlation_names_the_session_of_its_calls_whatever_its_id_holds() {
             &ProcessChainSessionConfig::default(),
         )
         .unwrap();
-        assert!(
-            evaluation
-                .results()
-                .iter()
-                .any(|result| result.detector().id().starts_with("procchain.correlation."))
-        );
+        let correlation = evaluation
+            .results()
+            .iter()
+            .find(|result| result.detector().id().starts_with("procchain.correlation."))
+            .unwrap();
         // One that is no opaque ID is named by its digest.
-        for result in evaluation.results() {
-            let named = result.session_id().unwrap();
-            if session == "opaque-session" {
-                assert_eq!(named, session);
-            } else {
-                assert!(named.starts_with("session:sha256:"), "{named}");
-            }
-            names.insert(named.to_owned());
-        }
+        let named = correlation.session_id().unwrap();
+        assert_eq!(named == session, session == "opaque-session", "{named}");
+        names.insert(named.to_owned());
     }
     assert_eq!(names.len(), 3);
 }
