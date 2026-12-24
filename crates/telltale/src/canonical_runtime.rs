@@ -580,9 +580,6 @@ fn leave_out(
         .collect::<std::collections::BTreeSet<_>>();
     let units = window_units(left_out());
     batch.quarantined.extend(units);
-    batch
-        .bounded
-        .retain(|unit| !matches!(&unit.session_id, Some(id) if sessions.contains(id)));
     // The others keep the positions they have among all of them.
     let positions = std::mem::take(&mut batch.transcript_positions);
     if positions != TranscriptPositions::Unknown {

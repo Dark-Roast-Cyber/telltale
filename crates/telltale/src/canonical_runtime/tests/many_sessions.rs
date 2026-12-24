@@ -24,6 +24,14 @@ fn evaluate(
     observations: Vec<telltale_schema::observation::CanonicalObservationV2>,
     work: &EvaluationWorkBudget,
 ) -> Result<SourceResult, SourceFailure> {
+    evaluate_target("user_context", observations, work)
+}
+
+fn evaluate_target(
+    target: &str,
+    observations: Vec<telltale_schema::observation::CanonicalObservationV2>,
+    work: &EvaluationWorkBudget,
+) -> Result<SourceResult, SourceFailure> {
     finish_batch_with_work(
         &source("synthetic".into()),
         &CorrelationId::source_reported("instance").unwrap(),
@@ -31,8 +39,8 @@ fn evaluate(
         SourceContext {
             risk_thresholds: Default::default(),
             mcp_servers: &[],
-            rules: &plan("user_context"),
-            pre_policy_rules: None,
+            rules: &plan(target),
+            pre_policy_rules: Some(&plan(target)),
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: Default::default(),
@@ -53,6 +61,7 @@ fn the_sessions_written_last_are_evaluated_whole() {
     let shows = || EvaluationWorkBudget::default().limiting_output();
     let whole = evaluate(one_each(MAX_EVALUATED_SESSIONS).collect(), &shows()).unwrap();
     assert_eq!(whole.completion, EvaluationCompletion::Complete);
+    assert!(matches!(whole.policy_accounting, Some(Ok(_))));
     assert_eq!(
         whole.accounting.coverage,
         AccountingCoverage::CompleteSource
@@ -82,6 +91,8 @@ fn the_sessions_written_last_are_evaluated_whole() {
         AccountingCoverage::PartialSource
     );
     assert_eq!(result.completion, EvaluationCompletion::VisibilityLimited);
+    // What the rules' policy leaves out is not known of a part.
+    assert!(matches!(result.policy_accounting, Some(Err(_))));
     // Every match of the first session is behind its detection.
     let matches = |result: &SourceResult| {
         let mut events = result.events.iter();
@@ -95,8 +106,13 @@ fn the_sessions_written_last_are_evaluated_whole() {
     assert_eq!(matches(&result), matches(&alone));
     assert_ne!(matches(&result), matches(&whole));
 
-    // A window is read in smaller parts before anything is left out.
-    let failure = evaluate(observations.clone(), &EvaluationWorkBudget::default());
+    // A window is read in smaller parts before anything is left out, also when
+    // nothing in it matches.
+    let smaller = EvaluationWorkBudget::default();
+    let quiet = "assistant_context";
+    let fits = one_each(MAX_EVALUATED_SESSIONS).collect();
+    assert!(evaluate_target(quiet, fits, &EvaluationWorkBudget::default()).is_ok());
+    let failure = evaluate_target(quiet, observations.clone(), &smaller);
     let failure = failure.map(|_| ()).unwrap_err();
     assert_eq!(failure.stage, FailureStage::Evaluation);
     assert_eq!(failure.processing, Some(ProcessingError::Bounds));
