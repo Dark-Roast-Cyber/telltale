@@ -90,6 +90,12 @@ fn world_state(full: bool, state: Value) -> Value {
 mod coordinates;
 mod extension_items;
 mod file_changes;
+mod local_shell;
+mod long_arguments;
+mod mcp_names;
+mod mcp_requests;
+mod mcp_results;
 mod mirror_ownership;
+mod retained_budget;
 mod tool_calls;
 mod world_state;

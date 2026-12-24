@@ -34,8 +34,8 @@ use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
 
-use crate::acquisition::QuarantinedUnit;
 use crate::acquisition::transcript::InjectedText;
+use crate::acquisition::{QuarantinedUnit, RetainedBound};
 use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
@@ -85,6 +85,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// Entry bytes read (`event_json` text or decoded `event_zstd` frames),
     /// which scale the source's bounds.
     pub(crate) bytes: usize,
+    /// At most the retained bytes of what `records` are projected to.
+    pub(crate) retained_bound: usize,
     /// Rows that were not read, by coordinates.
     pub(crate) quarantined: Vec<QuarantinedUnit>,
     /// When asked for, each row's stored `seq`, by the store-wide sequence
@@ -132,11 +134,13 @@ pub(crate) fn extract_openclaw_sqlite_records(
     let mut read = OpenClawSqliteRead {
         records: Vec::new(),
         bytes: 0,
+        retained_bound: 0,
         quarantined: Vec::new(),
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
         unfound_sessions,
         created_at: rows.0.iter().map(|row| row.created_at).collect(),
     };
+    let mut retained = RetainedBound::default();
     let mut sequence = 0u64;
     let mut index = 0;
     while index < rows.0.len() {
@@ -158,7 +162,10 @@ pub(crate) fn extract_openclaw_sqlite_records(
         let mut first = sequence;
         for row in session {
             match (&row.event, row.code) {
-                (Some(event), None) => values.push(event.clone()),
+                (Some(event), None) => {
+                    retained.add(event, 0);
+                    values.push(event.clone());
+                }
                 (_, Some(code)) => {
                     // A gap ends one run of entries: the entries around it keep
                     // their own store-wide sequence numbers.
@@ -186,6 +193,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
         index = end;
     }
     read.bytes = rows.1;
+    read.retained_bound = retained.bytes();
     Ok(read)
 }
 

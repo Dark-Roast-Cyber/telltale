@@ -13,10 +13,10 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, SourceRoom, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare_in, with_source_arguments, with_source_result,
+    ValueBounds, build_fitted, declare_in, joined_texts, with_joined_result, with_source_arguments,
 };
 
 use super::native::{
@@ -44,9 +44,7 @@ pub(crate) const PI_ADAPTER: PiEntryAdapter = PiEntryAdapter {
 #[derive(Clone)]
 pub(crate) struct PiCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    /// The retained bytes one projection may hold. Each record of a
-    /// per-record projection keeps the floor as well.
-    pub(crate) retained_limit: usize,
+    pub(crate) room: SourceRoom,
     pub(crate) adapter: PiEntryAdapter,
 }
 
@@ -54,7 +52,7 @@ impl PiCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
             adapter: PI_ADAPTER,
         }
     }
@@ -74,13 +72,14 @@ pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
-    for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
-        })?;
-    }
-    Ok(projector.finish())
+    RecordProjector::project(options.room, quarantine_code, false, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |unit| {
+                project_record(record, options, unit)
+            })?;
+        }
+        Ok(())
+    })
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
@@ -299,6 +298,7 @@ fn emit_tool_call(
 ) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
@@ -310,6 +310,7 @@ fn emit_tool_call(
             if let Some(arguments) = call.arguments {
                 body = with_source_arguments(
                     options.adapter.tools,
+                    call.namespace,
                     call.name,
                     body,
                     arguments,
@@ -391,6 +392,7 @@ fn emit_tool_result(
     }
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
@@ -451,6 +453,7 @@ fn emit_bash_execution(
     }
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body =
@@ -498,22 +501,10 @@ fn with_tool_result(
     result: &Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, CanonicalError> {
-    let joined = result.as_array().and_then(|items| {
-        let texts = items
-            .iter()
-            .map(|item| match item.get("type").and_then(Value::as_str) {
-                Some("text") => item.get("text").and_then(Value::as_str),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
-        (!texts.is_empty()).then(|| Value::String(texts.join("\n")))
-    });
-    Ok(with_source_result(
-        body,
-        joined.as_ref().unwrap_or(result),
-        ResultText::Direct,
-        bounds,
-    )?)
+    let joined = result
+        .as_array()
+        .and_then(|blocks| joined_texts(blocks, &["text"], "\n"));
+    Ok(with_joined_result(body, joined.as_ref(), result, bounds)?)
 }
 
 fn common_builder(

@@ -41,3 +41,4 @@ mod coverage;
 mod instruction_records;
 mod metadata_ownership;
 mod metadata_selection;
+mod returned_text;

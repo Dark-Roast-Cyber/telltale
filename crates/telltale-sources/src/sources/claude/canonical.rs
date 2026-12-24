@@ -13,10 +13,10 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::CanonicalFieldCategory;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, SourceRoom, mapping};
 use crate::tool_operation::{
-    ResultText, ToolSpec, ValueBounds, build_fitted, declare, table, with_source_arguments,
-    with_source_result,
+    ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
+    with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -25,9 +25,7 @@ use super::native::{ClaudeContentBlock, ClaudeNativeRecord, is_known_claude_disc
 #[derive(Clone)]
 pub(crate) struct ClaudeCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    /// The retained bytes one projection may hold. Each record of a
-    /// per-record projection keeps the floor as well.
-    pub(crate) retained_limit: usize,
+    pub(crate) room: SourceRoom,
     /// The adapter type and source ID stamped on every observation.
     pub(crate) adapter: (&'static str, &'static str),
     /// The tool table that declares each tool call.
@@ -40,7 +38,7 @@ impl ClaudeCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
             adapter: (
                 NativeSource::CLAUDE_PROJECTS.adapter_type(),
                 NativeSource::CLAUDE_PROJECTS.source_id(),
@@ -87,13 +85,15 @@ pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
-    for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
-        })?;
-    }
-    Ok(projector.finish())
+    let strict = options.value_bounds == ValueBounds::Strict;
+    RecordProjector::project(options.room, quarantine_code, strict, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |unit| {
+                project_record(record, options, unit)
+            })?;
+        }
+        Ok(())
+    })
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
@@ -408,6 +408,7 @@ fn emit_tool(
 ) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         options.value_bounds,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| tool_observation(record, options, block, *child_ordinal, bounds),
     )?;
@@ -496,7 +497,7 @@ fn tool_body(
             let mut paths = vec![("tool.name", FactProvenance::Reported)];
             let mut facet = None;
             if let Some(input) = input {
-                body = with_source_arguments(options.tools, Some(name), body, input, bounds)?;
+                body = with_source_arguments(options.tools, None, Some(name), body, input, bounds)?;
                 facet = body
                     .arguments_or_operands()
                     .and_then(resource_path)
@@ -524,13 +525,11 @@ fn tool_body(
             let mut body = ToolObservation::new();
             let mut paths = Vec::new();
             if let Some(content) = content {
-                let joined = joined_text_result(content);
-                body = with_source_result(
-                    body,
-                    joined.as_ref().unwrap_or(content),
-                    ResultText::Direct,
-                    bounds,
-                )?;
+                // Claude Code stores most output as `[{"type":"text","text":...}]`.
+                let joined = content
+                    .as_array()
+                    .and_then(|blocks| joined_texts(blocks, &["text"], "\n"));
+                body = with_joined_result(body, joined.as_ref(), content, bounds)?;
                 paths.push((
                     "tool.result",
                     if joined.is_some() {
@@ -638,23 +637,6 @@ fn resource_path(value: &JsonValue) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-/// Claude Code stores most tool output as `[{"type":"text","text":...}]`.
-/// Join an all-text result into one direct string so it gets the tool-result
-/// text budget; any other shape keeps ordinary structured conversion.
-fn joined_text_result(content: &serde_json::Value) -> Option<serde_json::Value> {
-    let items = content.as_array()?;
-    let texts = items
-        .iter()
-        .map(
-            |item| match item.get("type").and_then(serde_json::Value::as_str) {
-                Some("text") => item.get("text").and_then(serde_json::Value::as_str),
-                _ => None,
-            },
-        )
-        .collect::<Option<Vec<_>>>()?;
-    (!texts.is_empty()).then(|| serde_json::Value::String(texts.join("\n")))
 }
 
 #[cfg(test)]

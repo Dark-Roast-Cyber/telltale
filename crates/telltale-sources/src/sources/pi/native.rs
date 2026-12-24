@@ -147,9 +147,9 @@ impl RecordReader for PiReader<'_> {
         Ok(record)
     }
 
-    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+    fn rewind(&mut self, _bytes: usize) -> Result<bool, SourceReadError> {
         self.source_sequence = 0;
-        Ok(())
+        Ok(false)
     }
 }
 

@@ -156,7 +156,12 @@ that watermark. Scans keep such a cursor; `telltale cursor reset` can discard it
 Direct `tool.result` strings have a text budget of 65,536 UTF-8
 bytes, checked before and after NFC normalization. OpenCode uses this for output
 and error text.
-Nested result strings retain ordinary bounds; objects are not converted to prose.
+When a result is a list of content blocks, as text beside an image is, the text of
+its text blocks and embedded text resources is direct text too, in every session
+source: all of it together has this budget. Past it, the largest text is replaced
+and reported, and the rest is read. Everything else in the list, image data
+included, keeps the structured bounds.
+Other nested result strings retain ordinary bounds; objects are not converted to prose.
 A tool argument or result value over its bound no longer rejects the source: the
 value alone is replaced, the rest of the call is evaluated, the cursor moves on,
 and the unit is listed in `source_processing.bounded_value_units`.
@@ -171,7 +176,8 @@ fit ordinary structured bounds. No patch parser or execution claim is introduced
 OpenCode v2 stores get the same 65,536-byte budget for these exact argument
 fields: `shell`/`bash` `command`, `patch`/`apply_patch` `patchText`, `write`
 `content`, `edit` `oldString`/`newString`, `execute` `code` and
-`subagent`/`task` `prompt`. A `shell` or `bash` command's `command.text` carries
+`subagent`/`task` `prompt`. A tool that no table lists, such as an MCP server's,
+gets it for every string argument that is not nested in another. A `shell` or `bash` command's `command.text` carries
 the whole command, so a rule can match text at its end. For v2 results:
 - all-text results are joined into one text;
 - error results are their message text, with the reported error type kept as
@@ -211,6 +217,7 @@ observation fits. These are field policies, not limits tailored to an installati
 | Ordinary structured string / encoded value | 4,096 UTF-8 bytes / 16,384 JSON bytes |
 | Structured depth / array items / object members / key bytes | 6 / 64 / 32 / 64 |
 | Direct result text and exact patch text | 65,536 raw UTF-8 bytes; aggregate can be tighter |
+| All text blocks of one result together | 65,536 raw UTF-8 bytes; aggregate can be tighter |
 | Direct message text | 262,144 raw UTF-8 bytes; aggregate can be tighter |
 | Semantic body and facet aggregate | 65,536 encoded bytes per observation; 262,144 for a message |
 | Retained canonical semantics | 8 MiB per acquisition, checked before retention |

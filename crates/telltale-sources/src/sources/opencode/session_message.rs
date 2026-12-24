@@ -247,6 +247,8 @@ pub(crate) struct OpenCodeAssistantTool {
     pub(crate) malformed: bool,
     /// The input has a type its status does not allow; the rest is as expected.
     pub(crate) invalid_input: bool,
+    /// The blocks of a result that is several texts, which `result` joins.
+    pub(crate) result_texts: Option<Box<Value>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -817,10 +819,15 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
             | (OpenCodeToolStatus::Unsupported, _)
     );
     let mut facts = OpenCodeToolResultFacts::default();
+    let mut result_texts = None;
     let result = match status {
         OpenCodeToolStatus::Completed => match state.and_then(|state| state.get("content")) {
             Some(Value::Array(content)) if !content.is_empty() => {
-                Some(completed_result(content, &mut facts))
+                let result = completed_result(content, &mut facts);
+                if result.is_string() && content.len() > 1 {
+                    result_texts = Some(Box::new(Value::Array(content.clone())));
+                }
+                Some(result)
             }
             _ => {
                 malformed = true;
@@ -862,6 +869,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
         status,
         input,
         result,
+        result_texts,
         result_facts: (facts != OpenCodeToolResultFacts::default()).then(|| Box::new(facts)),
         created: time_field("created"),
         ran: time_field("ran"),
@@ -873,17 +881,8 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
 }
 
 fn completed_result(content: &[Value], facts: &mut OpenCodeToolResultFacts) -> Value {
-    let texts = content
-        .iter()
-        .map(
-            |part| match (part.get("type").and_then(Value::as_str), part.get("text")) {
-                (Some("text"), Some(Value::String(text))) => Some(text.as_str()),
-                _ => None,
-            },
-        )
-        .collect::<Option<Vec<_>>>();
-    if let Some(texts) = texts {
-        return Value::String(texts.join("\n\n"));
+    if let Some(text) = crate::tool_operation::joined_texts(content, &["text"], "\n\n") {
+        return text;
     }
     Value::Array(
         content

@@ -511,6 +511,10 @@
         "reason": "not registered at the pin; kept for rollouts written by earlier releases"
       },
       {
+        "name": "local_shell",
+        "reason": "the Responses API's own shell tool, not registered at the pin; its local_shell_call item is still kept in rollouts"
+      },
+      {
         "name": "shell_command",
         "reason": "not registered at the pin (the name is only reserved); kept for rollouts written by earlier releases"
       },

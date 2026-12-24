@@ -1,0 +1,375 @@
+//! The text of a tool result's content blocks is direct text; everything else
+//! in the list keeps the structured bounds.
+
+use super::*;
+use serde_json::{Value, json};
+
+fn text(bytes: usize) -> Value {
+    json!({"type": "text", "text": "x".repeat(bytes)})
+}
+
+fn image(bytes: usize) -> Value {
+    json!({"type": "image", "data": "A".repeat(bytes), "mimeType": "image/png"})
+}
+
+fn resource(bytes: usize) -> Value {
+    json!({"type": "resource", "resource": {"uri": "synthetic:a", "text": "x".repeat(bytes)}})
+}
+
+/// The bounded conversion, whose value must also pass validation, and which
+/// the strict conversion must agree with on whether anything was replaced.
+fn convert(value: &Value) -> (JsonValue, Vec<(String, BoundDimension)>) {
+    let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(value).unwrap();
+    let strict = JsonValue::try_from_source_tool_result(value);
+    assert_eq!(strict.is_ok(), replaced.is_empty());
+    if let Ok(strict) = strict {
+        assert_eq!(strict, converted);
+    }
+    super::super::value::bounded_tool_result_bytes(&converted).unwrap();
+    let mut entries = Vec::new();
+    for value in &replaced {
+        assert_eq!(value.target(), BoundedTarget::Result);
+        entries.push((value.pointer().to_owned(), value.dimension()));
+    }
+    (converted, entries)
+}
+
+fn replaced(value: &Value) -> Vec<(String, BoundDimension)> {
+    convert(value).1
+}
+
+fn at(pointer: &str, dimension: BoundDimension) -> Vec<(String, BoundDimension)> {
+    vec![(pointer.to_owned(), dimension)]
+}
+
+#[test]
+fn block_text_has_the_direct_text_bound() {
+    for kind in ["text", "input_text", "output_text"] {
+        for (bytes, expected) in [
+            (4_097, vec![]),
+            (65_536, vec![]),
+            (65_537, at("/1/text", BoundDimension::StringBytes)),
+        ] {
+            let value = json!([image(10), {"type": kind, "text": "x".repeat(bytes)}]);
+            assert_eq!(replaced(&value), expected, "{kind} {bytes}");
+        }
+    }
+    assert_eq!(replaced(&json!([image(10), resource(65_536)])), []);
+    assert_eq!(
+        replaced(&json!([image(10), resource(65_537)])),
+        at("/1/resource/text", BoundDimension::StringBytes)
+    );
+    // The bound holds for the normalized text: this character grows from 3
+    // bytes to 9.
+    let grown = json!([{"type": "text", "text": "\u{fb2c}".repeat(12_000)}]);
+    assert_eq!(replaced(&grown), at("/0/text", BoundDimension::StringBytes));
+}
+
+#[test]
+fn blocks_share_the_bound_and_the_largest_text_is_replaced_first() {
+    use BoundDimension::EncodedBytes;
+    assert_eq!(replaced(&json!([text(32_768), text(32_768)])), []);
+    assert_eq!(
+        replaced(&json!([text(32_768), text(32_769)])),
+        at("/1/text", EncodedBytes)
+    );
+    // Ties go in order, and only as many are replaced as need be.
+    let value = json!([
+        text(100),
+        text(30_000),
+        image(10),
+        resource(30_000),
+        text(30_000)
+    ]);
+    let (converted, entries) = convert(&value);
+    assert_eq!(entries, at("/1/text", EncodedBytes));
+    let JsonValue::Array(blocks) = &converted else {
+        panic!("a list")
+    };
+    let lengths = blocks
+        .iter()
+        .map(|block| block.content_block_text().map(str::len));
+    assert_eq!(
+        lengths.collect::<Vec<_>>(),
+        [Some(100), None, None, Some(30_000), Some(30_000)]
+    );
+    // The replaced block keeps the rest of its members.
+    let JsonValue::Object(block) = &blocks[1] else {
+        panic!("a block")
+    };
+    assert_eq!(block["type"], JsonValue::string("text"));
+    assert_eq!(block["text"], JsonValue::Null);
+}
+
+#[test]
+fn everything_else_in_a_result_keeps_the_structured_bounds() {
+    use BoundDimension::{EncodedBytes, StringBytes};
+    let over = "x".repeat(4_097);
+    for (value, pointer) in [
+        (json!([text(10), image(4_097)]), "/1/data"),
+        (json!([{"type": "future", "text": over}]), "/0/text"),
+        (json!([{"text": over}]), "/0/text"),
+        (
+            json!([{"type": "text", "text": "a", "note": over}]),
+            "/0/note",
+        ),
+        (
+            json!([{"type": "resource", "text": over, "resource": {"text": "a"}}]),
+            "/0/text",
+        ),
+        (
+            json!([{"type": "resource", "resource": {"blob": over}}]),
+            "/0/resource/blob",
+        ),
+        (
+            json!([{"type": "text", "text": {"text": over}}]),
+            "/0/text/text",
+        ),
+        (json!([over]), "/0"),
+        // Only a result that is a list has blocks.
+        (json!({"type": "text", "text": over}), "/text"),
+        (
+            json!({"content": [{"type": "text", "text": over}]}),
+            "/content/0/text",
+        ),
+        (json!([[{"type": "text", "text": over}]]), "/0/0/text"),
+    ] {
+        assert_eq!(replaced(&value), at(pointer, StringBytes), "{pointer}");
+    }
+    // The structure beside the text has its own budget, which text does not
+    // use up and is not replaced for.
+    let value = json!([
+        text(60_000),
+        image(4_000),
+        image(4_001),
+        image(4_000),
+        image(4_000),
+        image(4_000)
+    ]);
+    assert_eq!(replaced(&value), at("/2", EncodedBytes));
+}
+
+/// The relaxation is the result's alone: a list of the same shape in the
+/// arguments, or converted as an ordinary value, keeps the structured bounds.
+#[test]
+fn only_a_tool_result_has_block_text() {
+    let one = json!([text(4_097)]);
+    let many = json!([
+        text(4_000),
+        text(4_000),
+        text(4_000),
+        text(4_000),
+        text(4_000)
+    ]);
+    let (_, entries) = bounded(&one);
+    assert_eq!(
+        replacements(&entries),
+        [("/0/text", BoundDimension::StringBytes)]
+    );
+    let (_, entries) = bounded(&many);
+    assert_eq!(
+        replacements(&entries),
+        [("/0", BoundDimension::EncodedBytes)]
+    );
+    for value in [&one, &many] {
+        assert!(JsonValue::try_from_source_value(value).is_err());
+        assert!(JsonValue::try_from_source_tool_result(value).is_ok());
+    }
+    let block_text = JsonValue::try_from_source_tool_result(&one).unwrap();
+    let build = |arguments: JsonValue, result: JsonValue| {
+        build_with_provenance(
+            ObservationBody::Tool(tool_with(arguments, result)),
+            ObservationStage::ToolResultReturned,
+            &TOOL_PATHS,
+        )
+    };
+    build(JsonValue::Null, block_text.clone()).expect("a result");
+    let error = build(block_text, JsonValue::Null).expect_err("arguments");
+    assert_eq!(error.bound_dimension(), Some(BoundDimension::StringBytes));
+}
+
+/// As for one string, the bound holds for the text as reported and as
+/// normalized, whichever is longer, and for all blocks together.
+#[test]
+fn the_source_length_of_block_text_has_the_bound_too() {
+    use BoundDimension::{EncodedBytes, StringBytes};
+    // Three bytes that normalize to two.
+    let composed = |count: usize| json!({"type": "text", "text": "e\u{301}".repeat(count)});
+    assert_eq!(replaced(&json!([composed(21_845)])), []);
+    assert_eq!(
+        replaced(&json!([composed(21_846)])),
+        at("/0/text", StringBytes)
+    );
+    assert_eq!(replaced(&json!([composed(10_922), composed(10_923)])), []);
+    assert_eq!(
+        replaced(&json!([composed(10_923), composed(10_924)])),
+        at("/1/text", EncodedBytes)
+    );
+    let resource = json!({"type": "resource", "resource": {"text": "e\u{301}".repeat(10_924)}});
+    assert_eq!(
+        replaced(&json!([composed(10_923), resource])),
+        at("/1/resource/text", EncodedBytes)
+    );
+    // A block replaced for its own length no longer counts.
+    assert_eq!(
+        replaced(&json!([composed(21_846), composed(21_845)])),
+        at("/0/text", StringBytes)
+    );
+}
+
+/// A list replaced whole keeps text from both of its ends, in order, each text
+/// whole, within the room the values leave.
+#[test]
+fn a_list_replaced_whole_keeps_text_from_both_ends() {
+    let kept = |value: &Value, room: usize| {
+        let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(value).unwrap();
+        let tool = ToolObservation::new()
+            .with_arguments(JsonValue::string("x".repeat(98)))
+            .with_result(converted)
+            .with_bounded_values(replaced)
+            .with_result_text_of(value, room)
+            .unwrap();
+        assert_eq!(tool.result(), Some(&JsonValue::Null));
+        assert_eq!(tool.bounded_values().len(), 1);
+        match tool.result_or_text() {
+            Some(JsonValue::String(text)) => {
+                assert!(text.len() <= TOOL_RESULT_MAX_TEXT_BYTES);
+                assert!(104 + tool.result_or_text().unwrap().encoded_byte_len().unwrap() <= room);
+                text.split('\n').map(str::to_owned).collect::<Vec<_>>()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let named =
+        |name: &str, bytes: usize| json!({"type": "text", "text": format!("{name:x<bytes$}")});
+    let names = |texts: &[String]| {
+        let names = texts
+            .iter()
+            .map(|text| text.trim_end_matches('x').to_owned());
+        names.collect::<Vec<_>>()
+    };
+
+    // All of it where it fits.
+    let short = (0..100).map(|index| named(&format!("{index}."), 5));
+    let short = Value::Array(short.collect());
+    let texts = kept(&short, 65_536);
+    assert_eq!(texts.len(), 100);
+    assert_eq!((&*texts[0], &*texts[99]), ("0.xxx", "99.xx"));
+
+    // Half from the start and the rest from the end, the middle left out.
+    let long = (0..100).map(|index| named(&format!("{index}."), 2_000));
+    let long = Value::Array(long.collect());
+    let names_kept = names(&kept(&long, 65_536));
+    assert_eq!(names_kept.len(), 32);
+    assert_eq!((&*names_kept[0], &*names_kept[15]), ("0.", "15."));
+    assert_eq!((&*names_kept[16], &*names_kept[31]), ("84.", "99."));
+
+    // One long text costs its own place, not the others'.
+    let mut one = vec![image(10); 70];
+    one[0] = named("first.", 60_000);
+    one[1] = named("second.", 10);
+    one[69] = named("last.", 10);
+    assert_eq!(
+        names(&kept(&json!(one), 65_536)),
+        ["first.", "second.", "last."]
+    );
+    one[0] = text(65_537);
+    assert_eq!(names(&kept(&json!(one), 65_536)), ["second.", "last."]);
+
+    // More than the cap on replacements, and a room that is almost gone.
+    let mut capped = vec![image(5_000); 17];
+    capped.insert(9, named("caption.", 20));
+    assert_eq!(names(&kept(&json!(capped), 65_536)), ["caption."]);
+    for room in [0, 104, 106, 114, 125] {
+        assert_eq!(kept(&json!(capped), room), [""; 0], "{room}");
+    }
+    assert_eq!(kept(&json!(capped), 126).len(), 1);
+
+    // Text that escapes to more than its own length counts as encoded.
+    let quotes = vec![json!({"type": "text", "text": "\"".repeat(1_000)}); 70];
+    assert_eq!(kept(&json!(quotes), 65_536).len(), 32);
+    // A list with no text keeps none.
+    assert_eq!(kept(&json!(vec![image(10); 70]), 65_536), [""; 0]);
+}
+
+/// What redaction hides of the complete list stays hidden when part of the list
+/// is left out: at every place of the split and on both sides of a cut.
+#[test]
+fn a_value_is_withheld_when_its_name_is_left_out() {
+    const VALUE: &str = "Synth.val-9x7Kq2";
+    let line = |text: String| json!({"type": "text", "text": text});
+    let filled = |lead: &str, tail: &str| {
+        let fill = "synthetic step\n".repeat(130);
+        line(format!("{lead}{fill}{tail}"))
+    };
+    let read = |blocks: &Value| {
+        let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(blocks).unwrap();
+        let tool = ToolObservation::new()
+            .with_result(converted)
+            .with_bounded_values(replaced)
+            .with_result_text_of(blocks, SEMANTIC_MAX_TOTAL_BYTES)
+            .unwrap();
+        match tool.result_or_text().unwrap() {
+            JsonValue::String(text) => text.clone(),
+            JsonValue::Array(blocks) => {
+                let texts = blocks.iter().filter_map(JsonValue::content_block_text);
+                texts.collect::<Vec<_>>().join("\n")
+            }
+            _ => String::new(),
+        }
+    };
+    let shown = |text: &str| crate::event::redact_multiline_full(text).0.contains(VALUE);
+    let names = ["password=", "api_key:", "--password"];
+    for name in names {
+        assert!(!shown(&format!("{name}\n{VALUE}")), "{name}");
+        let (mut cut, mut name_kept) = (0, 0);
+        for place in 1..60 {
+            let mut blocks = vec![filled("", ""); 70];
+            blocks[place - 1] = filled("", name);
+            blocks[place] = filled(&format!("{VALUE}\n"), "");
+            let text = read(&json!(blocks));
+            assert!(text.len() > 50_000, "{name} {place}: only its block goes");
+            let held = (text.contains(name), text.contains(VALUE));
+            // With its name before it, redaction hides the value as above.
+            assert_ne!(held, (false, true), "{name} {place}");
+            cut += usize::from(held == (false, false));
+            name_kept += usize::from(held == (true, false));
+        }
+        // The last front block keeps a name whose value was left out.
+        assert_eq!(name_kept, 1, "{name}");
+        assert!(cut > 30, "{name}");
+
+        // Beside a text replaced for its size, in a list that is not.
+        let long = format!("{}{name}", "synthetic step\n".repeat(4_400));
+        let kept = line("kept".to_owned());
+        let list = json!([line(long.clone()), line(VALUE.to_owned()), image(10), kept]);
+        assert_eq!(read(&list), "kept", "{name}");
+        // Read beside its name, or beside a text that names nothing, it is kept.
+        for list in [
+            json!([image(10), line(name.to_owned()), line(VALUE.to_owned())]),
+            json!([text(65_537), line(VALUE.to_owned()), image(10)]),
+        ] {
+            assert!(read(&list).contains(VALUE), "{name}");
+        }
+        // A separator between them that is a text of its own.
+        let bare = name.trim_end_matches(['=', ':']);
+        if bare != name {
+            let long = format!("{}{bare}", "synthetic step\n".repeat(4_400));
+            let separator = line(name[bare.len()..].to_owned());
+            let list = json!([line(long), separator, line(VALUE.to_owned()), image(10)]);
+            assert!(!read(&list).contains(VALUE), "{name}");
+        }
+    }
+
+    // A private key of any number of blocks whose first line is left out.
+    let mut key = vec![line(format!(
+        "{}-----BEGIN PRIVATE KEY-----",
+        "synthetic step\n".repeat(4_400)
+    ))];
+    key.extend((0..40).map(|_| line(format!("U3ludGhldGljS2V5{}", "Q".repeat(48)))));
+    key.push(line("-----END PRIVATE KEY-----".to_owned()));
+    key.push(line("kept".to_owned()));
+    assert_eq!(read(&json!(key)), "kept");
+    key.extend(vec![image(10); 70]);
+    assert_eq!(read(&json!(key)), "kept");
+}

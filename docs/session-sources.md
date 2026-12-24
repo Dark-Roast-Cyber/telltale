@@ -382,6 +382,8 @@ call ID. A `tool.execution_start` is checked against its request's tool name
 and otherwise ignored; a start that names another tool, or no known request,
 is quarantined, and a mismatch leaves that call's later completion unlinked.
 Reported status and text are kept, but denial is not evidence of execution.
+A failed call's text is its `error.message`, read when it has no result
+content.
 MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
 and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
 same file is identified by envelope `agentId`. Its evidence-bearing records
@@ -490,6 +492,17 @@ Codex adapter notes:
   selectors such as `message.user_text` read from separate parts, under the
   same message text budgets. A message with any other part kind keeps the
   part limit.
+- A `local_shell_call`, the Responses API's own shell tool, maps to a requested
+  Tool observation named `local_shell` with its `call_id`: the reported action
+  as arguments, also as JSON text, and its argv as a shell-quoted command. Its
+  `function_call_output` is the result. It is one call beside a completed
+  command with the same id. A value over its bound beside the argv, such as a
+  large `env`, is replaced and reported and leaves the command read. Two `env`
+  names that are one once normalized are listed, each with its value, and a
+  `call_id` that is no usable id is left out of the call and its output. An action
+  other than an `exec` with an argv, a call that is not a direct
+  `response_item`, and one that names another `thread_id` are quarantined by
+  themselves. `tool_search_call` and `tool_search_output` stay quarantined.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
   authored-text budget. An all-text `custom_tool_call_output` array is joined
   into one direct result, and a completed command's `aggregated_output` is the
@@ -510,8 +523,22 @@ Codex adapter notes:
   tools in hooks, and is never read as a built-in tool. It carries the
   reported arguments, the text content as the direct result (structured
   content when there is no content), `isError` and the terminal status. It is
-  the only record of an MCP call a code-mode script makes, and it is
-  evaluated as a result, not as a tool request. For a direct call, Codex
+  the only record of an MCP call a code-mode script makes. When no record
+  of the same call is in the rollout, before or after the item, the item is
+  the call's request as well: a requested Tool observation with that name and
+  call id and the arguments, also as JSON text as a direct call's are, and no
+  status or result; the item's result then does not repeat the arguments, also for a call that failed or that the user rejected,
+  which Codex reports as `failed`. The call then counts as one tool call and
+  one result. The same call means the same id, server, tool and arguments, as
+  Codex names them, also where it ends a name with a hash or cuts it, and
+  parses them
+  ([arguments](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/mcp_tool_call.rs#L146-L167)).
+  An item that agrees with a call under its id only in the arguments, or only
+  in the tool, is a request of its own that counts with that call: a hook can
+  replace a call's arguments before it runs, and only the item then holds what
+  ran. An item that agrees in neither is another call. The timeline links
+  nothing under an id with several requests. A repeated item of one call adds
+  no request. For a direct call, Codex
   returns the structured content to the model in place of the content,
   unless a content item is encrypted
   ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)),
@@ -519,20 +546,21 @@ Codex adapter notes:
   item maps to a second Tool result: the structured content, serialized,
   with the same name, call id and status and no arguments, under its own
   result bound, so the first result keeps its content as before. There is no
-  second result when the content is an exact searchable repeat: the first
-  result stays one string and a text block is the serialized structured
-  content or repeats it as JSON (other text with a `\u` or `\/` escape,
-  outside escaped backslashes, is no repeat). Nor is there one when the model's own function call with
-  the item's id appears earlier in the rollout; a script's nested call has
-  an id of its own (`exec-` and a fresh UUID). As for a web search item, only
-  the records before the item decide.
+  second result when the content is an exact searchable repeat: a text block
+  or embedded text resource still read in the first result is the serialized
+  structured content or repeats it as JSON (other text with a `\u` or `\/`
+  escape, outside escaped backslashes, is no repeat). Nor is there one when the
+  model's own function call for the item appears earlier in the rollout; a
+  script's nested call has an id of its own (`exec-` and a fresh UUID). As for a web search item, only
+  the records before the item decide about this second result.
 - A completed `Extension` item of kind `web.search` is what Codex writes for a
   standalone web search, under the id of the `web.run` call that made it
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the
   same rollout holds:
   - When the model's own `web.run` function call with that call id appears
-    earlier in the rollout, the item repeats it: the call is the request, and
-    the call's own output, when the rollout holds it, is its result. The item
+    earlier in the rollout and the item's action is what Codex reports of it
+    ([action](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L219-L264)),
+    the item repeats it: the call is the request, and the call's own output, when the rollout holds it, is its result. The item
     is checked and counted as a native record but not projected, and it is
     not quarantined. Codex writes the call before the tool runs
     ([dispatch](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/stream_events_utils.rs#L346-L357)), so the call
@@ -540,6 +568,9 @@ Codex adapter notes:
     call's own `call_id` and the item's own `id`; the output does not matter.
     Appending to a rollout therefore never changes an earlier item's
     decision, and an item whose call appears only after it stays projected.
+    A call has one item. A further item under its id, or one of another
+    search, is projected as below but reports no call id. So does a completed
+    command under the id of a call that asked for another one.
   - Otherwise the item is the only record of the search. This is the case for
     a search a code-mode script makes: `web.run` is also a nested script tool
     ([exposure](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L80-L82),
@@ -685,7 +716,8 @@ Claude Code adapter notes:
   from messages; reasoning text is not retained.
 - A message's `tool_use`/`tool_result` part keeps only its call id, name and
   error state. Arguments and results are carried once, on the linked Tool
-  observation. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
+  observation. A record that holds a call and a result counts only the call's
+  own text in activity. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
   `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
   `prompt` get the authored-text budget, and an all-text result array is
   joined into one direct string.
@@ -729,7 +761,15 @@ Qwen adapter notes:
 - Current ChatRecord lines (v0.25.1) hold a Gemini `Content` message:
   `parts[].text` is message text, `functionCall` and `functionResponse` parts
   are a tool request and result correlated on their `id`, and `thought` and
-  media parts are dropped. `type: system` records are counted, not projected.
+  media parts are dropped. A `functionResponse` whose `response` is the one
+  member `output`, or `error` for a failure, has that text as its direct
+  result, under the authored-text budget; the harness sets no error state. Any
+  other `response`, a bare string included, keeps the structured bounds.
+- A message part of a tool call or result whose value is over the nested-value
+  bound refers to the call by id and name, so it never costs the message or the
+  session. The call's own observation carries the value under its own bounds.
+  This holds for OpenClaw and Codex records too.
+- `type: system` records are counted, not projected.
 - In `qwen.projects` and the older OpenClaw JSONL transcripts, a record whose
   own values exceed a canonical bound, such as a message over 256 KiB, is
   quarantined by itself. The rest of the session is evaluated and coverage is

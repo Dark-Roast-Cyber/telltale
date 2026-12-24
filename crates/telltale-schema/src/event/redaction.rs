@@ -33,7 +33,7 @@ const MAX_EVIDENCE_TOKENS: usize = 80;
 pub(crate) const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
-const REDACTED_SECRET: &str = "[redacted-secret]";
+pub(crate) const REDACTED_SECRET: &str = "[redacted-secret]";
 const REDACTED_URL: &str = "[redacted-url]";
 const SENSITIVE_PATH: &str = "[sensitive-path]";
 const ENCODED_BLOB: &str = "[encoded-blob]";
@@ -62,6 +62,12 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("private key block regex")
 });
+
+/// Where redaction finds a private key in `text`: from its first line to its
+/// last, or to the end of a text that lacks it.
+pub(crate) fn private_key_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    PRIVATE_KEY_BLOCK_RE.find_iter(text).map(|key| key.range())
+}
 
 static PRIVATE_KEY_END_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -2375,7 +2381,7 @@ impl EvidenceExcerpt {
     }
 }
 
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+pub(crate) fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index = index.min(text.len());
     while !text.is_char_boundary(index) {
         index -= 1;

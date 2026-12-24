@@ -11,6 +11,10 @@
 //! Between the passes the values are held compactly (see
 //! [`crate::source_read::HeldValues`]).
 //!
+//! A source whose observations may be over its retained budget is measured
+//! first: its records are projected and dropped, one after another, with less
+//! of their calls' values each time, until the rest fits.
+//!
 //! What a record names outside its source, such as a spilled tool result, is
 //! read when the record is mapped again: after the source is closed, in source
 //! order, and between projections rather than all before the first one.
@@ -27,8 +31,9 @@ use telltale_schema::source::Source;
 use super::transcript::{InjectedText, InjectedTexts};
 use super::{
     AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
-    Excluded, NativeUnit, QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess,
-    account_unit, ambiguous_sessions, map_canonical_error, map_source_read, unit_tool_calls,
+    Excluded, NativeUnit, QuarantinedUnit, RecordProjection, Room, SessionMetadata, SourceAccess,
+    SourceRoom, account_unit, ambiguous_sessions, fair_share, map_canonical_error, map_source_read,
+    retained_bytes, unit_tool_calls,
 };
 use crate::source_read::{HeldValues, SourceReadError, each_jsonl_value};
 use crate::sources::claude::native::ClaudeNativeRecord;
@@ -49,8 +54,15 @@ pub(crate) trait RecordReader: Clone {
     fn read(&mut self, value: &Value) -> Result<Self::Record, SourceReadError>;
 
     /// Ends the first pass over a source of `bytes` bytes with the checks only
-    /// the whole source allows, and prepares the second.
-    fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError>;
+    /// the whole source allows, and prepares the second. `true` if that one
+    /// counts a record otherwise.
+    fn rewind(&mut self, bytes: usize) -> Result<bool, SourceReadError>;
+
+    /// The bytes as JSON, at most, that a record of `value` holds from outside
+    /// of it.
+    fn outside(&self, _value: &Value) -> usize {
+        0
+    }
 }
 
 /// What acquisition reads of one native record of a per-record source.
@@ -59,6 +71,8 @@ pub(crate) struct RecordFacts<'a> {
     attestation: &'a Result<SessionMetadata, AcquisitionError>,
     source_sequence: u64,
     kind: RecordKind,
+    /// The record requests a tool and holds the call's result as well.
+    returned: bool,
     tool_names: Vec<Option<&'a str>>,
     timestamp: Option<&'a str>,
     texts: &'a [String],
@@ -101,6 +115,7 @@ impl NativeRecord for ClaudeNativeRecord {
             attestation: &self.attestation,
             source_sequence: self.source_sequence,
             kind: self.accounting_kind(),
+            returned: false,
             tool_names: self.accounting_tool_names(),
             timestamp: self.timestamp.as_deref(),
             texts: self.contribution_strings(),
@@ -123,6 +138,7 @@ impl NativeRecord for CodexNativeRecord {
             attestation: &self.attestation,
             source_sequence: self.source_sequence,
             kind: self.accounting_kind(),
+            returned: self.tool.requested_by_item && !self.tool.counted_with_call,
             tool_names: self.accounting_tool_names(),
             timestamp: self.timestamp.as_deref(),
             texts: self.contribution_strings(),
@@ -153,6 +169,7 @@ impl NativeRecord for PiNativeRecord {
             attestation: &self.attestation,
             source_sequence: self.source_sequence,
             kind: self.accounting_kind(),
+            returned: false,
             tool_names: self.accounting_tool_names(),
             timestamp: self.timestamp.as_deref(),
             texts: self.contribution_strings(),
@@ -175,6 +192,7 @@ impl NativeRecord for EnvelopeRecord {
             attestation: &self.attestation,
             source_sequence: self.source_sequence,
             kind: self.accounting_kind(),
+            returned: false,
             tool_names: self.accounting_tool_names(),
             timestamp: self.source_timestamp.as_deref(),
             texts: self.contribution_strings(),
@@ -217,17 +235,32 @@ pub(super) struct AcquiredRecords {
     pub(super) injected: InjectedTexts,
 }
 
-/// Reads a JSONL source through an adapter's `reader`, counted by what
-/// `new_accounting` makes. `project` maps adjacent
-/// records and fails if their observations hold more than the given number of
-/// retained bytes.
+/// How a JSONL source is read.
+#[derive(Clone, Copy)]
+pub(super) struct Reading<'a> {
+    pub(super) access: SourceAccess<'a>,
+    /// Makes what counts the records.
+    pub(super) new_accounting: fn() -> AccountingBuilder,
+    /// What a record has room for at first.
+    pub(super) room: Room,
+    /// Whether every value is kept, so that a source over its budget fails.
+    pub(super) strict: bool,
+}
+
+/// Reads a JSONL source through an adapter's `reader`. `project` maps adjacent
+/// records within the retained bytes it is given.
 pub(super) fn acquire_jsonl_records<T: RecordReader>(
     source: &Source,
-    access: SourceAccess<'_>,
-    new_accounting: fn() -> AccountingBuilder,
+    reading: Reading<'_>,
     mut reader: T,
-    project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
+    mut project: impl FnMut(&[T::Record], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
+    let Reading {
+        access,
+        new_accounting,
+        mut room,
+        strict,
+    } = reading;
     let read_error = |error| map_source_read(error, access);
     let mut values = HeldValues::default();
     let bytes = each_jsonl_value(source, access, |mut value| {
@@ -238,8 +271,9 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let mut accounting = new_accounting();
     let mut counted = Ok(());
     let mut sessions = Sessions::default();
-    let unread = reader.clone();
+    let mut retained = RetainedBound::default();
     for value in values.iter() {
+        retained.add(&value, reader.outside(&value));
         let record = reader.read(&value).map_err(read_error)?;
         // A failure to map wins, so the rest is still mapped.
         if counted.is_ok() {
@@ -251,12 +285,13 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         sessions.add(record.facts().session_id);
     }
     let ambiguous = sessions.ambiguous();
-    if !ambiguous.is_empty() {
-        // Rare, and known only now: what was counted took each of these
-        // sessions for the one its ID is reported as.
+    let recount = reader.rewind(bytes).map_err(read_error)?;
+    if recount || !ambiguous.is_empty() {
+        // Rare, and known only now: what was counted took a session for the one
+        // its ID is reported as, or a record for another kind than it is.
         accounting = new_accounting();
         counted = Ok(());
-        let mut reader = unread;
+        let mut reader = reader.clone();
         for value in values.iter() {
             let record = reader.read(&value).map_err(read_error)?;
             counted = count(&mut accounting, &record, &ambiguous);
@@ -265,11 +300,19 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
             }
         }
     }
-    reader.rewind(bytes).map_err(read_error)?;
     counted?;
     let scale = SourceScale::for_source_bytes(bytes);
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
-    let mut run = RecordRun::new(accounting, ambiguous, limit, project);
+    if !strict && retained.bytes() > limit {
+        room = room_within(limit, room, &mut project, |run| {
+            let mut reader = reader.clone();
+            for value in values.iter() {
+                run.record(reader.read(&value).map_err(read_error)?)?;
+            }
+            Ok(())
+        })?;
+    }
+    let mut run = RecordRun::new(accounting, ambiguous, limit, room, project);
     for value in values.into_values() {
         let record = reader.read(&value).map_err(read_error)?;
         // Its record holds what is projected of it.
@@ -279,13 +322,52 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     Ok((run.finish()?, scale))
 }
 
+/// How much of its calls' values each record keeps, from `room` down, so that
+/// the records `read` hands over hold at most `limit` retained bytes together.
+/// The largest records lose values first; with the least of every record a
+/// source can still be over the limit.
+fn room_within<R: NativeRecord, P>(
+    limit: usize,
+    mut room: Room,
+    project: &mut P,
+    read: impl Fn(&mut RecordRun<R, &mut P>) -> Result<(), AcquisitionError>,
+) -> Result<Room, AcquisitionError>
+where
+    P: FnMut(&[R], SourceRoom) -> Result<RecordProjection, CanonicalError>,
+{
+    while room != Room::of(0) {
+        let mut run = RecordRun::new(
+            AccountingBuilder::default(),
+            BTreeSet::new(),
+            usize::MAX,
+            room,
+            &mut *project,
+        );
+        run.sizes = Some(Vec::new());
+        read(&mut run)?;
+        run.close_run()?;
+        let sizes = run.sizes.unwrap_or_default();
+        if sizes.iter().copied().fold(0, usize::saturating_add) <= limit {
+            break;
+        }
+        let Some(less) = room.less(fair_share(sizes, limit)) else {
+            break;
+        };
+        room = less;
+    }
+    Ok(room)
+}
+
 /// Counts, projects and accounts native records that are already in memory,
-/// given in source order, with at most `limit` retained bytes.
+/// given in source order, with at most `limit` retained bytes. `bound` is at
+/// most what they retain.
 #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
-pub(super) fn acquire_native_records<R: NativeRecord>(
+pub(super) fn acquire_native_records<R: NativeRecord + Clone>(
     records: Vec<R>,
     limit: usize,
-    project: impl FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
+    bound: usize,
+    mut room: Room,
+    mut project: impl FnMut(&[R], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<AcquiredRecords, AcquisitionError> {
     let mut accounting = AccountingBuilder::default();
     let mut sessions = Sessions::default();
@@ -296,7 +378,13 @@ pub(super) fn acquire_native_records<R: NativeRecord>(
     for record in &records {
         count(&mut accounting, record, &ambiguous)?;
     }
-    let mut run = RecordRun::new(accounting, ambiguous, limit, project);
+    if bound > limit {
+        room = room_within(limit, room, &mut project, |run| {
+            let mut records = records.iter().cloned();
+            records.try_for_each(|record| run.record(record))
+        })?;
+    }
+    let mut run = RecordRun::new(accounting, ambiguous, limit, room, project);
     for record in records {
         run.record(record)?;
     }
@@ -338,7 +426,11 @@ fn count(
     accounting.record(
         facts.session_id.filter(|id| !ambiguous.contains(*id)),
         facts.attestation,
-        &[facts.kind],
+        if facts.returned {
+            &[RecordKind::ToolCall, RecordKind::ToolResult]
+        } else {
+            std::slice::from_ref(&facts.kind)
+        },
         unit_tool_calls(facts.kind, &facts.tool_names),
     )
 }
@@ -350,6 +442,10 @@ struct RecordRun<R, P> {
     ambiguous: BTreeSet<String>,
     /// The retained bytes that observations may still take.
     remaining: usize,
+    /// What each record has room for.
+    room: Room,
+    /// The retained bytes of each record, of a run that keeps nothing else.
+    sizes: Option<Vec<usize>>,
     observations: Vec<CanonicalObservationV2>,
     quarantined: Vec<QuarantinedUnit>,
     bounded: Vec<BoundedUnit>,
@@ -364,12 +460,13 @@ struct RecordRun<R, P> {
 impl<R, P> RecordRun<R, P>
 where
     R: NativeRecord,
-    P: FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
+    P: FnMut(&[R], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 {
     fn new(
         accounting: AccountingBuilder,
         ambiguous: BTreeSet<String>,
         limit: usize,
+        room: Room,
         project: P,
     ) -> Self {
         Self {
@@ -377,6 +474,8 @@ where
             accounting,
             ambiguous,
             remaining: limit,
+            room,
+            sizes: None,
             observations: Vec::new(),
             quarantined: Vec::new(),
             bounded: Vec::new(),
@@ -411,12 +510,18 @@ where
     }
 
     fn project_records(&mut self, records: &[R]) -> Result<(), AcquisitionError> {
-        let projection = (self.project)(records, self.remaining).map_err(map_canonical_error)?;
-        let retained = projection
-            .observations
-            .iter()
-            .map(CanonicalObservationV2::retained_byte_len)
-            .sum::<usize>();
+        let room = SourceRoom::settled(self.remaining, self.room);
+        let projection = (self.project)(records, room).map_err(map_canonical_error)?;
+        if let Some(sizes) = &mut self.sizes {
+            let sequence =
+                |observation: &CanonicalObservationV2| observation.source().source_sequence();
+            let records = projection
+                .observations
+                .chunk_by(|one, next| sequence(one) == sequence(next));
+            sizes.extend(records.map(retained_bytes));
+            return Ok(());
+        }
+        let retained = retained_bytes(&projection.observations);
         // Projection holds its observations to the limit it is given.
         self.remaining = self.remaining.saturating_sub(retained);
         if self.unaccounted.is_none()
@@ -508,6 +613,72 @@ where
             injected: self.injected,
         })
     }
+}
+
+/// At most how many retained bytes the observations of a source have, told from
+/// its values without projecting them. Too high a bound costs a large source one
+/// more pass over its records. With too low a one, records it has no room for
+/// would be left out and reported, though shorter values would make room.
+#[derive(Default)]
+pub(crate) struct RetainedBound {
+    /// Text as JSON, which an observation holds [`TEXT_COPIES`] times.
+    text: usize,
+    /// At most the observations.
+    objects: usize,
+}
+
+/// How often the observations of a record can hold a text of it: as an argument,
+/// in the text rules search and as the command, path or other fact it is.
+const TEXT_COPIES: usize = 3;
+/// The retained bytes of an observation besides its record's text.
+const OBSERVATION_BYTES: usize = 192;
+
+impl RetainedBound {
+    /// Adds a record of `value` and of `outside` bytes, as JSON, not in it.
+    pub(crate) fn add(&mut self, value: &Value, outside: usize) {
+        self.text = self.text.saturating_add(outside);
+        self.visit(value);
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        let text = self.text.saturating_mul(TEXT_COPIES);
+        text.saturating_add(self.objects.saturating_mul(OBSERVATION_BYTES))
+    }
+
+    fn visit(&mut self, value: &Value) {
+        let bytes = match value {
+            Value::String(value) => encoded_bound(value),
+            Value::Array(items) => {
+                items.iter().for_each(|item| self.visit(item));
+                items.len() + 2
+            }
+            Value::Object(members) => {
+                self.objects += 1;
+                let mut keys = 2;
+                for (key, value) in members {
+                    keys += encoded_bound(key) + 2;
+                    self.visit(value);
+                }
+                keys
+            }
+            _ => NUMBER_BYTES,
+        };
+        self.text = self.text.saturating_add(bytes);
+    }
+}
+
+const NUMBER_BYTES: usize = 32;
+
+/// At most the length of `text` as JSON, however it is normalized.
+fn encoded_bound(text: &str) -> usize {
+    let bytes = text.bytes().map(|byte| match byte {
+        b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
+        0..0x20 => 6,
+        0x20..0x80 => 1,
+        // Normalization makes no text more than three times as long.
+        0x80.. => 3,
+    });
+    bytes.sum::<usize>() + 2
 }
 
 /// Every native record of a source, as its second pass maps them.

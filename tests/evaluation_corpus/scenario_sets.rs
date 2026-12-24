@@ -28,8 +28,7 @@ const RENDERER_SCENARIOS: &str = "tests/evaluation/renderer-scenarios.jsonl";
 ///
 /// Every source but Codex keeps the text a call writes as a structured argument,
 /// which session rules do not read; Codex also reports it with the patch
-/// result. Qwen Code keeps a result as a `response` object, so no result text
-/// is searched. MCP arguments are in [`MCP_SEARCHED`].
+/// result. MCP arguments are in [`MCP_SEARCHED`].
 const UNSEARCHED: &[(&str, &[&str])] = &[
     ("claude.projects", WRITTEN),
     ("claude.projects", &["search.path", "search.pattern"]),
@@ -42,40 +41,12 @@ const UNSEARCHED: &[(&str, &[&str])] = &[
     ("pi.sessions", WRITTEN),
     ("pi.sessions", &["search.pattern"]),
     ("qwen.projects", WRITTEN),
-    (
-        "qwen.projects",
-        &[
-            "edit.failed_output",
-            "fetch.failed_output",
-            "fetch.output",
-            "mcp.failed_output",
-            "mcp.output",
-            "read.failed_output",
-            "read.output",
-            "search.failed_output",
-            "search.output",
-            "search.pattern",
-            "shell.failed_output",
-            "shell.output",
-            "write.failed_output",
-        ],
-    ),
+    ("qwen.projects", &["search.pattern"]),
 ];
 const WRITTEN: &[&str] = &["edit.new", "edit.old", "write.content"];
 
-/// Fields the observations do not hold: Copilot keeps a failed call's text in
-/// its error message, which its adapter does not map.
-const MISSING: &[(&str, &[&str])] = &[(
-    "copilot.session_events",
-    &[
-        "edit.failed_output",
-        "fetch.failed_output",
-        "mcp.failed_output",
-        "read.failed_output",
-        "search.failed_output",
-        "write.failed_output",
-    ],
-)];
+/// Fields the observations do not hold. No source loses one today.
+const MISSING: &[(&str, &[&str])] = &[];
 
 /// The top-level MCP arguments session rules search beside [`MCP_URLS`], as
 /// lists of names for one thing. Only a string counts, and only the first of a

@@ -24,9 +24,11 @@ pub const LOCAL_MAX_SEARCHABLE_BYTES: usize = 1_024;
 pub const MESSAGE_MAX_TEXT_BYTES: usize = 262_144;
 /// Encoded semantic bytes of one message observation.
 pub const MESSAGE_MAX_TOTAL_BYTES: usize = MESSAGE_MAX_TEXT_BYTES;
-/// Direct text of a tool result. Nested result strings and ordinary arguments
-/// keep their structured bounds; only argument fields a source declares as
-/// authored text ([`ArgumentText`]) get this budget as well.
+/// Direct text of a tool result: a result that is one string, or all the text
+/// of a result's content blocks together ([`JsonValue::content_block_text`]).
+/// Other nested result strings and ordinary arguments keep their structured
+/// bounds; only argument fields a source declares as authored text
+/// ([`ArgumentText`]) get this budget as well.
 pub const TOOL_RESULT_MAX_TEXT_BYTES: usize = 65_536;
 pub const TOOL_PATCH_MAX_TEXT_BYTES: usize = TOOL_RESULT_MAX_TEXT_BYTES;
 /// Encoded semantic bytes of one observation that is no message.
@@ -96,22 +98,74 @@ impl JsonValue {
     }
 
     pub fn try_from_source_value(value: &serde_json::Value) -> Result<Self, ObservationError> {
-        let converted = Self::convert_source_value(value, 1)?;
+        let converted = Self::convert_source_value(value, 1, TextSlot::Structured)?;
         if bounded_json_bytes(&converted, 1)? > LOCAL_MAX_VALUE_BYTES {
             return Err(ObservationError::bound(BoundDimension::EncodedBytes));
         }
         Ok(converted)
     }
 
-    /// Preserve direct output text in full; structured results retain ordinary
-    /// JSON bounds. Observation construction also checks the encoded aggregate.
+    /// The text of a content block in a tool result's list: the `text` of a
+    /// text block, or of an embedded resource, or the name of a linked one. Any
+    /// other value has none, so image data and a resource's `blob` are never
+    /// text.
+    pub fn content_block_text(&self) -> Option<&str> {
+        let mut value = self;
+        for key in block_text_path(block_kind(self))? {
+            let Self::Object(members) = value else {
+                return None;
+            };
+            value = members.get(*key)?;
+        }
+        match value {
+            Self::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// This content block without its [`Self::content_block_text`].
+    pub fn without_content_block_text(&self) -> Self {
+        fn remove(value: &mut JsonValue, path: &[&str]) {
+            if let (JsonValue::Object(members), [key, rest @ ..]) = (value, path) {
+                match members.get_mut(*key) {
+                    Some(value) if !rest.is_empty() => remove(value, rest),
+                    _ => _ = members.remove(*key),
+                }
+            }
+        }
+        let mut block = self.clone();
+        remove(&mut block, block_text_path(block_kind(self)).unwrap_or(&[]));
+        block
+    }
+
+    /// [`Self::content_block_text`] of a block as its source reports it.
+    pub fn source_content_block_text(block: &serde_json::Value) -> Option<&str> {
+        let path = block_text_path(source_block_kind(block))?;
+        let mut value = block;
+        for key in path {
+            value = value.as_object()?.get(*key)?;
+        }
+        value.as_str()
+    }
+
+    /// Preserve direct output text in full, in one string or in the text of a
+    /// list's content blocks; other structured results retain ordinary JSON
+    /// bounds. Observation construction also checks the encoded aggregate.
     pub fn try_from_source_tool_result(
         value: &serde_json::Value,
     ) -> Result<Self, ObservationError> {
         if let serde_json::Value::String(text) = value {
             Self::try_from_source_tool_text(text)
         } else {
-            Self::try_from_source_value(value)
+            let converted = Self::convert_source_value(value, 1, TextSlot::Result)?;
+            bounded_tool_result_bytes(&converted)?;
+            // As for one string, the bound holds for the source text too,
+            // which can be longer than the normalized text.
+            let blocks = value.as_array().into_iter().flatten();
+            if blocks.map(source_block_text_bytes).sum::<usize>() > TOOL_RESULT_MAX_TEXT_BYTES {
+                return Err(ObservationError::bound(BoundDimension::EncodedBytes));
+            }
+            Ok(converted)
         }
     }
 
@@ -122,10 +176,14 @@ impl JsonValue {
         text: &ArgumentText,
         value: &serde_json::Value,
     ) -> Result<Self, ObservationError> {
+        let value = &*normalizable(value);
         let authored = match value {
-            serde_json::Value::Object(members) => authored_text_fields(text, |field| {
-                members.get(field).map(serde_json::Value::as_str)
-            })?
+            serde_json::Value::Object(members) => authored_text_fields(
+                text,
+                members
+                    .iter()
+                    .map(|(key, item)| (key.as_str(), item.is_string())),
+            )?
             .map(|fields| (members, fields)),
             _ => None,
         };
@@ -146,7 +204,7 @@ impl JsonValue {
                         if fields.contains(&key.as_str()) {
                             Self::Null
                         } else {
-                            Self::convert_source_value(value, 2)?
+                            Self::convert_source_value(value, 2, TextSlot::Structured)?
                         },
                     ))
                 })
@@ -160,7 +218,7 @@ impl JsonValue {
             };
             for field in fields {
                 let text = members[field].as_str().expect("selected text field");
-                converted.insert(field.into(), Self::try_from_source_tool_text(text)?);
+                converted.insert(nfc(field), Self::try_from_source_tool_text(text)?);
             }
             return Ok(Self::Object(converted));
         }
@@ -182,7 +240,7 @@ impl JsonValue {
         value: &serde_json::Value,
     ) -> Result<(Self, Vec<BoundedValue>), ObservationError> {
         let mut bounder = Bounder::new(target);
-        let mut converted = bounder.convert(value, 1, &mut String::new())?;
+        let mut converted = bounder.convert(value, 1, &mut String::new(), TextSlot::Structured)?;
         bounder.fit(
             &mut converted,
             LOCAL_MAX_VALUE_BYTES,
@@ -198,10 +256,20 @@ impl JsonValue {
     pub fn try_from_source_tool_result_bounded(
         value: &serde_json::Value,
     ) -> Result<(Self, Vec<BoundedValue>), ObservationError> {
-        let serde_json::Value::String(text) = value else {
-            return Self::try_from_source_value_bounded(BoundedTarget::Result, value);
-        };
         let mut bounder = Bounder::new(BoundedTarget::Result);
+        let serde_json::Value::String(text) = value else {
+            bounder.slot = TextSlot::Result;
+            let mut converted = bounder.convert(value, 1, &mut String::new(), bounder.slot)?;
+            bounder.fit(
+                &mut converted,
+                LOCAL_MAX_VALUE_BYTES,
+                &ArgumentText::new(),
+                &[],
+                true,
+            )?;
+            bounder.fit_block_text(&mut converted, value);
+            return Ok(bounder.finish(converted, value));
+        };
         let converted = bounder.text(text)?;
         Ok(bounder.finish(converted, value))
     }
@@ -213,10 +281,14 @@ impl JsonValue {
         text: &ArgumentText,
         value: &serde_json::Value,
     ) -> Result<(Self, Vec<BoundedValue>), ObservationError> {
+        let value = &*normalizable(value);
         let authored = match value {
-            serde_json::Value::Object(members) => authored_text_fields(text, |field| {
-                members.get(field).map(serde_json::Value::as_str)
-            })?
+            serde_json::Value::Object(members) => authored_text_fields(
+                text,
+                members
+                    .iter()
+                    .map(|(key, item)| (key.as_str(), item.is_string())),
+            )?
             .map(|fields| (members, fields)),
             _ => None,
         };
@@ -243,12 +315,15 @@ impl JsonValue {
                         }
                         Err(error) => return Err(error),
                     },
-                    None => bounder.member(item, &mut pointer)?,
+                    None => bounder.member(item, &mut pointer, TextSlot::Structured)?,
                 };
                 converted.push((key.clone(), item));
             }
             bounder.dropped("", dropped);
             let mut converted = Self::object(converted)?;
+            // The converted keys are normalized.
+            let fields = fields.into_iter().map(nfc).collect::<Vec<_>>();
+            let fields = fields.iter().map(String::as_str).collect::<Vec<_>>();
             bounder.fit(&mut converted, LOCAL_MAX_VALUE_BYTES, text, &fields, true)?;
             bounder.fit(
                 &mut converted,
@@ -287,6 +362,7 @@ impl JsonValue {
     fn convert_source_value(
         value: &serde_json::Value,
         depth: usize,
+        slot: TextSlot,
     ) -> Result<Self, ObservationError> {
         if depth > LOCAL_MAX_DEPTH {
             return Err(ObservationError::bound(BoundDimension::Depth));
@@ -307,7 +383,7 @@ impl JsonValue {
                 }
             }
             serde_json::Value::String(value) => {
-                if value.len() > LOCAL_MAX_STRING_BYTES {
+                if value.len() > slot.string_limit() {
                     return Err(ObservationError::bound(BoundDimension::StringBytes));
                 }
                 Ok(Self::string(value))
@@ -318,7 +394,10 @@ impl JsonValue {
                 }
                 values
                     .iter()
-                    .map(|value| Self::convert_source_value(value, depth + 1))
+                    .map(|value| {
+                        let slot = slot.item(source_block_kind(value));
+                        Self::convert_source_value(value, depth + 1, slot)
+                    })
                     .collect::<Result<Vec<_>, _>>()
                     .map(Self::Array)
             }
@@ -332,7 +411,9 @@ impl JsonValue {
                 values
                     .iter()
                     .map(|(key, value)| {
-                        Ok((key.clone(), Self::convert_source_value(value, depth + 1)?))
+                        let slot = slot.member(key);
+                        let value = Self::convert_source_value(value, depth + 1, slot)?;
+                        Ok((key.clone(), value))
                     })
                     .collect::<Result<Vec<_>, ObservationError>>()
                     .and_then(Self::object)
@@ -640,6 +721,52 @@ pub(crate) fn nfc(value: &str) -> String {
     value.nfc().collect()
 }
 
+/// The text of an encoded object, written so that [`nfc`] changes what it
+/// encodes and never its encoding: a combining mark after an escape sequence
+/// would join the last letter of that, so it becomes an escape sequence itself.
+/// Every other text is unchanged.
+pub(crate) fn normalizable_arguments(text: &str) -> Cow<'_, str> {
+    let encodes_object = || {
+        text.trim_start().starts_with('{')
+            && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+    };
+    if unicode_normalization::is_nfc(text) || !text.contains('\\') || !encodes_object() {
+        return Cow::Borrowed(text);
+    }
+    let mut written = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    let mut after_escape = false;
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            written.push(character);
+            let kind = characters.next();
+            let digits = if kind == Some('u') { 4 } else { 0 };
+            written.extend(kind.into_iter().chain(characters.by_ref().take(digits)));
+            after_escape = true;
+        } else if after_escape
+            && unicode_normalization::char::canonical_combining_class(character) != 0
+        {
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                written.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            written.push(character);
+            after_escape = false;
+        }
+    }
+    Cow::Owned(written)
+}
+
+/// [`normalizable_arguments`] of a call's arguments that are one string.
+fn normalizable(value: &serde_json::Value) -> Cow<'_, serde_json::Value> {
+    if let serde_json::Value::String(text) = value
+        && let Cow::Owned(text) = normalizable_arguments(text)
+    {
+        return Cow::Owned(serde_json::Value::String(text));
+    }
+    Cow::Borrowed(value)
+}
+
 pub(crate) fn non_empty(value: &str, code: ValidationCode) -> Result<String, ObservationError> {
     let value = nfc(value);
     if value.is_empty() || value.contains('\n') || value.contains('\r') {
@@ -682,9 +809,125 @@ pub(crate) fn validate_local_key(key: &str) -> Result<(), ObservationError> {
     Ok(())
 }
 
+/// Where a value being converted or measured may hold direct text instead of
+/// structured strings. Conversion, bounded conversion and validation all ask
+/// here, so they agree on which strings get which bound.
+#[derive(Clone, Copy)]
+enum TextSlot {
+    /// Nowhere: every string is structured.
+    Structured,
+    /// In the content blocks of this value, a tool result, when it is a list.
+    Result,
+    /// At this path below the value; the value itself when it is empty.
+    At(&'static [&'static str]),
+}
+
+impl TextSlot {
+    fn item(self, kind: Option<&str>) -> Self {
+        match self {
+            Self::Result => block_text_path(kind).map_or(Self::Structured, Self::At),
+            _ => Self::Structured,
+        }
+    }
+    fn member(self, key: &str) -> Self {
+        match self {
+            Self::At([first, rest @ ..]) if *first == key => Self::At(rest),
+            _ => Self::Structured,
+        }
+    }
+    fn string_limit(self) -> usize {
+        match self {
+            Self::At([]) => TOOL_RESULT_MAX_TEXT_BYTES,
+            _ => LOCAL_MAX_STRING_BYTES,
+        }
+    }
+}
+
+fn source_block_text_bytes(block: &serde_json::Value) -> usize {
+    JsonValue::source_content_block_text(block).map_or(0, str::len)
+}
+
+/// Where a content block of this `type` holds its text.
+fn block_text_path(kind: Option<&str>) -> Option<&'static [&'static str]> {
+    match kind? {
+        "text" | "input_text" | "output_text" => Some(&["text"]),
+        "resource" => Some(&["resource", "text"]),
+        "resource_link" => Some(&["name"]),
+        _ => None,
+    }
+}
+
+/// The pointer to a converted text block's text in its list, and the text.
+fn block_text_place(blocks: &mut [JsonValue], index: usize) -> Option<(String, &mut JsonValue)> {
+    let mut pointer = format!("/{index}");
+    let mut text = blocks.get_mut(index)?;
+    for key in block_text_path(block_kind(text))? {
+        push_segment(&mut pointer, key);
+        let JsonValue::Object(members) = text else {
+            return None;
+        };
+        text = members.get_mut(*key)?;
+    }
+    Some((pointer, text))
+}
+
+/// Replace the text of a converted result's block.
+pub(super) fn withhold_block_text(blocks: &mut [JsonValue], index: usize) -> Option<BoundedValue> {
+    let (pointer, text) = block_text_place(blocks, index)?;
+    let JsonValue::String(withheld) = std::mem::replace(text, JsonValue::Null) else {
+        return None;
+    };
+    Some(BoundedValue::new(
+        BoundedTarget::Result,
+        &pointer,
+        BoundDimension::EncodedBytes,
+        withheld.len(),
+    ))
+}
+
+fn block_kind(block: &JsonValue) -> Option<&str> {
+    match block {
+        JsonValue::Object(members) => match members.get("type") {
+            Some(JsonValue::String(kind)) => Some(kind),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn source_block_kind(block: &serde_json::Value) -> Option<&str> {
+    block.get("type").and_then(serde_json::Value::as_str)
+}
+
 pub(crate) fn bounded_json_bytes(
     value: &JsonValue,
     depth: usize,
+) -> Result<usize, ObservationError> {
+    skeleton_bytes(value, depth, TextSlot::Structured, &mut 0)
+}
+
+/// Checks a tool result against its bounds: one string is direct text, the
+/// text of a list's content blocks shares that budget, and what is left keeps
+/// the structured bounds.
+pub(crate) fn bounded_tool_result_bytes(value: &JsonValue) -> Result<usize, ObservationError> {
+    if let JsonValue::String(text) = value {
+        return bounded_tool_text_bytes(text);
+    }
+    let mut text = 0;
+    let bytes = skeleton_bytes(value, 1, TextSlot::Result, &mut text)?;
+    if bytes > LOCAL_MAX_VALUE_BYTES || text > TOOL_RESULT_MAX_TEXT_BYTES {
+        return Err(ObservationError::bound(BoundDimension::EncodedBytes));
+    }
+    Ok(bytes.saturating_add(text))
+}
+
+/// The encoded size of a value within the structured bounds, counting direct
+/// text in `slot` as `null` and adding its own length to `text`.
+fn skeleton_bytes(
+    value: &JsonValue,
+    depth: usize,
+    slot: TextSlot,
+    text: &mut usize,
 ) -> Result<usize, ObservationError> {
     if depth > LOCAL_MAX_DEPTH {
         return Err(ObservationError::bound(BoundDimension::Depth));
@@ -698,8 +941,12 @@ pub(crate) fn bounded_json_bytes(
         JsonValue::Number(number) if number.is_finite() => Ok(number.to_string().len()),
         JsonValue::Number(_) => Err(ObservationError::new(ValidationCode::NonFiniteNumber)),
         JsonValue::String(string) => {
-            if string.len() > LOCAL_MAX_STRING_BYTES {
+            if string.len() > slot.string_limit() {
                 return Err(ObservationError::bound(BoundDimension::StringBytes));
+            }
+            if matches!(slot, TextSlot::At([])) {
+                *text = text.saturating_add(string.len());
+                return Ok(4);
             }
             Ok(escaped_string_bytes(string))
         }
@@ -709,8 +956,9 @@ pub(crate) fn bounded_json_bytes(
             }
             let mut total = 2usize;
             for (index, item) in items.iter().enumerate() {
+                let bytes = skeleton_bytes(item, depth + 1, slot.item(block_kind(item)), text)?;
                 total = total
-                    .checked_add(bounded_json_bytes(item, depth + 1)? + usize::from(index != 0))
+                    .checked_add(bytes + usize::from(index != 0))
                     .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
             }
             Ok(total)
@@ -724,7 +972,7 @@ pub(crate) fn bounded_json_bytes(
                 if key.len() > LOCAL_MAX_KEY_BYTES {
                     return Err(ObservationError::bound(BoundDimension::KeyBytes));
                 }
-                let item_bytes = bounded_json_bytes(item, depth + 1)?;
+                let item_bytes = skeleton_bytes(item, depth + 1, slot.member(key), text)?;
                 total = total
                     .checked_add(
                         escaped_string_bytes(key) + 1 + item_bytes + usize::from(index != 0),
@@ -756,12 +1004,12 @@ pub(crate) fn bounded_tool_arguments_bytes(
     value: &JsonValue,
 ) -> Result<usize, ObservationError> {
     let authored = match value {
-        JsonValue::Object(members) => authored_text_fields(declared, |field| {
-            members.get(field).map(|item| match item {
-                JsonValue::String(text) => Some(text.as_str()),
-                _ => None,
-            })
-        })?
+        JsonValue::Object(members) => authored_text_fields(
+            declared,
+            members
+                .iter()
+                .map(|(key, item)| (key.as_str(), matches!(item, JsonValue::String(_)))),
+        )?
         .map(|fields| (members, fields)),
         _ => None,
     };
@@ -774,20 +1022,13 @@ pub(crate) fn bounded_tool_arguments_bytes(
         let mut bytes = 2usize;
         let mut text_bytes = 0usize;
         for (index, (key, item)) in members.iter().enumerate() {
-            if key.len() > LOCAL_MAX_KEY_BYTES {
-                return Err(ObservationError::bound(BoundDimension::KeyBytes));
-            }
-            let item_bytes = match item {
-                JsonValue::String(text) if fields.contains(&key.as_str()) => {
-                    text_bytes = text_bytes
-                        .checked_add(bounded_tool_text_bytes(text)?)
-                        .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
-                    4
-                }
-                _ => bounded_json_bytes(item, 2)?,
-            };
+            let (skeleton, text) =
+                argument_member_bytes(key, item, fields.contains(&key.as_str()))?;
+            text_bytes = text_bytes
+                .checked_add(text)
+                .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
             bytes = bytes
-                .checked_add(escaped_string_bytes(key) + 1 + item_bytes + usize::from(index != 0))
+                .checked_add(skeleton + usize::from(index != 0))
                 .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
         }
         if bytes > LOCAL_MAX_VALUE_BYTES {
@@ -807,6 +1048,23 @@ pub(crate) fn bounded_tool_arguments_bytes(
         return Err(ObservationError::bound(BoundDimension::EncodedBytes));
     }
     Ok(bytes)
+}
+
+/// The encoded bytes of one member of a call's arguments: without its value
+/// where that is authored text, and those of the text.
+fn argument_member_bytes(
+    key: &str,
+    value: &JsonValue,
+    is_text_key: bool,
+) -> Result<(usize, usize), ObservationError> {
+    if key.len() > LOCAL_MAX_KEY_BYTES {
+        return Err(ObservationError::bound(BoundDimension::KeyBytes));
+    }
+    let (value, text) = match value {
+        JsonValue::String(text) if is_text_key => (4, bounded_tool_text_bytes(text)?),
+        _ => (bounded_json_bytes(value, 2)?, 0),
+    };
+    Ok((escaped_string_bytes(key) + 1 + value, text))
 }
 
 /// Argument keys that hold a call's command, in the order adapters read them.
@@ -837,7 +1095,7 @@ pub(crate) fn authored_command<'a>(
     arguments: &'a JsonValue,
     facet: &JsonValue,
 ) -> Option<Cow<'a, str>> {
-    let is_declared = |key: &&&str| declared.keys.iter().any(|declared| declared == **key);
+    let is_declared = |key: &&&str| declared.is_text_key(key);
     match arguments {
         JsonValue::String(text) if declared.whole => {
             if arguments != facet
@@ -879,6 +1137,62 @@ pub(crate) fn authored_command<'a>(
     }
 }
 
+/// An argv as one line of POSIX shell: safe words unchanged, the empty word as
+/// `''`, and any other word single-quoted with each embedded quote written as
+/// `'\''`. `None` for a value that is no argv.
+#[doc(hidden)]
+pub fn shell_quoted_argv(argv: &JsonValue) -> Option<String> {
+    let JsonValue::Array(words) = argv else {
+        return None;
+    };
+    let quoted = |word: &JsonValue| match word {
+        JsonValue::String(word) if word.is_empty() => Some("''".to_owned()),
+        JsonValue::String(word)
+            if word
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte)) =>
+        {
+            Some(word.clone())
+        }
+        JsonValue::String(word) => Some(format!("'{}'", word.replace('\'', r"'\''"))),
+        _ => None,
+    };
+    let words = words.iter().map(quoted).collect::<Option<Vec<_>>>()?;
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Whether `command` is the argv of a tool's arguments, shell-quoted: the
+/// arguments themselves or their `command` member. Quoting can make it several
+/// times as long as the argv, whose own bounds already hold.
+pub(crate) fn is_quoted_argv(arguments: &JsonValue, command: &str) -> bool {
+    let argv = match arguments {
+        JsonValue::Object(members) => members.get("command"),
+        arguments => Some(arguments),
+    };
+    argv.and_then(shell_quoted_argv)
+        .is_some_and(|quoted| nfc(&quoted) == command)
+}
+
+/// Whether `text` is the JSON text of a tool's arguments, but for members a
+/// bounded conversion replaced, which it lacks: their text again, within the
+/// bounds they already hold.
+pub(crate) fn is_arguments_text(tool: &super::ToolObservation, text: &str) -> bool {
+    let Some(JsonValue::Object(held)) = tool.arguments_or_operands() else {
+        return false;
+    };
+    let declared = tool.argument_text().lenient();
+    let Some(JsonValue::Object(read)) = serde_json::from_str(text)
+        .ok()
+        .and_then(|value| JsonValue::try_from_source_tool_arguments(&declared, &value).ok())
+    else {
+        return false;
+    };
+    read.iter().all(|(key, value)| held.get(key) == Some(value))
+        && held
+            .keys()
+            .all(|key| read.contains_key(key) || tool.bounded_member(BoundedTarget::Arguments, key))
+}
+
 /// Of a call's `commands`, the one the adapter reported as `facet`, or else the
 /// first.
 fn reported_or_first<'a>(
@@ -911,6 +1225,8 @@ pub struct ArgumentText {
     strict: Vec<String>,
     operands: Vec<String>,
     own: Vec<String>,
+    every_key: bool,
+    less_text: bool,
 }
 
 impl ArgumentText {
@@ -925,6 +1241,31 @@ impl ArgumentText {
             self.keys.push(key);
         }
         self
+    }
+    /// Every key whose value is a string holds authored text: for a tool no
+    /// table declares, whose keys say nothing of what they hold.
+    pub fn with_every_key(mut self) -> Self {
+        self.every_key = true;
+        self
+    }
+    /// Whether [`Self::with_every_key`] was declared.
+    pub fn every_key(&self) -> bool {
+        self.every_key
+    }
+    /// The source had no room for text under every key of such a tool.
+    #[doc(hidden)]
+    pub fn with_less_text(mut self) -> Self {
+        self.less_text = true;
+        self
+    }
+    /// Whether [`Self::with_less_text`] was declared.
+    #[doc(hidden)]
+    pub fn less_text(&self) -> bool {
+        self.less_text
+    }
+    /// Whether a string under `key` is authored text.
+    fn is_text_key(&self, key: &str) -> bool {
+        self.every_key || self.keys.iter().any(|declared| declared == key)
     }
     /// The whole argument may be one authored string. An object argument keeps
     /// the declared keys.
@@ -999,7 +1340,7 @@ impl ArgumentText {
             || is_url_argument_key(key)
         {
             (Tier::Operand, 0)
-        } else if holds(&self.keys) {
+        } else if holds(&self.keys) || self.every_key && is_text {
             (Tier::Text, 0)
         } else {
             return PLAIN;
@@ -1039,25 +1380,31 @@ fn operands<'a>(
         .collect();
     named.sort_unstable();
     let declared = declared.lenient();
-    let mut kept = JsonValue::Object(BTreeMap::new());
+    let mut kept = BTreeMap::new();
+    // What the members kept so far take, so that none is measured again.
+    let (mut skeleton, mut text) = (2usize, 0usize);
     for (_, key) in named {
+        if kept.len() == LOCAL_MAX_OBJECT_MEMBERS {
+            break;
+        }
         let Some(value) = member(key).filter(|value| !matches!(value, JsonValue::Null)) else {
             continue;
         };
-        let insert = |kept: &mut JsonValue, value: Option<JsonValue>| {
-            if let JsonValue::Object(members) = kept {
-                match value {
-                    Some(value) => members.insert(key.to_owned(), value),
-                    None => members.remove(key),
-                };
-            }
+        let key = nfc(key);
+        let is_text = declared.is_text_key(&key);
+        let Ok((own_skeleton, own_text)) = argument_member_bytes(&key, &value, is_text) else {
+            continue;
         };
-        insert(&mut kept, Some(value));
-        if !bounded_tool_arguments_bytes(&declared, &kept).is_ok_and(|bytes| bytes <= room) {
-            insert(&mut kept, None);
+        let own_skeleton = own_skeleton + usize::from(!kept.is_empty());
+        let bounded = skeleton.saturating_add(own_skeleton);
+        let texts = text.saturating_add(own_text);
+        let fits = bounded <= LOCAL_MAX_VALUE_BYTES && bounded.saturating_add(texts) <= room;
+        if fits && !kept.contains_key(&key) {
+            kept.insert(key, value);
+            (skeleton, text) = (bounded, texts);
         }
     }
-    matches!(&kept, JsonValue::Object(members) if !members.is_empty()).then(|| Box::new(kept))
+    (!kept.is_empty()).then(|| Box::new(JsonValue::Object(kept)))
 }
 
 /// [`operands`] of arguments as the harness sent them: an object, or the text of
@@ -1071,7 +1418,7 @@ pub(crate) fn operands_of(
     let convert = |key: &str, value: serde_json::Value| {
         let member = serde_json::Value::Object([(key.to_owned(), value)].into_iter().collect());
         match JsonValue::try_from_source_tool_arguments(declared, &member) {
-            Ok(JsonValue::Object(mut members)) => members.remove(key),
+            Ok(JsonValue::Object(members)) => members.into_values().next(),
             _ => None,
         }
     };
@@ -1133,20 +1480,19 @@ fn operands_left(
 }
 
 /// The declared authored-text fields present as strings in these arguments,
-/// or `None` when none apply. A non-string field keeps ordinary conversion
+/// or `None` when none apply; `members` says which hold one. A non-string
+/// field keeps ordinary conversion
 /// unless the key is strict.
-fn authored_text_fields<'a, 'k>(
-    declared: &'k ArgumentText,
-    field_text: impl Fn(&str) -> Option<Option<&'a str>>,
-) -> Result<Option<Vec<&'k str>>, ObservationError> {
+fn authored_text_fields<'a>(
+    declared: &ArgumentText,
+    members: impl Iterator<Item = (&'a str, bool)>,
+) -> Result<Option<Vec<&'a str>>, ObservationError> {
     let mut present = Vec::new();
-    for field in &declared.keys {
-        match field_text(field) {
-            Some(Some(_)) => present.push(field.as_str()),
-            Some(None) if declared.strict.contains(field) => {
-                return Err(ObservationError::new(ValidationCode::InvalidBody));
-            }
-            _ => {}
+    for (key, is_text) in members {
+        if is_text && declared.is_text_key(key) {
+            present.push(key);
+        } else if !is_text && declared.strict.iter().any(|strict| strict == key) {
+            return Err(ObservationError::new(ValidationCode::InvalidBody));
         }
     }
     Ok((!present.is_empty()).then_some(present))
@@ -1336,6 +1682,8 @@ fn next_to_replace(candidates: &[(Worth, usize)], over: usize) -> Option<usize> 
 /// Collects the replacements of one bounded conversion.
 struct Bounder {
     target: BoundedTarget,
+    /// Where the value holds direct text, which [`Self::fit`] does not count.
+    slot: TextSlot,
     entries: Vec<BoundedValue>,
     /// How many entries were recorded before the top-level member that is being
     /// converted.
@@ -1346,6 +1694,7 @@ impl Bounder {
     fn new(target: BoundedTarget) -> Self {
         Self {
             target,
+            slot: TextSlot::Structured,
             entries: Vec::new(),
             before_member: 0,
         }
@@ -1363,9 +1712,10 @@ impl Bounder {
         &mut self,
         value: &serde_json::Value,
         pointer: &mut String,
+        slot: TextSlot,
     ) -> Result<JsonValue, ObservationError> {
         self.before_member = self.entries.len();
-        let converted = self.convert(value, 2, pointer)?;
+        let converted = self.convert(value, 2, pointer, slot)?;
         if !self.member_over_cap() {
             return Ok(converted);
         }
@@ -1379,11 +1729,12 @@ impl Bounder {
         value: &serde_json::Value,
         depth: usize,
         pointer: &mut String,
+        slot: TextSlot,
     ) -> Result<JsonValue, ObservationError> {
         if depth == 1 {
-            self.member(value, pointer)
+            self.member(value, pointer, slot)
         } else {
-            self.convert(value, depth + 1, pointer)
+            self.convert(value, depth + 1, pointer, slot)
         }
     }
 
@@ -1432,6 +1783,7 @@ impl Bounder {
         value: &serde_json::Value,
         depth: usize,
         pointer: &mut String,
+        slot: TextSlot,
     ) -> Result<JsonValue, ObservationError> {
         // Each entry is of another value here. Past the cap the member is
         // replaced, so nothing more of it is converted or recorded.
@@ -1443,8 +1795,8 @@ impl Bounder {
             // than the source.
             serde_json::Value::String(text) => {
                 let normalized = nfc(text);
-                if text.len() > LOCAL_MAX_STRING_BYTES || normalized.len() > LOCAL_MAX_STRING_BYTES
-                {
+                let limit = slot.string_limit();
+                if text.len() > limit || normalized.len() > limit {
                     return Ok(self.replace(pointer, BoundDimension::StringBytes, text.len()));
                 }
                 Ok(JsonValue::String(normalized))
@@ -1464,7 +1816,8 @@ impl Bounder {
                 for (index, item) in items.iter().enumerate() {
                     let length = pointer.len();
                     push_segment(pointer, &index.to_string());
-                    converted.push(self.child(item, depth, pointer)?);
+                    let slot = slot.item(source_block_kind(item));
+                    converted.push(self.child(item, depth, pointer, slot)?);
                     pointer.truncate(length);
                 }
                 Ok(JsonValue::Array(converted))
@@ -1490,21 +1843,53 @@ impl Bounder {
                     }
                     let length = pointer.len();
                     push_segment(pointer, &key);
-                    let item = self.child(item, depth, pointer)?;
+                    let item = self.child(item, depth, pointer, slot.member(&key))?;
                     pointer.truncate(length);
                     converted.push((key, item));
                 }
                 self.dropped(pointer, dropped);
                 JsonValue::object(converted)
             }
-            _ => JsonValue::convert_source_value(value, depth),
+            _ => JsonValue::convert_source_value(value, depth, slot),
+        }
+    }
+
+    /// Replace the largest text of a result's content blocks (ties in order)
+    /// until all of it fits the direct text budget. Each text is kept whole or
+    /// replaced whole.
+    fn fit_block_text(&mut self, result: &mut JsonValue, source: &serde_json::Value) {
+        let (JsonValue::Array(blocks), Some(source)) = (result, source.as_array()) else {
+            return;
+        };
+        loop {
+            let (mut total, mut source_total) = (0usize, 0usize);
+            let mut largest = None::<(usize, usize)>;
+            for (index, (block, source)) in blocks.iter().zip(source).enumerate() {
+                let Some(text) = block.content_block_text() else {
+                    continue;
+                };
+                let source = source_block_text_bytes(source);
+                total = total.saturating_add(text.len());
+                source_total = source_total.saturating_add(source);
+                let bytes = text.len().max(source);
+                if largest.is_none_or(|(most, _)| bytes > most) {
+                    largest = Some((bytes, index));
+                }
+            }
+            if total.max(source_total) <= TOOL_RESULT_MAX_TEXT_BYTES {
+                return;
+            }
+            let (bytes, index) = largest.expect("text over its budget");
+            let (pointer, text) = block_text_place(blocks, index).expect("a text block");
+            *text = self.replace(&pointer, BoundDimension::EncodedBytes, bytes);
         }
     }
 
     /// Replace top-level members until the value fits `budget`, in the order of
     /// [`next_to_replace`] (ties in pointer order); with nothing left to
     /// replace, the whole value. The skeleton pass counts declared text as
-    /// `null` and never replaces it.
+    /// `null` and never replaces it; a result's block text is always counted so
+    /// (see [`Self::fit_block_text`]).
     fn fit(
         &mut self,
         value: &mut JsonValue,
@@ -1527,7 +1912,7 @@ impl Bounder {
                     }
                     size
                 }
-                _ => bounded_json_bytes(value, 1)?,
+                _ => skeleton_bytes(value, 1, self.slot, &mut 0)?,
             };
             if size <= budget {
                 return Ok(());
@@ -1558,7 +1943,8 @@ impl Bounder {
                 JsonValue::Array(items) => {
                     for (index, item) in items.iter().enumerate() {
                         if !matches!(item, JsonValue::Null) {
-                            let bytes = bounded_json_bytes(item, 2)?;
+                            let slot = self.slot.item(block_kind(item));
+                            let bytes = skeleton_bytes(item, 2, slot, &mut 0)?;
                             consider(PLAIN, bytes, index.to_string());
                         }
                     }
@@ -1660,6 +2046,7 @@ pub(crate) fn fit_tool_values(
     ];
     let mut bounders = fields.each_ref().map(|(target, _)| Bounder {
         target: *target,
+        slot: TextSlot::Structured,
         entries: entries
             .iter()
             .filter(|entry| entry.target == *target)

@@ -618,8 +618,7 @@ fn openclaw_rows(
         }
     }
     let mut canonical = PiCanonicalOptions::new(options.observed_at).with_adapter(ADAPTER);
-    canonical.retained_limit = SourceScale::for_source_bytes(window.bytes)
-        .apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES);
+    canonical.room = SourceScale::for_source_bytes(window.bytes).into();
     let projection =
         project_pi_native_records(&records, &canonical).map_err(super::map_canonical_error)?;
     for unit in projection.quarantined {

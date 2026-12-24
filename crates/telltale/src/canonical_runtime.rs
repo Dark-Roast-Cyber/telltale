@@ -18,7 +18,7 @@ use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt}
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
     QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
-    acquire_resumable,
+    acquire_resumable, holds_unlisted_text,
 };
 
 pub struct SourceResult {
@@ -319,8 +319,17 @@ fn process_verified(
     // everything. Only the smallest one, like a source read whole, shows less
     // instead of failing.
     let mut smallest = false;
+    // Long text of a tool that no table lists costs no other call its
+    // evaluation: where the source has no room for it, nothing of that reading
+    // is kept and the same selection is read without. Each call that loses text
+    // so is a unit with replaced values, like any over a bound.
+    let mut without_text = false;
     loop {
         let mut options = AcquisitionOptions::new(observed_at.clone());
+        if without_text {
+            options = options.without_unlisted_text();
+        }
+        let reread = options.clone();
         if detailed.is_some() {
             options = options.with_transcript_positions(&transcript_order);
         }
@@ -350,9 +359,13 @@ fn process_verified(
                     .filter(|observation| observation.source().native_id().is_some()),
             )
         });
+        let holds_text = batch.observations.iter().any(holds_unlisted_text);
         let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
         if let Some(control) = control {
             work = work.with_control(control.clone());
+        }
+        if holds_text {
+            work = work.failing_past_allowance();
         }
         if smallest || read.is_none() || window.is_none() {
             work = work.limiting_output();
@@ -367,10 +380,11 @@ fn process_verified(
         }
         let over_capacity = over_capacity(&result, &work);
         // A genuine capacity failure of a window leads to another read: a
-        // smaller window or the quarantine re-read. Once control says stop,
+        // smaller window or the quarantine re-read, and so does one of a source
+        // with long text of unlisted tools. Once control says stop,
         // read nothing more and report the stop; without a stop the failure
         // keeps its handling.
-        if over_capacity && read.is_some() && window.is_some() {
+        if over_capacity && (holds_text || read.is_some() && window.is_some()) {
             #[cfg(test)]
             tests::scan_control::before_reread();
             if let Some(stop) = control.and_then(telltale_detect::v2::ScanControl::stop_reason) {
@@ -381,6 +395,10 @@ fn process_verified(
                     detailed,
                 ));
             }
+        }
+        if over_capacity && holds_text {
+            without_text = true;
+            continue;
         }
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
@@ -400,14 +418,12 @@ fn process_verified(
         // selection is re-read and evaluated without them.
         else if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
             let mut batch =
-                acquire_resumable(resolved, AcquisitionOptions::new(observed_at), bounds).map_err(
-                    |error| SourceFailure {
-                        stage: FailureStage::Acquisition,
-                        progress: AcquisitionProgress::None,
-                        acquisition: Some(error),
-                        processing: None,
-                    },
-                )?;
+                acquire_resumable(resolved, reread, bounds).map_err(|error| SourceFailure {
+                    stage: FailureStage::Acquisition,
+                    progress: AcquisitionProgress::None,
+                    acquisition: Some(error),
+                    processing: None,
+                })?;
             batch.observations.clear();
             // Every row of the window is quarantined, including any whose
             // values were replaced.
@@ -862,6 +878,9 @@ fn finish_batch_with_work(
     // The diagnostic comparison shares the work allowance but not scan
     // control: a stop there must not mark a finished evaluation, and after a
     // stop there is no complete evaluation to compare.
+    if work.has_failed_past_allowance() {
+        return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
+    }
     let diagnostic_work = work.without_control();
     let before = context
         .pre_policy_rules

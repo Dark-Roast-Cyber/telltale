@@ -167,7 +167,7 @@ fn replaced_tool_values_admit_the_unit_and_contribute_nothing() {
     let call = |id: &str, value: String| {
         format!(
             "{}\n",
-            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"mcp__synthetic__run","input":{"query":value,"file_path":"/synthetic/project/notes.txt"}}]}})
+            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"mcp__synthetic__run","input":{"query":[value],"file_path":"/synthetic/project/notes.txt"}}]}})
         )
     };
     let neighbour = call(
@@ -258,11 +258,11 @@ fn a_name_accounting_cannot_hold_leaves_a_call_with_or_without_replaced_values()
     for value in ["small".to_owned(), "z".repeat(5_000)] {
         let claude = format!(
             "{}\n",
-            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_synthetic","name":name,"input":{"note":value}}]}})
+            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_synthetic","name":name,"input":{"note":[value]}}]}})
         );
         let qwen = format!(
             "{}\n",
-            json!({"type":"tool_call","sessionId":"synthetic","tool_name":name,"arguments":{"note":value}})
+            json!({"type":"tool_call","sessionId":"synthetic","tool_name":name,"arguments":{"note":[value]}})
         );
         // Per-record and whole-source adapters alike evaluate the call, and
         // report a replaced value.

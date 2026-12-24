@@ -4,11 +4,12 @@
 //! come from that table, so a resolver arm cannot name a selector the registry
 //! does not.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalObservationV2, CapabilityId, CorrelationOrigin,
-    FactMetadata, FactProvenance, JsonValue, ObservationBody,
+    FactMetadata, FactProvenance, JsonValue, ObservationBody, ToolKind, ToolOperation,
 };
 
 use super::tool_arguments::{
@@ -330,6 +331,46 @@ impl SelectorRegistry {
                 selector.required_capability(),
             ));
         }
+        // So is the text kept of a list replaced whole, but it is a part.
+        if matches!(
+            selector,
+            SelectorId::CompatToolResult | SelectorId::GovernedFacet(governed::TOOL_RESULT_TEXT)
+        ) && let ObservationBody::Tool(tool) = observation.body()
+            && tool.searchable_result().is_none()
+            && let Some(JsonValue::Null) = tool.result()
+            && let Some(JsonValue::String(text)) = tool.result_or_text()
+        {
+            budget.charge(text.len())?;
+            let resolution = field(
+                selector,
+                observation,
+                "tool.result",
+                JsonValue::String(text.clone()),
+                selector.required_capability(),
+            );
+            return Ok(with_bounded_visibility(resolution, observation));
+        }
+        // The text of a list's blocks is direct text too: it is charged and
+        // copied once, without the image data or structure beside it.
+        if matches!(
+            selector,
+            SelectorId::CompatToolResult | SelectorId::GovernedFacet(governed::TOOL_RESULT_TEXT)
+        ) && let ObservationBody::Tool(tool) = observation.body()
+            && tool.searchable_result().is_none()
+            && let Some(result @ JsonValue::Array(blocks)) = tool.result()
+        {
+            budget.charge(blocks.len().saturating_add(block_text_bytes(blocks)))?;
+            if let Some(text) = result_text(result) {
+                let resolution = field(
+                    selector,
+                    observation,
+                    "tool.result",
+                    JsonValue::String(text.into_owned()),
+                    selector.required_capability(),
+                );
+                return Ok(with_bounded_visibility(resolution, observation));
+            }
+        }
         // Closed scalar controls copy only their selected text and metadata,
         // not unrelated authored arguments. Structured facets keep the generic
         // conservative reservation; matcher passes still charge reached input.
@@ -405,8 +446,9 @@ impl SelectorRegistry {
                 | SelectorId::CompatWrittenPath
         ) {
             match observation.body() {
-                ObservationBody::Tool(tool) => match tool.result() {
+                ObservationBody::Tool(tool) => match tool.result_or_text() {
                     Some(JsonValue::String(text)) => text.len(),
+                    Some(JsonValue::Array(blocks)) => block_text_bytes(blocks),
                     _ => 0,
                 },
                 _ => 0,
@@ -782,7 +824,7 @@ fn field_bytes(selector: SelectorId, observation: &CanonicalObservationV2) -> Op
                 .map_or_else(|| text(tool.arguments()), str::len)
         })),
         SelectorId::CompatUrl | SelectorId::CompatWrittenPath => {
-            Some(tool.map_or(0, |tool| argument_key_bytes(tool.arguments())))
+            Some(tool.map_or(0, |tool| argument_key_bytes(tool.arguments_or_operands())))
         }
         _ => None,
     }
@@ -847,9 +889,16 @@ fn reads_omitted_searchable_text(
 ///   replacement in the field counts;
 /// - a present text or fact is a value seen whole and stays present, except
 ///   that a URL or written-path list derived from several members
-///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones:
-///   it is partial, so a match on it counts as it did before, and a no-match
-///   is not evaluated;
+///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones: it is
+///   partial, so a match on it counts as it did before, and a no-match is not
+///   evaluated. The text of a result's blocks is partial, or has no visibility
+///   when there is none, beside any block that may hold text it does not read
+///   ([`is_unread_block`]), replaced or not. Structured output, an object, is
+///   not read as text at all, so there is no visibility unless it is empty and
+///   lost no member;
+/// - the arguments' text beside a replaced member is partial where a source
+///   derived it (`tool.searchable_arguments`), which it does from the members
+///   that are left;
 /// - the argument keys stay exact beside a replaced member, which leaves
 ///   `null` under its key; they are partial only when a member was dropped
 ///   from the arguments object for its over-long key.
@@ -881,11 +930,37 @@ fn with_bounded_visibility(
         }
         _ => return resolution,
     };
-    if !tool
-        .bounded_values()
-        .iter()
-        .any(|value| value.target() == target)
+    let replaced = |target: BoundedTarget| {
+        let mut values = tool.bounded_values().iter();
+        values.any(|value| value.target() == target)
+    };
+    if resolution.selector != SelectorId::ToolSearchableResult
+        && !whole
+        && target == BoundedTarget::Result
+        && tool.searchable_result().is_none()
+        && let Some(unread) = match tool.result() {
+            Some(JsonValue::Array(blocks)) => Some(blocks.iter().any(is_unread_block)),
+            Some(JsonValue::Object(members)) => Some(!members.is_empty() || replaced(target)),
+            _ => None,
+        }
     {
+        if unread {
+            if resolution.presence == SelectorPresence::Present {
+                resolution.partial = true;
+            } else {
+                resolution.presence = SelectorPresence::UnavailableVisibility;
+            }
+        }
+        return resolution;
+    }
+    // The command a source derives from an argv is left out where it has no
+    // room, which the entry for the searchable arguments then says.
+    let command_omitted = matches!(
+        resolution.selector,
+        SelectorId::CommandText | SelectorId::CompatCommand
+    ) && tool.operation().map(ToolOperation::kind) == Some(ToolKind::Shell)
+        && replaced(BoundedTarget::SearchableArguments);
+    if !replaced(target) && !command_omitted {
         return resolution;
     }
     if resolution.selector == SelectorId::GovernedFacet(governed::TOOL_ARGUMENTS_KEYS)
@@ -898,8 +973,21 @@ fn with_bounded_visibility(
         });
         return resolution;
     }
+    let derived = target == BoundedTarget::Arguments
+        && tool.searchable_arguments().is_some()
+        && matches!(
+            resolution.selector,
+            SelectorId::ToolSearchableArguments
+                | SelectorId::CompatArguments
+                | SelectorId::GovernedFacet(governed::TOOL_ARGUMENTS_TEXT)
+        );
+    // The text kept of a result replaced whole is a part of it.
+    let kept = target == BoundedTarget::Result
+        && !whole
+        && tool.searchable_result().is_none()
+        && tool.result() != tool.result_or_text();
     match resolution.presence {
-        SelectorPresence::Present if list => resolution.partial = true,
+        SelectorPresence::Present if list || derived || kept => resolution.partial = true,
         SelectorPresence::Present if !whole => {}
         SelectorPresence::Present | SelectorPresence::Absent => {
             resolution.presence = SelectorPresence::UnavailableVisibility;
@@ -943,11 +1031,9 @@ fn typed_body_value(
             ObservationBody::Tool(body) => body
                 .searchable_result()
                 .map(|value| ("tool.searchable_result", JsonValue::string(value)))
-                .or_else(|| match body.result() {
-                    Some(JsonValue::String(value)) => {
-                        Some(("tool.result", JsonValue::string(value)))
-                    }
-                    _ => None,
+                .or_else(|| {
+                    let text = result_text(body.result_or_text()?)?;
+                    Some(("tool.result", JsonValue::string(text)))
                 }),
             _ => None,
         },
@@ -1322,7 +1408,7 @@ fn tool_text(
                     "tool.searchable_result",
                     body.searchable_result(),
                     "tool.result",
-                    body.result(),
+                    body.result_or_text(),
                 )
             };
             if let Some(value) = search {
@@ -1334,18 +1420,120 @@ fn tool_text(
                     required_capability,
                 );
             }
-            match value {
-                Some(JsonValue::String(value)) => field(
+            let text = match value {
+                Some(JsonValue::String(value)) => Some(Cow::Borrowed(value.as_str())),
+                Some(value) if !arguments => result_text(value),
+                _ => None,
+            };
+            match text {
+                Some(text) => field(
                     selector,
                     observation,
                     value_path,
-                    JsonValue::string(value),
+                    JsonValue::string(text),
                     required_capability,
                 ),
-                _ => absent(selector, required_capability),
+                None => absent(selector, required_capability),
             }
         }
         _ => absent(selector, required_capability),
+    }
+}
+
+/// The text of a tool result: a string, or the text blocks of a list of
+/// content blocks in order, joined by newlines as sources join a list of text
+/// alone. Other blocks are not read, so image or file data never is; an
+/// embedded resource is read for its `text`, never its `blob`. A list with no
+/// text block has no text.
+///
+/// All of a list's text together is within the direct text budget, so this
+/// copies no more than that.
+pub(crate) fn result_text(result: &JsonValue) -> Option<Cow<'_, str>> {
+    let blocks = match result {
+        JsonValue::String(text) => return Some(Cow::Borrowed(text)),
+        JsonValue::Array(blocks) => blocks,
+        _ => return None,
+    };
+    let texts = blocks
+        .iter()
+        .filter_map(JsonValue::content_block_text)
+        .collect::<Vec<_>>();
+    (!texts.is_empty()).then(|| Cow::Owned(texts.join("\n")))
+}
+
+fn block_text_bytes(blocks: &[JsonValue]) -> usize {
+    let texts = blocks.iter().filter_map(JsonValue::content_block_text);
+    texts.map(str::len).sum()
+}
+
+/// Members that hold a block's text, or text about what it shows.
+const BLOCK_TEXT_KEYS: [&str; 6] = [
+    "text",
+    "caption",
+    "alt",
+    "description",
+    "title",
+    "transcript",
+];
+
+/// Whether a block of a list may hold text [`result_text`] does not read. That
+/// is any block it finds no text in, whether of another kind, malformed or
+/// replaced for its size, except the kinds known to hold none: image and audio
+/// data, a resource's `blob`, a file that is image, audio or video data or only
+/// named, and a reference to a tool or a resource. One of those that also has
+/// a member for text counts, unless it is empty. Of a block with text, so does
+/// text in the place where another kind of block holds it, or about a linked
+/// resource beside its name. What else it holds, or lost there to a bound, is
+/// no text.
+fn is_unread_block(block: &JsonValue) -> bool {
+    let JsonValue::Object(members) = block else {
+        return true;
+    };
+    let string = |key: &str| match members.get(key) {
+        Some(JsonValue::String(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let described = |keys: &[&str]| {
+        keys.iter()
+            .any(|key| members.contains_key(*key) && string(key) != Some(""))
+    };
+    if block.content_block_text().is_some() {
+        let resource = match members.get("resource") {
+            Some(JsonValue::Object(resource)) => resource.contains_key("text"),
+            _ => false,
+        };
+        return match string("type") {
+            Some("resource") => described(&["text"]),
+            Some("resource_link") => described(&BLOCK_TEXT_KEYS),
+            _ => resource,
+        };
+    }
+    let known = match string("type") {
+        Some(
+            "image" | "input_image" | "audio" | "input_audio" | "tool_reference" | "resource_link",
+        ) => true,
+        Some("file") => is_file_without_text(string("uri"), string("mime")),
+        Some("resource") => matches!(
+            members.get("resource"),
+            Some(JsonValue::Object(resource))
+                if resource.contains_key("blob") && !resource.contains_key("text")
+        ),
+        _ => false,
+    };
+    !known || described(&BLOCK_TEXT_KEYS)
+}
+
+/// Whether a file block names a file outside the result, or holds image, audio
+/// or video data. Data too long to keep leaves only its reported type.
+fn is_file_without_text(uri: Option<&str>, mime: Option<&str>) -> bool {
+    let is_media = |mime: &str| {
+        ["image/", "audio/", "video/"]
+            .iter()
+            .any(|kind| mime.starts_with(kind))
+    };
+    match uri {
+        Some(uri) => uri.strip_prefix("data:").is_none_or(is_media),
+        None => mime.is_some_and(is_media),
     }
 }
 

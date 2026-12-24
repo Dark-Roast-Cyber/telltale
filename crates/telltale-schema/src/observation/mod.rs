@@ -17,6 +17,7 @@
 //! implementations that expose local or sensitive values when logged directly.
 
 pub mod argument_keys;
+mod block_text;
 mod body;
 mod identity;
 mod value;
@@ -47,7 +48,7 @@ pub use value::{
     LOCAL_MAX_STRING_BYTES, LOCAL_MAX_TOTAL_BYTES, LOCAL_MAX_VALUE_BYTES, LocalEvidence,
     LocalReference, LocalValue, MESSAGE_MAX_TEXT_BYTES, MESSAGE_MAX_TOTAL_BYTES,
     SEMANTIC_MAX_TOTAL_BYTES, SemanticFacet, TOOL_MAX_BOUNDED_VALUES, TOOL_PATCH_MAX_TEXT_BYTES,
-    TOOL_RESULT_MAX_TEXT_BYTES,
+    TOOL_RESULT_MAX_TEXT_BYTES, shell_quoted_argv,
 };
 
 pub const OTHER_REGISTRY_VERSION: &str = "other-v1";
@@ -74,6 +75,13 @@ impl SourceScale {
 
     pub fn for_source_bytes(bytes: usize) -> Self {
         Self(bytes.min(MAX_SCALED_SOURCE_BYTES))
+    }
+
+    /// Whether more than `bytes` were read from the source, for a number below
+    /// [`MAX_SCALED_SOURCE_BYTES`].
+    #[doc(hidden)]
+    pub fn is_over(self, bytes: usize) -> bool {
+        self.0 > bytes
     }
 
     /// `floor` times the source's MiB, never below `floor`.
@@ -1936,12 +1944,14 @@ fn validate_semantic_json_bounds(
     let mut retained = 0usize;
     let mut sizes = Vec::new();
     for (path, value) in body.semantic_fields() {
+        // The text of arguments held as a value adds no content.
+        let mut repeated_text = false;
         let bytes = (|| match (body, path.as_str(), &value) {
             (ObservationBody::Message(_), "message.content", JsonValue::String(text)) => {
                 value::bounded_message_text_bytes(text)
             }
-            (ObservationBody::Tool(_), "tool.result", JsonValue::String(text)) => {
-                value::bounded_tool_text_bytes(text)
+            (ObservationBody::Tool(_), "tool.result", value) => {
+                value::bounded_tool_result_bytes(value)
             }
             (ObservationBody::Tool(tool), "tool.arguments", value) => {
                 // A replaced declared text field is `null`, not a string.
@@ -1954,6 +1964,12 @@ fn validate_semantic_json_bounds(
                 } else {
                     value::bounded_tool_arguments_bytes(tool.argument_text(), value)
                 }
+            }
+            (ObservationBody::Tool(tool), "tool.searchable_arguments", JsonValue::String(text))
+                if text.len() > LOCAL_MAX_STRING_BYTES && value::is_arguments_text(tool, text) =>
+            {
+                repeated_text = true;
+                value::bounded_tool_text_bytes(text)
             }
             (ObservationBody::Message(message), "message.content_parts", _) => {
                 if message.content_parts().len() > LOCAL_MAX_ARRAY_ITEMS {
@@ -1982,10 +1998,12 @@ fn validate_semantic_json_bounds(
             error.with_bound_category(CanonicalFieldCategory::semantic_field(&path))
         })?;
         let _ = bytes;
-        sizes.push((
-            CanonicalFieldCategory::semantic_field(&path),
-            value.encoded_byte_len()?,
-        ));
+        let encoded = value.encoded_byte_len()?;
+        if repeated_text {
+            retained = retained.saturating_add(encoded);
+            continue;
+        }
+        sizes.push((CanonicalFieldCategory::semantic_field(&path), encoded));
     }
     // What a call keeps of arguments replaced whole is no field of its own, but
     // it is content the observation holds.
@@ -1996,6 +2014,15 @@ fn validate_semantic_json_bounds(
         value::bounded_tool_arguments_bytes(&tool.argument_text().lenient(), operands)
             .map_err(|error| error.with_bound_category(category))?;
         sizes.push((category, operands.encoded_byte_len()?));
+    }
+    // The same holds of the text kept of a result replaced whole.
+    if let ObservationBody::Tool(tool) = body
+        && let Some(text) = tool.result_text()
+    {
+        let category = CanonicalFieldCategory::ToolResult;
+        value::bounded_tool_result_bytes(text)
+            .map_err(|error| error.with_bound_category(category))?;
+        sizes.push((category, text.encoded_byte_len()?));
     }
     for (name, facet) in facets {
         // A command that is an authored-text argument keeps that budget here,
@@ -2009,8 +2036,17 @@ fn validate_semantic_json_bounds(
             }
             _ => None,
         };
+        let quoted_argv = |text: &str| {
+            text.len() > LOCAL_MAX_STRING_BYTES
+                && category == CanonicalFieldCategory::CommandText
+                && matches!(body, ObservationBody::Tool(tool)
+                    if tool.arguments_or_operands().is_some_and(|arguments| value::is_quoted_argv(arguments, text)))
+        };
         let bytes = match (&command, facet.value()) {
             (Some(_), JsonValue::String(text)) => value::bounded_tool_text_bytes(text),
+            (None, JsonValue::String(text)) if quoted_argv(text) => {
+                value::bounded_tool_text_bytes(text)
+            }
             _ => bounded_semantic_value_bytes(facet.value()),
         }
         .map_err(|error| error.with_bound_category(category))?;

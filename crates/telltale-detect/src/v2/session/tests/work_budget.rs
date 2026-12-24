@@ -1,5 +1,7 @@
 use super::*;
 
+mod selector_charges;
+
 #[test]
 fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
     let observations = (0..128)
@@ -323,6 +325,53 @@ fn tool_control_lookup_does_not_visit_unrelated_large_result() {
     );
 }
 
+/// The text of a list's content blocks is charged as a string result is: not
+/// for a control lookup, and once for a result lookup.
+#[test]
+fn block_text_is_charged_once_and_only_to_result_lookups() {
+    use super::super::super::{SelectorId, SelectorRegistry};
+    let text = "x".repeat(58_000);
+    let blocks = serde_json::json!([
+        {"type": "text", "text": text},
+        {"type": "image", "data": "AAAA"},
+    ]);
+    let observation = CanonicalObservationV2::builder(
+        ObservationBody::Tool(
+            ToolObservation::new()
+                .with_name("bash")
+                .unwrap()
+                .with_result(JsonValue::try_from_source_tool_result(&blocks).unwrap()),
+        ),
+        ObservationStage::ToolResultReturned,
+        ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
+        SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude",
+            "claude.projects",
+            Fidelity::PartialStructured,
+        )
+        .unwrap()
+        .with_native_id("synthetic-result")
+        .unwrap(),
+    )
+    .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+    .fact_metadata("tool.result", FactMetadata::reported().unwrap())
+    .build()
+    .unwrap();
+    let resolve = |selector, room| {
+        let mut budget = RetentionBudget::new();
+        budget.charge(MAX_EVALUATION_BYTE_VISITS - room).unwrap();
+        SelectorRegistry::new().try_resolve(selector, &observation, &mut budget)
+    };
+    for control in [SelectorId::CompatToolName, SelectorId::CompatUrl] {
+        assert!(resolve(control, 1024).is_ok(), "{}", control.as_str());
+    }
+    let result = SelectorId::CompatToolResult;
+    assert!(resolve(result, text.len()).is_err());
+    let read = resolve(result, text.len() + 1024).unwrap();
+    assert_eq!(read.value(), Some(&JsonValue::string(&text)));
+}
+
 #[test]
 fn default_rules_evaluate_a_store_of_realistic_large_tool_results() {
     let plan = crate::v2::bundled_plan();
@@ -486,191 +535,6 @@ fn evaluation_work_is_charged_for_no_matches_and_never_reset_between_detectors()
     budget.charge(MAX_EVALUATION_BYTE_VISITS).unwrap();
     assert_eq!(budget.charge(0), Err(ProcessingError::Bounds));
     assert_eq!(budget.charge(0), Err(ProcessingError::Bounds));
-}
-
-/// Resolving a selector is charged at least the text it copies, and nothing
-/// for fields it does not read: the charge grows with the field, whatever the
-/// rest of the observation holds.
-#[test]
-fn a_selector_is_charged_for_the_fields_it_reads() {
-    use super::super::super::{SelectorId, SelectorRegistry};
-
-    let call = |arguments: JsonValue, result: usize| {
-        CanonicalObservationV2::builder(
-            ObservationBody::Tool(
-                ToolObservation::new()
-                    .with_name("Write")
-                    .unwrap()
-                    .with_arguments(arguments)
-                    .with_result(JsonValue::string("r".repeat(result))),
-            ),
-            ObservationStage::ToolRequested,
-            ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
-            SourceProvenance::new(
-                IngestionMode::SessionStore,
-                "claude_code",
-                "claude.projects",
-                Fidelity::FullNative,
-            )
-            .unwrap()
-            .with_native_id("synthetic-call")
-            .unwrap(),
-        )
-        .session_id(CorrelationId::source_reported("synthetic-session").unwrap())
-        .fact_metadata("tool.name", metadata())
-        .fact_metadata("tool.arguments", metadata())
-        .fact_metadata("tool.result", metadata())
-        .build()
-        .unwrap()
-    };
-    let object = |members: &[(&str, usize)]| {
-        JsonValue::object(
-            members
-                .iter()
-                .map(|(key, bytes)| ((*key).to_owned(), JsonValue::string("v".repeat(*bytes)))),
-        )
-        .unwrap()
-    };
-    let charged = |selector: SelectorId, observation: &CanonicalObservationV2| {
-        let work = EvaluationWorkBudget::default();
-        let mut budget = RetentionBudget::with_work(work.used.clone(), work.scale);
-        let resolution = SelectorRegistry::new()
-            .try_resolve(selector, observation, &mut budget)
-            .unwrap();
-        let copied = match resolution.value() {
-            Some(JsonValue::String(text)) => text.len(),
-            _ => 0,
-        };
-        assert!(work.used_bytes() >= copied, "{selector:?}");
-        (work.used_bytes(), copied)
-    };
-    let text = |bytes: usize| {
-        message(
-            "synthetic-text",
-            Some("s"),
-            &"m".repeat(bytes),
-            CapabilityAvailability::Supported,
-        )
-    };
-    // (selector, its field at a size)
-    type Sized<'a> = (SelectorId, &'a dyn Fn(usize) -> CanonicalObservationV2);
-    let reads: [Sized; 4] = [
-        (SelectorId::CompatUrl, &|bytes| {
-            call(object(&[("url", bytes)]), 1)
-        }),
-        (SelectorId::CompatWrittenPath, &|bytes| {
-            call(object(&[("file_path", bytes)]), 1)
-        }),
-        (SelectorId::CompatArguments, &|bytes| {
-            call(JsonValue::string("a".repeat(bytes)), 1)
-        }),
-        (SelectorId::MessageContent, &text),
-    ];
-    for (selector, at) in reads {
-        let ((small, _), (large, copied)) =
-            (charged(selector, &at(500)), charged(selector, &at(4_000)));
-        assert_eq!(copied, 4_000, "{selector:?}");
-        assert!(
-            large - small >= 3_500 && large < 4 * 4_000,
-            "{selector:?}: {small} {large}"
-        );
-    }
-    // What it does not read costs it nothing.
-    for selector in [
-        SelectorId::SessionId,
-        SelectorId::MessageRole,
-        SelectorId::MessageContent,
-        SelectorId::ToolReportedStatus,
-        SelectorId::ToolIsError,
-        SelectorId::ToolExitCode,
-        SelectorId::CompatToolKind,
-        SelectorId::CompatArguments,
-        SelectorId::CompatUrl,
-        SelectorId::CompatWrittenPath,
-    ] {
-        let at = |bytes| {
-            charged(
-                selector,
-                &call(object(&[("content", bytes), ("url", 9)]), bytes),
-            )
-        };
-        assert_eq!(at(10), at(4_000), "{selector:?}");
-    }
-    // Keys are read to select among them.
-    let keys = |count: usize| {
-        let keys = (0..count).map(|index| (format!("key{index:04}"), JsonValue::Bool(true)));
-        call(JsonValue::object(keys).unwrap(), 1)
-    };
-    let (few, many) = (
-        charged(SelectorId::CompatUrl, &keys(8)).0,
-        charged(SelectorId::CompatUrl, &keys(30)).0,
-    );
-    assert!(many - few >= 22 * 7, "{few} {many}");
-}
-
-/// A lookup copies the metadata of the field it reads. Its charge follows that
-/// field's fingerprint and no other field's.
-#[test]
-fn a_lookup_is_charged_for_the_metadata_it_copies() {
-    let tagged = |path: &str, epoch: usize| {
-        let fingerprint = KeyedFingerprint::from_digest(
-            path,
-            "e".repeat(epoch),
-            format!("hmac-sha256:v1:{}", "a".repeat(64)),
-        )
-        .unwrap();
-        FactMetadata::new(FactProvenance::Reported, Sensitivity::Secret)
-            .unwrap()
-            .with_keyed_fingerprint(fingerprint)
-            .unwrap()
-    };
-    // Both fields carry the epoch, and only the name is looked up.
-    let charge = |epoch: usize| {
-        let observation = CanonicalObservationV2::builder(
-            ObservationBody::Tool(
-                ToolObservation::new()
-                    .with_name("Bash")
-                    .unwrap()
-                    .with_arguments(
-                        JsonValue::try_from_source_value(&serde_json::json!({"command": "ls"}))
-                            .unwrap(),
-                    ),
-            ),
-            ObservationStage::ToolRequested,
-            ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
-            SourceProvenance::new(
-                IngestionMode::SessionStore,
-                "claude_code",
-                "claude.projects",
-                Fidelity::FullNative,
-            )
-            .unwrap()
-            .with_native_id("synthetic-metadata")
-            .unwrap()
-            .with_producer_identity_key_ref(
-                LocalReference::new("producerkey:v2:synthetic", "identity_key").unwrap(),
-            )
-            .unwrap(),
-        )
-        .fact_metadata("tool.name", tagged("tool.name", epoch))
-        .fact_metadata("tool.arguments", tagged("tool.arguments", epoch))
-        .build()
-        .unwrap();
-        let mut budget = RetentionBudget::new();
-        let resolved = super::super::super::SelectorRegistry::new()
-            .try_resolve(
-                super::super::super::SelectorId::ToolName,
-                &observation,
-                &mut budget,
-            )
-            .unwrap();
-        let [copied] = resolved.metadata().unwrap().keyed_fingerprints() else {
-            panic!("the name's own fingerprint");
-        };
-        assert_eq!(copied.key_epoch_ref().len(), epoch);
-        budget.work_bytes.load(Ordering::Relaxed)
-    };
-    assert_eq!(charge(100_000) - charge(8), 100_000 - 8);
 }
 
 /// An observation near several actions is redacted once, whichever of them come

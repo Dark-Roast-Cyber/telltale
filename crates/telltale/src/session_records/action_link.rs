@@ -98,7 +98,10 @@ fn record_link(
     let Some(parts) = record_parts(observation, false)? else {
         return Ok(None);
     };
-    let record_key = match text_left.checked_sub(parts.text.len()) {
+    // The reader can show more of this call than this scan read.
+    let less = matches!(observation.body(), ObservationBody::Tool(tool)
+        if tool.argument_text().less_text() && parts.incomplete);
+    let record_key = match text_left.checked_sub(parts.text.len()).filter(|_| !less) {
         Some(rest) => {
             *text_left = rest;
             Some(redacted_record(observation, parts)?.1)

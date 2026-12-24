@@ -67,6 +67,68 @@
   such values. A session record whose text changes gets a new `record_key`: a
   cursor saved on one fails with `session_record_cursor_changed`, and the
   session has to be read again from its start.
+- Fixed, sources: rules now read long arguments of MCP tools, and of other tools
+  Telltale has no table for, up to 64 KiB for the call. Before, an argument over
+  4 KiB was left out, so a long command run through an MCP shell tool was not
+  checked and its session was reported as not fully evaluated. New detections
+  can appear on existing sessions, and full transcripts show the text, so the
+  `record_key` of such a record can change and a cursor saved on one with its
+  key can report `session_record_cursor_changed`. Text nested inside an argument
+  keeps its smaller limit. A source that has no room to evaluate this text
+  beside its other calls is evaluated without it and reported as before, with
+  each such call among those with a replaced value. Hook verdicts do not change:
+  a hook already reads long arguments in pieces.
+- Fixed, sources: rules now see the name and arguments of an MCP call that a
+  Codex code-mode script makes. Before, only the call's result was read. Such
+  a call now also counts as a tool call in activity and MCP usage. Its arguments
+  are then on the request and no longer on the result.
+- Fixed, sources: rules now read every argument of a call whose encoded
+  arguments hold text that is not in normalized form. Before, a combining mark
+  in one argument could hide the call's paths, URLs and long command.
+- Fixed, sources: a Codex rollout that uses one call id for several calls no
+  longer hides any of them. A request under the id with another tool, server
+  or arguments is read as well, and results are then linked to none of them. A
+  completed search or command that is not the one its call asked for is read
+  and no longer shown as that call's result.
+- Fixed, sources: rules now see the command of a Codex `local_shell_call`, and
+  its output is linked to it. Before, the call was quarantined. One in an
+  unexpected place in the rollout, or of another thread, still is.
+- Fixed, sources: a session, or one message of an OpenCode session, whose calls
+  hold more than Telltale keeps of a source of that size is no longer left out.
+  The longest values of its largest records are left out and reported, those of
+  tools Telltale has no table for first, and every call is still read.
+- Fixed, sources: a Codex command given as a list of words is read whole when
+  quoting makes it longer than 4 KiB, up to 64 KiB. Before, rules that read
+  only the command missed it. Where a record has no room for it, the omission
+  is reported.
+- Fixed, embedding: a session record of a tool result that is a list of blocks
+  no longer shows a credential whose name is in one block and whose value is in
+  the next. Such a record is now the text of the blocks, then the rest of them
+  as JSON, instead of one JSON list, so its `record_key` changes.
+- Fixed, sources: rules now read the error text of a failed Codex MCP call,
+  also beside a result. A Codex MCP item with two names that are equal once
+  normalized no longer fails its session, and its other arguments, such as a
+  command, are read. One whose id is a path is left out alone.
+- Fixed, detection: text in a tool result that also holds an image or another
+  non-text part is now read by `tool.result` rules, from every session source
+  that keeps such a result. Before, only a result made of text alone was read.
+  Up to 64 KiB of such text is read per result, as for other result text. Where
+  a part may hold text that was not read, a rule that finds nothing is reported
+  as not evaluated instead of as a miss.
+- Fixed, sources: a tool result with too many or too long blocks no longer hides
+  all of its text from rules. Up to 64 KiB is read, and the result is still
+  reported as partly read. A text beside one that was left out is left out too
+  where redaction needs both to hide a secret.
+- Fixed, sources: a Qwen, OpenClaw or Codex message that holds a tool call or
+  result with a value over 4 KiB is read. Before, it failed the whole Qwen or
+  OpenClaw session, or left out the Codex record.
+- Changed, sources: a Claude, Codex, Qwen or OpenClaw record that holds both a
+  tool call and a tool result no longer counts paths and hosts in the returned
+  text as activity of the call. These harnesses write the two in separate
+  records, so usual sessions count as before.
+- Fixed, sources: `tool.result` rules now read the tool results of current Qwen
+  Code sessions and the error text of failed Copilot calls. A session record of
+  a Qwen Code result now holds its text instead of the JSON object around it.
 - Added, embedding: `SessionRecord::injected()` tells which user messages the
   harness wrote itself, such as environment context, project instructions,
   skill text or compaction summaries, and whether the harness marked them

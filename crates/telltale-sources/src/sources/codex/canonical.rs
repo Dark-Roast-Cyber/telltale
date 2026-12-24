@@ -6,19 +6,22 @@ use telltale_schema::clients::{ClientId, NativeSource};
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
-    FactProvenance, Fidelity, IngestionMode, JsonValue, LOCAL_MAX_ARRAY_ITEMS, MessageObservation,
-    MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
-    Sensitivity, SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
-    ToolStatus,
+    FactProvenance, Fidelity, IngestionMode, JsonValue, LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_KEY_BYTES,
+    MessageObservation, MessageRole, ObservationBody, ObservationBuilder, ObservationStage,
+    ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolKind,
+    ToolObservation, ToolOperation, ToolStatus, shell_quoted_argv,
 };
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{
+    CanonicalError, RecordProjection, RecordProjector, Retention, SourceRoom, mapping,
+};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
-    with_searchable_text, with_source_arguments, with_source_result,
+    joined_texts, with_joined_result, with_searchable_text, with_source_arguments,
+    with_source_result,
 };
 
 use super::native::{
@@ -29,16 +32,14 @@ use super::native::{
 #[derive(Clone)]
 pub(crate) struct CodexCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    /// The retained bytes one projection may hold. Each record of a
-    /// per-record projection keeps the floor as well.
-    pub(crate) retained_limit: usize,
+    pub(crate) room: SourceRoom,
 }
 
 impl CodexCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
         }
     }
 }
@@ -52,38 +53,40 @@ pub(crate) fn project_codex_native_records(
     records: &[CodexNativeRecord],
     options: &CodexCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
-    let mut index = 0;
-    while index < records.len() {
-        if let Some((raw, end)) = legacy_message_group(records, index) {
-            if !project_unit(&records[raw], options, &mut projector)? {
-                // A quarantined raw message cannot hide usable legacy text.
-                for (offset, record) in records[index..end].iter().enumerate() {
-                    if index + offset != raw {
-                        project_unit(record, options, &mut projector)?;
+    let map = |projector: &mut RecordProjector<'_>| {
+        let mut index = 0;
+        while index < records.len() {
+            if let Some((raw, end)) = legacy_message_group(records, index) {
+                if !project_unit(&records[raw], options, projector)? {
+                    // A quarantined raw message cannot hide usable legacy text.
+                    for (offset, record) in records[index..end].iter().enumerate() {
+                        if index + offset != raw {
+                            project_unit(record, options, projector)?;
+                        }
                     }
                 }
-            }
-            index = end;
-        } else {
-            // An unmatched event run is visited once, not rescanned for every
-            // event while looking for an adjacent raw response.
-            let end = if records[index].is_legacy_agent_message() {
-                index
-                    + records[index..]
-                        .iter()
-                        .take_while(|record| record.is_legacy_agent_message())
-                        .count()
+                index = end;
             } else {
-                index + 1
-            };
-            for record in &records[index..end] {
-                project_unit(record, options, &mut projector)?;
+                // An unmatched event run is visited once, not rescanned for every
+                // event while looking for an adjacent raw response.
+                let end = if records[index].is_legacy_agent_message() {
+                    index
+                        + records[index..]
+                            .iter()
+                            .take_while(|record| record.is_legacy_agent_message())
+                            .count()
+                } else {
+                    index + 1
+                };
+                for record in &records[index..end] {
+                    project_unit(record, options, projector)?;
+                }
+                index = end;
             }
-            index = end;
         }
-    }
-    let mut projection = projector.finish();
+        Ok(())
+    };
+    let mut projection = RecordProjector::project(options.room, quarantine_code, false, map)?;
     projection
         .quarantined
         .sort_by_key(|record| record.source_sequence);
@@ -96,10 +99,18 @@ pub(crate) fn project_codex_native_records(
 fn project_unit(
     record: &CodexNativeRecord,
     options: &CodexCanonicalOptions,
-    projector: &mut RecordProjector,
+    projector: &mut RecordProjector<'_>,
 ) -> Result<bool, CanonicalError> {
     projector.record(record.source_sequence, |unit| {
-        project_record(record, options, unit)
+        project_record(record, options, unit).map_err(|error| match error {
+            // An id that cannot be one costs only the item that has it.
+            CanonicalError::Observation(error)
+                if record.tool.completed_mcp && error.code() == "path_derived_id" =>
+            {
+                mapping("path_derived_id", "Codex completed MCP item id is a path")
+            }
+            error => error,
+        })
     })
 }
 
@@ -112,6 +123,7 @@ fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
                     | "unknown_content_block"
                     | "unsupported_completed_item"
                     | "foreign_thread_item"
+                    | "path_derived_id"
             ) =>
         {
             Some(code)
@@ -222,7 +234,10 @@ fn project_record(
             &mut child_ordinal,
             observations,
         ),
-        Some("tool_call" | "custom_tool_call" | "function_call" | "web_search_call") => emit_tool(
+        Some(
+            "tool_call" | "custom_tool_call" | "function_call" | "web_search_call"
+            | "local_shell_call",
+        ) => emit_tool(
             record,
             options,
             record.tool.clone(),
@@ -232,24 +247,55 @@ fn project_record(
         ),
         Some("tool_result" | "custom_tool_call_output" | "function_call_output") => {
             let tool = &record.tool;
+            let retention = observations.retention();
+            // The request holds the arguments, so the result does not hold
+            // them again.
+            let returned = CodexToolFields {
+                arguments: tool.arguments.clone().filter(|_| !tool.requested_by_item),
+                ..tool.clone()
+            };
+            if tool.requested_by_item {
+                // The request shares the result's ordinal, as the stages of
+                // one call do, so the result keeps its identity.
+                let request = CodexToolFields {
+                    name: tool.name.clone(),
+                    arguments: tool.arguments.clone(),
+                    call_id: tool.call_id.clone(),
+                    requested_by_item: true,
+                    completed_mcp: true,
+                    ..CodexToolFields::default()
+                };
+                observations.push(fitted_tool_observation(
+                    record,
+                    options,
+                    &request,
+                    ObservationStage::ToolRequested,
+                    child_ordinal,
+                    retention,
+                )?)?;
+            }
             let result = fitted_tool_observation(
                 record,
                 options,
-                tool,
+                &returned,
                 ObservationStage::ToolResultReturned,
                 child_ordinal,
+                retention,
             )?;
-            let result_is_string = has_string_result(&result);
+            let repeated = tool
+                .structured_repeated
+                .iter()
+                .any(|block| reads_result_block(&result, *block));
             observations.push(result)?;
             child_ordinal += 1;
 
             // A completed MCP call's structured content is a result of its
-            // own, under its own budget, unless the content stays one string
-            // that repeats it.
+            // own, under its own budget, unless a text block that repeats it
+            // is still read in the content.
             let Some(structured) = &tool.structured_text else {
                 return Ok(());
             };
-            if result_is_string && tool.structured_repeated {
+            if repeated {
                 return Ok(());
             }
             let fields = CodexToolFields {
@@ -544,7 +590,7 @@ fn emit_message(
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
     let has_tool_parts = blocks.iter().any(CodexContentBlock::is_tool);
-    let observation = build_message_parts(has_tool_parts, |tools| {
+    let observation = build_message_parts(has_tool_parts, observations.retention(), |tools| {
         build_message(record, options, role, blocks, *child_ordinal, tools)
     })?;
     observations.push(observation)?;
@@ -592,7 +638,14 @@ fn emit_tool(
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let observation = fitted_tool_observation(record, options, &fields, stage, *child_ordinal)?;
+    let observation = fitted_tool_observation(
+        record,
+        options,
+        &fields,
+        stage,
+        *child_ordinal,
+        observations.retention(),
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
@@ -604,22 +657,42 @@ fn fitted_tool_observation(
     fields: &CodexToolFields,
     stage: ObservationStage,
     child_ordinal: usize,
+    retention: Retention,
 ) -> Result<CanonicalObservationV2, CanonicalError> {
     build_fitted(
         ValueBounds::Replace,
+        retention,
         CanonicalError::value_bound,
-        |bounds| tool_observation(record, options, fields, stage, child_ordinal, bounds),
+        |bounds| {
+            let view = CommandView::Quoted;
+            tool_observation(record, options, fields, stage, child_ordinal, bounds, view)
+        },
     )
 }
 
-/// Whether the observation's tool result is one string, the form text rules
-/// read. Bounds can replace an oversized result, so callers pass the
+/// Whether text rules read the content block `block` of the observation's tool
+/// result: the result is one string, or a list that still has the block's
+/// text. Bounds can replace an oversized result or block, so callers pass the
 /// observation as built rather than the native value.
-fn has_string_result(observation: &CanonicalObservationV2) -> bool {
-    match observation.body() {
-        ObservationBody::Tool(tool) => matches!(tool.result(), Some(JsonValue::String(_))),
+fn reads_result_block(observation: &CanonicalObservationV2, block: usize) -> bool {
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return false;
+    };
+    match tool.result() {
+        Some(JsonValue::String(_)) => true,
+        Some(JsonValue::Array(blocks)) => blocks
+            .get(block)
+            .is_some_and(|block| block.content_block_text().is_some()),
         _ => false,
     }
+}
+
+/// Whether an argv is also given as a command.
+#[derive(Clone, Copy, PartialEq)]
+enum CommandView {
+    Quoted,
+    /// It has no room beside what else the record holds.
+    Omitted,
 }
 
 fn tool_observation(
@@ -629,6 +702,7 @@ fn tool_observation(
     stage: ObservationStage,
     child_ordinal: usize,
     bounds: ValueBounds,
+    view: CommandView,
 ) -> Result<CanonicalObservationV2, CanonicalError> {
     if fields.is_error_present && fields.is_error.is_none() {
         return Err(mapping(
@@ -639,6 +713,8 @@ fn tool_observation(
 
     let generic = record.discriminator.as_deref() == Some("tool");
     let hosted_search = record.discriminator.as_deref() == Some("web_search_call");
+    let local_shell = record.discriminator.as_deref() == Some("local_shell_call");
+    let requested = stage == ObservationStage::ToolRequested;
     let source_error =
         !hosted_search && (fields.error_present || fields.status.as_deref() == Some("error"));
     let has_result = fields.result_present || fields.error_present;
@@ -667,7 +743,7 @@ fn tool_observation(
         body = body.with_name(name)?;
         paths.push((
             "tool.name",
-            if hosted_search || fields.completed_search {
+            if hosted_search || local_shell || fields.completed_search {
                 FactProvenance::Parsed
             } else if fields.completed_mcp {
                 FactProvenance::Derived
@@ -676,9 +752,13 @@ fn tool_observation(
             },
         ));
     }
-    if let Some(arguments) = &fields.arguments {
+    let encoded = fields.arguments.as_ref().filter(|_| local_shell);
+    let encoded = encoded.and_then(long_argv_text);
+    let arguments = encoded.as_ref().or(fields.arguments.as_ref());
+    if let Some(arguments) = arguments {
         body = with_source_arguments(
             super::tools::TOOLS,
+            fields.namespace.as_deref(),
             fields.name.as_deref(),
             body,
             arguments,
@@ -727,6 +807,36 @@ fn tool_observation(
             paths.push(("tool.searchable_arguments", FactProvenance::Parsed));
         }
     }
+    // A direct call's arguments are JSON text, which argument text rules read.
+    // An item and a local shell call hold them as a value, so such a request
+    // carries that text as well: of the members it keeps, so no value hides
+    // the others.
+    let text = match arguments {
+        Some(Value::Object(members)) if fields.requested_by_item && requested || local_shell => {
+            let kept = members
+                .iter()
+                .filter(|(key, _)| {
+                    !body.bounded_member(BoundedTarget::Arguments, key) && is_member_name(key)
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<_, _>>();
+            (members.is_empty() || !kept.is_empty()).then(|| Value::Object(kept).to_string())
+        }
+        Some(arguments) if fields.requested_by_item && requested => {
+            (!replaced_in(&body, BoundedTarget::Arguments)).then(|| arguments.to_string())
+        }
+        _ => None,
+    };
+    if let Some(text) = text {
+        body = if bounds == ValueBounds::Small {
+            body.with_omitted_searchable_arguments(text.len())
+        } else {
+            with_searchable_text(body, BoundedTarget::SearchableArguments, &text, bounds)?
+        };
+        if body.searchable_arguments().is_some() {
+            paths.push(("tool.searchable_arguments", FactProvenance::Derived));
+        }
+    }
     if let Some(is_error) = fields.is_error {
         body = body.with_is_error(is_error);
         paths.push(("tool.is_error", FactProvenance::Reported));
@@ -736,7 +846,7 @@ fn tool_observation(
         paths.push(("tool.exit_code", FactProvenance::Reported));
     }
     if fields.completed_command
-        || fields.completed_mcp
+        || fields.completed_mcp && !requested
         || fields.completed_file_change && fields.status.is_some()
     {
         body = body.with_reported_status(match fields.status.as_deref() {
@@ -781,14 +891,27 @@ fn tool_observation(
     } else {
         declare_in(super::tools::TOOLS, body, fields.namespace.as_deref())
     };
+    // An argv alone is the arguments of a completed command, and the `command`
+    // member of a local shell call's.
+    let argv_whole = if local_shell {
+        !body.bounded_member(BoundedTarget::Arguments, "command")
+    } else {
+        fields.completed_command && !replaced_in(&body, BoundedTarget::Arguments)
+    };
+    let argv = body.arguments_or_operands().filter(|_| argv_whole);
+    let argv = argv.and_then(|arguments| match arguments {
+        JsonValue::Object(members) => members.get("command"),
+        arguments => Some(arguments),
+    });
+    let mut quoted = argv.and_then(shell_quoted_argv);
+    let body = match quoted.take_if(|_| view == CommandView::Omitted) {
+        Some(command) => body.with_omitted_searchable_arguments(command.len()),
+        None => body,
+    };
     // Facets are never built from an argument that was replaced.
     let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
     let admitted_keys = ["command", "cmd"].map(|key| (key, admitted(key)));
     let path_admitted = admitted("file_path");
-    let arguments_whole = !body
-        .bounded_values()
-        .iter()
-        .any(|value| value.target() == BoundedTarget::Arguments);
     let mut builder = common_builder(
         record,
         options,
@@ -798,6 +921,9 @@ fn tool_observation(
         child_ordinal,
     )?;
     for (path, provenance) in paths {
+        if path == "tool.searchable_arguments" && view == CommandView::Omitted {
+            continue;
+        }
         builder = builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
     }
 
@@ -860,61 +986,49 @@ fn tool_observation(
             .fact_metadata("resource.path", FactMetadata::parsed()?);
     }
 
-    // Completed commands report argv only. A shell-quoted rendering gives
-    // command selectors a view of it; argv stays structured, and a rendering
-    // that does not fit the bounds is omitted rather than rejecting the result.
-    let derived = if fields.completed_command && !has_command && arguments_whole {
-        fields
-            .arguments
-            .as_ref()
-            .and_then(shell_quoted_argv)
-            .and_then(|text| {
-                builder
-                    .clone()
-                    .facet("command.text", SemanticFacet::new(JsonValue::string(text)))
-                    .ok()
-            })
-    } else {
-        None
+    // Completed commands and local shell calls report argv only. A shell-quoted
+    // rendering gives command selectors a view of it; argv stays structured.
+    let Some(command) = quoted.filter(|_| !has_command) else {
+        return Ok(builder.build()?);
     };
-    Ok(match derived {
-        Some(with_command) => match with_command
-            .fact_metadata(
-                "command.text",
-                FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
+    let built = builder
+        .facet(
+            "command.text",
+            SemanticFacet::new(JsonValue::string(command)),
+        )?
+        .fact_metadata(
+            "command.text",
+            FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
+        )
+        .build();
+    match built {
+        // Beside what else the record holds it can be too long: it is then
+        // left out and recorded, rather than rejecting the record. The first
+        // attempt can fail on the arguments' text alone, which the next one
+        // leaves out.
+        Err(error) if error.bound_dimension().is_some() && bounds != ValueBounds::Replace => {
+            tool_observation(
+                record,
+                options,
+                fields,
+                stage,
+                child_ordinal,
+                bounds,
+                CommandView::Omitted,
             )
-            .build()
-        {
-            Ok(observation) => observation,
-            Err(error) if error.bound_dimension().is_some() => builder.build()?,
-            Err(error) => return Err(error.into()),
-        },
-        None => builder.build()?,
-    })
-}
-
-/// POSIX shell quoting: safe words unchanged, the empty word as `''`, and any
-/// other word single-quoted with each embedded quote written as `'\''`.
-fn shell_quoted_argv(arguments: &Value) -> Option<String> {
-    let words = arguments
-        .as_array()?
-        .iter()
-        .map(|word| word.as_str().map(shell_quote))
-        .collect::<Option<Vec<_>>>()?;
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
-fn shell_quote(word: &str) -> String {
-    if word.is_empty() {
-        "''".to_owned()
-    } else if word
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
-    {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
+        }
+        built => Ok(built?),
     }
+}
+
+/// The arguments of a local shell call as JSON text, as the `shell` tool holds
+/// the same argv, where the argv is over the bounds of a value: such a text has
+/// the budget of a command.
+fn long_argv_text(arguments: &Value) -> Option<Value> {
+    let argv = arguments.get("command")?;
+    let error = JsonValue::try_from_source_value(argv).err()?;
+    error.bound_dimension()?;
+    Some(Value::String(arguments.to_string()))
 }
 
 /// Whether a bounded conversion replaced any value of `target`.
@@ -1162,6 +1276,12 @@ fn argument_command(
         .or_else(|| command(arguments, "cmd"))
 }
 
+/// Whether a value can have a member of this name, once normalized. A bounded
+/// conversion leaves out every other.
+fn is_member_name(name: &str) -> bool {
+    matches!(JsonValue::string(name), JsonValue::String(name) if name.len() <= LOCAL_MAX_KEY_BYTES)
+}
+
 fn argument_string(value: &Value, key: &str) -> Option<String> {
     value
         .as_object()?
@@ -1180,32 +1300,17 @@ fn value_to_json(
 
 /// Direct output text gets the tool-result text budget. Codex stores custom
 /// tool output as `[{"type":"input_text","text":...}]`; an all-text array is
-/// joined into one direct string, and any other shape keeps ordinary
-/// structured conversion.
+/// joined into one direct string. Any other list keeps its shape, with its
+/// blocks' text as direct text.
 fn with_tool_result(
     body: ToolObservation,
     result: &Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, CanonicalError> {
-    let joined = joined_text_result(result);
-    Ok(with_source_result(
-        body,
-        joined.as_ref().unwrap_or(result),
-        ResultText::Direct,
-        bounds,
-    )?)
-}
-
-fn joined_text_result(result: &Value) -> Option<Value> {
-    let items = result.as_array()?;
-    let texts = items
-        .iter()
-        .map(|item| match item.get("type").and_then(Value::as_str) {
-            Some("input_text" | "output_text" | "text") => item.get("text").and_then(Value::as_str),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!texts.is_empty()).then(|| Value::String(texts.join("\n")))
+    let joined = result
+        .as_array()
+        .and_then(|blocks| joined_texts(blocks, &["input_text", "output_text", "text"], "\n"));
+    Ok(with_joined_result(body, joined.as_ref(), result, bounds)?)
 }
 
 impl CodexContentBlock {
