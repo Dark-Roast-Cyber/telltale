@@ -210,6 +210,10 @@ pub struct SessionState {
     /// Last source time written to the journal, in Unix milliseconds.
     pub last_time_ms: i64,
     pub cumulative_score: u64,
+    /// The part of `cumulative_score` that no threshold counts: points of a chain
+    /// that an earlier call completed from the same first step.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repeated_score: u64,
     /// The rolling risk the time and command windows read. A ledger written
     /// before it existed starts it empty.
     #[serde(default)]
@@ -238,6 +242,10 @@ pub struct SessionState {
     /// [`MAX_GRANTS`].
     #[serde(default)]
     pub grants: Vec<Grant>,
+}
+
+fn is_zero(score: &u64) -> bool {
+    *score == 0
 }
 
 /// Older ledgers can hold a literal of the reserved form. Mark the file

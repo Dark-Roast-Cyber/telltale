@@ -30,6 +30,20 @@ fn call(action: u64, session: u64) -> Inputs {
     }
 }
 
+/// A decision in a session where no chain was repeated.
+fn decide_counting_all(
+    inputs: Inputs,
+    thresholds: &Thresholds,
+    history: &RiskHistory,
+    now_second: i64,
+) -> Outcome {
+    let counted = Counted {
+        action: inputs.action_score,
+        session: inputs.session_score,
+    };
+    decide_with_history(inputs, counted, thresholds, history, now_second)
+}
+
 fn time_only() -> Thresholds {
     Thresholds {
         command_windows: Vec::new(),
@@ -59,12 +73,12 @@ fn rollback_does_not_revive_risk_after_a_benign_request_or_clean_result() {
         // Without the advance, second 1059 is still inside the 60-second
         // window: 180 + 20 is a deny.
         assert_eq!(
-            decide_with_history(call(20, 180), &t, &history, 1059).verdict,
+            decide_counting_all(call(20, 180), &t, &history, 1059).verdict,
             Verdict::Deny
         );
         advance(&mut history);
         assert_eq!(
-            decide_with_history(call(20, 180), &t, &history, 1059).verdict,
+            decide_counting_all(call(20, 180), &t, &history, 1059).verdict,
             Verdict::Ask
         );
     }
@@ -79,7 +93,7 @@ fn a_clock_that_steps_back_holds_the_windows_until_it_catches_up() {
     let mut history = RiskHistory::default();
     history.request(1000, "first", 100, &t);
     history.request(400, "stepped_back", 60, &t);
-    let at = |history: &RiskHistory, now| decide_with_history(call(20, 160), &t, history, now);
+    let at = |history: &RiskHistory, now| decide_counting_all(call(20, 160), &t, history, now);
     assert_eq!(
         at(&history, 500).basis,
         window(HooksWindowUnit::Seconds, 60, 180, 100)
@@ -104,16 +118,16 @@ fn a_reading_far_ahead_expires_the_windows_then_holds_them() {
     history.request(1000, "first", 180, &t);
     history.request(1_000_000, "far_ahead", 0, &t);
     assert_eq!(
-        decide_with_history(call(20, 180), &t, &history, 1001).verdict,
+        decide_counting_all(call(20, 180), &t, &history, 1001).verdict,
         Verdict::Allow
     );
     history.request(1001, "second", 90, &t);
     assert_eq!(
-        decide_with_history(call(20, 270), &t, &history, 500_000).basis,
+        decide_counting_all(call(20, 270), &t, &history, 500_000).basis,
         window(HooksWindowUnit::Seconds, 60, 110, 100)
     );
     assert_eq!(
-        decide_with_history(call(20, 270), &t, &history, 1_000_300).verdict,
+        decide_counting_all(call(20, 270), &t, &history, 1_000_300).verdict,
         Verdict::Allow
     );
 }
@@ -130,7 +144,7 @@ fn a_reading_behind_then_a_correct_one_forgets_nothing() {
     history.request(1000, "first", 180, &t);
     history.request(939, "behind", 0, &t);
     assert_eq!(
-        decide_with_history(call(60, 180), &t, &history, 1002).basis,
+        decide_counting_all(call(60, 180), &t, &history, 1002).basis,
         window(HooksWindowUnit::Seconds, 60, 240, 200)
     );
 }
@@ -152,7 +166,7 @@ fn time_windows_expire_independently_at_the_boundary() {
     let mut history = RiskHistory::default();
     history.request(1000, "first", 100, &t);
     history.request(1000, "second", 80, &t);
-    let check = |now| decide_with_history(call(20, 5000), &t, &history, now);
+    let check = |now| decide_counting_all(call(20, 5000), &t, &history, now);
     assert_eq!(check(1059).verdict, Verdict::Deny);
     assert_eq!(
         check(1060).basis,
@@ -173,16 +187,16 @@ fn command_risk_tracks_the_original_request_across_late_results_and_idle_time() 
     }
     history.result(1000, Some("original"), 110, &t);
     // Time says ask (130); the last five requests say deny (200).
-    let hit = decide_with_history(call(20, 180), &t, &history, 1001);
+    let hit = decide_counting_all(call(20, 180), &t, &history, 1001);
     assert_eq!(hit.verdict, Verdict::Deny);
     assert_eq!(hit.basis, window(HooksWindowUnit::Commands, 5, 200, 200));
     history.request(1001, "benign", 0, &t);
     assert_eq!(
-        decide_with_history(call(20, 180), &t, &history, 1002).verdict,
+        decide_counting_all(call(20, 180), &t, &history, 1002).verdict,
         Verdict::Ask
     );
     assert_eq!(
-        decide_with_history(call(20, 180), &t, &history, 1300).verdict,
+        decide_counting_all(call(20, 180), &t, &history, 1300).verdict,
         Verdict::Allow
     );
 }
@@ -217,7 +231,7 @@ fn a_result_while_the_command_windows_are_off_finds_no_slot() {
     let mut history = RiskHistory::default();
     history.request(1000, "first", 55, &five_commands());
     history.result(1001, Some("first"), 100, &no_windows());
-    let next = decide_with_history(call(55, 155), &five_commands(), &history, 1002);
+    let next = decide_counting_all(call(55, 155), &five_commands(), &history, 1002);
     assert_eq!(
         (next.verdict, next.basis),
         (Verdict::Ask, Basis::ActionScore)
@@ -232,7 +246,7 @@ fn a_call_that_counts_nowhere_while_the_command_windows_are_off_drops_the_slots(
     history.request(1000, "first", 55, &five_commands());
     history.result(1001, Some("first"), 100, &five_commands());
     history.advance(1002, &no_windows());
-    let next = decide_with_history(call(55, 155), &five_commands(), &history, 1003);
+    let next = decide_counting_all(call(55, 155), &five_commands(), &history, 1003);
     assert_eq!(
         (next.verdict, next.basis),
         (Verdict::Ask, Basis::ActionScore)
@@ -263,7 +277,7 @@ fn a_command_window_counts_the_call_and_the_requests_before_it() {
     history.request(1000, "older", 40, &t);
     history.request(1000, "newer", 0, &t);
     assert_eq!(
-        decide_with_history(call(20, 40), &t, &history, 1000).basis,
+        decide_counting_all(call(20, 40), &t, &history, 1000).basis,
         window(HooksWindowUnit::Commands, 3, 60, 60)
     );
 }
@@ -297,7 +311,7 @@ fn the_strictest_verdict_wins_across_windows_and_thresholds() {
     history.request(1000, "earlier", 40, &t);
     let commands = window(HooksWindowUnit::Commands, 3, 60, 60);
     let basis =
-        |t: &Thresholds, action| decide_with_history(call(action, 40), t, &history, 1000).basis;
+        |t: &Thresholds, action| decide_counting_all(call(action, 40), t, &history, 1000).basis;
     // The time window asks, both command windows deny: the first denies.
     assert_eq!(basis(&t, 20), commands);
     assert_eq!(basis(&t, 0), Basis::NoFinding);
@@ -319,15 +333,15 @@ fn a_window_never_counts_more_than_the_lifetime_score() {
     let mut history = RiskHistory::default();
     history.request(1000, "first", 180, &t);
     assert_eq!(
-        decide_with_history(call(20, 0), &t, &history, 1000).basis,
+        decide_counting_all(call(20, 0), &t, &history, 1000).basis,
         Basis::BelowThreshold
     );
     assert_eq!(
-        decide_with_history(call(20, 100), &t, &history, 1000).basis,
+        decide_counting_all(call(20, 100), &t, &history, 1000).basis,
         window(HooksWindowUnit::Seconds, 60, 120, 100)
     );
     assert_eq!(
-        decide_with_history(call(20, u64::MAX - 10), &t, &history, 1000).basis,
+        decide_counting_all(call(20, u64::MAX - 10), &t, &history, 1000).basis,
         window(HooksWindowUnit::Seconds, 60, 200, 200)
     );
 }
@@ -355,7 +369,7 @@ fn history_kept_follows_the_longest_window_configured() {
     history.request(1000, "second", 0, &long);
     history.request(1100, "third", 0, &short);
     assert_eq!(
-        decide_with_history(call(20, 140), &long, &history, 1100).basis,
+        decide_counting_all(call(20, 140), &long, &history, 1100).basis,
         Basis::BelowThreshold
     );
     let mut history = RiskHistory::default();
@@ -519,4 +533,49 @@ fn cumulative_session_risk_escalates_low_actions() {
 fn repeated_denials_harden_the_session() {
     assert_eq!(run(20, 0, 2), (Verdict::Allow, Basis::BelowThreshold));
     assert_eq!(run(20, 0, 3), (Verdict::Deny, Basis::RepeatedDenials));
+}
+
+/// A call that repeats a chain is decided on its full score, adds only the rest to
+/// the windows and the lifetime score, and never counts for less than its score.
+#[test]
+fn a_repeated_chain_counts_once_in_every_total() {
+    let t = Thresholds {
+        session_ask: Some(150),
+        session_deny: Some(300),
+        ..time_only()
+    };
+    let mut history = RiskHistory::default();
+    history.request(1000, "first", 65, &t);
+    // The session's 260 points hold three repeats of 50.
+    let decide = |action: u64, counted: u64, session: u64, t: &Thresholds| {
+        let counted = Counted {
+            action: counted,
+            session,
+        };
+        decide_with_history(call(action, 260), counted, t, &history, 1001)
+    };
+    let repeated = decide(65, 15, 110, &t);
+    assert_eq!(repeated.basis, Basis::ActionScore);
+    assert_eq!(repeated.verdict, Verdict::Ask);
+    assert_eq!(repeated.session_score_after, 325, "the record adds it all");
+    assert_eq!(decide(20, 20, 110, &t).basis, Basis::BelowThreshold);
+    assert_eq!(decide(20, 20, 130, &t).basis, Basis::SessionScore);
+    let strict = Thresholds {
+        time_windows: vec![TimeWindow {
+            seconds: 60,
+            ask: 30,
+            deny: 85,
+        }],
+        ..t
+    };
+    let hit = decide(
+        90,
+        15,
+        110,
+        &Thresholds {
+            action_deny: 95,
+            ..strict
+        },
+    );
+    assert_eq!(hit.basis, window(HooksWindowUnit::Seconds, 60, 90, 85));
 }

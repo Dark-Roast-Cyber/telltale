@@ -326,9 +326,16 @@ second detector or an Event 3 conversion loop.
   Rule content that loads but that canonical compilation rejects fails
   `build()` with `Compilation`, so a built `Pipeline` can always scan.
 - `DetailedEvaluationOptions` holds `context` (same-pass context),
-  `linked_download_score` (0–100), and `process_chain`, which opts into the
-  bundled process pack in the same pass, never a second pass or a replay. There
-  is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  `linked_download_score` (0–100), `process_chain`, which opts into the
+  bundled process pack in the same pass, never a second pass or a replay, and
+  `chains_need_results`, for a host that evaluates calls before they run. A
+  chain's first step completes the chain once; with this option a call that has no
+  result, or one that reports an error, leaves the step for a later call, so a
+  stopped call that is tried again completes the chain again. A chain with
+  `within_calls` leaves its first step for every call within that distance.
+  `ActionFinding::repeated_chain_points` is then the part of a score that a host
+  leaves out of a session's total, so that repeats count once. The option changes action
+  findings only. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work
@@ -822,7 +829,7 @@ Three scores exist and must stay distinct: native finding risk
   `semantic_provenance`. It frames the effective rule fingerprint,
   `ACTION_SEMANTICS_VERSION`, the native action profile version,
   `REPLAY_ALGORITHM_VERSION`, the effective linked download score, and the
-  `process_chain` switch. It does not cover context options, host path
+  `process_chain` and `chains_need_results` switches. It does not cover context options, host path
   resolution, binary identity, or per-event attestation; bind the binary or
   revision separately. `ProducerProvenanceManifestV1` has a different scope; see
   [producer provenance](telemetry-output.md#producer--detector-provenance-manifest).

@@ -280,7 +280,7 @@ fn a_full_ledger_with_maximally_escaped_identities_round_trips() {
 #[test]
 fn rolling_risk_round_trips_under_lock() {
     use crate::hooks::config::Thresholds;
-    use crate::hooks::policy::{Basis, Inputs, decide_with_history};
+    use crate::hooks::policy::{Basis, Counted, Inputs, decide_with_history};
     use telltale_schema::hooks_record::{HooksRiskWindow, HooksWindowUnit};
 
     let recorded = Thresholds::default();
@@ -309,7 +309,12 @@ fn rolling_risk_round_trips_under_lock() {
         (&time, HooksWindowUnit::Seconds, 60),
         (&commands, HooksWindowUnit::Commands, 5),
     ] {
-        let basis = decide_with_history(inputs, thresholds, &handle.state.risk, 1001).basis;
+        let counted = Counted {
+            action: 20,
+            session: 180,
+        };
+        let risk = &handle.state.risk;
+        let basis = decide_with_history(inputs, counted, thresholds, risk, 1001).basis;
         assert_eq!(
             basis,
             Basis::Window(HooksRiskWindow {

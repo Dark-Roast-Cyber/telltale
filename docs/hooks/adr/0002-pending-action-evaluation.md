@@ -349,3 +349,45 @@ Consequences:
 - `Engine::evaluate` takes the `ClientId` of the journal it scans instead of a
   registered `Harness`: the client, not the adapter, chooses the journal
   identity and the tool table.
+
+## Addendum (2026-12-24): only a successful call uses up a chain's first step
+
+Status: Accepted.
+
+The journal holds every call that was requested, stopped ones too, and evaluation
+read each as run. A chain's first step completes the chain once, so a denied
+`bash /tmp/i.sh` used the download up and `/tmp/i.sh` was then allowed.
+
+Decision: hooks set `DetailedEvaluationOptions::chains_need_results`. A call uses the
+first step up only if the journal has a result for it that is not an error. Those
+lines exist already: a finished call gets its result, and one settled without running,
+failed or interrupted gets an error result. So nothing new is stored, and a session
+begun by an earlier build is read the same way.
+
+Consequences:
+
+- A denied, declined, failed or interrupted call, and one with an unknown outcome,
+  leave the first step for the next try. The option can only leave more first steps
+  in place, so it takes no finding away.
+- Not every way to run a file uses the download up, as in a scan. A run after a
+  successful one can be asked about again for a limited time.
+- Where a stopped call is always denied (a harness that cannot ask, or
+  `hooks.ask: model`), it never finishes without a grant, so its first step is never
+  used up. OpenCode and Pi report no finished calls at all. The step still leaves by
+  the chain's own limits and with the history.
+- A chain that declares `within_calls` ends by that distance, so no call uses its first
+  step up, not even one that ran. A harmless `docker push --help` after a credential read
+  completed the chain below the ask threshold, and the publish after it was then allowed.
+  In return, a publish soon after a successful publish asks again.
+- Each try is decided on its full score. Adding that score up each time would let five
+  tries of one command stop every unrelated scored call after them, so the rolling
+  windows and the lifetime thresholds take the chain's points once per first step
+  (`ActionFinding::repeated_chain_points`): what they took when a stopped call used the
+  step up. A tool result that completes a chain is added up in the same way. A denial
+  counts towards `repeated_denials` only if the call would be denied on those points too;
+  otherwise three tries of one upload would have every later scored call denied for the
+  rest of the session. The records keep the whole score. `repeated_score` in `state.json` holds the
+  difference for the lifetime score; it is absent until a chain repeats, and an earlier
+  build that saves the session drops it.
+- Leaving stopped calls out of the history was rejected: it lowers the session's
+  recent risk.

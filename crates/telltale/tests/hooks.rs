@@ -14,6 +14,8 @@ mod claude_code_contract;
 mod codex_journal_encoding;
 #[path = "hooks/common.rs"]
 mod common;
+#[path = "hooks/denied_retry.rs"]
+mod denied_retry;
 #[path = "hooks/deny_reason.rs"]
 mod deny_reason;
 #[path = "hooks/download_runs.rs"]

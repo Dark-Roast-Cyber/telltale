@@ -1429,14 +1429,14 @@ fn read_rest<'a>(
     let (mut unread, mut not_read) = (0, 0);
     // The IDs of all calls are read first, beside the shares of the selected ones:
     // a small part of the work per byte that is kept for reporting.
-    let positions = rest
+    let calls = rest
         .iter()
         .map(|(_, (observations, _))| {
-            budget.reporting(1, 1, |budget| evaluator.positions(observations, budget))
+            budget.reporting(1, 1, |budget| evaluator.calls(observations, budget))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let rest = rest.iter_mut().zip(positions);
-    for (((session, (observations, actions)), positions), selected) in rest.zip(&selected) {
+    let rest = rest.iter_mut().zip(calls);
+    for (((session, (observations, actions)), calls), selected) in rest.zip(&selected) {
         let missed = session.rules.occurrences(None).split_off(&actions.read);
         not_read += observations.len() - actions.read;
         // What contributes most comes first, as the work may not reach it in the
@@ -1448,10 +1448,10 @@ fn read_rest<'a>(
         let parts = selected.len();
         let mut read = Vec::new();
         for (part, wanted) in [(ahead, &best), (true, selected)] {
-            if let (true, Some(positions)) = (part, &positions) {
+            if let (true, Some(calls)) = (part, &calls) {
                 let found =
                     budget.reporting(parts, left + usize::from(ahead) * parts, |budget| {
-                        let wanted = super::actions::Selected(wanted, positions);
+                        let wanted = super::actions::Selected(wanted, calls);
                         evaluator.evaluate(observations, Some(wanted), budget, tokens)
                     })?;
                 read.extend(found.map(|found| (wanted, found)));
