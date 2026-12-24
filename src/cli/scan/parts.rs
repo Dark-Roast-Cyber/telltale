@@ -118,37 +118,70 @@ impl SourceProcessingAccounting {
     /// Adds a part that read large sources: none of them is deferred or in a
     /// retired format.
     fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
-        self.selected_source_count += part.selected_source_count;
-        self.parse_success_source_count += part.parse_success_source_count;
-        self.empty_source_count += part.empty_source_count;
-        self.parse_error_source_count += part.parse_error_source_count;
-        for (kind, count) in part.record_kind_counts {
+        // Names every field, so that a new one cannot be left out of the summary.
+        let Self {
+            selected_source_count,
+            parse_success_source_count,
+            empty_source_count,
+            parse_error_source_count,
+            parsed_record_count,
+            record_kind_counts,
+            evaluation_complete_source_count,
+            visibility_limited_source_count,
+            accounting_complete_source_count,
+            accounting_partial_source_count,
+            failures,
+            large_source_incomplete,
+            waiting_large_source_count,
+            quarantined_unit_count,
+            evaluation_capacity_exceeded,
+            activity_omitted,
+            unclassified_tool_calls,
+            tool_operand_drift,
+            incomplete_window_source_count,
+            evaluated_window_count,
+            quarantined_units,
+            bounded_value_unit_count,
+            bounded_value_units,
+            evidence_match_omitted_count,
+            process_event_omitted_count,
+            admission: _,
+            unsupported_format_source_count: _,
+            unsupported_formats: _,
+        } = part;
+        self.selected_source_count += selected_source_count;
+        self.parse_success_source_count += parse_success_source_count;
+        self.empty_source_count += empty_source_count;
+        self.parse_error_source_count += parse_error_source_count;
+        for (kind, count) in record_kind_counts {
             let total = self.record_kind_counts.entry(kind).or_default();
             *total = added(*total, count)?;
         }
-        self.parsed_record_count = added(self.parsed_record_count, part.parsed_record_count)?;
-        self.evaluation_complete_source_count += part.evaluation_complete_source_count;
-        self.visibility_limited_source_count += part.visibility_limited_source_count;
-        self.accounting_complete_source_count += part.accounting_complete_source_count;
-        self.accounting_partial_source_count += part.accounting_partial_source_count;
-        for (category, count) in part.failures {
+        self.parsed_record_count = added(self.parsed_record_count, parsed_record_count)?;
+        self.evaluation_complete_source_count += evaluation_complete_source_count;
+        self.visibility_limited_source_count += visibility_limited_source_count;
+        self.accounting_complete_source_count += accounting_complete_source_count;
+        self.accounting_partial_source_count += accounting_partial_source_count;
+        for (category, count) in failures {
             *self.failures.entry(category).or_default() += count;
         }
-        self.waiting_large_source_count += part.waiting_large_source_count;
-        self.large_source_incomplete |= part.large_source_incomplete;
-        self.quarantined_unit_count += part.quarantined_unit_count;
-        self.quarantined_units.extend(part.quarantined_units);
+        self.waiting_large_source_count += waiting_large_source_count;
+        self.large_source_incomplete |= large_source_incomplete;
+        self.evaluation_capacity_exceeded |= evaluation_capacity_exceeded;
+        self.activity_omitted |= activity_omitted;
+        self.quarantined_unit_count += quarantined_unit_count;
+        self.quarantined_units.extend(quarantined_units);
         self.quarantined_units
             .truncate(MAX_REPORTED_QUARANTINED_UNITS);
         self.unclassified_tool_calls =
-            added(self.unclassified_tool_calls, part.unclassified_tool_calls)?;
-        self.tool_operand_drift = added(self.tool_operand_drift, part.tool_operand_drift)?;
-        self.incomplete_window_source_count += part.incomplete_window_source_count;
-        self.evaluated_window_count += part.evaluated_window_count;
-        self.bounded_value_unit_count += part.bounded_value_unit_count;
-        self.bounded_value_units.extend(part.bounded_value_units);
-        self.evidence_match_omitted_count += part.evidence_match_omitted_count;
-        self.process_event_omitted_count += part.process_event_omitted_count;
+            added(self.unclassified_tool_calls, unclassified_tool_calls)?;
+        self.tool_operand_drift = added(self.tool_operand_drift, tool_operand_drift)?;
+        self.incomplete_window_source_count += incomplete_window_source_count;
+        self.evaluated_window_count += evaluated_window_count;
+        self.bounded_value_unit_count += bounded_value_unit_count;
+        self.bounded_value_units.extend(bounded_value_units);
+        self.evidence_match_omitted_count += evidence_match_omitted_count;
+        self.process_event_omitted_count += process_event_omitted_count;
         Ok(())
     }
 }
