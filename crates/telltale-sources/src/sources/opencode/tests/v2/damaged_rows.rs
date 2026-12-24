@@ -65,9 +65,6 @@ fn unit(batch: &AcquisitionBatch) -> (String, &'static str) {
 #[test]
 fn a_damaged_row_costs_only_itself_and_is_named_by_its_place() {
     for damaged in [
-        "seq = 'one'",
-        "seq = -1",
-        "seq = null",
         "data = 'not json synthetic-secret-marker'",
         "data = '[\"synthetic-secret-marker\"]'",
         "data = null",
@@ -76,12 +73,6 @@ fn a_damaged_row_costs_only_itself_and_is_named_by_its_place() {
         "type = null",
         "type = x'00'",
         &format!("type = {OVER}"),
-        "session_id = null",
-        "session_id = ''",
-        "session_id = 'synthetic-secret-marker/x'",
-        "session_id = 'synthetic-secret-marker' || char(10)",
-        "session_id = replace(hex(zeroblob(2500)), '0', 'x')",
-        &format!("session_id = {OVER}"),
     ] {
         let store = store();
         damage(&store, damaged);
@@ -108,17 +99,156 @@ fn a_damaged_row_costs_only_itself_and_is_named_by_its_place() {
     }
 }
 
+/// A row without a usable id, session or position still says what happened. It
+/// is evaluated as a message of its own, and reported by its place.
 #[test]
-fn a_row_with_an_unusable_id_costs_only_itself() {
-    for id in ["null", "''", "'synthetic-secret-marker/x'", OVER] {
+fn a_row_is_evaluated_without_the_column_that_names_or_places_it() {
+    let long_session = "session_id = replace(hex(zeroblob(2500)), '0', 'x')";
+    let over_id = format!("id = {OVER}");
+    for (set, expected) in [
+        ("id = null", "unusable_record_id"),
+        ("id = ''", "unusable_record_id"),
+        ("id = 'synthetic-secret-marker/x'", "unusable_record_id"),
+        ("id = 'a' || char(10)", "unusable_record_id"),
+        ("id = x'00'", "unusable_record_id"),
+        ("id = 'unusable-record-0'", "unusable_record_id"),
+        (over_id.as_str(), "unusable_record_id"),
+        ("session_id = null", "unusable_session_id"),
+        ("session_id = ''", "unusable_session_id"),
+        (
+            "session_id = 'synthetic-secret-marker/x'",
+            "unusable_session_id",
+        ),
+        ("session_id = 'a' || char(10)", "unusable_session_id"),
+        ("session_id = 'unusable-session-0'", "unusable_session_id"),
+        (long_session, "unusable_session_id"),
+        ("session_id = null, id = null", "unusable_session_id"),
+        ("seq = 'one'", "unusable_sequence"),
+        ("seq = -1", "unusable_sequence"),
+        ("seq = null", "unusable_sequence"),
+    ] {
+        let store = store();
+        damage(&store, set);
+        let first = read(&store, None).unwrap();
+        let own = |batch: &AcquisitionBatch| {
+            let rows = batch.observations.iter();
+            let mut rows = rows.filter(|item| {
+                let id = item.source().native_id().unwrap();
+                !["msg_1", "msg_3", "msg_4"].contains(&id)
+            });
+            let own = rows.next().unwrap();
+            assert!(rows.next().is_none(), "{set}");
+            let session = own.session_id().unwrap().value().to_owned();
+            (own.observation_id().to_owned(), session)
+        };
+        let (identity, session) = own(&first);
+        assert_eq!(first.observations.len(), 4, "{set}");
+        assert_eq!(
+            session.starts_with("unusable-session-"),
+            expected == "unusable_session_id",
+            "{set}"
+        );
+        assert_ne!(session, "ses_synthetic", "{set}");
+        let (place, code) = unit(&first);
+        assert!(place.starts_with("row-4-"), "{set}: {place}");
+        assert_eq!(code, expected, "{set}");
+        assert!(!format!("{:?}", first.quarantined).contains(SECRET));
+        assert_eq!(first.progress.high_water(), Some(T0 + 2 * HOUR));
+        // Another read, and one after a write of something else, agree.
+        store.message("msg_4b", 9, T0 + 2 * HOUR, user("later", T0));
+        store
+            .connection
+            .execute("delete from session_message where id = 'msg_4b'", [])
+            .unwrap();
+        for from in [None, Some(T0)] {
+            assert_eq!(own(&read(&store, from).unwrap()).0, identity, "{set}");
+        }
+    }
+}
+
+/// An id that observations can carry is the message's own, however odd: it was
+/// read before, and its identity must not change.
+#[test]
+fn a_usable_id_is_kept_whatever_its_length() {
+    for id in [
+        "' '",
+        "'a' || char(9)",
+        "replace(hex(zeroblob(500000)), '0', 'x')",
+    ] {
         let store = store();
         damage(&store, &format!("id = {id}"));
+        let stored: String = store
+            .connection
+            .query_row(
+                "select id from session_message where rowid = 4",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         let batch = read(&store, None).unwrap();
-        assert_eq!(ids(&batch), ["msg_1", "msg_3", "msg_4"], "{id:.40}");
-        let (place, code) = unit(&batch);
-        assert!(place.starts_with("row-4-"));
-        assert_eq!(code, "invalid_native_row");
+        assert!(batch.quarantined.is_empty());
+        assert!(ids(&batch).contains(&stored.as_str()));
     }
+}
+
+/// No two rows stand for one message: not with ids that are missing, that the
+/// store holds twice, or that read alike, and not when a deleted row's place is
+/// given to another. A row that moves keeps an id that is its own.
+#[test]
+fn what_stands_for_an_id_is_never_shared() {
+    let identities = |store: &Store| {
+        let batch = read(store, None).unwrap();
+        let ids = batch.observations.iter();
+        let ids = ids.map(|item| item.observation_id().to_owned());
+        ids.collect::<Vec<_>>()
+    };
+    let unique = |ids: &[String]| ids.iter().collect::<std::collections::BTreeSet<_>>().len();
+    for id in [
+        "null",
+        "cast(seq as blob)",
+        "cast(case seq when 1 then x'2fff' when 2 then x'2ffe' when 3 then x'2ffd' \
+         else x'2ffc' end as text)",
+    ] {
+        let store = store();
+        store
+            .connection
+            .execute_batch(&format!("update session_message set id = {id}"))
+            .unwrap();
+        let ids = identities(&store);
+        assert_eq!((ids.len(), unique(&ids)), (4, 4), "{id}");
+    }
+    // Without a key on the id, two rows can hold the same one.
+    let schema = V2_SCHEMA.replace("NOT NULL", "").replace(
+        "`id` text PRIMARY KEY, `session_id`",
+        "`id` text, `session_id`",
+    );
+    let twice = Store::new(&schema);
+    twice.session("ses_synthetic");
+    twice.message("a/b", 1, T0, user("one", T0));
+    twice.message("a/b", 2, T0, user("two", T0));
+    let ids = identities(&twice);
+    assert_eq!((ids.len(), unique(&ids)), (2, 2));
+    // The rowid of the deleted row is given again.
+    let reused = store();
+    damage(&reused, "id = null");
+    let before = identities(&reused);
+    reused
+        .connection
+        .execute_batch("delete from session_message where id is null")
+        .unwrap();
+    reused.message_in("ses_other", "msg_bad", 2, T0 + HOUR, user("new", T0 + HOUR));
+    damage(&reused, "id = null");
+    let after = identities(&reused);
+    assert_eq!(after.iter().filter(|id| before.contains(id)).count(), 3);
+    // A stated id is the row's own: moving the row does not change it.
+    let moved = store();
+    damage(&moved, "id = 'a/b'");
+    let before = identities(&moved);
+    moved
+        .connection
+        .execute_batch("update session_message set rowid = 900 where id = 'a/b'")
+        .unwrap();
+    assert_eq!(identities(&moved), before);
 }
 
 /// Its place changes when the row does, so a caller can tell a known row from
@@ -201,7 +331,6 @@ fn an_unusable_agent_or_model_costs_that_value() {
         &format!("agent = {OVER}"),
         "agent = replace(hex(zeroblob(2500)), '0', 'x')",
         "agent = 'a' || char(10)",
-        "agent = x'00'",
         &format!("model = {large_model}"),
         "model = 'not json'",
         "model = '[1]'",
@@ -249,7 +378,12 @@ fn a_large_model_does_not_fill_a_read_of_many_messages() {
     }
     store.connection.execute_batch("commit").unwrap();
     for from in [None, Some(T0)] {
-        assert_eq!(ids(&read(&store, from).unwrap()).len(), 204);
+        let batch = read(&store, from).unwrap();
+        assert_eq!(ids(&batch).len(), 204);
+        assert!(batch.quarantined.is_empty());
+        let session = batch.accounting.sessions.iter();
+        let mut session = session.filter(|item| item.session_id.value() == "ses_synthetic");
+        assert_eq!(session.next().unwrap().metadata.model.known(), Some("m"));
     }
 }
 
@@ -458,7 +592,11 @@ fn a_transcript_leaves_out_only_the_damaged_row() {
     let mapped = rows.records.iter().map(|record| {
         let (observations, left_out) = projector.row(record).unwrap();
         let codes = left_out.iter().map(|left| left.code);
-        (record.seq, observations.len(), codes.collect::<Vec<_>>())
+        (
+            record.seq.unwrap(),
+            observations.len(),
+            codes.collect::<Vec<_>>(),
+        )
     });
     assert_eq!(
         mapped.collect::<Vec<_>>(),

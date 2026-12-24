@@ -391,7 +391,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   document contributes no projects.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
-  `source_discovery_degraded`, and `source_parse_error_observed`.
+  `source_discovery_degraded`, `source_parse_error_observed`, and
+  `damaged_records_observed`, which reports that an OpenCode store holds at least
+  one [damaged row](opencode-live-ingestion.md#damaged-rows); the rest of the
+  store is evaluated.
   `source_admission_deferred` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that the admission limit deferred a
   source; it does not change the exit status, even with

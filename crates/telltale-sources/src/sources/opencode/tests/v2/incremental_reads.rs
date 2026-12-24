@@ -158,7 +158,10 @@ fn equal_timestamps_cross_pages_and_a_late_damaged_row_is_left_out() {
         assert!(!truncated);
         assert_eq!(next, None);
         assert_eq!(
-            records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            records
+                .iter()
+                .filter_map(|record| record.seq)
+                .collect::<Vec<_>>(),
             [1, 2, 3, 4, 5],
             "page {page}"
         );

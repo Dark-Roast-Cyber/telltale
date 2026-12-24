@@ -312,7 +312,7 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
         .unwrap();
         let keys = records
             .into_iter()
-            .map(|record| (record.source_id.unwrap(), record.time_updated))
+            .map(|record| (record.source_id, record.time_updated))
             .collect::<Vec<_>>();
         (keys, truncated, next)
     };

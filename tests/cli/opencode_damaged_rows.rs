@@ -108,3 +108,83 @@ fn an_unchanged_damaged_row_is_reported_once_and_hides_nothing() {
     assert!(!log.contains("private-marker"));
     assert!(!first.to_string().contains("private-marker"));
 }
+
+/// A store with a damaged row was not read as it is: a strict scan says so each
+/// time it reads the row, after it kept what it found. What only a bound left
+/// out is no failure.
+#[test]
+fn a_strict_scan_fails_for_a_damaged_row_and_keeps_its_detections() {
+    for (damage, code, found) in [
+        (
+            "update session_message set data = '[]'",
+            "invalid_native_row",
+            1,
+        ),
+        (
+            "update session_message set time_updated = 'x'",
+            "untimed_native_row",
+            1,
+        ),
+        (
+            "update session_message set id = 'a/b'",
+            "unusable_record_id",
+            2,
+        ),
+        (
+            "update session_message set session_id = 'a/b'",
+            "unusable_session_id",
+            2,
+        ),
+        (
+            "update session_message set seq = -1",
+            "unusable_sequence",
+            2,
+        ),
+        (
+            "update session_v2 set agent = char(10)",
+            "unusable_session_metadata",
+            2,
+        ),
+        (
+            "update session_message set data = zeroblob(9000000)",
+            "oversized_native_cell",
+            1,
+        ),
+    ] {
+        let h = Harness::new();
+        let writer = Connection::open(&h.database).unwrap();
+        writer.execute_batch(SESSION_SCHEMA).unwrap();
+        session(&writer, "ses");
+        session(&writer, "ses_two");
+        call(&writer, "msg_1", 1, T0);
+        call(&writer, "msg_2", 2, T0 + 1);
+        let sql = match damage.starts_with("update session_v2") {
+            true => format!("{damage} where id = 'ses'"),
+            false => format!("{damage} where id = 'msg_2'"),
+        };
+        writer
+            .execute_batch(&format!(
+                // One session has one detection of a rule.
+                "update session_message set session_id = 'ses_two' where id = 'msg_2'; {sql}"
+            ))
+            .unwrap();
+        let strict = code != "oversized_native_cell";
+        for scan in 0..2 {
+            let output = h.scan_with(&["--fail-on-source-errors"]);
+            let expected = if strict { 3 } else { 0 };
+            assert_eq!(output.status.code(), Some(expected), "{code}: {output:?}");
+            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let units = summary["source_processing"]["quarantined_units"].as_array();
+            assert!(units.unwrap().iter().any(|unit| unit["code"] == code));
+            let warnings = summary["diagnostic_warnings"].as_array().unwrap().iter();
+            let mut failures = warnings.filter(|it| it["classification"] == "observed_failure");
+            let failure = failures.next().map(|it| it["code"].as_str().unwrap());
+            assert_eq!(failure, strict.then_some("damaged_records_observed"));
+            assert!(failures.next().is_none());
+            let detections = detections(&h.events(), "synthetic.v2.command");
+            assert_eq!(detections, found, "{code}, scan {scan}");
+        }
+        // Without the flag, the scan completed.
+        h.successful();
+    }
+}

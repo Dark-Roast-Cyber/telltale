@@ -512,7 +512,9 @@ fn opencode_rows(
                 .into_iter()
                 .map(|(code, bound)| record.unit(code, bound)),
         );
-        let positions = opencode_row_positions(record.seq, &observations)
+        let positions = record
+            .seq
+            .and_then(|seq| opencode_row_positions(seq, &observations))
             .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
         entries.extend(store_entries(
             positions,
@@ -520,7 +522,9 @@ fn opencode_rows(
             &InjectedTexts::new(),
         ));
     }
-    let more = rows.more.then(|| rows.records.last().map(|last| last.seq));
+    let more = rows
+        .more
+        .then(|| rows.records.last().and_then(|last| last.seq));
     Ok((entries, quarantined, more, rows.bytes))
 }
 

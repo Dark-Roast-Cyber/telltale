@@ -142,20 +142,38 @@ not look show up as a gap instead of a clean scan.
 ### Damaged rows
 
 A `session_message` row with a value that OpenCode does not write there costs
-only itself. It is listed in `source_processing.quarantined_units`, which marks
-the source as partial, and the scan goes on:
+at most itself. It is listed in `source_processing.quarantined_units`, which
+marks the source as partial, and the scan goes on. A message whose `type` and
+`data` can be read is evaluated, whatever is wrong with the columns that name
+and place it:
 
-| Code | Row |
-| --- | --- |
-| `invalid_native_row` | Its `id` or `session_id` is no identifier of up to 4,096 bytes, its `type` no text of up to 64 bytes, its `seq` no integer from 0, or its `data` no JSON object without `id` and `type`. If only `data` is damaged, its parts are still evaluated. |
-| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. |
-| `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. |
-| `unusable_session_metadata` | A session or message states an agent, model or provider that cannot be one: another type, a control character, over 4,096 bytes, or a session model over 16 KiB. That value alone is left out. |
+| Code | Row | Evaluated |
+| --- | --- | --- |
+| `invalid_native_row` | Its `type` is no text of up to 64 bytes, or its `data` no JSON object without `id` and `type`. | Its parts, unless they are text and the `type` is damaged. |
+| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | No. |
+| `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. | No. |
+| `unusable_record_id` | Its `id` is no text, empty or over 8 MiB, or holds a line break, a slash, a backslash or `..`. | Yes, under `unusable-record-` and a hash. |
+| `unusable_session_id` | Its `session_id` is no identifier of up to 4,096 bytes. | Yes, alone, in a session `unusable-session-` and a hash. It is joined to no other message. |
+| `unusable_sequence` | Its `seq` is no integer from 0. | Yes, placed by its own time. |
+| `unusable_session_metadata` | A session or message states an agent, model or provider that cannot be one: another type, a control character, over 4,096 bytes, or a session model over 8 MiB. | Yes, without that value. |
 
-The ID of such an entry is `row-<rowid>-<hash>`, or `session-<hash>` for a
-session. The hash covers the types and sizes of the columns and the row's time,
-never a value, so the ID stays the same until the row changes. A message that
-states the unusable value itself is listed by its own ID.
+A row is listed once, by its first code in this table's order, except that an
+unusable session comes before an unusable ID. The ID of such an entry is
+`row-<rowid>-<hash>`, or `session-<hash>` for a session. The hash covers the
+types and sizes of the columns and the row's time, never a value, so the ID
+stays the same until the row changes. A message that states an unusable agent,
+model or provider itself is listed by its own ID.
+
+What stands for an unusable ID is a hash of that ID, or, when the store does not
+keep IDs unique or the ID is no text, of the row's number, session, position and
+creation time. It stays the same while the row does, so no detection is repeated,
+and no two rows share one. An ID or session that itself starts like such a
+substitute is replaced too.
+
+These rows are reported as failures. The scan summary has the warning
+`damaged_records_observed`, and `scan --once --fail-on-source-errors` exits with
+status 3 on every scan that reads such a row, after it has written its
+detections and state.
 
 A row without a time is found only by looking at every row. The first scan and a
 history scan do that. A routine scan looks at the 100,000 rows stored last, and
@@ -167,6 +185,13 @@ fails, and the cursor stays, when it can read none of the rows it selects and
 none of the ten stored last, or when none of those ten has a time. The next
 readable row that is stored ends that. An unknown message `type` always fails
 the scan.
+
+One case is not told apart: when a scan reads rows of a new, unreadable format
+together with rows it can read, as the first scan after an OpenCode update can,
+the new rows are listed as `invalid_native_row` and the cursor passes them. A
+later scan fails once it selects no readable row and finds none among the ten
+stored last. After updating Telltale to a release that knows the format, run
+`telltale scan --once --history all` to evaluate the passed rows.
 
 ### Selection and windows
 

@@ -1675,6 +1675,8 @@ struct SourceProcessingAccounting {
     accounting_partial_source_count: usize,
     failures: BTreeMap<SourceFailureCategory, usize>,
     quarantined_unit_count: usize,
+    /// Whether some of them are damage, see [`QuarantinedUnit::is_damage`].
+    damage_observed: bool,
     /// Tool requests whose name no source tool table lists and that are not
     /// MCP-shaped, and declared requests that lack an operand their table row
     /// names. Counts only, never a name or an argument.
@@ -1833,6 +1835,7 @@ fn source_processing_accounting(
             accounting.incomplete_window_source_count += 1;
         }
         for (_, unit) in &result.quarantined {
+            accounting.damage_observed |= unit.is_damage();
             accounting.quarantined_unit_count = accounting.quarantined_unit_count.saturating_add(
                 usize::try_from(unit.stands_for().unwrap_or(1)).unwrap_or(usize::MAX),
             );
@@ -2571,6 +2574,13 @@ fn diagnostic_warnings(
     if source_processing.parse_error_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.damage_observed {
+        warnings.push(diagnostic_warning(
+            "damaged_records_observed",
             "observed_failure",
             "source_processing",
         ));

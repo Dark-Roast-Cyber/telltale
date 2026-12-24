@@ -184,10 +184,10 @@ struct ScanCommandArgs {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     iterations: Option<u32>,
 
-    /// Exit with status 3 when a source failed: a parse error, degraded
-    /// discovery such as a missing --root, or a failed project config. The
-    /// scan first completes as usual, so it persists only what it would have
-    /// anyway: --dry-run writes nothing, and --history writes events but never
+    /// Exit with status 3 when a source failed: a parse error, a
+    /// damaged row in an OpenCode store, degraded discovery such as a missing
+    /// --root, or a failed project config. The scan first completes as usual,
+    /// so it persists only what it would have anyway: --dry-run writes nothing, and --history writes events but never
     /// scan state. Without this flag, exit 0 means the scan completed; check
     /// diagnostic_warnings for failures.
     #[arg(long, requires = "once")]

@@ -77,11 +77,12 @@ impl Item {
     }
 }
 
-/// How a row is damaged: `row` for one of which nothing can be read, `data`
-/// for one whose parts still can.
+/// How a row is damaged: `type` or `data` for one that is no message while its
+/// parts still say what happened, `name` for one that is evaluated without its
+/// id, session or position.
 const DAMAGE: &str = "case when typeof(m.time_updated) != 'integer' then 'time' \
-    when m.seq < 0 or typeof(m.type) != 'text' or m.session_id like '%/%' then 'row' \
-    when json_type(m.data) = 'array' then 'data' else '' end";
+    when typeof(m.type) != 'text' then 'type' when json_type(m.data) = 'array' then 'data' \
+    when m.seq < 0 or m.session_id like '%/%' or m.id like '%/%' then 'name' else '' end";
 
 /// The markers in `text`.
 pub(crate) fn markers(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -263,6 +264,7 @@ impl Writer {
                 "type = x'00'",
                 "session_id = 'ses/' || rowid",
                 "time_updated = 'late'",
+                "id = id || '/x'",
             ];
             ("", self.random.pick(&kinds).unwrap())
         };
@@ -274,7 +276,15 @@ impl Writer {
                 "update session_message set time_updated = {}, {set} where id = ?1",
                 self.now
             );
-            self.store.execute(&sql, [id]).unwrap();
+            self.store.execute(&sql, [&id]).unwrap();
+            if set.starts_with("id = id |") && self.has_parts() {
+                self.store
+                    .execute(
+                        "update session_part set message_id = ?1 || '/x' where message_id = ?1",
+                        [&id],
+                    )
+                    .unwrap();
+            }
         }
     }
 
@@ -563,18 +573,19 @@ impl Writer {
     /// Everything a scan has to account for: texts and commands. A call's id
     /// also looks like a marker and is not one.
     pub(crate) fn items(&self) -> Vec<Item> {
-        let row = format!(
-            "case {DAMAGE} when 'time' then 'untimed_native_row' when 'row' then 'invalid_native_row'"
-        );
         let mut sql = format!(
-            "select id, data, {row} when 'data' then 'invalid_native_row' else '' end, rowid \
-             from session_message m"
+            "select id, data, case {DAMAGE} when 'time' then 'untimed_native_row' \
+               when 'type' then 'invalid_native_row' when 'data' then 'invalid_native_row' else '' end, \
+             rowid from session_message m"
         );
         if self.has_parts() {
             sql += &format!(
-                " union all select p.message_id, p.data, {row} else \
-                 case when p.session_id = 'ses_foreign' then 'conflicting_session_ownership' \
-                      when typeof(p.time_updated) != 'integer' then 'invalid_native_part' else '' end end, \
+                " union all select p.message_id, p.data, \
+                 case when {DAMAGE} = 'time' then 'untimed_native_row' \
+                      when p.session_id is not m.session_id then 'conflicting_session_ownership' \
+                      when typeof(p.time_updated) != 'integer' then 'invalid_native_part' \
+                      when p.type = 'text' and {DAMAGE} = 'type' then 'misplaced_native_part' \
+                      else '' end, \
                  m.rowid from session_part p left join session_message m on m.id = p.message_id"
             );
         }
@@ -595,7 +606,9 @@ impl Writer {
                 data = data[0].take();
             }
             let message = match rowid {
-                Some(rowid) if defect.ends_with("_native_row") => format!("row-{rowid}-"),
+                Some(rowid) if defect.ends_with("_native_row") || message.contains('/') => {
+                    format!("row-{rowid}-")
+                }
                 _ => message,
             };
             let entries = match data["content"].take() {
@@ -636,10 +649,27 @@ impl Writer {
         .collect()
     }
 
+    /// The id of the message a report names, which is `row-<rowid>-<hash>` for
+    /// one without a usable id.
+    fn named(&self, reported: &str) -> String {
+        let rowid = reported
+            .strip_prefix("row-")
+            .and_then(|row| row.split('-').next());
+        rowid
+            .and_then(|rowid| {
+                self.strings(&format!(
+                    "select id from session_message where rowid = {rowid}"
+                ))
+                .pop()
+            })
+            .unwrap_or_else(|| reported.to_owned())
+    }
+
     /// The markers of `message` and of every message whose row is not newer
     /// than what `message` holds. A sample places the others by their row too
     /// when their newest part is not among the ones stored last.
     pub(crate) fn up_to(&self, message: &str) -> Vec<String> {
+        let message = self.named(message);
         self.strings(&format!(
             "select data || ifnull((select group_concat(data) from session_part where message_id = m.id), '') \
              from session_message m where time_updated <= \
@@ -655,6 +685,7 @@ impl Writer {
 
     /// The markers a message holds now.
     pub(crate) fn held_by(&self, message: &str) -> Vec<String> {
+        let message = self.named(message);
         let mut sql = format!("select data from session_message where id = '{message}'");
         if self.has_parts() {
             sql +=

@@ -1160,9 +1160,10 @@ For a current pass or fail result, run
 `telltale scan --once --fail-on-source-errors`. The scan first completes as
 usual and writes only what it would have written anyway. `--dry-run` writes
 nothing, and `--history` writes events but never reads or writes scan state.
-It then exits with status 3 if any source failed: a parse error, degraded
-discovery such as a missing `--root`, or a failed project config.
-Quarantined units and replaced over-bound values are coverage limits, not
+It then exits with status 3 if any source failed: a parse error, a
+[damaged row](opencode-live-ingestion.md#damaged-rows) in an OpenCode store,
+degraded discovery such as a missing `--root`, or a failed project config.
+Other quarantined units and replaced over-bound values are coverage limits, not
 failures, and do not change the exit status.
 Without the flag, exit 0 means only that the scan completed.
 

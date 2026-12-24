@@ -103,12 +103,7 @@ impl<'a> SessionMessageProjector<'a> {
         &mut self,
         record: &'a OpenCodeSessionMessageRecord,
     ) -> Result<(Vec<CanonicalObservationV2>, Vec<LeftOut>), CanonicalError> {
-        if let OpenCodeSessionMessageBody::Damaged(_) = record.body
-            && (record.source_id.is_none() || record.session_id.is_none())
-        {
-            return Ok((Vec::new(), vec![LeftOut::whole(INVALID_NATIVE_ROW)]));
-        }
-        let id = require_source_id(record.source_id.as_deref())?;
+        let id = record.source_id.as_str();
         if !self.identities.insert(id) {
             return Err(mapping(
                 "ambiguous_source_identity",
@@ -118,12 +113,7 @@ impl<'a> SessionMessageProjector<'a> {
         let context = Context {
             record,
             id,
-            session: record.session_id.as_deref().ok_or_else(|| {
-                mapping(
-                    "missing_session_id",
-                    "OpenCode session message has no source session",
-                )
-            })?,
+            session: &record.session_id,
             observed_at: self.observed_at,
         };
         let mut observations = Vec::new();
@@ -153,9 +143,7 @@ impl<'a> SessionMessageProjector<'a> {
             OpenCodeSessionMessageBody::Oversized(_) => {
                 left_out.push(LeftOut::whole("oversized_native_cell"));
             }
-            OpenCodeSessionMessageBody::Damaged(_) => {
-                left_out.push(LeftOut::whole(INVALID_NATIVE_ROW));
-            }
+            OpenCodeSessionMessageBody::Damaged(_) => {}
             OpenCodeSessionMessageBody::Unsupported => {
                 return Err(mapping(
                     "unknown_message_variant",
@@ -163,9 +151,14 @@ impl<'a> SessionMessageProjector<'a> {
                 ));
             }
         }
-        if record.unusable_metadata {
-            left_out.push(LeftOut::whole(UNUSABLE_SESSION_METADATA));
-        }
+        // A row counts once, by the first thing that is wrong with it.
+        let damage = match record.body {
+            OpenCodeSessionMessageBody::Damaged(_) => Some(INVALID_NATIVE_ROW),
+            _ => record.unusable.or(record
+                .unusable_metadata
+                .then_some(UNUSABLE_SESSION_METADATA)),
+        };
+        left_out.extend(damage.map(LeftOut::whole));
         for entry in &record.beside {
             context.entry(entry, &mut observations, &mut left_out)?;
         }
@@ -572,11 +565,13 @@ impl Context<'_> {
             NativeSource::OPENCODE_SQLITE.source_id(),
             Fidelity::PartialStructured,
         )?
-        .with_source_sequence(self.record.seq)
         .with_native_id(self.id)?;
+        let source = match self.record.seq {
+            Some(seq) => source.with_source_sequence(seq),
+            None => source,
+        };
         let mut builder =
             CanonicalObservationV2::builder(body, stage, self.observed_at.clone(), source)
-                .sequence(self.record.seq)
                 .capability_context(
                     CapabilityContext::new()
                         .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported)
@@ -584,6 +579,9 @@ impl Context<'_> {
                         .with_override(CapabilityId::ToolExecution, tool_execution),
                 )
                 .session_id(CorrelationId::source_reported(self.session)?);
+        if let Some(seq) = self.record.seq {
+            builder = builder.sequence(seq);
+        }
         if let Some(timestamp) = occurred_at
             && let Ok(timestamp) = SourceTimestamp::new(timestamp)
         {
@@ -646,13 +644,4 @@ fn with_argument_facets(
             .fact_metadata("resource.path", FactMetadata::parsed()?);
     }
     Ok(builder)
-}
-
-fn require_source_id(value: Option<&str>) -> Result<&str, CanonicalError> {
-    value.ok_or_else(|| {
-        mapping(
-            "replay_unverifiable",
-            "OpenCode source identity is unavailable",
-        )
-    })
 }

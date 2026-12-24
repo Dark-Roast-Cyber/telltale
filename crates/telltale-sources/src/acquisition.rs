@@ -142,8 +142,11 @@ pub struct QuarantinedUnit {
     /// read order. Its ID is made of its place and a hash of its columns' types
     /// and sizes, and stays the same until the row changes. When there are more
     /// than are named, `untimed_native_rows_not_named` has no ID and says how
-    /// many in [`Self::source_sequence`]. `unusable_session_metadata` marks an
-    /// agent, model or provider that was left out of a session or message.
+    /// many in [`Self::source_sequence`]. A row whose `type` and `data` are
+    /// readable is evaluated, and marked `unusable_record_id`,
+    /// `unusable_session_id` (it then has a session of its own) or
+    /// `unusable_sequence`. `unusable_session_metadata` marks an agent, model or
+    /// provider that was left out of a session or message.
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -162,6 +165,10 @@ pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
 pub(crate) const INVALID_NATIVE_ROW: &str = "invalid_native_row";
 pub(crate) const UNTIMED_NATIVE_ROW: &str = "untimed_native_row";
 pub(crate) const UNUSABLE_SESSION_METADATA: &str = "unusable_session_metadata";
+/// A row that is evaluated without its own id, session or position.
+pub(crate) const UNUSABLE_RECORD_ID: &str = "unusable_record_id";
+pub(crate) const UNUSABLE_SESSION_ID: &str = "unusable_session_id";
+pub(crate) const UNUSABLE_SEQUENCE: &str = "unusable_sequence";
 
 impl QuarantinedUnit {
     /// How many units this one stands for, when it reports more than itself:
@@ -172,6 +179,22 @@ impl QuarantinedUnit {
             NOT_SAMPLED | TIMESTAMP_NOT_NAMED | ORPHANS_NOT_NAMED | UNTIMED_NOT_NAMED
         )
         .then_some(self.source_sequence)
+    }
+
+    /// Whether the store holds a value there that its harness does not write.
+    /// Such a store was not read as it is, so a scan counts it as a failure,
+    /// although the rest of it is evaluated.
+    pub fn is_damage(&self) -> bool {
+        matches!(
+            self.code,
+            INVALID_NATIVE_ROW
+                | UNTIMED_NATIVE_ROW
+                | UNTIMED_NOT_NAMED
+                | UNUSABLE_SESSION_METADATA
+                | UNUSABLE_RECORD_ID
+                | UNUSABLE_SESSION_ID
+                | UNUSABLE_SEQUENCE
+        )
     }
 }
 
@@ -1355,10 +1378,8 @@ pub(crate) fn acquire_opencode_read(
             let session_bound = crate::sources::opencode::bounds::bounds().sessions;
             for record in &extraction.records {
                 let first_group = Some(record.time_updated) == first_time;
-                if let Some(session) = record.session_id.as_deref()
-                    && sessions.len() >= session_bound
-                    && !sessions.contains(session)
-                {
+                let session = record.session_id.as_str();
+                if sessions.len() >= session_bound && !sessions.contains(session) {
                     if !first_group {
                         cut = true;
                         break;
@@ -1368,7 +1389,7 @@ pub(crate) fn acquire_opencode_read(
                     window.push((record, Vec::new(), Err((SESSION_CAPACITY_EXCEEDED, None))));
                     continue;
                 }
-                sessions.extend(record.session_id.as_deref());
+                sessions.insert(session);
                 let mut tools = record.tool_accounting();
                 let (observations, left_out) =
                     projector.row(record).map_err(map_canonical_error)?;
@@ -1377,7 +1398,7 @@ pub(crate) fn acquire_opencode_read(
                     .map(|left| left.child)
                     .collect::<std::collections::HashSet<_>>();
                 tools.retain(|tool| !without.contains(&tool.child));
-                let replaced = bounded_records(record.seq, &observations);
+                let replaced = bounded_records(record.seq.unwrap_or_default(), &observations);
                 let mut outcome = Ok((observations, replaced, left_out));
                 if let Ok((observations, ..)) = &outcome {
                     let bytes = observations
@@ -1482,12 +1503,11 @@ pub(crate) fn acquire_opencode_read(
             }
             // Evaluation and accounting follow source order.
             window.sort_by(|(left, ..), (right, ..)| {
-                (left.session_id.as_deref(), left.seq)
-                    .cmp(&(right.session_id.as_deref(), right.seq))
+                (&left.session_id, left.seq).cmp(&(&right.session_id, right.seq))
             });
             let mut collector = CanonicalCollector::default();
             for (record, mut tools, outcome) in window {
-                let session = record.session_id.as_deref();
+                let session = Some(record.session_id.as_str());
                 let kinds = record.accounting_kinds();
                 // A session past the bound is not attested, only counted.
                 let attested =
@@ -1507,12 +1527,13 @@ pub(crate) fn acquire_opencode_read(
                         );
                         // A call with replaced values takes no part in
                         // contribution accounting.
-                        let children = replaced_children(record.seq, &observations);
+                        let children =
+                            replaced_children(record.seq.unwrap_or_default(), &observations);
                         tools.retain(|tool| !children.contains(&tool.child));
                         bounded.extend(replaced.into_iter().map(|replaced| {
                             BoundedUnit::new(
-                                record.session_id.clone(),
-                                record.source_id.clone().unwrap_or_default(),
+                                Some(record.session_id.clone()),
+                                record.reported_id().to_owned(),
                                 replaced,
                             )
                         }));
@@ -1534,7 +1555,7 @@ pub(crate) fn acquire_opencode_read(
                         let row = session
                             .filter(|id| extraction.ordered_sessions.contains(*id))
                             .and_then(|_| {
-                                transcript::opencode_row_positions(record.seq, &observations)
+                                transcript::opencode_row_positions(record.seq?, &observations)
                             });
                         match row {
                             Some(row) => positions.extend(row.into_iter().map(Some)),
