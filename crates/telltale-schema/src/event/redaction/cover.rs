@@ -1,7 +1,7 @@
 //! The last step of every path that redacts a text: a marker over what the
-//! passes leave readable of a secret's value (see [`super::declared_values`] and
-//! [`super::neighbour_values`]), and in the evidence of a command's words over each
-//! word the command does not show (see [`super::shown_words`]).
+//! passes leave readable of a secret's value (see [`super::declared_values`]),
+//! and in the evidence of a command's words over each word the command does not
+//! show (see [`super::shown_words`]).
 //!
 //! A marker hides what a later reading of the passes would act on: a quote that
 //! pairs with another, a name, a line break. So nothing is covered before the
@@ -69,7 +69,7 @@
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a bounded number of times (97 readings is a loose upper
+//! charged for, each a bounded number of times (49 readings is a loose upper
 //! bound), and only where there is something to cover. Sharing the budget, it
 //! could fail an evaluation that passes without it.
 
@@ -78,7 +78,6 @@ use std::ops::Range;
 use super::declared_values::{
     Source, covered, is_assignment_syntax, is_quote, merged, shows, uncovered_values, word_end,
 };
-use super::neighbour_values::neighbour_values;
 use super::shown_words::ShownWords;
 use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE,
@@ -89,10 +88,8 @@ use super::{
 /// the values, then for the credentials after a scheme, and for those again from
 /// where the words settled where they do not. Where nothing settles with the ranges
 /// told, it starts again without them. The tokens beside a letter of another script
-/// get as many rounds of their own after the reading that checks the text. Where
-/// nothing settles with the values that a neighbour names, all of it starts again
-/// without them. That gives a loose upper bound of twelve times this many readings
-/// plus one.
+/// get as many rounds of their own after the reading that checks the text. That
+/// gives a loose upper bound of six times this many readings plus one.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -103,47 +100,19 @@ pub(super) enum End {
     ReadAgain(EvidenceExcerpt),
 }
 
-/// What the lines of a text told of its values, which the text at the end of its
-/// path may not: the ranges to cover in it.
-#[derive(Clone, Default)]
-pub(super) struct Told {
-    /// Of declared values ([`uncovered_values`]).
-    pub(super) declared: Vec<Range<usize>>,
-    /// Of values that only a neighbour names ([`neighbour_values`]).
-    pub(super) neighbours: Vec<Range<usize>>,
-}
-
-impl Told {
-    /// What `lines`, made from `source`, tell.
-    pub(super) fn of(lines: &str, source: &Source) -> Self {
-        Self {
-            declared: uncovered_values(lines, source, false),
-            neighbours: merged(neighbour_values(lines, source)),
-        }
-    }
-
-    /// The ranges as `place` moves them.
-    pub(super) fn map(self, place: impl Fn(Vec<Range<usize>>) -> Vec<Range<usize>>) -> Self {
-        Self {
-            declared: place(self.declared),
-            neighbours: place(self.neighbours),
-        }
-    }
-}
-
-/// The text with a marker over each range `told` and over every other value in it
-/// that is declared or that a neighbour names, and over each word that is not among
-/// `shown`. `source` is the text that the passes read. `read` is all the passes do to such a text, with its cut,
+/// The text with a marker over each of `spans` and over every other declared value
+/// in it, and over each word that is not among `shown`. `source` is the text that
+/// the passes read. `read` is all the passes do to such a text, with its cut,
 /// and whether it was cut. `fit` brings a covered text back to its size.
 pub(super) fn cover(
     end: End,
-    told: Told,
+    spans: Vec<Range<usize>>,
     shown: Option<&ShownWords>,
     source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
-    let values = cover_values(end, told, shown, source, &read, &fit);
+    let values = cover_values(end, spans, shown, source, &read, &fit);
     beside_script(values, source, read, fit)
 }
 
@@ -151,7 +120,7 @@ pub(super) fn cover(
 /// text as the passes left it where it does not settle.
 pub(super) fn cover_values(
     end: End,
-    told: Told,
+    spans: Vec<Range<usize>>,
     shown: Option<&ShownWords>,
     source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
@@ -161,30 +130,29 @@ pub(super) fn cover_values(
         End::Final(end) => (end, false),
         End::ReadAgain(end) => (end, true),
     };
-    let nothing_to_cover = told.declared.is_empty()
-        && told.neighbours.is_empty()
+    let nothing_to_cover = spans.is_empty()
         && uncovered_values(&end.text, source, true).is_empty()
-        && neighbour_values(&end.text, source).is_empty()
         && shown.is_none_or(|shown| shown.hidden(&end.text).is_empty());
     if nothing_to_cover {
         return Ok(end);
     }
-    let mut readings = Readings {
+    let readings = Readings {
         shown,
         source,
         read,
         fit,
-        neighbours: true,
     };
-    // Where nothing settles with the values that a neighbour names, it is read
-    // again without them, so that they never cost the others their markers.
-    let both = [told.declared.clone(), told.neighbours].concat();
-    if let Some(covered) = readings.told_then_untold(&end, merged(both), again) {
+    let told = !spans.is_empty();
+    if let Some(covered) = readings.values_then_credentials(end.clone(), spans, again) {
         return Ok(covered);
     }
-    readings.neighbours = false;
-    let covered = readings.told_then_untold(&end, told.declared, again);
-    covered.ok_or(end)
+    // Where nothing settles with the ranges told, it is read again without them: a
+    // reader of `end` has only its text to go by, so that has to fail too.
+    if told && let Some(covered) = readings.values_then_credentials(end.clone(), Vec::new(), again)
+    {
+        return Ok(covered);
+    }
+    Err(end)
 }
 
 /// What [`cover_values`] reads a text with, and covers what it finds.
@@ -193,8 +161,6 @@ struct Readings<'a, R, F> {
     source: &'a Source<'a>,
     read: R,
     fit: F,
-    /// Whether to cover the values that only a neighbour names.
-    neighbours: bool,
 }
 
 /// What one run of [`Readings::settle`] made of a text.
@@ -212,23 +178,6 @@ where
     R: Fn(&str, bool) -> (String, bool),
     F: Fn(&mut EvidenceExcerpt),
 {
-    /// [`Self::values_then_credentials`] with the ranges told, or where nothing
-    /// settles with them without: a reader of `end` has only its text to go by, so
-    /// that has to fail too.
-    fn told_then_untold(
-        &self,
-        end: &EvidenceExcerpt,
-        spans: Vec<Range<usize>>,
-        again: bool,
-    ) -> Option<EvidenceExcerpt> {
-        let told = !spans.is_empty();
-        self.values_then_credentials(end.clone(), spans, again)
-            .or_else(|| {
-                told.then(|| self.values_then_credentials(end.clone(), Vec::new(), again))
-                    .flatten()
-            })
-    }
-
     /// `end` with its values covered, then the credentials after a scheme.
     ///
     /// Credentials after a scheme come in readings of their own, so that they
@@ -285,10 +234,6 @@ where
             // told is covered first.
             if spans.is_empty() {
                 spans = uncovered_values(&found.text, self.source, schemes);
-                if self.neighbours {
-                    spans.extend(neighbour_values(&found.text, self.source));
-                    spans = merged(spans);
-                }
             }
             let mut marker = REDACTED_SECRET;
             if spans.is_empty()
@@ -357,8 +302,7 @@ pub(super) fn beside_script(
         let spans = merged(credentials_beside_script(&next.text));
         if spans.is_empty() {
             // The rest reads on from a marker, as at a `//` behind it.
-            let left = uncovered_values(&next.text, source, true).is_empty()
-                && neighbour_values(&next.text, source).is_empty();
+            let left = uncovered_values(&next.text, source, true).is_empty();
             return if left { next } else { found };
         }
         next.mask_in_place(spans, REDACTED_SECRET);
@@ -398,7 +342,7 @@ fn cut_reading(
 
 impl EvidenceExcerpt {
     /// Put `marker` over each of `spans`.
-    fn mask(&mut self, spans: Vec<Range<usize>>, marker: &str) {
+    pub(super) fn mask(&mut self, spans: Vec<Range<usize>>, marker: &str) {
         let spans = self.reaching(spans, marker);
         self.change(covered(&self.text, &spans, marker));
     }
@@ -434,7 +378,7 @@ impl EvidenceExcerpt {
 
     /// Take `text` for what this one has become. A highlight that started or ended
     /// in what went behind a marker is gone.
-    fn change(&mut self, text: String) {
+    pub(super) fn change(&mut self, text: String) {
         self.highlight = self.highlight.take().and_then(|at| {
             let kept = Kept::between(&self.text, &text);
             let now = kept.place(at.start).ok()?..kept.place(at.end).ok()?;

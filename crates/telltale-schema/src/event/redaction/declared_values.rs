@@ -23,7 +23,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::neighbour_values::named_values;
 use super::{
     AUTHORIZATION_KEY_WORDS, DecodedAssignmentSyntax, REDACTED_SECRET, REPLACEMENT_MARKERS,
     SECRET_KEY_WORD_RE, TRUNCATED_SUFFIX, URL_RE, authorization_value_end, continued_quote,
@@ -136,33 +135,17 @@ pub(super) struct Source<'a> {
     after_colon: OnceCell<[HashSet<String>; 2]>,
     /// The credentials after a scheme on its line, with their names.
     credentials: OnceCell<HashSet<String>>,
-    /// The text with more around it, for a name that a cut took from its value.
-    around: &'a str,
-    /// The values that a secret's name beside them in an object tells.
-    named: OnceCell<HashSet<String>>,
 }
 
 impl<'a> Source<'a> {
     pub(super) fn new(text: &'a str) -> Self {
-        Self::within(text, text)
-    }
-
-    /// [`Self::new`] of a text cut out of `around`.
-    pub(super) fn within(text: &'a str, around: &'a str) -> Self {
         Self {
             text,
             decoded: OnceCell::new(),
             wrapped: OnceCell::new(),
             after_colon: OnceCell::new(),
             credentials: OnceCell::new(),
-            around,
-            named: OnceCell::new(),
         }
-    }
-
-    /// The values of objects that a secret's name beside them tells.
-    pub(super) fn named_values(&self) -> &HashSet<String> {
-        self.named.get_or_init(|| named_values(self.around))
     }
 
     fn credentials(&self) -> &HashSet<String> {
@@ -244,7 +227,7 @@ fn collapsed(text: &str) -> String {
 /// so of a literal with a marker in it this tells nothing (`None`). Nor does a
 /// marker at the start for one of [`AFTER_QUOTE`], which was not looked up
 /// before (`DocComment("/// x")`), unless another literal reads so.
-pub(super) fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
+fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
     if literals.contains(literal) {
         return Some(true);
     }

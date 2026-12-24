@@ -41,12 +41,11 @@ fn windows_command_evidence_keeps_flags_and_plain_identifiers() {
 #[test]
 fn flag_and_identifier_heuristics_keep_characterized_tokens() {
     assert_eq!(
-        redact_sensitive_text("tool -pCorrectHorseBatteryStaple db"),
-        "tool -pCorrectHorseBatteryStaple db"
+        redact_sensitive_text("mysql -pCorrectHorseBatteryStaple db"),
+        "mysql -pCorrectHorseBatteryStaple db"
     );
     for labeled in [
         "mysql --password CorrectHorseBatteryStaple db",
-        "mysql -pCorrectHorseBatteryStaple db",
         "PASSWORD=CorrectHorseBatteryStaple",
     ] {
         assert!(

@@ -1,6 +1,6 @@
 //! The last step of redaction: what it covers, and that it changes nothing else.
 
-use super::super::cover::{End, Told, carried, cover};
+use super::super::cover::{End, carried, cover};
 use super::super::declared_values::Source;
 use super::super::shown_words::ShownWords;
 use super::*;
@@ -208,10 +208,7 @@ fn a_text_that_never_settles_stays_as_it_was() {
             let more = if text.starts_with(unsettled) { "+" } else { "" };
             (format!("{text}{more}"), false)
         };
-        let told = Told {
-            declared: std::iter::once(0..1).collect(),
-            ..Told::default()
-        };
+        let told = std::iter::once(0..1).collect();
         let source = Source::new(text);
         let covered = cover(End::Final(end), told, None, &source, read, |_| ());
         assert_eq!(covered.text, expected);
@@ -243,7 +240,7 @@ fn a_credential_after_a_scheme_leaves_the_other_values_their_readings() {
         };
         let source = Source::new("X-Token: Bearer w; a1 a2 a3 a4 a5 a6 a7");
         let end = End::ReadAgain(EvidenceExcerpt::whole(text.to_owned()));
-        let covered = cover(end, Told::default(), None, &source, read, |_| ());
+        let covered = cover(end, Vec::new(), None, &source, read, |_| ());
         assert_eq!(covered.text, expected);
     }
 }
@@ -317,7 +314,7 @@ fn a_credential_is_covered_where_masking_hidden_words_takes_its_readings() {
     let text = "X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("X-Token: Bearer FAKEone zzz");
-    let covered = cover(end, Told::default(), Some(&shown), &source, read, |_| ());
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
     let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret]++++++";
     assert_eq!(covered.text, expected);
 }
@@ -336,7 +333,7 @@ fn a_credential_is_read_for_first_from_before_the_words_were_masked() {
     let text = "X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("X-Token: Bearer FAKEone zzz");
-    let covered = cover(end, Told::default(), Some(&shown), &source, read, |_| ());
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
     let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret] +";
     assert_eq!(covered.text, expected);
 }
@@ -357,7 +354,7 @@ fn a_credential_is_read_for_from_before_the_first_word_was_masked() {
     let text = "X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("X-Token: Bearer FAKEone zzz");
-    let covered = cover(end, Told::default(), Some(&shown), &source, read, |_| ());
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
     let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
     assert_eq!(covered.text, expected);
 }
@@ -374,7 +371,7 @@ fn a_credential_is_covered_where_the_values_and_words_do_not_settle() {
     let text = "X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("X-Token: Bearer FAKEone zzz");
-    let covered = cover(end, Told::default(), Some(&shown), &source, read, |_| ());
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
     let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
     assert_eq!(covered.text, expected);
 }
@@ -394,10 +391,7 @@ fn a_range_told_stays_covered_where_the_words_do_not_settle_with_it() {
     let text = "ttt X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("ttt X-Token: Bearer FAKEone zzz");
-    let told = Told {
-        declared: std::iter::once(0..3).collect(),
-        ..Told::default()
-    };
+    let told = std::iter::once(0..3).collect();
     let covered = cover(end, told, Some(&shown), &source, read, |_| ());
     let expected =
         "[redacted-secret] X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
@@ -417,10 +411,7 @@ fn a_text_that_does_not_settle_with_the_ranges_told_is_read_again_without_them()
     let text = "ttt X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("ttt X-Token: Bearer FAKEone zzz");
-    let told = Told {
-        declared: std::iter::once(0..3).collect(),
-        ..Told::default()
-    };
+    let told = std::iter::once(0..3).collect();
     let covered = cover(end, told, Some(&shown), &source, read, |_| ());
     let expected = "ttt X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
     assert_eq!(covered.text, expected);
@@ -438,7 +429,7 @@ fn a_credential_whose_readings_never_settle_leaves_the_words_as_they_settled() {
     let text = "X-Token: [redacted-secret] FAKEone zzz";
     let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
     let source = Source::new("X-Token: Bearer FAKEone zzz");
-    let covered = cover(end, Told::default(), Some(&shown), &source, read, |_| ());
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
     assert_eq!(
         covered.text,
         "X-Token: [redacted-secret] FAKEone [redacted-secret]"
@@ -467,7 +458,7 @@ fn a_credential_gets_as_many_readings_after_its_marker_as_a_value() {
             End::Final(excerpt)
         };
         let source = Source::new(source);
-        !cover(end, Told::default(), None, &source, read(n), |_| ())
+        !cover(end, Vec::new(), None, &source, read(n), |_| ())
             .text
             .contains("FAKE")
     };
@@ -546,7 +537,7 @@ fn a_token_beside_another_script_takes_no_reading_from_a_credential() {
                 } else {
                     End::Final(excerpt)
                 };
-                let covered = cover(end, Told::default(), None, &source, read(n), |_| ());
+                let covered = cover(end, Vec::new(), None, &source, read(n), |_| ());
                 assert_eq!(covered.text, expected, "{n} {again}");
             }
         }
@@ -621,7 +612,7 @@ fn a_token_beside_another_script_is_masked_in_a_reading_that_only_cuts() {
             }
         };
         let end = End::Final(EvidenceExcerpt::whole(text.clone()));
-        let covered = cover(end, Told::default(), None, &Source::new(text), read, |_| ());
+        let covered = cover(end, Vec::new(), None, &Source::new(text), read, |_| ());
         assert_eq!(covered.text, expected, "{reading}");
         assert_eq!(covered.elided_after, expected != text, "{reading}");
     }
@@ -649,7 +640,7 @@ fn a_reading_after_a_marker_over_a_token_beside_another_script_drops_the_highlig
             highlight: Some(40..44),
             ..EvidenceExcerpt::whole(text.clone())
         });
-        let covered = cover(end, Told::default(), None, &source, read, |_| ());
+        let covered = cover(end, Vec::new(), None, &source, read, |_| ());
         assert_eq!(covered.text, expected);
         assert_eq!(covered.highlight, highlight, "{changes}");
     }

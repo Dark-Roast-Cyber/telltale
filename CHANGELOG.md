@@ -8,14 +8,20 @@
 
 - Fixed, privacy: secrets that only a neighbouring field or argument names are
   now masked in events, evidence, action records, hook output and session
-  transcripts: the item after a flag in a list (`["--password", "…"]`), the
-  `value` of an object whose `name` or `key` names a secret (`{"name":
-  "DB_PASSWORD", "value": "…"}`, in either order, also as YAML), a password in
-  JSON text nested in several strings, and the password after `-p` of `sshpass`,
-  container registry logins and the MySQL clients where it cannot be anything
-  else. Detections do not change. Records stored earlier can still show such
-  values. See the
-  [privacy model](docs/privacy-model.md) for what is not recognized.
+  transcripts: the item after a flag in a list (`["--password", "…"]`, also as
+  YAML), the `value` of an object, call or tag whose `name` or `key` names a
+  secret (`{"name": "DB_PASSWORD", "value": "…"}`, in either order, also as
+  YAML), the strings after the first in a list that a secret's name holds, a
+  password in JSON text nested in several strings, and in a list the password
+  after `-p` of `sshpass`, container registry logins and the MySQL clients.
+  Nothing masked before becomes readable, and detections do not change.
+  Records stored earlier can still show such values. A session record whose text
+  changes gets a new `record_key`: a cursor saved on one fails with
+  `session_record_cursor_changed`, and the session has to be read again from its
+  start. In the text of a command, the password in `mysql -pVALUE`,
+  `sshpass -p VALUE` and `docker login -p VALUE` stays readable, as before: use
+  an environment variable or a password file instead. See the
+  [privacy model](docs/privacy-model.md) for what else is not recognized.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.
