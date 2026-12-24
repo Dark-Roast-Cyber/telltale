@@ -233,13 +233,15 @@ fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usi
 /// visits fewer bytes. In the other two, session text in 300-byte chunks is
 /// withheld earlier, from a cut inside a quoted value whose closing quote may
 /// lie past what the chunker reads.
+/// Since a key is charged where it is read, not at each of its offsets, the
+/// charges digest differs again and the output does not.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0xA551_6E00, 400, 1_200, 120),
         [
             "a72c2ccfe14aad26de632429a28f9d0a388ee5ba139c1ef12ff073f7c55f0c2c",
-            "a4d29abd2a7cea7825827ac41bc6625bc6614108589c636622e2ca3556339a3a",
+            "4185658e66330de5163e566c5b81dcfe37c99ce9d581713fe7b0f915d17a179c",
         ]
     );
 }
@@ -247,15 +249,15 @@ fn seeded_assignment_inputs_redact_exactly_as_before() {
 /// Longer inputs with key-character runs up to six kilobytes, past the
 /// single-call bound so the multiline modes cut them into chunks. As for the
 /// shorter inputs, only the charges digest changed with the encoded-URL search,
-/// and again with the charged search for a quoted value the input bound leaves
-/// open.
+/// with the charged search for a quoted value the input bound leaves open, and
+/// with keys charged where they are read.
 #[test]
 fn seeded_long_run_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0x10C6_2A55, 24, 12_000, 6_000),
         [
             "af9f1cdbe0bc5d2faa6052cafbace8e32f872b2fb16ba71c8fdd1b5a0250c175",
-            "5e2a5100984f8b8104fd6549b177e0cbe4d38532a7f07a25d22e76fe0e6936e5",
+            "284f36c7092e93ad8f58e6f6c89768acfd803ce893655571071d9e15ca129b6c",
         ]
     );
 }
@@ -414,8 +416,8 @@ fn scanner_input(rng: &mut Xorshift, case: u64) -> String {
 }
 
 /// Every offset the redaction loops may try, in order: the new scanner
-/// gives each the same assignment, and reserves the same work, as the
-/// original scanner over the rest of the text.
+/// gives each the same assignment as the original scanner over the rest of the
+/// text, and is charged no more, so no text exhausts a budget it fitted.
 #[test]
 fn assignment_scanner_matches_the_original_at_every_offset() {
     use super::super::AssignmentScanner;
@@ -445,17 +447,18 @@ fn assignment_scanner_matches_the_original_at_every_offset() {
                         Ok::<_, ()>(())
                     })
                     .unwrap();
-                assert_eq!(
-                    (old_visits, old_calls),
-                    (new_visits, new_calls),
-                    "case {case} offset {offset}: reserved work"
-                );
                 let old = reference::scan_secret_assignment(&text[offset..], allow_flags)
                     .map(|found| (found.end, found.value_start, found.authorization));
                 let new = scanner
                     .scan(offset, allow_flags)
                     .map(|found| (found.end, found.value_start, found.authorization));
                 assert_eq!(old, new, "case {case} offset {offset} flags {allow_flags}");
+                // The value an assignment reads is charged beside its key.
+                let value = new.map_or(0, |(end, _, _)| 16 * end);
+                assert!(
+                    new_visits + value <= old_visits.max(1) && new_calls + value <= old_calls,
+                    "case {case} offset {offset}: {new_calls} and {value}, not {old_calls}"
+                );
                 if let Some((end, _, _)) = new {
                     assignments += 1;
                     if jump {

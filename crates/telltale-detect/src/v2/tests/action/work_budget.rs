@@ -376,21 +376,3 @@ fn assert_large_shell_credit_batch(client: ClientId, source_id: &str, name: &str
         ["execution.shell", "persistence.shell_profile"]
     );
 }
-
-#[test]
-fn second_review_predecessor_search_exhausts_explicit_work_budget() {
-    let timestamp = time::OffsetDateTime::UNIX_EPOCH;
-    let mut remaining = 1;
-    assert!(
-        crate::process_chain_session::ordered_predecessors(
-            100,
-            time::Duration::minutes(15),
-            2,
-            |_| timestamp,
-            |step, index| step == 1 && index == 100,
-            &mut remaining
-        )
-        .is_err()
-    );
-    assert_eq!(remaining, 0);
-}

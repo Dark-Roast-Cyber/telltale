@@ -63,6 +63,71 @@ fn work_budget_non_escape_percent_avoids_encoded_candidate_scans() {
     assert!(sanitized.len() <= 512);
 }
 
+/// What a scan for assignments is charged grows with the bytes it reads, and
+/// both with the text, whatever its words, quotes and values look like: no text
+/// reads more than it is charged for, and none exhausts a source's work by
+/// being one long word.
+#[test]
+fn assignment_scans_read_what_they_are_charged_for() {
+    use super::super::redact_literal_assignments;
+    use super::ASSIGNMENT_READS;
+
+    let fill = |unit: &str, bytes: usize| unit.repeat(bytes.div_ceil(unit.len()));
+    // Eight unclosed values, each of which reads on over the same long line.
+    let shared_line = |bytes: usize| {
+        let lines = fill("key=\"\n", 8 * 6);
+        let block = format!("{lines}{}\n\n\n\n\n\n\n\n\n", "x".repeat(400));
+        fill(&block, bytes)
+    };
+    type Shape<'a> = (&'a str, &'a dyn Fn(usize) -> String);
+    let shapes: [Shape; 16] = [
+        ("words", &|bytes| fill("ordinary words ", bytes)),
+        ("one word", &|bytes| "x".repeat(bytes)),
+        ("a word of keys", &|bytes| {
+            format!("{}token", fill("a-key-", bytes))
+        }),
+        ("mentions", &|bytes| {
+            fill("the token and the password ", bytes)
+        }),
+        ("assignments", &|bytes| {
+            fill("token=abc password=def ", bytes)
+        }),
+        ("one value", &|bytes| format!("token={}", "x".repeat(bytes))),
+        ("a gap", &|bytes| format!("token{}x", " ".repeat(bytes))),
+        ("gaps", &|bytes| fill("a-token  \t  ", bytes)),
+        ("quotes", &|bytes| "\"".repeat(bytes)),
+        ("escaped quotes", &|bytes| fill("\\'\\\"", bytes)),
+        ("quoted keys", &|bytes| {
+            fill("{\"name\":1,\"token\":\"abc\"},", bytes)
+        }),
+        ("open values", &|bytes| fill("token=\"\n", bytes)),
+        ("open values of both kinds", &|bytes| {
+            fill("token=\"\nkey='\n", bytes)
+        }),
+        ("open authorization", &|bytes| fill("auth: \"a\n", bytes)),
+        ("blocks", &|bytes| fill("token: |\n  a\n  b\n", bytes)),
+        ("a shared line", &shared_line),
+    ];
+    for (name, shape) in shapes {
+        for bytes in [256, 1_024, 4_096] {
+            let text = shape(bytes);
+            ASSIGNMENT_READS.with(|reads| reads.set(0));
+            let mut charged = 0usize;
+            redact_literal_assignments(&text, true, &mut |bytes| {
+                charged += bytes.max(1);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+            let read = ASSIGNMENT_READS.with(std::cell::Cell::get);
+            assert!(
+                read <= 2 * charged,
+                "{name}: {read} read, {charged} charged"
+            );
+            assert!(charged <= 40 * text.len(), "{name}: {charged} charged");
+        }
+    }
+}
+
 /// What evaluation is charged to redact a text with one percent escape: in a
 /// word, in a URL's query value, and at the end of a text of the input bound.
 /// The encoded-URL search is charged in proportion to a text, not to its
@@ -86,7 +151,7 @@ fn a_text_with_one_escape_is_charged_a_pinned_amount() {
             charged("https://example.invalid/?q=a%20b"),
             charged(&long),
         ],
-        [1_982, 9_234, 938_100]
+        [1_873, 9_231, 850_520]
     );
 }
 
@@ -223,13 +288,13 @@ fn nested_url_assignment_work_is_reserved_before_assignment_scan() {
     .unwrap();
     // The URL owner must reserve its reached nested assignment scan, not
     // rely on a later outer assignment reservation after inspection.
-    assert!(visits > 1_000_000);
+    assert!(visits > 32 * text.len());
     let path = format!("/{}", "abc.".repeat(750));
     let mut nested_visits = 0usize;
     assert_eq!(
         super::super::redact_url_path(&path, 0, false, &mut |bytes| {
             nested_visits += bytes;
-            if nested_visits > 1_000_000 {
+            if nested_visits > 16 * path.len() {
                 Err("nested assignment budget")
             } else {
                 Ok(())
@@ -267,20 +332,6 @@ fn quoted_ordinary_output_reserves_reached_assignment_work_and_redacts_secrets()
     assert_eq!(
         output,
         PrivacySanitizer::sanitize(SanitizationContext::Evidence, &input)
-    );
-    let malicious = "x".repeat(4_000);
-    let mut used = 0usize;
-    assert!(
-        PrivacySanitizer::try_sanitize(SanitizationContext::Evidence, &malicious, &mut |bytes| {
-            used += bytes;
-            if used > 8 * 1024 * 1024 {
-                Err("budget")
-            } else {
-                Ok(())
-            }
-        })
-        .is_err(),
-        "quadratic key attempts still fail before unbounded work"
     );
 }
 

@@ -91,13 +91,14 @@ fn tool_derived_matcher_inputs_use_only_canonical_session_scope() {
         &observation,
         &ProcessChainContext::default(),
         0,
+        None,
         &mut budget,
     )
     .unwrap();
     assert!(
         matches
             .iter()
-            .all(|matched| matched.result.session_id() == Some("opaque|session:value"))
+            .all(|(matched, _)| matched.entity.as_deref() == Some("opaque|session:value"))
     );
 }
 

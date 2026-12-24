@@ -112,6 +112,8 @@ pub(crate) struct ProcessProjection {
     variants: Vec<ProcessContext>,
     supporting_steps: Vec<String>,
     pub(crate) repeat_count: Option<u64>,
+    /// Variants of the occurrence that the event does not show.
+    pub(crate) omitted_variants: usize,
 }
 
 impl ProcessProjection {
@@ -254,6 +256,7 @@ impl ProcessProjection {
             variants: Vec::new(),
             supporting_steps: Vec::new(),
             repeat_count: None,
+            omitted_variants: 0,
         })
     }
 
@@ -384,6 +387,7 @@ impl ProcessProjection {
             variants: Vec::new(),
             supporting_steps,
             repeat_count: None,
+            omitted_variants: 0,
         })
     }
 
@@ -415,6 +419,34 @@ impl ProcessProjection {
         self.occurrences.extend(associations);
         self.variants.push(variant.process.clone());
         Ok(())
+    }
+
+    /// Whether an event of a source that shows less has room for a variant after
+    /// the first `shown`.
+    fn has_room_after(&self, shown: usize) -> bool {
+        let bytes = self.variants[..shown]
+            .iter()
+            .map(|variant| process_context_bytes(variant).unwrap_or(usize::MAX))
+            .fold(0usize, usize::saturating_add);
+        shown < MAX_SHOWN_VARIANTS && bytes < MAX_SHOWN_VARIANT_BYTES
+    }
+
+    /// Whether such an event has room for another variant.
+    pub(crate) fn has_room_for_variants(&self) -> bool {
+        self.has_room_after(self.variants.len())
+    }
+
+    /// The variants its event shows, and how many it leaves out.
+    fn shown_variants(&self, limited: bool) -> (&[ProcessContext], usize) {
+        let shown = if limited {
+            (0..self.variants.len())
+                .find(|shown| !self.has_room_after(*shown))
+                .unwrap_or(self.variants.len())
+        } else {
+            self.variants.len()
+        };
+        let left_out = self.variants.len() - shown;
+        (&self.variants[..shown], self.omitted_variants + left_out)
     }
 
     pub(crate) fn consume_clone_budget(
@@ -543,13 +575,18 @@ fn source_level(
         .iter()
         .flat_map(|session| session.rules.groups())
         .collect::<Vec<_>>();
-    retention::fit(&groups, budget.bounds.kept_matches)
+    retention::fit(&groups, budget.kept_matches())
 }
 
 /// All-or-nothing projection. Optional metadata is caller-attested compatibility
 /// context, not inferred from client labels or arbitrary tool arguments.
 /// Source process name for a process-chain detection whose parent the
 /// command line does not show.
+/// Matcher variants, and their text, that an event shows beside its first match
+/// once a source shows less.
+pub(crate) const MAX_SHOWN_VARIANTS: usize = 64;
+const MAX_SHOWN_VARIANT_BYTES: usize = 16 * 1024;
+
 const UNKNOWN_SOURCE_PROCESS: &str = "unknown";
 
 pub fn project_event3(
@@ -576,9 +613,14 @@ pub fn project_event3(
     }
     let mut metadata_index = BTreeMap::new();
     let mut metadata_values = BTreeSet::new();
-    let mut budget =
-        super::session::RetentionBudget::with_work(evaluation.work_bytes.clone(), evaluation.scale);
+    let mut budget = super::session::RetentionBudget::within_bounds(
+        evaluation.work_bytes.clone(),
+        evaluation.bounds,
+    );
     budget.tokenized = evaluation.tokenized;
+    // A source without work left reports on an account of its own. It has no
+    // share here: the projection reads only what was retained, which is bounded.
+    budget.accounts = evaluation.shows_what_it_scored;
     for metadata in context.sessions {
         super::session::RetentionBudget::validate_text(metadata.session_id.value())?;
         for value in [metadata.agent, metadata.model, metadata.provider]
@@ -617,9 +659,17 @@ pub fn project_event3(
         .flat_map(|session| session.rules.detectors())
         .any(|rule| rule.omitted_evidence() > 0)
         .then(|| source_level(evaluation, &budget));
+    if evaluation.chains_limited {
+        budget.limit_chains();
+    }
     if level.is_none()
-        && let Err(error) =
-            validate_projection_budget(evaluation, context, &metadata_index, None, &mut budget)
+        && let Err(error) = validate_projection_budget(
+            evaluation,
+            context,
+            &metadata_index,
+            [None, None],
+            &mut budget,
+        )
     {
         if error != ProcessingError::Bounds || !evaluation.limits_output {
             return Err(error);
@@ -627,9 +677,30 @@ pub fn project_event3(
         level = Some(source_level(evaluation, &budget));
         budget.recount(metadata_only);
     }
+    let mut chains = None;
     if level.is_some() {
         budget.limit_output();
-        validate_projection_budget(evaluation, context, &metadata_index, level, &mut budget)?;
+        let selected = budget.chains_limited();
+        let validate = |chains, budget: &mut super::session::RetentionBudget| {
+            validate_projection_budget(
+                evaluation,
+                context,
+                &metadata_index,
+                [level, chains],
+                budget,
+            )
+        };
+        if let Err(error) = validate(None, &mut budget) {
+            // Together the process chains pass what they may take.
+            if selected || !budget.chains_limited() {
+                return Err(error);
+            }
+            let sessions = evaluation.sessions.iter();
+            let levels = sessions.filter_map(|session| session.processes.as_ref());
+            chains = Some(budget.chain_level(levels.flat_map(|chains| chains.levels())));
+            budget.recount(metadata_only);
+            validate(chains, &mut budget)?;
+        }
     }
     let mut events = Vec::new();
     let mut occurrences = Vec::new();
@@ -686,7 +757,7 @@ pub fn project_event3(
                 .groups()
                 .map(|group| group.matches)
                 .sum::<usize>()
-                .saturating_sub(shown_matches(&event));
+                .saturating_sub(shown_matches(&event, &session.rules));
             detection_matches.push(DetectionMatches {
                 event_id: event.event_id.clone(),
                 limited,
@@ -695,20 +766,21 @@ pub fn project_event3(
                     .detectors()
                     .iter()
                     .filter(|rule| rule.group().matches > 0)
-                    .map(|rule| (rule.detector_id().to_owned(), rule.digest()))
+                    .map(|rule| (rule.detector_id().to_owned(), rule.digest().to_owned()))
                     .collect(),
             });
             ordinary_detection = Some(event);
         }
         if let Some(processes) = &session.processes {
             let mut projected_ids = BTreeMap::new();
-            for result in processes.results() {
+            omissions.process_events +=
+                processes.results().len() - processes.projections(chains).count();
+            for (result, projection) in processes.projections(chains) {
                 let session_id = session_id.ok_or(ProcessingError::Projection)?;
                 let key = process_result_key(result);
-                let projection = processes
-                    .projection
-                    .get(&key)
-                    .ok_or(ProcessingError::Projection)?;
+                let projection = projection.ok_or(ProcessingError::Projection)?;
+                let (variants, omitted_variants) =
+                    projection.shown_variants(budget.chains_limited());
                 let rule_id = result.detector().id();
                 let correlation = !projection.supporting.is_empty();
                 let mut tags = vec!["process_chain".to_owned(), result.category().to_owned()];
@@ -768,7 +840,7 @@ pub fn project_event3(
                         rule_id: Some(rule_id.to_owned()),
                     });
                 }
-                for variant in &projection.variants {
+                for variant in variants {
                     let value =
                         serde_json::to_string(variant).map_err(|_| ProcessingError::Projection)?;
                     items.push(evidence(
@@ -777,6 +849,9 @@ pub fn project_event3(
                         rule_id,
                         &mut budget,
                     )?);
+                }
+                if omitted_variants > 0 {
+                    items.push(evidence_omitted(Some(rule_id.to_owned()), omitted_variants));
                 }
                 for step in &projection.supporting_steps {
                     items.push(evidence(
@@ -965,7 +1040,11 @@ pub fn project_event3(
         events,
         occurrences,
         action_findings,
-        completion: evaluation.completion(),
+        completion: if omissions.process_events > 0 {
+            EvaluationCompletion::VisibilityLimited
+        } else {
+            evaluation.completion()
+        },
         omissions,
         detection_matches,
     })
@@ -985,11 +1064,19 @@ fn evidence_at(
     session: &RuleV1SessionEvaluation,
     level: Option<Level>,
 ) -> impl Iterator<Item = &RuleV1MatchEvidence> {
-    session.detectors().iter().flat_map(move |rule| {
-        rule.evidence()
-            .iter()
-            .filter(move |item| level.is_none_or(|level| rule.group().keeps(level, item.place)))
-    })
+    session
+        .detectors()
+        .iter()
+        .flat_map(move |rule| {
+            rule.evidence()
+                .iter()
+                .filter(move |item| level.is_none_or(|level| rule.group().keeps(level, item.place)))
+        })
+        .chain(
+            level
+                .into_iter()
+                .flat_map(|level| session.run_steps(Some(level))),
+        )
 }
 
 /// The session's rule detection event with its occurrences. Without a `level`
@@ -1158,11 +1245,25 @@ fn evidence_items(
 }
 
 /// How many matches an event shows evidence of.
-fn shown_matches(event: &Event) -> usize {
+fn shown_matches(event: &Event, rules: &RuleV1SessionEvaluation) -> usize {
+    // Shown beside the matches counted.
+    let steps = rules
+        .run_steps(None)
+        .map(|step| {
+            (
+                step.evidence.rule_id.clone(),
+                evidence_hash(&step.observation_id),
+            )
+        })
+        .collect::<BTreeSet<_>>();
     event
         .evidence
         .iter()
         .filter(|item| item.field == OBSERVATION_ID_FIELD)
+        .filter(|item| {
+            let hash = item.hash.clone().unwrap_or_default();
+            steps.is_empty() || !steps.contains(&(item.rule_id.clone(), hash))
+        })
         .map(|item| (&item.rule_id, &item.hash))
         .collect::<BTreeSet<_>>()
         .len()
@@ -1314,7 +1415,7 @@ pub(crate) fn fit_detection_evidence(
     Ok(())
 }
 
-fn correlation_key(id: &CorrelationId) -> (u8, &str) {
+pub(super) fn correlation_key(id: &CorrelationId) -> (u8, &str) {
     let origin = match id.origin() {
         CorrelationOrigin::SourceReported => 0,
         CorrelationOrigin::TelltaleOriginated => 1,
@@ -1353,7 +1454,7 @@ fn validate_projection_budget(
     evaluation: &CanonicalSourceEvaluation,
     context: &Event3CompatibilityContext<'_>,
     metadata_index: &BTreeMap<(u8, String), &Event3SessionMetadata<'_>>,
-    level: Option<Level>,
+    [level, chains]: [Option<Level>; 2],
     budget: &mut super::session::RetentionBudget,
 ) -> Result<(), ProcessingError> {
     for session in &evaluation.sessions {
@@ -1489,11 +1590,10 @@ fn validate_projection_budget(
             continue;
         };
         budget.whole(|budget| {
-            for result in processes.results() {
-                let projection = processes
-                    .projection
-                    .get(&process_result_key(result))
-                    .ok_or(ProcessingError::Projection)?;
+            for (result, projection) in processes.projections(chains) {
+                let projection = projection.ok_or(ProcessingError::Projection)?;
+                let (variants, omitted_variants) =
+                    projection.shown_variants(budget.chains_limited());
                 let mut bytes = shared_bytes
                     .checked_add(
                         process_context_bytes(&projection.process)
@@ -1510,7 +1610,7 @@ fn validate_projection_budget(
                         projection.reason.as_str(),
                     ])?)
                     .ok_or(ProcessingError::Bounds)?;
-                for variant in &projection.variants {
+                for variant in variants {
                     bytes = bytes
                         .checked_add(
                             process_context_bytes(variant).map_err(|_| ProcessingError::Bounds)?,
@@ -1528,7 +1628,8 @@ fn validate_projection_budget(
                     1usize,
                     base_evidence,
                     usize::from(projection.repeat_count.is_some()),
-                    projection.variants.len(),
+                    variants.len(),
+                    usize::from(omitted_variants > 0),
                     projection.supporting_steps.len(),
                     1,
                     result.observation_ids().len(),

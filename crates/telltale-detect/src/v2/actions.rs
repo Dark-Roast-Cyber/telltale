@@ -1,14 +1,16 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
 use super::Severity;
+use super::modifier_link::{SearchWork, Sequence};
 use super::retention::Weight;
-use super::session::{ProcessingError, RetentionBudget};
+use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
 use crate::process_chain::{statement_spans, tokenize};
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use telltale_rules::command_effect::{self, scheme};
 use telltale_rules::{
@@ -124,6 +126,53 @@ impl<'a> ModifierGroups<'a> {
     }
 }
 
+/// The rationales a source's records show. They are the rules' own text, so
+/// each is redacted once and not again for every action.
+#[derive(Default)]
+struct Rationales {
+    redacted: RefCell<BTreeMap<String, String>>,
+    shown: RefCell<BTreeMap<String, String>>,
+}
+impl Rationales {
+    /// A rule's explanation as a contribution holds it.
+    fn redacted(
+        &self,
+        explanation: &str,
+        budget: &mut RetentionBudget,
+    ) -> Result<String, ProcessingError> {
+        once(&self.redacted, explanation, budget, redact)
+    }
+
+    /// A contribution's rationale as a record shows it.
+    fn shown(
+        &self,
+        rationale: &str,
+        budget: &mut RetentionBudget,
+    ) -> Result<String, ProcessingError> {
+        once(&self.shown, rationale, budget, |text, budget| {
+            PrivacySanitizer::try_sanitize_record_rationale(text, &mut |bytes| budget.charge(bytes))
+        })
+    }
+}
+
+/// `sanitize` of `text`, kept in `known`: later uses only copy it.
+fn once(
+    known: &RefCell<BTreeMap<String, String>>,
+    text: &str,
+    budget: &mut RetentionBudget,
+    sanitize: impl FnOnce(&str, &mut RetentionBudget) -> Result<String, ProcessingError>,
+) -> Result<String, ProcessingError> {
+    if let Some(sanitized) = known.borrow().get(text) {
+        budget.charge(text.len() + sanitized.len())?;
+        return Ok(sanitized.clone());
+    }
+    let sanitized = sanitize(text, budget)?;
+    known
+        .borrow_mut()
+        .insert(text.to_owned(), sanitized.clone());
+    Ok(sanitized)
+}
+
 /// Records a modifier on the action: its ID, and its contribution when
 /// `score` is positive.
 fn record_modifier(
@@ -131,6 +180,7 @@ fn record_modifier(
     score: u64,
     ids: &mut BTreeSet<String>,
     contributions: &mut Vec<RiskContribution>,
+    rationales: &Rationales,
     budget: &mut RetentionBudget,
 ) -> Result<(), ProcessingError> {
     ids.insert(modifier.id.clone());
@@ -140,7 +190,7 @@ fn record_modifier(
                 &modifier.id,
                 RiskContributionType::ChainModifier,
                 score,
-                redact(&modifier.explanation, budget)?,
+                rationales.redacted(&modifier.explanation, budget)?,
             )
             .map_err(|_| ProcessingError::Evaluation)?,
         );
@@ -2631,18 +2681,23 @@ pub(super) fn linked_modifier(modifier: &RuleV1CompatibilityModifier) -> bool {
         && modifier.when_all_categories == ["download", "execution"]
         && modifier.when_all_rule_ids.is_empty()
 }
-/// The observations that first show downloaded content run in the session, the
-/// download and what runs it, by the same links that arm
+/// The first `most` times downloaded content runs in the session, each as the
+/// observations of the download and of what runs it, by the same links that arm
 /// the linked modifier for action findings: a download piped to an
 /// interpreter, or a downloaded file executed within the chain window. Session
 /// scoring uses it so the modifier needs execution of what was fetched, not a
 /// download and any shell call anywhere in the session.
-pub(super) fn download_execution_linked(
+pub(super) fn download_runs(
     observations: &[&CanonicalObservationV2],
+    most: usize,
     budget: &mut RetentionBudget,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
+) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut downloads = Downloads::default();
+    let mut runs = Vec::new();
     for (index, observation) in observations.iter().enumerate() {
+        if runs.len() == most {
+            break;
+        }
         if !matches!(observation.body(), ObservationBody::Tool(_))
             || observation.stage() == ObservationStage::ToolResultReturned
         {
@@ -2652,8 +2707,12 @@ pub(super) fn download_execution_linked(
         if view.commands.is_empty() {
             continue;
         }
-        if piped_execution(&view, budget)?.is_some() {
-            return Ok(Some(vec![index]));
+        let piped = piped_execution(&view, budget)?.is_some();
+        if piped {
+            runs.push(vec![index]);
+            if runs.len() == most {
+                break;
+            }
         }
         // A file link is timed, as for action findings; a pipe is not.
         let Some(time) = observation
@@ -2668,10 +2727,13 @@ pub(super) fn download_execution_linked(
             }
         }
         if let Some(executed) = downloads.executed(&view.commands, index, time, budget)? {
-            return Ok(Some(vec![executed.observation, index]));
+            downloads.take(&executed);
+            if !piped {
+                runs.push(vec![executed.observation, index]);
+            }
         }
     }
-    Ok(None)
+    Ok(runs)
 }
 fn linked_score(
     modifier: &RuleV1CompatibilityModifier,
@@ -2687,61 +2749,6 @@ fn linked_score(
     })
 }
 
-struct ActionStep {
-    index: usize,
-    time: OffsetDateTime,
-    ids: BTreeSet<String>,
-    categories: BTreeSet<String>,
-}
-fn ordered_support(
-    modifier: &RuleV1CompatibilityModifier,
-    history: &VecDeque<ActionStep>,
-    used: &BTreeSet<usize>,
-    completing: usize,
-    remaining_work: &mut usize,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
-    let requirements = modifier
-        .when_all_categories
-        .iter()
-        .map(|s| (true, s))
-        .chain(modifier.when_all_rule_ids.iter().map(|s| (false, s)))
-        .collect::<Vec<_>>();
-    if requirements.is_empty() {
-        return Ok(None);
-    }
-    if history.back().is_none_or(|end| end.index != completing) {
-        return Ok(None);
-    }
-    crate::process_chain_session::ordered_predecessors(
-        history.len() - 1,
-        time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64),
-        requirements.len(),
-        |position| history[position].time,
-        |step, position| {
-            let candidate = &history[position];
-            if step == 0 && used.contains(&candidate.index) {
-                return false;
-            }
-            let (category, name) = requirements[step];
-            if category {
-                candidate.categories.contains(name)
-            } else {
-                candidate.ids.contains(name)
-            }
-        },
-        remaining_work,
-    )
-    .map(|result| {
-        result.map(|positions| {
-            positions
-                .into_iter()
-                .map(|position| history[position].index)
-                .collect()
-        })
-    })
-    .map_err(|_| ProcessingError::Bounds)
-}
-
 #[cfg(test)]
 pub(crate) fn evaluate(
     export: &RuleV1CompatibilityExport,
@@ -2752,6 +2759,7 @@ pub(crate) fn evaluate(
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     let mut evaluated = ActionEvaluator::new(export, compiled, options, None)?.evaluate(
         observations,
+        None,
         budget,
         None,
     )?;
@@ -2792,17 +2800,29 @@ struct Candidate<'a> {
     link: Option<(&'a RuleV1CompatibilityModifier, Option<Range<usize>>)>,
 }
 impl Candidate<'_> {
-    /// Its rules, then its modifiers, with what each contributes.
-    fn weights(&self) -> impl Iterator<Item = (&str, Weight)> {
-        let rules = self
-            .hits
-            .iter()
-            .map(|hit| (hit.rule.id.as_str(), super::rule_v1::rule_weight(hit.rule)));
-        rules.chain(
-            self.completed
-                .iter()
-                .map(|done| (done.modifier.id.as_str(), Weight::of_chain(done.score))),
-        )
+    /// Its rules, then its modifiers, with what each contributes. `all` holds the
+    /// session's candidates, and with them the steps of a modifier.
+    fn weights<'b>(&'b self, all: &'b [Candidate<'_>]) -> impl Iterator<Item = (&'b str, Weight)> {
+        let contribution = |hit: &Hit<'b>| super::rule_v1::rule_contribution(hit.rule);
+        let rules = self.hits.iter().map(move |hit| {
+            let (severity, score) = contribution(hit);
+            (hit.rule.id.as_str(), Weight::new(severity, score))
+        });
+        rules.chain(self.completed.iter().map(move |done| {
+            let steps = done.support.iter().filter_map(|index| {
+                let at = all.binary_search_by_key(index, |candidate| candidate.index);
+                at.ok().map(|at| &all[at])
+            });
+            let steps = std::iter::once(self)
+                .chain(steps)
+                .flat_map(|step| &step.hits)
+                .map(|hit| (hit.rule.id.as_str(), contribution(hit)))
+                .collect::<BTreeMap<_, _>>();
+            (
+                done.modifier.id.as_str(),
+                Weight::of_chain(done.score, steps.into_values()),
+            )
+        }))
     }
     fn support(&self) -> impl Iterator<Item = usize> {
         self.completed
@@ -2813,10 +2833,34 @@ impl Candidate<'_> {
 
 /// One session's actions. `findings` are the records of the first candidates:
 /// all of them, unless the source passed a bound.
+#[derive(Default)]
 pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
+    /// How many observations were read before the source ran out of work.
+    pub(crate) read: usize,
+}
+impl SessionActions<'_> {
+    /// Adds the actions among the observations read after this one's.
+    pub(crate) fn extend(&mut self, later: Self) {
+        let read = self.read;
+        self.candidates
+            .extend(later.candidates.into_iter().filter(|c| c.index >= read));
+        self.read = later.read;
+    }
+
+    /// How many of these observations are actions.
+    pub(crate) fn count_in(&self, observations: &BTreeSet<usize>) -> usize {
+        observations
+            .iter()
+            .filter(|at| {
+                self.candidates
+                    .binary_search_by_key(*at, |candidate| candidate.index)
+                    .is_ok()
+            })
+            .count()
+    }
 }
 
 /// A source's action records, by session.
@@ -2826,12 +2870,18 @@ pub(crate) struct RetainedActions {
     pub(crate) shortened: usize,
 }
 
+/// The observations of a session to read again, and the position of every one
+/// ([`ActionEvaluator::positions`]), which none of them pays for.
+#[derive(Clone, Copy)]
+pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s [usize]);
+
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
     export: &'a RuleV1CompatibilityExport,
     rules: &'a ActionRules,
     options: &'a DetailedEvaluationOptions,
     semantic_identity: String,
+    rationales: Rationales,
 }
 impl<'a> ActionEvaluator<'a> {
     pub(crate) fn new(
@@ -2852,6 +2902,7 @@ impl<'a> ActionEvaluator<'a> {
             rules,
             options,
             semantic_identity: provenance.identity,
+            rationales: Rationales::default(),
         })
     }
 
@@ -2896,17 +2947,25 @@ impl<'a> ActionEvaluator<'a> {
         // The records that would be the last to go are the first with excerpts.
         unbuilt.sort_unstable();
         let mut built = BTreeMap::new();
-        for (_, session, at) in unbuilt {
+        let mut texts = NeighborTexts::default();
+        let left = unbuilt.len();
+        for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
             let (observations, actions) = &sessions[session];
             let candidate = &actions.candidates[at];
             let observation = observations[candidate.index];
-            let view = view(observation, budget)?;
-            let identity = replay(observation, &view, budget)?;
-            retained.shortened += usize::from(!budget.keeps_detail());
-            built.insert(
-                (session, at),
-                self.record(candidate, observations, &view, identity, budget)?,
-            );
+            let detailed = budget.keeps_detail();
+            let record = budget.reporting(1, left - done, |budget| {
+                let view = view(observation, budget)?;
+                let identity = replay(observation, &view, budget)?;
+                self.record(candidate, observations, &view, identity, &mut texts, budget)
+            })?;
+            match record {
+                Some(record) => {
+                    retained.shortened += usize::from(!detailed);
+                    built.insert((session, at), record);
+                }
+                None => retained.omitted += 1,
+            }
         }
         for (session, ((_, actions), selected)) in sessions.into_iter().zip(selected).enumerate() {
             let mut findings = actions
@@ -2923,12 +2982,42 @@ impl<'a> ActionEvaluator<'a> {
         Ok(retained)
     }
 
-    pub(crate) fn evaluate(
+    /// The tool-call position of each observation, for the declared links.
+    pub(crate) fn positions(
         &self,
         observations: &[&CanonicalObservationV2],
         budget: &mut RetentionBudget,
+    ) -> Result<Vec<usize>, ProcessingError> {
+        super::modifier_link::call_positions(observations, budget)
+    }
+
+    /// The actions of a session, or of those `selected` of its observations. A
+    /// source that runs out of work keeps the actions found until then.
+    pub(crate) fn evaluate(
+        &self,
+        observations: &[&CanonicalObservationV2],
+        selected: Option<Selected<'_>>,
+        budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
+        let mut actions = SessionActions::default();
+        let whole = budget.within(usize::MAX, |budget| {
+            self.read(observations, selected, budget, tokens, &mut actions)
+        })?;
+        if whole.is_none() {
+            budget.limit_output();
+        }
+        Ok(actions)
+    }
+
+    fn read(
+        &self,
+        observations: &[&CanonicalObservationV2],
+        selected: Option<Selected<'_>>,
+        budget: &mut RetentionBudget,
+        tokens: Option<&super::tokenization::SourceTokens<'_>>,
+        actions: &mut SessionActions<'a>,
+    ) -> Result<(), ProcessingError> {
         let export = self.export;
         let action_rules = self.rules;
         let compiled = &action_rules.rules;
@@ -2936,10 +3025,16 @@ impl<'a> ActionEvaluator<'a> {
         let options = self.options;
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
+        let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
-        let mut counts = BTreeMap::new();
         let mut work_bytes = 0usize;
-        for observation in observations {
+        let skips = |index: &usize| selected.is_some_and(|selected| !selected.0.contains(index));
+        for (index, observation) in observations.iter().enumerate() {
+            if skips(&index) {
+                identities.push(None);
+                views.push(None);
+                continue;
+            }
             let extracted = view(observation, budget)?;
             // The bound counts the call as it reads without its declaration.
             let counted = extracted
@@ -2955,25 +3050,42 @@ impl<'a> ActionEvaluator<'a> {
             }
             let identity = replay(observation, &extracted, budget)?;
             if let Some(identity) = &identity {
-                *counts.entry(identity.clone()).or_insert(0usize) += 1;
+                *actions
+                    .replay_counts
+                    .entry(identity.clone())
+                    .or_insert(0usize) += 1;
             }
             identities.push(identity);
             views.push(held.then_some(extracted));
         }
         let modifiers = ModifierGroups::new(export);
-        let positions = if !modifiers.declared.is_empty() {
-            super::modifier_link::call_positions(observations, budget)?
-        } else {
-            Vec::new()
+        let counted;
+        let positions: &[usize] = match selected {
+            Some(Selected(_, positions)) => positions,
+            None if modifiers.declared.is_empty() => &[],
+            None => {
+                counted = self.positions(observations, budget)?;
+                &counted
+            }
         };
-        let mut link_steps = super::modifier_link::Steps::new();
+        let mut link_steps = super::modifier_link::Steps::default();
         let mut downloads = Downloads::default();
-        let mut history: VecDeque<ActionStep> = VecDeque::new();
-        let mut remaining_sequence_work = 1_000_000usize;
-        let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        let mut findings = Vec::new();
-        let mut candidates = Vec::new();
+        let mut sequences = modifiers
+            .sequences
+            .iter()
+            .map(|&modifier| {
+                let window = time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64);
+                (modifier, Sequence::new(modifier, window))
+            })
+            .collect::<Vec<_>>();
+        let mut search = SearchWork::default();
+        // The starts of each declared link that completed none so far.
+        let mut starts = vec![BTreeSet::new(); modifiers.declared.len()];
         for (index, observation) in observations.iter().enumerate() {
+            if skips(&index) {
+                continue;
+            }
+            actions.read = index;
             let read;
             let view = match &views[index] {
                 Some(view) => view,
@@ -3064,38 +3176,29 @@ impl<'a> ActionEvaluator<'a> {
                         )
                     })
                     .collect::<Vec<_>>();
-                let matched = {
-                    let mut matched = Vec::new();
-                    for (name, value, hit) in
-                        matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
-                            budget.charge(bytes)
-                        })?
-                    {
-                        for (field, text, offset, counted) in &fields {
-                            budget.charge(field.len() + name.len())?;
-                            if *field == name
-                                || (name == "tool_result"
-                                    && matches!(*field, "authored_content" | "user_context"))
-                            {
-                                budget.charge(text.len() + value.len())?;
-                                if *text == value {
-                                    matched.push((
-                                        name,
-                                        *field,
-                                        *text,
-                                        *offset,
-                                        counted.clone(),
-                                        hit,
-                                    ));
-                                    break;
-                                }
+                let matched =
+                    matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
+                        budget.charge(bytes)
+                    })?;
+                let mut candidate = None;
+                for (name, value, hit) in matched {
+                    let mut found = None;
+                    for (field, text, offset, counted) in &fields {
+                        budget.charge(field.len() + name.len())?;
+                        if *field == name
+                            || (name == "tool_result"
+                                && matches!(*field, "authored_content" | "user_context"))
+                        {
+                            budget.charge(text.len() + value.len())?;
+                            if *text == value {
+                                found = Some((*field, *text, *offset, counted.clone()));
+                                break;
                             }
                         }
                     }
-                    matched
-                };
-                let mut candidate = None;
-                for (name, field, text, offset, counted, hit) in matched {
+                    let Some((field, text, offset, counted)) = found else {
+                        continue;
+                    };
                     let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
                         let typed =
                             tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
@@ -3157,34 +3260,14 @@ impl<'a> ActionEvaluator<'a> {
             if let Some(time) =
                 time.filter(|_| observation.session_id().is_some() && sequence_candidate)
             {
-                while history.front().is_some_and(|step| {
-                    time - step.time > time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64)
-                }) {
-                    remaining_sequence_work = remaining_sequence_work
-                        .checked_sub(1)
-                        .ok_or(ProcessingError::Bounds)?;
-                    history.pop_front();
-                }
-                history.push_back(ActionStep {
-                    index,
-                    time,
-                    ids: ids.clone(),
-                    categories: categories.clone(),
-                });
-                for &modifier in &modifiers.sequences {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    if let Some(indexes) = ordered_support(
-                        modifier,
-                        &history,
-                        used,
-                        index,
-                        &mut remaining_sequence_work,
-                    )? {
-                        used.insert(indexes[0]);
+                for (modifier, sequence) in &mut sequences {
+                    let linked =
+                        sequence.complete(index, time, &ids, &categories, &mut search, budget)?;
+                    if let Some(support) = linked {
                         completed.push(Completed {
                             modifier,
                             score: modifier.score,
-                            support: indexes,
+                            support,
                         });
                     }
                 }
@@ -3196,28 +3279,25 @@ impl<'a> ActionEvaluator<'a> {
                 && !ids.is_empty()
             {
                 let key = (positions[index], index);
-                link_steps.insert(
-                    key,
-                    super::modifier_link::Step {
-                        time,
-                        ids: ids.clone(),
-                        categories: categories.clone(),
-                    },
-                );
-                for &(modifier, link) in &modifiers.declared {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    let Some(mut support) = super::modifier_link::support(
+                link_steps.insert(key, time, &ids, &categories);
+                for (&(modifier, link), starts) in modifiers.declared.iter().zip(&mut starts) {
+                    if super::modifier_link::starts(modifier, &ids, &categories) {
+                        starts.insert(key);
+                    }
+                    let Some(linked) = super::modifier_link::support(
                         modifier,
                         link,
                         &link_steps,
                         key,
-                        |index| !used.contains(&index),
-                        &mut remaining_sequence_work,
+                        starts,
+                        &mut search,
+                        budget,
                     )?
                     else {
                         continue;
                     };
-                    used.insert(support[0]);
+                    starts.remove(&linked[0]);
+                    let mut support = linked.iter().map(|key| key.1).collect::<Vec<_>>();
                     support.sort_unstable();
                     support.dedup();
                     completed.push(Completed {
@@ -3291,19 +3371,27 @@ impl<'a> ActionEvaluator<'a> {
                 completed,
                 link,
             };
+            actions.candidates.push(candidate);
+            // Its record may still run out of work; the call is read by then.
+            actions.read = index + 1;
             // Past a bound the source builds only the records selected once every
             // session is evaluated.
-            if !budget.is_limited() {
+            if !budget.is_limited()
+                && let Some(candidate) = actions.candidates.last()
+            {
                 let identity = identities[index].take();
-                findings.push(self.record(&candidate, observations, view, identity, budget)?);
+                actions.findings.push(self.record(
+                    candidate,
+                    observations,
+                    view,
+                    identity,
+                    &mut texts,
+                    budget,
+                )?);
             }
-            candidates.push(candidate);
         }
-        Ok(SessionActions {
-            findings,
-            candidates,
-            replay_counts: counts,
-        })
+        actions.read = observations.len();
+        Ok(())
     }
 
     /// Builds one action's record. Its replay identity is kept only while no
@@ -3315,6 +3403,7 @@ impl<'a> ActionEvaluator<'a> {
         observations: &[&CanonicalObservationV2],
         view: &ActionView,
         identity: Option<String>,
+        texts: &mut NeighborTexts,
         budget: &mut RetentionBudget,
     ) -> Result<ActionFinding, ProcessingError> {
         let export = self.export;
@@ -3353,7 +3442,7 @@ impl<'a> ActionEvaluator<'a> {
                         &rule.id,
                         RiskContributionType::DeterministicRule,
                         rule.score,
-                        redact(&rule.explanation, budget)?,
+                        self.rationales.redacted(&rule.explanation, budget)?,
                     )
                     .map_err(|_| ProcessingError::Evaluation)?,
                 );
@@ -3365,6 +3454,7 @@ impl<'a> ActionEvaluator<'a> {
                 done.score,
                 &mut ids,
                 &mut contributions,
+                &self.rationales,
                 budget,
             )?;
         }
@@ -3382,7 +3472,7 @@ impl<'a> ActionEvaluator<'a> {
             }
         }
         let context = if detailed {
-            context(observations, index, &self.options.context, budget)?
+            context(observations, index, &self.options.context, texts, budget)?
         } else {
             Vec::new()
         };
@@ -3457,9 +3547,7 @@ impl<'a> ActionEvaluator<'a> {
                 .with_semantic_identity(&self.semantic_identity)
                 .map_err(|_| ProcessingError::Evaluation)?;
             if let Some(session) = observation.session_id() {
-                metadata = metadata
-                    .with_session_id(session.value())
-                    .map_err(|_| ProcessingError::Evaluation)?;
+                metadata = metadata.with_reported_session(session.value());
             }
             let support = candidate
                 .completed
@@ -3469,7 +3557,7 @@ impl<'a> ActionEvaluator<'a> {
             if !candidate.hits.iter().any(|hit| &hit.rule.id == id) {
                 metadata = metadata.with_correlation_scope(super::CorrelationScope::Session);
             }
-            let observation_ids = support
+            let observation_ids = super::types::cited_steps(support)
                 .iter()
                 .map(|i| {
                     ObservationId::new(observations[*i].observation_id())
@@ -3534,12 +3622,7 @@ impl<'a> ActionEvaluator<'a> {
                     rationale: contributions
                         .iter()
                         .find(|c| c.id() == id)
-                        .map(|c| {
-                            PrivacySanitizer::try_sanitize_record_rationale(
-                                c.rationale(),
-                                &mut |bytes| budget.charge(bytes),
-                            )
-                        })
+                        .map(|c| self.rationales.shown(c.rationale(), budget))
                         .transpose()?
                         .unwrap_or_default(),
                 })
@@ -3636,26 +3719,39 @@ pub(crate) fn process_findings(
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
     let mut output = Vec::new();
     let mut shortened = 0;
+    let mut texts = NeighborTexts::default();
+    if results.is_empty() {
+        return Ok((output, shortened));
+    }
+    let places = observations
+        .iter()
+        .enumerate()
+        .map(|(index, observation)| (observation.observation_id(), index))
+        .collect::<BTreeMap<_, _>>();
     for result in results {
         let Some(finding) = result.finding().map_err(|_| ProcessingError::Evaluation)? else {
             continue;
         };
-        let Some((index, observation)) = observations.iter().enumerate().rev().find(|(_, o)| {
-            result
-                .observation_ids()
-                .iter()
-                .any(|id| id == o.observation_id())
-        }) else {
+        let steps = result.observation_ids().iter();
+        let Some(&index) = steps.filter_map(|id| places.get(id.as_str())).max() else {
             return Err(ProcessingError::Evaluation);
         };
+        let observation = observations[index];
         let score = u64::from(result.risk_points().unwrap_or(0));
         let rule_id = safe_identifier("rule", result.detector().id(), budget)?;
         let context = if budget.keeps_detail() {
-            context(observations, index, &options.context, budget)?
+            budget.on(Account::Detail, |budget| {
+                budget.within(usize::MAX, |budget| {
+                    context(observations, index, &options.context, &mut texts, budget)
+                })
+            })?
         } else {
-            shortened += usize::from(options.context.before + options.context.after > 0);
-            Vec::new()
+            None
         };
+        if context.is_none() {
+            shortened += usize::from(options.context.before + options.context.after > 0);
+        }
+        let context = context.unwrap_or_default();
         let tool_name = match observation.body() {
             ObservationBody::Tool(tool) => tool
                 .name()
@@ -4215,16 +4311,52 @@ fn replay(
     )))
 }
 
-pub(crate) fn context(
+/// The redacted text of observations that are neighbors of several actions, so
+/// that each is redacted once and not for every action near it.
+#[derive(Default)]
+struct NeighborTexts {
+    /// By the address of an observation of the source being evaluated.
+    texts: BTreeMap<*const CanonicalObservationV2, Option<ContextProjection>>,
+    bytes: usize,
+}
+
+impl NeighborTexts {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+    fn get(
+        &mut self,
+        observation: &CanonicalObservationV2,
+        options: &ContextOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<ContextProjection>, ProcessingError> {
+        let key = std::ptr::from_ref(observation);
+        if let Some(text) = self.texts.get(&key) {
+            return Ok(text.clone());
+        }
+        let tokenized = budget.tokenized;
+        let text = try_project_context(observation, options, tokenized, &mut |bytes| {
+            budget.charge(bytes)
+        })?;
+        if self.bytes > Self::MAX_BYTES {
+            *self = Self::default();
+        }
+        self.bytes +=
+            super::retention::ITEM_BYTES + text.as_ref().map_or(0, |(_, text, _)| text.len());
+        self.texts.insert(key, text.clone());
+        Ok(text)
+    }
+}
+
+fn context(
     observations: &[&CanonicalObservationV2],
     anchor: usize,
     options: &ContextOptions,
+    texts: &mut NeighborTexts,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ActionContextEntry>, ProcessingError> {
     let start = anchor.saturating_sub(options.before);
     let end = (anchor + options.after + 1).min(observations.len());
     let mut entries = Vec::new();
-    let tokenized = budget.tokenized;
     for (index, o) in observations.iter().enumerate().take(end).skip(start) {
         budget.charge(
             o.session_id().map_or(0, |s| s.value().len())
@@ -4238,9 +4370,7 @@ pub(crate) fn context(
         {
             continue;
         }
-        let Some((kind, text, tool_name)) =
-            try_project_context(o, options, tokenized, &mut |bytes| budget.charge(bytes))?
-        else {
+        let Some((kind, text, tool_name)) = texts.get(o, options, budget)? else {
             continue;
         };
         entries.push(ActionContextEntry {
@@ -4500,4 +4630,33 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, ProcessingError> {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .map_err(|_| ProcessingError::Evaluation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// A rationale is redacted the first time and copied after that, and each
+    /// charge is for what was done.
+    #[test]
+    fn a_rationale_is_redacted_once_and_charged_for_what_is_read() {
+        let used = |budget: &RetentionBudget| budget.work_bytes.load(Ordering::Relaxed);
+        for text in ["A synthetic rationale.", &"synthetic ".repeat(20)] {
+            let rationales = Rationales::default();
+            let mut budget = RetentionBudget::new();
+            let first = rationales.redacted(text, &mut budget).unwrap();
+            assert_eq!(first, redact(text, &mut RetentionBudget::new()).unwrap());
+            let redacting = used(&budget);
+            assert!(redacting > 8 * text.len(), "redaction reads it many times");
+            for _ in 0..100 {
+                assert_eq!(rationales.redacted(text, &mut budget).unwrap(), first);
+            }
+            assert_eq!(
+                used(&budget) - redacting,
+                100 * (text.len() + first.len()),
+                "a later use only looks it up and copies it"
+            );
+        }
+    }
 }

@@ -3037,8 +3037,8 @@ fn redact_assignments<E>(
 ) -> Result<String, E> {
     charge(text.len())?;
     // Reserve decoding, URL partitioning and output copies linearly. Assignment
-    // scans reserve their reached key/value spans below, before executing them;
-    // one quote must not charge the square of the entire evidence preview.
+    // scans are charged below for each key and value they read, once: one quote
+    // must not charge the square of the entire evidence preview.
     charge(text.len().saturating_mul(16))?;
     let mut redacted = String::with_capacity(text.len());
     let mut offset = 0;
@@ -3268,6 +3268,7 @@ fn redact_assignments_outside_urls<E>(
     while classified_offset < classified.text.len() {
         scanner.reserve(classified_offset, charge)?;
         if let Some(assignment) = scanner.scan(classified_offset, allow_flags) {
+            charge_value(&assignment, charge)?;
             let assignment_start = classified.source_offset(classified_offset);
             let assignment_end = classified.source_offset(classified_offset + assignment.end);
             redacted.push_str(&text[source_offset..assignment_start]);
@@ -3304,6 +3305,7 @@ fn redact_literal_assignments<E>(
     while offset < text.len() {
         scanner.reserve(offset, charge)?;
         if let Some(assignment) = scanner.scan(offset, allow_flags) {
+            charge_value(&assignment, charge)?;
             let (_, replacement) = redact_assignment_value(
                 &text[offset..],
                 assignment.value_start,
@@ -3322,6 +3324,17 @@ fn redact_literal_assignments<E>(
     }
 
     Ok(redacted)
+}
+
+/// Charge an assignment for reading its value, which no other assignment
+/// reads: a scan goes on after it. A search for a closing quote on later lines
+/// that finds none reads at most [`MAX_QUOTED_VALUE_BREAKS`] lines beyond it,
+/// so a line is read at most that often.
+fn charge_value<E>(
+    assignment: &SecretAssignment,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    charge(assignment.end.saturating_mul(16))
 }
 
 fn redact_classified_assignment(
@@ -3517,6 +3530,13 @@ struct KeyRun {
     gap_end: Option<usize>,
 }
 
+impl KeyRun {
+    /// Whether a key read from `offset` is part of the run.
+    fn holds(&self, offset: usize) -> bool {
+        self.keys.origin <= offset && offset < self.keys.end
+    }
+}
+
 /// The cached quoted keys that open at a `quote` from `origin` on: each
 /// closes at `close`, the first such quote after `origin` that no `\`
 /// escapes, on the same line; up to `stop` (that quote, or the line's end
@@ -3554,26 +3574,7 @@ impl<'a> AssignmentScanner<'a> {
         let whole = self.text;
         let text = &whole[offset..];
         if let Some(quote @ (b'\"' | b'\'')) = text.bytes().next() {
-            let slot = &mut self.quoted[usize::from(quote == b'\'')];
-            let cached = slot
-                .as_ref()
-                .is_some_and(|run| run.origin <= offset && offset < run.stop);
-            if !cached {
-                let close = find_quote(text, 1, quote).map(|end| offset + end);
-                let stop = close.unwrap_or_else(|| line_end(whole, offset + 1));
-                #[cfg(test)]
-                tests::QUOTED_KEY_READS.with(|reads| reads.set(reads.get() + stop - offset));
-                *slot = Some(QuotedRun {
-                    origin: offset,
-                    stop,
-                    close: close.map(|end| {
-                        let mut gap = end + 1;
-                        skip_assignment_whitespace(whole, &mut gap);
-                        (KeySuffixes::new(whole, offset + 1, end), gap)
-                    }),
-                });
-            }
-            let run = slot.as_ref().expect("quoted run is cached");
+            let run = self.quoted_at(offset, quote);
             let (keys, gap_end) = run.close.as_ref()?;
             let key_end = run.stop;
             if offset + 1 == key_end || !keys.is_secret_from(offset + 1) {
@@ -3605,69 +3606,74 @@ impl<'a> AssignmentScanner<'a> {
             .map(|value| (value, authorization))
     }
 
-    /// Reserve the work a scan at `offset` is charged for: one visit per byte
-    /// of the key it reads (and the byte that stops it), sixteen per key byte
-    /// for classification, and sixteen per remaining byte once the key is
-    /// secret. Charges are a conservative model, the same for a run analysed
-    /// once as for one rescanned at every offset.
+    /// Charge the key a scan at `offset` reads: sixteen visits per byte, for
+    /// finding its end and classifying it, at the first offset that reads it,
+    /// and one at every later offset, which finds it in the cache. The value of
+    /// an assignment is charged once it is found ([`charge_value`]).
     fn reserve<E>(
         &mut self,
         offset: usize,
         charge: &mut dyn FnMut(usize) -> Result<(), E>,
     ) -> Result<(), E> {
-        let text = &self.text[offset..];
-        if text.starts_with(['"', '\'']) {
-            let quote = text.as_bytes()[0];
-            for (index, byte) in text.bytes().enumerate().skip(1) {
-                charge(1)?;
-                // Match find_quote's existing lexical rules exactly, including its
-                // immediate preceding-backslash check and newline termination.
-                if matches!(byte, b'\n' | b'\r') {
-                    return charge(index.saturating_mul(16));
-                }
-                if byte == quote && (index == 1 || text.as_bytes()[index - 1] != b'\\') {
-                    charge(index.saturating_mul(16))?;
-                    if is_secret_key(&text[1..index]) {
-                        charge(text.len().saturating_mul(16))?;
-                    }
-                    return Ok(());
+        let read = match self.text.as_bytes()[offset] {
+            quote @ (b'"' | b'\'') => {
+                let known = self.quoted_run(offset, quote).is_some();
+                let run = self.quoted_at(offset, quote);
+                if known { 0 } else { run.stop - offset }
+            }
+            _ => {
+                let known = self.run.as_ref().is_some_and(|run| run.holds(offset));
+                match self.run_at(offset) {
+                    Some(run) if !known => run.keys.end - offset,
+                    _ => 0,
                 }
             }
-            // A missing closing delimiter still visits the complete suffix.
-            return charge(text.len().saturating_mul(16));
+        };
+        charge(read.saturating_mul(16).max(1))
+    }
+
+    /// The cached quoted keys that `offset` opens one of.
+    fn quoted_run(&self, offset: usize, quote: u8) -> Option<&QuotedRun> {
+        self.quoted[usize::from(quote == b'\'')]
+            .as_ref()
+            .filter(|run| run.origin <= offset && offset < run.stop)
+    }
+
+    /// The quoted keys that open with the `quote` at `offset` or after it,
+    /// read from the earliest offset of them asked for.
+    fn quoted_at(&mut self, offset: usize, quote: u8) -> &QuotedRun {
+        if self.quoted_run(offset, quote).is_none() {
+            let whole = self.text;
+            let close = find_quote(whole, offset + 1, quote);
+            let stop = close.unwrap_or_else(|| line_end(whole, offset + 1));
+            #[cfg(test)]
+            tests::QUOTED_KEY_READS.with(|reads| reads.set(reads.get() + stop - offset));
+            self.quoted[usize::from(quote == b'\'')] = Some(QuotedRun {
+                origin: offset,
+                stop,
+                close: close.map(|end| {
+                    let mut gap = end + 1;
+                    skip_assignment_whitespace(whole, &mut gap);
+                    (KeySuffixes::new(whole, offset + 1, end), gap)
+                }),
+            });
         }
-        let (end, secret) = self.run_at(offset).map_or((0, false), |run| {
-            (run.keys.end - offset, run.keys.is_secret_from(offset))
-        });
-        let visited = if end < text.len() { end + 1 } else { end };
-        if visited != 0 {
-            charge(visited)?;
-        }
-        // Covers rescanning the key, component classification/normalization and
-        // temporary key material, as if every suffix attempt reread its run:
-        // malicious long tokens are still charged quadratically and exhaust
-        // the same source budget, though the scanner reads each run once.
-        charge(end.saturating_mul(16))?;
-        if secret {
-            charge(text.len().saturating_mul(16))?;
-        }
-        Ok(())
+        self.quoted[usize::from(quote == b'\'')]
+            .as_ref()
+            .expect("quoted run is cached")
     }
 
     /// The key-character run from `start`, analysed from the earliest offset
     /// of it asked for; `None` when no key character is at `start`.
     fn run_at(&mut self, start: usize) -> Option<&mut KeyRun> {
-        let cached = self
-            .run
-            .as_ref()
-            .is_some_and(|run| run.keys.origin <= start && start < run.keys.end);
-        if !cached {
+        if !self.run.as_ref().is_some_and(|run| run.holds(start)) {
             let bytes = self.text.as_bytes();
             let end = start
                 + bytes[start..]
                     .iter()
                     .take_while(|byte| is_key_byte(**byte))
                     .count();
+            note_reads(end - start);
             if end == start {
                 return None;
             }
@@ -3709,6 +3715,7 @@ fn skip_assignment_whitespace(text: &str, cursor: &mut usize) {
         if !character.is_whitespace() {
             break;
         }
+        note_reads(character.len_utf8());
         *cursor += character.len_utf8();
     }
 }
@@ -3749,6 +3756,7 @@ const MAX_SECRET_KEY_WORD_BYTES: usize = {
 /// A key is secret when its letters and digits, lowercased, form a secret
 /// word, or its last part does. Parts are the runs of ASCII letters and
 /// digits, split again where an uppercase letter follows a lowercase one.
+#[cfg(test)]
 fn is_secret_key(key: &str) -> bool {
     KeySuffixes::new(key, 0, key.len()).is_secret_from(0)
 }
@@ -3941,6 +3949,7 @@ fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) 
 
     let mut end = value_start;
     while let Some(character) = text[end..].chars().next() {
+        note_reads(character.len_utf8());
         if character.is_whitespace()
             || matches!(
                 character,
@@ -3955,9 +3964,20 @@ fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) 
 }
 
 fn line_end(text: &str, start: usize) -> usize {
-    text[start..]
+    let end = text[start..]
         .find(['\r', '\n'])
-        .map_or(text.len(), |offset| start + offset)
+        .map_or(text.len(), |offset| start + offset);
+    note_reads(end - start);
+    end
+}
+
+/// Counts bytes an assignment scan read, which tests compare with its charges.
+#[inline]
+fn note_reads(bytes: usize) {
+    #[cfg(test)]
+    tests::ASSIGNMENT_READS.with(|reads| reads.set(reads.get() + bytes));
+    #[cfg(not(test))]
+    let _ = bytes;
 }
 
 /// The end of a value at `start` in quotes, plain or escaped, that close on a
@@ -3992,9 +4012,11 @@ fn open_quote_at_end(value: &str, at_end: bool) -> &str {
 }
 
 fn authorization_value_end(text: &str, start: usize) -> usize {
-    text[start..]
+    let end = text[start..]
         .find(['\r', '\n', ';'])
-        .map_or(text.len(), |offset| start + offset)
+        .map_or(text.len(), |offset| start + offset);
+    note_reads(end - start);
+    end
 }
 
 fn redact_block_assignment_value(text: &str, value_start: usize) -> (usize, String) {
@@ -4057,6 +4079,7 @@ fn find_quote(text: &str, start: usize, quote: u8) -> Option<usize> {
         if *byte == quote && (cursor == start || bytes[cursor - 1] != b'\\') {
             return Some(cursor);
         }
+        note_reads(1);
         cursor += 1;
     }
     None
@@ -4072,6 +4095,7 @@ fn find_escaped_quote(text: &str, start: usize, quote: u8) -> Option<usize> {
         if matches!(bytes[cursor], b'\n' | b'\r') {
             return None;
         }
+        note_reads(1);
         cursor += 1;
     }
     None
@@ -4095,8 +4119,7 @@ fn value_closing_quote(text: &str, start: usize, quote: u8) -> Option<usize> {
 /// character that is no blank and does not end a value
 /// (`password="a` then `printf "b"`), or before blanks and a line break
 /// (`tool --key "` at a line's end). Reads at most those lines, so a scan
-/// costs no more than the bytes after its key that
-/// [`AssignmentScanner::reserve`] already charges.
+/// reads no line of the text more often than that ([`charge_value`]).
 fn continued_quote(text: &str, start: usize, quote: u8, escaped: bool) -> Option<usize> {
     match continued_search(text, start, quote, escaped) {
         Search::Closed(at) => Some(at),
@@ -4125,7 +4148,9 @@ fn continued_search(text: &str, start: usize, quote: u8, escaped: bool) -> Searc
     };
     let mut cursor = start + first_break;
     let mut breaks = 0;
+    note_reads(first_break);
     while let Some(&byte) = bytes.get(cursor) {
+        note_reads(1);
         if matches!(byte, b'\n' | b'\r') {
             if !(byte == b'\n' && cursor > 0 && bytes[cursor - 1] == b'\r') {
                 breaks += 1;

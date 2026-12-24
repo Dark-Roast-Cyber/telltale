@@ -12,7 +12,7 @@ pub(super) fn select(sessions: &[&[Candidate<'_>]], limit: usize) -> Vec<Vec<(Le
         .iter()
         .map(|candidates| {
             let mut rules = BTreeMap::<&str, Group>::new();
-            for (id, weight) in candidates.iter().flat_map(Candidate::weights) {
+            for (id, weight) in candidates.iter().flat_map(|c| c.weights(candidates)) {
                 let group = rules.entry(id).or_insert_with(|| Group {
                     width: 1,
                     ..Group::default()
@@ -26,7 +26,7 @@ pub(super) fn select(sessions: &[&[Candidate<'_>]], limit: usize) -> Vec<Vec<(Le
                 .iter()
                 .map(|candidate| {
                     candidate
-                        .weights()
+                        .weights(candidates)
                         .map(|(id, _)| {
                             let place = places.entry(id).or_default();
                             let level = rules[id].level_of(*place);
