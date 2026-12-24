@@ -93,6 +93,7 @@ correlations:
 #[test]
 fn a_correlation_names_the_session_of_its_calls_whatever_its_id_holds() {
     let rules = load_default_process_chain_rules().unwrap();
+    let mut names = std::collections::BTreeSet::new();
     for session in ["opaque-session", "a b", &"x".repeat(200)] {
         let hostname = timed_command(
             "cmd.exe /c hostname",
@@ -119,10 +120,18 @@ fn a_correlation_names_the_session_of_its_calls_whatever_its_id_holds() {
                 .iter()
                 .any(|result| result.detector().id().starts_with("procchain.correlation."))
         );
+        // One that is no opaque ID is named by its digest.
         for result in evaluation.results() {
-            assert_eq!(result.session_id(), Some(session));
+            let named = result.session_id().unwrap();
+            if session == "opaque-session" {
+                assert_eq!(named, session);
+            } else {
+                assert!(named.starts_with("session:sha256:"), "{named}");
+            }
+            names.insert(named.to_owned());
         }
     }
+    assert_eq!(names.len(), 3);
 }
 
 #[test]

@@ -6,7 +6,6 @@
 use std::fmt;
 
 use sha2::{Digest, Sha256};
-use telltale_schema::clients::ClientId;
 use telltale_schema::event::is_canonical_sha256_hex;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityContext, CorrelationId, JsonValue, LocalReference,
@@ -824,22 +823,6 @@ impl FindingMetadata {
         });
         self.session_id = Some(session);
         self
-    }
-
-    /// The session of `observation`, see [`Self::with_reported_session`]. In a
-    /// hook journal it must be an opaque ID: a live call of any other session is
-    /// not decided on its findings.
-    pub(crate) fn with_session_of(
-        self,
-        observation: &CanonicalObservationV2,
-    ) -> Result<Self, DetectionError> {
-        let Some(session) = observation.session_id() else {
-            return Ok(self);
-        };
-        if observation.source().adapter_type() == ClientId::HOOK_JOURNAL_ADAPTER_TYPE {
-            return self.with_session_id(session.value());
-        }
-        Ok(self.with_reported_session(session.value()))
     }
     pub fn with_semantic_identity(
         mut self,

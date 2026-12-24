@@ -3635,9 +3635,9 @@ impl<'a> ActionEvaluator<'a> {
                 .map_err(|_| ProcessingError::Evaluation)?
                 .with_semantic_identity(&self.semantic_identity)
                 .map_err(|_| ProcessingError::Evaluation)?;
-            metadata = metadata
-                .with_session_of(observation)
-                .map_err(|_| ProcessingError::Evaluation)?;
+            if let Some(session) = observation.session_id() {
+                metadata = metadata.with_reported_session(session.value());
+            }
             let support = candidate
                 .completed
                 .iter()

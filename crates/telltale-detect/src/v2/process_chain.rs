@@ -1034,7 +1034,9 @@ fn correlation_result(
         .first()
         .and_then(|(matched, _)| observations.get(matched.observation).copied())
         .ok_or(DetectionError::RuntimeEvaluation)?;
-    metadata = metadata.with_session_of(anchor)?;
+    if let Some(session_id) = anchor.session_id() {
+        metadata = metadata.with_reported_session(session_id.value());
+    }
     let observation_ids = matched
         .iter()
         .flat_map(|(_, shown)| shown.result.observation_ids().iter().map(String::as_str))
