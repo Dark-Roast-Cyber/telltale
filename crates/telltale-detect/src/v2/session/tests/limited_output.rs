@@ -286,6 +286,14 @@ fn an_event_names_every_link_of_its_chains() {
     ]);
     assert!(one.is_subset(&both));
     assert_eq!(both.len(), one.len() + 1, "the second link");
+    let again = named(&[
+        (1, &a),
+        (2, &b),
+        (3, "bash /tmp/a.sh"),
+        (4, "bash /tmp/a.sh"),
+    ]);
+    assert!(one.is_subset(&again));
+    assert_eq!(again.len(), one.len() + 1, "a second run of one download");
     let changed = named(&[(1, &a), (2, &b), (3, "bash /tmp/a.sh now")]);
     assert_eq!(changed.difference(&one).count(), 1, "the link");
 }
