@@ -733,7 +733,7 @@ fn no_other_argument_of_an_item_hides_what_it_does() {
     let long = "x".repeat(5_000);
     let fits = "y".repeat(4_000);
     each(|source| {
-        for key in ["command", "path", "url"] {
+        for key in ["command", "path", "url", "query"] {
             for (case, decoy) in [
                 json!(vec![long.clone(); 20]),
                 json!(vec![fits.clone(); 9]),

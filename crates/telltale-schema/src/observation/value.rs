@@ -291,7 +291,7 @@ impl JsonValue {
                         }
                         Err(error) => return Err(error),
                     },
-                    None => bounder.convert(item, 2, &mut pointer, TextSlot::Structured)?,
+                    None => bounder.member(item, &mut pointer, TextSlot::Structured)?,
                 };
                 converted.push((key.clone(), item));
             }
@@ -1176,9 +1176,10 @@ impl ArgumentText {
     pub fn strict_keys(&self) -> &[String] {
         &self.strict
     }
-    /// An argument key the source's own tool table names as what this tool acts
-    /// on: its command, path, URL or patch. Of a call whose values do not all
-    /// fit, the value under the first such key is kept before every other.
+    /// An argument key the source's own tool table names: what this tool acts on
+    /// (its command, path, URL or patch) or the text it takes. Of a call whose
+    /// values do not all fit, those under such keys are kept before every other,
+    /// text before a value that is none, and then the key declared first.
     pub fn with_own_operand_key(mut self, key: impl Into<String>) -> Self {
         let key = key.into();
         if !key.is_empty() && !self.own.contains(&key) {
@@ -1357,7 +1358,8 @@ fn authored_text_fields<'a, 'k>(
 }
 
 /// Most values one tool observation records as replaced. A conversion that
-/// would need more replaces the whole field instead.
+/// would need more in one top-level member replaces that member instead, and
+/// one that would need more in all replaces the whole field.
 pub const TOOL_MAX_BOUNDED_VALUES: usize = 16;
 
 /// What a call's values get when they have to fit an observation whose room is
@@ -1542,9 +1544,9 @@ struct Bounder {
     /// Where the value holds direct text, which [`Self::fit`] does not count.
     slot: TextSlot,
     entries: Vec<BoundedValue>,
-    /// The conversion recorded more than the cap and stopped: the value is
-    /// incomplete and is replaced whole.
-    stopped: bool,
+    /// How many entries were recorded before the top-level member that is being
+    /// converted.
+    before_member: usize,
 }
 
 impl Bounder {
@@ -1553,7 +1555,45 @@ impl Bounder {
             target,
             slot: TextSlot::Structured,
             entries: Vec::new(),
-            stopped: false,
+            before_member: 0,
+        }
+    }
+
+    /// Whether the member being converted has more entries than the cap. A member
+    /// whose name equals an earlier one can have taken over the entries of that.
+    fn member_over_cap(&self) -> bool {
+        self.entries.len().saturating_sub(self.before_member) > TOOL_MAX_BOUNDED_VALUES
+    }
+
+    /// [`Self::convert`] of the member or item `value` of the whole field. Past the
+    /// cap it is replaced, so that it costs no other member its value.
+    fn member(
+        &mut self,
+        value: &serde_json::Value,
+        pointer: &mut String,
+        slot: TextSlot,
+    ) -> Result<JsonValue, ObservationError> {
+        self.before_member = self.entries.len();
+        let converted = self.convert(value, 2, pointer, slot)?;
+        if !self.member_over_cap() {
+            return Ok(converted);
+        }
+        let dimension = self.entries[self.before_member].dimension;
+        Ok(self.replace(pointer, dimension, source_bytes(value)))
+    }
+
+    /// `value`, at `pointer`, of a container at `depth`.
+    fn child(
+        &mut self,
+        value: &serde_json::Value,
+        depth: usize,
+        pointer: &mut String,
+        slot: TextSlot,
+    ) -> Result<JsonValue, ObservationError> {
+        if depth == 1 {
+            self.member(value, pointer, slot)
+        } else {
+            self.convert(value, depth + 1, pointer, slot)
         }
     }
 
@@ -1604,10 +1644,9 @@ impl Bounder {
         pointer: &mut String,
         slot: TextSlot,
     ) -> Result<JsonValue, ObservationError> {
-        // Each entry is of another value here. Past the cap the field is
-        // replaced whole, so nothing more is converted or recorded.
-        if self.entries.len() > TOOL_MAX_BOUNDED_VALUES {
-            self.stopped = true;
+        // Each entry is of another value here. Past the cap the member is
+        // replaced, so nothing more of it is converted or recorded.
+        if self.member_over_cap() {
             return Ok(JsonValue::Null);
         }
         match value {
@@ -1637,7 +1676,7 @@ impl Bounder {
                     let length = pointer.len();
                     push_segment(pointer, &index.to_string());
                     let slot = slot.item(source_block_kind(item));
-                    converted.push(self.convert(item, depth + 1, pointer, slot)?);
+                    converted.push(self.child(item, depth, pointer, slot)?);
                     pointer.truncate(length);
                 }
                 Ok(JsonValue::Array(converted))
@@ -1663,7 +1702,7 @@ impl Bounder {
                     }
                     let length = pointer.len();
                     push_segment(pointer, &key);
-                    let item = self.convert(item, depth + 1, pointer, slot.member(&key))?;
+                    let item = self.child(item, depth, pointer, slot.member(&key))?;
                     pointer.truncate(length);
                     converted.push((key, item));
                 }
@@ -1802,7 +1841,7 @@ impl Bounder {
             .sort_by(|left, right| left.pointer.cmp(&right.pointer));
         self.entries
             .dedup_by(|left, right| left.pointer == right.pointer);
-        if self.stopped || self.entries.len() > TOOL_MAX_BOUNDED_VALUES {
+        if self.entries.len() > TOOL_MAX_BOUNDED_VALUES {
             let dimension = self.entries[0].dimension;
             return (
                 JsonValue::Null,
@@ -1872,7 +1911,7 @@ pub(crate) fn fit_tool_values(
             .filter(|entry| entry.target == *target)
             .cloned()
             .collect(),
-        stopped: false,
+        before_member: 0,
     });
     loop {
         let held = match kept.as_ref() {

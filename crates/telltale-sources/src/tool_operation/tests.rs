@@ -1,6 +1,7 @@
 use super::*;
 
 mod hook_journal;
+mod own_text;
 fn tool(name: &str, arguments: serde_json::Value) -> ToolObservation {
     ToolObservation::new()
         .with_name(name)

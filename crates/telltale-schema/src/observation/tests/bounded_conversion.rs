@@ -492,9 +492,11 @@ fn arguments_replaced_whole_leave_their_operands() {
     };
     let mut over_bound_path = with(17, json!("x".repeat(4_097)));
     over_bound_path["url"] = json!("u".repeat(4_097));
-    let nested = json!({"list": ["x".repeat(4_097)], "a": (0..17).map(|_| "x".repeat(4_097)).collect::<Vec<_>>()});
+    // Neither member has too many replacements alone.
     let mut nested_source = named.clone();
-    nested_source["options"] = nested;
+    for member in ["options", "more"] {
+        nested_source[member] = json!({"list": vec!["x".repeat(4_097); 9]});
+    }
     let encoded = json!(with(17, json!("x".repeat(4_097))).to_string());
     let whole = declared.clone().with_whole();
     for (label, declared, source, kept) in [
