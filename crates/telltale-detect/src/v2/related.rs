@@ -25,9 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use telltale_rules::{
-    RuleV1CompatibilityExport, RuleV1CompatibilityModifier, RuleV1CompatibilityRule,
-};
+use telltale_rules::{RuleV1CompatibilityExport, RuleV1CompatibilityModifier};
 use telltale_schema::observation::{CanonicalObservationV2, ObservationBody, ObservationStage};
 
 use super::modifier_link::Steps;
@@ -258,17 +256,18 @@ pub(super) fn strongest(
     for (group, end) in &groups {
         let mut ids = &group.rules | &group.modifiers;
         spend(ids.len())?;
-        for (step, first) in &earlier {
-            if end.is_some_and(|end| *first <= end) {
-                spend(step.len())?;
-                ids.extend(*step);
+        if let Some(end) = *end {
+            for (step, first) in &earlier {
+                spend(1)?;
+                if *first <= end {
+                    spend(step.len())?;
+                    ids.extend(*step);
+                }
             }
+            spend(held.len())?;
+            let before = held.iter().filter(|(_, last)| **last <= end);
+            ids.extend(before.map(|(id, _)| *id));
         }
-        spend(held.len())?;
-        let before = held
-            .iter()
-            .filter(|(_, last)| end.is_some_and(|end| **last <= end));
-        ids.extend(before.map(|(id, _)| *id));
         let score = ids.iter().fold(0u64, |sum, id| {
             sum.saturating_add(points.get(id).copied().unwrap_or(0))
         });
@@ -285,28 +284,35 @@ pub(super) fn co_occurrence(
     export: &RuleV1CompatibilityExport,
     modifier: &RuleV1CompatibilityModifier,
     steps: &Steps,
-) -> Vec<usize> {
+    budget: &mut RetentionBudget,
+) -> Result<Vec<usize>, ProcessingError> {
+    let rules = export.rules().iter();
+    let rules = rules
+        .map(|rule| (rule.id.as_str(), rule))
+        .collect::<BTreeMap<_, _>>();
     let matched = steps.rules();
-    let strongest = |holds: &dyn Fn(&RuleV1CompatibilityRule) -> bool| {
-        let rules = export.rules().iter();
-        let holding = rules.clone().filter(|rule| holds(rule));
-        let holding = holding
-            .map(|rule| rule.id.as_str())
-            .collect::<BTreeSet<_>>();
-        let found = matched.iter().filter(|(_, ids)| !ids.is_disjoint(&holding));
-        let found = found.map(|((_, index), ids)| {
-            let rules = rules.clone().filter(|rule| ids.contains(rule.id.as_str()));
-            let points = rules.fold(0u64, |sum, rule| sum.saturating_add(rule.score));
-            (points, std::cmp::Reverse(*index))
-        });
-        found.max().map(|(_, index)| index.0)
-    };
     let categories = modifier.when_all_categories.iter();
     let ids = modifier.when_all_rule_ids.iter();
-    categories
-        .filter_map(|category| strongest(&|rule| rule.category == *category))
-        .chain(ids.filter_map(|id| strongest(&|rule| rule.id == *id)))
-        .collect()
+    let mut places = Vec::new();
+    for (category, name) in categories
+        .map(|category| (true, category))
+        .chain(ids.map(|id| (false, id)))
+    {
+        let mut best = None;
+        for ((_, index), ids) in &matched {
+            budget.charge(1 + ids.len())?;
+            let ids = ids.iter().filter_map(|id| rules.get(id));
+            if ids.clone().any(|rule| match category {
+                true => rule.category == *name,
+                false => rule.id == *name,
+            }) {
+                let points = ids.fold(0u64, |sum, rule| sum.saturating_add(rule.score));
+                best = best.max(Some((points, std::cmp::Reverse(*index))));
+            }
+        }
+        places.extend(best.map(|(_, index)| index.0));
+    }
+    Ok(places)
 }
 
 #[cfg(test)]

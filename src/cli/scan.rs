@@ -782,9 +782,8 @@ fn run_scan_with_recorder(
         matches: detection_matches,
         unevaluated: unevaluated_units,
     };
-    // Without a local log nobody may receive what is reported here.
-    let reported_before =
-        (!config.execution.sinks.has_canonical_first_write()).then(|| state.reported_entries());
+    // A sink may not get what is reported here.
+    let reported_before = state.reported_entries();
     let selected = select_source_events(
         &mut state,
         &mut source_fingerprints,
@@ -933,12 +932,21 @@ fn run_scan_with_recorder(
             }
             recorder.enter(ScanPhase::RemoteDelivery);
             sink_failures.extend(config.execution.sinks.deliver_durable()?);
-            sink_failures.extend(
-                config
-                    .execution
-                    .sinks
-                    .deliver_best_effort(&emitted_events)?,
-            );
+            // What replay does not deliver again is lost to its sink.
+            let lost = config
+                .execution
+                .sinks
+                .deliver_best_effort(&emitted_events)?;
+            if !lost.is_empty() && should_save {
+                state.forget_reported_since(reported_before);
+                save_again(
+                    &state,
+                    config.execution.state_path,
+                    state_lock.as_ref(),
+                    "what a sink missed",
+                );
+            }
+            sink_failures.extend(lost);
         } else {
             // The same order as `SinkSet::deliver`, timed in two parts.
             config
@@ -953,10 +961,8 @@ fn run_scan_with_recorder(
             if let Some(mut prepared_state) = prepared_state {
                 recorder.enter(ScanPhase::StateSave);
                 verify_lock()?;
-                if let Some(entries) = reported_before
-                    && !config.execution.sinks.was_received(&sink_failures)
-                {
-                    state.forget_reported_since(entries);
+                if !config.execution.sinks.all_received(&sink_failures) {
+                    state.forget_reported_since(reported_before);
                     prepared_state = state.prepare_atomic_save(config.execution.state_path)?;
                 }
                 prepared_state.install_replace(config.execution.state_path)?;
@@ -1042,10 +1048,11 @@ fn run_scan_with_recorder(
                 );
             }
             if latch_changed {
-                save_sink_failure_episode_latch(
+                save_again(
                     &state,
                     config.execution.state_path,
                     state_lock.as_ref(),
+                    "sink-failure alert episode latch",
                 );
             }
         }
@@ -1639,17 +1646,18 @@ fn observe_sink_failure_episode_success(
     }
 }
 
-fn save_sink_failure_episode_latch(state: &ScanState, path: &Path, state_lock: Option<&StateLock>) {
+/// Saves the state once more after delivery. The scan is complete by then, so a
+/// failure is a warning.
+fn save_again(state: &ScanState, path: &Path, state_lock: Option<&StateLock>, what: &str) {
     let saved = (|| {
         let Some(lock) = state_lock else {
-            return Err("state lock missing before sink-failure episode latch save".into());
+            return Err("state lock missing before a second save".into());
         };
         lock.verify_lock()?;
         state.prepare_atomic_save(path)?.install_replace(path)
     })();
     if let Err(error) = saved {
-        let rendered =
-            format!("warning: could not persist sink-failure alert episode latch: {error}");
+        let rendered = format!("warning: could not persist {what}: {error}");
         let rendered = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &rendered);
         eprintln!("{}", rendered.chars().take(200).collect::<String>());
     }

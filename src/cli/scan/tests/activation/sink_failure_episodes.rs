@@ -121,7 +121,12 @@ fn sink_failure_episode_save_failure_leaves_reloaded_state_unlatched() {
         Some("authentication_blocked:401"),
         None,
     );
-    save_sink_failure_episode_latch(&state, &path, Some(&lock));
+    save_again(
+        &state,
+        &path,
+        Some(&lock),
+        "sink-failure alert episode latch",
+    );
     fs::remove_dir(&path).unwrap();
     fs::rename(&backup, &path).unwrap();
     let restored = ScanState::load_snapshot(&path).unwrap();

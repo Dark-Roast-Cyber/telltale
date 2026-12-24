@@ -691,25 +691,36 @@ deduplication remains necessary.
 A detection is held back when all that changed is that evidence is gone, as when
 an OpenCode call leaves the
 [window that is read again](opencode-live-ingestion.md) or a session file is
-rewritten. It then holds nothing that no earlier detection of the session showed,
-with one exception: a plain command that only `execution.shell` matched, a rule
-that matches every command. Everything else in it has to be known: each match,
-each link of a chain, its rules, tags, agent and model, and a severity and a score
-no higher than the highest reported. The same command run again is a new match. A
-match is known by a hash of its rule, observation, time and text before redaction,
-so another redaction alone repeats nothing. Turning on
-[related-step scoring](detection-model.md#related-step-scoring) repeats nothing either; turning it off
-can repeat a detection once, with its higher score.
+rewritten. It then shows nothing that no earlier detection of the session showed:
+each match, its rules, tags, agent and model have to be known, and its severity and
+score may not be higher than the highest reported. The same command run again is a
+new match. A match is known by a hash of its rule, observation, time and text before
+redaction, so another redaction alone repeats nothing. A match of `execution.shell`,
+which matches every command, counts when it shows the text of a command that no other
+match shows. When it only says that a shell ran, as for `make test`, it is not news.
 
-Such a detection is still decided by its content, so lost evidence can repeat it,
-when an event left out evidence, a match has no time, a chain declares no link, a
-rule has more than 1,024 matches in the session, or the session is not known. That
-is so for one that an earlier release reported, until it is reported again, and
-for one whose detection neither the local log nor any sink received. Scanner state
-keeps up to 1,024 hashes for a session and 32,768 in total, about 1 MiB; the
-sessions reported longest ago go first. Events other than detections are not held
-back in this way: session-risk summaries keep the rule above, and a process chain
-is reported again when earlier calls of its session are no longer read.
+Such a detection is still decided by its content, so lost evidence, or another score,
+can repeat it, when what it rests on is not known in full:
+
+- the event left out evidence, or a match has no time;
+- a chain declares no link, or the event does not show all steps of one. A download
+  that is run often is such a chain: the event names it but shows the download alone;
+- a rule has more than 1,024 matches in the session;
+- a sink failed to take an earlier detection, and nothing delivers it again. The
+  detection then stays unknown for all sinks, so that this one still gets what it
+  missed;
+- the state does not know the session. An earlier release reported it, or its entry
+  was dropped: scanner state keeps up to 1,024 hashes for a session and 32,768 in
+  total, about 1 MiB, and the sessions reported longest ago go first.
+
+Turning on [related-step scoring](detection-model.md#related-step-scoring) lowers
+scores. It repeats no detection that the state knows in full. It can repeat, once,
+those listed above, so any session when the setting is turned on together with an
+upgrade. Turning it off can repeat a detection once, with its higher score.
+
+Events other than detections are not held back in this way. A session-risk summary is
+known by its score, so another score reports it again, also a lower one, and a process
+chain is reported again when earlier calls of its session are no longer read.
 
 The terminal Event boundary preserves established lowercase-hex
 `source_path_hash` values and canonical ATT&CK IDs (`T1234` or `T1234.001`).

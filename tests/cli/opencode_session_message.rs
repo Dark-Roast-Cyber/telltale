@@ -102,13 +102,18 @@ impl Harness {
 
     /// Uses the bundled rules when the test removed the synthetic ones.
     fn scan_client(&self, client: &str, extra: &[&str]) -> std::process::Output {
+        self.command(client, extra).output().unwrap()
+    }
+
+    fn command(&self, client: &str, extra: &[&str]) -> Command {
         let own = [
             "--no-default-rules".as_ref(),
             "--rules".as_ref(),
             self.rules.as_os_str(),
         ];
         let rules = if self.rules.exists() { &own[..] } else { &[] };
-        Command::new(env!("CARGO_BIN_EXE_telltale"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
             .env_clear()
             .current_dir(self.temp.path())
             .args([
@@ -127,9 +132,8 @@ impl Harness {
             .arg(&self.log)
             .arg("--state-path")
             .arg(&self.state)
-            .args(extra)
-            .output()
-            .unwrap()
+            .args(extra);
+        command
     }
 
     /// A forensic history pass with the synthetic rules and its own log.

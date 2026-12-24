@@ -7,10 +7,10 @@
 //! ([`ScanState::should_emit_detection`]) and can only silence a detection, never
 //! report one: without an entry that covers the detection, the content decides.
 //!
-//! What it silences holds nothing that no earlier event showed. So an entry takes
-//! only what an event showed when it was sent: not a match the event left out, nor
-//! what known content is found to hold in a later scan. The one exception is the
-//! match of the rule that matches every shell command.
+//! What it silences shows nothing that no earlier event showed. So an entry takes
+//! only what an event showed when it was sent: not a match or link the event left
+//! out, nor what known content is found to hold in a later scan. That a shell ran,
+//! which the shell rule says of every command, is nothing shown.
 //!
 //! An entry holds one hash per match and per other value, and the highest
 //! severity and score. Entries live among the detection fingerprints, so the

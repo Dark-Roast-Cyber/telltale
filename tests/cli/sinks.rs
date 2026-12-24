@@ -2326,6 +2326,8 @@ struct SwitchableStatusServer {
     endpoint: String,
     response: std::sync::Arc<std::sync::Mutex<String>>,
     requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// The text of all requests.
+    received: std::sync::Arc<std::sync::Mutex<String>>,
     shutdown: mpsc::Sender<()>,
     handle: thread::JoinHandle<()>,
 }
@@ -2340,6 +2342,8 @@ fn start_switchable_status_server() -> SwitchableStatusServer {
     let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let response_thread = std::sync::Arc::clone(&response);
     let requests_thread = std::sync::Arc::clone(&requests);
+    let received = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let received_thread = std::sync::Arc::clone(&received);
     let (shutdown_tx, shutdown_rx) = mpsc::channel();
     let handle = thread::spawn(move || {
         loop {
@@ -2349,7 +2353,9 @@ fn start_switchable_status_server() -> SwitchableStatusServer {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    read_mock_request(&mut stream, 1024);
+                    let request = read_mock_request(&mut stream, 1024);
+                    let text = String::from_utf8_lossy(&request);
+                    received_thread.lock().unwrap().push_str(&text);
                     requests_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let body = response_thread.lock().expect("synthetic response").clone();
                     stream
@@ -2367,6 +2373,7 @@ fn start_switchable_status_server() -> SwitchableStatusServer {
         endpoint: format!("http://{addr}/services/collector"),
         response,
         requests,
+        received,
         shutdown: shutdown_tx,
         handle,
     }
@@ -2631,6 +2638,7 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
         requests,
         shutdown,
         handle,
+        ..
     } = start_switchable_status_server();
     write_episode_outputs(&config_dir, &outbox_path, &log_path, &endpoint, 100);
 
@@ -2833,59 +2841,148 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
     handle.join().expect("synthetic sink thread");
 }
 
-/// A detection that no sink accepted was not reported, so what is left of it is
-/// news. One that was written or accepted stays known.
-#[test]
-fn a_detection_nobody_received_is_not_taken_for_reported() {
-    let unreachable = UnreachableHecEndpoint::start();
-    let hec = |enabled: bool| {
-        format!(
-            "version: 1\nsinks:\n  - name: remote-only\n    type: splunk_hec\n    enabled: {enabled}\n    endpoint: {}\n    token: test-token\n    retry: {{ max_attempts: 1, base_delay_ms: 0 }}\n",
-            unreachable.url()
-        )
-    };
-    for (outputs, news) in [
-        (None, [1, 0, 0]),
-        (Some(hec(true)), [1, 1, 0]),
-        (Some(hec(false)), [1, 1, 0]),
-    ] {
+/// Scans of one session file that is rewritten before each.
+struct RewrittenSession {
+    temp: TempDir,
+    /// A sink given on the command line, which nothing replays.
+    remote: Option<String>,
+}
+
+impl RewrittenSession {
+    /// Without `sinks` there is a local log alone.
+    fn new(sinks: Option<&str>) -> Self {
         let temp = tempdir().unwrap();
-        let sessions = temp.path().join("root/.claude/projects/synthetic");
-        fs::create_dir_all(&sessions).unwrap();
-        let config = temp.path().join("conf");
-        fs::create_dir_all(config.join("outputs.d")).unwrap();
-        if let Some(outputs) = &outputs {
-            fs::write(config.join("outputs.d/outputs.yaml"), outputs).unwrap();
+        fs::create_dir_all(temp.path().join("root/.claude/projects/synthetic")).unwrap();
+        let outputs = temp.path().join("conf/outputs.d");
+        fs::create_dir_all(&outputs).unwrap();
+        if let Some(sinks) = sinks {
+            let log = yaml_quote(&temp.path().join("events.jsonl"));
+            let outbox = yaml_quote(&temp.path().join("outbox/outbox.sqlite"));
+            let sinks = sinks.replace("LOG", &log).replace("OUTBOX", &outbox);
+            fs::write(outputs.join("outputs.yaml"), format!("version: 1\n{sinks}")).unwrap();
         }
-        let scan = |calls: usize| {
-            let rows = (0..calls).map(|index| {
-                let row = serde_json::json!({"type": "assistant", "uuid": format!("call-{index}"),
-                    "sessionId": "synthetic", "timestamp": format!("2026-09-17T00:0{index}:00Z"),
-                    "message": {"role": "assistant", "content": [{"type": "tool_use",
-                        "id": format!("toolu-{index}"), "name": "Bash", "input": {"command":
-                            format!("curl -s https://dl.example.net/{index} -o {index}")}}]}});
-                format!("{row}\n")
-            });
-            fs::write(sessions.join("session.jsonl"), rows.collect::<String>()).unwrap();
-            let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-                .args(["scan", "--once", "--client", "claude"])
-                .arg("--install-inventory-disabled")
-                .arg("--root")
-                .arg(temp.path().join("root"))
-                .arg("--config-dir")
-                .arg(&config)
-                .arg("--log-path")
-                .arg(temp.path().join("events.jsonl"))
-                .arg("--state-path")
-                .arg(temp.path().join("state.json"))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
-            summary["detection_flow"]["emitted_detection_count"]
-                .as_u64()
-                .unwrap()
-        };
-        assert_eq!([scan(2), scan(1), scan(1)], news, "{outputs:?}");
+        Self { temp, remote: None }
     }
+
+    /// How many detections a scan of these downloads writes.
+    fn scan(&self, calls: std::ops::Range<usize>) -> u64 {
+        let root = self.temp.path().join("root");
+        let rows = calls.map(|index| {
+            let row = serde_json::json!({"type": "assistant", "uuid": format!("call-{index}"),
+                "sessionId": "synthetic", "timestamp": format!("2026-09-17T00:0{index}:00Z"),
+                "message": {"role": "assistant", "content": [{"type": "tool_use",
+                    "id": format!("toolu-{index}"), "name": "Bash", "input": {"command":
+                        format!("curl -s https://dl.example.net/{index} -o {index}")}}]}});
+            format!("{row}\n")
+        });
+        let file = root.join(".claude/projects/synthetic/session.jsonl");
+        fs::write(file, rows.collect::<String>()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["scan", "--once", "--client", "claude"])
+            .arg("--install-inventory-disabled")
+            .arg("--root")
+            .arg(root)
+            .arg("--config-dir")
+            .arg(self.temp.path().join("conf"))
+            .arg("--log-path")
+            .arg(self.temp.path().join("events.jsonl"))
+            .arg("--state-path")
+            .arg(self.temp.path().join("state.json"))
+            .args(self.remote.iter().flat_map(|endpoint| {
+                [
+                    "--splunk-hec-endpoint",
+                    endpoint,
+                    "--splunk-hec-token",
+                    "test-token",
+                ]
+            }))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        summary["detection_flow"]["emitted_detection_count"]
+            .as_u64()
+            .unwrap()
+    }
+}
+
+fn hec_sink(name: &str, endpoint: &str, rest: &str) -> String {
+    format!(
+        "  - name: {name}\n    type: splunk_hec\n    endpoint: {endpoint}\n    token: test-token\n    retry: {{ max_attempts: 1, base_delay_ms: 0 }}\n{rest}"
+    )
+}
+
+/// A detection that some sink did not get is not known, so what is left of it is
+/// news, as it is by its content. One that every sink got stays known.
+#[test]
+fn a_detection_a_sink_did_not_get_is_not_taken_for_reported() {
+    let unreachable = UnreachableHecEndpoint::start();
+    let (accepting, _requests, shutdown, handle) = start_mock_hec_server();
+    let fails = hec_sink("fails", unreachable.url(), "");
+    let accepts = hec_sink("accepts", &accepting, "");
+    let disabled = hec_sink("disabled", unreachable.url(), "    enabled: false\n");
+    let local = "  - name: local\n    type: jsonl\n    path: LOG\n";
+    let sinks = |sinks: &[&str]| Some(format!("sinks:\n{}", sinks.concat()));
+    for (sinks, news) in [
+        (None, [1, 0, 0]),
+        (sinks(&[&accepts]), [1, 0, 0]),
+        (sinks(&[local, &accepts]), [1, 0, 0]),
+        (sinks(&[&accepts, &disabled]), [1, 0, 0]),
+        (sinks(&[&fails]), [1, 1, 0]),
+        (sinks(&[&disabled]), [1, 1, 0]),
+        (sinks(&[&accepts, &fails]), [1, 1, 0]),
+        (sinks(&[local, &fails]), [1, 1, 0]),
+    ] {
+        let session = RewrittenSession::new(sinks.as_deref());
+        let written = [session.scan(0..2), session.scan(0..1), session.scan(0..1)];
+        assert_eq!(written, news, "{sinks:?}");
+    }
+    shutdown.send(()).unwrap();
+    handle.join().unwrap();
+}
+
+/// A step that a sink missed while it was down reaches it once older evidence is
+/// gone, without a new call.
+#[test]
+fn a_step_a_sink_missed_reaches_it_after_it_recovers() {
+    let local = "sinks:\n  - name: local\n    type: jsonl\n    path: LOG\n";
+    let (accepting, _requests, shutdown, handle) = start_mock_hec_server();
+    for durable in [false, true] {
+        let server = start_switchable_status_server();
+        // Beside a sink with durable delivery, the one from the command line is
+        // best effort.
+        let sinks = if durable {
+            format!("delivery:\n  policy: durable\n  outbox_path: OUTBOX\n{local}")
+                + &hec_sink("replayed", &accepting, "")
+        } else {
+            local.to_owned() + &hec_sink("remote", &server.endpoint, "")
+        };
+        let mut session = RewrittenSession::new(Some(&sinks));
+        session.remote = durable.then(|| server.endpoint.clone());
+        let step = "dl.example.net/2 -o 2";
+        let mut reached = Vec::new();
+        for (status, calls, news) in [
+            (200, 0..2, 1),
+            (503, 0..3, 1),
+            (200, 1..3, 1),
+            (200, 1..3, 0),
+        ] {
+            *server.response.lock().unwrap() = match status {
+                200 => accepted_hec_response(),
+                _ => format!(
+                    "HTTP/1.1 {status} Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+            };
+            server.received.lock().unwrap().clear();
+            assert_eq!(session.scan(calls), news, "durable {durable}, {status}");
+            reached.push(status == 200 && server.received.lock().unwrap().contains(step));
+        }
+        assert_eq!(reached, [false, false, true, false], "durable {durable}");
+        let outbox = session.temp.path().join("outbox/outbox.sqlite");
+        assert_eq!(outbox.exists(), durable);
+        server.shutdown.send(()).unwrap();
+        server.handle.join().unwrap();
+    }
+    shutdown.send(()).unwrap();
+    handle.join().unwrap();
 }

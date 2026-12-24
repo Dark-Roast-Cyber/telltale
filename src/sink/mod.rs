@@ -510,10 +510,9 @@ impl SinkSet {
             .any(|entry| entry.persistence_role == PersistenceRole::CanonicalFirstWrite)
     }
 
-    /// Whether a batch that was delivered with these failures was written to the
-    /// local log or accepted by any sink.
-    pub(crate) fn was_received(&self, failures: &[SinkFailure]) -> bool {
-        self.has_canonical_first_write() || failures.len() < self.entries.len()
+    /// Whether there is a sink, and each got a batch delivered with these failures.
+    pub(crate) fn all_received(&self, failures: &[SinkFailure]) -> bool {
+        failures.is_empty() && !self.is_empty()
     }
 
     pub(crate) fn delivery_posture(&self) -> DeliveryPosture {

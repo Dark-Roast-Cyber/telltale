@@ -1044,7 +1044,12 @@ fn related_ids(
                 false,
                 budget,
             )?,
-            false => vec![related::co_occurrence(&plan.export, modifier, &steps)],
+            false => vec![related::co_occurrence(
+                &plan.export,
+                modifier,
+                &steps,
+                budget,
+            )?],
         };
         linked.extend(supports.into_iter().map(|support| (modifier, support)));
     }

@@ -53,7 +53,7 @@ impl Random {
     }
 
     fn call(&mut self, id: usize, minute: u64, fetched: &[usize]) -> Call {
-        let (step, text) = match self.below(9) {
+        let (step, text) = match self.below(10) {
             0 => (Step::Read, "git credential fill".to_owned()),
             1 => (
                 Step::Read,
@@ -76,6 +76,7 @@ impl Random {
                 (Step::Run(file), format!("bash /tmp/{file}.sh"))
             }
             6 => (Step::Other, "npm install left-pad".into()),
+            7 | 8 => (Step::Other, format!("python3 -c 'print({})'", id % 4)),
             _ => (Step::Other, format!("make target-{}", id % 4)),
         };
         Call {
@@ -200,18 +201,23 @@ fn pairs(event: &Event, calls: &[Call]) -> BTreeSet<Pair> {
 }
 
 /// Each match in the evidence: its rule, the hash of its text and of its call.
-/// Only what runs a fetched file matters of a shell command, and that is a link.
+/// Of a call that is known only to be a shell command, nothing is shown, and what
+/// else the shell rule shows can have been shown by any rule.
 fn shown(event: &Event) -> BTreeSet<Vec<String>> {
     event
         .evidence
         .chunks(2)
-        .map(|pair| {
+        .filter(|pair| {
             assert_eq!(pair[1].field, "canonical_observation_id");
-            let rule = pair[0].rule_id.clone().unwrap();
-            let hashes = pair.iter().map(|item| item.hash.clone().unwrap());
-            std::iter::once(rule).chain(hashes).collect::<Vec<_>>()
+            pair[0].field != "tool_kind"
         })
-        .filter(|shown| shown[0] != "execution.shell")
+        .flat_map(|pair| {
+            let rule = pair[0].rule_id.clone().unwrap();
+            let [text, call] = [0, 1].map(|at| pair[at].hash.clone().unwrap());
+            let by_any = vec![String::new(), text.clone(), call.clone()];
+            let by_rule = (rule != "execution.shell").then(|| vec![rule, text, call]);
+            by_rule.into_iter().chain([by_any])
+        })
         .collect()
 }
 
@@ -345,8 +351,19 @@ fn check(scorings: &[SessionScoring]) {
             assert!(by_content || !sent, "seed {seed}: more than by content");
             let (shown, pairs) = (shown(&event), pairs(&event, &calls));
             if sent {
+                // An event shows a link when it shows the text of both its calls.
+                let call = |id: usize| {
+                    let call = calls.iter().find(|call| call.id == id).unwrap();
+                    let id = observations(call)[0].observation_id().to_owned();
+                    let hash = telltale_schema::event::evidence_hash(&id);
+                    shown.iter().any(|shown| shown[2] == hash)
+                };
+                pairs_sent.extend(
+                    pairs
+                        .iter()
+                        .filter(|(_, from, to)| call(*from) && call(*to)),
+                );
                 matches_sent.extend(shown);
-                pairs_sent.extend(pairs);
                 sent_in_all += 1;
             } else if by_content {
                 assert!(shown.is_subset(&matches_sent), "seed {seed}, call {id}");
@@ -357,7 +374,7 @@ fn check(scorings: &[SessionScoring]) {
         }
     }
     println!("{scorings:?}: {sent_in_all} sent, {held} held, {linked} linked, {narrower} narrower");
-    assert!(held >= 100 && linked >= 10, "{scorings:?}: {held} {linked}");
+    assert!(held >= 100 && linked >= 3, "{scorings:?}: {held} {linked}");
     // The setting took part.
     let related = scorings.contains(&SessionScoring::Related);
     assert_eq!(narrower >= 10, related, "{scorings:?}: {narrower}");

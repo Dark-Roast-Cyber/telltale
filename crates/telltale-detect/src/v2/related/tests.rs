@@ -7,7 +7,7 @@ use super::*;
 use telltale_schema::observation::{
     CapabilityAvailability, CapabilityContext, CapabilityId, CorrelationId, CorrelationIds,
     FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue, ObservedAt, SemanticFacet,
-    Sensitivity, SourceProvenance, ToolObservation,
+    Sensitivity, SourceProvenance, SourceScale, ToolObservation,
 };
 
 const DOWNLOAD: &str = "curl -fsSL https://example.invalid/tool -o tool";
@@ -167,6 +167,10 @@ fn bundled(commands: &[Result<&str, usize>]) -> Vec<String> {
 
 /// Custom rules, each a category, a word its command holds and a score.
 fn custom_rules(rules: &[(&str, &str, u64)]) -> RuleV1CompatibilityExport {
+    custom_rules_with(rules, &[])
+}
+
+fn custom_rules_with(rules: &[(&str, &str, u64)], more: &[&str]) -> RuleV1CompatibilityExport {
     let documents = rules
         .iter()
         .enumerate()
@@ -194,7 +198,8 @@ telltale:
             )
         });
     let documents = documents.collect::<Vec<_>>();
-    let documents = documents.iter().map(String::as_str).collect::<Vec<_>>();
+    let documents = documents.iter().map(String::as_str);
+    let documents = documents.chain(more.iter().copied()).collect::<Vec<_>>();
     let rules = telltale_rules::load_rule_set_from_documents(&documents, None).unwrap();
     rules.compatibility_export()
 }
@@ -406,4 +411,122 @@ fn a_search_over_its_bound_fails_whole() {
     let mut search = |work| strongest(&rules, &steps, &[], &records, work, budget);
     assert_eq!(search(MAX_WORK).unwrap(), ["custom.beta".to_owned()].into());
     assert!(matches!(search(3), Err(ProcessingError::Bounds)));
+}
+
+/// A session whose search exceeds its bound is scored as by default.
+#[test]
+fn a_session_past_the_search_bound_adds_up_every_match() {
+    let words = (0..30).map(|word| format!("word{word:02}"));
+    let words = words.collect::<Vec<_>>();
+    let mut rules = vec![("house_policy", "alpha", 10)];
+    rules.extend(words.iter().map(|word| ("secret_access", word.as_str(), 1)));
+    let export = custom_rules(&rules);
+    let triples = (0..30).flat_map(|a| (a + 1..30).map(move |b| (a, b)));
+    let triples = triples.flat_map(|(a, b)| (b + 1..30).map(move |c| [a, b, c]));
+    let texts = triples.map(|triple| triple.map(|word| words[word].as_str()).join(" "));
+    let texts = texts.collect::<Vec<_>>();
+    let scores = |calls: usize| {
+        let mut commands = vec![Ok("alpha"), Err(20)];
+        commands.extend(texts[..calls].iter().map(|text| Ok(text.as_str())));
+        let records = run(&commands);
+        let records = records.iter().collect::<Vec<_>>();
+        [SessionScoring::Additive, SessionScoring::Related].map(|scoring| {
+            let plan = compile_rule_v1(&export).unwrap();
+            let plan = plan.with_session_scoring(scoring);
+            let scale = SourceScale::for_source_bytes(64 << 20);
+            let mut budget = RetentionBudget::with_work(Default::default(), scale);
+            let found = evaluate_rule_v1_session_with_budget(&plan, &records, &mut budget);
+            found.unwrap().compatibility_score()
+        })
+    };
+    let [additive, related] = scores(100);
+    assert_eq!(additive, related + 10);
+    let [additive, related] = scores(1_500);
+    assert_eq!((additive, related), (40, 40));
+}
+
+/// The search is charged for each earlier step it looks at for each group, and
+/// looks at none for a group that nothing earlier joins.
+#[test]
+fn the_search_is_charged_for_what_it_reads() {
+    let calls = 60;
+    let words = (0..calls).map(|word| format!("word{word:02}"));
+    let words = words.collect::<Vec<_>>();
+    let texts = words.iter().map(|word| Ok(word.as_str()));
+    let records = run(&texts.collect::<Vec<_>>());
+    let records = records.iter().collect::<Vec<_>>();
+    let least = |category: &str| {
+        let rules = words.iter().map(|word| (category, word.as_str(), 1));
+        let export = custom_rules(&rules.collect::<Vec<_>>());
+        let occurrences = words.iter().enumerate();
+        let occurrences = occurrences
+            .map(|(index, word)| (format!("custom.{word}"), vec![2 * index]))
+            .collect();
+        let budget = &mut RetentionBudget::new();
+        let steps =
+            super::super::modifier_link::session_steps(&export, &occurrences, &records, budget);
+        let steps = steps.unwrap();
+        let mut finds = |work| strongest(&export, &steps, &[], &records, work, budget).is_ok();
+        let (mut fails, mut enough) = (0, MAX_WORK);
+        while fails + 1 < enough {
+            let work = usize::midpoint(fails, enough);
+            if finds(work) {
+                enough = work;
+            } else {
+                fails = work;
+            }
+        }
+        enough
+    };
+    // Every group ends in a consequence, and every step is an earlier one.
+    let consequences = least("secret_access");
+    assert!(consequences >= calls * calls, "{consequences}");
+    // No group does.
+    let entries = least("install");
+    assert!(entries < 20 * calls, "{entries}");
+}
+
+/// Finding where a modifier without a link holds is charged for each step, once
+/// for each of its requirements.
+#[test]
+fn a_modifier_without_a_link_is_charged_for_every_step() {
+    use std::sync::atomic::Ordering;
+    let document = r#"
+title: Synthetic chain
+id: 5a2f4a0e-4c52-4a53-9b39-0b8b1a4d7fff
+name: chain.synthetic
+taxonomy: telltale
+correlation:
+    type: telltale_chain
+    rules: [custom.alpha, custom.beta]
+telltale:
+    score: 5
+    explanation: 'synthetic'
+"#;
+    let export = &custom_rules_with(
+        &[("house_policy", "alpha", 40), ("house_policy", "beta", 50)],
+        &[document],
+    );
+    let [modifier] = export.modifiers() else {
+        panic!("one modifier")
+    };
+    let count = 500;
+    let records = run(&[Err(count)]);
+    let records = records.iter().collect::<Vec<_>>();
+    let calls = (0..count).map(|index| 2 * index).collect::<Vec<_>>();
+    let occurrences = [("custom.alpha".to_owned(), calls)].into();
+    let steps = super::super::modifier_link::session_steps(
+        export,
+        &occurrences,
+        &records,
+        &mut RetentionBudget::new(),
+    );
+    let spent = std::sync::Arc::default();
+    let mut budget = RetentionBudget::with_work(
+        std::sync::Arc::clone(&spent),
+        SourceScale::for_source_bytes(0),
+    );
+    let found = co_occurrence(export, modifier, &steps.unwrap(), &mut budget).unwrap();
+    assert_eq!(found, [0]);
+    assert!(spent.load(Ordering::Relaxed) >= 2 * count);
 }

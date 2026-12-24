@@ -162,8 +162,8 @@
   them that no scan evaluated. A session that is evaluated again after it was left
   out is not reported again for what it already reported.
 - Fixed, detection: fewer detections are repeated only because evidence is gone, as
-  when an OpenCode call leaves the ten minutes that are read again. Any new match,
-  chain or higher severity is still reported. See
+  when an OpenCode call leaves the ten minutes that are read again. A detection that
+  shows a new match or command, or a higher severity or score, is still reported. See
   [deduplication](docs/telemetry-output.md#event-families).
 - Changed, detection: a scan of an OpenCode store that had to read messages in small
   parts, because text that matched was costly to redact, now evaluates more of
