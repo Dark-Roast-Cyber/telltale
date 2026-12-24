@@ -13,9 +13,12 @@ use crate::event::{
 
 /// Texts that do not fit one end of a list passes over before it stops there.
 const MAX_PASSED_OVER: usize = 16;
-/// Bytes the redactor reads on each side of a cut; both sides and the newline
-/// between them are one of its chunks.
-const CUT_CONTEXT_BYTES: usize = 2_000;
+/// Bytes the redactor reads on each side of a cut: as far as it looks from an
+/// object's value for the member that names it (4,096), and that member.
+const CUT_CONTEXT_BYTES: usize = 5_120;
+/// The same where it cannot read that much without leaving text out: both sides
+/// and the newline between them are one of its chunks.
+const MIN_CUT_CONTEXT_BYTES: usize = 2_000;
 /// Texts of one run checked in a row before the rest of it is withheld.
 const MAX_WITHHELD_IN_A_ROW: usize = 16;
 
@@ -169,11 +172,12 @@ fn beside_a_cut(texts: &BTreeMap<usize, String>, kept: &BTreeSet<usize>) -> Vec<
 fn changed_by_text_before(complete: &str, places: &[Range<usize>], run: &Range<usize>) -> bool {
     let start = places[run.start].start;
     let end = places[run.end - 1].end;
-    let from = floor_char_boundary(complete, start.saturating_sub(CUT_CONTEXT_BYTES));
-    let to = floor_char_boundary(complete, end.min(start + CUT_CONTEXT_BYTES));
-    let alone = redact_multiline_full(&complete[start..to]).0;
-    let beside = redact_multiline_full(&complete[from..to]).0;
-    !beside.ends_with(alone.trim_start())
+    let (kept, beside) = read_beside_a_cut(|bytes| {
+        let from = floor_char_boundary(complete, start.saturating_sub(bytes));
+        let to = floor_char_boundary(complete, end.min(start + bytes));
+        (&complete[start..to], &complete[from..to])
+    });
+    !beside.ends_with(kept.trim_start())
 }
 
 /// Whether the redactor reads the end of a run of texts otherwise before the
@@ -181,11 +185,27 @@ fn changed_by_text_before(complete: &str, places: &[Range<usize>], run: &Range<u
 fn changed_by_text_after(complete: &str, places: &[Range<usize>], run: &Range<usize>) -> bool {
     let start = places[run.start].start;
     let end = places[run.end - 1].end;
-    let from = floor_char_boundary(complete, start.max(end.saturating_sub(CUT_CONTEXT_BYTES)));
-    let to = floor_char_boundary(complete, complete.len().min(end + CUT_CONTEXT_BYTES));
-    let alone = redact_multiline_full(&complete[from..end]).0;
-    let beside = redact_multiline_full(&complete[from..to]).0;
+    let (kept, beside) = read_beside_a_cut(|bytes| {
+        let from = floor_char_boundary(complete, start.max(end.saturating_sub(bytes)));
+        let to = floor_char_boundary(complete, complete.len().min(end + bytes));
+        (&complete[from..end], &complete[from..to])
+    });
     // A name at the end has a marker for its empty value when it is read alone.
-    let alone = alone.trim_end();
-    !beside.starts_with(alone.strip_suffix(REDACTED_SECRET).unwrap_or(alone))
+    let kept = kept.trim_end();
+    !beside.starts_with(kept.strip_suffix(REDACTED_SECRET).unwrap_or(kept))
+}
+
+/// What redaction leaves of the two texts `sides` gives for a number of bytes on
+/// each side of a cut: the kept side, and both. Of a text it cannot divide, the
+/// redactor leaves out more than it hides, so less is read then.
+fn read_beside_a_cut<'a>(sides: impl Fn(usize) -> (&'a str, &'a str)) -> (String, String) {
+    let mut bytes = CUT_CONTEXT_BYTES;
+    loop {
+        let (kept, both) = sides(bytes);
+        let (both, left_out) = redact_multiline_full(both);
+        if !left_out || bytes == MIN_CUT_CONTEXT_BYTES {
+            return (redact_multiline_full(kept).0, both);
+        }
+        bytes = (bytes - 520).max(MIN_CUT_CONTEXT_BYTES);
+    }
 }

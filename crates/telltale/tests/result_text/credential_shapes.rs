@@ -6,6 +6,7 @@ use super::*;
 use telltale_core::{
     SessionRecordContent, SessionRecordOptions, SessionRecordText, read_session_records,
 };
+use telltale_schema::event::redact_multiline_full;
 
 /// Mixed enough for the rules that ask for it; no part of it is a real value.
 const BODY: &str = "Zq3Wt9LmP2kR7vX4nB8cY1dF6hJ0sA5uE3iO";
@@ -374,10 +375,7 @@ fn no_value_is_shown_whose_name_was_left_out() {
     for (credential, secret, _) in shapes() {
         let (name, value) = credential.split_at(credential.find(secret).unwrap());
         let complete = format!("synthetic step\n{name}\n{value}\nresult-needle");
-        if shows(
-            &telltale_schema::event::redact_multiline_full(&complete).0,
-            secret,
-        ) {
+        if shows(&redact_multiline_full(&complete).0, secret) {
             continue;
         }
         let long = text_block(&format!("{}{name}", "synthetic step\n".repeat(4_400)));
@@ -396,5 +394,67 @@ fn no_value_is_shown_whose_name_was_left_out() {
         }
     }
     assert!(cases.len() > 20, "{}", cases.len());
+    check(&cases);
+}
+
+/// The same of a value that an item or a member beside it names, in either order
+/// and as far away as redaction looks.
+#[test]
+fn no_value_is_shown_whose_neighbours_name_was_left_out() {
+    const FAKE: &str = "FAKEhunter2value";
+    let mut cases = Vec::new();
+    for (first, second) in [
+        (r#"["x","--password","#, r#""FAKE","db"]"#),
+        (r#"["sshpass","-p","#, r#""FAKE","ssh","h"]"#),
+        ("- name: DB_PASSWORD", "  value: FAKE"),
+        ("- value: 'FAKE two'", "  name: DB_PASSWORD"),
+        (r#"{"password":"#, r#""FAKE"}"#),
+        (r#"{"name":"DB_PASSWORD","#, r#""value":"FAKE"}"#),
+        (r#"{"value":"FAKE","#, r#""name":"DB_PASSWORD"}"#),
+        (r#"{"value":"FAKE","#, r#""key":"DB_PASSWORD"}"#),
+    ] {
+        let [first, second] = [first, second].map(|text| text.replace("FAKE", FAKE));
+        let value_first = first.contains(FAKE);
+        for words in [0, 16, 35, 50, 63] {
+            let members = (0..10).map(|n| format!(r#""n{n}": "{}","#, "words ".repeat(words)));
+            let members = members.collect::<Vec<_>>().join(" ");
+            for near_value in [false, true] {
+                let (mut before, mut after) = (first.clone(), second.clone());
+                if words > 0 && near_value == value_first {
+                    before += &members;
+                } else if words > 0 {
+                    after.insert_str(0, &members);
+                }
+                let complete = format!("{before}\n{after}\nresult-needle");
+                if shows(&redact_multiline_full(&complete).0, FAKE) {
+                    continue;
+                }
+                let long = "synthetic step\n".repeat(4_400);
+                let texts = if value_first {
+                    [
+                        format!("result-needle\n{before}"),
+                        format!("{after}\n{long}"),
+                    ]
+                } else {
+                    [format!("{long}{before}"), format!("{after}\nresult-needle")]
+                };
+                for images in [1, 70] {
+                    let mut content = texts
+                        .iter()
+                        .map(|text| text_block(text))
+                        .collect::<Vec<_>>();
+                    content.extend(vec![image(); images]);
+                    content.push(text_block("result-needle"));
+                    cases.push(Case {
+                        name: format!("{first} {words} words {near_value} beside {images} images"),
+                        content: json!(content),
+                        secret: FAKE,
+                        read: false,
+                    });
+                }
+            }
+        }
+    }
+    assert!(!cases.is_empty());
     check(&cases);
 }
