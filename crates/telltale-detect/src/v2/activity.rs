@@ -49,11 +49,7 @@ pub fn evaluate_activity(
         // Event3 erases origin. Reject collisions across the entire accounting
         // population, including sessions with no emitted observations.
         if !identities.insert(session.session_id.value())
-            || evaluation.sessions().iter().any(|evaluated| {
-                evaluated.session_id().is_some_and(|id| {
-                    id.value() == session.session_id.value() && id != &session.session_id
-                })
-            })
+            || evaluated_sessions.collides(&session.session_id)
         {
             return Err(ProcessingError::Projection);
         }

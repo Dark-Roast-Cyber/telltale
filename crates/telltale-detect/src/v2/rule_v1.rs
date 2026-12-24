@@ -983,18 +983,18 @@ impl LinkedChains {
             }
             // Half of what is left, as each step but the last leaves the others
             // theirs.
-            let retained = budget.retained();
-            let items = budget.reporting(1, 2, |budget| {
-                evidence_of(
-                    SHELL_RULE,
-                    observations[matched.occurrence],
-                    (matched.occurrence, usize::MAX),
-                    *matched,
-                    budget,
-                    &mut Material::default(),
-                )
+            let items = budget.unretained(|budget| {
+                budget.reporting(1, 2, |budget| {
+                    evidence_of(
+                        SHELL_RULE,
+                        observations[matched.occurrence],
+                        (matched.occurrence, usize::MAX),
+                        *matched,
+                        budget,
+                        &mut Material::default(),
+                    )
+                })
             })?;
-            budget.recount(retained);
             let items = items.unwrap_or_default();
             let bytes = items
                 .iter()
@@ -1114,7 +1114,8 @@ impl<'a> DetectorReading<'a> {
     /// Retains a match's evidence. Past a bound the source shows only the
     /// matches selected once all of them are known. What identifies the match is
     /// read either way, as part of scoring, so that the digest does not depend on
-    /// what the source shows or has work left for.
+    /// what the source shows or has work left for. When the work ends there, the
+    /// match does not count: its observation is reported as not evaluated.
     fn show(
         &mut self,
         occurrence: usize,

@@ -276,17 +276,18 @@ pub(super) fn session_steps(
 /// is `end` or an earlier observation; all lie within `link.calls` calls of
 /// each other, in declared order unless the link allows any order, and within
 /// `link.minutes` of `end` when both have a source time. One observation may
-/// fill several steps. `first` filters the observation for the first
-/// requirement, so one start completes a chain once.
+/// fill several steps. `starts` are the ones that may fill the first requirement
+/// ([`starts`]), without those of earlier links, so one start completes a chain
+/// once.
 pub(super) fn support(
     modifier: &RuleV1CompatibilityModifier,
     link: &ModifierLink,
     steps: &Steps,
     end: Key,
-    first: impl Fn(usize) -> bool,
+    starts: &BTreeSet<Key>,
     work: &mut SearchWork,
     budget: &mut RetentionBudget,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
+) -> Result<Option<Vec<Key>>, ProcessingError> {
     let requirements = requirements(modifier);
     let Some(end_time) = steps.times.get(&end) else {
         return Ok(None);
@@ -299,7 +300,11 @@ pub(super) fn support(
     );
     let matching = requirements
         .iter()
-        .map(|requirement| steps.matching(*requirement))
+        .enumerate()
+        .map(|(at, requirement)| match at {
+            0 => Some(starts),
+            _ => steps.matching(*requirement),
+        })
         .collect::<Vec<_>>();
     // At one place, only the observations from `since` up to the end can link.
     let since = match (link.minutes, end_time) {
@@ -307,11 +312,10 @@ pub(super) fn support(
         _ => 0,
     };
     // Whether a step that meets the requirement may fill it.
-    let mut eligible = |requirement: usize, key: Key| {
+    let mut eligible = |key: Key| {
         work.step(budget)?;
         Ok::<_, ProcessingError>(
             key.1 <= end.1
-                && (requirement != 0 || first(key.1))
                 && match (link.minutes, steps.times.get(&key), end_time) {
                     (Some(minutes), Some(Some(time)), Some(end_time)) => {
                         (*end_time - *time).abs() <= Duration::minutes(minutes.into())
@@ -337,7 +341,7 @@ pub(super) fn support(
             let Some(&key) = next.flatten() else {
                 return Ok(None);
             };
-            if eligible(requirement, key)? {
+            if eligible(key)? {
                 return Ok::<_, ProcessingError>(Some(key));
             }
             let (place, index) = key;
@@ -362,7 +366,7 @@ pub(super) fn support(
     };
     for (own, keys) in matching.iter().enumerate() {
         let meets = keys.is_some_and(|keys| keys.contains(&end));
-        if !meets || own == 0 && !first(end.1) {
+        if !meets {
             continue;
         }
         let mut chosen = vec![end; requirements.len()];
@@ -433,10 +437,24 @@ pub(super) fn support(
             }
         };
         if linked {
-            return Ok(Some(chosen.into_iter().map(|key| key.1).collect()));
+            return Ok(Some(chosen));
         }
     }
     Ok(None)
+}
+
+/// Whether an observation can start a link of `modifier`: it meets the first
+/// requirement.
+pub(super) fn starts(
+    modifier: &RuleV1CompatibilityModifier,
+    ids: &BTreeSet<String>,
+    categories: &BTreeSet<String>,
+) -> bool {
+    match requirements(modifier).first() {
+        Some((true, category)) => categories.contains(*category),
+        Some((false, id)) => ids.contains(*id),
+        None => false,
+    }
 }
 
 /// The observations behind the first `most` links of `modifier` in the session.
@@ -449,17 +467,20 @@ pub(super) fn links_in_session(
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut work = SearchWork::default();
-    let mut used = BTreeSet::new();
+    let first = requirements(modifier).first().copied();
+    let mut starts = first
+        .and_then(|requirement| steps.matching(requirement))
+        .cloned()
+        .unwrap_or_default();
     let mut links = Vec::new();
     for &end in steps.times.keys() {
         if links.len() == most {
             break;
         }
-        let first = |index| !used.contains(&index);
-        let linked = support(modifier, link, steps, end, first, &mut work, budget)?;
+        let linked = support(modifier, link, steps, end, &starts, &mut work, budget)?;
         if let Some(linked) = linked {
-            used.insert(linked[0]);
-            links.push(linked);
+            starts.remove(&linked[0]);
+            links.push(linked.into_iter().map(|key| key.1).collect());
         }
     }
     Ok(links)

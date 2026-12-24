@@ -2870,6 +2870,11 @@ pub(crate) struct RetainedActions {
     pub(crate) shortened: usize,
 }
 
+/// The observations of a session to read again, and the position of every one
+/// ([`ActionEvaluator::positions`]), which none of them pays for.
+#[derive(Clone, Copy)]
+pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s [usize]);
+
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
     export: &'a RuleV1CompatibilityExport,
@@ -2977,12 +2982,21 @@ impl<'a> ActionEvaluator<'a> {
         Ok(retained)
     }
 
+    /// The tool-call position of each observation, for the declared links.
+    pub(crate) fn positions(
+        &self,
+        observations: &[&CanonicalObservationV2],
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<usize>, ProcessingError> {
+        super::modifier_link::call_positions(observations, budget)
+    }
+
     /// The actions of a session, or of those `selected` of its observations. A
     /// source that runs out of work keeps the actions found until then.
     pub(crate) fn evaluate(
         &self,
         observations: &[&CanonicalObservationV2],
-        selected: Option<&BTreeSet<usize>>,
+        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
@@ -2999,7 +3013,7 @@ impl<'a> ActionEvaluator<'a> {
     fn read(
         &self,
         observations: &[&CanonicalObservationV2],
-        selected: Option<&BTreeSet<usize>>,
+        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
         actions: &mut SessionActions<'a>,
@@ -3014,7 +3028,7 @@ impl<'a> ActionEvaluator<'a> {
         let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
         let mut work_bytes = 0usize;
-        let skips = |index: &usize| selected.is_some_and(|selected| !selected.contains(index));
+        let skips = |index: &usize| selected.is_some_and(|selected| !selected.0.contains(index));
         for (index, observation) in observations.iter().enumerate() {
             if skips(&index) {
                 identities.push(None);
@@ -3045,10 +3059,14 @@ impl<'a> ActionEvaluator<'a> {
             views.push(held.then_some(extracted));
         }
         let modifiers = ModifierGroups::new(export);
-        let positions = if !modifiers.declared.is_empty() {
-            super::modifier_link::call_positions(observations, budget)?
-        } else {
-            Vec::new()
+        let counted;
+        let positions: &[usize] = match selected {
+            Some(Selected(_, positions)) => positions,
+            None if modifiers.declared.is_empty() => &[],
+            None => {
+                counted = self.positions(observations, budget)?;
+                &counted
+            }
         };
         let mut link_steps = super::modifier_link::Steps::default();
         let mut downloads = Downloads::default();
@@ -3061,7 +3079,8 @@ impl<'a> ActionEvaluator<'a> {
             })
             .collect::<Vec<_>>();
         let mut search = SearchWork::default();
-        let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        // The starts of each declared link that completed none so far.
+        let mut starts = vec![BTreeSet::new(); modifiers.declared.len()];
         for (index, observation) in observations.iter().enumerate() {
             if skips(&index) {
                 continue;
@@ -3261,21 +3280,24 @@ impl<'a> ActionEvaluator<'a> {
             {
                 let key = (positions[index], index);
                 link_steps.insert(key, time, &ids, &categories);
-                for &(modifier, link) in &modifiers.declared {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    let Some(mut support) = super::modifier_link::support(
+                for (&(modifier, link), starts) in modifiers.declared.iter().zip(&mut starts) {
+                    if super::modifier_link::starts(modifier, &ids, &categories) {
+                        starts.insert(key);
+                    }
+                    let Some(linked) = super::modifier_link::support(
                         modifier,
                         link,
                         &link_steps,
                         key,
-                        |index| !used.contains(&index),
+                        starts,
                         &mut search,
                         budget,
                     )?
                     else {
                         continue;
                     };
-                    used.insert(support[0]);
+                    starts.remove(&linked[0]);
+                    let mut support = linked.iter().map(|key| key.1).collect::<Vec<_>>();
                     support.sort_unstable();
                     support.dedup();
                     completed.push(Completed {

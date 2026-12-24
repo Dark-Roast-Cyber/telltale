@@ -254,3 +254,37 @@ fn later_results_of_an_earlier_call_are_not_searched_for_every_end() {
     let steps = [100, 200, 400].map(steps_of);
     assert!(steps[2] <= 8 * 2 * 400, "{steps:?}");
 }
+
+/// A start that completed a link is not looked at again for the next one.
+#[test]
+fn used_starts_are_not_searched_for_every_end() {
+    use telltale_rules::{ModifierLink, ModifierLinkOrder};
+    let modifier = telltale_rules::RuleV1CompatibilityModifier {
+        when_all_categories: vec!["a".to_owned(), "b".to_owned()],
+        when_all_rule_ids: Vec::new(),
+        ..random_modifier(&mut Numbers(1))
+    };
+    for order in [ModifierLinkOrder::Declared, ModifierLinkOrder::Any] {
+        let steps_of = |count: usize| {
+            let link = ModifierLink {
+                calls: 4,
+                order,
+                minutes: Some(3),
+            };
+            let mut index = super::super::Steps::default();
+            for at in 0..2 * count {
+                let names = BTreeSet::from([["a", "b"][at / count].to_owned()]);
+                let time = Some(time::OffsetDateTime::UNIX_EPOCH);
+                index.insert((0, at), time, &BTreeSet::new(), &names);
+            }
+            let before = STEPS.get();
+            let budget = &mut RetentionBudget::new();
+            let links =
+                super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+            assert_eq!(links.unwrap().len(), count);
+            STEPS.get() - before
+        };
+        let steps = [1_000, 2_000, 4_000].map(steps_of);
+        assert!(steps[2] <= 8 * 2 * 4_000, "{order:?} {steps:?}");
+    }
+}

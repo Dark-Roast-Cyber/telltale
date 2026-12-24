@@ -528,7 +528,7 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
             minutes: (numbers.below(2) == 0).then_some(3),
         };
         let (mut index, mut walk) = (super::Steps::default(), reference::Steps::new());
-        let mut used = BTreeSet::new();
+        let (mut used, mut starts) = (BTreeSet::new(), BTreeSet::new());
         let budget = &mut RetentionBudget::new();
         let work = &mut super::SearchWork::default();
         for observation in 0..numbers.below(24) {
@@ -541,10 +541,16 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
                 categories: numbers.some(&["a", "b", "c"], 2),
             };
             index.insert(key, step.time, &step.ids, &step.categories);
+            if super::starts(&modifier, &step.ids, &step.categories) {
+                starts.insert(key);
+            }
             walk.insert(key, step);
             let first = |at| !used.contains(&at);
-            let linked = super::support(&modifier, &link, &index, key, first, work, budget);
-            let linked = linked.unwrap();
+            let linked = super::support(&modifier, &link, &index, key, &starts, work, budget);
+            let linked = linked.unwrap().map(|linked| {
+                starts.remove(&linked[0]);
+                linked.into_iter().map(|key| key.1).collect::<Vec<_>>()
+            });
             let expected =
                 reference::support(&modifier, &link, &walk, key, first, &mut usize::MAX.clone());
             assert_eq!(

@@ -130,10 +130,10 @@ impl EvaluationWorkBudget {
     /// counts what it left out ([`CanonicalSourceEvaluation::omissions`]).
     ///
     /// A source that needs more than its work allowance also shows less, and
-    /// may use as much again to score every observation, and up to a quarter
-    /// each to evaluate and to project what it reports. One that needs still
-    /// more is scored as far as that goes, and one observation cannot take what
-    /// the others need:
+    /// may use as much again to score every observation, and up to a quarter to
+    /// read again what it reports. Projecting that is bounded by what the source
+    /// retained. One that needs still more is scored as far as that goes, and one
+    /// observation cannot take what the others need:
     /// [`CanonicalSourceEvaluation::unevaluated`] names the observations left.
     pub fn limiting_output(mut self) -> Self {
         self.limits_output = true;
@@ -388,6 +388,15 @@ impl RetentionBudget {
     pub(crate) fn recount(&mut self, retained: Retained) {
         (self.items, self.bytes) = (retained.items, retained.bytes);
         self.whole = retained.whole;
+    }
+
+    /// Runs `work` as if it had retained nothing, nor passed a bound with it.
+    pub(crate) fn unretained<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let before = (self.retained(), self.limited);
+        let result = work(self);
+        self.recount(before.0);
+        self.limited = before.1;
+        result
     }
 
     /// Whether another action record keeps its excerpts and context.
@@ -700,7 +709,8 @@ pub enum VisibilityLimit {
     /// scored from all of its observations that were evaluated.
     ActionRecordsOmitted,
     /// More process chains matched than the source reports events of. All were
-    /// evaluated, and every session keeps the most severe
+    /// evaluated, and every session keeps the most severe, unless the source ran
+    /// out of work and its call costs more to read again than its share
     /// ([`OutputOmissions::process_events`]).
     ProcessEventsOmitted,
 }
@@ -892,6 +902,12 @@ pub struct SessionsById<'a>(BTreeMap<(u8, &'a str), &'a CanonicalSessionEvaluati
 impl<'a> SessionsById<'a> {
     pub fn get(&self, id: &CorrelationId) -> Option<&'a CanonicalSessionEvaluation> {
         self.0.get(&super::event3::correlation_key(id)).copied()
+    }
+
+    /// Whether a session has the same ID as written, from the other origin.
+    pub fn collides(&self, id: &CorrelationId) -> bool {
+        let (origin, value) = super::event3::correlation_key(id);
+        self.0.contains_key(&(1 - origin, value))
     }
 }
 
@@ -1411,7 +1427,16 @@ fn read_rest<'a>(
     // As much again is kept to build their records.
     let mut left = 2 * selected.iter().map(BTreeSet::len).sum::<usize>();
     let (mut unread, mut not_read) = (0, 0);
-    for ((session, (observations, actions)), selected) in rest.iter_mut().zip(&selected) {
+    // The IDs of all calls are read first, beside the shares of the selected ones:
+    // a small part of the work per byte that is kept for reporting.
+    let positions = rest
+        .iter()
+        .map(|(_, (observations, _))| {
+            budget.reporting(1, 1, |budget| evaluator.positions(observations, budget))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let rest = rest.iter_mut().zip(positions);
+    for (((session, (observations, actions)), positions), selected) in rest.zip(&selected) {
         let missed = session.rules.occurrences(None).split_off(&actions.read);
         not_read += observations.len() - actions.read;
         // What contributes most comes first, as the work may not reach it in the
@@ -1423,9 +1448,10 @@ fn read_rest<'a>(
         let parts = selected.len();
         let mut read = Vec::new();
         for (part, wanted) in [(ahead, &best), (true, selected)] {
-            if part {
+            if let (true, Some(positions)) = (part, &positions) {
                 let found =
                     budget.reporting(parts, left + usize::from(ahead) * parts, |budget| {
+                        let wanted = super::actions::Selected(wanted, positions);
                         evaluator.evaluate(observations, Some(wanted), budget, tokens)
                     })?;
                 read.extend(found.map(|found| (wanted, found)));
