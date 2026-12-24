@@ -541,3 +541,35 @@ fn a_correlation_of_the_same_calls_is_reported_once() {
     let (_, projected) = run_with(&rules, &config, &observations, false, &budget(|_| ())).unwrap();
     assert_eq!(process_events(&projected).len(), 3);
 }
+
+/// Equal matches of one call are held a few times only, but none that a sequence
+/// needs: here the second step comes after more of its kind than are held.
+#[test]
+fn equal_matches_of_a_call_hide_no_sequence() {
+    let rules = pack(
+        &[
+            ("hostname", NOTHING),
+            ("whoami", NOTHING),
+            ("ipconfig", NOTHING),
+        ],
+        Some(("medium", 45)),
+    );
+    let config = ProcessChainConfig::default();
+    for text in [
+        "whoami; whoami; whoami; hostname; whoami",
+        "hostname; whoami; hostname",
+        "ipconfig; ipconfig; ipconfig; ipconfig; hostname; ipconfig; whoami",
+    ] {
+        // The source has passed its bounds when the last session is read.
+        let mut observations = session_with_a_sequence("a");
+        observations.push(call("z", 0, text));
+        let (_, projected) = run_with(&rules, &config, &observations, false, &keeping(40)).unwrap();
+        assert!(projected.omissions.process_events > 0);
+        let shown = process_events(&projected);
+        let last = shown.into_iter().filter(|event| event.session_id == "z");
+        assert!(
+            rule_names(&last.collect::<Vec<_>>()).contains("correlation.synthetic"),
+            "{text}"
+        );
+    }
+}
