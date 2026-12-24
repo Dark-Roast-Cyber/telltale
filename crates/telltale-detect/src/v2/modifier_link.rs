@@ -106,7 +106,8 @@ impl<'a> Sequence<'a> {
     }
 
     /// Adds an observation and gives the link it completes: each requirement
-    /// takes the latest observation before the next one's.
+    /// takes the latest observation before the next one's. One that meets no
+    /// requirement costs nothing, and each is dropped once.
     pub(super) fn complete(
         &mut self,
         index: usize,
@@ -118,15 +119,10 @@ impl<'a> Sequence<'a> {
     ) -> Result<Option<Vec<usize>>, ProcessingError> {
         let mut meets_last = false;
         for ((category, name), steps) in self.requirements.iter().zip(&mut self.steps) {
-            work.step(budget)?;
-            while let Some(first) = steps.first_entry()
-                && time - *first.get() > self.window
-            {
-                work.step(budget)?;
-                first.remove();
-            }
             meets_last = if *category { categories } else { ids }.contains(*name);
             if meets_last {
+                work.step(budget)?;
+                leave_window(steps, time - self.window, work, budget)?;
                 steps.insert(index, time);
             }
         }
@@ -134,8 +130,10 @@ impl<'a> Sequence<'a> {
             return Ok(None);
         }
         let mut support = vec![index];
-        for steps in self.steps[..self.requirements.len() - 1].iter().rev() {
+        let before_last = self.requirements.len() - 1;
+        for steps in self.steps[..before_last].iter_mut().rev() {
             work.step(budget)?;
+            leave_window(steps, time - self.window, work, budget)?;
             let before = support[support.len() - 1];
             let Some((step, _)) = steps.range(..before).next_back() else {
                 return Ok(None);
@@ -146,6 +144,20 @@ impl<'a> Sequence<'a> {
         self.steps[0].remove(&support[0]);
         Ok(Some(support))
     }
+}
+
+/// Drops the steps before `start`.
+fn leave_window(
+    steps: &mut BTreeMap<usize, OffsetDateTime>,
+    start: OffsetDateTime,
+    work: &mut SearchWork,
+    budget: &mut RetentionBudget,
+) -> Result<(), ProcessingError> {
+    while let Some(first) = steps.first_entry().filter(|step| *step.get() < start) {
+        work.step(budget)?;
+        first.remove();
+    }
+    Ok(())
 }
 
 /// The tool-call position of each observation. A call and its result share a
