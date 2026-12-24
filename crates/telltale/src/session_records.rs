@@ -782,15 +782,11 @@ fn result_text(result: &JsonValue) -> Result<String, PipelineError> {
     for block in blocks {
         if block.content_block_text().is_none() {
             texts.push(json_text(block)?);
-        } else if let JsonValue::Object(members) = block {
-            let mut rest = members.clone();
-            rest.remove("text");
-            if let Some(JsonValue::Object(resource)) = rest.get_mut("resource") {
-                resource.remove("text");
-            }
-            if rest.len() > 1 {
-                texts.push(json_text(&JsonValue::Object(rest))?);
-            }
+            continue;
+        }
+        let rest = block.without_content_block_text();
+        if matches!(&rest, JsonValue::Object(members) if members.len() > 1) {
+            texts.push(json_text(&rest)?);
         }
     }
     Ok(texts.join("\n"))

@@ -118,6 +118,19 @@ fn small_text_beside_oversized_blocks_is_found() {
     check(&cases, |_, (found, _)| found);
 }
 
+/// The name of a linked resource is what a model sees of it.
+#[test]
+fn the_name_of_a_linked_resource_is_read() {
+    let link = json!({"type": "resource_link", "uri": "synthetic:a", "name": HIDDEN});
+    check(
+        &[
+            ("alone", json!([link.clone()])),
+            ("beside a text", json!([text_block("clean"), link])),
+        ],
+        |_, read| read == (true, false),
+    );
+}
+
 /// Where the text cannot be read, the result is partial and never clean.
 #[test]
 fn text_that_is_not_read_is_never_a_clean_result() {
@@ -171,6 +184,21 @@ fn text_that_is_not_read_is_never_a_clean_result() {
             (
                 "text object",
                 beside(json!({"type": "text", "text": {"text": HIDDEN}})),
+            ),
+            (
+                "text with a resource",
+                beside(json!({"type": "text", "text": "clean", "resource": {"text": HIDDEN}})),
+            ),
+            (
+                "resource with a text",
+                beside(json!({"type": "resource", "resource": {"text": "clean"}, "text": HIDDEN})),
+            ),
+            (
+                "resource link with a name",
+                beside(
+                    json!({"type": "resource_link", "uri": "synthetic:a", "name": "a",
+                    "description": HIDDEN}),
+                ),
             ),
             (
                 "text elsewhere",
@@ -230,6 +258,30 @@ fn text_that_is_not_read_is_never_a_clean_result() {
         |_, (found, partial)| found || partial,
     );
 }
+/// A session record shows what a block holds in each place for text.
+#[test]
+fn a_record_shows_every_text_of_a_block() {
+    let blocks = [
+        json!({"type": "text", "text": "first-text", "resource": {"text": "second-text"}}),
+        json!({"type": "resource", "resource": {"text": "first-text"}, "text": "second-text"}),
+        json!({"type": "resource_link", "uri": "synthetic:a", "name": "first-text",
+            "text": "second-text"}),
+    ];
+    for block in blocks {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, source) = sources(directory.path(), &json!([block])).remove(0);
+        let mut options = telltale_core::SessionRecordOptions::default();
+        options.content = telltale_core::SessionRecordContent::all();
+        options.text = telltale_core::SessionRecordText::Full;
+        options.session_id = Some(SESSION.to_owned());
+        let page = telltale_core::read_session_records(&source, &options).unwrap();
+        let text = page.records()[0].text();
+        for part in ["first-text", "second-text"] {
+            assert_eq!(text.matches(part).count(), 1, "{block}: {text}");
+        }
+    }
+}
+
 /// Structured output is not read as text, whatever it holds.
 #[test]
 fn structured_output_is_never_a_clean_result() {
