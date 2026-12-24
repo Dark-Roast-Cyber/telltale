@@ -69,9 +69,9 @@
 - Fixed, sources: one value that its harness would never write no longer makes a
   whole session file or store unreadable, for any client. This covers call IDs,
   tool names, session and entry IDs, agents, models and providers. The value is
-  left out, and the rest of the record and every other record are scanned. Such a
-  session is reported under `unusable-session-` and a hash of its ID. Each record
-  is listed in `source_processing.quarantined_units` with a new code, and the
+  left out, and the rest of the record and every other record are scanned. A
+  record under such a session ID is reported in a session of its own name, a hash
+  of that ID. Each record is listed in `source_processing.quarantined_units` with a new code, and the
   source is partial. `scan --once --fail-on-source-errors` still exits with
   status 3 for such a source, with the new warning `damaged_records_observed`. A
   source of which no record can be read still fails. New detections can appear.

@@ -1699,6 +1699,8 @@ struct SourceProcessingAccounting {
     quarantined_unit_count: usize,
     /// Whether some of them were not evaluated for want of capacity.
     evaluation_capacity_exceeded: bool,
+    /// Whether some of them are damage, see [`QuarantinedUnit::is_damage`].
+    damage_observed: bool,
     /// Whether a source is reported without its activity and MCP usage events.
     activity_omitted: bool,
     /// Tool requests whose name no source tool table lists and that are not
@@ -1835,6 +1837,7 @@ fn source_processing_accounting(
         }
         for (source_id, unit) in &result.quarantined {
             accounting.quarantined_unit_count += 1;
+            accounting.damage_observed |= unit.is_damage();
             accounting.evaluation_capacity_exceeded |=
                 unit.code == telltale_core::canonical_runtime::EVALUATION_CAPACITY_EXCEEDED;
             if accounting.quarantined_units.len() < MAX_REPORTED_QUARANTINED_UNITS {
@@ -2558,6 +2561,13 @@ fn diagnostic_warnings(
     if source_processing.parse_error_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.damage_observed {
+        warnings.push(diagnostic_warning(
+            "damaged_records_observed",
             "observed_failure",
             "source_processing",
         ));

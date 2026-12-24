@@ -257,8 +257,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   leaves out: of more than 4,096, the ones written last are evaluated.
   A record with a value its harness never writes is listed here too, but it is
   evaluated without that value. Its `code` names the first one:
-  `unusable_session_id` (the record is reported under `unusable-session-` and a
-  hash of the stated id, apart from every other session), `unusable_call_id`
+  `unusable_session_id` (its session is named `unusable-session-` and a hash of
+  the stated id, apart from every other session; events show that name as
+  `[session:<hash>]`), `unusable_call_id`
   (the call and its result are not linked), `unusable_tool_name`,
   `unusable_record_id`, or `unusable_session_metadata` (an agent, model or
   provider). These records also cause the warning `damaged_records_observed`. A
