@@ -47,8 +47,9 @@
   `evaluation_capacity_exceeded`. Any unit with that code, an OpenCode row
   included, now makes `scan --once --fail-on-source-errors` exit with status 3.
   The scan reports such a source with `canonical_units_quarantined`, again when
-  another session is affected and when the number of units doubles, and gives
-  both counts in the event's evidence.
+  another session is affected and when the number of units reaches the next power
+  of two, and gives both counts in the event's evidence. An OpenCode store that
+  already listed such rows is reported once more after the upgrade.
   `omissions().unread_observations` counts what was not read for actions, which
   makes the coverage of a detailed scan partial. Scanning a source that runs out
   can take about twice as long. With tokenization on, a source whose tokenizing
