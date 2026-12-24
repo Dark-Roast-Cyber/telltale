@@ -1461,7 +1461,8 @@ pub(crate) fn acquire_opencode_read(
                 .map_or(MAX_CANONICAL_RETAINED_BYTES, |bytes| {
                     bytes.min(MAX_CANONICAL_RETAINED_BYTES)
                 });
-            let mut projector = SessionMessageProjector::new(&options.observed_at);
+            let mut projector = SessionMessageProjector::new(&options.observed_at)
+                .of_format(extraction.unknown_format);
             let mut window = Vec::new();
             let mut retained = 0usize;
             let mut cut = false;

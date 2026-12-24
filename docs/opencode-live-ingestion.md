@@ -107,8 +107,9 @@ change to an older part, without an update of its message, is not noticed. A
 part that names another session than its message never moves the cursor.
 
 Nothing a message holds is dropped silently. An entry with a value that cannot
-be kept (`unbounded_value`, `invalid_body` or `invalid_tool_input` below) is left out alone, wherever it is stored. In a message with parts, so is
-an entry that cannot be read. The message is listed in
+be kept (`unbounded_value`, `invalid_body` or `invalid_tool_input` below) is left
+out alone, wherever it is stored, and so is an entry that cannot be read. The
+message is listed in
 `source_processing.quarantined_units` with the reason, which marks the source as
 partial:
 
@@ -125,6 +126,12 @@ partial:
 | `orphaned_native_part` | Its message is not in the store. The unit names that message and has position 0. |
 | `orphaned_native_parts_not_named` | More messages like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
 | `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call or text whose fields cannot be read. |
+
+In a message without parts, an entry that cannot be read is listed as
+`unusable_content`. A message is listed as `unreadable_record` when its content
+is no array, its user text no text, or its shell command or status malformed.
+These two codes and `invalid_tool_input` are reported as a failure, like a
+[damaged row](#damaged-rows).
 
 A call without a usable ID or name, or with argument names that are one once
 Unicode-normalized, is evaluated without that, in parts and inline alike. It is
@@ -189,14 +196,15 @@ lists what it finds there each time. An older row that loses its time later is
 not noticed.
 
 Rows in a format this release does not know must not pass as damage. A scan
-fails, and the cursor stays, when it can read none of the rows it selects and
-none of the ten stored last, or when none of those ten has a time. The next
+fails, and the cursor stays, when it can read nothing of the rows it selects and
+nothing of the ten stored last, or when none of those ten has a time. The next
 readable row that is stored ends that. An unknown message `type` always fails
 the scan.
 
 One case is not told apart: when a scan reads rows of a new, unreadable format
 together with rows it can read, as the first scan after an OpenCode update can,
-the new rows are listed as `invalid_native_row` and the cursor passes them. A
+the new rows are listed as `invalid_native_row`, `unreadable_record` or
+`unusable_content` and the cursor passes them. A
 later scan fails once it selects no readable row and finds none among the ten
 stored last. After updating Telltale to a release that knows the format, run
 `telltale scan --once --history all` to evaluate the passed rows.

@@ -116,17 +116,18 @@ fn oversized_rows_are_quarantined_without_blinding_the_source() {
     assert_eq!(counts.contributions.tool_calls.get("shell"), Some(&1));
     assert!(counts.contributions.network_hosts.is_empty());
 
-    // Integrity failures are not size failures.
+    // A message of another shape is damage, and hides nothing either.
     store.message(
         "msg_bad",
         4,
         T0 + 4,
         json!({"type": "assistant", "content": "not an array"}),
     );
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "invalid_assistant_content"
-    );
+    let damaged = store.acquire_default();
+    assert_eq!(shape(&damaged), shape(&batch));
+    let units = damaged.quarantined.iter();
+    let codes = units.map(|unit| (unit.code, unit.is_damage()));
+    assert_eq!(codes.collect::<Vec<_>>(), [("unreadable_record", true)]);
 }
 
 /// OpenCode stores the tool name a model requested, even one the canonical
@@ -164,9 +165,8 @@ fn an_unrepresentable_tool_name_is_left_out_of_its_call() {
     assert_eq!(ids, ["msg_after", "msg_odd"].map(str::to_owned).into());
 }
 
-/// A tool input of a type OpenCode does not write is one call's own fault: its
-/// row is quarantined and the rest is read. The same row with a malformed state
-/// still fails the source.
+/// A tool input or state of a type OpenCode does not write is one call's own
+/// fault: the call is left out and the rest is read.
 #[test]
 fn a_tool_input_of_a_wrong_type_is_quarantined() {
     for input in [json!("text"), json!(5), json!([1]), Value::Null] {
@@ -187,10 +187,14 @@ fn a_tool_input_of_a_wrong_type_is_quarantined() {
         state["status"] = json!(5);
         let entry = tool_entry("call_bad", None, state, created);
         store.message("msg_worse", 3, T0 + 3, assistant(json!([entry]), T0));
+        let batch = store.acquire_default();
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
         assert_eq!(
-            mapping_code(store.acquire_default_error()),
-            "invalid_tool_state"
+            codes.collect::<Vec<_>>(),
+            ["invalid_tool_input", "unusable_content"]
         );
+        assert!(batch.quarantined.iter().all(|unit| unit.is_damage()));
+        assert_eq!(batch.observations.len(), 1);
     }
 }
 

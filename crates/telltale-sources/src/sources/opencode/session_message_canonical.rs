@@ -29,7 +29,9 @@ use super::session_message::{
     OpenCodeSessionMessageBody, OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus,
     OpenCodeToolStatus, SHELL_TOOL_NAME,
 };
-use crate::acquisition::containment::{INVALID_TOOL_INPUT, UNUSABLE_SESSION_METADATA};
+use crate::acquisition::containment::{
+    INVALID_TOOL_INPUT, UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_SESSION_METADATA,
+};
 use crate::acquisition::{CanonicalError, INVALID_NATIVE_ROW, mapping};
 use crate::sources::tool_correlation;
 
@@ -39,10 +41,10 @@ const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 
 /// Something of a row that is not among its observations: a value over a
 /// canonical size bound, or one that cannot be represented, is left out with
-/// its entry and nothing else. A row that is not what this adapter knows
-/// (malformed or unknown variants) fails the source, unless its columns are
-/// damaged, which leaves out the row; an entry like that is left out as well
-/// when the message has parts, which are rows of their own.
+/// its entry and nothing else. So is an entry that is not what this adapter
+/// knows (malformed or of an unknown variant), and the text of a message or a
+/// shell row like that. A message of an unknown type fails the source, and so
+/// does everything else that cannot be read in a store of an unknown format.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LeftOut {
     /// The entry, or `u32::MAX` for one without a place.
@@ -91,6 +93,8 @@ pub(crate) fn left_out_kinds(
 pub(crate) struct SessionMessageProjector<'a> {
     identities: BTreeSet<&'a str>,
     observed_at: &'a ObservedAt,
+    /// Nothing the store holds last can be read: what cannot is not left out.
+    unknown_format: bool,
 }
 
 impl<'a> SessionMessageProjector<'a> {
@@ -98,6 +102,14 @@ impl<'a> SessionMessageProjector<'a> {
         Self {
             identities: BTreeSet::new(),
             observed_at,
+            unknown_format: false,
+        }
+    }
+
+    pub(crate) fn of_format(self, unknown_format: bool) -> Self {
+        Self {
+            unknown_format,
+            ..self
         }
     }
 
@@ -117,6 +129,7 @@ impl<'a> SessionMessageProjector<'a> {
             id,
             session: &record.session_id,
             observed_at: self.observed_at,
+            unknown_format: self.unknown_format,
         };
         let mut observations = Vec::new();
         let mut left_out = Vec::new();
@@ -124,22 +137,25 @@ impl<'a> SessionMessageProjector<'a> {
             OpenCodeSessionMessageBody::User { text } => {
                 let result =
                     context.message(MessageRole::User, text.as_deref(), 0, &mut observations);
-                context.admit(result, 0, 0, &mut observations, &mut left_out)?;
+                context.whole(result, &mut observations, &mut left_out)?;
             }
-            OpenCodeSessionMessageBody::Assistant { content } => {
-                let content = content.as_deref().ok_or_else(|| {
-                    mapping(
-                        "invalid_assistant_content",
-                        "OpenCode assistant content is not an array",
-                    )
-                })?;
+            OpenCodeSessionMessageBody::Assistant { content: None } => {
+                let error = mapping(
+                    "invalid_assistant_content",
+                    "OpenCode assistant content is not an array",
+                );
+                context.whole(Err(error), &mut observations, &mut left_out)?;
+            }
+            OpenCodeSessionMessageBody::Assistant {
+                content: Some(content),
+            } => {
                 for entry in content {
                     context.entry(entry, &mut observations, &mut left_out)?;
                 }
             }
             OpenCodeSessionMessageBody::Shell(shell) => {
                 let result = context.shell(shell, &mut observations);
-                context.admit(result, 0, 0, &mut observations, &mut left_out)?;
+                context.whole(result, &mut observations, &mut left_out)?;
             }
             OpenCodeSessionMessageBody::Auxiliary(_) => {}
             OpenCodeSessionMessageBody::Oversized(_) => {
@@ -187,9 +203,27 @@ struct Context<'a> {
     id: &'a str,
     session: &'a str,
     observed_at: &'a ObservedAt,
+    unknown_format: bool,
 }
 
 impl Context<'_> {
+    /// Admits what a row says as a whole. A row that cannot be read is damage.
+    fn whole(
+        &self,
+        result: Result<(), CanonicalError>,
+        observations: &mut Vec<CanonicalObservationV2>,
+        left_out: &mut Vec<LeftOut>,
+    ) -> Result<(), CanonicalError> {
+        match self.admit(result, 0, 0, observations, left_out) {
+            Err(_) if !self.unknown_format => {
+                observations.clear();
+                left_out.push(LeftOut::whole(UNREADABLE_RECORD));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     /// Leaves an entry out alone when its values cannot be mapped, with the
     /// observations after the first `mapped`, which are its own.
     fn admit(
@@ -247,6 +281,15 @@ impl Context<'_> {
             Err(error) if self.record.split => {
                 observations.truncate(mapped);
                 left_out.push(LeftOut::new(entry.child, &error));
+                Ok(())
+            }
+            Err(_) if !self.unknown_format => {
+                observations.truncate(mapped);
+                left_out.push(LeftOut {
+                    child: entry.child,
+                    code: UNUSABLE_CONTENT,
+                    bound: None,
+                });
                 Ok(())
             }
             result => result,

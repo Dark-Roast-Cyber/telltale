@@ -82,12 +82,16 @@ fn adaptive_windows_keep_the_first_timestamp_group_within_hard_limits() {
             }
         );
     }
-    store.connection.execute(
-        "UPDATE session_message SET data = '{\"content\":\"not an array\"}', type = 'assistant' WHERE id = 'msg_2'", [],
-    ).unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE session_message SET type = 'future-variant' WHERE id = 'msg_2'",
+            [],
+        )
+        .unwrap();
     assert_eq!(
         mapping_code(store.acquire(bounds).err().unwrap()),
-        "invalid_assistant_content"
+        "unknown_message_variant"
     );
     let large = Store::v2();
     for seq in 1..=140 {

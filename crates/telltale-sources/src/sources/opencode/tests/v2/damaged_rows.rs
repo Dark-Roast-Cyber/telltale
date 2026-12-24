@@ -520,6 +520,69 @@ fn a_store_whose_last_rows_all_lack_a_time_fails() {
     }
 }
 
+/// What cannot be read of a message costs that alone, wherever it is in it.
+#[test]
+fn a_malformed_entry_or_text_hides_nothing_beside_it() {
+    let shell = |status: Value| json!({"type": "shell", "shellID": "sh", "command": "ls", "status": status});
+    let with = |entry: Value| {
+        let good = tool_entry(
+            "call_good",
+            None,
+            json!({"status": "running", "input": {"command": "ls"}}),
+            json!({"created": T0}),
+        );
+        assistant(json!([entry, good]), T0)
+    };
+    for (data, code, left) in [
+        (with(json!({"type": "future"})), "unusable_content", 1),
+        (
+            with(json!({"type": "text", "text": 5})),
+            "unusable_content",
+            1,
+        ),
+        (
+            with(json!({"type": "tool", "id": "c", "name": "bash", "state": 5})),
+            "unusable_content",
+            1,
+        ),
+        (with(json!("text")), "unusable_content", 1),
+        (
+            json!({"type": "assistant", "content": 5}),
+            "unreadable_record",
+            0,
+        ),
+        (
+            json!({"type": "user", "text": [SECRET]}),
+            "unreadable_record",
+            0,
+        ),
+        (shell(json!(5)), "unreadable_record", 0),
+        (shell(json!("future")), "unreadable_record", 0),
+    ] {
+        let store = store();
+        let before = read(&store, None).unwrap().observations.len();
+        store.message("msg_odd", 90, T0 + 4 * HOUR, data.clone());
+        let batch = read(&store, None).unwrap();
+        assert_eq!(unit(&batch), ("msg_odd".to_owned(), code), "{data}");
+        assert!(batch.quarantined[0].is_damage() && batch.quarantined[0].is_unread());
+        assert_eq!(batch.observations.len(), before + left, "{data}");
+        assert_eq!(batch.progress.high_water(), Some(T0 + 4 * HOUR));
+        assert!(!format!("{:?}", batch.quarantined).contains(SECRET));
+
+        // When every one of the rows stored last is like it, it is a format.
+        for seq in 100..110 {
+            store.message(
+                &format!("msg_{seq}"),
+                seq,
+                T0 + 20 * HOUR + seq,
+                data.clone(),
+            );
+        }
+        let failed = read(&store, Some(T0 + 20 * HOUR));
+        assert_eq!(failed.is_err(), left == 0, "{data}");
+    }
+}
+
 /// A type this release does not know is a format, not damage.
 #[test]
 fn an_unknown_message_type_still_fails_the_store() {

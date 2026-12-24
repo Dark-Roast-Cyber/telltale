@@ -36,7 +36,8 @@
   read takes.
 - Fixed, sources: one text or tool call that cannot be kept in an OpenCode
   message, such as a tool name with a line break or a text over the size bound,
-  no longer hides the other calls of the message. It is listed in
+  no longer hides the other calls of the message, nor does an entry or message
+  that cannot be read stop the store. It is listed in
   `source_processing.quarantined_units` by itself.
 - Fixed, sources: one damaged row no longer stops an OpenCode store. The other
   messages are scanned, and the damaged one is listed in

@@ -412,6 +412,8 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) ordered_sessions: BTreeSet<String>,
     /// Of those, the ones whose transcript read does not reach them.
     pub(crate) unfound_sessions: BTreeSet<String>,
+    /// None of the rows selected, nor of those stored last, can be read.
+    pub(crate) unknown_format: bool,
     /// See [`equal_sessions`].
     pub(crate) equal_sessions: BTreeSet<String>,
 }
@@ -585,6 +587,18 @@ impl OpenCodeToolStatus {
             Self::Streaming => 1,
             Self::Running => 2,
             Self::Completed | Self::Error => 3,
+        }
+    }
+}
+
+impl OpenCodeAssistantContent {
+    /// Whether the entry is of a form this release knows.
+    fn is_known(&self) -> bool {
+        match self {
+            Self::Text(text) => text.is_some(),
+            Self::Tool(tool) => !tool.malformed && tool.status != OpenCodeToolStatus::Unsupported,
+            Self::Unsupported => false,
+            Self::Reasoning | Self::Unread(_) => true,
         }
     }
 }
@@ -922,7 +936,9 @@ pub(super) fn extract_session_messages(
             None,
         ),
     };
-    if !records.is_empty() && !records.iter().any(is_readable) && !last_rows_readable(conn)? {
+    let unknown_format =
+        !records.is_empty() && !records.iter().any(is_readable) && !last_rows_readable(conn)?;
+    if unknown_format && records.iter().all(is_damaged) {
         return Err(invalid_message());
     }
     Ok(OpenCodeSessionMessageExtraction {
@@ -932,6 +948,7 @@ pub(super) fn extract_session_messages(
         notices,
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
+        unknown_format,
         equal_sessions: equal_sessions(conn, &records)?,
         records,
     })
@@ -993,8 +1010,30 @@ fn equal_sessions(
 /// every new row in one format, so damage would have to hit all of these.
 const FORMAT_ROWS: i64 = 10;
 
+fn is_damaged(record: &OpenCodeSessionMessageRecord) -> bool {
+    matches!(record.body, OpenCodeSessionMessageBody::Damaged(_))
+}
+
+/// Whether the row is of a format this release knows: some of what it says can
+/// be read, or it says nothing. A message type that is not known fails a scan
+/// by itself, and parts are rows of their own.
 fn is_readable(record: &OpenCodeSessionMessageRecord) -> bool {
-    !matches!(record.body, OpenCodeSessionMessageBody::Damaged(_))
+    match &record.body {
+        OpenCodeSessionMessageBody::Damaged(_) => false,
+        OpenCodeSessionMessageBody::User { text } => text.is_some(),
+        OpenCodeSessionMessageBody::Shell(shell) => {
+            !shell.malformed && shell.status != OpenCodeShellStatus::Unsupported
+        }
+        OpenCodeSessionMessageBody::Assistant { content } => {
+            record.split
+                || content.as_ref().is_some_and(|content| {
+                    content.is_empty() || content.iter().any(|entry| entry.content.is_known())
+                })
+        }
+        OpenCodeSessionMessageBody::Auxiliary(_)
+        | OpenCodeSessionMessageBody::Oversized(_)
+        | OpenCodeSessionMessageBody::Unsupported => true,
+    }
 }
 
 /// Whether a read that found no readable row found damage: one of the rows
@@ -1458,7 +1497,7 @@ fn decode_row(
             RecordKind::AssistantMessage => merge_calls(parts),
             _ => misplaced(parts),
         };
-        if unusable.is_some() || !is_readable(&record) {
+        if unusable.is_some() || is_damaged(&record) {
             record.place = Some(row_place(rowid, &row));
         }
         return record;
