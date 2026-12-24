@@ -242,7 +242,9 @@ fn opencode_relocation_discovery_is_exact_additive_and_root_isolated() {
     scan(None, None, 2);
     scan(Some(std::ffi::OsStr::new("")), None, 2);
     scan(Some(std::ffi::OsStr::new(":memory:")), None, 2);
-    // Explicit roots retain their old exact-file contract, regardless of the variable.
+    // An explicit home finds the same two stores, regardless of the variable.
+    scan(Some(outside.as_os_str()), Some(&home), 2);
+    // Its own data-home location matches the default file only.
     let explicit = root.join("explicit");
     drop(seed_relocated_opencode(
         &explicit.join("opencode/opencode.db"),
@@ -420,7 +422,8 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
 }
 
 /// `--root "$HOME"`, the form the scheduled scans use, reads the store where
-/// OpenCode writes it on every platform, and a commit there wakes watch.
+/// OpenCode writes it on every platform, channel databases included, and a
+/// commit to either wakes watch.
 #[test]
 fn opencode_store_below_an_explicit_home_is_scanned_and_watched() {
     use std::io::BufRead;
@@ -430,10 +433,13 @@ fn opencode_store_below_an_explicit_home_is_scanned_and_watched() {
     let work = root.join("work");
     let store = home.join(".local/share/opencode");
     fs::create_dir_all(&work).unwrap();
-    let writer = seed_relocated_opencode(&store.join("opencode.db"));
-    writer
-        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
-        .unwrap();
+    let writers = ["opencode.db", "opencode-stable.db"].map(|name| {
+        let writer = seed_relocated_opencode(&store.join(name));
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        writer
+    });
 
     // An explicit root ignores every location variable.
     let elsewhere = root.join("elsewhere");
@@ -451,40 +457,43 @@ fn opencode_store_below_an_explicit_home_is_scanned_and_watched() {
     let output = explicit("scan").output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(summary["source_counts"]["opencode.sqlite"], 1, "{summary}");
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 1);
+    assert_eq!(summary["source_counts"]["opencode.sqlite"], 2, "{summary}");
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 2);
 
-    let mut child = explicit("watch")
-        .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let (send, receive) = std::sync::mpsc::channel();
-    let reader = thread::spawn(move || {
-        for line in std::io::BufReader::new(stdout).lines() {
-            if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
-                let _ = send.send(summary);
+    // One watch per store, so each summary covers a single known commit.
+    for writer in &writers {
+        let mut child = explicit("watch")
+            .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                    let _ = send.send(summary);
+                }
             }
+        });
+        let (ready, stderr_lines) = watch_ready_line(&mut child);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ready
+                .recv_timeout(Duration::from_secs(60))
+                .expect("watch must report readiness");
+            append_relocated_opencode(writer, 2);
+            let summary = receive_committed_rows(&receive, 2);
+            assert_eq!(summary["source_processing"]["selected_source_count"], 1);
+        }));
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        let stderr = stderr_lines.join().unwrap().join("\n");
+        if let Err(panic) = result {
+            eprintln!("explicit-home watch status: {status:?}; stderr: {stderr}");
+            std::panic::resume_unwind(panic);
         }
-    });
-    let (ready, stderr_lines) = watch_ready_line(&mut child);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ready
-            .recv_timeout(Duration::from_secs(60))
-            .expect("watch must report readiness");
-        append_relocated_opencode(&writer, 2);
-        let summary = receive_committed_rows(&receive, 2);
-        assert_eq!(summary["source_processing"]["selected_source_count"], 1);
-    }));
-    let _ = child.kill();
-    let status = child.wait().unwrap();
-    reader.join().unwrap();
-    let stderr = stderr_lines.join().unwrap().join("\n");
-    if let Err(panic) = result {
-        eprintln!("explicit-home watch status: {status:?}; stderr: {stderr}");
-        std::panic::resume_unwind(panic);
     }
 }
 

@@ -245,11 +245,13 @@ escaping rules.
   and the original nonrecursive-watch regression. This is not live-host qualification;
   metadata sampling is not a promise to detect writes that deliberately preserve
   all compared metadata.
-- A non-`.` explicit `--root` ignores `OPENCODE_DB` and matches exactly
-  `opencode.db`, so it does not find channel databases. On every platform it
-  looks in `<root>/.local/share/opencode`, in the platform `DataHome` below the
-  root, and in `<root>/opencode`. It follows links there; if two of these
-  locations name one database, it is read once. Fixture
+- A non-`.` explicit `--root` ignores `OPENCODE_DB`. On every platform it
+  looks in `<root>/.local/share/opencode` for `opencode.db` and the channel
+  names above, so `--root "$HOME"` finds the stores the default root finds
+  there. In the platform `DataHome` below the root and in `<root>/opencode` it
+  matches exactly `opencode.db`. It follows a link to any of these directories
+  or to `opencode.db`, not to a channel database; if two of them name one
+  database, it is read once. Fixture
   layout is unchanged. Relocation is additive: the scanner may not share the
   harness's environment, and older default stores remain useful. The variable
   must be available to the **scanner process**; the checked-in system service

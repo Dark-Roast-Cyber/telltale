@@ -87,23 +87,83 @@ fn explicit_home_finds_the_opencode_store_in_scans_bounded_discovery_and_watch()
     let home = temp.path();
     let directory = home.join(".local/share/opencode");
     fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("opencode.db"), b"synthetic metadata only").unwrap();
+    for name in ["opencode.db", "opencode-stable.db"] {
+        fs::write(directory.join(name), b"synthetic metadata only").unwrap();
+    }
 
     let sources = discover_sources(home, supported_clients()).unwrap();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].path, directory.join("opencode.db"));
+    assert_eq!(
+        sources
+            .iter()
+            .map(|source| source.path.clone())
+            .collect::<Vec<_>>(),
+        [
+            directory.join("opencode-stable.db"),
+            directory.join("opencode.db")
+        ]
+    );
     assert_eq!(
         discover_sources_best_effort(home, supported_clients()),
         sources
     );
+    // The default file, the directory, and each of its two entries.
+    let bounded = |limit| {
+        super::super::discover_sources_bounded(home, ClientId::OpenCode, limit, supported_clients())
+    };
+    assert_eq!(bounded(4).unwrap(), sources);
     assert_eq!(
-        super::super::discover_sources_bounded(home, ClientId::OpenCode, 1, supported_clients())
-            .unwrap(),
-        sources
+        bounded(3),
+        Err(super::super::BoundedDiscoveryError::LimitExceeded)
     );
     assert_eq!(
         discover_watch_roots_for_clients(home, &[ClientId::OpenCode], supported_clients()),
-        vec![directory]
+        vec![directory.clone()]
+    );
+
+    // Channel names count in that directory only, and never in fixtures.
+    let data_home = home.join("opencode");
+    fs::create_dir(&data_home).unwrap();
+    for name in ["opencode.db", "opencode-stable.db"] {
+        fs::write(data_home.join(name), b"synthetic metadata only").unwrap();
+    }
+    let paths = |root: &Path| {
+        discover_sources(root, supported_clients())
+            .unwrap()
+            .into_iter()
+            .map(|source| source.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paths(home),
+        [
+            directory.join("opencode-stable.db"),
+            directory.join("opencode.db"),
+            data_home.join("opencode.db"),
+        ]
+    );
+    fs::write(home.join(".telltale-fixtures"), b"").unwrap();
+    assert_eq!(paths(home), [data_home.join("opencode.db")]);
+}
+
+/// A channel store that another location or name links to is read once.
+#[cfg(unix)]
+#[test]
+fn explicit_home_reads_a_linked_channel_store_once() {
+    use std::os::unix::fs::symlink;
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let directory = home.join(".local/share/opencode");
+    fs::create_dir_all(&directory).unwrap();
+    let stable = directory.join("opencode-stable.db");
+    fs::write(&stable, b"synthetic metadata only").unwrap();
+    symlink(&stable, directory.join("opencode.db")).unwrap();
+    symlink(&stable, directory.join("opencode-other.db")).unwrap();
+    symlink(&directory, home.join("opencode")).unwrap();
+    let sources = discover_sources(home, supported_clients()).unwrap();
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(
+        fs::canonicalize(&sources[0].path).unwrap(),
+        fs::canonicalize(&stable).unwrap()
     );
 }
 
@@ -181,17 +241,18 @@ fn windows_opencode_home_discovery_keeps_both_stores_and_watch_roots() {
         super::super::discover_sources_bounded(
             temp.path(),
             ClientId::OpenCode,
-            2,
+            4,
             supported_clients()
         )
         .unwrap(),
         sources
     );
+    // Both files, then the directory searched for channel stores and its entry.
     assert_eq!(
         super::super::discover_sources_bounded(
             temp.path(),
             ClientId::OpenCode,
-            1,
+            3,
             supported_clients()
         ),
         Err(super::super::BoundedDiscoveryError::LimitExceeded)

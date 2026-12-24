@@ -312,6 +312,19 @@ pub fn discover_sources_bounded(
                     &mut sources,
                 )?;
             }
+            if let Some((store, directory)) = explicit_store_directory(root, *source_def, registry)
+            {
+                bounded_paths(
+                    &directory,
+                    &anchors,
+                    client,
+                    *source_def,
+                    &mut remaining,
+                    1,
+                    Some(store),
+                    &mut sources,
+                )?;
+            }
         }
     }
     sources.sort_by(|a, b| (&a.source_id, &a.path).cmp(&(&b.source_id, &b.path)));
@@ -751,15 +764,7 @@ fn discover_source(
                 _ => {}
             }
             sources.extend(
-                walk_files(&directory, 1, context, mode)?
-                    .into_iter()
-                    .filter(|entry| entry.file_type().is_file())
-                    .map(|entry| entry.into_path())
-                    .filter(|path| {
-                        path.file_name()
-                            .is_some_and(|name| name != store.default_file)
-                            && store_file_name(store, path)
-                    })
+                channel_stores(&directory, store, context, mode)?
                     .map(|path| new_source(client, source_def, path)),
             );
         }
@@ -808,7 +813,11 @@ fn discover_source(
                 .map(|path| new_source(client, source_def, path)),
         );
     }
-    if layout::store_files(&source_def).is_some() {
+    if let Some((store, directory)) = explicit_store_directory(root, source_def, registry) {
+        sources.extend(
+            channel_stores(&directory, store, context, mode)?
+                .map(|path| new_source(client, source_def, path)),
+        );
         drop_store_aliases(&mut sources);
     }
     Ok(sources)
@@ -1151,6 +1160,39 @@ pub fn source_search_roots_on(
         }
     }
     roots
+}
+
+/// The harness's own directory below an explicit root, the only one there
+/// searched for channel stores. Fixtures and profiles have none: a profile's
+/// directories are all searched for them (see [`environment_store`]).
+fn explicit_store_directory(
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> Option<(&'static StoreFiles, PathBuf)> {
+    if root.is_profile() || root.is_fixture(registry) {
+        return None;
+    }
+    let store = layout::store_files(&source_def)?;
+    Some((store, store_data_directory(store, root.path(), None)))
+}
+
+/// The channel stores directly in `directory`; links are not followed.
+fn channel_stores<'a>(
+    directory: &Path,
+    store: &'a StoreFiles,
+    context: &DiscoveryContext<'_>,
+    mode: DiscoveryMode,
+) -> Result<impl Iterator<Item = PathBuf> + use<'a>, DiscoveryError> {
+    Ok(walk_files(directory, 1, context, mode)?
+        .into_iter()
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.into_path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name != store.default_file)
+                && store_file_name(store, path)
+        }))
 }
 
 /// Keep the first source of each store file. Ordinary discovery of an explicit

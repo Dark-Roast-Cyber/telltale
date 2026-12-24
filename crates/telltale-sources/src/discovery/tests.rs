@@ -96,7 +96,8 @@ fn a_hooks_state_tree_is_never_discovered_as_a_hook_journal() {
 
 /// With no relocation variable set, `--root "$HOME"` (what the scheduled scans
 /// run) searches what the default root searches, for every source on every
-/// platform. An entry in `INTENDED` is the only accepted difference.
+/// platform. What the default root finds alone is outside this registry: the
+/// MCP configuration of projects below `~/github` and `~/projects`.
 #[test]
 fn an_explicit_home_searches_the_default_locations_on_every_platform() {
     use telltale_discover::clients::PathRoot;
@@ -145,10 +146,10 @@ fn an_explicit_home_searches_the_default_locations_on_every_platform() {
     }
 }
 
-/// The same comparison through real files: one per source, and the only file
-/// the default root finds alone is a channel database.
+/// The same comparison through real files: one per source, and an OpenCode
+/// channel database.
 #[test]
-fn an_explicit_home_finds_the_default_files_except_channel_databases() {
+fn an_explicit_home_finds_the_files_the_default_root_finds() {
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let home = root.path();
     let files = [
@@ -167,14 +168,17 @@ fn an_explicit_home_finds_the_default_files_except_channel_databases() {
         ("qwen.projects", ".qwen/projects/p/chats/a.jsonl"),
         ("opencode.sqlite", ".local/share/opencode/opencode.db"),
         (
+            "opencode.sqlite",
+            ".local/share/opencode/opencode-stable.db",
+        ),
+        (
             "copilot.session_events",
             ".copilot/session-state/a/events.jsonl",
         ),
         ("pi.sessions", ".pi/agent/sessions/p/a.jsonl"),
     ];
-    let channel = home.join(".local/share/opencode/opencode-stable.db");
-    let paths = files.iter().map(|(_, path)| home.join(path));
-    for path in paths.chain([channel.clone()]) {
+    for (_, path) in files {
+        let path = home.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"synthetic metadata only").unwrap();
     }
@@ -200,9 +204,5 @@ fn an_explicit_home_finds_the_default_files_except_channel_databases() {
     assert_eq!(registered, covered, "every source needs a file here");
 
     let default = found(telltale_discover::discovery::ProfileRoots::new(home).into());
-    assert_eq!(
-        default.difference(&explicit).collect::<Vec<_>>(),
-        [&("opencode.sqlite".to_string(), channel)]
-    );
-    assert!(explicit.is_subset(&default));
+    assert_eq!(default, explicit);
 }
