@@ -6,90 +6,66 @@
 
 ## Unreleased
 
+- Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
+  same OpenCode stores in `~/.local/share/opencode` as the default root. On
+  macOS it skipped that directory without a warning; on every platform it
+  skipped channel databases such as `opencode-stable.db`. This applies to
+  `telltale watch` too. The first scan after the upgrade reads the newest 5,000
+  messages of each newly found store, so it can report detections from past
+  sessions once, with their original event times. To inspect older messages, run
+  a [history scan](docs/opencode-live-ingestion.md#native-schemas). For
+  embedding hosts, bounded discovery below an explicit root now counts every
+  entry of that directory, so it can report that its limit was exceeded, and on
+  macOS it fails when that directory is reached through a link.
+- Fixed, CLI: `telltale investigate transcript --root` no longer fails when one
+  discovered source cannot be read and another holds the session. It prints the
+  session and warns on stderr about what it could not read.
+- Fixed, privacy: secrets that only a neighbouring field, list item or line
+  names are now masked in events, evidence, action records, hook output and
+  session transcripts. Nothing masked before becomes readable, and detections do
+  not change. Some forms of secrets still stay readable: the
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
+  recognized and what is not. A finding whose evidence text changes can be
+  reported once more after the upgrade. Records stored earlier can still show
+  such values. A session record whose text changes gets a new `record_key`: a
+  cursor saved on one fails with `session_record_cursor_changed`, and the
+  session has to be read again from its start.
 - Added, embedding: `SessionRecord::injected()` tells which user messages the
   harness wrote itself, such as environment context, project instructions,
   skill text or compaction summaries, and whether the harness marked them
   (`Marked`) or only their text looks like it (`TextForm`). `telltale
   investigate transcript` shows it as `injected`. No message is hidden, and
   detection still reads them.
-- Fixed, sources: long shell commands, patches, file text and agent prompts in
-  Codex, Copilot, OpenClaw and Qwen tool calls are read whole up to 64 KiB, as
-  they are for Claude Code. Before, an argument over 4 KiB was dropped, so rules
-  did not see it and full transcripts showed nothing. New detections can appear
-  on existing sessions. The `record_key` of such a transcript record can change,
-  so a cursor saved on one with its key can report
-  `session_record_cursor_changed`.
-- Fixed, sources: messages of 64 KiB to 256 KiB, such as a pasted log, are now
-  scanned and returned in transcripts for every client. Before, they were left
-  out whole. New detections can appear. In JSONL sessions the ordinals after such
-  a message move up, so a cursor saved past one with its key can report
-  `session_record_cursor_changed`; ordinals in `opencode.sqlite` and
-  `openclaw.sqlite` stay. A cursor saved without a key is not checked. No cursor
-  brings back text an earlier version dropped before it: to recover it, [read
-  the affected sessions again from the
-  start](docs/embedding.md#session-records).
-- Fixed, sources: one oversized message, or one tool argument over 4 KiB, no
-  longer makes a whole Qwen or OpenClaw JSONL session unreadable. The message is
-  left out and counted, the source is reported as partial, and the rest is
-  scanned.
-- Fixed, sources: other arguments, or a long result, no longer push a long
-  command out of a tool call. A command over 48 KiB beside one oversized
-  argument was dropped, so rules did not see it. New detections can appear.
-- Fixed, sources: a tool call with more than 16 oversized arguments, or more
-  than 32 arguments, no longer hides its command, paths and URLs from rules.
-  Before, such a call lost every argument. What the tool itself runs, opens,
-  fetches or writes is kept before other arguments. The call is still reported
-  as partly read, and a full transcript shows the arguments kept. New detections
-  can appear.
+- Fixed, sources: long shell commands, patches, file text, agent prompts and
+  messages, such as a pasted log, are now scanned and returned in transcripts for
+  every client. Before, a long argument of some clients and a long message of any
+  were dropped. A call with many or very large arguments keeps what the tool
+  runs, opens, fetches or writes before the others, and is reported as partly
+  read. New detections can appear on existing sessions.
+- Changed, embedding: with this, the `record_key` of a transcript record that
+  held a long argument can change, and in JSONL sessions the ordinals after a
+  long message move up. A cursor saved on or past one with its key can report
+  `session_record_cursor_changed`; one saved without a key is not checked.
+  Ordinals in `opencode.sqlite` and `openclaw.sqlite` stay. No cursor brings back
+  text an earlier version dropped before it: to recover it, [read the affected
+  sessions again from the start](docs/embedding.md#session-records).
+- Fixed, sources: one oversized message or argument, one argument of an
+  unexpected type, or many different tools and hosts no longer make a whole
+  session unreadable. What cannot be read is left out and counted, the source is
+  reported as partial, and the rest is scanned. What the activity counts cannot
+  hold is left out of them alone and counted in the scan summary as
+  `source_processing.skipped_activity_facts`. Some malformed records still make a
+  session unreadable, which is reported as a failure.
 - Fixed, sources: the time to scan a tool call with tens of thousands of
   oversized or too deeply nested values no longer grows with the square of
   their number.
-- Fixed, sources: a path-like word over 4 KiB in a tool call, such as a line of a
-  minified file, a control character in a URL host, or one other than a line
-  break in a tool name no longer leaves the call out, and a session with more
-  than 4,096 distinct hosts and tool names no longer fails whole. These calls
-  are evaluated. What the activity counts cannot hold is left out of them alone,
-  counted in the scan summary as `source_processing.skipped_activity_facts`, and
-  makes the source partial. New detections can appear. Cases that still make a
-  whole session unreadable include a tool name that is empty or holds a line
-  break, names in a call's arguments or result that differ only in Unicode form,
-  an error flag that is no boolean, a text block without text, and a message role
-  the client's format does not have. Which of them do depends on the client.
-- Fixed, sources: one tool call with an argument of an unexpected type no longer
-  makes a whole session unreadable: `patchText` that is no text, in any client
-  but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
-  out that message alone, with any other tool calls in it, counted with the code
-  `invalid_tool_input`.
-- Fixed, sources: a Codex message that holds a tool call with an argument over
-  4 KiB is no longer left out, and long commands in Codex `exec` calls are read
-  whole.
 - Known limit, privacy: long arguments, results and messages that earlier
   versions dropped for their length are now shown, with the same redaction as
   short text. So a secret in a form that redaction does not recognize, which was
   already readable in short text, can now also appear in long text, in events and
-  in transcripts: `mysql -pVALUE`, `curl -u user:VALUE` or
-  `["DB_PASSWORD", "VALUE"]`, for example. The
-  [privacy model](docs/privacy-model.md) lists the forms that are not recognized.
-  Give a program its password in an environment variable or a password file, not
-  in the command.
-- Fixed, privacy: secrets that only a neighbouring field or argument names are
-  now masked in events, evidence, action records, hook output and session
-  transcripts: the item after a flag in a list (`["--password", "…"]`, also as
-  YAML), the `value` of an object, call or tag whose `name` or `key` names a
-  secret (`{"name": "DB_PASSWORD", "value": "…"}`, in either order, also as
-  YAML), the strings after the first in a list that a secret's name holds, and a
-  password in JSON text nested in several strings. A few values in
-  events and previews stay readable, as before, where a marker has no room or
-  would hide the text beside it. Nothing masked before becomes readable, no
-  other word goes missing, and detections do not change. A finding
-  whose evidence text changes can be reported once more after the upgrade.
-  Records stored earlier can still show such values. A session record whose text
-  changes gets a new `record_key`: a cursor saved on one fails with
-  `session_record_cursor_changed`, and the session has to be read again from its
-  start. The password in `mysql -pVALUE`, `sshpass -p VALUE` and
-  `docker login -p VALUE` stays readable, as before, in the text of a command and
-  in a list: use an environment variable or a password file instead. See the
-  [privacy model](docs/privacy-model.md) for what else is not recognized.
+  in transcripts. The [privacy model](docs/privacy-model.md#2-redacted-excerpt)
+  lists the forms that are recognized and those that are not. Give a program its
+  password in an environment variable or a password file, not in the command.
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
   session files takes less CPU, and long files take less memory. A file is now
   read completely, held in a compact form and mapped one record at a time.

@@ -1,3 +1,4 @@
+mod attacks;
 mod evaluate;
 mod manifest;
 mod process_chain;

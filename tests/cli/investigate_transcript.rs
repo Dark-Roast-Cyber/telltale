@@ -219,6 +219,72 @@ fn transcript_finds_the_session_under_a_root() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// One unreadable store does not hide a session another source holds, with an
+/// explicit root or the default one. It is named on stderr, without its path.
+#[test]
+fn transcript_finds_the_session_beside_an_unreadable_store() {
+    let temp = tempdir().unwrap();
+    let home = temp.path().join("synthetic-home");
+    let session = claude_store(&home);
+    let store = home.join(".local/share/opencode/opencode-old.db");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let retired = temp.path().join("retired.db");
+    rusqlite::Connection::open(&retired)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_updated INTEGER,
+                 data TEXT);
+             CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
+                 time_updated INTEGER, data TEXT);",
+        )
+        .unwrap();
+    let run = |root: &Path, session: &str| {
+        Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("OPENCODE_DB")
+            .current_dir(temp.path())
+            .args(["investigate", "transcript", "--root"])
+            .arg(root)
+            .args(["--session", session])
+            .output()
+            .unwrap()
+    };
+    for (kind, content) in [
+        ("empty", Vec::new()),
+        ("damaged", b"synthetic bytes that are no database".to_vec()),
+        ("older format", fs::read(&retired).unwrap()),
+    ] {
+        fs::write(&store, content).unwrap();
+        for root in [home.as_path(), Path::new(".")] {
+            let output = run(root, "synthetic-cli");
+            let message = stderr(&output);
+            assert!(output.status.success(), "{kind}: {message}");
+            assert_eq!(lines(&output).len(), 4, "{kind}");
+            assert!(message.contains("warning"), "{kind}: {message}");
+            assert!(message.contains("opencode.sqlite"), "{kind}: {message}");
+            assert!(!message.contains("synthetic-home"), "{kind}: path");
+            assert!(!message.contains("opencode-old"), "{kind}: name");
+
+            // Without a match, the store that could not be read is the answer.
+            let output = run(root, "synthetic-absent");
+            assert_eq!(output.status.code(), Some(1), "{kind}");
+            assert!(output.stdout.is_empty(), "{kind}");
+            let message = stderr(&output);
+            assert!(
+                message.contains("investigate transcript failed"),
+                "{kind}: {message}"
+            );
+        }
+    }
+    // Two readable sources that hold the session stay ambiguous.
+    fs::copy(&session, session.with_file_name("copy.jsonl")).unwrap();
+    let output = run(&home, "synthetic-cli");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("several discovered sources"));
+}
+
 /// An id that is not all lowercase is reported as a hash; `--session` takes
 /// both forms.
 #[test]

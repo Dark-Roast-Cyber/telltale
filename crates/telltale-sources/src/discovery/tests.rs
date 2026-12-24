@@ -93,3 +93,116 @@ fn a_hooks_state_tree_is_never_discovered_as_a_hook_journal() {
         assert!(registered.contains(&source.source_id.as_str()));
     }
 }
+
+/// With no relocation variable set, `--root "$HOME"` (what the scheduled scans
+/// run) searches what the default root searches, for every source on every
+/// platform. What the default root finds alone is outside this registry: the
+/// MCP configuration of projects below `~/github` and `~/projects`.
+#[test]
+fn an_explicit_home_searches_the_default_locations_on_every_platform() {
+    use telltale_discover::clients::PathRoot;
+    use telltale_discover::discovery::{HostPlatform, ProfileRoots, source_search_roots_on};
+
+    /// Searched only below an explicit root: it may itself be a data home.
+    const INTENDED: &[(&str, &str)] = &[("opencode.sqlite", "opencode/opencode.db")];
+
+    let home = std::path::Path::new("/synthetic/home");
+    for platform in [
+        HostPlatform::Linux,
+        HostPlatform::Windows,
+        HostPlatform::MacOs,
+    ] {
+        let mut profiles = vec![ProfileRoots::new(home)];
+        if platform == HostPlatform::Windows {
+            // Windows always sets it, to this directory unless redirected.
+            profiles.push(
+                ProfileRoots::new(home).with_setting("LOCALAPPDATA", home.join("AppData/Local")),
+            );
+        }
+        for source in supported_clients().iter().flat_map(|client| client.sources) {
+            assert_ne!(
+                source.root,
+                PathRoot::ProjectLocal,
+                "{}: the default root adds ~/github and ~/projects, an explicit root does not",
+                source.id
+            );
+            let explicit =
+                source_search_roots_on(platform, &home.into(), *source, supported_clients());
+            for profile in &profiles {
+                let mut expected =
+                    source_search_roots_on(platform, &profile.into(), *source, supported_clients());
+                expected.extend(
+                    INTENDED
+                        .iter()
+                        .filter(|(id, _)| *id == source.id)
+                        .map(|(_, path)| home.join(path)),
+                );
+                expected.sort_unstable();
+                let mut explicit = explicit.clone();
+                explicit.sort_unstable();
+                assert_eq!(explicit, expected, "{} on {platform:?}", source.id);
+            }
+        }
+    }
+}
+
+/// The same comparison through real files: one per source, and an OpenCode
+/// channel database.
+#[test]
+fn an_explicit_home_finds_the_files_the_default_root_finds() {
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let home = root.path();
+    let files = [
+        ("codex.sessions", ".codex/sessions/2026/a.jsonl"),
+        (
+            "codex.archived_sessions",
+            ".codex/archived_sessions/a.jsonl",
+        ),
+        ("codex.headless_sessions", ".codex/headless/a.jsonl"),
+        ("claude.projects", ".claude/projects/p/a.jsonl"),
+        ("openclaw.agents", ".openclaw/agents/main/sessions/a.jsonl"),
+        (
+            "openclaw.sqlite",
+            ".openclaw/agents/main/agent/openclaw-agent.sqlite",
+        ),
+        ("qwen.projects", ".qwen/projects/p/chats/a.jsonl"),
+        ("opencode.sqlite", ".local/share/opencode/opencode.db"),
+        (
+            "opencode.sqlite",
+            ".local/share/opencode/opencode-stable.db",
+        ),
+        (
+            "copilot.session_events",
+            ".copilot/session-state/a/events.jsonl",
+        ),
+        ("pi.sessions", ".pi/agent/sessions/p/a.jsonl"),
+    ];
+    for (_, path) in files {
+        let path = home.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"synthetic metadata only").unwrap();
+    }
+    let found = |root: telltale_discover::discovery::DiscoveryRoot| {
+        discovery::discover_sources(root)
+            .unwrap()
+            .into_iter()
+            .map(|source| (source.source_id, source.path))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let explicit = found(home.into());
+    let expected = files
+        .iter()
+        .map(|(id, path)| (id.to_string(), home.join(path)))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(explicit, expected);
+    let covered = expected.iter().map(|(id, _)| id.as_str()).collect();
+    let registered = supported_clients()
+        .iter()
+        .flat_map(|client| client.sources)
+        .map(|source| source.id)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(registered, covered, "every source needs a file here");
+
+    let default = found(telltale_discover::discovery::ProfileRoots::new(home).into());
+    assert_eq!(default, explicit);
+}

@@ -125,6 +125,55 @@ fn hook_journal_quarantines_a_call_over_a_value_bound() {
     }
 }
 
+/// Two session IDs of a journal that are reported alike are known only after its
+/// records were counted, so they are counted again. That too refuses a call with a
+/// fact that cannot be counted, and a journal with too many of them.
+#[test]
+#[cfg(feature = "hook-journal")]
+fn a_hook_journal_counted_again_still_needs_every_fact() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("window.jsonl");
+    let call = |session: &str, name: &str, url: &str| {
+        serde_json::json!({"type":"assistant","sessionId":session,"uuid":name,
+            "timestamp":"2026-11-04T00:00:00.002Z","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":name,"name":name,"input":{"url":url}}]}})
+        .to_string()
+    };
+    let url = "https://h.example.invalid/a";
+    // The same letter as one character and as two.
+    let alike = [
+        call("caf\u{e9}", "one", url),
+        call("cafe\u{301}", "two", url),
+    ];
+    let source = |client: ClientId, id: &str| journal_source(client, id, &path);
+    let journal = source(ClientId::Claude, ClientId::Claude.hook_journal_source_id());
+    let codes = |batch: &super::super::AcquisitionBatch| {
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        codes.collect::<Vec<_>>()
+    };
+
+    let uncountable = call("s", "three", "https://h\u{1}.example.invalid/a");
+    std::fs::write(&path, [&alike[..], &[uncountable]].concat().join("\n")).unwrap();
+    let batch = super::super::acquire_source(&journal, options()).unwrap();
+    assert_eq!(
+        codes(&batch),
+        ["ambiguous_session_identity", "invalid_native_contribution"]
+    );
+    // A session file only leaves the fact out.
+    let session = source(ClientId::Claude, "claude.projects");
+    let batch = super::super::acquire_source(&session, options()).unwrap();
+    assert_eq!(codes(&batch), ["ambiguous_session_identity"]);
+    assert!(batch.skipped_contributions > 0);
+
+    let many = (0..=crate::acquisition::MAX_CONTRIBUTION_KEYS)
+        .map(|index| call("s", &format!("tool-{index}"), url));
+    let many = alike.iter().cloned().chain(many).collect::<Vec<_>>();
+    std::fs::write(&path, many.join("\n")).unwrap();
+    let error = acquisition_error(super::super::acquire_source(&journal, options()));
+    assert_eq!(error, AcquisitionError::ContributionCapacity);
+    assert!(super::super::acquire_source(&session, options()).is_ok());
+}
+
 #[test]
 fn hook_journal_pairs_refuse_other_clients_kinds_and_bounded_reads() {
     let directory = tempdir().unwrap();

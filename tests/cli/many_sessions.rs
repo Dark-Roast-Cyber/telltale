@@ -33,6 +33,10 @@ impl Home {
     }
 
     fn scan(&self, client: &str) -> Scan {
+        self.scan_with_summary(client).0
+    }
+
+    fn scan_with_summary(&self, client: &str) -> (Scan, Value) {
         let log = self.root.join("events.jsonl");
         let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
         let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
@@ -65,11 +69,12 @@ impl Home {
             notices += usize::from(error == "canonical_units_quarantined");
         }
         detections.sort();
-        Scan {
+        let scan = Scan {
             detections,
             notices,
             left_out,
-        }
+        };
+        (scan, summary)
     }
 }
 
@@ -217,6 +222,50 @@ fn what_no_scan_evaluated_is_reported_each_time() {
     append(&file, quiet("d", 4_096 + 8_193));
     assert_eq!(home.scan("claude").notices, 1);
     assert_eq!(home.scan("claude").notices, 0);
+}
+
+/// Activity counts hold a limited number of different tools, hosts and kinds of
+/// path. What they leave out costs no session its detection, whether all of the
+/// sessions are evaluated or some are left out.
+#[test]
+fn more_tools_hosts_and_paths_than_are_counted_cost_no_detection() {
+    for sessions in [4_094, 4_200] {
+        let home = Home::new();
+        let file = home.file(".claude/projects/synthetic/session.jsonl");
+        let early = sessions - 4_094;
+        let mut text = String::new();
+        for at in 0..sessions {
+            let path = ["/etc/hosts", "/tmp/a", "src/a.rs", "/home/u/.ssh/config"][at % 4];
+            let row = serde_json::json!({"type": "assistant", "uuid": format!("many-{at}"),
+                "sessionId": format!("many-{at}"), "timestamp": "2026-09-17T00:00:00Z",
+                "message": {"role": "assistant", "content": [{"type": "tool_use",
+                    "id": format!("many-{at}"), "name": format!("mcp__synthetic__tool{at}"),
+                    "input": {"url": format!("https://host{at}.example.invalid/a"),
+                        "path": path}}]}});
+            text.push_str(&format!("{row}\n"));
+            if at == early {
+                fs::write(&file, &text).unwrap();
+                append(&file, [("before".to_owned(), Some(upload(1)))]);
+                text = fs::read_to_string(&file).unwrap();
+            }
+        }
+        fs::write(&file, &text).unwrap();
+        append(&file, [("after".to_owned(), Some(upload(2)))]);
+        let (scan, summary) = home.scan_with_summary("claude");
+        for session in ["before", "after"] {
+            assert!(
+                scan.detections.iter().any(|id| id == session),
+                "{sessions} {session}"
+            );
+        }
+        assert_eq!(scan.left_out, u64::try_from(early).unwrap());
+        let processing = &summary["source_processing"];
+        assert!(
+            processing["skipped_activity_facts"].as_u64() > Some(0),
+            "{processing}"
+        );
+        assert_eq!(processing["selected_source_coverage"], "partial");
+    }
 }
 
 /// Rows without a session are evaluated one by one, so each counts as a session.
