@@ -99,7 +99,9 @@ records do not say where a session stands. So `curl -O https://…/setup.py` and
 `python3 setup.py` in another project link as well. Another spelling of the same path
 links too, by a `cd` or a variable of the call for example.
 
-Other ways to run a saved file may not link.
+Other ways to run a saved file may not link. In
+[Telltale Hooks](hooks/README.md#a-stopped-call-and-the-next-try) a run that was
+stopped does not count as the run, so the next try links again.
 
 ## Rule Categories
 
