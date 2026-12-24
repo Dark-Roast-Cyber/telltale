@@ -307,6 +307,7 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
                 read_bytes: usize::MAX,
             },
             &mut SqliteAdmission::default(),
+            &mut Vec::new(),
         )
         .unwrap();
         let keys = records
@@ -325,7 +326,9 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
             wanted.sort_by_key(|(_, time)| *time);
             for limit in 1..=7 {
                 let (keys, truncated, next) = selection(min, limit, page);
-                let cut = wanted.len().min(limit as usize);
+                // The first timestamp is read whole.
+                let tied = wanted.iter().take_while(|key| key.1 == wanted[0].1);
+                let cut = wanted.len().min(limit as usize).max(tied.count());
                 assert_eq!(keys, wanted[..cut], "page {page} min {min} limit {limit}");
                 assert_eq!(truncated, wanted.len() > cut);
                 assert_eq!(next, wanted.get(cut).map(|(_, time)| *time));

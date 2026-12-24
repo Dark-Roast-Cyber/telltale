@@ -63,6 +63,7 @@ fn keyed_row() -> String {
 /// resolves no writable temporary directory (Windows without `TEMP` or `TMP`).
 struct MessageReader<'conn> {
     row: rusqlite::Statement<'conn>,
+    size: rusqlite::Statement<'conn>,
     parts: Option<PartReader<'conn>>,
     /// Part entries outlined for the messages read so far.
     entries: usize,
@@ -74,9 +75,9 @@ struct Weight {
     row: usize,
     /// Stored bytes of its parts.
     parts: usize,
-    /// Whether the message has parts.
-    split: bool,
-    /// Its part entries fit what this read has left of `read_entries`.
+    /// Its part entries fit what this read has left of `read_entries`. A
+    /// message without parts has none, so it always fits: it cannot be read
+    /// without them, and refusing it could end every read inside a timestamp.
     entries_fit: bool,
 }
 
@@ -91,9 +92,21 @@ impl<'conn> MessageReader<'conn> {
     fn new(conn: &'conn Connection, parts: bool) -> Result<Self, SourceReadError> {
         Ok(Self {
             row: conn.prepare(&keyed_row())?,
+            size: conn
+                .prepare("select octet_length(data) from session_message where rowid = ?1")?,
             parts: parts.then(|| PartReader::new(conn)).transpose()?,
             entries: 0,
         })
+    }
+
+    /// Bytes that loading the message row takes; a larger row is not loaded.
+    fn stored_bytes(&mut self, rowid: i64) -> Result<usize, SourceReadError> {
+        Ok(self
+            .size
+            .query_row([rowid], |row| row.get::<_, Option<i64>>(0))?
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .filter(|bytes| *bytes <= SQLITE_CELL_BYTES)
+            .unwrap_or(0))
     }
 
     /// The message at `rowid`, selected by the coordinate `time_updated`, or
@@ -125,8 +138,8 @@ impl<'conn> MessageReader<'conn> {
         match room(Weight {
             row: bytes,
             parts: part_bytes,
-            split: part_count > 0,
-            entries_fit: self.entries.saturating_add(part_count) <= bounds().read_entries,
+            entries_fit: part_count == 0
+                || self.entries.saturating_add(part_count) <= bounds().read_entries,
         }) {
             Room::Whole => {}
             Room::WithoutParts => outline = Some(PartOutline::left_out()),
@@ -228,7 +241,10 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) truncated: bool,
     /// When truncated, the first unselected row's `time_updated`.
     pub(crate) next_time_updated: Option<i64>,
-    /// See [`session_part::strays`] and [`NOT_SAMPLED`].
+    /// Whether the store has a part table. Its reads pass every timestamp.
+    pub(crate) parts: bool,
+    /// See [`session_part::strays`], [`NOT_SAMPLED`] and
+    /// [`TIMESTAMP_CAPACITY_EXCEEDED`].
     pub(crate) notices: Vec<Notice>,
     /// See [`ordered_sessions`]; empty unless the caller asked for it.
     pub(crate) ordered_sessions: BTreeSet<String>,
@@ -307,6 +323,10 @@ impl Notice {
 /// The newest message that a bootstrap sample ends before, because the ones
 /// after it fill it.
 const NOT_SAMPLED: &str = "older_messages_not_sampled";
+/// A message past the bounds of a timestamp that a position cannot stop inside.
+pub(crate) const TIMESTAMP_CAPACITY_EXCEEDED: &str = "timestamp_capacity_exceeded";
+/// Further messages like those named; the notice's `seq` is how many.
+const MORE_AT_TIMESTAMP: &str = "timestamp_messages_not_named";
 
 #[derive(Clone, Debug)]
 pub(crate) struct OpenCodeSessionMessageRecord {
@@ -661,6 +681,7 @@ pub(super) fn extract_session_messages(
                 read_bytes: window_read_bytes(options.message_window_bytes),
             },
             admission,
+            &mut notices,
         )?,
         None => (
             extract_bootstrap_messages(conn, limit, late, admission, &mut notices)?,
@@ -673,6 +694,7 @@ pub(super) fn extract_session_messages(
         records,
         truncated,
         next_time_updated,
+        parts,
         notices,
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
@@ -686,6 +708,10 @@ type Selected = (Vec<OpenCodeSessionMessageRecord>, bool, Option<i64>);
 /// The newest `limit` messages. In a store with parts the sample also ends
 /// where it would fill half the admission envelope, and says so: parts are many
 /// small rows, and a newest sample that cannot be read would report nothing.
+///
+/// A message is sampled by its newest change and then placed at its own time,
+/// or at the start of the sample if that is later, for the reason that
+/// [`EffectiveKeys`] has: the window may be cut before its newest part's time.
 fn extract_bootstrap_messages(
     conn: &Connection,
     limit: i64,
@@ -714,54 +740,57 @@ fn extract_bootstrap_messages(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut reader = MessageReader::new(conn, late.is_some())?;
-    if let Some(mut late) = late {
-        for key in &mut keys {
-            key.0 = late.remove(&key.1).map_or(key.0, |late| late.newest);
-        }
-        keys.extend(late.into_iter().map(|(rowid, late)| (late.newest, rowid)));
+    let late = late.unwrap_or_default();
+    if reader.parts.is_some() {
+        keys.retain(|key| !late.contains_key(&key.1));
+        keys.extend(late.iter().map(|(rowid, late)| (late.newest, *rowid)));
         keys.sort_unstable_by(|left, right| right.cmp(left));
         keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        let fit = newest_that_fit(conn, &mut reader, &keys)?;
+        let fit = newest_that_fit(&mut reader, &keys)?;
         if let Some(&(_, rowid)) = keys.get(fit) {
-            notices.push(not_sampled(conn, rowid)?);
+            notices.push(notice(conn, rowid, NOT_SAMPLED)?);
         }
         keys.truncate(fit);
+        let start = keys.last().map_or(i64::MIN, |key| key.0);
+        for key in &mut keys {
+            if let Some(late) = late.get(&key.1) {
+                key.0 = late.own.max(start);
+            }
+        }
+        keys.sort_unstable_by(|left, right| right.cmp(left));
     }
     keys.reverse();
     let mut records = Vec::with_capacity(keys.len());
     for key in keys {
         // The sample fits half the envelope, so it fits the entry bound too.
-        records.extend(reader.read(key, admission, |_| Room::Whole)?);
+        if let Some(mut record) = reader.read(key, admission, |_| Room::Whole)? {
+            if let Some(late) = late.get(&key.1) {
+                record.newest = late.newest;
+            }
+            records.push(record);
+        }
     }
     Ok(records)
 }
 
-fn not_sampled(conn: &Connection, rowid: i64) -> Result<Notice, SourceReadError> {
+fn notice(conn: &Connection, rowid: i64, code: &'static str) -> Result<Notice, SourceReadError> {
     Ok(conn.query_row(
         "select id, session_id, seq from session_message where rowid = ?1",
         [rowid],
-        |row| Notice::of_row(row, NOT_SAMPLED),
+        |row| Notice::of_row(row, code),
     )?)
 }
 
 /// How many of `keys`, newest first, fit half the envelope with what a read
 /// loads of their parts; at least one.
 fn newest_that_fit(
-    conn: &Connection,
     reader: &mut MessageReader,
     keys: &[(i64, i64)],
 ) -> Result<usize, SourceReadError> {
-    let mut weigh =
-        conn.prepare("select octet_length(data) from session_message where rowid = ?1")?;
     let bounds = bounds();
     let (mut bytes, mut rows) = (0usize, 0usize);
     for (index, key) in keys.iter().enumerate() {
-        // A larger row is not loaded.
-        let stored = weigh
-            .query_row([key.1], |row| row.get::<_, Option<i64>>(0))?
-            .and_then(|bytes| usize::try_from(bytes).ok())
-            .filter(|bytes| *bytes <= SQLITE_CELL_BYTES);
-        bytes = bytes.saturating_add(stored.unwrap_or(0));
+        bytes = bytes.saturating_add(reader.stored_bytes(key.1)?);
         rows = rows.saturating_add(1);
         if let Some(parts) = &mut reader.parts {
             let outline = parts.outline(key.1)?;
@@ -787,6 +816,45 @@ fn window_read_bytes(window_bytes: Option<usize>) -> usize {
         .saturating_mul(2)
 }
 
+/// Messages of the first timestamp that a read has no room for. They are not
+/// loaded, and the position passes them, so each one is counted and the first
+/// ones are named.
+#[derive(Default)]
+struct LeftOut {
+    count: usize,
+}
+
+impl LeftOut {
+    fn add(
+        &mut self,
+        conn: &Connection,
+        rowid: i64,
+        notices: &mut Vec<Notice>,
+    ) -> Result<(), SourceReadError> {
+        self.count += 1;
+        if self.count <= bounds().named {
+            notices.push(notice(conn, rowid, TIMESTAMP_CAPACITY_EXCEEDED)?);
+        }
+        Ok(())
+    }
+
+    fn finish(self, notices: &mut Vec<Notice>) {
+        let unnamed = self.count.saturating_sub(bounds().named);
+        if unnamed > 0 {
+            // First, where a caller that shortens the list itself still has it.
+            notices.insert(
+                0,
+                Notice {
+                    message: String::new(),
+                    session: None,
+                    seq: unnamed as u64,
+                    code: MORE_AT_TIMESTAMP,
+                },
+            );
+        }
+    }
+}
+
 /// One incremental read: every message whose effective coordinate is at least
 /// `min_time_updated`, in ascending order.
 pub(super) struct IncrementalSelection<'late> {
@@ -804,6 +872,20 @@ pub(super) fn extract_incremental_messages(
     conn: &Connection,
     selection: &IncrementalSelection,
     admission: &mut SqliteAdmission,
+    notices: &mut Vec<Notice>,
+) -> Result<Selected, SourceReadError> {
+    let mut left_out = LeftOut::default();
+    let selected = select_messages(conn, selection, admission, notices, &mut left_out)?;
+    left_out.finish(notices);
+    Ok(selected)
+}
+
+fn select_messages(
+    conn: &Connection,
+    selection: &IncrementalSelection,
+    admission: &mut SqliteAdmission,
+    notices: &mut Vec<Notice>,
+    left_out: &mut LeftOut,
 ) -> Result<Selected, SourceReadError> {
     let mut keys = EffectiveKeys::new(
         conn,
@@ -816,12 +898,6 @@ pub(super) fn extract_incremental_messages(
     let mut records: Vec<OpenCodeSessionMessageRecord> = Vec::new();
     let mut read = 0usize;
     while let Some(key) = keys.next()? {
-        // The row limit and the read budget end the read before this row is
-        // decoded; its coordinate tells the caller whether the cut splits a
-        // `time_updated` group, and the caller rolls to the next window.
-        if records.len() as i64 >= selection.limit {
-            return Ok((records, true, Some(key.0)));
-        }
         // A reduced evaluation target cannot divide the first timestamp
         // group: the cursor has no within-group coordinate. Keep that group
         // readable up to the unchanged production read budget, so evaluation
@@ -830,19 +906,35 @@ pub(super) fn extract_incremental_messages(
         let first_group = records
             .first()
             .is_some_and(|record| record.time_updated == key.0);
+        let fits = |total| {
+            total <= selection.read_bytes || first_group && total <= window_read_bytes(None)
+        };
+        // In a store with parts that group is always passed: what no longer
+        // fits is reported instead of stopping every later read. Without
+        // parts, a group that fills a read fails it.
+        let pass = first_group && selection.late.is_some();
+        if pass {
+            let full = records.len() >= bounds().group_rows.max(selection.limit as usize);
+            if full || !fits(read.saturating_add(reader.stored_bytes(key.1)?)) {
+                left_out.add(conn, key.1, notices)?;
+                continue;
+            }
+        } else if records.len() as i64 >= selection.limit || left_out.count > 0 {
+            // The row limit and the read budget end the read before this row is
+            // decoded; its coordinate tells the caller whether the cut splits a
+            // `time_updated` group, and the caller rolls to the next window.
+            // Messages left out count too: `late` may not reach past them.
+            return Ok((records, true, Some(key.0)));
+        }
         let record = reader.read(key, admission, |weight| {
-            let fits = |total| {
-                total <= selection.read_bytes || first_group && total <= window_read_bytes(None)
-            };
             let row = read.saturating_add(weight.row);
             let whole = row.saturating_add(weight.parts);
             // The first row is always taken, so every read advances.
             if first || fits(whole) && weight.entries_fit {
                 read = whole;
                 Room::Whole
-            } else if first_group && weight.split && fits(row) {
-                // The position cannot stop inside this group: what does not
-                // fit is reported instead of stopping the read for good.
+            } else if pass {
+                // Its row fits, its parts do not.
                 read = row;
                 Room::WithoutParts
             } else {

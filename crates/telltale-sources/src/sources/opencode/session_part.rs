@@ -95,8 +95,8 @@ fn has_key(conn: &Connection) -> Result<bool, SourceReadError> {
     Ok(key == ["message_id", "ordinal"])
 }
 
-/// Which of the late messages a read needs: it takes at most `limit` messages,
-/// so more late ones than that end it before the rest matter.
+/// Which of the late messages a read needs: it ends with the timestamp in which
+/// it reaches `limit` messages, so late ones after that do not matter yet.
 #[derive(Clone, Copy)]
 pub(super) enum Late {
     /// The first ones at or after a coordinate.
@@ -113,8 +113,8 @@ pub(super) struct LateMessage {
     pub(super) newest: i64,
 }
 
-/// Messages with a part newer than the message row, by rowid: at most `limit`,
-/// in the order `late` asks for.
+/// Messages with a part newer than the message row, by rowid: `limit` in the
+/// order `late` asks for, and all that share the coordinate of the last one.
 pub(super) fn late_messages(
     conn: &Connection,
     late: Late,
@@ -124,21 +124,20 @@ pub(super) fn late_messages(
         Late::From(from) => (late_sql(""), from),
         Late::Newest => (late_sql("desc"), i64::MIN),
     };
-    Ok(conn
-        .prepare(&sql)?
-        .query_map(
-            rusqlite::params![from, limit, bounds().recent_parts],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    LateMessage {
-                        newest: row.get(1)?,
-                        own: row.get(2)?,
-                    },
-                ))
-            },
-        )?
-        .collect::<Result<_, _>>()?)
+    let mut query = conn.prepare(&sql)?;
+    let mut rows = query.query(rusqlite::params![from, bounds().recent_parts])?;
+    let mut messages = HashMap::new();
+    let mut last = None;
+    while let Some(row) = rows.next()? {
+        let newest = row.get(1)?;
+        if messages.len() as i64 >= limit && last != Some(newest) {
+            break;
+        }
+        last = Some(newest);
+        let own = row.get(2)?;
+        messages.insert(row.get(0)?, LateMessage { own, newest });
+    }
+    Ok(messages)
 }
 
 /// The grouping reads each message once, from the `(session_id, type, seq)`
@@ -155,10 +154,10 @@ fn late_sql(order: &str) -> String {
            union all \
            select m.rowid, m.time_updated, r.time_updated \
            from (select message_id, session_id, time_updated from session_part \
-                 order by rowid desc limit ?3) as r \
+                 order by rowid desc limit ?2) as r \
            cross join session_message m on m.id = r.message_id and m.session_id = r.session_id) \
          where typeof(newest) = 'integer' and typeof(own) = 'integer' and newest > own and newest >= ?1 \
-         group by id order by 2 {order}, 1 {order} limit ?2"
+         group by id order by 2 {order}, 1 {order}"
     )
 }
 

@@ -169,7 +169,7 @@ fn extract_incremental_messages(
         page_size,
         read_bytes,
     };
-    session_message::extract_incremental_messages(conn, &selection, admission)
+    session_message::extract_incremental_messages(conn, &selection, admission, &mut Vec::new())
 }
 
 fn source(path: std::path::PathBuf) -> Source {

@@ -10,6 +10,7 @@ use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
 pub(super) struct Host {
     pub(super) saved: Vec<ResumePosition>,
     pub(super) window_bytes: Option<usize>,
+    pub(super) message_limit: Option<i64>,
     /// Starts the first position of a stream from the checkpoint of those it
     /// takes over, and drops them.
     pub(super) takes_over: bool,
@@ -24,9 +25,12 @@ impl Host {
     }
 
     pub(super) fn window(&mut self, store: &Store) -> AcquisitionBatch {
-        let read = store
+        let mut read = store
             .resume(&self.saved)
             .with_window_bytes(self.window_bytes);
+        if let Some(limit) = self.message_limit {
+            read.options.message_limit = limit;
+        }
         let batch = store.read(read).unwrap();
         let (Some(stream), Some(high_water)) =
             (batch.progress.stream(), batch.progress.high_water())

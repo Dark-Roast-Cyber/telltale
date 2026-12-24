@@ -2,8 +2,9 @@
 
 use super::containment::{Host, calls, read_ids};
 use super::*;
-use crate::acquisition::MAX_ATTESTED_SESSIONS;
+use crate::acquisition::{MAX_ATTESTED_SESSIONS, OPENCODE_SQLITE_RESUME_PART_LIMIT};
 use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn sessions_store(count: usize, time: impl Fn(usize) -> i64) -> Store {
     let store = store();
@@ -130,6 +131,254 @@ fn a_transcript_window_counts_its_part_entries() {
     };
     assert_eq!(read(0), (5, true));
     assert_eq!(read(5), (2, false));
+}
+
+/// The same in the first sample of a store.
+#[test]
+fn a_late_message_of_a_sample_is_read_before_it_gets_out_of_reach() {
+    let bounds = Bounds {
+        recent_parts: 2,
+        ..PRODUCTION
+    };
+    let store = store();
+    store.call_message("msg_late", 1, T0 + 1, T0 + 5 * HOUR);
+    store.message("msg_first", 2, T0 + 2, user("first", T0));
+    store.call_message("msg_step", 3, T0 + 3, T0 + 3);
+    let mut host = Host {
+        window_bytes: Some(1),
+        ..Host::default()
+    };
+    let batches = with_bounds(bounds, || {
+        let mut batches = vec![host.window(&store)];
+        for index in 0..3 {
+            let time = T0 + (7 + index) * HOUR;
+            store.call_message(&format!("msg_new_{index}"), 10 + index, time, time);
+        }
+        batches.extend(host.drain(&store));
+        batches
+    });
+    let ids = read_ids(&batches);
+    assert!(ids.contains(&"msg_late".to_owned()), "{ids:?}");
+}
+
+/// Messages at one time whose parts use up the entries of a read do not stop
+/// it at the plain messages of the same time.
+#[test]
+fn a_plain_message_is_read_after_the_entries_of_its_timestamp_are_used_up() {
+    let bounds = Bounds {
+        read_entries: 2,
+        ..PRODUCTION
+    };
+    let store = store();
+    store.message("msg_before", 1, T0, user("before", T0));
+    let time = T0 + HOUR;
+    for (seq, id) in [(2, "msg_a"), (3, "msg_b"), (4, "msg_c")] {
+        store.call_message(id, seq, time, time);
+        store.part(id, 1, time, call("second"));
+    }
+    store.message("msg_plain", 5, time, user("plain", time));
+    store.message("msg_after", 6, time + 1, user("after", time));
+    let batches = with_bounds(bounds, || Host::at("session_part", T0).drain(&store));
+    let ids = read_ids(&batches);
+    for id in ["msg_a", "msg_plain", "msg_after"] {
+        assert!(ids.contains(&id.to_owned()), "{id} {ids:?}");
+    }
+    let unread = batches
+        .iter()
+        .flat_map(|batch| &batch.quarantined)
+        .map(|unit| (unit.native_id.as_str(), unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        unread,
+        [
+            ("msg_b", "oversized_native_cell"),
+            ("msg_c", "oversized_native_cell")
+        ]
+    );
+}
+
+/// Every window from `T0` on, with how often each code was reported.
+fn drain_timestamp(
+    store: &Store,
+    message_limit: Option<i64>,
+) -> (Vec<AcquisitionBatch>, BTreeMap<&'static str, usize>) {
+    store.message("later", 900_000, T0 + HOUR, user("later", T0));
+    let batches = Host {
+        message_limit,
+        ..Host::at("session_part", T0)
+    }
+    .drain(store);
+    let mut codes = BTreeMap::new();
+    for unit in batches.iter().flat_map(|batch| &batch.quarantined) {
+        *codes.entry(unit.code).or_default() += 1;
+    }
+    assert!(read_ids(&batches).contains(&"later".to_owned()));
+    (batches, codes)
+}
+
+fn plain_messages(store: &Store, first: i64, count: i64, text: &str) {
+    store.connection.execute_batch("begin").unwrap();
+    for seq in first..first + count {
+        store.message(&format!("plain_{seq:06}"), seq, T0, user(text, T0));
+    }
+    store.connection.execute_batch("commit").unwrap();
+}
+
+/// More messages without parts at one time than one read takes, also after
+/// parts used up its entries: those have no bound for them, the rows do.
+#[test]
+fn plain_messages_past_the_row_bound_in_one_timestamp_are_reported_and_passed() {
+    let bounds = Bounds {
+        read_entries: 2,
+        group_rows: 20,
+        named: 5,
+        ..PRODUCTION
+    };
+    for split in [0, 3] {
+        let store = store();
+        for seq in 0..split {
+            store.call_message(&format!("msg_{seq}"), seq, T0, T0);
+        }
+        plain_messages(&store, 10, 40, "plain");
+        let (batches, codes) = with_bounds(bounds, || drain_timestamp(&store, Some(3)));
+        let left_out = 40 + split as usize - 20;
+        // One message with parts is past the entry bound and read without them.
+        let unread = usize::from(split == 3);
+        assert_eq!(
+            codes.get("oversized_native_cell"),
+            (unread == 1).then_some(&1)
+        );
+        assert_eq!(codes["timestamp_capacity_exceeded"], 5);
+        let rest = batches
+            .iter()
+            .flat_map(|batch| &batch.quarantined)
+            .filter(|unit| unit.code == "timestamp_messages_not_named")
+            .map(|unit| (unit.native_id.as_str(), unit.source_sequence))
+            .collect::<Vec<_>>();
+        assert_eq!(rest, [("", left_out as u64 - 5)]);
+        assert_eq!(read_ids(&batches).len(), 1 + 20 - unread);
+    }
+}
+
+/// The bound that production reads have, and that a caller's smaller row limit
+/// does not make a timestamp unreadable.
+#[test]
+fn a_timestamp_is_read_up_to_the_production_row_bound() {
+    let store = store();
+    plain_messages(&store, 1, OPENCODE_SQLITE_RESUME_PART_LIMIT + 7, "plain");
+    let (batches, codes) = drain_timestamp(&store, None);
+    assert_eq!(codes, BTreeMap::from([("timestamp_capacity_exceeded", 7)]));
+    assert_eq!(
+        read_ids(&batches).len() as i64,
+        OPENCODE_SQLITE_RESUME_PART_LIMIT + 1
+    );
+
+    let store = self::store();
+    plain_messages(&store, 1, 30, "plain");
+    let read = OpenCodeSqliteReadOptions {
+        message_min_time_updated: Some(T0),
+        message_limit: 1,
+        ..Default::default()
+    };
+    let batch = store.acquire(read).unwrap();
+    assert_eq!(batch.observations.len(), 30);
+    assert!(batch.quarantined.is_empty());
+}
+
+/// Stored bytes, and what the mapped messages retain, are bounded for one
+/// timestamp whether they are in parts or in the messages.
+#[test]
+fn bytes_past_the_bound_in_one_timestamp_are_reported_and_passed() {
+    // What a read does not take is not loaded either: together these rows are
+    // twice what the admission of one read allows.
+    let large = store();
+    plain_messages(&large, 1, 40, &"x".repeat(7_000_000));
+    // Stored in parts, then plain messages that need the same room.
+    let mixed = store();
+    for seq in 1..=3 {
+        let id = format!("msg_{seq}");
+        mixed.message(&id, seq, T0, assistant(json!([]), T0));
+        for ordinal in 0..90 {
+            let text = json!({"type": "text", "text": "x".repeat(60_000)});
+            mixed.part(&id, ordinal, T0, text);
+        }
+    }
+    plain_messages(&mixed, 10, 100, &"x".repeat(60_000));
+    let plain = store();
+    plain_messages(&plain, 1, 300, &"x".repeat(60_000));
+    for (store, count) in [(large, 40), (mixed, 103), (plain, 300)] {
+        plain_messages(&store, 1_000, 1, "small");
+        let (batches, codes) = drain_timestamp(&store, None);
+        let reported = batches
+            .iter()
+            .flat_map(|batch| &batch.quarantined)
+            .map(|unit| unit.native_id.as_str())
+            .collect::<BTreeSet<_>>();
+        let read = read_ids(&batches);
+        assert!(
+            codes.contains_key("timestamp_capacity_exceeded"),
+            "{codes:?}"
+        );
+        // Padding does not hide a message that still fits.
+        assert!(read.contains(&"plain_001000".to_owned()), "{codes:?}");
+        let all = read
+            .iter()
+            .map(String::as_str)
+            .chain(reported)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(all.len(), count + 2, "{codes:?}");
+    }
+}
+
+/// A read passes a whole timestamp, however low its row limit is, so it has to
+/// know every late message there.
+#[test]
+fn late_messages_tied_past_the_row_limit_are_all_read() {
+    let store = store();
+    for index in 0..6 {
+        let session = format!("ses_{index}");
+        store.session(&session);
+        store.call_message_in(&session, &format!("msg_{index}"), 1, T0, T0 + HOUR);
+    }
+    store.message("later", 9, T0 + 2 * HOUR, user("later", T0));
+    let batches = Host {
+        message_limit: Some(1),
+        ..Host::at("session_part", T0 + HOUR / 2)
+    }
+    .drain(&store);
+    assert_eq!(batches.iter().flat_map(calls).count(), 6);
+    assert!(read_ids(&batches).contains(&"later".to_owned()));
+}
+
+/// Messages left out for their bytes are not read, but they count toward what
+/// the read knows of the late ones: it ends with their timestamp.
+#[test]
+fn a_late_message_after_a_timestamp_that_does_not_fit_is_read() {
+    let store = store();
+    let large = json!([{"type": "text", "text": "x".repeat(7_000_000)}]);
+    for index in 0..5 {
+        let (session, id) = (format!("ses_{index}"), format!("msg_{index}"));
+        store.session(&session);
+        store.message_in(&session, &id, 1, T0, assistant(large.clone(), T0));
+        store.part(&id, 0, T0 + HOUR, call(&id));
+    }
+    store.session("ses_late");
+    store.call_message_in("ses_late", "msg_late", 1, T0, T0 + HOUR + 1);
+    store.message("later", 9, T0 + HOUR + 2, user("later", T0));
+    let batches = Host {
+        message_limit: Some(4),
+        ..Host::at("session_part", T0 + HOUR / 2)
+    }
+    .drain(&store);
+    let codes = batches
+        .iter()
+        .flat_map(quarantine_codes)
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"timestamp_capacity_exceeded"), "{codes:?}");
+    let ids = read_ids(&batches);
+    for id in ["msg_late", "later"] {
+        assert!(ids.contains(&id.to_owned()), "{ids:?}");
+    }
 }
 
 /// What a read does not load of a message takes no room from the others.

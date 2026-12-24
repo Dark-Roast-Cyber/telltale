@@ -33,7 +33,9 @@ use crate::sources::envelope::native::extract_envelope_records_with_limits;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::native::extract_opencode_native_source;
 #[cfg(feature = "opencode-sqlite")]
-use crate::sources::opencode::session_message::OpenCodeToolAccounting;
+use crate::sources::opencode::session_message::{
+    OpenCodeToolAccounting, TIMESTAMP_CAPACITY_EXCEEDED,
+};
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::session_message_canonical::{
     LeftOut, SessionMessageProjector, left_out_kinds,
@@ -123,6 +125,10 @@ pub struct QuarantinedUnit {
     /// bootstrap that ended before its message limit.
     /// `session_capacity_exceeded` marks a message of a session past
     /// [`MAX_ATTESTED_SESSIONS`] in one timestamp, which was not evaluated.
+    /// `timestamp_capacity_exceeded` marks a message past the row or byte
+    /// bounds of one timestamp, which was not evaluated either. When there are
+    /// more than are named, `timestamp_messages_not_named` has no ID and says
+    /// how many in [`Self::source_sequence`].
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -1315,15 +1321,20 @@ pub(crate) fn acquire_opencode_read(
                         .fold(0usize, usize::saturating_add);
                     if retained.saturating_add(bytes) > window_bytes {
                         let over = retained.saturating_add(bytes) > MAX_CANONICAL_RETAINED_BYTES;
-                        if !window.is_empty() && (!first_group || over && !record.split) {
+                        if !window.is_empty() && (!first_group || over && !extraction.parts) {
                             cut = true;
                             break;
                         }
                         if over {
-                            // A single row larger than any window, or a message
-                            // with parts that no longer fits a timestamp the
-                            // position cannot stop inside.
-                            outcome = Err(("unbounded_value", None));
+                            // A single row larger than any window, or one that
+                            // no longer fits a timestamp the position cannot
+                            // stop inside.
+                            let code = if bytes > MAX_CANONICAL_RETAINED_BYTES {
+                                "unbounded_value"
+                            } else {
+                                TIMESTAMP_CAPACITY_EXCEEDED
+                            };
+                            outcome = Err((code, None));
                         } else {
                             // The first cursor-safe timestamp group fits a
                             // reduced target, subject to the hard budget.

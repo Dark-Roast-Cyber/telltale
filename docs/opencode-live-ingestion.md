@@ -156,10 +156,15 @@ loaded; transcript reads have the same bound and continue after it. A v2 selecti
 **rolling windows**:
 - a window ends on a message boundary when it reaches the row limit, the
   8 MiB retained-semantics budget or 4,096 sessions, and never splits rows that
-  share one `time_updated`. When such a group is the whole window, messages of
-  sessions past that number are listed as `session_capacity_exceeded`, and
-  messages whose parts do not fit as `oversized_native_cell` or
-  `unbounded_value`; the cursor passes them;
+  share one `time_updated`. The cursor cannot stop inside such a group. In a
+  store with a `session_part` table, a group that is larger than a window is
+  read up to 25,000 messages and the unchanged byte budgets, and the cursor
+  passes the rest: messages that do not fit are not evaluated and are listed as
+  `timestamp_capacity_exceeded`, those of sessions past the session limit as
+  `session_capacity_exceeded`, and those read without their parts as
+  `oversized_native_cell`. The first 10,000 are named;
+  `timestamp_messages_not_named` then has no ID, and its position is how many
+  more there are;
 - one scan drains a cut selection window after window, up to 64 windows. Each
   next window re-reads the tail of the last one (at most half of it, and at
   most one hour before its high-water), so a correlation that straddles the cut
@@ -182,9 +187,10 @@ loaded; transcript reads have the same bound and continue after it. A v2 selecti
    evaluate one window per call, with
    `session_part_window:` tokens carrying both checkpoint and cut. The ten-minute overlap returns once a
   window completes;
-- of the window bounds, only one timestamp holding more rows than a whole
-  window, or more inline content than its budget, fails, as `LimitExceeded`; a
-  row over the SQLite admission bounds below fails the same way.
+- in a store without a `session_part` table, one timestamp holding more rows
+  than a whole window, or more content than its budget, fails as
+  `LimitExceeded` on every read. In any store, a row over the SQLite admission
+  bounds below fails the same way.
 
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,
@@ -509,7 +515,7 @@ redesign is promised by this candidate.
 The public embedding facade persists nothing. Without a resume token it reads the
 bounded bootstrap selection; with a host-persisted `ResumeToken` it applies the
 same incremental read policy as the CLI cursor: overlapping complete tokens
-and strict raw-cut continuation tokens, with a whole-timestamp-group limit
+and strict raw-cut continuation tokens, with the same whole-timestamp-group rule
 rather than ordinary selection overflow. Checkpoint regression is
 `AcquisitionError::ResumeRegressed`; see
 [embedding recovery](embedding.md#resuming-opencode-scans). It has no persisted

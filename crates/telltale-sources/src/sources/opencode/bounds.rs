@@ -2,7 +2,7 @@
 //! small stores reach them.
 
 use super::native::{SQLITE_CELL_BYTES, SQLITE_ENVELOPE_BYTES, SQLITE_ROWS};
-use crate::acquisition::MAX_ATTESTED_SESSIONS;
+use crate::acquisition::{MAX_ATTESTED_SESSIONS, OPENCODE_SQLITE_RESUME_PART_LIMIT};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
@@ -20,6 +20,11 @@ pub(crate) struct Bounds {
     pub(crate) recent_parts: i64,
     /// Messages a read names for parts that are lost.
     pub(crate) lost: i64,
+    /// Messages read at the timestamp a read cannot stop inside, if the read's
+    /// own row limit is lower.
+    pub(crate) group_rows: usize,
+    /// Messages past the bounds of that timestamp that a read names.
+    pub(crate) named: usize,
     /// Sessions one window holds.
     pub(crate) sessions: usize,
 }
@@ -31,6 +36,8 @@ pub(crate) const PRODUCTION: Bounds = Bounds {
     sample_bytes: SQLITE_ENVELOPE_BYTES / 2,
     recent_parts: 4_096,
     lost: 10_000,
+    group_rows: OPENCODE_SQLITE_RESUME_PART_LIMIT as usize,
+    named: 10_000,
     sessions: MAX_ATTESTED_SESSIONS,
 };
 

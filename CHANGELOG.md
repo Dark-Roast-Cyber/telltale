@@ -27,6 +27,13 @@
   or is over 4 KiB no longer fails its whole store. The time is left out and the
   call is evaluated. A read of more than 4,096 sessions is split into windows
   instead of failing.
+- Fixed, sources: an OpenCode store that keeps message parts is no longer stuck
+  when more messages share one millisecond than a read takes. Those that do not
+  fit are listed in `source_processing.quarantined_units` as
+  `timestamp_capacity_exceeded`, and the scan goes on. A store without the
+  `session_part` table still fails with `source_limit_exceeded` on every scan
+  when one millisecond holds more than 25,000 messages or more content than a
+  read takes.
 - Fixed, sources: one text or tool call that cannot be kept in an OpenCode
   message, such as a tool name with a line break or a text over the size bound,
   no longer hides the other calls of the message. It is listed in
