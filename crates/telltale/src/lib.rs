@@ -741,7 +741,8 @@ impl SourceScan {
     }
 
     /// Native units this successful scan excluded because their own values
-    /// exceed a size bound, by coordinates only. Every other unit was
+    /// exceed a size bound, or did not evaluate completely because the source
+    /// ran out of evaluation work, by coordinates only. Every other unit was
     /// evaluated; progress covers these units, so rescanning will not retry
     /// them. Empty for failed sources.
     pub fn quarantined(&self) -> &[QuarantinedUnit] {

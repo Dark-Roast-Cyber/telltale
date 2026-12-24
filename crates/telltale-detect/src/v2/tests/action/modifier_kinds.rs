@@ -296,21 +296,11 @@ fn each_modifier_kind_has_its_action_description() {
     }
 }
 
-/// A beta completing no sequence scans the whole window once per sequence
-/// modifier: 63 betas under 496 sequences cost 496 * 63 * 64 / 2 = 999,936 of
-/// the 1,000,000 sequence work, leaving 64. A declared link spends from the
-/// same counter. Nine downloads cost 9 * 8 = 72 pending-artifact work from
-/// their own counter.
+/// Looking at every step of the window once per modifier took 496 * 63 * 64 / 2
+/// steps here, just within a fixed 1,000,000. One more beta, or a declared link
+/// beside them, failed the source. The index has no such limit.
 #[test]
-fn declared_links_share_sequence_work_that_artifact_links_do_not() {
-    let passes = |chains: &[Chain<'_>], observations: &[CanonicalObservationV2]| match run(
-        &export(chains),
-        observations,
-    ) {
-        Ok(_) => true,
-        Err(ProcessingError::Bounds) => false,
-        Err(other) => panic!("{other:?}"),
-    };
+fn many_modifiers_and_matches_fail_no_source() {
     let names = (0..496)
         .map(|i| format!("chain.seq{i}"))
         .collect::<Vec<_>>();
@@ -318,23 +308,11 @@ fn declared_links_share_sequence_work_that_artifact_links_do_not() {
         .iter()
         .map(|name| (name.as_str(), AB, "", 1))
         .collect::<Vec<_>>();
-    let betas = (0..63)
+    chains.push(("chain.near_ab", AB, "within_calls: 0", 1));
+    let betas = (0..200)
         .map(|i| tool(&format!("b{i}"), "echo beta-marker", Some(&at(0))))
         .collect::<Vec<_>>();
-    let mut with_downloads = betas.clone();
-    with_downloads.extend((0..9).map(|i| {
-        tool(
-            &format!("d{i}"),
-            &format!("curl https://example.invalid/x -o f{i}"),
-            Some(&at(0)),
-        )
-    }));
-    let declared = ("chain.near_ab", AB, "within_calls: 0", 1);
-    assert!(passes(&chains, &betas));
-    assert!(passes(&chains, &with_downloads));
-    assert!(passes(&[declared], &betas));
-    chains.push(declared);
-    assert!(!passes(&chains, &betas));
+    assert_eq!(run(&export(&chains), &betas).unwrap().0.len(), 200);
 }
 
 const MIXED: [&str; 14] = [

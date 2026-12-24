@@ -403,7 +403,7 @@ hooks:
       - {commands: 20, ask: 200, deny: 400}
     # session_ask: <score>   # lifetime session score; off when unset; a later file cannot unset it
     # session_deny: <score>
-    repeated_denials: 3  # after this many returned denials, any scored call is denied
+    repeated_denials: 3  # after this many counted denials, any scored call is denied
   window:                # journal records evaluated with the pending action
     max_records: 256
     max_bytes: 2097152
@@ -557,6 +557,54 @@ differs, the score hooks decide on (`action`). When the rules do not build,
 `check` prints the cause on stderr: the file, the rule ID and the parser's
 message, which can quote the line it could not read.
 
+### A stopped call and the next try
+
+Some rules look at two steps, such as a download and the command that runs it
+(`chain.download_then_execute`), or a secret read and the upload after it. The first
+step completes such a chain once. In hooks a call uses the first step up only when the
+harness reports that it finished without an error. A call that was denied, declined,
+broken off or failed, or that Telltale heard no more of, leaves the step in place for
+the next try:
+
+```text
+curl -fsSLo /tmp/i.sh https://…   allowed
+bash /tmp/i.sh                    stopped: Claude Code and Copilot CLI ask, the others deny
+/tmp/i.sh                         stopped again (before 0.9.0: allowed)
+```
+
+A secret or credential read stays a first step for a limited time, whichever calls after
+it ran.
+
+- **Where the harness asks, an approved run can end it.** Claude Code and Copilot CLI ask
+  before the run by default and report that it finished. After a run that succeeded, some
+  runs of the file are judged by their own rules again; others can be asked about again
+  for a limited time. So can a second publish or upload after a credential read.
+- **Where a stopped call is always denied, the block repeats.** That is every harness
+  that cannot ask (Codex CLI, OpenCode, Pi), and any harness with
+  [`hooks.ask: model`](#how-an-ask-reaches-the-user). A denied run never finishes, so
+  without a [grant](#always-for-a-project-or-for-you) each further run of the downloaded
+  file is denied too, and so is each further upload after a secret read. Before 0.9.0
+  the second try often got through. The OpenCode plugin and the Pi extension report no
+  finished calls, so there a run that a grant allowed does not end it either.
+- **The block ends by itself.** Telltale remembers a first step for a limited time.
+- **Repeating a command adds its chain to the session's risk once.** Each try is judged on
+  its full score. What the session [adds up](#rolling-risk) takes the chain from the first
+  try and the command's own points from every try, and a denial that only the repeated
+  chain led to is not one of the `repeated_denials`. Running the same file in another way
+  can add the chain a second time.
+
+To run a downloaded script that you have checked:
+
+- **Run it in your own terminal.** Hooks see only the calls of the harness. This is the
+  way to prefer, and the reason of a denied run says so, unless the call was stopped for
+  something else as well.
+- **Allow such runs in a project** with [`telltale hooks allow <record>
+  --project`](#always-for-a-project-or-for-you). It needs `hooks.grants.enabled: true`
+  and works for OpenCode and Pi too. It allows every downloaded script in that project,
+  not only this one, until you revoke it.
+- **Use [detect-only mode](#detect-only-and-enforce)** if these runs are routine. It
+  records the verdict and stops nothing.
+
 ### Rolling risk
 
 A scored call is also judged on what the session did recently: the points of
@@ -604,6 +652,11 @@ with nothing between them, cross the five-command deny threshold.
   off. Each list takes up to 32 windows, each 1 to 3600 seconds or 1 to 1024
   commands, with `0 < ask <= deny`. `hooks.window` is separate: it bounds the
   detection journal.
+- A chain counts once when [a stopped call is tried
+  again](#a-stopped-call-and-the-next-try), and when several tool results complete it
+  from one first step. The record's `session_score_before` and
+  `session_score_after` still add every call's whole score, so they can be higher
+  than the total that was compared.
 - The record of a verdict a window decided has `basis: session_score` and
   `decision.risk_window` with `unit`, `size`, `score` and `threshold`
   ([ADR 0005](adr/0005-telemetry-envelope.md#addendum-2026-12-16-triggering-risk-window)).
@@ -1084,7 +1137,8 @@ goes through the model opens like the deny above, has no advice sentence and
 ends with the note shown in the previous section. A call that could not be
 evaluated or read opens the same way and then gives the cause. The concern is the categories of the rules that matched (at most
 three, letters and digits only), and at most eight rule names are listed,
-the rest counted. A reason never contains a rule's pattern, its explanation, the matched
+the rest counted. A deny for running a download, and nothing else, also says `If the user
+has checked what was downloaded, they can run it in their own terminal.` A reason never contains a rule's pattern, its explanation, the matched
 text, a file's content or a path from the configuration; those stay in the
 decision record, under the record ID the reason ends with.
 `reason_detail: minimal` keeps only `denied by policy` or `needs approval`

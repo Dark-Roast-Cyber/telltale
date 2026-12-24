@@ -15,13 +15,15 @@ use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, ObservedAt,
-    SourceScale,
+    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
+    ObservedAt, SourceScale,
 };
 
 use crate::tool_operation::{BoundedRecord, bounded_records};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
+#[cfg(feature = "opencode-sqlite")]
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
 use crate::sources::claude::native::extract_claude_native_records_with_limits;
@@ -80,6 +82,12 @@ pub struct AcquisitionBatch {
     /// [`AcquisitionOptions::with_transcript_positions`] asked for it.
     #[doc(hidden)]
     pub transcript_positions: TranscriptPositions,
+    /// When each row was written, by `source_sequence`, for a source that is not
+    /// read in that order; `None` for a row that does not tell.
+    pub row_times: Option<Vec<Option<i64>>>,
+    /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves.
+    /// `accounting` does not hold them.
+    pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
 }
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
@@ -88,7 +96,7 @@ pub struct AcquisitionBatch {
 pub struct QuarantinedUnit {
     /// The unit's session ID, when known.
     pub session_id: Option<String>,
-    /// The unit's native ID.
+    /// The unit's native ID, empty when it has none.
     pub native_id: String,
     /// The unit's position in the source.
     pub source_sequence: u64,
@@ -101,7 +109,8 @@ pub struct QuarantinedUnit {
     /// (a stored payload in a compression this build does not decode, never
     /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
-    /// exceeded evaluation work or projection capacity) or
+    /// exceeded evaluation work or projection capacity, and units that not
+    /// every rule read because the source ran out of evaluation work) or
     /// `ambiguous_session_identity` (the unit's session ID equals another one
     /// of the source once normalized, and is not the one stored in that form).
     pub code: &'static str,
@@ -632,7 +641,8 @@ pub enum AcquisitionError {
     InvalidContribution,
     /// Native contributions exceed capacity.
     ContributionCapacity,
-    /// Session attestations exceed capacity.
+    /// Session attestations exceed capacity. No source fails with this any more:
+    /// sessions past the limit are counted outside session scope.
     AttestationCapacity,
     /// Native accounting overflowed.
     AccountingOverflow,
@@ -906,6 +916,7 @@ fn acquire_source_impl(
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
+    let mut row_times = None;
     let observations = match reader {
         ClientId::Claude => {
             let (records, bytes) = extract_claude_native_records_with_limits(source, access)
@@ -1029,7 +1040,13 @@ fn acquire_source_impl(
                     .map_err(|error| map_source_read(error, access))?;
                 (records, bytes, PiCanonicalOptions::new(options.observed_at))
             } else {
-                openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?
+                openclaw_sqlite_records(
+                    source,
+                    &options,
+                    &mut quarantined,
+                    &mut stored_seqs,
+                    &mut row_times,
+                )?
             };
             source_scale = SourceScale::for_source_bytes(bytes);
             let canonical = canonical.with_scale(source_scale);
@@ -1074,6 +1091,7 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
+    let more_sessions = accounting.take_more_sessions();
     let mut accounting = accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
         AccountingCoverage::CompleteSource
     } else {
@@ -1101,6 +1119,8 @@ fn acquire_source_impl(
         quarantined,
         bounded,
         message_overlap_from: None,
+        row_times,
+        more_sessions,
         source_scale,
     })
 }
@@ -1110,13 +1130,15 @@ type StoredSeqs = (Vec<Option<u64>>, std::collections::BTreeSet<String>);
 /// The OpenClaw agent store's Pi entries, with the rows it did not read
 /// added to `quarantined` and, when `options` ask for transcript positions,
 /// each row's stored `seq` and the sessions its transcript read does not
-/// reach in `stored_seqs`.
+/// reach in `stored_seqs`. The store is read by session, so `row_times` says when
+/// each row was created; a time after this scan is none.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
     options: &AcquisitionOptions,
     quarantined: &mut Vec<QuarantinedUnit>,
     stored_seqs: &mut Option<StoredSeqs>,
+    row_times: &mut Option<Vec<Option<i64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1132,6 +1154,12 @@ fn openclaw_sqlite_records(
     .map_err(map_store_read)?;
     quarantined.extend(read.quarantined);
     *stored_seqs = read.stored_seqs.map(|seqs| (seqs, read.unfound_sessions));
+    let now = OffsetDateTime::parse(options.observed_at.as_str(), &Rfc3339);
+    let now = now.map_or(i64::MAX, |now| {
+        now.unix_timestamp().saturating_add(1) * 1000
+    });
+    let times = read.created_at.into_iter();
+    *row_times = Some(times.map(|time| time.filter(|time| *time <= now)).collect());
     Ok((
         read.records,
         read.bytes,
@@ -1146,6 +1174,7 @@ fn openclaw_sqlite_records(
     _: &AcquisitionOptions,
     _: &mut Vec<QuarantinedUnit>,
     _: &mut Option<StoredSeqs>,
+    _: &mut Option<Vec<Option<i64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1473,6 +1502,7 @@ pub fn acquire_opencode_sqlite(
 
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
+        let more_sessions = accounting.take_more_sessions();
         let mut accounting = accounting.finish(AccountingCoverage::PartialSource);
         accounting.tool_table = crate::tool_operation::count(ClientId::OpenCode, &observations);
         Ok(AcquisitionBatch {
@@ -1481,6 +1511,9 @@ pub fn acquire_opencode_sqlite(
             quarantined,
             bounded,
             message_overlap_from,
+            // Rows come in the order they were last written.
+            row_times: None,
+            more_sessions,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
             transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {

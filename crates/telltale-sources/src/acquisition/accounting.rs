@@ -310,9 +310,23 @@ pub(crate) struct AccountingBuilder {
     contribution_keys: usize,
     tool_usage_keys: usize,
     tool_order: u64,
+    /// Whether sessions past [`MAX_ATTESTED_SESSIONS`] were left out. Their
+    /// records are counted outside session scope, and evaluated like any other.
+    sessions_left_out: bool,
+    /// Their metadata, where they have any.
+    more_sessions: BTreeMap<String, SessionMetadata>,
 }
 
 impl AccountingBuilder {
+    /// The outcome of a fact of a session that is not held.
+    fn session_not_held(&self) -> Result<(), AcquisitionError> {
+        if self.sessions_left_out {
+            Ok(())
+        } else {
+            Err(AcquisitionError::InvalidAttestation)
+        }
+    }
+
     /// The checks `tool_usage` makes of a call's name and time, without
     /// counting it: a unit with replaced values takes no part in accounting
     /// but keeps the outcome of its labels.
@@ -330,11 +344,10 @@ impl AccountingBuilder {
         if name.len() > LOCAL_MAX_STRING_BYTES || name.chars().any(char::is_control) {
             return Err(AcquisitionError::InvalidContribution);
         }
-        let counts = &self
-            .sessions
-            .get(session)
-            .ok_or(AcquisitionError::InvalidAttestation)?
-            .counts;
+        let Some(session) = self.sessions.get(session) else {
+            return self.session_not_held();
+        };
+        let counts = &session.counts;
         let first_unset = counts
             .tool_usage
             .get(name)
@@ -370,6 +383,9 @@ impl AccountingBuilder {
         };
         if name.len() > LOCAL_MAX_STRING_BYTES || name.chars().any(char::is_control) {
             return Err(AcquisitionError::InvalidContribution);
+        }
+        if !self.sessions.contains_key(session) {
+            return self.session_not_held();
         }
         let counts = &mut self
             .sessions
@@ -418,7 +434,12 @@ impl AccountingBuilder {
         }
         if !self.sessions.contains_key(session) {
             if self.sessions.len() >= MAX_ATTESTED_SESSIONS {
-                return Err(AcquisitionError::AttestationCapacity);
+                self.sessions_left_out = true;
+                if *metadata != SessionMetadata::default() {
+                    let more = self.more_sessions.entry(session.to_owned());
+                    more.or_default().merge(metadata);
+                }
+                return self.unscoped.add_unit(kinds, tool_calls);
             }
             let session_id = CorrelationId::source_reported(session)
                 .map_err(|_| AcquisitionError::InvalidAttestation)?;
@@ -451,6 +472,9 @@ impl AccountingBuilder {
             return Ok(());
         }
         let counts = match session {
+            Some(session) if !self.sessions.contains_key(session) => {
+                return self.session_not_held();
+            }
             Some(session) => {
                 &mut self
                     .sessions
@@ -465,9 +489,20 @@ impl AccountingBuilder {
             .observe(name, arguments, content, &mut self.contribution_keys)
     }
 
+    /// See [`super::AcquisitionBatch::more_sessions`].
+    pub(super) fn take_more_sessions(&mut self) -> Vec<(CorrelationId, SessionMetadata)> {
+        let more = std::mem::take(&mut self.more_sessions).into_iter();
+        more.filter_map(|(id, metadata)| Some((CorrelationId::source_reported(id).ok()?, metadata)))
+            .collect()
+    }
+
     pub(super) fn finish(self, coverage: AccountingCoverage) -> SourceAccounting {
         SourceAccounting {
-            coverage,
+            coverage: if self.sessions_left_out {
+                AccountingCoverage::PartialSource
+            } else {
+                coverage
+            },
             sessions: self.sessions.into_values().collect(),
             unscoped: self.unscoped,
             tool_table: ToolTableCounts::default(),
