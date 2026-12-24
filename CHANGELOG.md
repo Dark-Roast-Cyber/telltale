@@ -38,6 +38,13 @@
   message, such as a tool name with a line break or a text over the size bound,
   no longer hides the other calls of the message. It is listed in
   `source_processing.quarantined_units` by itself.
+- Fixed, sources: one damaged row no longer stops an OpenCode store. A message
+  with an invalid `id`, `session_id`, `type`, `seq` or `data`, or without a valid
+  time, is left out and listed in `source_processing.quarantined_units` by its
+  place, and the other messages are scanned. An unusable or very large agent or
+  model costs that value alone. The scan still fails when the newest rows are
+  all unreadable, because that is a format this release does not know. A message
+  whose `id` is over 4,096 bytes was read before and is now left out like this.
 - Added: `scan` and `watch` warn when the cursor of a session store is ahead of
   the clock (`source_position_ahead_of_clock`), because activity until that time
   is not evaluated. `telltale status` lists it in `attention_reasons`. When a store holds nothing as new as its cursor

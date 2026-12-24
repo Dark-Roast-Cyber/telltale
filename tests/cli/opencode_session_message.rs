@@ -1878,3 +1878,6 @@ fn scanner_errors(events: &[Value]) -> Vec<String> {
 }
 
 mod opencode_session_parts;
+
+#[path = "opencode_damaged_rows.rs"]
+mod opencode_damaged_rows;

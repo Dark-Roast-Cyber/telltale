@@ -252,8 +252,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   `evaluation_capacity_exceeded`. An OpenCode message with parts that cannot be
   read or evaluated is listed once per reason, under the codes in
   [message parts](opencode-live-ingestion.md#message-parts), and its other parts
-  are evaluated. An entry with the code `older_messages_not_sampled`,
-  `timestamp_messages_not_named` or `orphaned_native_parts_not_named` stands for
+  are evaluated. A damaged row of an OpenCode store has a code and an ID of
+  [its own](opencode-live-ingestion.md#damaged-rows). An entry with the code
+  `older_messages_not_sampled`, `timestamp_messages_not_named`,
+  `orphaned_native_parts_not_named` or `untimed_native_rows_not_named` stands for
   as many messages as its `source_sequence` says. The count adds all of them,
   and these entries come first in the list. These are coordinates only, never
   content. Quarantine makes

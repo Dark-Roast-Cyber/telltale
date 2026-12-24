@@ -139,6 +139,35 @@ no tool call in either place is listed as `tool_calls_not_found`. This is a
 guard against the next change of storage: calls kept somewhere Telltale does
 not look show up as a gap instead of a clean scan.
 
+### Damaged rows
+
+A `session_message` row with a value that OpenCode does not write there costs
+only itself. It is listed in `source_processing.quarantined_units`, which marks
+the source as partial, and the scan goes on:
+
+| Code | Row |
+| --- | --- |
+| `invalid_native_row` | Its `id` or `session_id` is no identifier of up to 4,096 bytes, its `type` no text of up to 64 bytes, its `seq` no integer from 0, or its `data` no JSON object without `id` and `type`. If only `data` is damaged, its parts are still evaluated. |
+| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. |
+| `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. |
+| `unusable_session_metadata` | A session or message states an agent, model or provider that cannot be one: another type, a control character, over 4,096 bytes, or a session model over 16 KiB. That value alone is left out. |
+
+The ID of such an entry is `row-<rowid>-<hash>`, or `session-<hash>` for a
+session. The hash covers the types and sizes of the columns and the row's time,
+never a value, so the ID stays the same until the row changes. A message that
+states the unusable value itself is listed by its own ID.
+
+A row without a time is found only by looking at every row. The first scan and a
+history scan do that. A routine scan looks at the 100,000 rows stored last, and
+lists what it finds there each time. An older row that loses its time later is
+not noticed.
+
+Rows in a format this release does not know must not pass as damage. A scan
+fails, and the cursor stays, when it can read none of the rows it selects and
+none of the ten stored last, or when none of those ten has a time. The next
+readable row that is stored ends that. An unknown message `type` always fails
+the scan.
+
 ### Selection and windows
 
 Identity is the message ID plus the assistant entry's `content` index, which is
