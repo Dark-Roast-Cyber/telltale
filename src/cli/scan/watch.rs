@@ -37,6 +37,7 @@ use super::{
 };
 use crate::state::ScanState;
 
+mod large_sources;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod sqlite_metadata;
 
@@ -470,6 +471,7 @@ pub(crate) fn run_watch(
     let mut remaining = config.trigger.iterations;
     let mut last_scan_completed: Option<Instant> = None;
     let mut sqlite_rechecks = BTreeMap::new();
+    let mut large_sources = large_sources::LargeSources::default();
     let idle_delivery = !config.execution.dry_run && config.execution.sinks.has_persistent_replay();
     if idle_delivery {
         report_idle_delivery_failures(
@@ -558,10 +560,15 @@ pub(crate) fn run_watch(
             }
             let now = Instant::now();
             take_due_sqlite_rechecks(&mut sqlite_rechecks, &mut pending, now);
+            large_sources.take_due(&mut pending, now);
             if !pending.is_empty() {
                 break;
             }
-            let wait = next_sqlite_recheck(&sqlite_rechecks).map_or(WATCH_SHUTDOWN_POLL, |due| {
+            let due = next_sqlite_recheck(&sqlite_rechecks)
+                .into_iter()
+                .chain(large_sources.next_due())
+                .min();
+            let wait = due.map_or(WATCH_SHUTDOWN_POLL, |due| {
                 due.saturating_duration_since(now).min(WATCH_SHUTDOWN_POLL)
             });
             match inbox.rx.recv_timeout(wait) {
@@ -610,6 +617,7 @@ pub(crate) fn run_watch(
         if heartbeat_scan {
             pending.require_full_scan();
         }
+        large_sources.hold(&mut pending, Instant::now());
 
         let targets = match pending.scan_action(&source_index) {
             WatchScanAction::Skip => continue,
@@ -630,6 +638,11 @@ pub(crate) fn run_watch(
         // remain a change even if it arrives while this scan is finishing.
         #[cfg(target_os = "macos")]
         sqlite_metadata.before_scan(&targets);
+        let targeted = match &targets {
+            ScanTargets::Targeted { sources, .. } => Some(sources.clone()),
+            ScanTargets::Full => None,
+        };
+        let started = Instant::now();
         let result = run_scan(scan_config, targets, StateSavePolicy::OnChange)?;
         let scanned = Instant::now();
         sqlite_rechecks.extend(samples.into_iter().map(|(path, sample)| {
@@ -662,6 +675,11 @@ pub(crate) fn run_watch(
             #[cfg(target_os = "macos")]
             sqlite_metadata.reconcile(&source_index);
         }
+        let read = targeted.as_ref().map_or_else(
+            || source_index.values().collect::<Vec<_>>(),
+            |sources| sources.iter().collect(),
+        );
+        large_sources.scanned(&read, scanned - started, scanned);
         last_scan_completed = Some(Instant::now());
         if initial_scan {
             initial_scan = false;
