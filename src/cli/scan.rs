@@ -44,6 +44,7 @@ mod admission;
 mod canonical;
 mod diagnostics;
 mod discovery;
+mod parts;
 mod processing;
 mod unsupported;
 pub(super) mod watch;
@@ -51,6 +52,7 @@ pub(super) mod watch;
 pub(crate) use diagnostics::{ScanCommand, ScanDiagnosticsOptions};
 use diagnostics::{ScanCounts, ScanPhase, ScanRecorder};
 
+use parts::{ScanReport, ScanTotals, run_scan_with_recorder};
 use processing::{
     SourceProcessingStatus, should_stage_sqlite_ingestion_cursors, sqlite_progress_candidate,
 };
@@ -365,12 +367,16 @@ fn run_scan(
     run_scan_with_recorder(config, targets, save_policy, &mut ScanRecorder::disabled())
 }
 
-fn run_scan_with_recorder(
+/// One part of a scan, see [`parts`]: without `so_far` every selected source but
+/// the large ones, which it leaves to later parts, and with it the large sources
+/// it is given. A part writes its events and saves its state by itself.
+fn run_scan_part(
     config: ScanConfig<'_>,
     targets: ScanTargets,
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
-) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
+    so_far: Option<&ScanReport>,
+) -> Result<ScanReport, Box<dyn std::error::Error>> {
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
     recorder.start(scan_started);
@@ -459,6 +465,7 @@ fn run_scan_with_recorder(
     let mut install_inventory_event = None;
     if config.execution.clients.is_empty()
         && !config.history
+        && so_far.is_none()
         && let Some(interval_seconds) = install_inventory_interval_seconds
         && install_inventory_due(
             state.install_inventory.as_ref(),
@@ -505,7 +512,9 @@ fn run_scan_with_recorder(
     } else {
         Default::default()
     };
+    let mcp_servers = so_far.map_or(&mcp_scan.servers, |report| &report.mcp_servers);
     recorder.enter(ScanPhase::SourceProcessing);
+    let mut large_sources = Vec::new();
     let mut source_admission =
         admission::AdmissionAccounting::new(config.execution.max_source_bytes);
     let mut deferred_clients = BTreeSet::new();
@@ -518,12 +527,18 @@ fn run_scan_with_recorder(
             deferred_clients.insert(source.client);
             continue;
         }
+        if so_far.is_none() && parts::is_large(source) {
+            // Not seen by this part, as a deferred one.
+            deferred_clients.insert(source.client);
+            large_sources.push(source.clone());
+            continue;
+        }
         admitted.push(source);
         processed_sources.push(canonical::process_canonical_source(
             source,
             &state,
             canonical::CanonicalProcessingOptions {
-                mcp_servers: &mcp_scan.servers,
+                mcp_servers,
                 risk_thresholds: config.execution.risk_thresholds,
                 dry_run: config.execution.dry_run,
                 backfill: config.backfill,
@@ -669,6 +684,7 @@ fn run_scan_with_recorder(
     // MCP discovery walks host-wide config directories; targeted scans only
     // re-examine changed session sources, so leave it to full scans.
     activities.extend(mcp_scan.events);
+    let mcp_servers = mcp_scan.servers;
     let mut detection_flow = detection_flow_accounting(&detections);
     let mut suppressed_count = 0_usize;
     for (source, detection) in &mut detections {
@@ -821,8 +837,7 @@ fn run_scan_with_recorder(
     // outage that fires, a duration alert, this threshold alert when it fires,
     // and a due heartbeat. A suppressed threshold repeat is not among those
     // triggers.
-    let health_emitted = config.execution.dry_run
-        || config.backfill
+    let health_emitted = (config.execution.dry_run || config.backfill) && so_far.is_none()
         || inventory_health_change
         || selected.scanner_error_emitted
         || outage_alert_emitted
@@ -835,16 +850,25 @@ fn run_scan_with_recorder(
         emitted_events.extend(source_processing.unsupported_formats.repeat_alerts());
     }
     let emitted_count = emitted_events.len() as u64;
-    let health = health_event_with_metadata(HealthEventInput {
-        sources: &sources,
-        source_inventory_change: source_inventory_change.as_ref(),
+    // The health of a later part is that of the scan so far.
+    let totals = so_far.map(|report| &report.totals);
+    let totals = ScanTotals {
         scan_duration_ms,
-        rule_count,
-        threshold_config: config.execution.risk_thresholds,
-        active_policy_name: active_policy_name.as_deref(),
         emitted_count,
         suppressed_count: suppressed_count as u64,
         scanner_error_count,
+    }
+    .after(totals);
+    let health = health_event_with_metadata(HealthEventInput {
+        sources: so_far.map_or(&sources, |report| &report.sources),
+        source_inventory_change: source_inventory_change.as_ref(),
+        scan_duration_ms: totals.scan_duration_ms,
+        rule_count,
+        threshold_config: config.execution.risk_thresholds,
+        active_policy_name: active_policy_name.as_deref(),
+        emitted_count: totals.emitted_count,
+        suppressed_count: totals.suppressed_count,
+        scanner_error_count: totals.scanner_error_count,
     });
     if health_emitted {
         emitted_events.insert(0, health.clone());
@@ -863,7 +887,6 @@ fn run_scan_with_recorder(
 
     let mut sink_failures: Vec<SinkFailure> = Vec::new();
     let mut alert_persistence_error = None;
-    let delivery_posture = config.execution.sinks.delivery_posture();
     let should_save = if config.execution.dry_run || config.history {
         false
     } else {
@@ -1021,11 +1044,47 @@ fn run_scan_with_recorder(
     }
 
     recorder.enter(ScanPhase::Report);
-    let mut warnings = diagnostic_warnings(
-        &source_discovery,
-        &source_processing,
-        &detection_flow,
+    let last_health_unix_ms = if health_emitted {
+        Some(observed_at_unix_ms)
+    } else {
+        last_health_heartbeat
+    };
+    Ok(ScanReport {
+        sources,
+        large_sources,
+        mcp_servers,
+        totals,
+        health,
+        activity_count,
+        detection_count,
+        session_risk_summary_count,
         rule_count,
+        active_policy_name,
+        sink_failures,
+        alert_persistence_error,
+        source_processing,
+        detection_flow,
+        source_discovery,
+        targeted,
+        effective_configuration,
+        retired_after_current_read,
+        full_scan_discovery,
+        last_health_unix_ms,
+    })
+}
+
+/// Prints the summary of a whole scan.
+fn report_scan(
+    config: ScanConfig<'_>,
+    recorder: &mut ScanRecorder<'_>,
+    report: ScanReport,
+) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
+    let source_processing = &report.source_processing;
+    let mut warnings = diagnostic_warnings(
+        &report.source_discovery,
+        source_processing,
+        &report.detection_flow,
+        report.rule_count,
     );
     if session_store_environment_ignored(config.execution.root, config.execution.clients, &|name| {
         std::env::var_os(name)
@@ -1042,25 +1101,25 @@ fn run_scan_with_recorder(
         .filter_map(|warning| warning["code"].as_str().map(str::to_string))
         .collect();
     let summary = scan_summary_json(ScanSummaryInput {
-        health_event: &health,
-        emitted_count,
-        activity_count,
-        detection_count,
-        session_risk_summary_count,
-        suppressed_count,
-        rule_count,
-        active_policy_name: active_policy_name.as_deref(),
+        health_event: &report.health,
+        emitted_count: report.totals.emitted_count,
+        activity_count: report.activity_count,
+        detection_count: report.detection_count,
+        session_risk_summary_count: report.session_risk_summary_count,
+        suppressed_count: report.totals.suppressed_count,
+        rule_count: report.rule_count,
+        active_policy_name: report.active_policy_name.as_deref(),
         dry_run: config.execution.dry_run,
         log_path: config.execution.log_path,
-        delivery_posture,
-        sink_failures: &sink_failures,
-        source_processing: &source_processing,
-        detection_flow: &detection_flow,
-        source_discovery: &source_discovery,
+        delivery_posture: config.execution.sinks.delivery_posture(),
+        sink_failures: &report.sink_failures,
+        source_processing,
+        detection_flow: &report.detection_flow,
+        source_discovery: &report.source_discovery,
         diagnostic_warnings: &warnings,
-        targeted,
+        targeted: report.targeted,
         runtime: config.execution.runtime,
-        effective_configuration: &effective_configuration,
+        effective_configuration: &report.effective_configuration,
         durable_health: config.execution.sinks.durable_health_json(),
     });
     let mut summary = summary;
@@ -1071,7 +1130,7 @@ fn run_scan_with_recorder(
     for line in source_processing.unsupported_formats.operator_lines() {
         eprintln!("warning: {line}");
     }
-    for format in &retired_after_current_read {
+    for format in &report.retired_after_current_read {
         if let Some(line) = unsupported::retired_after_current_read_line(format) {
             eprintln!("warning: {line}");
         }
@@ -1080,10 +1139,10 @@ fn run_scan_with_recorder(
         selected_source_count: source_processing.selected_source_count as u64,
         parsed_record_count: source_processing.parsed_record_count,
         evaluated_window_count: source_processing.evaluated_window_count as u64,
-        emitted_count,
+        emitted_count: report.totals.emitted_count,
     });
     println!("{}", serde_json::to_string(&summary)?);
-    if let Some(error) = alert_persistence_error {
+    if let Some(error) = report.alert_persistence_error {
         // The sink-failure alert could not be written where events are
         // written first; its time counts toward remote delivery.
         recorder.fail_in(if config.execution.sinks.has_persistent_replay() {
@@ -1094,13 +1153,9 @@ fn run_scan_with_recorder(
         return Err(error);
     }
     Ok(ScanRunResult {
-        full_scan_discovery,
+        full_scan_discovery: report.full_scan_discovery,
         source_failures,
-        last_health_unix_ms: if health_emitted {
-            Some(observed_at_unix_ms)
-        } else {
-            last_health_heartbeat
-        },
+        last_health_unix_ms: report.last_health_unix_ms,
     })
 }
 
@@ -2258,7 +2313,7 @@ struct ScanSummaryInput<'a> {
     activity_count: usize,
     detection_count: usize,
     session_risk_summary_count: usize,
-    suppressed_count: usize,
+    suppressed_count: u64,
     rule_count: usize,
     active_policy_name: Option<&'a str>,
     dry_run: bool,

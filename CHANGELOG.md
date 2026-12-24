@@ -16,7 +16,8 @@
   that includes one. Files of up to 128 MiB are still read whole or not at all.
   `scan.max_source_bytes` now accepts up to 1 GiB; set it to 134217728 to leave
   larger files out as before. An embedding host does the same with the new
-  `PipelineBuilder::max_source_bytes`. `watch` scans a changed file over 128 MiB again
+  `PipelineBuilder::max_source_bytes`. A scan reads these files after all others
+  are reported and its state is saved. `watch` scans a changed file over 128 MiB again
   after as long as its last scan took, at most 60 seconds. See
   [large files](docs/embedding.md#large-files).
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi

@@ -566,6 +566,11 @@ What differs from a smaller file:
 - Actions have no session-record link, because the
   [session record reader](#session-records) reads up to 128 MiB.
 - The CLI scan summary has no pre-policy match counts.
+- A CLI scan reads such files last, one after the other and the smallest first,
+  once the events and state of all other sources are written. If the system ends
+  the process for want of memory, only the large files not yet read are lost. A
+  host decides the order itself: scan the large files in calls of their own,
+  after the others, or in a process of their own.
 - Evidence and context are kept while the file is read only where they may be
   shown. Once more than 65,536 calls or messages match, a match in the middle of
   the file can turn out to be a step of a chain only after its text was let go.

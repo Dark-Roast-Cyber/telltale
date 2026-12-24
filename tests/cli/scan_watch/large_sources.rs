@@ -88,3 +88,53 @@ fn a_session_over_128_mib_is_scanned_and_reports_what_it_could_not_read() {
     let errors = events.iter().filter(|e| e["event_type"] == "scanner_error");
     assert_eq!(errors.count(), 1);
 }
+
+/// What ends the process at a large session costs none of the others, which are
+/// reported and remembered before it is read.
+#[test]
+fn a_large_session_is_read_after_the_others_are_saved() {
+    use std::io::Write;
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let project = root.join(".claude/projects/demo");
+    fs::create_dir_all(&project).unwrap();
+    // Discovered first.
+    let mut large = fs::File::create(project.join("a-large.jsonl")).unwrap();
+    pad(&mut large, 160);
+    writeln!(large, "{}", ATTACK.replace("\"c1\"", "\"c2\"")).unwrap();
+    let small = ATTACK.replace("large", "small");
+    fs::write(project.join("small.jsonl"), small + "\n").unwrap();
+    let (log, state) = (
+        temp.path().join("events.jsonl"),
+        temp.path().join("state.json"),
+    );
+    let sessions = || {
+        let events = log_events(&log);
+        let detections = events.iter().filter(|e| e["event_type"] == "detection");
+        let sessions = detections.map(|e| e["session_id"].as_str().unwrap().to_owned());
+        sessions.collect::<Vec<_>>()
+    };
+    let mut scan = source_failure_scan(&root, &log, &state)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    while !state.exists() {
+        assert!(scan.try_wait().unwrap().is_none(), "ended without state");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let running = scan.try_wait().unwrap().is_none();
+    scan.kill().unwrap();
+    scan.wait().unwrap();
+    assert!(running);
+    assert_eq!(sessions(), ["small"]);
+
+    let output = source_failure_scan(&root, &log, &state).output().unwrap();
+    assert_success(&output);
+    assert_eq!(sessions(), ["small", "large"]);
+    // One summary covers both.
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["source_processing"]["selected_source_count"], 2);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 162);
+    assert_eq!(summary["detection_count"], 2);
+    assert_eq!(summary["detection_flow"]["emitted_detection_count"], 1);
+}
