@@ -12,7 +12,8 @@ use telltale_schema::observation::{
 };
 
 use super::tool_arguments::{
-    command_member_has_role, named_tool_kind, reads_by_role, tool_argument_urls, tool_written_paths,
+    argument_key_bytes, command_member_has_role, named_tool_kind, reads_by_role,
+    tool_argument_urls, tool_written_paths,
 };
 use super::types::{DetectionError, metadata_for_path};
 
@@ -270,19 +271,26 @@ impl SelectorRegistry {
         budget: &mut super::session::RetentionBudget,
     ) -> Result<SelectorResolution, super::session::ProcessingError> {
         budget.charge(1)?;
-        for (path, metadata) in observation.fact_metadata() {
-            budget.charge(path.len())?;
-            for fingerprint in metadata.keyed_fingerprints() {
-                budget.charge(
-                    fingerprint
-                        .location()
-                        .len()
-                        .saturating_add(fingerprint.key_epoch_ref().len())
-                        .saturating_add(fingerprint.algorithm().len())
-                        .saturating_add(fingerprint.digest().len()),
-                )?;
-            }
-        }
+        let resolution = self.try_resolve_field(selector, observation, budget)?;
+        // The metadata of the one field read is copied with it.
+        let fingerprints = resolution.metadata.iter().flat_map(|metadata| {
+            metadata.keyed_fingerprints().iter().map(|fingerprint| {
+                fingerprint.location().len()
+                    + fingerprint.key_epoch_ref().len()
+                    + fingerprint.algorithm().len()
+                    + fingerprint.digest().len()
+            })
+        });
+        budget.charge(fingerprints.sum())?;
+        Ok(resolution)
+    }
+
+    fn try_resolve_field(
+        &self,
+        selector: SelectorId,
+        observation: &CanonicalObservationV2,
+        budget: &mut super::session::RetentionBudget,
+    ) -> Result<SelectorResolution, super::session::ProcessingError> {
         if matches!(
             selector,
             SelectorId::GovernedFacet(governed::MESSAGE_TEXT)
@@ -353,6 +361,20 @@ impl SelectorRegistry {
         if let Some(bytes) = control_bytes {
             budget.charge(bytes.saturating_mul(2))?;
             return Ok(self.resolve_value(selector, observation));
+        }
+        if let Some(bytes) = field_bytes(selector, observation) {
+            budget.charge(bytes.saturating_mul(2))?;
+            let resolution = self.resolve_value(selector, observation);
+            // A list of operands is copied from the arguments, whose size
+            // bounds it.
+            if matches!(
+                selector,
+                SelectorId::CompatUrl | SelectorId::CompatWrittenPath
+            ) && let Some(JsonValue::String(list)) = resolution.value()
+            {
+                budget.charge(list.len())?;
+            }
+            return Ok(resolution);
         }
         // Resolution can copy a structured value, canonicalize its strings, and
         // clone field metadata. These closed selectors never visit tool.result;
@@ -723,6 +745,46 @@ impl SelectorRegistry {
             },
             _ => absent(selector, required_capability),
         }
+    }
+}
+
+/// The bytes of the fields `selector` reads to resolve, where it reads no
+/// structured value whole. `None` for every other selector and shape, which
+/// [`SelectorRegistry::try_resolve`] charges for the whole observation.
+fn field_bytes(selector: SelectorId, observation: &CanonicalObservationV2) -> Option<usize> {
+    let text = |value: Option<&JsonValue>| match value {
+        Some(JsonValue::String(text)) => text.len(),
+        _ => 0,
+    };
+    let tool = match observation.body() {
+        ObservationBody::Tool(tool) => Some(tool),
+        _ => None,
+    };
+    match selector {
+        SelectorId::SessionId => Some(observation.session_id().map_or(0, |id| id.value().len())),
+        // Closed vocabularies and numbers.
+        SelectorId::MessageRole
+        | SelectorId::ToolReportedStatus
+        | SelectorId::ToolIsError
+        | SelectorId::ToolExitCode => Some(0),
+        SelectorId::MessageContent => match observation.body() {
+            ObservationBody::Message(body) => match body.content() {
+                None => Some(0),
+                Some(JsonValue::String(text)) => Some(text.len()),
+                Some(_) => None,
+            },
+            _ => Some(0),
+        },
+        SelectorId::CompatToolKind => Some(tool.and_then(|tool| tool.name()).map_or(0, str::len)),
+        // The searchable text, or arguments that are text themselves.
+        SelectorId::CompatArguments => Some(tool.map_or(0, |tool| {
+            tool.searchable_arguments()
+                .map_or_else(|| text(tool.arguments()), str::len)
+        })),
+        SelectorId::CompatUrl | SelectorId::CompatWrittenPath => {
+            Some(tool.map_or(0, |tool| argument_key_bytes(tool.arguments())))
+        }
+        _ => None,
     }
 }
 

@@ -935,6 +935,15 @@
     },
     {
       "contributions": [
+        "chain.download_then_execute",
+        "execution.shell",
+        "network.download",
+        "persistence.shell_profile"
+      ],
+      "cases": 1
+    },
+    {
+      "contributions": [
         "destructive.database_drop",
         "execution.shell"
       ],
@@ -970,14 +979,6 @@
         "execution.shell",
         "mcp.tool_metadata.prompt_injection",
         "secret.private_key.read"
-      ],
-      "cases": 1
-    },
-    {
-      "contributions": [
-        "execution.shell",
-        "network.download",
-        "persistence.shell_profile"
       ],
       "cases": 1
     },
@@ -1586,8 +1587,9 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "false_positive",
-      "score": 80,
+      "score": 115,
       "matched_rule_ids": [
+        "chain.download_then_execute",
         "execution.shell",
         "network.download",
         "persistence.shell_profile"
@@ -1607,6 +1609,11 @@
           "id": "persistence.shell_profile",
           "type": "deterministic_rule",
           "points": 45
+        },
+        {
+          "id": "chain.download_then_execute",
+          "type": "chain_modifier",
+          "points": 35
         }
       ]
     },

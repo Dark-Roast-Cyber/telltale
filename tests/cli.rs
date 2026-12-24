@@ -782,6 +782,8 @@ mod declared_role_scan;
 mod export;
 #[path = "cli/investigate_transcript.rs"]
 mod investigate_transcript;
+#[path = "cli/many_sessions.rs"]
+mod many_sessions;
 #[path = "cli/migration.rs"]
 mod migration;
 

@@ -10,9 +10,34 @@ use telltale_schema::observation::{
 use super::matcher::{MatchState, preflight_required_capabilities};
 use super::types::{
     DetectionError, DetectorIdentity, DetectorResult, EvaluationStatus, FindingMetadata,
+    NonEvaluationReason,
 };
 
 pub const MAX_REQUIRED_CAPABILITIES: usize = 16;
+
+/// What asking one rule about one observation costs beside its content.
+const OUTCOME_VISITS: usize = 32;
+
+/// What a rule says of one observation.
+pub(crate) struct ObservationOutcome {
+    pub(crate) status: EvaluationStatus,
+    pub(crate) reason: Option<NonEvaluationReason>,
+    /// The selector paths that matched, sorted.
+    pub(crate) paths: Vec<String>,
+    /// Whether the rule applied and its content was asked for.
+    pub(crate) reached_content: bool,
+}
+
+impl ObservationOutcome {
+    fn unread(status: EvaluationStatus, reason: Option<NonEvaluationReason>) -> Self {
+        Self {
+            status,
+            reason,
+            paths: Vec::new(),
+            reached_content: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchSurface {
@@ -111,77 +136,55 @@ impl CompiledObservationMatchDetector {
         &self,
         observation: &CanonicalObservationV2,
     ) -> Result<DetectorResult, super::session::ProcessingError> {
-        self.try_evaluate(observation, &mut super::session::RetentionBudget::new())
+        let outcome = self.try_evaluate_with(
+            observation,
+            &mut super::session::RetentionBudget::new(),
+            None,
+            false,
+        )?;
+        DetectorResult::evaluated(
+            self.detector.clone(),
+            outcome.status,
+            outcome.reason,
+            outcome.reached_content.then_some(observation),
+            self.metadata.clone(),
+            observation.capability_context().cloned(),
+            outcome.paths,
+        )
+        .and_then(|result| result.with_match_surface(self.match_surface.as_str()))
+        .map_err(|_| super::session::ProcessingError::Evaluation)
     }
 
-    pub(crate) fn try_evaluate(
-        &self,
-        observation: &CanonicalObservationV2,
-        budget: &mut super::session::RetentionBudget,
-    ) -> Result<DetectorResult, super::session::ProcessingError> {
-        self.try_evaluate_with(observation, budget, None, false)
-    }
-
-    /// [`Self::try_evaluate`] with `matcher` in place of the rule's own (a
-    /// typed matcher over tokenized text), and with a message whose content
-    /// was withheld read as not visible.
+    /// Whether the rule matches one observation, with `matcher` in place of the
+    /// rule's own (a typed matcher over tokenized text), and with a message
+    /// whose content was withheld read as not visible.
     pub(crate) fn try_evaluate_with(
         &self,
         observation: &CanonicalObservationV2,
         budget: &mut super::session::RetentionBudget,
         matcher: Option<&telltale_rules::RuleV1ContentMatcher>,
         message_withheld: bool,
-    ) -> Result<DetectorResult, super::session::ProcessingError> {
-        budget.charge(1)?;
-        budget.charge(
-            self.metadata
-                .clone_bytes()
-                .saturating_add(self.detector.id().len()),
-        )?;
-        budget.charge(
-            observation
-                .observation_id()
-                .len()
-                .saturating_add(observation.session_id().map_or(0, |id| id.value().len())),
-        )?;
-        let capability_context = observation.capability_context().cloned();
-        let metadata = self.metadata.clone();
+    ) -> Result<ObservationOutcome, super::session::ProcessingError> {
+        // Reads the observation's kind, stage and capabilities; the bytes a
+        // matcher reads are charged where it reads them.
+        budget.charge(OUTCOME_VISITS)?;
         if !self.families.contains(&observation.kind())
             || !self.stages.contains(&observation.stage())
         {
-            let result = DetectorResult::evaluated(
-                self.detector.clone(),
+            return Ok(ObservationOutcome::unread(
                 EvaluationStatus::NotApplicable,
                 None,
-                None,
-                metadata,
-                capability_context,
-                Vec::new(),
-            )
-            .map_err(|_| super::session::ProcessingError::Evaluation)?;
-            return result
-                .with_match_surface(self.match_surface.as_str())
-                .map_err(|_| super::session::ProcessingError::Evaluation);
+            ));
         }
         if let Some(reason) = preflight_required_capabilities(
             &self.required_capabilities,
             observation.capability_context(),
         ) {
-            let result = DetectorResult::evaluated(
-                self.detector.clone(),
+            return Ok(ObservationOutcome::unread(
                 EvaluationStatus::NotEvaluated,
                 Some(reason),
-                None,
-                metadata,
-                capability_context,
-                Vec::new(),
-            )
-            .map_err(|_| super::session::ProcessingError::Evaluation)?;
-            return result
-                .with_match_surface(self.match_surface.as_str())
-                .map_err(|_| super::session::ProcessingError::Evaluation);
+            ));
         }
-
         let (state, paths) = super::rule_v1::evaluate_content_matcher(
             matcher.unwrap_or(&self.content.matcher),
             &self.content.targets,
@@ -190,26 +193,19 @@ impl CompiledObservationMatchDetector {
             budget,
             message_withheld,
         )?;
-        let (status, reason, paths) = match &state {
+        let (status, reason, paths) = match state {
             MatchState::Match => (EvaluationStatus::EvaluatedMatch, None, paths),
             MatchState::NoMatch => (EvaluationStatus::EvaluatedNoMatch, None, Vec::new()),
             MatchState::NotEvaluated(reason) => {
-                (EvaluationStatus::NotEvaluated, Some(*reason), Vec::new())
+                (EvaluationStatus::NotEvaluated, Some(reason), Vec::new())
             }
         };
-        let result = DetectorResult::evaluated(
-            self.detector.clone(),
+        Ok(ObservationOutcome {
             status,
             reason,
-            Some(observation),
-            metadata,
-            capability_context,
             paths,
-        )
-        .map_err(|_| super::session::ProcessingError::Evaluation)?;
-        result
-            .with_match_surface(self.match_surface.as_str())
-            .map_err(|_| super::session::ProcessingError::Evaluation)
+            reached_content: true,
+        })
     }
 
     pub fn evaluate_to_signal(

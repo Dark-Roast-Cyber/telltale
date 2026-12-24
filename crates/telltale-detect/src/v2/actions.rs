@@ -1,14 +1,16 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
 use super::Severity;
+use super::modifier_link::{SearchWork, Sequence};
 use super::retention::Weight;
-use super::session::{ProcessingError, RetentionBudget};
+use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
 use crate::process_chain::{statement_spans, tokenize};
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use telltale_rules::command_effect::{self, scheme};
 use telltale_rules::{
@@ -27,7 +29,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
 /// Versions what the action view reads, the shared transfer reading included.
-const NATIVE_ACTION_PROFILE_VERSION: u32 = 20;
+const NATIVE_ACTION_PROFILE_VERSION: u32 = 21;
 pub const REPLAY_ALGORITHM_VERSION: u32 = 1;
 /// Canonical action-only content; the frozen Event3 modifier remains unchanged.
 pub const DEFAULT_ACTION_DOWNLOAD_LINK_SCORE: u64 = 50;
@@ -124,6 +126,53 @@ impl<'a> ModifierGroups<'a> {
     }
 }
 
+/// The rationales a source's records show. They are the rules' own text, so
+/// each is redacted once and not again for every action.
+#[derive(Default)]
+struct Rationales {
+    redacted: RefCell<BTreeMap<String, String>>,
+    shown: RefCell<BTreeMap<String, String>>,
+}
+impl Rationales {
+    /// A rule's explanation as a contribution holds it.
+    fn redacted(
+        &self,
+        explanation: &str,
+        budget: &mut RetentionBudget,
+    ) -> Result<String, ProcessingError> {
+        once(&self.redacted, explanation, budget, redact)
+    }
+
+    /// A contribution's rationale as a record shows it.
+    fn shown(
+        &self,
+        rationale: &str,
+        budget: &mut RetentionBudget,
+    ) -> Result<String, ProcessingError> {
+        once(&self.shown, rationale, budget, |text, budget| {
+            PrivacySanitizer::try_sanitize_record_rationale(text, &mut |bytes| budget.charge(bytes))
+        })
+    }
+}
+
+/// `sanitize` of `text`, kept in `known`: later uses only copy it.
+fn once(
+    known: &RefCell<BTreeMap<String, String>>,
+    text: &str,
+    budget: &mut RetentionBudget,
+    sanitize: impl FnOnce(&str, &mut RetentionBudget) -> Result<String, ProcessingError>,
+) -> Result<String, ProcessingError> {
+    if let Some(sanitized) = known.borrow().get(text) {
+        budget.charge(text.len() + sanitized.len())?;
+        return Ok(sanitized.clone());
+    }
+    let sanitized = sanitize(text, budget)?;
+    known
+        .borrow_mut()
+        .insert(text.to_owned(), sanitized.clone());
+    Ok(sanitized)
+}
+
 /// Records a modifier on the action: its ID, and its contribution when
 /// `score` is positive.
 fn record_modifier(
@@ -131,6 +180,7 @@ fn record_modifier(
     score: u64,
     ids: &mut BTreeSet<String>,
     contributions: &mut Vec<RiskContribution>,
+    rationales: &Rationales,
     budget: &mut RetentionBudget,
 ) -> Result<(), ProcessingError> {
     ids.insert(modifier.id.clone());
@@ -140,7 +190,7 @@ fn record_modifier(
                 &modifier.id,
                 RiskContributionType::ChainModifier,
                 score,
-                redact(&modifier.explanation, budget)?,
+                rationales.redacted(&modifier.explanation, budget)?,
             )
             .map_err(|_| ProcessingError::Evaluation)?,
         );
@@ -160,6 +210,14 @@ pub struct DetailedEvaluationOptions {
     pub linked_download_score: Option<u64>,
     /// Core facade opt-in to its bundled process-chain owner; never a second pass.
     pub process_chain: bool,
+    /// Whether a call completes a chain for good only once it has a successful
+    /// result. A chain's first step completes it once; with this, a call that has
+    /// no result, or one that reports an error, leaves the step for a later call.
+    /// A chain with `within_calls` ends by that distance and leaves its first step
+    /// for every call within it: one that did run may have been harmless. For hosts
+    /// that evaluate calls before they run, where a stopped call is tried again.
+    /// Off, a call counts as run.
+    pub chains_need_results: bool,
 }
 impl DetailedEvaluationOptions {
     /// Checks the bounds: at most 32 neighbors either side and a linked
@@ -585,6 +643,7 @@ pub struct ActionFinding {
     rule_ids: Vec<String>,
     categories: Vec<String>,
     promotion_score: u64,
+    repeated_chain_points: u64,
     contributions: Vec<ActionContribution>,
     evidence: Vec<ActionEvidence>,
     context: Vec<ActionContextEntry>,
@@ -665,6 +724,14 @@ impl ActionFinding {
     pub fn promotion_score(&self) -> u64 {
         self.promotion_score
     }
+    /// The points in [`Self::promotion_score`] of chains whose first step an earlier
+    /// call completed already, where
+    /// [`DetailedEvaluationOptions::chains_need_results`] left it for this one. A host
+    /// that adds up the scores of a session's calls takes them off, so that trying
+    /// one thing again and again does not add up to many. 0 without the option.
+    pub fn repeated_chain_points(&self) -> u64 {
+        self.repeated_chain_points
+    }
     /// The contributions that make up the promotion score.
     pub fn contributions(&self) -> &[ActionContribution] {
         &self.contributions
@@ -728,6 +795,7 @@ pub(crate) struct ActionRules {
 }
 
 mod downloads;
+mod run_forms;
 mod selection;
 
 const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
@@ -1031,6 +1099,9 @@ pub(crate) fn provenance_with(
             &mut hash,
             telltale_rules::process_chain::bundled_process_chain_yaml().as_bytes(),
         );
+    }
+    if options.chains_need_results {
+        frame(&mut hash, b"chains-need-results");
     }
     if let Some(tokenization) = tokenization {
         frame(&mut hash, b"tokenization");
@@ -2631,18 +2702,23 @@ pub(super) fn linked_modifier(modifier: &RuleV1CompatibilityModifier) -> bool {
         && modifier.when_all_categories == ["download", "execution"]
         && modifier.when_all_rule_ids.is_empty()
 }
-/// The observations that first show downloaded content run in the session, the
-/// download and what runs it, by the same links that arm
+/// The first `most` times downloaded content runs in the session, each as the
+/// observations of the download and of what runs it, by the same links that arm
 /// the linked modifier for action findings: a download piped to an
 /// interpreter, or a downloaded file executed within the chain window. Session
 /// scoring uses it so the modifier needs execution of what was fetched, not a
 /// download and any shell call anywhere in the session.
-pub(super) fn download_execution_linked(
+pub(super) fn download_runs(
     observations: &[&CanonicalObservationV2],
+    most: usize,
     budget: &mut RetentionBudget,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
+) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut downloads = Downloads::default();
+    let mut runs = Vec::new();
     for (index, observation) in observations.iter().enumerate() {
+        if runs.len() == most {
+            break;
+        }
         if !matches!(observation.body(), ObservationBody::Tool(_))
             || observation.stage() == ObservationStage::ToolResultReturned
         {
@@ -2652,8 +2728,12 @@ pub(super) fn download_execution_linked(
         if view.commands.is_empty() {
             continue;
         }
-        if piped_execution(&view, budget)?.is_some() {
-            return Ok(Some(vec![index]));
+        let piped = piped_execution(&view, budget)?.is_some();
+        if piped {
+            runs.push(vec![index]);
+            if runs.len() == most {
+                break;
+            }
         }
         // A file link is timed, as for action findings; a pipe is not.
         let Some(time) = observation
@@ -2662,16 +2742,33 @@ pub(super) fn download_execution_linked(
         else {
             continue;
         };
-        for (artifact, stage) in downloaded_artifacts(&view.commands, budget)? {
-            if artifact != "-" {
-                downloads.add(artifact, time, index, stage);
+        let found = downloads.read(&view, (index, time), true, budget)?;
+        if let Some(executed) = downloads.executed(&found, (index, time), budget)? {
+            downloads.take(&executed);
+            if !piped {
+                runs.push(vec![executed.observation, index]);
             }
         }
-        if let Some(executed) = downloads.executed(&view.commands, index, time, budget)? {
-            return Ok(Some(vec![executed.observation, index]));
+    }
+    Ok(runs)
+}
+/// The IDs of the calls with a result that reports no error.
+fn succeeded_calls<'a>(
+    observations: &[&'a CanonicalObservationV2],
+    budget: &mut RetentionBudget,
+) -> Result<BTreeSet<&'a str>, ProcessingError> {
+    let mut calls = BTreeSet::new();
+    for observation in observations {
+        if observation.stage() == ObservationStage::ToolResultReturned
+            && let ObservationBody::Tool(tool) = observation.body()
+            && tool.is_error() == Some(false)
+            && let Some(id) = observation.correlation().call_id()
+        {
+            budget.charge(id.value().len())?;
+            calls.insert(id.value());
         }
     }
-    Ok(None)
+    Ok(calls)
 }
 fn linked_score(
     modifier: &RuleV1CompatibilityModifier,
@@ -2687,61 +2784,6 @@ fn linked_score(
     })
 }
 
-struct ActionStep {
-    index: usize,
-    time: OffsetDateTime,
-    ids: BTreeSet<String>,
-    categories: BTreeSet<String>,
-}
-fn ordered_support(
-    modifier: &RuleV1CompatibilityModifier,
-    history: &VecDeque<ActionStep>,
-    used: &BTreeSet<usize>,
-    completing: usize,
-    remaining_work: &mut usize,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
-    let requirements = modifier
-        .when_all_categories
-        .iter()
-        .map(|s| (true, s))
-        .chain(modifier.when_all_rule_ids.iter().map(|s| (false, s)))
-        .collect::<Vec<_>>();
-    if requirements.is_empty() {
-        return Ok(None);
-    }
-    if history.back().is_none_or(|end| end.index != completing) {
-        return Ok(None);
-    }
-    crate::process_chain_session::ordered_predecessors(
-        history.len() - 1,
-        time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64),
-        requirements.len(),
-        |position| history[position].time,
-        |step, position| {
-            let candidate = &history[position];
-            if step == 0 && used.contains(&candidate.index) {
-                return false;
-            }
-            let (category, name) = requirements[step];
-            if category {
-                candidate.categories.contains(name)
-            } else {
-                candidate.ids.contains(name)
-            }
-        },
-        remaining_work,
-    )
-    .map(|result| {
-        result.map(|positions| {
-            positions
-                .into_iter()
-                .map(|position| history[position].index)
-                .collect()
-        })
-    })
-    .map_err(|_| ProcessingError::Bounds)
-}
-
 #[cfg(test)]
 pub(crate) fn evaluate(
     export: &RuleV1CompatibilityExport,
@@ -2752,6 +2794,7 @@ pub(crate) fn evaluate(
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     let mut evaluated = ActionEvaluator::new(export, compiled, options, None)?.evaluate(
         observations,
+        None,
         budget,
         None,
     )?;
@@ -2790,19 +2833,33 @@ struct Candidate<'a> {
     /// The artifact-linked modifier's evidence: where the command runs what was
     /// downloaded, when that has an exact place.
     link: Option<(&'a RuleV1CompatibilityModifier, Option<Range<usize>>)>,
+    /// See [`ActionFinding::repeated_chain_points`].
+    repeated: u64,
 }
 impl Candidate<'_> {
-    /// Its rules, then its modifiers, with what each contributes.
-    fn weights(&self) -> impl Iterator<Item = (&str, Weight)> {
-        let rules = self
-            .hits
-            .iter()
-            .map(|hit| (hit.rule.id.as_str(), super::rule_v1::rule_weight(hit.rule)));
-        rules.chain(
-            self.completed
-                .iter()
-                .map(|done| (done.modifier.id.as_str(), Weight::of_chain(done.score))),
-        )
+    /// Its rules, then its modifiers, with what each contributes. `all` holds the
+    /// session's candidates, and with them the steps of a modifier.
+    fn weights<'b>(&'b self, all: &'b [Candidate<'_>]) -> impl Iterator<Item = (&'b str, Weight)> {
+        let contribution = |hit: &Hit<'b>| super::rule_v1::rule_contribution(hit.rule);
+        let rules = self.hits.iter().map(move |hit| {
+            let (severity, score) = contribution(hit);
+            (hit.rule.id.as_str(), Weight::new(severity, score))
+        });
+        rules.chain(self.completed.iter().map(move |done| {
+            let steps = done.support.iter().filter_map(|index| {
+                let at = all.binary_search_by_key(index, |candidate| candidate.index);
+                at.ok().map(|at| &all[at])
+            });
+            let steps = std::iter::once(self)
+                .chain(steps)
+                .flat_map(|step| &step.hits)
+                .map(|hit| (hit.rule.id.as_str(), contribution(hit)))
+                .collect::<BTreeMap<_, _>>();
+            (
+                done.modifier.id.as_str(),
+                Weight::of_chain(done.score, steps.into_values()),
+            )
+        }))
     }
     fn support(&self) -> impl Iterator<Item = usize> {
         self.completed
@@ -2813,10 +2870,34 @@ impl Candidate<'_> {
 
 /// One session's actions. `findings` are the records of the first candidates:
 /// all of them, unless the source passed a bound.
+#[derive(Default)]
 pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
+    /// How many observations were read before the source ran out of work.
+    pub(crate) read: usize,
+}
+impl SessionActions<'_> {
+    /// Adds the actions among the observations read after this one's.
+    pub(crate) fn extend(&mut self, later: Self) {
+        let read = self.read;
+        self.candidates
+            .extend(later.candidates.into_iter().filter(|c| c.index >= read));
+        self.read = later.read;
+    }
+
+    /// How many of these observations are actions.
+    pub(crate) fn count_in(&self, observations: &BTreeSet<usize>) -> usize {
+        observations
+            .iter()
+            .filter(|at| {
+                self.candidates
+                    .binary_search_by_key(*at, |candidate| candidate.index)
+                    .is_ok()
+            })
+            .count()
+    }
 }
 
 /// A source's action records, by session.
@@ -2826,12 +2907,27 @@ pub(crate) struct RetainedActions {
     pub(crate) shortened: usize,
 }
 
+/// What the chains of a session need to know of all its calls, whichever are read.
+#[derive(Default)]
+pub(crate) struct Calls<'o> {
+    /// The tool-call position of each observation, for the declared links.
+    positions: Vec<usize>,
+    /// The calls with a result that reports no error, where chains need one.
+    succeeded: Option<BTreeSet<&'o str>>,
+}
+
+/// The observations of a session to read again, and what is known of every one
+/// ([`ActionEvaluator::calls`]), which none of them pays for.
+#[derive(Clone, Copy)]
+pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls<'s>);
+
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
     export: &'a RuleV1CompatibilityExport,
     rules: &'a ActionRules,
     options: &'a DetailedEvaluationOptions,
     semantic_identity: String,
+    rationales: Rationales,
 }
 impl<'a> ActionEvaluator<'a> {
     pub(crate) fn new(
@@ -2852,6 +2948,7 @@ impl<'a> ActionEvaluator<'a> {
             rules,
             options,
             semantic_identity: provenance.identity,
+            rationales: Rationales::default(),
         })
     }
 
@@ -2896,17 +2993,25 @@ impl<'a> ActionEvaluator<'a> {
         // The records that would be the last to go are the first with excerpts.
         unbuilt.sort_unstable();
         let mut built = BTreeMap::new();
-        for (_, session, at) in unbuilt {
+        let mut texts = NeighborTexts::default();
+        let left = unbuilt.len();
+        for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
             let (observations, actions) = &sessions[session];
             let candidate = &actions.candidates[at];
             let observation = observations[candidate.index];
-            let view = view(observation, budget)?;
-            let identity = replay(observation, &view, budget)?;
-            retained.shortened += usize::from(!budget.keeps_detail());
-            built.insert(
-                (session, at),
-                self.record(candidate, observations, &view, identity, budget)?,
-            );
+            let detailed = budget.keeps_detail();
+            let record = budget.reporting(1, left - done, |budget| {
+                let view = view(observation, budget)?;
+                let identity = replay(observation, &view, budget)?;
+                self.record(candidate, observations, &view, identity, &mut texts, budget)
+            })?;
+            match record {
+                Some(record) => {
+                    retained.shortened += usize::from(!detailed);
+                    built.insert((session, at), record);
+                }
+                None => retained.omitted += 1,
+            }
         }
         for (session, ((_, actions), selected)) in sessions.into_iter().zip(selected).enumerate() {
             let mut findings = actions
@@ -2923,12 +3028,48 @@ impl<'a> ActionEvaluator<'a> {
         Ok(retained)
     }
 
+    /// What the chains need to know of all calls.
+    pub(crate) fn calls<'o>(
+        &self,
+        observations: &[&'o CanonicalObservationV2],
+        budget: &mut RetentionBudget,
+    ) -> Result<Calls<'o>, ProcessingError> {
+        Ok(Calls {
+            positions: super::modifier_link::call_positions(observations, budget)?,
+            succeeded: match self.options.chains_need_results {
+                true => Some(succeeded_calls(observations, budget)?),
+                false => None,
+            },
+        })
+    }
+
+    /// The actions of a session, or of those `selected` of its observations. A
+    /// source that runs out of work keeps the actions found until then.
     pub(crate) fn evaluate(
         &self,
         observations: &[&CanonicalObservationV2],
+        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
+        let mut actions = SessionActions::default();
+        let whole = budget.within(usize::MAX, |budget| {
+            self.read(observations, selected, budget, tokens, &mut actions)
+        })?;
+        if whole.is_none() {
+            budget.limit_output();
+        }
+        Ok(actions)
+    }
+
+    fn read(
+        &self,
+        observations: &[&CanonicalObservationV2],
+        selected: Option<Selected<'_>>,
+        budget: &mut RetentionBudget,
+        tokens: Option<&super::tokenization::SourceTokens<'_>>,
+        actions: &mut SessionActions<'a>,
+    ) -> Result<(), ProcessingError> {
         let export = self.export;
         let action_rules = self.rules;
         let compiled = &action_rules.rules;
@@ -2936,10 +3077,16 @@ impl<'a> ActionEvaluator<'a> {
         let options = self.options;
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
+        let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
-        let mut counts = BTreeMap::new();
         let mut work_bytes = 0usize;
-        for observation in observations {
+        let skips = |index: &usize| selected.is_some_and(|selected| !selected.0.contains(index));
+        for (index, observation) in observations.iter().enumerate() {
+            if skips(&index) {
+                identities.push(None);
+                views.push(None);
+                continue;
+            }
             let extracted = view(observation, budget)?;
             // The bound counts the call as it reads without its declaration.
             let counted = extracted
@@ -2955,25 +3102,51 @@ impl<'a> ActionEvaluator<'a> {
             }
             let identity = replay(observation, &extracted, budget)?;
             if let Some(identity) = &identity {
-                *counts.entry(identity.clone()).or_insert(0usize) += 1;
+                *actions
+                    .replay_counts
+                    .entry(identity.clone())
+                    .or_insert(0usize) += 1;
             }
             identities.push(identity);
             views.push(held.then_some(extracted));
         }
         let modifiers = ModifierGroups::new(export);
-        let positions = if !modifiers.declared.is_empty() {
-            super::modifier_link::call_positions(observations, budget)?
-        } else {
-            Vec::new()
+        let counted;
+        let calls = match selected {
+            Some(Selected(_, calls)) => calls,
+            None => {
+                counted = match modifiers.declared.is_empty() && !options.chains_need_results {
+                    true => Calls::default(),
+                    false => self.calls(observations, budget)?,
+                };
+                &counted
+            }
         };
-        let mut link_steps = super::modifier_link::Steps::new();
-        let mut downloads = Downloads::default();
-        let mut history: VecDeque<ActionStep> = VecDeque::new();
-        let mut remaining_sequence_work = 1_000_000usize;
-        let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        let mut findings = Vec::new();
-        let mut candidates = Vec::new();
+        let mut link_steps = super::modifier_link::Steps::default();
+        let mut downloads = Downloads::counting(options.chains_need_results);
+        // A call that did not run leaves its first steps, and any call those of a
+        // declared link. What each chain has left when every call uses its first step
+        // up is searched beside it: a chain that links only with a step that was left
+        // is a repeat.
+        let keeps_steps = options.chains_need_results;
+        let mut sequences = modifiers
+            .sequences
+            .iter()
+            .map(|&modifier| {
+                let window = time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64);
+                let sequence = || Sequence::new(modifier, window);
+                (modifier, sequence(), keeps_steps.then(sequence))
+            })
+            .collect::<Vec<_>>();
+        let mut search = SearchWork::default();
+        // The starts of each declared link that no link used up so far.
+        let start = (BTreeSet::new(), keeps_steps.then(BTreeSet::new));
+        let mut starts = vec![start; modifiers.declared.len()];
         for (index, observation) in observations.iter().enumerate() {
+            if skips(&index) {
+                continue;
+            }
+            actions.read = index;
             let read;
             let view = match &views[index] {
                 Some(view) => view,
@@ -2982,11 +3155,17 @@ impl<'a> ActionEvaluator<'a> {
                     &read
                 }
             };
+            // Whether a chain this call completes uses its first step up.
+            let uses_up = calls.succeeded.as_ref().is_none_or(|calls| {
+                let call = observation.correlation().call_id();
+                call.is_some_and(|id| calls.contains(id.value()))
+            });
             let mut ids = BTreeSet::new();
             let mut categories = BTreeSet::new();
             let mut hits = Vec::new();
             let mut completed = Vec::new();
             let mut link = None;
+            let mut repeated = 0;
             // What a rule with `recorded_exclusion` scope also selects from, read once
             // for the observation. Native rules can use the same scope when their
             // field is the whole recorded command.
@@ -3064,38 +3243,29 @@ impl<'a> ActionEvaluator<'a> {
                         )
                     })
                     .collect::<Vec<_>>();
-                let matched = {
-                    let mut matched = Vec::new();
-                    for (name, value, hit) in
-                        matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
-                            budget.charge(bytes)
-                        })?
-                    {
-                        for (field, text, offset, counted) in &fields {
-                            budget.charge(field.len() + name.len())?;
-                            if *field == name
-                                || (name == "tool_result"
-                                    && matches!(*field, "authored_content" | "user_context"))
-                            {
-                                budget.charge(text.len() + value.len())?;
-                                if *text == value {
-                                    matched.push((
-                                        name,
-                                        *field,
-                                        *text,
-                                        *offset,
-                                        counted.clone(),
-                                        hit,
-                                    ));
-                                    break;
-                                }
+                let matched =
+                    matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
+                        budget.charge(bytes)
+                    })?;
+                let mut candidate = None;
+                for (name, value, hit) in matched {
+                    let mut found = None;
+                    for (field, text, offset, counted) in &fields {
+                        budget.charge(field.len() + name.len())?;
+                        if *field == name
+                            || (name == "tool_result"
+                                && matches!(*field, "authored_content" | "user_context"))
+                        {
+                            budget.charge(text.len() + value.len())?;
+                            if *text == value {
+                                found = Some((*field, *text, *offset, counted.clone()));
+                                break;
                             }
                         }
                     }
-                    matched
-                };
-                let mut candidate = None;
-                for (name, field, text, offset, counted, hit) in matched {
+                    let Some((field, text, offset, counted)) = found else {
+                        continue;
+                    };
                     let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
                         let typed =
                             tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
@@ -3157,34 +3327,23 @@ impl<'a> ActionEvaluator<'a> {
             if let Some(time) =
                 time.filter(|_| observation.session_id().is_some() && sequence_candidate)
             {
-                while history.front().is_some_and(|step| {
-                    time - step.time > time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64)
-                }) {
-                    remaining_sequence_work = remaining_sequence_work
-                        .checked_sub(1)
-                        .ok_or(ProcessingError::Bounds)?;
-                    history.pop_front();
-                }
-                history.push_back(ActionStep {
-                    index,
-                    time,
-                    ids: ids.clone(),
-                    categories: categories.clone(),
-                });
-                for &modifier in &modifiers.sequences {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    if let Some(indexes) = ordered_support(
-                        modifier,
-                        &history,
-                        used,
-                        index,
-                        &mut remaining_sequence_work,
-                    )? {
-                        used.insert(indexes[0]);
+                for (modifier, sequence, once) in &mut sequences {
+                    let mut complete = |sequence: &mut Sequence<'_>, uses_up| {
+                        let step = (index, time);
+                        sequence.complete(step, &ids, &categories, uses_up, &mut search, budget)
+                    };
+                    let first = match once {
+                        Some(once) => complete(once, true)?.is_some(),
+                        None => true,
+                    };
+                    if let Some(support) = complete(sequence, uses_up)? {
+                        if !first {
+                            repeated += modifier.score;
+                        }
                         completed.push(Completed {
                             modifier,
                             score: modifier.score,
-                            support: indexes,
+                            support,
                         });
                     }
                 }
@@ -3195,29 +3354,36 @@ impl<'a> ActionEvaluator<'a> {
                 && observation.session_id().is_some()
                 && !ids.is_empty()
             {
-                let key = (positions[index], index);
-                link_steps.insert(
-                    key,
-                    super::modifier_link::Step {
-                        time,
-                        ids: ids.clone(),
-                        categories: categories.clone(),
-                    },
-                );
-                for &(modifier, link) in &modifiers.declared {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    let Some(mut support) = super::modifier_link::support(
-                        modifier,
-                        link,
-                        &link_steps,
-                        key,
-                        |index| !used.contains(&index),
-                        &mut remaining_sequence_work,
-                    )?
-                    else {
+                let key = (calls.positions[index], index);
+                link_steps.insert(key, time, &ids, &categories);
+                for (&(modifier, link), (starts, once)) in
+                    modifiers.declared.iter().zip(&mut starts)
+                {
+                    if super::modifier_link::starts(modifier, &ids, &categories) {
+                        starts.insert(key);
+                        once.iter_mut().for_each(|once| _ = once.insert(key));
+                    }
+                    let mut linked = |starts: &BTreeSet<_>| {
+                        let steps = &link_steps;
+                        let search = &mut search;
+                        super::modifier_link::support(
+                            modifier, link, steps, key, starts, search, budget,
+                        )
+                    };
+                    let Some(support) = linked(starts)? else {
                         continue;
                     };
-                    used.insert(support[0]);
+                    let first = match once {
+                        Some(once) => linked(once)?.is_some_and(|first| once.remove(&first[0])),
+                        None => true,
+                    };
+                    if !first {
+                        repeated += modifier.score;
+                    }
+                    if !keeps_steps {
+                        starts.remove(&support[0]);
+                    }
+                    let mut support = support.iter().map(|key| key.1).collect::<Vec<_>>();
                     support.sort_unstable();
                     support.dedup();
                     completed.push(Completed {
@@ -3232,22 +3398,17 @@ impl<'a> ActionEvaluator<'a> {
             if let Some(time) =
                 time.filter(|_| observation.session_id().is_some() && !view.commands.is_empty())
             {
-                if ids.contains("network.download") {
-                    for (artifact, stage) in downloaded_artifacts(&view.commands, budget)? {
-                        // Two readings of one stage are one download.
-                        if artifact != "-" && !downloads.just_added(&artifact, index) {
-                            downloads.add(artifact, time, index, stage);
-                        }
-                    }
-                }
+                let fetches = ids.contains("network.download");
+                let runs = downloads.read(view, (index, time), fetches, budget)?;
                 if let Some(modifier) = modifiers.artifact {
-                    let linked = downloads.executed(&view.commands, index, time, budget)?;
-                    let pipe = if ids.contains("network.download") {
+                    let linked = downloads.executed(&runs, (index, time), budget)?;
+                    let pipe = if fetches {
                         piped_execution(view, budget)?
                     } else {
                         None
                     };
-                    if linked.is_some() || pipe.is_some() {
+                    let pipes = pipe.is_some();
+                    if linked.is_some() || pipes {
                         let span = linked
                             .as_ref()
                             .map(|executed| view.stage_spans[executed.stage].clone())
@@ -3256,7 +3417,14 @@ impl<'a> ActionEvaluator<'a> {
                         link = Some((modifier, span));
                         let mut support = vec![index];
                         if let Some(executed) = linked {
-                            downloads.take(&executed);
+                            let first =
+                                downloads.first_time(&executed, &runs, (index, time), budget)?;
+                            if !first && !pipes {
+                                repeated += linked_score(modifier, bundled, options);
+                            }
+                            if uses_up {
+                                downloads.take(&executed);
+                            }
                             support.push(executed.observation);
                         }
                         support.sort_unstable();
@@ -3290,20 +3458,29 @@ impl<'a> ActionEvaluator<'a> {
                 hits,
                 completed,
                 link,
+                repeated,
             };
+            actions.candidates.push(candidate);
+            // Its record may still run out of work; the call is read by then.
+            actions.read = index + 1;
             // Past a bound the source builds only the records selected once every
             // session is evaluated.
-            if !budget.is_limited() {
+            if !budget.is_limited()
+                && let Some(candidate) = actions.candidates.last()
+            {
                 let identity = identities[index].take();
-                findings.push(self.record(&candidate, observations, view, identity, budget)?);
+                actions.findings.push(self.record(
+                    candidate,
+                    observations,
+                    view,
+                    identity,
+                    &mut texts,
+                    budget,
+                )?);
             }
-            candidates.push(candidate);
         }
-        Ok(SessionActions {
-            findings,
-            candidates,
-            replay_counts: counts,
-        })
+        actions.read = observations.len();
+        Ok(())
     }
 
     /// Builds one action's record. Its replay identity is kept only while no
@@ -3315,6 +3492,7 @@ impl<'a> ActionEvaluator<'a> {
         observations: &[&CanonicalObservationV2],
         view: &ActionView,
         identity: Option<String>,
+        texts: &mut NeighborTexts,
         budget: &mut RetentionBudget,
     ) -> Result<ActionFinding, ProcessingError> {
         let export = self.export;
@@ -3353,7 +3531,7 @@ impl<'a> ActionEvaluator<'a> {
                         &rule.id,
                         RiskContributionType::DeterministicRule,
                         rule.score,
-                        redact(&rule.explanation, budget)?,
+                        self.rationales.redacted(&rule.explanation, budget)?,
                     )
                     .map_err(|_| ProcessingError::Evaluation)?,
                 );
@@ -3365,6 +3543,7 @@ impl<'a> ActionEvaluator<'a> {
                 done.score,
                 &mut ids,
                 &mut contributions,
+                &self.rationales,
                 budget,
             )?;
         }
@@ -3382,7 +3561,7 @@ impl<'a> ActionEvaluator<'a> {
             }
         }
         let context = if detailed {
-            context(observations, index, &self.options.context, budget)?
+            context(observations, index, &self.options.context, texts, budget)?
         } else {
             Vec::new()
         };
@@ -3457,9 +3636,7 @@ impl<'a> ActionEvaluator<'a> {
                 .with_semantic_identity(&self.semantic_identity)
                 .map_err(|_| ProcessingError::Evaluation)?;
             if let Some(session) = observation.session_id() {
-                metadata = metadata
-                    .with_session_id(session.value())
-                    .map_err(|_| ProcessingError::Evaluation)?;
+                metadata = metadata.with_reported_session(session.value());
             }
             let support = candidate
                 .completed
@@ -3469,7 +3646,7 @@ impl<'a> ActionEvaluator<'a> {
             if !candidate.hits.iter().any(|hit| &hit.rule.id == id) {
                 metadata = metadata.with_correlation_scope(super::CorrelationScope::Session);
             }
-            let observation_ids = support
+            let observation_ids = super::types::cited_steps(support)
                 .iter()
                 .map(|i| {
                     ObservationId::new(observations[*i].observation_id())
@@ -3534,12 +3711,7 @@ impl<'a> ActionEvaluator<'a> {
                     rationale: contributions
                         .iter()
                         .find(|c| c.id() == id)
-                        .map(|c| {
-                            PrivacySanitizer::try_sanitize_record_rationale(
-                                c.rationale(),
-                                &mut |bytes| budget.charge(bytes),
-                            )
-                        })
+                        .map(|c| self.rationales.shown(c.rationale(), budget))
                         .transpose()?
                         .unwrap_or_default(),
                 })
@@ -3608,6 +3780,7 @@ impl<'a> ActionEvaluator<'a> {
                 .into_iter()
                 .collect(),
             promotion_score: score,
+            repeated_chain_points: candidate.repeated,
             contributions: projected_contributions,
             evidence: evidence
                 .into_iter()
@@ -3636,26 +3809,39 @@ pub(crate) fn process_findings(
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
     let mut output = Vec::new();
     let mut shortened = 0;
+    let mut texts = NeighborTexts::default();
+    if results.is_empty() {
+        return Ok((output, shortened));
+    }
+    let places = observations
+        .iter()
+        .enumerate()
+        .map(|(index, observation)| (observation.observation_id(), index))
+        .collect::<BTreeMap<_, _>>();
     for result in results {
         let Some(finding) = result.finding().map_err(|_| ProcessingError::Evaluation)? else {
             continue;
         };
-        let Some((index, observation)) = observations.iter().enumerate().rev().find(|(_, o)| {
-            result
-                .observation_ids()
-                .iter()
-                .any(|id| id == o.observation_id())
-        }) else {
+        let steps = result.observation_ids().iter();
+        let Some(&index) = steps.filter_map(|id| places.get(id.as_str())).max() else {
             return Err(ProcessingError::Evaluation);
         };
+        let observation = observations[index];
         let score = u64::from(result.risk_points().unwrap_or(0));
         let rule_id = safe_identifier("rule", result.detector().id(), budget)?;
         let context = if budget.keeps_detail() {
-            context(observations, index, &options.context, budget)?
+            budget.on(Account::Detail, |budget| {
+                budget.within(usize::MAX, |budget| {
+                    context(observations, index, &options.context, &mut texts, budget)
+                })
+            })?
         } else {
-            shortened += usize::from(options.context.before + options.context.after > 0);
-            Vec::new()
+            None
         };
+        if context.is_none() {
+            shortened += usize::from(options.context.before + options.context.after > 0);
+        }
+        let context = context.unwrap_or_default();
         let tool_name = match observation.body() {
             ObservationBody::Tool(tool) => tool
                 .name()
@@ -3701,6 +3887,7 @@ pub(crate) fn process_findings(
             rule_ids: vec![rule_id],
             categories: vec![safe_identifier("category", result.category(), budget)?],
             promotion_score: score,
+            repeated_chain_points: 0,
             contributions,
             evidence: Vec::new(),
             context,
@@ -3797,8 +3984,138 @@ fn safe_session_id(text: &str, budget: &mut RetentionBudget) -> Result<String, P
     Ok(terminal_session_id(text))
 }
 
+/// What takes output away and keeps no file.
+const NO_FILE: &str = "/dev/null";
+
+/// How many of the files a `tee` writes are read.
+const MAX_TEE_FILES: usize = 8;
+
+/// The file a stage saves a download to.
+#[derive(Default)]
+struct SavedFile {
+    /// Its name where one plain option gives it.
+    plain: Option<String>,
+    /// Every name read for it, in whatever way.
+    names: Vec<String>,
+    /// The directory an option of its own names for it.
+    below: Option<String>,
+}
+
+/// The files the call saves a download to, by stage: by its client, or by `tee`
+/// after it.
+fn saved_files(
+    view: &ActionView,
+    budget: &mut RetentionBudget,
+) -> Result<BTreeMap<usize, SavedFile>, ProcessingError> {
+    let mut saved = BTreeMap::<usize, SavedFile>::new();
+    for (name, stage) in downloaded_artifacts(&view.commands, false, budget)? {
+        if name != "-" {
+            saved.entry(stage).or_default().plain = Some(name);
+        }
+    }
+    let tee = |tokens: &[String]| {
+        program(tokens).is_some_and(|word| super::http::client_name(word) == "tee")
+    };
+    let mut tees = false;
+    for (stage, tokens) in view.commands.iter().enumerate() {
+        tees |= tee(tokens);
+        let elsewhere = super::http::downloads_elsewhere(tokens);
+        let Some(tokens) = download_command(tokens, budget)?.filter(|_| !elsewhere) else {
+            continue;
+        };
+        if let [(name, _)] = &downloaded_artifacts(&[plainer(tokens)], true, budget)?[..] {
+            let save = saved.entry(stage).or_default();
+            save.names.push(name.clone());
+            save.below = download_directory(tokens);
+        }
+    }
+    if tees {
+        let prints = |stage, budget: &mut _| prints_download(view, stage, budget);
+        for (_, stage) in piped_code(view, false, budget, prints, tee)? {
+            let tokens = &view.commands[stage];
+            let at = tokens
+                .iter()
+                .position(|word| tee(std::slice::from_ref(word)));
+            let (words, _) = run_forms::redirections(&tokens[at.map_or(0, |at| at + 1)..]);
+            let files = words
+                .into_iter()
+                .filter(|word| !word.starts_with('-'))
+                .take(MAX_TEE_FILES);
+            saved.entry(stage).or_default().names.extend(files.cloned());
+        }
+    }
+    Ok(saved)
+}
+
+/// The directory curl or wget is told to save in.
+fn download_directory(tokens: &[String]) -> Option<String> {
+    let (option, short) = match super::http::client_name(&tokens[0]).as_str() {
+        "curl" => ("--output-dir", "--output-dir"),
+        "wget" => ("--directory-prefix", "-P"),
+        _ => return None,
+    };
+    let mut words = tokens.iter();
+    let word = words.find(|word| word.starts_with(option) || *word == short)?;
+    match word.strip_prefix(option) {
+        Some(value) if !value.is_empty() => Some(value.trim_start_matches('=').to_owned()),
+        _ => words.next().cloned(),
+    }
+}
+
+/// Whether the stage passes a download on to what reads its output.
+fn prints_download(
+    view: &ActionView,
+    stage: usize,
+    budget: &mut RetentionBudget,
+) -> Result<bool, ProcessingError> {
+    let tokens = tokenize(&view.text("command")[view.stage_spans[stage].clone()]);
+    let tokens = joined_script(&tokens).unwrap_or(&tokens);
+    Ok(is_download(tokens, budget)? && download_stdout(tokens, budget)?)
+}
+
+/// A download command without what hides the file it saves: a directory, error
+/// output, output that is thrown away, and curl's options in one word (`-fsSLO` is `-O`).
+fn plainer(tokens: &[String]) -> Vec<String> {
+    let curl = super::http::client_name(&tokens[0]) == "curl";
+    let mut plain = Vec::with_capacity(tokens.len());
+    let mut words = tokens.iter().peekable();
+    while let Some(word) = words.next() {
+        if curl && word.starts_with("--output-dir") {
+            words.next_if(|_| word == "--output-dir");
+            continue;
+        }
+        let operator = word.trim_start_matches(['1', '2', '&']);
+        if let Some(to) = operator.strip_prefix('>') {
+            let to = to.trim_start_matches('>');
+            let next = if to.is_empty() { words.next() } else { None };
+            let to = next.map_or(to, String::as_str);
+            if !(word.starts_with('2') || to.starts_with('&') || to == "/dev/null") {
+                plain.push(word.clone());
+                plain.extend(next.cloned());
+            }
+            continue;
+        }
+        let cluster = word.strip_prefix('-').filter(|_| curl && word.len() > 2);
+        let Some(cluster) = cluster.filter(|cluster| !cluster.starts_with('-')) else {
+            plain.push(word.clone());
+            continue;
+        };
+        // The first option that takes a value ends a cluster.
+        let at = cluster.find(|option| "oOAbcCdDeEFHKmPQrtTuUwxXyYz".contains(option));
+        plain.push(match at.map(|at| cluster[at..].split_at(1)) {
+            Some(("O", _)) => "-O".to_owned(),
+            Some(("o", file)) => format!("-o{file}"),
+            _ => "-s".to_owned(),
+        });
+    }
+    plain
+}
+
+/// The file each stage saves a download to, `-` for standard output. A name that
+/// is not known is left out, one with `variables` in it unless they are asked for.
 fn downloaded_artifacts(
     commands: &[Vec<String>],
+    variables: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<(String, usize)>, ProcessingError> {
     let mut artifacts = Vec::new();
@@ -3915,7 +4232,8 @@ fn downloaded_artifacts(
                 artifact = remote_basename(t);
             }
             artifact
-                .filter(|s| !s.contains(['$', '`', '*', '%', '(', ')']) && !s.is_empty())
+                .filter(|s| !s.contains(['`', '*', '%', '(', ')']) && !s.is_empty())
+                .filter(|s| variables || !s.contains('$'))
                 .map(|s| (s.trim_start_matches("./").to_owned(), index))
         })();
         if let Some(artifact) = artifact {
@@ -3954,23 +4272,68 @@ fn piped_execution(
     view: &ActionView,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
+    let prints = |stage, budget: &mut _| prints_download(view, stage, budget);
+    let fed = piped_code(view, true, budget, prints, runs_input)?;
+    if let Some((from, to)) = fed.first() {
+        return Ok(Some(
+            view.stage_spans[*from].start..view.stage_spans[*to].end,
+        ));
+    }
+    inline_execution(view, budget)
+}
+
+/// The stages that print a file into something that runs it, each with the stage
+/// that does: `cat FILE | bash`, `bash -c "$(cat FILE)"`, `bash <(cat FILE)`.
+fn fed_files(
+    view: &ActionView,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
+    let prints = |tokens: &[String]| !run_forms::printed_files(tokens).is_empty();
+    if !view.commands.iter().any(|tokens| prints(tokens)) {
+        return Ok(Vec::new());
+    }
+    let prints = |stage: usize, _: &mut RetentionBudget| Ok(prints(&view.commands[stage]));
+    let mut fed = piped_code(view, false, budget, prints, runs_input)?;
+    fed.extend(inlined_code(view, false, budget, prints)?);
+    Ok(fed)
+}
+
+/// Whether a stage runs what a pipe brings it, by any interpreter and past its
+/// options.
+fn runs_input(tokens: &[String]) -> bool {
+    let place = interpreter_place(tokens, run_forms::runs_code);
+    consumes_stdin_code(tokens)
+        || place.is_some_and(|(name, args)| run_forms::code(&name, args).input)
+}
+
+/// The stages `feeds` accepts whose output a pipe carries to a program that `takes`
+/// it, each with that program's stage; or the `first` alone. A program further on in
+/// the pipeline takes it too.
+fn piped_code(
+    view: &ActionView,
+    first: bool,
+    budget: &mut RetentionBudget,
+    mut feeds: impl FnMut(usize, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+    takes: impl Fn(&[String]) -> bool,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
     let command = view.text("command");
     budget.charge(command.len())?;
     let spans = &view.stage_spans;
+    let mut found = Vec::new();
     // A stage ends after the commands it holds, so a pipe follows what ends last.
-    let mut by_end = spans.iter().collect::<Vec<_>>();
-    by_end.sort_by_key(|span| span.end);
-    by_end.dedup();
+    let mut by_end = spans.iter().enumerate().collect::<Vec<_>>();
+    by_end.sort_by_key(|(_, span)| span.end);
+    by_end.dedup_by_key(|(_, span)| (span.start, span.end));
     for pipes in &view.pipes {
-        // A walk that finds no shell says the same for each download it passed.
+        // A walk that finds no shell says the same for each stage it passed.
         let mut walked = 0;
         let mut judged = None;
         for (index, pipe) in pipes.iter().enumerate() {
             if index < walked {
                 continue;
             }
-            let ended = by_end.partition_point(|span| span.end <= *pipe);
-            let Some(last) = ended.checked_sub(1).map(|at| by_end[at]) else {
+            let ended = by_end.partition_point(|(_, span)| span.end <= *pipe);
+            let Some((_, last)) = ended.checked_sub(1).map(|at| by_end[at]) else {
                 continue;
             };
             // Pipes with nothing between them follow the same stage.
@@ -3978,33 +4341,45 @@ fn piped_execution(
                 continue;
             }
             // Readings that split `2>&1` differently still end in the same place.
-            let mut download = None;
-            for left in by_end[..ended]
+            let mut from = None;
+            for (stage, left) in by_end[..ended]
                 .iter()
                 .rev()
-                .take_while(|span| span.end == last.end)
+                .take_while(|(_, span)| span.end == last.end)
             {
                 budget.charge(left.len())?;
-                let tokens = tokenize(&command[(*left).clone()]);
-                let tokens = joined_script(&tokens).unwrap_or(&tokens);
-                if is_download(tokens, budget)? && download_stdout(tokens, budget)? {
-                    download = Some(*left);
+                if feeds(*stage, budget)? {
+                    from = Some(*stage);
                     break;
                 }
             }
-            let Some(left) = download else {
+            let Some(from) = from else {
                 continue;
             };
             // What a pipeline carries reaches each command in turn, up to the
             // first thing between two of them that is not a pipe.
             let mut after = *pipe;
             walked = index + 1;
-            while let Some(right) = spans.get(spans.partition_point(|span| span.start <= after)) {
+            let mut waiting = vec![from];
+            loop {
+                let to = spans.partition_point(|span| span.start <= after);
+                let Some(right) = spans.get(to) else {
+                    break;
+                };
                 budget.charge(right.len())?;
                 let tokens = tokenize(&command[right.clone()]);
                 charge_tokens(&tokens, budget)?;
-                if consumes_stdin_code(&tokens) {
-                    return Ok(Some(left.start..right.end));
+                if takes(&tokens) {
+                    if waiting.is_empty() {
+                        waiting.push(from);
+                    }
+                    found.extend(waiting.drain(..).map(|from| (from, to)));
+                    if first {
+                        return Ok(found);
+                    }
+                }
+                if !first && feeds(to, budget)? {
+                    waiting.push(to);
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {
                     command
@@ -4018,8 +4393,9 @@ fn piped_execution(
             }
         }
     }
-    inline_execution(view, budget)
+    Ok(found)
 }
+
 /// The byte range of a command that runs, as code, what a download inside one
 /// of its words prints: `bash <(curl …)`, `source <(…)`, `eval "$(…)"`,
 /// `sh -c "$(…)"` or `iex (iwr …)`; or of a local Python one-liner that runs a
@@ -4032,43 +4408,76 @@ fn inline_execution(
         if fetches_code(tokens, budget)?.is_some_and(|fetch| !fetch.elsewhere) {
             return Ok(Some(outer.clone()));
         }
+    }
+    let fed = inlined_code(view, true, budget, |stage, budget| {
+        let tokens = &view.commands[stage];
+        Ok(is_download(tokens, budget)? && download_stdout(tokens, budget)?)
+    })?;
+    Ok(fed.first().map(|(_, to)| view.stage_spans[*to].clone()))
+}
+
+/// The stages `feeds` accepts whose output the command around them runs as its
+/// code, each with that command's stage; or the `first` alone.
+fn inlined_code(
+    view: &ActionView,
+    first: bool,
+    budget: &mut RetentionBudget,
+    mut feeds: impl FnMut(usize, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
+    let mut found = Vec::new();
+    for (to, (outer, tokens)) in view.stage_spans.iter().zip(&view.commands).enumerate() {
         let Some(program) = inline_code(tokens) else {
             continue;
         };
-        for (inner, inner_tokens) in view.stage_spans.iter().zip(&view.commands) {
-            if inner.start > outer.start
-                && inner.end <= outer.end
+        let within = view
+            .stage_spans
+            .partition_point(|span| span.start <= outer.start);
+        for from in within..view.commands.len() {
+            let (inner, inner_tokens) = (&view.stage_spans[from], &view.commands[from]);
+            if inner.start >= outer.end {
+                break;
+            }
+            if inner.end <= outer.end
                 && inner_tokens.first().is_some_and(|word| word == program)
-                && is_download(inner_tokens, budget)?
-                && download_stdout(inner_tokens, budget)?
+                && feeds(from, budget)?
             {
-                return Ok(Some(outer.clone()));
+                found.push((from, to));
+                if first {
+                    return Ok(found);
+                }
             }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 /// The program of the substitution that a command runs as its code: the script
 /// operand of a shell or `source`, the script after a shell's `-c`, or what
 /// `eval` or `iex` evaluates.
 fn inline_code(tokens: &[String]) -> Option<&str> {
-    let args = tokens.get(1..)?;
-    let (word, openers): (&String, &[&str]) =
-        match super::http::client_name(tokens.first()?).as_str() {
-            "source" | "." => (args.first()?, &["<("]),
-            "eval" => (args.first()?, &["$(", "`"]),
-            "iex" | "invoke-expression" => (args.first()?, &["(", "$("]),
-            shell if super::shell_text::SHELLS.contains(&shell) => {
-                match args
-                    .iter()
-                    .position(|word| super::shell_text::script_flag(word))
-                {
-                    Some(flag) => (args.get(flag + 1)?, &["$(", "`"]),
-                    None => (args.iter().find(|word| !word.starts_with('-'))?, &["<("]),
+    let word = program(tokens)?;
+    let at = tokens.iter().position(|token| std::ptr::eq(token, word))?;
+    let args = &tokens[at + 1..];
+    let (word, openers): (&str, &[&str]) = match super::http::client_name(word).as_str() {
+        "source" | "." => (args.first()?, &["<("]),
+        "eval" => (args.first()?, &["$(", "`"]),
+        "iex" | "invoke-expression" => (args.first()?, &["(", "$("]),
+        shell if super::shell_text::SHELLS.contains(&shell) => {
+            match args
+                .iter()
+                .position(|word| super::shell_text::script_flag(word))
+            {
+                Some(flag) => (args.get(flag + 1)?, &["$(", "`"]),
+                None => {
+                    let first = args.iter().find(|word| !word.starts_with('-'));
+                    let mut words = first.map(String::as_str).into_iter();
+                    let files = run_forms::code(shell, args).files;
+                    let substituted = |word: &&str| word.starts_with("<(");
+                    (words.by_ref().chain(files).find(substituted)?, &["<("])
                 }
             }
-            _ => return None,
-        };
+        }
+        other => (*run_forms::code(other, args).files.first()?, &["<("]),
+    };
     openers
         .iter()
         .find_map(|opener| word.strip_prefix(opener))
@@ -4081,7 +4490,7 @@ fn download_stdout(
     let Some(tokens) = download_command(tokens, budget)? else {
         return Ok(false);
     };
-    let artifacts = downloaded_artifacts(&[tokens.to_vec()], budget)?;
+    let artifacts = downloaded_artifacts(&[tokens.to_vec()], false, budget)?;
     if artifacts.iter().any(|(path, _)| path == "-") {
         return Ok(true);
     }
@@ -4109,44 +4518,18 @@ fn download_stdout(
                     && token[1..].contains(['o', 'O', 'I']))
         }))
 }
+/// The plain ways to give an interpreter its code on standard input.
 pub(super) fn consumes_stdin_code(tokens: &[String]) -> bool {
-    let name = |token: &String| command_word(std::slice::from_ref(token)).to_ascii_lowercase();
-    let Some(first) = tokens.first() else {
+    let known = |name: &str| {
+        matches!(
+            name,
+            "bash" | "sh" | "zsh" | "python" | "python3" | "node" | "perl" | "ruby"
+        )
+    };
+    let Some((name, args)) = interpreter_place(tokens, known) else {
         return false;
     };
-    // A wrapper's options can take values, so any later word may be the program,
-    // until one that reads data: `sudo tee /usr/local/bin/node` writes that file.
-    // `xargs` hands its input over as arguments, which no program reads as code.
-    let at = if command_effect::local_wrapper(first) && super::http::client_name(first) != "xargs" {
-        let runs_code = |token: &&String| {
-            matches!(
-                name(token).as_str(),
-                "bash"
-                    | "sh"
-                    | "zsh"
-                    | "python"
-                    | "python3"
-                    | "node"
-                    | "perl"
-                    | "ruby"
-                    | "iex"
-                    | "invoke-expression"
-                    | "powershell"
-                    | "pwsh"
-            )
-        };
-        tokens
-            .iter()
-            .take_while(|token| runs_code(token) || !super::shell_text::reads_data(&name(token)))
-            .position(|token| runs_code(&token))
-    } else {
-        Some(0)
-    };
-    let Some(at) = at else {
-        return false;
-    };
-    let args = &tokens[at + 1..];
-    match name(&tokens[at]).as_str() {
+    match name.as_str() {
         "bash" | "sh" | "zsh" => {
             args.is_empty()
                 || args == ["-"]
@@ -4160,6 +4543,36 @@ pub(super) fn consumes_stdin_code(tokens: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// The interpreter a stage starts, one that is `known` or PowerShell's, and its
+/// arguments.
+fn interpreter_place(
+    tokens: &[String],
+    known: impl Fn(&str) -> bool,
+) -> Option<(String, &[String])> {
+    let name = |token: &String| command_word(std::slice::from_ref(token)).to_ascii_lowercase();
+    let first = tokens.first()?;
+    // A wrapper's options can take values, so any later word may be the program,
+    // until one that reads data: `sudo tee /usr/local/bin/node` writes that file.
+    // `xargs` hands its input over as arguments, which no program reads as code.
+    let at = if command_effect::local_wrapper(first) && super::http::client_name(first) != "xargs" {
+        let runs_code = |token: &&String| {
+            let name = name(token);
+            known(&name)
+                || matches!(
+                    name.as_str(),
+                    "iex" | "invoke-expression" | "powershell" | "pwsh"
+                )
+        };
+        tokens
+            .iter()
+            .take_while(|token| runs_code(token) || !super::shell_text::reads_data(&name(token)))
+            .position(|token| runs_code(&token))?
+    } else {
+        0
+    };
+    Some((name(&tokens[at]), &tokens[at + 1..]))
 }
 
 fn replay(
@@ -4215,16 +4628,52 @@ fn replay(
     )))
 }
 
-pub(crate) fn context(
+/// The redacted text of observations that are neighbors of several actions, so
+/// that each is redacted once and not for every action near it.
+#[derive(Default)]
+struct NeighborTexts {
+    /// By the address of an observation of the source being evaluated.
+    texts: BTreeMap<*const CanonicalObservationV2, Option<ContextProjection>>,
+    bytes: usize,
+}
+
+impl NeighborTexts {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+    fn get(
+        &mut self,
+        observation: &CanonicalObservationV2,
+        options: &ContextOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<ContextProjection>, ProcessingError> {
+        let key = std::ptr::from_ref(observation);
+        if let Some(text) = self.texts.get(&key) {
+            return Ok(text.clone());
+        }
+        let tokenized = budget.tokenized;
+        let text = try_project_context(observation, options, tokenized, &mut |bytes| {
+            budget.charge(bytes)
+        })?;
+        if self.bytes > Self::MAX_BYTES {
+            *self = Self::default();
+        }
+        self.bytes +=
+            super::retention::ITEM_BYTES + text.as_ref().map_or(0, |(_, text, _)| text.len());
+        self.texts.insert(key, text.clone());
+        Ok(text)
+    }
+}
+
+fn context(
     observations: &[&CanonicalObservationV2],
     anchor: usize,
     options: &ContextOptions,
+    texts: &mut NeighborTexts,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ActionContextEntry>, ProcessingError> {
     let start = anchor.saturating_sub(options.before);
     let end = (anchor + options.after + 1).min(observations.len());
     let mut entries = Vec::new();
-    let tokenized = budget.tokenized;
     for (index, o) in observations.iter().enumerate().take(end).skip(start) {
         budget.charge(
             o.session_id().map_or(0, |s| s.value().len())
@@ -4238,9 +4687,7 @@ pub(crate) fn context(
         {
             continue;
         }
-        let Some((kind, text, tool_name)) =
-            try_project_context(o, options, tokenized, &mut |bytes| budget.charge(bytes))?
-        else {
+        let Some((kind, text, tool_name)) = texts.get(o, options, budget)? else {
             continue;
         };
         entries.push(ActionContextEntry {
@@ -4500,4 +4947,33 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, ProcessingError> {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .map_err(|_| ProcessingError::Evaluation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// A rationale is redacted the first time and copied after that, and each
+    /// charge is for what was done.
+    #[test]
+    fn a_rationale_is_redacted_once_and_charged_for_what_is_read() {
+        let used = |budget: &RetentionBudget| budget.work_bytes.load(Ordering::Relaxed);
+        for text in ["A synthetic rationale.", &"synthetic ".repeat(20)] {
+            let rationales = Rationales::default();
+            let mut budget = RetentionBudget::new();
+            let first = rationales.redacted(text, &mut budget).unwrap();
+            assert_eq!(first, redact(text, &mut RetentionBudget::new()).unwrap());
+            let redacting = used(&budget);
+            assert!(redacting > 8 * text.len(), "redaction reads it many times");
+            for _ in 0..100 {
+                assert_eq!(rationales.redacted(text, &mut budget).unwrap(), first);
+            }
+            assert_eq!(
+                used(&budget) - redacting,
+                100 * (text.len() + first.len()),
+                "a later use only looks it up and copies it"
+            );
+        }
+    }
 }

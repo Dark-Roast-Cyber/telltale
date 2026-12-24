@@ -10,16 +10,190 @@ use telltale_schema::observation::{CanonicalObservationV2, ObservationBody, Obse
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
-/// The rule IDs and categories one observation matched.
-#[derive(Debug, Default)]
-pub(super) struct Step {
-    pub(super) time: Option<OffsetDateTime>,
-    pub(super) ids: BTreeSet<String>,
-    pub(super) categories: BTreeSet<String>,
+/// A step's place: its tool-call position, then its observation.
+pub(super) type Key = (usize, usize);
+
+/// Matched observations, found by what they matched.
+#[derive(Default)]
+pub(super) struct Steps {
+    times: BTreeMap<Key, Option<OffsetDateTime>>,
+    ids: BTreeMap<String, BTreeSet<Key>>,
+    categories: BTreeMap<String, BTreeSet<Key>>,
+    timed: BTreeSet<(OffsetDateTime, usize)>,
+    untimed: BTreeSet<usize>,
+    /// Whether the observations are not in the order of a session: by time, then
+    /// those without one.
+    out_of_order: bool,
 }
 
-/// Matched observations keyed by (tool-call position, observation index).
-pub(super) type Steps = BTreeMap<(usize, usize), Step>;
+impl Steps {
+    pub(super) fn insert(
+        &mut self,
+        key: Key,
+        time: Option<OffsetDateTime>,
+        ids: &BTreeSet<String>,
+        categories: &BTreeSet<String>,
+    ) {
+        self.set_time(key, time);
+        for (named, names) in [(&mut self.ids, ids), (&mut self.categories, categories)] {
+            for name in names {
+                add(named, name, key);
+            }
+        }
+    }
+
+    fn set_time(&mut self, key: Key, time: Option<OffsetDateTime>) {
+        self.times.insert(key, time);
+        if let Some(time) = time {
+            let place = (time, key.1);
+            let before = self.timed.range(..place).next_back();
+            let after = self.timed.range(place..).next();
+            self.out_of_order |= before.is_some_and(|(_, before)| *before > key.1)
+                || after.is_some_and(|(_, after)| *after < key.1);
+            self.timed.insert(place);
+            self.out_of_order |= self.untimed.first().is_some_and(|at| *at < key.1);
+        } else {
+            let last = self.timed.last();
+            self.out_of_order |= last.is_some_and(|(_, at)| *at > key.1);
+            self.untimed.insert(key.1);
+        }
+    }
+
+    /// The first observation no older than `start`, as far as that is known.
+    fn first_since(&self, start: OffsetDateTime) -> usize {
+        let first = self.timed.range((start, 0)..).next();
+        first
+            .filter(|_| !self.out_of_order)
+            .map_or(0, |(_, at)| *at)
+    }
+
+    fn matching(&self, (category, name): (bool, &str)) -> Option<&BTreeSet<Key>> {
+        if category {
+            self.categories.get(name)
+        } else {
+            self.ids.get(name)
+        }
+    }
+}
+
+fn add(named: &mut BTreeMap<String, BTreeSet<Key>>, name: &str, key: Key) {
+    match named.get_mut(name) {
+        Some(keys) => _ = keys.insert(key),
+        None => _ = named.insert(name.to_owned(), BTreeSet::from([key])),
+    }
+}
+
+/// The steps a search for links looks at. The first million of a session are
+/// free, as they always were; those past it are charged to the source.
+pub(super) struct SearchWork(usize);
+
+impl Default for SearchWork {
+    fn default() -> Self {
+        Self(1_000_000)
+    }
+}
+
+impl SearchWork {
+    pub(super) fn step(&mut self, budget: &mut RetentionBudget) -> Result<(), ProcessingError> {
+        #[cfg(test)]
+        tests::search_steps::STEPS.with(|steps| steps.set(steps.get() + 1));
+        match self.0.checked_sub(1) {
+            Some(free) => self.0 = free,
+            None => budget.charge(1)?,
+        }
+        Ok(())
+    }
+}
+
+/// What a modifier requires, categories before rule IDs, as (whether it is a
+/// category, name).
+fn requirements(modifier: &RuleV1CompatibilityModifier) -> Vec<(bool, &str)> {
+    let categories = modifier.when_all_categories.iter().map(|name| (true, name));
+    let ids = modifier.when_all_rule_ids.iter().map(|name| (false, name));
+    categories
+        .chain(ids)
+        .map(|(category, name)| (category, name.as_str()))
+        .collect()
+}
+
+/// The timed steps of a modifier without a declared link: its requirements in
+/// order, each a later observation than the one before, all within `window`.
+/// Observations come in time order.
+pub(super) struct Sequence<'a> {
+    requirements: Vec<(bool, &'a str)>,
+    window: Duration,
+    /// The observations in the window that meet each requirement. The first one of a
+    /// link that uses it up is taken out, so that one start completes a chain once.
+    steps: Vec<BTreeMap<usize, OffsetDateTime>>,
+}
+
+impl<'a> Sequence<'a> {
+    pub(super) fn new(modifier: &'a RuleV1CompatibilityModifier, window: Duration) -> Self {
+        let requirements = requirements(modifier);
+        Self {
+            steps: vec![BTreeMap::new(); requirements.len()],
+            requirements,
+            window,
+        }
+    }
+
+    /// Adds an observation and gives the link it completes: each requirement
+    /// takes the latest observation before the next one's. One that meets no
+    /// requirement costs nothing, and each is dropped once. A link that does not use
+    /// its first one up leaves it for the next, which finds it as directly.
+    pub(super) fn complete(
+        &mut self,
+        (index, time): (usize, OffsetDateTime),
+        ids: &BTreeSet<String>,
+        categories: &BTreeSet<String>,
+        uses_up: bool,
+        work: &mut SearchWork,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<Vec<usize>>, ProcessingError> {
+        let mut meets_last = false;
+        for ((category, name), steps) in self.requirements.iter().zip(&mut self.steps) {
+            meets_last = if *category { categories } else { ids }.contains(*name);
+            if meets_last {
+                work.step(budget)?;
+                leave_window(steps, time - self.window, work, budget)?;
+                steps.insert(index, time);
+            }
+        }
+        if !meets_last {
+            return Ok(None);
+        }
+        let mut support = vec![index];
+        let before_last = self.requirements.len() - 1;
+        for steps in self.steps[..before_last].iter_mut().rev() {
+            work.step(budget)?;
+            leave_window(steps, time - self.window, work, budget)?;
+            let before = support[support.len() - 1];
+            let Some((step, _)) = steps.range(..before).next_back() else {
+                return Ok(None);
+            };
+            support.push(*step);
+        }
+        support.reverse();
+        if uses_up {
+            self.steps[0].remove(&support[0]);
+        }
+        Ok(Some(support))
+    }
+}
+
+/// Drops the steps before `start`.
+fn leave_window(
+    steps: &mut BTreeMap<usize, OffsetDateTime>,
+    start: OffsetDateTime,
+    work: &mut SearchWork,
+    budget: &mut RetentionBudget,
+) -> Result<(), ProcessingError> {
+    while let Some(first) = steps.first_entry().filter(|step| *step.get() < start) {
+        work.step(budget)?;
+        first.remove();
+    }
+    Ok(())
+}
 
 /// The tool-call position of each observation. A call and its result share a
 /// position through their call ID. A tool record without one starts a new call,
@@ -66,7 +240,7 @@ pub(super) fn session_steps(
     budget: &mut RetentionBudget,
 ) -> Result<Steps, ProcessingError> {
     let positions = call_positions(observations, budget)?;
-    let mut steps = Steps::new();
+    let mut steps = Steps::default();
     for (id, indexes) in occurrences {
         let category = export
             .rules()
@@ -80,24 +254,21 @@ pub(super) fn session_steps(
             else {
                 return Err(ProcessingError::Bounds);
             };
-            let step = match steps.entry((position, index)) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let time = match observation.occurred_at() {
-                        Some(time) => {
-                            budget.charge(time.as_str().len())?;
-                            OffsetDateTime::parse(time.as_str(), &Rfc3339).ok()
-                        }
-                        None => None,
-                    };
-                    entry.insert(Step {
-                        time,
-                        ..Step::default()
-                    })
-                }
-            };
-            step.ids.insert(id.clone());
-            step.categories.extend(category.clone());
+            let key = (position, index);
+            if !steps.times.contains_key(&key) {
+                let time = match observation.occurred_at() {
+                    Some(time) => {
+                        budget.charge(time.as_str().len())?;
+                        OffsetDateTime::parse(time.as_str(), &Rfc3339).ok()
+                    }
+                    None => None,
+                };
+                steps.set_time(key, time);
+            }
+            add(&mut steps.ids, id, key);
+            if let Some(category) = &category {
+                add(&mut steps.categories, category, key);
+            }
         }
     }
     Ok(steps)
@@ -108,28 +279,20 @@ pub(super) fn session_steps(
 /// is `end` or an earlier observation; all lie within `link.calls` calls of
 /// each other, in declared order unless the link allows any order, and within
 /// `link.minutes` of `end` when both have a source time. One observation may
-/// fill several steps. `first` filters the observation for the first
-/// requirement, so one start completes a chain once.
+/// fill several steps. `starts` are the ones that may fill the first requirement
+/// ([`starts`]), without those of earlier links, so one start completes a chain
+/// once.
 pub(super) fn support(
     modifier: &RuleV1CompatibilityModifier,
     link: &ModifierLink,
     steps: &Steps,
-    end: (usize, usize),
-    first: impl Fn(usize) -> bool,
-    remaining_work: &mut usize,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
-    let requirements = modifier
-        .when_all_categories
-        .iter()
-        .map(|s| (true, s.as_str()))
-        .chain(
-            modifier
-                .when_all_rule_ids
-                .iter()
-                .map(|s| (false, s.as_str())),
-        )
-        .collect::<Vec<_>>();
-    let Some(last) = steps.get(&end) else {
+    end: Key,
+    starts: &BTreeSet<Key>,
+    work: &mut SearchWork,
+    budget: &mut RetentionBudget,
+) -> Result<Option<Vec<Key>>, ProcessingError> {
+    let requirements = requirements(modifier);
+    let Some(end_time) = steps.times.get(&end) else {
         return Ok(None);
     };
     let calls = usize::try_from(link.calls).map_err(|_| ProcessingError::Bounds)?;
@@ -138,29 +301,75 @@ pub(super) fn support(
         end.0.checked_add(calls).ok_or(ProcessingError::Bounds)?,
         usize::MAX,
     );
-    let mut eligible = |requirement: usize, key: (usize, usize), step: &Step| {
-        *remaining_work = remaining_work
-            .checked_sub(1)
-            .ok_or(ProcessingError::Bounds)?;
-        let (category, name) = requirements[requirement];
+    let matching = requirements
+        .iter()
+        .enumerate()
+        .map(|(at, requirement)| match at {
+            0 => Some(starts),
+            _ => steps.matching(*requirement),
+        })
+        .collect::<Vec<_>>();
+    // At one place, only the observations from `since` up to the end can link.
+    let since = match (link.minutes, end_time) {
+        (Some(minutes), Some(time)) => steps.first_since(*time - Duration::minutes(minutes.into())),
+        _ => 0,
+    };
+    // Whether a step that meets the requirement may fill it.
+    let mut eligible = |key: Key| {
+        work.step(budget)?;
         Ok::<_, ProcessingError>(
             key.1 <= end.1
-                && (requirement != 0 || first(key.1))
-                && if category {
-                    step.categories.contains(name)
-                } else {
-                    step.ids.contains(name)
-                }
-                && match (link.minutes, step.time, last.time) {
-                    (Some(minutes), Some(time), Some(end_time)) => {
-                        (end_time - time).abs() <= Duration::minutes(minutes.into())
+                && match (link.minutes, steps.times.get(&key), end_time) {
+                    (Some(minutes), Some(Some(time)), Some(end_time)) => {
+                        (*end_time - *time).abs() <= Duration::minutes(minutes.into())
                     }
                     _ => true,
                 },
         )
     };
-    for own in 0..requirements.len() {
-        if !eligible(own, end, last)? {
+    // The nearest step from `from` that may fill a requirement, looking back to
+    // the lowest place or on to the highest.
+    let mut nearest_step = |requirement: usize, from: Key, back: bool| {
+        let Some(keys) = matching[requirement] else {
+            return Ok(None);
+        };
+        // Each place is entered once, at the first observation that can link.
+        let mut at = from;
+        loop {
+            let next = if back {
+                (lowest <= at).then(|| keys.range(lowest..=at).next_back())
+            } else {
+                (at <= highest).then(|| keys.range(at..=highest).next())
+            };
+            let Some(&key) = next.flatten() else {
+                return Ok(None);
+            };
+            if eligible(key)? {
+                return Ok::<_, ProcessingError>(Some(key));
+            }
+            let (place, index) = key;
+            let next = if back {
+                if index > end.1 {
+                    Some((place, end.1))
+                } else if index > since {
+                    Some((place, index - 1))
+                } else {
+                    place.checked_sub(1).map(|place| (place, usize::MAX))
+                }
+            } else if index >= end.1 {
+                place.checked_add(1).map(|place| (place, 0))
+            } else {
+                Some((place, since.max(index + 1)))
+            };
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            at = next;
+        }
+    };
+    for (own, keys) in matching.iter().enumerate() {
+        let meets = keys.is_some_and(|keys| keys.contains(&end));
+        if !meets {
             continue;
         }
         let mut chosen = vec![end; requirements.len()];
@@ -171,14 +380,7 @@ pub(super) fn support(
                 let mut complete = true;
                 let mut bound = end;
                 for requirement in (0..own).rev() {
-                    let mut found = None;
-                    for (key, step) in steps.range(lowest..=bound).rev() {
-                        if eligible(requirement, *key, step)? {
-                            found = Some(*key);
-                            break;
-                        }
-                    }
-                    let Some(key) = found else {
+                    let Some(key) = nearest_step(requirement, bound, true)? else {
                         complete = false;
                         break;
                     };
@@ -190,14 +392,7 @@ pub(super) fn support(
                     if !complete {
                         break;
                     }
-                    let mut found = None;
-                    for (key, step) in steps.range(bound..=highest) {
-                        if eligible(requirement, *key, step)? {
-                            found = Some(*key);
-                            break;
-                        }
-                    }
-                    let Some(key) = found else {
+                    let Some(key) = nearest_step(requirement, bound, false)? else {
                         complete = false;
                         break;
                     };
@@ -211,20 +406,8 @@ pub(super) fn support(
             ModifierLinkOrder::Any => {
                 let mut nearest = Vec::new();
                 for requirement in (0..requirements.len()).filter(|&r| r != own) {
-                    let mut left = None;
-                    for (key, step) in steps.range(lowest..=end).rev() {
-                        if eligible(requirement, *key, step)? {
-                            left = Some(*key);
-                            break;
-                        }
-                    }
-                    let mut right = None;
-                    for (key, step) in steps.range(end..=highest) {
-                        if eligible(requirement, *key, step)? {
-                            right = Some(*key);
-                            break;
-                        }
-                    }
+                    let left = nearest_step(requirement, end, true)?;
+                    let right = nearest_step(requirement, end, false)?;
                     nearest.push((requirement, left, right));
                 }
                 let mut split = None;
@@ -257,26 +440,53 @@ pub(super) fn support(
             }
         };
         if linked {
-            return Ok(Some(chosen.into_iter().map(|key| key.1).collect()));
+            return Ok(Some(chosen));
         }
     }
     Ok(None)
 }
 
-/// The observations that first complete `modifier`'s link in the session.
-pub(super) fn linked_in_session(
+/// Whether an observation can start a link of `modifier`: it meets the first
+/// requirement.
+pub(super) fn starts(
+    modifier: &RuleV1CompatibilityModifier,
+    ids: &BTreeSet<String>,
+    categories: &BTreeSet<String>,
+) -> bool {
+    match requirements(modifier).first() {
+        Some((true, category)) => categories.contains(*category),
+        Some((false, id)) => ids.contains(*id),
+        None => false,
+    }
+}
+
+/// The observations behind the first `most` links of `modifier` in the session.
+/// One start completes one link, as for action findings.
+pub(super) fn links_in_session(
     modifier: &RuleV1CompatibilityModifier,
     link: &ModifierLink,
     steps: &Steps,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
-    let mut remaining_work = 1_000_000usize;
-    for &end in steps.keys() {
-        let linked = support(modifier, link, steps, end, |_| true, &mut remaining_work)?;
-        if linked.is_some() {
-            return Ok(linked);
+    most: usize,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<Vec<usize>>, ProcessingError> {
+    let mut work = SearchWork::default();
+    let first = requirements(modifier).first().copied();
+    let mut starts = first
+        .and_then(|requirement| steps.matching(requirement))
+        .cloned()
+        .unwrap_or_default();
+    let mut links = Vec::new();
+    for &end in steps.times.keys() {
+        if links.len() == most {
+            break;
+        }
+        let linked = support(modifier, link, steps, end, &starts, &mut work, budget)?;
+        if let Some(linked) = linked {
+            starts.remove(&linked[0]);
+            links.push(linked.into_iter().map(|key| key.1).collect());
         }
     }
-    Ok(None)
+    Ok(links)
 }
 
 #[cfg(test)]

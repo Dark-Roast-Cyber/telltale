@@ -34,6 +34,7 @@ fn session_suppresses_repeats_and_retains_private_count() {
         .expect("retained first occurrence");
     assert_eq!(
         evaluation
+            .shown
             .projection
             .get(&super::super::super::event3::process_result_key(retained))
             .expect("retained occurrence projection")
@@ -83,6 +84,7 @@ fn suppressed_atomic_occurrence_cannot_satisfy_correlation() {
         .expect("retained anchor occurrence");
     assert_eq!(
         evaluation
+            .shown
             .projection
             .get(&super::super::super::event3::process_result_key(retained))
             .expect("retained occurrence projection")
