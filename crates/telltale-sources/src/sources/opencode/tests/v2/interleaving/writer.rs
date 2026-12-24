@@ -61,7 +61,8 @@ impl Random {
 pub(crate) struct Item {
     pub(crate) message: String,
     pub(crate) marker: String,
-    /// The code it is reported by when it cannot be evaluated.
+    /// The code it is reported by when it cannot be evaluated, or the codes,
+    /// of which one is enough, when it has two defects.
     pub(crate) reported_as: Option<String>,
 }
 
@@ -70,7 +71,8 @@ impl Item {
     /// which is named by its place and a hash.
     pub(crate) fn is_told(&self, reported: &BTreeSet<(String, String)>) -> bool {
         reported.iter().any(|(id, code)| {
-            Some(code) == self.reported_as.as_ref()
+            let expected = self.reported_as.as_deref().unwrap_or_default();
+            expected.split('|').any(|expected| expected == code)
                 && (*id == self.message
                     || self.message.starts_with("row-") && id.starts_with(&self.message))
         })
@@ -269,7 +271,8 @@ impl Writer {
             ("", self.random.pick(&kinds).unwrap())
         };
         let ids = self.strings(&format!(
-            "select id from session_message m where {DAMAGE} = '{state}'"
+            "select id from session_message m \
+             where {DAMAGE} = '{state}' and type != 'synthetic-unknown'"
         ));
         if let Some(id) = self.random.pick(&ids) {
             let sql = format!(
@@ -582,7 +585,8 @@ impl Writer {
             sql += &format!(
                 " union all select p.message_id, p.data, \
                  case when {DAMAGE} = 'time' then 'untimed_native_row' \
-                      when p.session_id is not m.session_id then 'conflicting_session_ownership' \
+                      when p.session_id is not m.session_id then 'conflicting_session_ownership' || \
+                        case when typeof(p.time_updated) != 'integer' then '|invalid_native_part' else '' end \
                       when typeof(p.time_updated) != 'integer' then 'invalid_native_part' \
                       when p.type = 'text' and {DAMAGE} = 'type' then 'misplaced_native_part' \
                       else '' end, \

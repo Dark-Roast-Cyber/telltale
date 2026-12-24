@@ -166,6 +166,26 @@ fn a_row_is_evaluated_without_the_column_that_names_or_places_it() {
     }
 }
 
+/// Two messages without a usable session are not evaluated as one session,
+/// even when they state the same one.
+#[test]
+fn messages_without_a_session_are_not_joined() {
+    for session in ["null", "'a/b'"] {
+        let store = store();
+        store
+            .connection
+            .execute_batch(&format!(
+                "update session_message set session_id = {session}"
+            ))
+            .unwrap();
+        let batch = read(&store, None).unwrap();
+        let sessions = batch.observations.iter();
+        let sessions = sessions.map(|item| item.session_id().unwrap().value());
+        let sessions = sessions.collect::<std::collections::BTreeSet<_>>();
+        assert_eq!((batch.observations.len(), sessions.len()), (4, 4));
+    }
+}
+
 /// An id that observations can carry is the message's own, however odd: it was
 /// read before, and its identity must not change.
 #[test]
@@ -240,6 +260,30 @@ fn what_stands_for_an_id_is_never_shared() {
     damage(&reused, "id = null");
     let after = identities(&reused);
     assert_eq!(after.iter().filter(|id| before.contains(id)).count(), 3);
+    // So it is when both messages were created at one time.
+    for column in ["session_id", "seq"] {
+        let reused = store();
+        let mut seen = Vec::new();
+        for (session, seq) in match column {
+            "seq" => [("ses_other", 7), ("ses_other", 8)],
+            _ => [("ses_other", 7), ("ses_new", 7)],
+        } {
+            reused
+                .connection
+                .execute_batch("delete from session_message where rowid = 4")
+                .unwrap();
+            reused.message_in(session, "msg_bad", seq, T0 + HOUR, user("same", T0));
+            damage(&reused, "id = null");
+            let batch = read(&reused, None).unwrap();
+            assert!(batch.quarantined[0].native_id.starts_with("row-4-"));
+            let own = batch.observations.iter().find(|item| {
+                let id = item.source().native_id().unwrap();
+                id.starts_with("unusable-record-")
+            });
+            seen.push(own.unwrap().observation_id().to_owned());
+        }
+        assert_ne!(seen[0], seen[1], "{column}");
+    }
     // A stated id is the row's own: moving the row does not change it.
     let moved = store();
     damage(&moved, "id = 'a/b'");
