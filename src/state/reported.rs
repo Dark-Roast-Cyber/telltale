@@ -189,13 +189,6 @@ impl ScanState {
         entry.starts_with(&start).then_some(entry)
     }
 
-    /// How many detection fingerprints there are, and how many of them are
-    /// entries of this module: every change of an entry adds to one of the two.
-    pub(crate) fn fingerprint_counts(&self) -> (usize, usize) {
-        let reported = self.reported().count();
-        (self.seen_detection_fingerprints.len() - reported, reported)
-    }
-
     /// Whether everything a detection says was reported for its session.
     pub(super) fn was_reported(&self, said: &Said) -> bool {
         let entry = self.reported_of(&said.key);

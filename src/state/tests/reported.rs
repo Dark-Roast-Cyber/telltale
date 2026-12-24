@@ -142,6 +142,18 @@ fn a_higher_severity_or_another_value_is_news_once_and_a_lower_one_is_not() {
     assert!(news(&found[1..], &level("critical", 95)));
     assert!(!news(&found[..1], &level("high", 90)));
     assert!(news(&found[..1], &level("critical", 96)));
+    // Each of the two counts alone, and the highest ones stay known when
+    // something else is reported with lower ones.
+    let more = [found[0], ("3", "three")];
+    assert!(news(&more, &level("high", 96)));
+    assert!(!news(&more[1..], &level("critical", 96)));
+    let found = [found[0], ("4", "four")];
+    assert!(news(&found, &level("medium", 30)));
+    assert!(!news(&found[1..], &level("medium", 96)));
+    let mut other = ScanState::default();
+    let one = detection("s", &found[..1]);
+    assert!(one.clone().with(level("high", 70)).is_news(&mut other));
+    assert!(one.with(level("critical", 70)).is_news(&mut other));
     // What the session's metadata or the rules say anew is news, as before.
     for (name, change) in [
         (
@@ -222,7 +234,11 @@ fn a_state_without_entries_repeats_at_most_once() {
     let found = [("1", "one"), ("2", "two"), ("3", "three")];
     let mut state = ScanState::default();
     assert!(detection("s", &found).is_news(&mut state));
-    let entries = |state: &ScanState| state.fingerprint_counts().1;
+    let entries = |state: &ScanState| {
+        let keys = state.seen_detection_fingerprints.iter();
+        keys.filter(|key| key.starts_with("telltale:reported_"))
+            .count()
+    };
     let content_alone = |state: &ScanState| {
         let mut old = reloaded(state);
         old.seen_detection_fingerprints
@@ -319,6 +335,10 @@ fn a_session_past_its_bound_keeps_its_last_matches() {
     }
     assert!(!many("s", count - 900..count).is_news(&mut state));
     assert!(many("s", count - 900..count + 1).is_news(&mut state));
+    let mut entries = state.seen_detection_fingerprints.iter();
+    let entry = entries.find(|key| key.starts_with("telltale:reported_"));
+    let hashes = entry.unwrap().rsplit(':').next().unwrap();
+    assert_eq!(hashes.len(), SESSION_HASHES * 32);
     // Older ones are not known to have been reported.
     assert!(many("s", 0..10).is_news(&mut state));
 }

@@ -1641,7 +1641,7 @@ struct StateChangeProbe {
     baseline_snapshots: crate::baseline::BaselineSnapshotStore,
     baseline_source_contributions: BTreeMap<String, crate::state::BaselineSourceContribution>,
     seen_source_fingerprints: usize,
-    seen_detection_fingerprints: (usize, usize),
+    seen_detection_fingerprints: usize,
     sqlite_ingestion_cursors: BTreeMap<String, SqliteIngestionCursor>,
     source_observation_keys: BTreeSet<String>,
     install_inventory: Option<(u64, String)>,
@@ -1653,7 +1653,7 @@ impl StateChangeProbe {
             baseline_snapshots: state.baseline_snapshots.clone(),
             baseline_source_contributions: state.baseline_source_contributions.clone(),
             seen_source_fingerprints: state.seen_source_fingerprints.len(),
-            seen_detection_fingerprints: state.fingerprint_counts(),
+            seen_detection_fingerprints: state.seen_detection_fingerprints.len(),
             sqlite_ingestion_cursors: state.sqlite_ingestion_cursors.clone(),
             source_observation_keys: state.source_observations.keys().cloned().collect(),
             install_inventory: state
@@ -1667,7 +1667,7 @@ impl StateChangeProbe {
         self.baseline_snapshots != state.baseline_snapshots
             || self.baseline_source_contributions != state.baseline_source_contributions
             || self.seen_source_fingerprints != state.seen_source_fingerprints.len()
-            || self.seen_detection_fingerprints != state.fingerprint_counts()
+            || self.seen_detection_fingerprints != state.seen_detection_fingerprints.len()
             || self.sqlite_ingestion_cursors != state.sqlite_ingestion_cursors
             || self.source_observation_keys
                 != state

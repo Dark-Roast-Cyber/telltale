@@ -213,6 +213,19 @@ fn a_match_is_identified_alone_whether_shown_or_not() {
     );
     let changed = hashes(&matches(&changed, 0));
     assert_eq!(changed.difference(&all).count(), 1);
+    // Another rule that matches the same text has matches of its own.
+    let document = |name: &str, id: u8| {
+        format!(
+            "title: synthetic\nid: 2f33e0ea-6afb-4a33-84ae-7fa76ce268c{id}\nname: synthetic.{name}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: message\ndetection:\n    selection:\n        - message.user_text|re: 'needle'\n    condition: selection\nlevel: high\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: 'synthetic'\n"
+        )
+    };
+    let documents = format!("{}---\n{}", document("one", 1), document("two", 2));
+    let rules = telltale_rules::load_rule_set_from_documents(&[&documents], None).unwrap();
+    let two = compile_rule_v1(&rules.compatibility_export()).unwrap();
+    let projected = project(&observations[..1], &two, 0, true).unwrap();
+    let rules = &projected.detection_matches[0].rule_matches;
+    let ids = rules.values().map(hashes).collect::<BTreeSet<_>>();
+    assert_eq!((rules.len(), ids.len()), (2, 2));
     // Past the bound the last ones are named, and it says so.
     let more = matches(&dense_needles(1_100, "needle"), 0);
     assert!(!more.all && more.ids.len() == 1_024);
