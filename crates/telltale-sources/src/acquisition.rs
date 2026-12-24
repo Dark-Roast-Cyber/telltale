@@ -22,6 +22,8 @@ use telltale_schema::observation::{
 use crate::tool_operation::{BoundedRecord, bounded_records};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
+#[cfg(feature = "opencode-sqlite")]
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
 use crate::sources::claude::native::ClaudeReader;
@@ -87,6 +89,9 @@ pub struct AcquisitionBatch {
     /// [`AcquisitionOptions::with_transcript_positions`] asked for it.
     #[doc(hidden)]
     pub transcript_positions: TranscriptPositions,
+    /// When each row was written, by `source_sequence`, for a source that is not
+    /// read in that order; `None` for a row that does not tell.
+    pub row_times: Option<Vec<Option<i64>>>,
 }
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
@@ -1017,6 +1022,7 @@ fn acquire_source_impl(
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
+    let mut row_times = None;
     let (acquired, source_scale) = match reader {
         ClientId::Claude => {
             let mut canonical = ClaudeCanonicalOptions::new(options.observed_at);
@@ -1104,8 +1110,13 @@ fn acquire_source_impl(
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::OpenClaw => {
             let mut quarantined = Vec::new();
-            let (records, bytes, mut canonical) =
-                openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?;
+            let (records, bytes, mut canonical) = openclaw_sqlite_records(
+                source,
+                &options,
+                &mut quarantined,
+                &mut stored_seqs,
+                &mut row_times,
+            )?;
             let source_scale = SourceScale::for_source_bytes(bytes);
             let mut acquired = acquire_native_records(
                 records,
@@ -1195,6 +1206,7 @@ fn acquire_source_impl(
         quarantined,
         bounded,
         message_overlap_from: None,
+        row_times,
         source_scale,
     })
 }
@@ -1204,13 +1216,15 @@ type StoredSeqs = (Vec<Option<u64>>, std::collections::BTreeSet<String>);
 /// The OpenClaw agent store's Pi entries, with the rows it did not read
 /// added to `quarantined` and, when `options` ask for transcript positions,
 /// each row's stored `seq` and the sessions its transcript read does not
-/// reach in `stored_seqs`.
+/// reach in `stored_seqs`. The store is read by session, so `row_times` says when
+/// each row was created; a time after this scan is none.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
     options: &AcquisitionOptions,
     quarantined: &mut Vec<QuarantinedUnit>,
     stored_seqs: &mut Option<StoredSeqs>,
+    row_times: &mut Option<Vec<Option<i64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1226,6 +1240,12 @@ fn openclaw_sqlite_records(
     .map_err(map_store_read)?;
     quarantined.extend(read.quarantined);
     *stored_seqs = read.stored_seqs.map(|seqs| (seqs, read.unfound_sessions));
+    let now = OffsetDateTime::parse(options.observed_at.as_str(), &Rfc3339);
+    let now = now.map_or(i64::MAX, |now| {
+        now.unix_timestamp().saturating_add(1) * 1000
+    });
+    let times = read.created_at.into_iter();
+    *row_times = Some(times.map(|time| time.filter(|time| *time <= now)).collect());
     Ok((
         read.records,
         read.bytes,
@@ -1240,6 +1260,7 @@ fn openclaw_sqlite_records(
     _: &AcquisitionOptions,
     _: &mut Vec<QuarantinedUnit>,
     _: &mut Option<StoredSeqs>,
+    _: &mut Option<Vec<Option<i64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1561,6 +1582,8 @@ pub fn acquire_opencode_sqlite(
             quarantined,
             bounded,
             message_overlap_from,
+            // Rows come in the order they were last written.
+            row_times: None,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
             transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {

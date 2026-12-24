@@ -639,7 +639,8 @@ pub fn project_event3(
         evaluation.bounds,
     );
     budget.tokenized = evaluation.tokenized;
-    // What a source without work left reports is built on work of its own.
+    // A source without work left reports on an account of its own. It has no
+    // share here: the projection reads only what was retained, which is bounded.
     budget.accounts = evaluation.shows_what_it_scored;
     for metadata in context.sessions {
         super::session::RetentionBudget::validate_text(metadata.session_id.value())?;
@@ -786,7 +787,7 @@ pub fn project_event3(
                     .detectors()
                     .iter()
                     .filter(|rule| rule.group().matches > 0)
-                    .map(|rule| (rule.detector_id().to_owned(), rule.digest()))
+                    .map(|rule| (rule.detector_id().to_owned(), rule.digest().to_owned()))
                     .collect(),
             });
             ordinary_detection = Some(event);
@@ -1435,7 +1436,7 @@ pub(crate) fn fit_detection_evidence(
     Ok(())
 }
 
-fn correlation_key(id: &CorrelationId) -> (u8, &str) {
+pub(super) fn correlation_key(id: &CorrelationId) -> (u8, &str) {
     let origin = match id.origin() {
         CorrelationOrigin::SourceReported => 0,
         CorrelationOrigin::TelltaleOriginated => 1,

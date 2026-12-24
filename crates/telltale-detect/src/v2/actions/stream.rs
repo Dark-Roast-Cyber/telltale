@@ -452,13 +452,12 @@ impl<'a> SourceStream<'a> {
             .on(Account::Detail, |budget| budget.within(usize::MAX, read))?;
         if action.is_none() {
             self.budget.limit_output();
-            self.store.actions_unread = true;
             if !rules_matched.is_empty() {
                 action = self.budget.reporting(1, self.limits.actions, read)?;
-                self.store.unread_actions += usize::from(action.is_none());
             }
         }
         let Some((view, identity, matched)) = action else {
+            fact.set(Fact::UNREAD);
             return Ok(());
         };
         if let Some(identity) = identity {
@@ -665,14 +664,18 @@ impl<'a> SourceStream<'a> {
     ) -> Result<Decided<'a>, ProcessingError> {
         let rules = tallies.decide(self.rules, input.matched, input.unevaluated, view, budget)?;
         let mut acts = Vec::new();
-        let mut acts_unread = false;
+        let mut followed = view.ordered.len();
         if let Some(evaluator) = &self.evaluator {
-            let followed = budget.on(Account::Detail, |budget| {
+            let mut reached = 0;
+            let all = budget.on(Account::Detail, |budget| {
                 budget.within(usize::MAX, |budget| {
-                    self.follow(evaluator, view, &input.shapes, &mut acts, budget)
+                    let shapes = &input.shapes;
+                    self.follow(evaluator, view, shapes, &mut reached, &mut acts, budget)
                 })
             })?;
-            acts_unread = followed.is_none();
+            if all.is_none() {
+                followed = reached;
+            }
         }
         let processes = self
             .process
@@ -711,17 +714,18 @@ impl<'a> SourceStream<'a> {
         Ok(Decided {
             rules,
             acts,
-            acts_unread,
+            followed,
             processes,
         })
     }
 
-    /// Follows the chains of a session's actions.
+    /// Follows the chains of a session's actions, `reached` observations of them.
     fn follow(
         &self,
         evaluator: &ActionEvaluator<'a>,
         view: &View<'_, 'a>,
         shapes: &HashMap<u32, u32>,
+        reached: &mut usize,
         acts: &mut Vec<Act<'a>>,
         budget: &mut RetentionBudget,
     ) -> Result<(), ProcessingError> {
@@ -733,6 +737,7 @@ impl<'a> SourceStream<'a> {
         let mut calls = crate::v2::modifier_link::Calls::default();
         let nothing = Rc::new(Shape::default());
         for (index, at) in view.ordered.iter().enumerate() {
+            *reached = index;
             let fact = view.fact(index);
             let call = if links.reads_calls() {
                 calls.place(fact.call())
@@ -802,7 +807,9 @@ impl<'a> SourceStream<'a> {
         let views = self.views(&timeline);
         let mut actions = Vec::new();
         let mut interruption = self.stopped;
-        let mut actions_unread = self.store.actions_unread;
+        let facts = self.store.facts.iter();
+        let mut unread = facts.filter(|fact| fact.has(Fact::UNREAD)).count();
+        let mut unread_records = 0;
         for (view, input) in views.iter().zip(SessionInput::of(&self.store, &timeline)) {
             interruption = interruption.or_else(|| budget.check_stop());
             if interruption.is_some() {
@@ -817,10 +824,21 @@ impl<'a> SourceStream<'a> {
             if interruption.is_some() {
                 break;
             }
-            let decided = decided?;
-            if decided.acts_unread {
+            let mut decided = decided?;
+            decided.rules.identify_matches(
+                |index| view.fact(index).observation_id(),
+                |index, selector| view.hash(index, selector),
+            );
+            let read = |index: usize| !view.fact(index).has(Fact::UNREAD);
+            if decided.followed < view.ordered.len() {
                 budget.limit_output();
-                actions_unread = true;
+                let rest = decided.followed..view.ordered.len();
+                unread += rest.filter(|index| read(*index)).count();
+            }
+            if unread > 0 {
+                let matched = decided.rules.occurrences(None).into_iter();
+                let missed = matched.filter(|index| *index >= decided.followed || !read(*index));
+                unread_records += missed.count();
             }
             if decided
                 .rules
@@ -881,7 +899,7 @@ impl<'a> SourceStream<'a> {
             outcome.retain_matches(&views, &mut budget)?;
         }
         if let Some(evaluator) = &self.evaluator {
-            let unproven = interruption.is_some() || actions_unread;
+            let unproven = interruption.is_some() || unread > 0;
             let nothing_built = actions.iter().map(|_| Vec::new()).collect();
             let mut retained = evaluator.retain(
                 &actions,
@@ -899,12 +917,12 @@ impl<'a> SourceStream<'a> {
                         .map(Some)
                 },
             )?;
-            retained.omitted += self.store.unread_actions + unread_chains;
+            retained.omitted += unread_records + unread_chains;
             retained.shortened += views
                 .iter()
                 .map(View::records_missing_context)
                 .sum::<usize>();
-            outcome.keep_actions(retained, actions_unread);
+            outcome.keep_actions(retained, (unread > 0).then_some(unread));
         }
         if let Some(stop) = interruption {
             outcome.limit(stop.visibility_limit());
@@ -943,8 +961,9 @@ fn session_config(config: &ProcessChainConfig) -> ProcessChainSessionConfig {
 struct Decided<'a> {
     rules: RuleV1SessionEvaluation,
     acts: Vec<Act<'a>>,
-    /// Whether the source ran out of work before all of them.
-    acts_unread: bool,
+    /// How many observations they were followed through before the source ran
+    /// out of work.
+    followed: usize,
     processes: Option<ProcessChainSessionEvaluation>,
 }
 

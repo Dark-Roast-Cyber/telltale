@@ -760,3 +760,31 @@ fn rows_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
         }
     }
 }
+
+/// The store is read by session, so each row's time says which is newer. A time
+/// after the scan, or none, says nothing.
+#[test]
+fn rows_carry_the_time_they_were_created() {
+    let quiet = |id: &str| entry(id, json!({"role":"user","content":"hello"}));
+    let mut stored = rows("a", vec![header("a"), quiet("first")]);
+    stored.extend(rows("b", vec![header("b"), quiet("second")]));
+    let (_directory, source) = fixture(&stored);
+    let connection = rusqlite::Connection::open(&source.path).unwrap();
+    let scanned = 1_795_910_400_000_i64;
+    let set = "UPDATE transcript_events SET created_at = ?1 WHERE session_id = 'a' AND seq = ?2";
+    for (created, seq) in [(scanned - 5, 0), (scanned + 3_600_000, 1)] {
+        let changed = connection.execute(set, rusqlite::params![created, seq]);
+        assert_eq!(changed.unwrap(), 1);
+    }
+    let times = || {
+        acquire_source(&source, options())
+            .unwrap()
+            .row_times
+            .unwrap()
+    };
+    assert_eq!(times(), [Some(scanned - 5), None, Some(0), Some(0)]);
+    connection
+        .execute_batch("ALTER TABLE transcript_events DROP COLUMN created_at")
+        .unwrap();
+    assert_eq!(times(), [None; 4]);
+}

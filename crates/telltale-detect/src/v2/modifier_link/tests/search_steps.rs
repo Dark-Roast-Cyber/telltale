@@ -180,3 +180,109 @@ fn ordinary_calls_do_not_add_to_the_search_for_links() {
 fn two_hundred_thousand_ordinary_calls_hide_no_run_download() {
     steps_to_link_a_run_after("echo", 200_000);
 }
+
+/// Messages between two calls share one place. A step of them that no link can
+/// use, too old or later than the end, is not looked at for every end.
+#[test]
+fn steps_at_one_place_are_not_searched_for_every_end() {
+    use telltale_rules::{ModifierLink, ModifierLinkOrder};
+    let start = time::OffsetDateTime::UNIX_EPOCH;
+    let modifier = telltale_rules::RuleV1CompatibilityModifier {
+        when_all_categories: vec!["a".to_owned(), "b".to_owned()],
+        when_all_rule_ids: Vec::new(),
+        ..random_modifier(&mut Numbers(1))
+    };
+    for order in [ModifierLinkOrder::Declared, ModifierLinkOrder::Any] {
+        let steps_of = |count: usize| {
+            let link = ModifierLink {
+                calls: 4,
+                order,
+                minutes: Some(3),
+            };
+            let mut index = super::super::Steps::default();
+            for at in 0..3 * count {
+                // First steps, an hour later last steps, an hour later first ones.
+                let name = ["a", "b", "a"][at / count];
+                let time = start + time::Duration::hours((at / count) as i64);
+                index.insert((0, at), Some(time), &[], &[name]);
+            }
+            let before = STEPS.get();
+            let budget = &mut RetentionBudget::new();
+            let links =
+                super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+            assert!(links.unwrap().is_empty());
+            STEPS.get() - before
+        };
+        let steps = [100, 200, 400].map(steps_of);
+        assert!(steps[2] <= 8 * 3 * 400, "{order:?} {steps:?}");
+        assert!(steps[2] <= 5 * steps[0], "{order:?} {steps:?}");
+    }
+}
+
+/// Results of an earlier call that arrive after the end are entered at the end,
+/// not walked for every one.
+#[test]
+fn later_results_of_an_earlier_call_are_not_searched_for_every_end() {
+    use telltale_rules::{ModifierLink, ModifierLinkOrder};
+    let modifier = telltale_rules::RuleV1CompatibilityModifier {
+        when_all_categories: vec!["a".to_owned(), "b".to_owned()],
+        when_all_rule_ids: Vec::new(),
+        ..random_modifier(&mut Numbers(1))
+    };
+    let link = ModifierLink {
+        calls: 4,
+        order: ModifierLinkOrder::Declared,
+        minutes: Some(3),
+    };
+    let steps_of = |count: usize| {
+        let mut index = super::super::Steps::default();
+        for at in 0..2 * count {
+            let (place, name) = if at < count { (1, "b") } else { (0, "a") };
+            // The results come an hour later.
+            let time =
+                time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours((at / count) as i64);
+            index.insert((place, at), Some(time), &[], &[name]);
+        }
+        let before = STEPS.get();
+        let budget = &mut RetentionBudget::new();
+        let links = super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+        assert!(links.unwrap().is_empty());
+        STEPS.get() - before
+    };
+    let steps = [100, 200, 400].map(steps_of);
+    assert!(steps[2] <= 8 * 2 * 400, "{steps:?}");
+}
+
+/// A start that completed a link is not looked at again for the next one.
+#[test]
+fn used_starts_are_not_searched_for_every_end() {
+    use telltale_rules::{ModifierLink, ModifierLinkOrder};
+    let modifier = telltale_rules::RuleV1CompatibilityModifier {
+        when_all_categories: vec!["a".to_owned(), "b".to_owned()],
+        when_all_rule_ids: Vec::new(),
+        ..random_modifier(&mut Numbers(1))
+    };
+    for order in [ModifierLinkOrder::Declared, ModifierLinkOrder::Any] {
+        let steps_of = |count: usize| {
+            let link = ModifierLink {
+                calls: 4,
+                order,
+                minutes: Some(3),
+            };
+            let mut index = super::super::Steps::default();
+            for at in 0..2 * count {
+                let names = [["a", "b"][at / count]];
+                let time = Some(time::OffsetDateTime::UNIX_EPOCH);
+                index.insert((0, at), time, &[], &names);
+            }
+            let before = STEPS.get();
+            let budget = &mut RetentionBudget::new();
+            let links =
+                super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+            assert_eq!(links.unwrap().len(), count);
+            STEPS.get() - before
+        };
+        let steps = [1_000, 2_000, 4_000].map(steps_of);
+        assert!(steps[2] <= 8 * 2 * 4_000, "{order:?} {steps:?}");
+    }
+}

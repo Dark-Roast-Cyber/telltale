@@ -18,6 +18,7 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
+            row_times: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations,
@@ -73,6 +74,7 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
+            row_times: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations,
@@ -144,6 +146,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
                 message_overlap_from: None,
+                row_times: None,
                 transcript_positions: Default::default(),
                 source_scale: telltale_schema::observation::SourceScale::FLOOR,
                 observations: vec![message("one", Some("s"))],
@@ -207,6 +210,7 @@ fn activity_that_cannot_be_built_costs_no_detection() {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
+            row_times: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations: vec![message("one", Some("s"))],
@@ -280,6 +284,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
                 message_overlap_from: None,
+                row_times: None,
                 transcript_positions: Default::default(),
                 source_scale: telltale_schema::observation::SourceScale::FLOOR,
                 accounting: SourceAccounting::default(),
@@ -316,6 +321,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
+            row_times: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             accounting: SourceAccounting::default(),
@@ -338,4 +344,51 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
         result.err().expect("wrong source").stage,
         FailureStage::Evaluation
     );
+}
+
+/// Some stores number their rows per session, so the same row ID in two sessions
+/// is two units.
+#[test]
+fn units_of_two_sessions_with_one_row_id_are_both_listed() {
+    use telltale_schema::observation::*;
+    let call = |session: &str| {
+        let provenance = SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude_code",
+            "claude.projects",
+            Fidelity::FullNative,
+        )
+        .unwrap()
+        .with_native_id("e1")
+        .unwrap();
+        CanonicalObservationV2::builder(
+            ObservationBody::Tool(
+                ToolObservation::new()
+                    .with_name("shell")
+                    .unwrap()
+                    .with_arguments(JsonValue::string("ls")),
+            ),
+            ObservationStage::ToolRequested,
+            clock(),
+            provenance,
+        )
+        .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+        .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
+        .capability_context(
+            CapabilityContext::new()
+                .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
+        )
+        .session_id(CorrelationId::source_reported(session).unwrap())
+        .build()
+        .unwrap()
+    };
+    // The second one of session b is of the same row.
+    let observations = [
+        message("e1", Some("a")),
+        call("b"),
+        message("e1", Some("b")),
+    ];
+    let units = window_units(observations.iter());
+    let sessions = units.iter().map(|unit| unit.session_id.as_deref());
+    assert_eq!(sessions.collect::<Vec<_>>(), [Some("a"), Some("b")]);
 }

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::v2::modifier_link::{SearchWork, Sequence, Steps, support};
 use crate::v2::session::{ProcessingError, RetentionBudget};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use telltale_rules::{RuleV1CompatibilityExport, RuleV1CompatibilityModifier};
 use time::OffsetDateTime;
@@ -101,8 +101,8 @@ pub(super) struct Links<'a, F> {
     steps: Steps,
     downloads: Downloads<F>,
     search: SearchWork,
-    /// The observations that started a declared link, by modifier.
-    consumed: BTreeMap<&'a str, BTreeSet<usize>>,
+    /// The starts of each declared link that completed none so far.
+    starts: Vec<BTreeSet<(usize, usize)>>,
 }
 
 impl<'a, F: Ord + Clone> Links<'a, F> {
@@ -122,6 +122,7 @@ impl<'a, F: Ord + Clone> Links<'a, F> {
                 .1
                 .extend(modifier.when_all_categories.iter().map(String::as_str));
         }
+        let starts = vec![BTreeSet::new(); modifiers.declared.len()];
         Self {
             export,
             same_action: export
@@ -141,7 +142,7 @@ impl<'a, F: Ord + Clone> Links<'a, F> {
             steps: Steps::default(),
             downloads: Downloads::default(),
             search: SearchWork::default(),
-            consumed: BTreeMap::new(),
+            starts,
         }
     }
 
@@ -269,21 +270,18 @@ impl<'a, F: Ord + Clone> Links<'a, F> {
         }
         let key = (place.call, place.index);
         self.steps.insert(key, place.time, &ids, &categories);
-        for &(modifier, link) in &self.modifiers.declared {
-            let used = self.consumed.entry(modifier.id.as_str()).or_default();
-            let Some(mut support) = support(
-                modifier,
-                link,
-                &self.steps,
-                key,
-                |index| !used.contains(&index),
-                &mut self.search,
-                budget,
-            )?
+        for (&(modifier, link), starts) in self.modifiers.declared.iter().zip(&mut self.starts) {
+            if super::super::modifier_link::starts(modifier, &ids, &categories) {
+                starts.insert(key);
+            }
+            let steps = &self.steps;
+            let Some(linked) =
+                support(modifier, link, steps, key, starts, &mut self.search, budget)?
             else {
                 continue;
             };
-            used.insert(support[0]);
+            starts.remove(&linked[0]);
+            let mut support = linked.iter().map(|key| key.1).collect::<Vec<_>>();
             support.sort_unstable();
             support.dedup();
             completed.push(Completed {

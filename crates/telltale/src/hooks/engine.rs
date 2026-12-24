@@ -818,6 +818,20 @@ impl Engine {
                 ..Evaluation::not_evaluated(focus.len(), scan_ms)
             });
         }
+        // Findings of the call can be among those left out. With less history,
+        // or in pieces, all of them may fit.
+        if scan.visibility_limits().iter().any(|limit| {
+            use crate::VisibilityLimit::{ActionRecordsOmitted, ProcessEventsOmitted};
+            matches!(limit, ActionRecordsOmitted | ProcessEventsOmitted)
+        }) {
+            let stage = crate::canonical_runtime::FailureStage::Evaluation;
+            return Ok(Evaluation {
+                failure_code: Some(stage.code().to_owned()),
+                source_failed: true,
+                capacity_failed: true,
+                ..Evaluation::not_evaluated(focus.len(), scan_ms)
+            });
+        }
         Ok(evaluation_of(&scan, focus, scan_ms))
     }
 

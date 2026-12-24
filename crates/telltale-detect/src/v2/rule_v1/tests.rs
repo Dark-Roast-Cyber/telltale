@@ -173,6 +173,45 @@ fn every_rule_target_pins_its_families_stages_and_required_capabilities() {
     }
 }
 
+/// Hashing what a match is about is charged for its text, beside reading it, and
+/// once for all rules that match the same field.
+#[test]
+fn the_hash_of_a_match_is_charged_once() {
+    use telltale_schema::observation::*;
+    let selector = crate::v2::SelectorId::CompatToolName;
+    for bytes in [100, 200] {
+        let tool = ToolObservation::new().with_name("x".repeat(bytes)).unwrap();
+        let source = SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude_code",
+            "claude.projects",
+            Fidelity::FullNative,
+        );
+        let call = CanonicalObservationV2::builder(
+            ObservationBody::Tool(tool),
+            ObservationStage::ToolRequested,
+            ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
+            source.unwrap().with_native_id("synthetic").unwrap(),
+        );
+        let reported = FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap();
+        let call = call.fact_metadata("tool.name", reported).build().unwrap();
+        let used = |budget: &RetentionBudget| {
+            let used = &budget.work_bytes;
+            used.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let mut reading = RetentionBudget::new();
+        let read = read_evidence(selector, &call, &mut reading, |_, _| Ok(()));
+        assert_eq!(read.unwrap(), Some(()));
+
+        let (mut hashing, mut material) = (RetentionBudget::new(), Material::default());
+        material.hash(selector, &call, &mut hashing).unwrap();
+        let first = used(&hashing);
+        assert_eq!(first, used(&reading) + bytes);
+        material.hash(selector, &call, &mut hashing).unwrap();
+        assert_eq!(used(&hashing), first);
+    }
+}
+
 #[test]
 fn a_rule_with_an_unknown_target_does_not_compile() {
     for targets in [

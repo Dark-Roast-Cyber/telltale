@@ -126,6 +126,8 @@ impl Fact {
     pub(super) const PIPED: u16 = 1 << 10;
     /// It has text a neighbor's record can show.
     pub(super) const SHOWN: u16 = 1 << 11;
+    /// The source had no work left to read its action.
+    pub(super) const UNREAD: u16 = 1 << 12;
 
     pub(super) fn of(
         observation: &CanonicalObservationV2,

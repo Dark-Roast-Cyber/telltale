@@ -203,9 +203,6 @@ pub(super) struct Store<'a> {
     /// Observations that were not read at all, and the first of them.
     pub(super) passed_over: usize,
     passed_places: Vec<UnevaluatedPlace>,
-    /// Whether some action was not read, and how many of those a rule matched.
-    pub(super) actions_unread: bool,
-    pub(super) unread_actions: usize,
 }
 
 /// Places of unevaluated observations a source reports.
@@ -234,8 +231,6 @@ impl<'a> Store<'a> {
             unevaluated: Vec::new(),
             passed_over: 0,
             passed_places: Vec::new(),
-            actions_unread: false,
-            unread_actions: 0,
         }
     }
 

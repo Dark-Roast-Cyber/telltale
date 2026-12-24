@@ -3054,15 +3054,16 @@ pub(crate) struct SessionActions<'a> {
     pub(crate) read: usize,
 }
 impl SessionActions<'_> {
-    /// Adds the actions among later observations.
+    /// Adds the actions among the observations read after this one's.
     pub(crate) fn extend(&mut self, later: Self) {
         let read = self.read;
         self.candidates
             .extend(later.candidates.into_iter().filter(|c| c.index >= read));
+        self.read = later.read;
     }
 
-    /// How many of these ascending observations are actions.
-    pub(crate) fn count_in(&self, observations: &[usize]) -> usize {
+    /// How many of these observations are actions.
+    pub(crate) fn count_in(&self, observations: &BTreeSet<usize>) -> usize {
         observations
             .iter()
             .filter(|at| {
@@ -3080,6 +3081,11 @@ pub(crate) struct RetainedActions {
     pub(crate) omitted: usize,
     pub(crate) shortened: usize,
 }
+
+/// The observations of a session to read again, and the position of every one
+/// ([`ActionEvaluator::positions`]), which none of them pays for.
+#[derive(Clone, Copy)]
+pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s [usize]);
 
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
@@ -3215,12 +3221,21 @@ impl<'a> ActionEvaluator<'a> {
         Ok(retained)
     }
 
+    /// The tool-call position of each observation, for the declared links.
+    pub(crate) fn positions(
+        &self,
+        observations: &[&CanonicalObservationV2],
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<usize>, ProcessingError> {
+        super::modifier_link::call_positions(observations, budget)
+    }
+
     /// The actions of a session, or of those `selected` of its observations. A
     /// source that runs out of work keeps the actions found until then.
     pub(crate) fn evaluate(
         &self,
         observations: &[&CanonicalObservationV2],
-        selected: Option<&BTreeSet<usize>>,
+        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
@@ -3237,7 +3252,7 @@ impl<'a> ActionEvaluator<'a> {
     fn read(
         &self,
         observations: &[&CanonicalObservationV2],
-        selected: Option<&BTreeSet<usize>>,
+        selected: Option<Selected<'_>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
         actions: &mut SessionActions<'a>,
@@ -3247,7 +3262,7 @@ impl<'a> ActionEvaluator<'a> {
         let mut texts = NeighborTexts::default();
         let mut identities = Vec::with_capacity(observations.len());
         let mut work_bytes = 0usize;
-        let skips = |index: &usize| selected.is_some_and(|selected| !selected.contains(index));
+        let skips = |index: &usize| selected.is_some_and(|selected| !selected.0.contains(index));
         for (index, observation) in observations.iter().enumerate() {
             if skips(&index) {
                 identities.push(None);
@@ -3278,10 +3293,14 @@ impl<'a> ActionEvaluator<'a> {
             views.push(held.then_some(extracted));
         }
         let mut links = Links::new(self.export, &self.rules.bundled, self.options);
-        let positions = if links.reads_calls() {
-            super::modifier_link::call_positions(observations, budget)?
-        } else {
-            Vec::new()
+        let counted;
+        let positions: &[usize] = match selected {
+            Some(Selected(_, positions)) => positions,
+            None if !links.reads_calls() => &[],
+            None => {
+                counted = self.positions(observations, budget)?;
+                &counted
+            }
         };
         for (index, observation) in observations.iter().enumerate() {
             if skips(&index) {

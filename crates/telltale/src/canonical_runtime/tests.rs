@@ -234,6 +234,7 @@ mod pinned_read {
 
 mod comparison;
 mod failure_atomicity;
+mod many_sessions;
 mod policy_evaluation;
 pub(super) mod scan_control;
 mod source_domains;

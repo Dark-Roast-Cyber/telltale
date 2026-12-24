@@ -109,6 +109,7 @@ pub(super) fn process(
                 quarantined: std::mem::take(&mut batch.quarantined),
                 bounded: std::mem::take(&mut batch.bounded),
                 unevaluated,
+                sessions_left_out: SessionsLeftOut::default(),
                 activity_incomplete: read.activity_incomplete,
             };
             // A comparison would need the observations once more.

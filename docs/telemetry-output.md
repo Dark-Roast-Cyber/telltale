@@ -253,8 +253,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   [file over 128 MiB](embedding.md#large-files) that could not be read, which
   can also list a record with an acquisition code) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
-  messages it had no evaluation work left for. These are coordinates only,
-  never content. Quarantine makes `selected_source_coverage` `partial`.
+  messages it had no evaluation work left for, and for those of the sessions it
+  leaves out: of more than 4,096, the ones written last are evaluated. These are
+  coordinates only, never content. Quarantine makes `selected_source_coverage` `partial`.
   `waiting_large_source_count` is present when `watch` left files over
   128 MiB that changed or were not read completely for a [later scan](install.md#optional-watch-mode), which makes the
   coverage `partial` too.
@@ -281,13 +282,30 @@ otherwise ambiguous zero-detection result without exposing session content:
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both. The health event's `scanner_error_count`
+  several windows can emit both. When units were not evaluated for capacity,
+  `canonical_units_quarantined` also has `unevaluated_sessions` and
+  `unevaluated_units` evidence, which count their sessions and them. The event
+  tells that these sessions are partly or wholly unscored, not each unit that
+  is. The event is reported again only when a further session has such units, when
+  their number in the source reaches the next power of two, or when sessions that
+  are left out because the source has more than 4,096 were written to since the
+  last such scan, so that no scan evaluated them. Growth from 17 to 18 units in a
+  session already reported writes no event; the next one comes at 32. Every scan
+  that reads such units shows them in its summary (`quarantined_unit_count`,
+  `quarantined_units` and the `evaluation_capacity_exceeded` warning), and `scan
+  --once --fail-on-source-errors` exits with status 3 each time. Session files
+  are read whole, so that is every scan. An OpenCode store is resumed ten minutes
+  before the last row read, so older rows are shown only by the scan that first
+  read them. The number is that of one scan: a store that gains one such unit
+  per scan in a session already reported stays at 1 and writes only the first
+  event, while the summary and status 3 show each of those scans. The health event's `scanner_error_count`
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.
   `process_event_omitted_count` counts process-chain detections without an event,
   because a source had more than it can retain. All were evaluated, and each
-  session shows the most severe. Such a window emits one `scanner_error` with
+  session shows the most severe, unless the source ran out of evaluation work and
+  that call costs more to read again than its share of what is left. Such a window emits one `scanner_error` with
   `error` evidence `canonical_process_events_omitted`, unless units of it were
   quarantined.
   `evidence_match_omitted_count` counts rule matches whose evidence no session
@@ -410,10 +428,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   document contributes no projects.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
-  `source_discovery_degraded`, `source_parse_error_observed`, and
+  `source_discovery_degraded`, `source_parse_error_observed`,
   `large_source_incomplete` (a [file over 128 MiB](embedding.md#large-files) was
-  scanned without a part that could not be read, or with incomplete activity
-  counts).
+  scanned without a part that could not be read),
+  `evaluation_capacity_exceeded`, which reports that at least one unit was
+  quarantined with that code, and `source_activity_omitted`, which reports that
+  the activity and MCP usage events of at least one source could not be built.
+  Its detections are kept.
   `source_admission_deferred` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that the admission limit deferred a
   source; it does not change the exit status, even with
@@ -469,6 +490,30 @@ compilation, evaluation, snapshot integrity, monotonicity, or aggregation
 fails, status is `unavailable` and all three counters are null. Without a
 configured policy, status remains `not_applicable` and no diagnostic matching
 work is performed.
+
+### Sources over a limit
+
+Telltale limits how much of one source it reads and evaluates, so that no single
+file can use up a machine's memory or keep a scan from the other sources. When a
+source as a whole exceeds these limits and calls or messages in it were not
+evaluated, that is always reported:
+
+- as a `scanner_error` event, `canonical_units_quarantined` with the number of
+  sessions and units, or the failure of the whole source. It is written when that
+  is first seen, and again as described above, not by every scan;
+- in the summary of every scan that reads those parts: `quarantined_units` or
+  `failures`, with `selected_source_coverage` `partial`;
+- by exit status 3 of `scan --once --fail-on-source-errors`.
+
+Treat such a source as unchecked, not as clean, also when it has other
+detections. Look at the source itself: what fills it, which agent wrote it, and
+whether that fits the work done there. Heavy ordinary use can exceed a limit, and
+so can a file made to do so.
+
+Three other cases are reported above and do not change the exit status: evidence
+that an event leaves out, where every match was evaluated and scored; a single
+value or record over its own bound, where the rest of the source was evaluated;
+and a source that the configured `scan.max_source_bytes` defers.
 
 ### Scan summary forms
 

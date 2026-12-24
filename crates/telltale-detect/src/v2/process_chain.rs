@@ -67,6 +67,8 @@ pub(crate) struct WorkingMatch {
     observation: usize,
     /// Its place among the matches of its observation.
     place: usize,
+    /// The command of the observation it matched, by its place.
+    command: usize,
     /// Equal matches of the observation after it that are only counted.
     more: usize,
 }
@@ -102,8 +104,9 @@ impl ShownMatch {
     }
 }
 
-/// Equal matches of one observation that session semantics can tell apart: a
-/// sequence takes one per step, from as many starts as it may report.
+/// Commands in a row with equal matches that session semantics can tell apart: a
+/// sequence takes at most one step from each, from as many starts as it may
+/// report.
 fn copies_read(rules: &CompiledProcessChainRules, config: &ProcessChainSessionConfig) -> usize {
     let steps = rules.correlations().iter().map(|rule| rule.steps.len());
     steps
@@ -138,7 +141,8 @@ fn evaluate_tool_process_chain_matches(
             .map_err(|_| DetectionError::InvalidBounds)?;
     }
     let mut place = 0;
-    for process_input in command_derived_process_matcher_inputs(observation) {
+    let inputs = command_derived_process_matcher_inputs(observation);
+    for (command, process_input) in inputs.into_iter().enumerate() {
         for detection in rules
             .try_evaluate_with_context(&process_input, context, &mut |bytes| budget.charge(bytes))
             .map_err(|_| DetectionError::InvalidBounds)?
@@ -163,6 +167,7 @@ fn evaluate_tool_process_chain_matches(
                 occurred_at: occurred_at(observation),
                 observation: observation_index,
                 place: at,
+                command,
                 more: 0,
             };
             let shown = if wanted.is_none() && budget.chains_limited() {
@@ -212,8 +217,8 @@ pub(crate) fn shown_matches(
         .collect())
 }
 
-/// Shares equal names, and counts the equal matches of an observation past the
-/// ones session semantics can tell apart.
+/// Shares equal names, and only counts the matches of an observation that repeat
+/// those of the commands before them more often than session semantics can tell.
 #[derive(Default)]
 struct Names(BTreeSet<Arc<str>>);
 
@@ -230,32 +235,48 @@ impl Names {
         matches: Vec<(WorkingMatch, Option<ShownMatch>)>,
         copies: usize,
     ) -> Vec<(WorkingMatch, Option<ShownMatch>)> {
-        let mut seen = BTreeMap::<_, (usize, usize)>::new();
         let mut kept = Vec::<(WorkingMatch, Option<ShownMatch>)>::new();
-        for (mut working, shown) in matches {
-            for name in [
-                &mut working.rule_id,
-                &mut working.category,
-                &mut working.child,
-                &mut working.dedupe_key,
-            ]
-            .into_iter()
-            .chain(&mut working.entity)
+        let mut matches = matches.into_iter().peekable();
+        // The matches of the last command kept, and how many in a row had them.
+        let (mut last, mut row) = (0..0, 0);
+        while let Some(command) = matches.peek().map(|(matched, _)| matched.command) {
+            let first = kept.len();
+            while let Some((mut working, shown)) =
+                matches.next_if(|(matched, _)| matched.command == command)
             {
-                self.share(name);
+                for name in [
+                    &mut working.rule_id,
+                    &mut working.category,
+                    &mut working.child,
+                    &mut working.dedupe_key,
+                ]
+                .into_iter()
+                .chain(&mut working.entity)
+                {
+                    self.share(name);
+                }
+                kept.push((working, shown));
             }
-            let key = (
-                Arc::clone(&working.rule_id),
-                Arc::clone(&working.child),
-                Arc::clone(&working.dedupe_key),
-            );
-            let (count, last) = seen.entry(key).or_insert((0, 0));
-            if *count == copies {
-                kept[*last].0.more += 1;
-                continue;
+            let key = |(matched, _): &(WorkingMatch, _)| {
+                (
+                    Arc::clone(&matched.rule_id),
+                    Arc::clone(&matched.child),
+                    Arc::clone(&matched.dedupe_key),
+                )
+            };
+            let equal = kept[last.clone()]
+                .iter()
+                .map(key)
+                .eq(kept[first..].iter().map(key));
+            row = if equal { row + 1 } else { 1 };
+            if row > copies {
+                for (matched, _) in &mut kept[last.clone()] {
+                    matched.more += 1;
+                }
+                kept.truncate(first);
+            } else {
+                last = first..kept.len();
             }
-            (*count, *last) = (*count + 1, kept.len());
-            kept.push((working, shown));
         }
         kept
     }

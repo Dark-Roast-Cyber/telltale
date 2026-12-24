@@ -30,7 +30,9 @@ use crate::process_chain::ProcessChainConfig;
 use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
-use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock};
+use crate::state::{
+    ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated,
+};
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
 use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
@@ -649,6 +651,7 @@ fn run_scan_part(
     let mut rebuild = config.rebuild_baselines;
     let mut source_fingerprints = ScanSourceFingerprints::default();
     let mut detection_matches = BTreeMap::new();
+    let mut unevaluated_units = BTreeMap::new();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -686,7 +689,13 @@ fn run_scan_part(
                 .into_iter()
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
-        for event in result.events {
+        let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
+        for mut event in result.events {
+            if let Some(unevaluated) = &unevaluated
+                && unevaluated.describe(&mut event)
+            {
+                unevaluated_units.insert(event.event_id.clone(), unevaluated.clone());
+            }
             if event.event_type == "activity" {
                 if config.execution.emit_activity {
                     activities.push((source.clone(), event));
@@ -796,6 +805,7 @@ fn run_scan_part(
     let evidence = EvidenceIdentity {
         routine_rules: routine_evidence_rule_ids(&rule_set),
         matches: detection_matches,
+        unevaluated: unevaluated_units,
     };
     let selected = select_source_events(
         &mut state,
@@ -1332,6 +1342,8 @@ struct EvidenceIdentity {
     routine_rules: BTreeSet<String>,
     /// Every match behind each detection, by event ID.
     matches: BTreeMap<String, DetectionMatches>,
+    /// The units behind each quarantine event that had no evaluation work left.
+    unevaluated: BTreeMap<String, Unevaluated>,
 }
 
 /// Select in emission order, recording fingerprints only in the in-memory state.
@@ -1369,13 +1381,18 @@ fn select_source_events(
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
         let matches = evidence.matches.get(&detection.event_id);
-        let should_emit = backfill
-            || state.should_emit_detection(
-                source_fingerprints.get(&source),
-                &detection,
-                &evidence.routine_rules,
-                matches,
-            );
+        let should_emit = backfill || {
+            let source_fingerprint = source_fingerprints.get(&source);
+            match evidence.unevaluated.get(&detection.event_id) {
+                Some(units) => state.should_emit_unevaluated(source_fingerprint, &detection, units),
+                None => state.should_emit_detection(
+                    source_fingerprint,
+                    &detection,
+                    &evidence.routine_rules,
+                    matches,
+                ),
+            }
+        };
         if matches.is_some_and(|matches| matches.limited) && !backfill {
             let notice = telltale_core::canonical_runtime::omitted_evidence_event(
                 &source,
@@ -1762,6 +1779,10 @@ struct SourceProcessingAccounting {
     /// read completely.
     waiting_large_source_count: usize,
     quarantined_unit_count: usize,
+    /// Whether some of them were not evaluated for want of capacity.
+    evaluation_capacity_exceeded: bool,
+    /// Whether a source is reported without its activity and MCP usage events.
+    activity_omitted: bool,
     /// Tool requests whose name no source tool table lists and that are not
     /// MCP-shaped, and declared requests that lack an operand their table row
     /// names. Counts only, never a name or an argument.
@@ -1888,11 +1909,14 @@ fn source_processing_accounting(
         accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
         accounting.process_event_omitted_count += result.process_events_omitted;
         accounting.large_source_incomplete |= result.large_source_incomplete;
+        accounting.activity_omitted |= result.activity_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
         for (source_id, unit) in &result.quarantined {
             accounting.quarantined_unit_count += 1;
+            accounting.evaluation_capacity_exceeded |=
+                unit.code == telltale_core::canonical_runtime::EVALUATION_CAPACITY_EXCEEDED;
             if accounting.quarantined_units.len() < MAX_REPORTED_QUARANTINED_UNITS {
                 accounting.quarantined_units.push(serde_json::json!({
                     "source": source_id,
@@ -2621,6 +2645,20 @@ fn diagnostic_warnings(
     if source_processing.large_source_incomplete {
         warnings.push(diagnostic_warning(
             "large_source_incomplete",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.evaluation_capacity_exceeded {
+        warnings.push(diagnostic_warning(
+            "evaluation_capacity_exceeded",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.activity_omitted {
+        warnings.push(diagnostic_warning(
+            "source_activity_omitted",
             "observed_failure",
             "source_processing",
         ));

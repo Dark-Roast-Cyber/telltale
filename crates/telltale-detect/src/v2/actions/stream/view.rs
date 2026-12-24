@@ -35,6 +35,14 @@ impl<'s, 'a> View<'s, 'a> {
         self.store.kept.get(&self.ordered[index])
     }
 
+    /// The hash of what a match of `selector` is about, or `None` without text.
+    pub(super) fn hash(&self, index: usize, selector: SelectorId) -> Option<String> {
+        let field = Unheld::field(selector);
+        let mut hashes = self.store.hashes.of(self.ordered[index], |hash| hash.0);
+        let hash = hashes.find(|(_, own, _)| *own == field);
+        hash.map(|(_, _, hash)| hex::encode(hash))
+    }
+
     pub(super) fn records_missing_context(&self) -> usize {
         self.missing.get()
     }
@@ -130,25 +138,6 @@ impl ReadSession for View<'_, '_> {
         runs_of_downloads(self.length(), read, most, budget)
     }
 
-    fn observation_id(&self, occurrence: usize) -> Result<Cow<'_, str>, ProcessingError> {
-        Ok(self.fact(occurrence).observation_id().into())
-    }
-
-    fn hash(
-        &self,
-        occurrence: usize,
-        selector: SelectorId,
-        _: &mut RetentionBudget,
-    ) -> Result<Option<String>, ProcessingError> {
-        let field = Unheld::field(selector);
-        let mut hashes = self
-            .store
-            .hashes
-            .of(self.ordered[occurrence], |hash| hash.0);
-        let hash = hashes.find(|(_, own, _)| *own == field);
-        Ok(hash.map(|(_, _, hash)| hex::encode(hash)))
-    }
-
     fn evidence(
         &self,
         rule_id: &str,
@@ -162,7 +151,7 @@ impl ReadSession for View<'_, '_> {
         };
         let id = self.fact(at.0).observation_id();
         let observed = (id.as_str(), kept.time.as_deref());
-        let material = &mut Material::new();
+        let material = &mut Material::default();
         evidence_from(
             rule_id,
             observed,
@@ -176,8 +165,9 @@ impl ReadSession for View<'_, '_> {
                     return Ok(None);
                 };
                 budget.charge(text.len())?;
-                let hash = self.hash(at.0, selector, budget)?;
-                Ok(hash.map(|hash| (text.to_string(), hash)))
+                Ok(self
+                    .hash(at.0, selector)
+                    .map(|hash| (text.to_string(), hash)))
             },
         )
     }

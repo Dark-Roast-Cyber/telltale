@@ -58,6 +58,9 @@ pub struct SourceResult {
     pub large_source_incomplete: bool,
     /// Every match behind each detection event.
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
+    /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
+    /// evaluated; `quarantined` lists them.
+    pub sessions_left_out: SessionsLeftOut,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -77,8 +80,11 @@ pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
 /// Content-free `scanner_error` marking a source that was evaluated without
 /// its quarantined units. Coordinates stay in the caller's local report.
 pub fn quarantine_event(source: &Source) -> Event {
-    canonical_scanner_error(source, "canonical_units_quarantined")
+    canonical_scanner_error(source, UNITS_QUARANTINED)
 }
+
+/// The code of [`quarantine_event`].
+pub const UNITS_QUARANTINED: &str = "canonical_units_quarantined";
 
 /// Content-free `scanner_error` marking a source with more process-chain
 /// detections than it reports events of. All were evaluated; the count stays in
@@ -549,6 +555,7 @@ fn stopped_without_findings(
         omissions: Default::default(),
         large_source_incomplete: false,
         detection_matches: Vec::new(),
+        sessions_left_out: Default::default(),
     }
 }
 
@@ -567,8 +574,8 @@ fn semantic_provenance(
     }
 }
 
-/// Coordinates of each native unit among `observations`. One without a native
-/// ID is known by its place in the source.
+/// Coordinates of each native unit among `observations`. A native ID can repeat
+/// in another session; a unit without one is known by its place in the source.
 fn window_units<'a>(
     observations: impl Iterator<Item = &'a telltale_schema::observation::CanonicalObservationV2>,
 ) -> Vec<QuarantinedUnit> {
@@ -578,20 +585,180 @@ fn window_units<'a>(
             let source = observation.source();
             let native_id = source.native_id().unwrap_or_default();
             let place = source.source_sequence().filter(|_| native_id.is_empty());
-            seen.insert((native_id, place)).then(|| QuarantinedUnit {
-                session_id: observation.session_id().map(|id| id.value().to_owned()),
-                native_id: native_id.to_owned(),
-                source_sequence: source.source_sequence().unwrap_or_default(),
-                code: EVALUATION_CAPACITY_EXCEEDED,
-                bound: None,
-            })
+            let session = observation.session_id().map(CorrelationId::value);
+            seen.insert((session, native_id, place))
+                .then(|| QuarantinedUnit {
+                    session_id: session.map(str::to_owned),
+                    native_id: native_id.to_owned(),
+                    source_sequence: source.source_sequence().unwrap_or_default(),
+                    code: EVALUATION_CAPACITY_EXCEEDED,
+                    bound: None,
+                })
         })
         .collect()
 }
 
+/// Sessions of one source that are evaluated. What each one holds until the
+/// source is reported does not depend on its size, so a file of tiny sessions
+/// would need more than a hundred times its own size.
+pub const MAX_EVALUATED_SESSIONS: usize = 4096;
+
+/// The sessions of a source past [`MAX_EVALUATED_SESSIONS`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionsLeftOut {
+    pub ids: std::collections::BTreeSet<String>,
+    /// Observations without a session, which count as a session each.
+    pub without_id: usize,
+    /// The latest place in the source of what was left out: a time, or an index
+    /// where the source is read in the order it was written.
+    pub latest: i64,
+    /// The place of everything read, in order, with a part of its digest.
+    pub read: Vec<(i64, u64)>,
+}
+
+impl SessionsLeftOut {
+    pub fn count(&self) -> usize {
+        self.ids.len() + self.without_id
+    }
+
+    /// Adds those of the next window of the source.
+    pub fn extend(&mut self, next: Self) {
+        self.ids.extend(next.ids);
+        self.without_id += next.without_id;
+        self.latest = self.latest.max(next.latest);
+        self.read.extend(next.read);
+        self.read.sort_unstable();
+    }
+
+    /// How far the source was read, for [`Self::has_unread_since`] of a later
+    /// scan: the last place, what was at it, and what was read in all.
+    pub fn mark(&self) -> String {
+        let known = self.read.iter().rev().map(|(place, _)| *place);
+        let last = known.into_iter().find(|place| *place < i64::MAX);
+        let last = last.unwrap_or_default();
+        let all = self.read.iter().map(|(_, digest)| *digest);
+        let all = all.fold(0, u64::wrapping_add);
+        format!("{last}:{:016x}:{all:016x}", self.digest_at(last))
+    }
+
+    fn digest_at(&self, place: i64) -> u64 {
+        let start = self.read.partition_point(|(at, _)| *at < place);
+        let same = self.read[start..].iter().take_while(|(at, _)| *at == place);
+        same.fold(0, |sum, (_, digest)| sum.wrapping_add(*digest))
+    }
+
+    /// Whether some of what was left out came after the scan that left `mark`,
+    /// so that no scan evaluated it. All of it did in another source.
+    pub fn has_unread_since(&self, mark: &str) -> bool {
+        let mut parts = mark.split(':');
+        let last = parts.next().and_then(|last| last.parse::<i64>().ok());
+        self.mark() != mark
+            && last.is_none_or(|last| {
+                let digest = format!("{:016x}", self.digest_at(last));
+                self.latest > last || parts.next() != Some(&*digest)
+            })
+    }
+}
+
+/// Where each observation stands in the order the source was written in. What
+/// does not tell its time is taken for the newest, so that nothing hides it.
+fn places(batch: &AcquisitionBatch) -> Vec<i64> {
+    use telltale_schema::observation::CanonicalObservationV2;
+    let place = |(index, observation): (usize, &CanonicalObservationV2)| match &batch.row_times {
+        None => i64::try_from(index).unwrap_or(i64::MAX),
+        Some(times) => {
+            let row = observation.source().source_sequence();
+            let row = row.and_then(|row| usize::try_from(row).ok());
+            let time = row.and_then(|row| times.get(row).copied().flatten());
+            time.unwrap_or(i64::MAX)
+        }
+    };
+    batch.observations.iter().enumerate().map(place).collect()
+}
+
+/// Whether each observation belongs to one of the sessions to evaluate: those
+/// whose last one was written latest, so that what is new always is. `None` when
+/// that is every session.
+fn latest_sessions(batch: &AcquisitionBatch, places: &[i64]) -> Option<Vec<bool>> {
+    let mut last = std::collections::BTreeMap::new();
+    // Among equal places, the later one in the source.
+    let mut ranks = Vec::new();
+    for (index, observation) in batch.observations.iter().enumerate() {
+        let rank = (places[index], index);
+        match observation.session_id() {
+            None => ranks.push(rank),
+            Some(session) => {
+                let last = last.entry(session.value()).or_insert(rank);
+                *last = rank.max(*last);
+            }
+        }
+    }
+    ranks.extend(last.values());
+    let left_out = ranks.len().checked_sub(MAX_EVALUATED_SESSIONS)?;
+    if left_out == 0 {
+        return None;
+    }
+    let (_, &mut first, _) = ranks.select_nth_unstable(left_out);
+    let observations = batch.observations.iter().enumerate();
+    let evaluated = observations.map(|(index, observation)| match observation.session_id() {
+        None => (places[index], index) >= first,
+        Some(session) => last[session.value()] >= first,
+    });
+    Some(evaluated.collect())
+}
+
+/// Drops the observations of the other sessions before anything is made of them,
+/// and lists their units. Returns those sessions.
+fn leave_out(batch: &mut AcquisitionBatch, places: &[i64], evaluated: &[bool]) -> SessionsLeftOut {
+    use telltale_sources::acquisition::TranscriptPositions;
+    let mut sessions = SessionsLeftOut::default();
+    for ((observation, &place), evaluated) in batch.observations.iter().zip(places).zip(evaluated) {
+        let digest = observation.observation_id().rsplit(':').next();
+        let digest = digest.and_then(|digest| u64::from_str_radix(digest.get(..16)?, 16).ok());
+        sessions.read.push((place, digest.unwrap_or_default()));
+        if !evaluated {
+            sessions.latest = sessions.latest.max(place);
+            match observation.session_id() {
+                None => sessions.without_id += 1,
+                Some(session) if !sessions.ids.contains(session.value()) => {
+                    sessions.ids.insert(session.value().to_owned());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    sessions.read.sort_unstable();
+    let observations = batch.observations.iter().zip(evaluated);
+    let left_out = observations.filter(|(_, evaluated)| !**evaluated);
+    let units = window_units(left_out.map(|(observation, _)| observation));
+    batch.quarantined.extend(units);
+    // The others keep the positions they have among all of them.
+    let positions = std::mem::take(&mut batch.transcript_positions);
+    if positions != TranscriptPositions::Unknown {
+        batch.transcript_positions = TranscriptPositions::Rows {
+            positions: (0..evaluated.len())
+                .filter(|&place| evaluated[place])
+                .map(|place| positions.get(place))
+                .collect(),
+            unfound: match positions {
+                TranscriptPositions::Rows { unfound, .. } => unfound,
+                _ => Default::default(),
+            },
+        };
+    }
+    let mut evaluated = evaluated.iter();
+    batch
+        .observations
+        .retain(|_| evaluated.next().is_some_and(|evaluated| *evaluated));
+    batch.observations.shrink_to_fit();
+    batch.accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
+    sessions
+}
+
 /// Quarantine code for rows whose smallest window still exceeds evaluation
-/// work or retained projection capacity, and for units a source ran out of
-/// work for. Findings can still show such a unit when some rules read it.
+/// work or retained projection capacity, for units a source ran out of work for,
+/// and for those of sessions past [`MAX_EVALUATED_SESSIONS`]. Except for the
+/// last, findings can still show such a unit when some rules read it.
 pub const EVALUATION_CAPACITY_EXCEEDED: &str = "evaluation_capacity_exceeded";
 
 /// Source-atomic composition after acquisition by this module.
@@ -626,6 +793,15 @@ fn finish_batch_with_work(
         progress,
         acquisition: None,
         processing: Some(error),
+    };
+    let places = places(&batch);
+    let sessions_left_out = match latest_sessions(&batch, &places) {
+        None => Default::default(),
+        // A smaller window may hold no more sessions than are evaluated.
+        Some(_) if !work.shows_what_it_scored() => {
+            return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
+        }
+        Some(evaluated) => leave_out(&mut batch, &places, &evaluated),
     };
     let accounting = std::mem::take(&mut batch.accounting);
     let quarantined = std::mem::take(&mut batch.quarantined);
@@ -679,6 +855,7 @@ fn finish_batch_with_work(
         },
     }
     .map_err(|error| fail(error, FailureStage::Evaluation))?;
+    let left_out = sessions_left_out.count() > 0;
     let unevaluated = evaluation
         .unevaluated()
         .iter()
@@ -702,7 +879,7 @@ fn finish_batch_with_work(
             .pre_policy_rules
             .filter(|_| evaluation.interruption().is_none())?;
         // Nothing is left to compare with, or only a part of the source.
-        if work.is_exhausted() || !evaluation.unevaluated().is_empty() {
+        if work.is_exhausted() || !evaluation.unevaluated().is_empty() || left_out {
             return Some(Err(PolicyMatchAccountingError));
         }
         let input = CanonicalSourceInput {
@@ -742,6 +919,7 @@ fn finish_batch_with_work(
         quarantined,
         bounded,
         unevaluated,
+        sessions_left_out,
         activity_incomplete: false,
     };
     report(source, &batch, context, detailed, work, evaluated, compare)
@@ -755,6 +933,8 @@ struct Evaluated {
     bounded: Vec<BoundedUnit>,
     /// The units some rule did not read.
     unevaluated: Vec<QuarantinedUnit>,
+    /// The sessions of which nothing was evaluated.
+    sessions_left_out: SessionsLeftOut,
     /// Whether accounting misses some of the source's activity.
     activity_incomplete: bool,
 }
@@ -777,6 +957,7 @@ fn report(
         mut quarantined,
         bounded,
         mut unevaluated,
+        sessions_left_out,
         activity_incomplete,
     } = evaluated;
     let progress = batch.progress;
@@ -786,18 +967,20 @@ fn report(
         acquisition: None,
         processing: Some(error),
     };
+    let evaluated_sessions = evaluation.sessions_by_id();
     let interruption = evaluation.interruption();
     if interruption.is_some() {
         // Unevaluated sessions leave evidence unevaluated, and an incomplete
         // evaluation must not establish or replace a baseline.
         accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
         // Activity and MCP usage report finished sessions only.
-        accounting.sessions.retain(|attestation| {
-            evaluation
-                .sessions()
-                .iter()
-                .any(|session| session.session_id() == Some(&attestation.session_id))
-        });
+        accounting
+            .sessions
+            .retain(|attestation| evaluated_sessions.get(&attestation.session_id).is_some());
+    }
+    if evaluation.omissions().unread_observations > 0 {
+        // Their actions can be missing without a record that says so.
+        accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
     }
     if !unevaluated.is_empty() {
         // The rest of the source was evaluated. These units are reported like
@@ -805,20 +988,17 @@ fn report(
         accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
         quarantined.append(&mut unevaluated);
     }
-    let sessions = accounting
-        .sessions
-        .iter()
-        .filter(|attestation| {
-            evaluation
-                .sessions()
-                .iter()
-                .any(|session| session.session_id() == Some(&attestation.session_id))
-        })
-        .map(|session| Event3SessionMetadata {
-            session_id: &session.session_id,
-            agent: session.metadata.agent.known(),
-            model: session.metadata.model.known(),
-            provider: session.metadata.provider.known(),
+    let accounted = accounting.sessions.iter();
+    let accounted = accounted.map(|session| (&session.session_id, &session.metadata));
+    let more = accounting.more_sessions.iter();
+    let sessions = accounted
+        .chain(more.map(|(id, metadata)| (id, metadata)))
+        .filter(|(id, _)| evaluated_sessions.get(id).is_some())
+        .map(|(session_id, metadata)| Event3SessionMetadata {
+            session_id,
+            agent: metadata.agent.known(),
+            model: metadata.model.known(),
+            provider: metadata.provider.known(),
         })
         .collect::<Vec<_>>();
     let hash = path_hash(&source.path);
@@ -874,12 +1054,17 @@ fn report(
     if projected.omissions.process_events > 0 {
         visibility_limits.insert(telltale_detect::v2::VisibilityLimit::ProcessEventsOmitted);
     }
+    let mut completion = projected.completion;
+    if sessions_left_out.count() > 0 {
+        visibility_limits.insert(telltale_detect::v2::VisibilityLimit::DetectorNotEvaluated);
+        completion = EvaluationCompletion::VisibilityLimited;
+    }
     Ok(SourceResult {
         action_findings: projected.action_findings,
         semantic_provenance: semantic_provenance(context, detailed),
         events: projected.events,
         occurrences: projected.occurrences,
-        completion: projected.completion,
+        completion,
         visibility_limits: visibility_limits.into_iter().collect(),
         progress,
         accounting,
@@ -893,6 +1078,7 @@ fn report(
         omissions: projected.omissions,
         large_source_incomplete: false,
         detection_matches: projected.detection_matches,
+        sessions_left_out,
     })
 }
 

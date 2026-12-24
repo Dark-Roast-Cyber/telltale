@@ -578,3 +578,56 @@ fn a_long_word_beside_a_denied_command_does_not_hide_it() {
     assert!(has_deny_rule(&evaluation) && !says_unscanned(&evaluation));
     assert_eq!(verdict(&evaluation), crate::hooks::state::Verdict::Deny);
 }
+
+/// Telltale drops chain results from a window that holds too many. A verdict
+/// needs all of the call's, so such a window is refused and less history read.
+#[test]
+fn a_window_that_leaves_out_chain_results_is_refused() {
+    let command = "whoami; hostname; id; uname -a; ip addr; netstat -an; ps aux; crontab -l";
+    let line = |index: usize, command: &str| {
+        // Too far apart to be repeats.
+        let at = format!(
+            "2026-{:02}-{:02}T{:02}:00:00.000Z",
+            1 + index / 336,
+            1 + index / 12 % 28,
+            index % 12 * 2
+        );
+        let uuid = format!("uuid-{index}");
+        let input = serde_json::json!({ "command": command });
+        let line = Line::tool_use("s", &uuid, &at, &format!("toolu_{index}"), "Bash", &input);
+        let focus = Focus {
+            occurred_at: at,
+            stage: ObservationStage::ToolRequested,
+            native_id: uuid,
+        };
+        (line, focus)
+    };
+    let history: Vec<Line> = (0..240).map(|index| line(index, command).0).collect();
+    let (pending, focus) = line(240, DENY);
+    let (dir, engine) = engine();
+    // Time for every scan, however slow the machine is.
+    let mut budget = RecoveryBudget::start(Limits {
+        recovery: Duration::from_secs(3600),
+        ..time_for_every_piece()
+    });
+    let evaluation = engine
+        .evaluate(
+            Request {
+                client: ClientId::Claude,
+                window_path: &dir.path().join("window.jsonl"),
+                history: &history,
+                pending: std::slice::from_ref(&pending),
+                focus: std::slice::from_ref(&focus),
+                scan: PendingScan::Together,
+                journaled: None,
+            },
+            &mut budget,
+        )
+        .unwrap();
+    assert_eq!(budget.trace().whole, Some(StepOutcome::Refused));
+    assert!(has_deny_rule(&evaluation), "{evaluation:?}");
+    let omitted = |limit: &String| limit.ends_with("_omitted");
+    assert!(!evaluation.visibility_limits.iter().any(omitted));
+    assert!(evaluation.history_kept > 0 && evaluation.history_kept < history.len());
+    assert!(evaluation.failure_code.is_some());
+}

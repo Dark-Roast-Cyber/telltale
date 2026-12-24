@@ -309,6 +309,9 @@ impl ToolTableCounts {
 pub struct SourceAccounting {
     pub coverage: AccountingCoverage,
     pub sessions: Vec<SessionAccounting>,
+    /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves. They
+    /// have no counts of their own.
+    pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
     pub unscoped: NativeCounts,
     pub tool_table: ToolTableCounts,
 }
@@ -324,6 +327,8 @@ pub(crate) struct AccountingBuilder {
     /// Whether sessions past [`MAX_ATTESTED_SESSIONS`] were left out. Their
     /// records are counted outside session scope, and evaluated like any other.
     sessions_left_out: bool,
+    /// Their metadata, where they have any.
+    more_sessions: BTreeMap<String, SessionMetadata>,
 }
 
 impl AccountingBuilder {
@@ -444,6 +449,10 @@ impl AccountingBuilder {
         if !self.sessions.contains_key(session) {
             if self.sessions.len() >= MAX_ATTESTED_SESSIONS {
                 self.sessions_left_out = true;
+                if *metadata != SessionMetadata::default() {
+                    let more = self.more_sessions.entry(session.to_owned());
+                    more.or_default().merge(metadata);
+                }
                 return self.unscoped.add_unit(kinds, tool_calls);
             }
             let session_id = CorrelationId::source_reported(session)
@@ -502,6 +511,13 @@ impl AccountingBuilder {
                 coverage
             },
             sessions: self.sessions.into_values().collect(),
+            more_sessions: self
+                .more_sessions
+                .into_iter()
+                .filter_map(|(id, metadata)| {
+                    Some((CorrelationId::source_reported(id).ok()?, metadata))
+                })
+                .collect(),
             unscoped: self.unscoped,
             tool_table: ToolTableCounts::default(),
         }

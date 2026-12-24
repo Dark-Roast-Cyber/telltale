@@ -18,6 +18,11 @@ pub(super) struct Steps {
     times: BTreeMap<Key, Option<OffsetDateTime>>,
     ids: BTreeMap<String, BTreeSet<Key>>,
     categories: BTreeMap<String, BTreeSet<Key>>,
+    timed: BTreeSet<(OffsetDateTime, usize)>,
+    untimed: BTreeSet<usize>,
+    /// Whether the observations are not in the order of a session: by time, then
+    /// those without one.
+    out_of_order: bool,
 }
 
 impl Steps {
@@ -28,12 +33,37 @@ impl Steps {
         ids: &[&str],
         categories: &[&str],
     ) {
-        self.times.insert(key, time);
+        self.set_time(key, time);
         for (named, names) in [(&mut self.ids, ids), (&mut self.categories, categories)] {
             for name in names {
                 add(named, name, key);
             }
         }
+    }
+
+    fn set_time(&mut self, key: Key, time: Option<OffsetDateTime>) {
+        self.times.insert(key, time);
+        if let Some(time) = time {
+            let place = (time, key.1);
+            let before = self.timed.range(..place).next_back();
+            let after = self.timed.range(place..).next();
+            self.out_of_order |= before.is_some_and(|(_, before)| *before > key.1)
+                || after.is_some_and(|(_, after)| *after < key.1);
+            self.timed.insert(place);
+            self.out_of_order |= self.untimed.first().is_some_and(|at| *at < key.1);
+        } else {
+            let last = self.timed.last();
+            self.out_of_order |= last.is_some_and(|(_, at)| *at > key.1);
+            self.untimed.insert(key.1);
+        }
+    }
+
+    /// The first observation no older than `start`, as far as that is known.
+    fn first_since(&self, start: OffsetDateTime) -> usize {
+        let first = self.timed.range((start, 0)..).next();
+        first
+            .filter(|_| !self.out_of_order)
+            .map_or(0, |(_, at)| *at)
     }
 
     fn matching(&self, (category, name): (bool, &str)) -> Option<&BTreeSet<Key>> {
@@ -263,8 +293,8 @@ pub(super) fn session_steps(
             budget.charge(1)?;
             let position = *positions.get(index).ok_or(ProcessingError::Bounds)?;
             let key = (position, index);
-            if let std::collections::btree_map::Entry::Vacant(entry) = steps.times.entry(key) {
-                entry.insert(session.time(index, budget)?);
+            if !steps.times.contains_key(&key) {
+                steps.set_time(key, session.time(index, budget)?);
             }
             if named {
                 add(&mut steps.ids, id, key);
@@ -282,17 +312,18 @@ pub(super) fn session_steps(
 /// is `end` or an earlier observation; all lie within `link.calls` calls of
 /// each other, in declared order unless the link allows any order, and within
 /// `link.minutes` of `end` when both have a source time. One observation may
-/// fill several steps. `first` filters the observation for the first
-/// requirement, so one start completes a chain once.
+/// fill several steps. `starts` are the ones that may fill the first requirement
+/// ([`starts`]), without those of earlier links, so one start completes a chain
+/// once.
 pub(super) fn support(
     modifier: &RuleV1CompatibilityModifier,
     link: &ModifierLink,
     steps: &Steps,
     end: Key,
-    first: impl Fn(usize) -> bool,
+    starts: &BTreeSet<Key>,
     work: &mut SearchWork,
     budget: &mut RetentionBudget,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
+) -> Result<Option<Vec<Key>>, ProcessingError> {
     let requirements = requirements(modifier);
     let Some(end_time) = steps.times.get(&end) else {
         return Ok(None);
@@ -305,14 +336,22 @@ pub(super) fn support(
     );
     let matching = requirements
         .iter()
-        .map(|requirement| steps.matching(*requirement))
+        .enumerate()
+        .map(|(at, requirement)| match at {
+            0 => Some(starts),
+            _ => steps.matching(*requirement),
+        })
         .collect::<Vec<_>>();
+    // At one place, only the observations from `since` up to the end can link.
+    let since = match (link.minutes, end_time) {
+        (Some(minutes), Some(time)) => steps.first_since(*time - Duration::minutes(minutes.into())),
+        _ => 0,
+    };
     // Whether a step that meets the requirement may fill it.
-    let mut eligible = |requirement: usize, key: Key| {
+    let mut eligible = |key: Key| {
         work.step(budget)?;
         Ok::<_, ProcessingError>(
             key.1 <= end.1
-                && (requirement != 0 || first(key.1))
                 && match (link.minutes, steps.times.get(&key), end_time) {
                     (Some(minutes), Some(Some(time)), Some(end_time)) => {
                         (*end_time - *time).abs() <= Duration::minutes(minutes.into())
@@ -327,21 +366,43 @@ pub(super) fn support(
         let Some(keys) = matching[requirement] else {
             return Ok(None);
         };
-        let mut keys = if back {
-            keys.range(lowest..=from)
-        } else {
-            keys.range(from..=highest)
-        };
-        while let Some(key) = if back { keys.next_back() } else { keys.next() } {
-            if eligible(requirement, *key)? {
-                return Ok::<_, ProcessingError>(Some(*key));
+        // Each place is entered once, at the first observation that can link.
+        let mut at = from;
+        loop {
+            let next = if back {
+                (lowest <= at).then(|| keys.range(lowest..=at).next_back())
+            } else {
+                (at <= highest).then(|| keys.range(at..=highest).next())
+            };
+            let Some(&key) = next.flatten() else {
+                return Ok(None);
+            };
+            if eligible(key)? {
+                return Ok::<_, ProcessingError>(Some(key));
             }
+            let (place, index) = key;
+            let next = if back {
+                if index > end.1 {
+                    Some((place, end.1))
+                } else if index > since {
+                    Some((place, index - 1))
+                } else {
+                    place.checked_sub(1).map(|place| (place, usize::MAX))
+                }
+            } else if index >= end.1 {
+                place.checked_add(1).map(|place| (place, 0))
+            } else {
+                Some((place, since.max(index + 1)))
+            };
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            at = next;
         }
-        Ok(None)
     };
     for (own, keys) in matching.iter().enumerate() {
         let meets = keys.is_some_and(|keys| keys.contains(&end));
-        if !meets || own == 0 && !first(end.1) {
+        if !meets {
             continue;
         }
         let mut chosen = vec![end; requirements.len()];
@@ -412,10 +473,24 @@ pub(super) fn support(
             }
         };
         if linked {
-            return Ok(Some(chosen.into_iter().map(|key| key.1).collect()));
+            return Ok(Some(chosen));
         }
     }
     Ok(None)
+}
+
+/// Whether an observation can start a link of `modifier`: it meets the first
+/// requirement.
+pub(super) fn starts(
+    modifier: &RuleV1CompatibilityModifier,
+    ids: &[&str],
+    categories: &[&str],
+) -> bool {
+    match requirements(modifier).first() {
+        Some((true, category)) => categories.contains(category),
+        Some((false, id)) => ids.contains(id),
+        None => false,
+    }
 }
 
 /// The observations behind the first `most` links of `modifier` in the session.
@@ -428,17 +503,20 @@ pub(super) fn links_in_session(
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut work = SearchWork::default();
-    let mut used = BTreeSet::new();
+    let first = requirements(modifier).first().copied();
+    let mut starts = first
+        .and_then(|requirement| steps.matching(requirement))
+        .cloned()
+        .unwrap_or_default();
     let mut links = Vec::new();
     for &end in steps.times.keys() {
         if links.len() == most {
             break;
         }
-        let first = |index| !used.contains(&index);
-        let linked = support(modifier, link, steps, end, first, &mut work, budget)?;
+        let linked = support(modifier, link, steps, end, &starts, &mut work, budget)?;
         if let Some(linked) = linked {
-            used.insert(linked[0]);
-            links.push(linked);
+            starts.remove(&linked[0]);
+            links.push(linked.into_iter().map(|key| key.1).collect());
         }
     }
     Ok(links)
