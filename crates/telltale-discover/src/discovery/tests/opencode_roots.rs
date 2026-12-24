@@ -79,6 +79,253 @@ fn opencode_data_home_is_not_a_fixture_and_supports_bounded_discovery_and_watch(
     ));
 }
 
+/// OpenCode writes here on every platform; macOS keeps no store in its
+/// platform data home.
+#[test]
+fn explicit_home_finds_the_opencode_store_in_scans_bounded_discovery_and_watch() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let directory = home.join(".local/share/opencode");
+    fs::create_dir_all(&directory).unwrap();
+    for name in ["opencode.db", "opencode-stable.db"] {
+        fs::write(directory.join(name), b"synthetic metadata only").unwrap();
+    }
+
+    let sources = discover_sources(home, supported_clients()).unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|source| source.path.clone())
+            .collect::<Vec<_>>(),
+        [
+            directory.join("opencode-stable.db"),
+            directory.join("opencode.db")
+        ]
+    );
+    assert_eq!(
+        discover_sources_best_effort(home, supported_clients()),
+        sources
+    );
+    // The default file, the directory, and each of its two entries.
+    let bounded = |limit| {
+        super::super::discover_sources_bounded(home, ClientId::OpenCode, limit, supported_clients())
+    };
+    assert_eq!(bounded(4).unwrap(), sources);
+    assert_eq!(
+        bounded(3),
+        Err(super::super::BoundedDiscoveryError::LimitExceeded)
+    );
+    assert_eq!(
+        discover_watch_roots_for_clients(home, &[ClientId::OpenCode], supported_clients()),
+        vec![directory.clone()]
+    );
+
+    // Channel names count in that directory only, and never in fixtures.
+    let data_home = home.join("opencode");
+    fs::create_dir(&data_home).unwrap();
+    for name in ["opencode.db", "opencode-stable.db"] {
+        fs::write(data_home.join(name), b"synthetic metadata only").unwrap();
+    }
+    let paths = |root: &Path| {
+        discover_sources(root, supported_clients())
+            .unwrap()
+            .into_iter()
+            .map(|source| source.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paths(home),
+        [
+            directory.join("opencode-stable.db"),
+            directory.join("opencode.db"),
+            data_home.join("opencode.db"),
+        ]
+    );
+    fs::write(home.join(".telltale-fixtures"), b"").unwrap();
+    assert_eq!(paths(home), [data_home.join("opencode.db")]);
+}
+
+/// SQLite creates and removes its sidecars at any time, so one that is listed
+/// can be gone before it is inspected.
+#[cfg(unix)]
+#[test]
+fn bounded_discovery_survives_a_sidecar_that_vanishes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let directory = home.join(".local/share/opencode");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("opencode.db"), b"synthetic metadata only").unwrap();
+    let done = AtomicBool::new(false);
+    let results = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    let sidecar = directory.join(format!("opencode.db{suffix}"));
+                    fs::write(&sidecar, b"").unwrap();
+                    fs::remove_file(&sidecar).unwrap();
+                }
+            }
+        });
+        let results = (0..5_000)
+            .map(|_| {
+                super::super::discover_sources_bounded(
+                    home,
+                    ClientId::OpenCode,
+                    16384,
+                    supported_clients(),
+                )
+                .map(|sources| sources.len())
+                .map_err(|error| format!("{error:?}"))
+            })
+            .collect::<HashSet<_>>();
+        done.store(true, Ordering::Relaxed);
+        results
+    });
+    assert_eq!(results, HashSet::from([Ok(1)]));
+}
+
+/// The default location keeps its name when it links to a channel store.
+#[cfg(unix)]
+#[test]
+fn explicit_home_keeps_the_default_name_over_a_channel_name() {
+    use std::os::unix::fs::symlink;
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let directory = home.join(".local/share/opencode");
+    fs::create_dir_all(&directory).unwrap();
+    let stable = directory.join("opencode-stable.db");
+    fs::write(&stable, b"synthetic metadata only").unwrap();
+    symlink(&stable, directory.join("opencode.db")).unwrap();
+    symlink(&stable, directory.join("opencode-other.db")).unwrap();
+    let paths = discover_sources(home, supported_clients())
+        .unwrap()
+        .into_iter()
+        .map(|source| source.path)
+        .collect::<Vec<_>>();
+    assert_eq!(paths, [directory.join("opencode.db")]);
+}
+
+/// The locations an explicit root had before `.local/share/opencode` was
+/// searched on every platform all keep their source, even when links make them
+/// one file. Only what that directory adds is left out when one of them names
+/// it already, and a linked directory adds no channel stores.
+#[cfg(unix)]
+#[test]
+fn explicit_home_keeps_every_known_location_of_a_linked_store() {
+    use std::os::unix::fs::symlink;
+    const OWN: &str = ".local/share/opencode";
+    const MAC: &str = "Library/Application Support/opencode";
+    const WINDOWS: &str = "AppData/Local/opencode";
+    let expected = |platform: HostPlatform, real: &str, alias: &str| {
+        let known: &[&str] = match platform {
+            HostPlatform::Linux => &[OWN, "opencode"],
+            HostPlatform::MacOs => &[MAC, "opencode"],
+            HostPlatform::Windows => &[OWN, WINDOWS, "opencode"],
+        };
+        let mut paths = known
+            .iter()
+            .filter(|location| [real, alias].contains(location))
+            .map(|location| format!("{location}/opencode.db"))
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            paths.push(format!("{OWN}/opencode.db"));
+        }
+        if real == OWN {
+            paths.push(format!("{OWN}/opencode-stable.db"));
+        }
+        paths.sort_unstable();
+        paths
+    };
+    for (real, alias) in [
+        (OWN, "opencode"),
+        ("opencode", OWN),
+        (OWN, MAC),
+        (MAC, OWN),
+        (OWN, WINDOWS),
+        (WINDOWS, OWN),
+    ] {
+        for link_directory in [true, false] {
+            let temp = tempdir().unwrap();
+            let home = temp.path();
+            fs::create_dir_all(home.join(real)).unwrap();
+            for name in ["opencode.db", "opencode-stable.db"] {
+                fs::write(home.join(real).join(name), b"synthetic metadata only").unwrap();
+            }
+            fs::create_dir_all(home.join(alias).parent().unwrap()).unwrap();
+            if link_directory {
+                symlink(home.join(real), home.join(alias)).unwrap();
+            } else {
+                fs::create_dir(home.join(alias)).unwrap();
+                symlink(
+                    home.join(real).join("opencode.db"),
+                    home.join(alias).join("opencode.db"),
+                )
+                .unwrap();
+            }
+            let relative = |sources: Vec<Source>| {
+                let mut paths = sources
+                    .into_iter()
+                    .map(|source| {
+                        let path = source.path.strip_prefix(home).unwrap();
+                        path.to_str().unwrap().to_owned()
+                    })
+                    .collect::<Vec<_>>();
+                paths.sort_unstable();
+                paths
+            };
+            assert_eq!(
+                relative(discover_sources(home, supported_clients()).unwrap()),
+                expected(current_host_platform(), real, alias),
+                "{alias} links to {real}, directory: {link_directory}"
+            );
+            let (client, source_def) = lookup_source("opencode.sqlite");
+            for platform in [
+                HostPlatform::Linux,
+                HostPlatform::MacOs,
+                HostPlatform::Windows,
+            ] {
+                let sources = super::super::explicit_store_sources(
+                    platform,
+                    &home.into(),
+                    client,
+                    source_def,
+                    &crate::layout::opencode::STORE_FILES,
+                    &super::super::DiscoveryContext {
+                        root: home,
+                        source_id: source_def.id,
+                    },
+                    DiscoveryMode::Checked,
+                );
+                assert_eq!(
+                    relative(sources.unwrap()),
+                    expected(platform, real, alias),
+                    "{platform:?}: {alias} links to {real}, directory: {link_directory}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn macos_explicit_home_searches_the_known_location_first() {
+    let home = Path::new("/synthetic/home");
+    assert_eq!(
+        super::super::source_search_roots_on(
+            HostPlatform::MacOs,
+            &home.into(),
+            lookup_source("opencode.sqlite").1,
+            supported_clients()
+        ),
+        [
+            "Library/Application Support/opencode/opencode.db",
+            "opencode/opencode.db",
+            ".local/share/opencode/opencode.db",
+        ]
+        .map(|path| home.join(path))
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_opencode_home_discovery_keeps_both_stores_and_watch_roots() {
@@ -95,17 +342,18 @@ fn windows_opencode_home_discovery_keeps_both_stores_and_watch_roots() {
         super::super::discover_sources_bounded(
             temp.path(),
             ClientId::OpenCode,
-            2,
+            4,
             supported_clients()
         )
         .unwrap(),
         sources
     );
+    // Both files, then the directory searched for channel stores and its entry.
     assert_eq!(
         super::super::discover_sources_bounded(
             temp.path(),
             ClientId::OpenCode,
-            1,
+            3,
             supported_clients()
         ),
         Err(super::super::BoundedDiscoveryError::LimitExceeded)

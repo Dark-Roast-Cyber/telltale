@@ -27,12 +27,10 @@ fn observes_open_writer_wal_without_notifications_or_reader_sidecars() {
     assert!(watch.poll(now).is_empty(), "cadence must bound idle work");
     assert_eq!(watch.poll(now + INTERVAL), std::slice::from_ref(&database));
     let shm = super::super::sqlite_sidecar_path(&database, "-shm");
-    fs::OpenOptions::new()
-        .write(true)
-        .open(shm)
-        .unwrap()
-        .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
-        .unwrap();
+    // From another process: closing the file here would drop the writer's POSIX
+    // locks, which belong to the whole process.
+    let touched = std::process::Command::new("touch").arg(shm).status();
+    assert!(touched.unwrap().success());
     fs::write(root.join("unrelated.db"), b"synthetic").unwrap();
     assert!(watch.poll(now + INTERVAL * 2).is_empty());
     writer
