@@ -1074,15 +1074,35 @@ initial scan is always uncounted, even when it also handles a due heartbeat;
 Heartbeat scans use normal persistence; with `--dry-run`, neither events nor
 scanner state are persisted.
 
-Watch reads a session file over 128 MiB again only when it has changed, and then
-only after three times as long as its last scan took. A session that grows all
-the time so uses about a quarter of one core, whatever its size, and what is new
-in it is reported after at most about four times what one scan takes. The scan
-after the wait needs no further change. This holds for full scans too, which
-every new session file triggers: they leave such a file out, and count it in
-`source_processing.waiting_large_source_count` if it has changed. The first time
-a file waits, watch says so on stderr. After a change of rules, restart watch
-with `--initial-scan` to have unchanged large files evaluated with them.
+Watch scans a session file over 128 MiB at once when it first sees it. After
+that it scans the file again only when it has changed, and only after a wait of
+three times as long as its last scan took. No further change is needed then. A
+session that grows all the time is so scanned about once in four scan times, and
+uses less than a quarter of one core for it, whatever its size.
+
+What is written to such a session is reported after up to about five scan times,
+because a line written just after a scan began waits for the next one. Measured
+on synthetic sessions of about 140 MB that grew every second: one dense with
+short records, whose scan took 68 to 86 seconds, was scanned about every 5
+minutes; the longest delay was 7 minutes, and half of the lines were reported
+within 4. For one with few long records, whose scan took under 5 seconds, the
+longest delay was 29 seconds, about six scan times, as
+`watch.min_scan_interval_ms` (10 seconds by default) adds to it. Watch used 17
+to 18% of one core in both.
+
+A scan that failed or read the file in part is tried again without a change,
+after at least a minute. The wait doubles each time in a row, up to 32 times its
+first length. Once the file has changed, the usual wait applies, so a line that
+can never be read does not delay what is written after it. A scan that only
+reached an [evaluation limit](embedding.md#large-files) is not repeated until
+the file or the rules change.
+
+Full scans, which every new session file triggers, follow the same wait. They
+leave out a large file that is not due, and count it in
+`source_processing.waiting_large_source_count` if it changed or was not read
+completely. After a change of rules or of the allowlist, the next full scan
+evaluates unchanged files again, large ones once their wait is over. The first
+time a file waits, watch says so on stderr. `telltale scan` never waits.
 
 Once later changes will be seen, watch prints one line to stderr that starts
 with `telltale watch: ready`. It reports the number of watched roots and

@@ -18,9 +18,10 @@
   `scan.max_source_bytes` to 134217728 to leave larger files out as before. An
   embedding host does the same with the new `PipelineBuilder::max_source_bytes`.
   A scan reads these files after all others are reported and its state is saved.
-  `watch` scans such a file again only when it has changed, and after three
-  times as long as its last scan took. See [large
-  files](docs/embedding.md#large-files).
+  `watch` scans such a file again only when it has changed or was not read
+  completely, and after at least three times as long as its last scan took, so
+  what is new in it is [reported later](docs/install.md#optional-watch-mode)
+  than in a smaller file. See [large files](docs/embedding.md#large-files).
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
   session files takes less CPU, and long files take less memory. A file is now
   read completely, held in a compact form and mapped one record at a time.
