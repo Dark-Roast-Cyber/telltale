@@ -360,6 +360,18 @@ pub(crate) fn argument_text(
         for key in [spec.written, spec.read, spec.urls].into_iter().flatten() {
             declared = declared.with_operand_key(*key);
         }
+        // Nothing of a journal is replaced, so nothing there needs an order.
+        if own && !journal {
+            let patch = spec.patch.unwrap_or(&[]);
+            let operands = [spec.commands, patch, spec.written, spec.read, spec.urls];
+            // Then the text it takes: what it authors before what that replaces,
+            // which a row without `authored` lists first (`old_string`, `new_string`).
+            let text = spec.text.iter().chain(spec.session_text).rev();
+            let operands = operands.into_iter().flatten().chain(spec.authored);
+            for key in operands.chain(text) {
+                declared = declared.with_own_operand_key(*key);
+            }
+        }
     }
     if strict {
         declared = declared.with_strict();

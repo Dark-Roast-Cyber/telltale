@@ -329,3 +329,160 @@ fn operands_take_the_arguments_normal_form_and_never_exceed_them() {
         assert!(operation.written_paths().is_empty());
     }
 }
+
+/// Of arguments that do not all fit, the source's own operand is kept before
+/// the other keys that name what a call does, text before what is no text, and
+/// both before a key that says nothing. The order is one whether the arguments
+/// are replaced whole or fitted.
+#[test]
+fn the_operand_a_source_names_is_kept_before_every_decoy() {
+    let wide = serde_json::json!(vec!["w".repeat(4_089); 4]);
+    let long = "l".repeat(33_000);
+    let file = ArgumentText::new().with_own_operand_key("file_path");
+    let shell = ArgumentText::new()
+        .with_key("command")
+        .with_key("cmd")
+        .with_own_operand_key("command");
+    let second = ArgumentText::new()
+        .with_key("command")
+        .with_key("cmd")
+        .with_own_operand_key("cmd");
+    for (declared, own, decoy, own_value, decoy_value) in [
+        (&file, "file_path", "file", serde_json::json!("/a"), &wide),
+        (
+            &file,
+            "file_path",
+            "command",
+            serde_json::json!("/a"),
+            &wide,
+        ),
+        (&shell, "command", "cmd", serde_json::json!("run"), &wide),
+        (
+            &shell,
+            "command",
+            "cmd",
+            serde_json::json!(long),
+            &serde_json::json!(long),
+        ),
+        (
+            &second,
+            "cmd",
+            "command",
+            serde_json::json!(long),
+            &serde_json::json!(long),
+        ),
+        (
+            &ArgumentText::new(),
+            "path",
+            "file",
+            serde_json::json!("/a"),
+            &wide,
+        ),
+    ] {
+        for small in [0, 40] {
+            let mut source = serde_json::json!({own: own_value, decoy: decoy_value});
+            for index in 0..small {
+                source[format!("a{index:02}")] = serde_json::json!("s".repeat(400));
+            }
+            let (converted, entries) =
+                JsonValue::try_from_source_tool_arguments_bounded(declared, &source).unwrap();
+            assert!(!entries.is_empty(), "{own} {decoy} {small}");
+            let body = ToolObservation::new()
+                .with_argument_text(declared.clone())
+                .with_arguments(converted)
+                .with_bounded_values(entries)
+                .with_operands_of(&source);
+            let kept = |body: &ToolObservation| match body.arguments_or_operands() {
+                Some(JsonValue::Object(members)) => {
+                    members.get(own) == Some(&JsonValue::string(own_value.as_str().unwrap()))
+                }
+                _ => false,
+            };
+            assert!(kept(&body), "{own} {decoy} {small}");
+            let fitted = body.with_values_fitted_to(34_000).unwrap();
+            assert!(kept(&fitted), "fitted {own} {decoy} {small}");
+        }
+    }
+}
+
+/// Past the cap a conversion records no more of a member and replaces it alone:
+/// with an entry for each of 100,000 values it took minutes.
+#[test]
+fn a_member_past_the_cap_of_replacements_stops_and_is_replaced_alone() {
+    let mut value = serde_json::json!([1]);
+    for items in [64, 64, 13, 2] {
+        value = serde_json::json!(vec![value; items]);
+    }
+    let source = serde_json::json!({"command":"run", "x":value});
+    let list = serde_json::Value::Array(vec![serde_json::json!("run"), value.clone()]);
+    let declared = ArgumentText::new().with_key("command");
+    let started = std::time::Instant::now();
+    let arguments =
+        |source| JsonValue::try_from_source_tool_arguments_bounded(&declared, source).unwrap();
+    let result = |source| JsonValue::try_from_source_tool_result_bounded(source).unwrap();
+    for ((converted, entries), kept, pointer) in [
+        (
+            arguments(&source),
+            serde_json::json!({"command":"run", "x":null}),
+            "/x",
+        ),
+        (
+            result(&source),
+            serde_json::json!({"command":"run", "x":null}),
+            "/x",
+        ),
+        (result(&list), serde_json::json!(["run", null]), "/1"),
+    ] {
+        assert_eq!(converted, JsonValue::try_from_source_value(&kept).unwrap());
+        let [entry] = entries.as_slice() else {
+            panic!("one entry for the member");
+        };
+        assert_eq!(
+            (entry.pointer(), entry.dimension()),
+            (pointer, BoundDimension::Depth)
+        );
+        assert_eq!(entry.bytes(), value.to_string().len() as u64);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}
+
+/// An argument no table declares is kept beside one with too many replacements,
+/// whether the bound of the arguments together comes first or not.
+#[test]
+fn an_undeclared_member_is_kept_beside_one_past_the_cap() {
+    for long in [0, 5] {
+        let mut items = vec!["w".repeat(4_097); 17];
+        items.extend(vec!["w".repeat(4_000); long]);
+        let source = serde_json::json!({"query":"select 1", "x":items});
+        for (converted, entries) in [
+            JsonValue::try_from_source_tool_arguments_bounded(&ArgumentText::new(), &source)
+                .unwrap(),
+            JsonValue::try_from_source_tool_result_bounded(&source).unwrap(),
+        ] {
+            let JsonValue::Object(members) = &converted else {
+                panic!("the members are kept");
+            };
+            assert_eq!(members["query"], JsonValue::string("select 1"), "{long}");
+            assert_eq!(members["x"], JsonValue::Null);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].pointer(), "/x");
+        }
+    }
+}
+
+/// A name that equals another after normalization takes over its replacements
+/// before the object is refused.
+#[test]
+fn equal_names_with_replacements_are_refused_as_before() {
+    let source = serde_json::json!({
+        "e\u{301}": vec!["w".repeat(4_097); 5],
+        "\u{e9}": "w".repeat(4_097),
+        "\u{e9}z": vec!["w".repeat(4_097); 2],
+    });
+    let error = JsonValue::try_from_source_tool_arguments_bounded(&ArgumentText::new(), &source)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ObservationError::new(ValidationCode::DuplicateObjectKey)
+    );
+}

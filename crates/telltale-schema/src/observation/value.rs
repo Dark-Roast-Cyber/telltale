@@ -2,7 +2,8 @@
 //! validated against.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -242,7 +243,7 @@ impl JsonValue {
                         }
                         Err(error) => return Err(error),
                     },
-                    None => bounder.convert(item, 2, &mut pointer)?,
+                    None => bounder.member(item, &mut pointer)?,
                 };
                 converted.push((key.clone(), item));
             }
@@ -806,6 +807,17 @@ pub(crate) fn bounded_tool_arguments_bytes(
 /// Argument keys that hold a call's command, in the order adapters read them.
 const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
 
+/// The place of `key` among the keys that name a command, those adapters read
+/// first; `None` for every other key.
+fn command_key_place(key: &str) -> Option<usize> {
+    super::argument_keys::is_command_argument_key(key).then(|| {
+        COMMAND_KEYS
+            .iter()
+            .position(|known| *known == key)
+            .unwrap_or(COMMAND_KEYS.len())
+    })
+}
+
 /// The command a tool's arguments carry as authored text: its declared
 /// `command` or `cmd` member, or, when the whole arguments may be one authored
 /// string, either member of the object the string encodes (an argv array joined
@@ -830,9 +842,9 @@ pub(crate) fn authored_command<'a>(
                     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
             {
                 // Compared with a facet, which holds normalized text.
-                return COMMAND_KEYS
+                let commands = COMMAND_KEYS
                     .iter()
-                    .find_map(|key| match members.get(*key)? {
+                    .filter_map(|key| match members.get(*key)? {
                         serde_json::Value::String(command) => Some(nfc(command)),
                         serde_json::Value::Array(argv) => Some(nfc(&argv
                             .iter()
@@ -840,8 +852,8 @@ pub(crate) fn authored_command<'a>(
                             .collect::<Vec<_>>()
                             .join(" "))),
                         _ => None,
-                    })
-                    .map(Cow::Owned);
+                    });
+                return reported_or_first(commands.map(Cow::Owned), facet);
             }
             COMMAND_KEYS
                 .iter()
@@ -849,16 +861,33 @@ pub(crate) fn authored_command<'a>(
                 .then_some(Cow::Borrowed(text.as_str()))
         }
         JsonValue::Object(members) => {
-            COMMAND_KEYS
+            let commands = COMMAND_KEYS
                 .iter()
                 .filter(is_declared)
-                .find_map(|key| match members.get(*key) {
+                .filter_map(|key| match members.get(*key) {
                     Some(JsonValue::String(text)) => Some(Cow::Borrowed(text.as_str())),
                     _ => None,
-                })
+                });
+            reported_or_first(commands, facet)
         }
         _ => None,
     }
+}
+
+/// Of a call's `commands`, the one the adapter reported as `facet`, or else the
+/// first.
+fn reported_or_first<'a>(
+    commands: impl Iterator<Item = Cow<'a, str>>,
+    facet: &JsonValue,
+) -> Option<Cow<'a, str>> {
+    let mut first = None;
+    for command in commands {
+        if matches!(facet, JsonValue::String(reported) if command.as_ref() == reported) {
+            return Some(command);
+        }
+        first.get_or_insert(command);
+    }
+    first
 }
 
 /// What a source's own tool table declares about the text in one call's
@@ -876,6 +905,7 @@ pub struct ArgumentText {
     whole: bool,
     strict: Vec<String>,
     operands: Vec<String>,
+    own: Vec<String>,
 }
 
 impl ArgumentText {
@@ -936,20 +966,40 @@ impl ArgumentText {
     pub fn strict_keys(&self) -> &[String] {
         &self.strict
     }
-    /// What a value under `key` is worth when a call's values have to fit.
-    fn rank(&self, key: &str, value: &JsonValue) -> Rank {
-        let holds = |keys: &[String]| keys.iter().any(|declared| declared == key);
-        if holds(&self.operands) {
-            Rank::Operand
-        } else if holds(&self.keys) && matches!(value, JsonValue::String(_)) {
-            if COMMAND_KEYS.contains(&key) {
-                Rank::Command
-            } else {
-                Rank::Text
-            }
-        } else {
-            Rank::Plain
+    /// An argument key the source's own tool table names: what this tool acts on
+    /// (its command, path, URL or patch) or the text it takes. Of a call whose
+    /// values do not all fit, those under such keys are kept before every other,
+    /// text before a value that is none, and then the key declared first.
+    pub fn with_own_operand_key(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        if !key.is_empty() && !self.own.contains(&key) {
+            self.own.push(key);
         }
+        self
+    }
+    /// What a value under `key` is worth when a call's values do not all fit.
+    fn worth(&self, key: &str, is_text: bool) -> Worth {
+        use super::argument_keys::{
+            is_file_argument_key, is_path_argument_key, is_url_argument_key,
+        };
+        let holds = |keys: &[String]| keys.iter().any(|declared| declared == key);
+        let (tier, place) = if let Some(place) = self.own.iter().position(|own| own == key) {
+            let tier = if is_text { Tier::Own } else { Tier::OwnOther };
+            return (tier, Reverse(place));
+        } else if let Some(place) = command_key_place(key) {
+            (Tier::Command, place)
+        } else if holds(&self.operands)
+            || is_file_argument_key(key)
+            || is_path_argument_key(key)
+            || is_url_argument_key(key)
+        {
+            (Tier::Operand, 0)
+        } else if holds(&self.keys) {
+            (Tier::Text, 0)
+        } else {
+            return PLAIN;
+        };
+        (if is_text { tier } else { Tier::Other }, Reverse(place))
     }
     /// The keys that name what the call acts on.
     pub fn operand_keys(&self) -> &[String] {
@@ -966,35 +1016,21 @@ impl ArgumentText {
 }
 
 /// The members of a call's arguments that say what it does, as an object, for
-/// a call whose arguments are replaced whole: `keys` that name a command, then
-/// a path or URL, then other declared text, by the declaration or by their own
-/// name. `member` gives a key's value where it is held whole. Each is kept
-/// while they fit `room` and the bounds of arguments together.
+/// a call whose arguments are replaced whole: those of its `keys` that name a
+/// command, a path, a URL or authored text, the most valuable first
+/// ([`ArgumentText::worth`]). `is_text` tells whether a key holds a string, and
+/// `member` gives its value where it is held whole. Each is kept while they fit
+/// `room` and the bounds of arguments together.
 fn operands<'a>(
     declared: &ArgumentText,
     keys: impl Iterator<Item = &'a str>,
+    is_text: impl Fn(&str) -> bool,
     member: impl Fn(&str) -> Option<JsonValue>,
     room: usize,
 ) -> Option<Box<JsonValue>> {
-    use super::argument_keys::{
-        is_command_argument_key, is_file_argument_key, is_path_argument_key, is_url_argument_key,
-    };
-    let order = |key: &str| {
-        let holds = |keys: &[String]| keys.iter().any(|declared| declared == key);
-        if is_command_argument_key(key) {
-            Some(0)
-        } else if holds(&declared.operands)
-            || is_file_argument_key(key)
-            || is_path_argument_key(key)
-            || is_url_argument_key(key)
-        {
-            Some(1)
-        } else {
-            holds(&declared.keys).then_some(2)
-        }
-    };
-    let mut named: Vec<(u8, &str)> = keys
-        .filter_map(|key| order(key).map(|order| (order, key)))
+    let mut named: Vec<(Reverse<Worth>, &str)> = keys
+        .map(|key| (Reverse(declared.worth(key, is_text(key))), key))
+        .filter(|(worth, _)| worth.0 != PLAIN)
         .collect();
     named.sort_unstable();
     let declared = declared.lenient();
@@ -1038,6 +1074,7 @@ pub(crate) fn operands_of(
         serde_json::Value::Object(members) => operands(
             declared,
             members.keys().map(String::as_str),
+            |key| members.get(key).is_some_and(serde_json::Value::is_string),
             |key| convert(key, members.get(key)?.clone()),
             room,
         ),
@@ -1047,6 +1084,11 @@ pub(crate) fn operands_of(
             operands(
                 declared,
                 members.keys().map(String::as_str),
+                |key| {
+                    members
+                        .get(key)
+                        .is_some_and(|value| value.get().starts_with('"'))
+                },
                 |key| convert(key, serde_json::from_str(members.get(key)?.get()).ok()?),
                 room,
             )
@@ -1067,6 +1109,7 @@ fn operands_left(
         JsonValue::Object(members) => operands(
             declared,
             members.keys().map(String::as_str),
+            |key| matches!(members.get(key), Some(JsonValue::String(_))),
             |key| {
                 let mut pointer = String::new();
                 push_segment(&mut pointer, key);
@@ -1105,7 +1148,8 @@ fn authored_text_fields<'a, 'k>(
 }
 
 /// Most values one tool observation records as replaced. A conversion that
-/// would need more replaces the whole field instead.
+/// would need more in one top-level member replaces that member instead, and
+/// one that would need more in all replaces the whole field.
 pub const TOOL_MAX_BOUNDED_VALUES: usize = 16;
 
 /// What a call's values get when they have to fit an observation whose room is
@@ -1231,48 +1275,66 @@ impl std::fmt::Debug for BoundedValue {
     }
 }
 
-/// What a tool value is worth when a call's values have to fit, least first. A
-/// call must not be able to hide what it does behind what else it carries, so
-/// its command, its other authored text and the operands it acts on are kept
-/// while giving up the rest is enough.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
+/// What a tool value is worth when a call's values do not all fit, least first.
+/// A call must not be able to hide what it does behind what else it carries: the
+/// operand its source's own table names is worth most, then the other keys that
+/// name a command, a path or a URL, then its other authored text. A value that
+/// is no text never takes the place of one that is, except under the source's
+/// own key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
     Plain,
+    /// A key named below, with a value that is no text.
+    Other,
     Text,
-    Command,
     Operand,
+    Command,
+    OwnOther,
+    Own,
 }
 
-/// The value to replace by `null` next, of the candidates' (rank, encoded
+/// A [`Tier`], and in it the value's place: the first is worth most.
+type Worth = (Tier, Reverse<usize>);
+
+const PLAIN: Worth = (Tier::Plain, Reverse(0));
+
+/// The value to replace by `null` next, of the candidates' (worth, encoded
 /// bytes), to save `over` bytes: the largest (the first of equals) of the
-/// lowest ranks that hold enough together.
-fn next_to_replace(candidates: &[(Rank, usize)], over: usize) -> Option<usize> {
-    [Rank::Plain, Rank::Text, Rank::Command, Rank::Operand]
-        .into_iter()
-        .find_map(|highest| {
-            let among = || {
-                candidates
-                    .iter()
-                    .enumerate()
-                    .filter(move |(_, (rank, _))| *rank <= highest)
-            };
-            let saved = among().fold(0usize, |saved, (_, (_, bytes))| {
-                saved.saturating_add(bytes.saturating_sub("null".len()))
-            });
-            if saved < over && highest != Rank::Operand {
-                return None;
-            }
-            among()
-                .rev()
-                .max_by_key(|(_, (_, bytes))| *bytes)
-                .map(|(index, _)| index)
-        })
+/// least valuable that hold enough together. A value is given up only when all
+/// those worth less do not hold enough.
+fn next_to_replace(candidates: &[(Worth, usize)], over: usize) -> Option<usize> {
+    let worths = candidates
+        .iter()
+        .map(|(worth, _)| *worth)
+        .collect::<BTreeSet<_>>();
+    let last = worths.last().copied()?;
+    worths.into_iter().find_map(|highest| {
+        let among = || {
+            candidates
+                .iter()
+                .enumerate()
+                .filter(move |(_, (worth, _))| *worth <= highest)
+        };
+        let saved = among().fold(0usize, |saved, (_, (_, bytes))| {
+            saved.saturating_add(bytes.saturating_sub("null".len()))
+        });
+        if saved < over && highest != last {
+            return None;
+        }
+        among()
+            .rev()
+            .max_by_key(|(_, (_, bytes))| *bytes)
+            .map(|(index, _)| index)
+    })
 }
 
 /// Collects the replacements of one bounded conversion.
 struct Bounder {
     target: BoundedTarget,
     entries: Vec<BoundedValue>,
+    /// How many entries were recorded before the top-level member that is being
+    /// converted.
+    before_member: usize,
 }
 
 impl Bounder {
@@ -1280,6 +1342,43 @@ impl Bounder {
         Self {
             target,
             entries: Vec::new(),
+            before_member: 0,
+        }
+    }
+
+    /// Whether the member being converted has more entries than the cap. A member
+    /// whose name equals an earlier one can have taken over the entries of that.
+    fn member_over_cap(&self) -> bool {
+        self.entries.len().saturating_sub(self.before_member) > TOOL_MAX_BOUNDED_VALUES
+    }
+
+    /// [`Self::convert`] of the member or item `value` of the whole field. Past the
+    /// cap it is replaced, so that it costs no other member its value.
+    fn member(
+        &mut self,
+        value: &serde_json::Value,
+        pointer: &mut String,
+    ) -> Result<JsonValue, ObservationError> {
+        self.before_member = self.entries.len();
+        let converted = self.convert(value, 2, pointer)?;
+        if !self.member_over_cap() {
+            return Ok(converted);
+        }
+        let dimension = self.entries[self.before_member].dimension;
+        Ok(self.replace(pointer, dimension, source_bytes(value)))
+    }
+
+    /// `value`, at `pointer`, of a container at `depth`.
+    fn child(
+        &mut self,
+        value: &serde_json::Value,
+        depth: usize,
+        pointer: &mut String,
+    ) -> Result<JsonValue, ObservationError> {
+        if depth == 1 {
+            self.member(value, pointer)
+        } else {
+            self.convert(value, depth + 1, pointer)
         }
     }
 
@@ -1329,6 +1428,11 @@ impl Bounder {
         depth: usize,
         pointer: &mut String,
     ) -> Result<JsonValue, ObservationError> {
+        // Each entry is of another value here. Past the cap the member is
+        // replaced, so nothing more of it is converted or recorded.
+        if self.member_over_cap() {
+            return Ok(JsonValue::Null);
+        }
         match value {
             // The bound holds for the normalized text, which can be longer
             // than the source.
@@ -1355,7 +1459,7 @@ impl Bounder {
                 for (index, item) in items.iter().enumerate() {
                     let length = pointer.len();
                     push_segment(pointer, &index.to_string());
-                    converted.push(self.convert(item, depth + 1, pointer)?);
+                    converted.push(self.child(item, depth, pointer)?);
                     pointer.truncate(length);
                 }
                 Ok(JsonValue::Array(converted))
@@ -1381,7 +1485,7 @@ impl Bounder {
                     }
                     let length = pointer.len();
                     push_segment(pointer, &key);
-                    let item = self.convert(item, depth + 1, pointer)?;
+                    let item = self.child(item, depth, pointer)?;
                     pointer.truncate(length);
                     converted.push((key, item));
                 }
@@ -1425,8 +1529,8 @@ impl Bounder {
             }
             let mut candidates = Vec::new();
             let mut segments = Vec::new();
-            let mut consider = |rank: Rank, bytes: usize, segment: String| {
-                candidates.push((rank, bytes));
+            let mut consider = |worth: Worth, bytes: usize, segment: String| {
+                candidates.push((worth, bytes));
                 segments.push(segment);
             };
             match value {
@@ -1436,7 +1540,13 @@ impl Bounder {
                             && authored.contains(&key.as_str());
                         if !matches!(item, JsonValue::Null) && !(skeleton && text) {
                             let bytes = item_bytes(key, item, authored, skeleton)?;
-                            consider(declared.rank(key, item), bytes, key.clone());
+                            // The keys of a result say nothing about the call.
+                            let worth = if self.target == BoundedTarget::Arguments {
+                                declared.worth(key, matches!(item, JsonValue::String(_)))
+                            } else {
+                                PLAIN
+                            };
+                            consider(worth, bytes, key.clone());
                         }
                     }
                 }
@@ -1444,7 +1554,7 @@ impl Bounder {
                     for (index, item) in items.iter().enumerate() {
                         if !matches!(item, JsonValue::Null) {
                             let bytes = bounded_json_bytes(item, 2)?;
-                            consider(Rank::Plain, bytes, index.to_string());
+                            consider(PLAIN, bytes, index.to_string());
                         }
                     }
                 }
@@ -1550,6 +1660,7 @@ pub(crate) fn fit_tool_values(
             .filter(|entry| entry.target == *target)
             .cloned()
             .collect(),
+        before_member: 0,
     });
     loop {
         let held = match kept.as_ref() {
@@ -1565,8 +1676,8 @@ pub(crate) fn fit_tool_values(
             };
             size = size.saturating_add(value.encoded_byte_len()?);
             let arguments = *target == BoundedTarget::Arguments;
-            let mut consider = |rank: Rank, bytes: usize, segment: Option<String>| {
-                candidates.push((rank, bytes));
+            let mut consider = |worth: Worth, bytes: usize, segment: Option<String>| {
+                candidates.push((worth, bytes));
                 places.push((index, segment));
             };
             match value {
@@ -1574,12 +1685,12 @@ pub(crate) fn fit_tool_values(
                 JsonValue::Object(members) => {
                     for (key, item) in members {
                         if !matches!(item, JsonValue::Null) {
-                            let rank = if arguments {
-                                declared.rank(key, item)
+                            let worth = if arguments {
+                                declared.worth(key, matches!(item, JsonValue::String(_)))
                             } else {
-                                Rank::Plain
+                                PLAIN
                             };
-                            consider(rank, item.encoded_byte_len()?, Some(key.clone()));
+                            consider(worth, item.encoded_byte_len()?, Some(key.clone()));
                         }
                     }
                 }
@@ -1587,17 +1698,17 @@ pub(crate) fn fit_tool_values(
                     for (position, item) in items.iter().enumerate() {
                         if !matches!(item, JsonValue::Null) {
                             let bytes = item.encoded_byte_len()?;
-                            consider(Rank::Plain, bytes, Some(position.to_string()));
+                            consider(PLAIN, bytes, Some(position.to_string()));
                         }
                     }
                 }
                 other => {
-                    let rank = if arguments && declared.whole {
-                        Rank::Text
+                    let worth = if arguments && declared.whole {
+                        (Tier::Text, Reverse(0))
                     } else {
-                        Rank::Plain
+                        PLAIN
                     };
-                    consider(rank, other.encoded_byte_len()?, None);
+                    consider(worth, other.encoded_byte_len()?, None);
                 }
             }
         }
