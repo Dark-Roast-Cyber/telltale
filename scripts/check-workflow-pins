@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fail closed when a public workflow uses an unpinned external action."""
+"""Fail closed when a public workflow uses an unpinned external action, or when
+the Linux release build uses a container image without a digest."""
 
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ ACTION_RE = re.compile(
     r"\buses:\s*(?P<action>[^\s#]+)(?:\s+#\s*(?P<comment>[^\s#]+))?"
 )
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+IMAGE_RE = re.compile(r"\bimage=(\S+)")
+PINNED_IMAGE_RE = re.compile(r"[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
 VERSION_RE = re.compile(r"^v[0-9]+(?:\.[0-9]+){0,2}$")
 
 
@@ -45,6 +48,16 @@ def main() -> int:
                     f"{workflow}:{line_number}: {action} needs a readable version comment such as '# v4.2.2'"
                 )
 
+    images = 0
+    script = root / "scripts" / "build-linux-release"
+    for line_number, line in enumerate(script.read_text(encoding="utf-8").splitlines(), 1):
+        for image in IMAGE_RE.findall(line):
+            images += 1
+            if not PINNED_IMAGE_RE.fullmatch(image):
+                failures.append(f"{script}:{line_number}: image must be pinned by sha256 digest: {image}")
+    if images == 0:
+        failures.append(f"{script}: no container image references were found")
+
     if found == 0:
         failures.append(f"{workflow_dir}: no workflow action references were found")
     if failures:
@@ -53,7 +66,7 @@ def main() -> int:
             print(f"- {failure}", file=sys.stderr)
         return 1
 
-    print(f"Workflow action pin check passed ({found} immutable action reference(s)).")
+    print(f"Workflow action pin check passed ({found} immutable action reference(s), {images} container image(s)).")
     return 0
 
 

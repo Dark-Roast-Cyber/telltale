@@ -227,6 +227,7 @@ fn bundled_default_scans_are_complete_and_limits_name_closed_reasons() {
         .remove(0);
     assert_eq!(complete.completion, Some(EvaluationCompletion::Complete));
     assert!(complete.visibility_limits().is_empty());
+    assert!(complete.omissions().is_empty());
     for (limit, code) in [
         (
             VisibilityLimit::UnverifiedSourceInstance,
@@ -243,6 +244,10 @@ fn bundled_default_scans_are_complete_and_limits_name_closed_reasons() {
         (
             VisibilityLimit::ProcessCapabilityUnavailable,
             "process_capability_unavailable",
+        ),
+        (
+            VisibilityLimit::ActionRecordsOmitted,
+            "action_records_omitted",
         ),
     ] {
         assert_eq!(limit.as_str(), code);
@@ -352,7 +357,9 @@ fn opencode_v2_stores_resume_and_stores_without_v2_tables_fail_closed() {
         .scan_source_detailed_resuming(&source, None, &options)
         .unwrap();
     assert_eq!(
-        older.failure().and_then(|failure| failure.acquisition_error()),
+        older
+            .failure()
+            .and_then(|failure| failure.acquisition_error()),
         Some(AcquisitionError::UnsupportedSourceSchema)
     );
     assert!(older.resume_token().is_none());

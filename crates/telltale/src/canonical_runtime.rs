@@ -47,6 +47,24 @@ pub struct SourceResult {
     /// Set when scan control stopped evaluation: only finished sessions are
     /// reported, coverage is partial, and progress is not a safe resume point.
     pub interruption: Option<telltale_detect::v2::ScanStop>,
+    /// What the source matched but its events and action findings do not show.
+    pub omissions: telltale_detect::v2::OutputOmissions,
+    /// Every match behind each detection event.
+    pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
+}
+
+/// Content-free `scanner_error` marking a session whose detection now shows
+/// only some of its evidence, when the detection itself was reported before
+/// and is not repeated. The session was evaluated completely.
+pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
+    let mut event = canonical_scanner_error(source, "canonical_evidence_omitted");
+    event.evidence.push(telltale_schema::event::Evidence {
+        field: "session_id".to_owned(),
+        redacted_value: telltale_schema::event::terminal_session_id(session_id),
+        hash: None,
+        rule_id: None,
+    });
+    event
 }
 
 /// Content-free `scanner_error` marking a source that was evaluated without
@@ -274,6 +292,10 @@ fn process_verified(
     let mut first_progress = None;
     // One allowance for every window this scan tries.
     let transcript_order = TranscriptOrderBudget::default();
+    // A window that is too dense is first read in smaller parts, which show
+    // everything. Only the smallest one, like a source read whole, shows less
+    // instead of failing.
+    let mut smallest = false;
     loop {
         let mut options = AcquisitionOptions::new(observed_at.clone());
         if detailed.is_some() {
@@ -298,12 +320,13 @@ fn process_verified(
         });
         // The rows of this window, should even its smallest size not fit.
         let units = window.map(|_| window_units(&batch.observations));
-        let work = match control {
-            Some(control) => {
-                EvaluationWorkBudget::for_source(batch.source_scale).with_control(control.clone())
-            }
-            None => EvaluationWorkBudget::for_source(batch.source_scale),
-        };
+        let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
+        if let Some(control) = control {
+            work = work.with_control(control.clone());
+        }
+        if smallest || read.is_none() || window.is_none() {
+            work = work.limiting_output();
+        }
         let progress = batch.progress;
         let first_progress = *first_progress.get_or_insert(progress);
         let result = finish_batch_with_work(source, instance, batch, context, detailed, &work);
@@ -338,6 +361,8 @@ fn process_verified(
         }) {
             previous_window = Some(bytes);
             read = Some(bounds.with_window_bytes(Some(bytes / 2)));
+        } else if over_capacity && !smallest && read.is_some() && window.is_some() {
+            smallest = true;
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
@@ -435,6 +460,8 @@ fn stopped_without_findings(
         window_bytes: None,
         message_overlap_from: None,
         interruption: Some(stop),
+        omissions: Default::default(),
+        detection_matches: Vec::new(),
     }
 }
 
@@ -718,6 +745,8 @@ fn finish_batch_with_work(
         window_bytes: None,
         message_overlap_from: batch.message_overlap_from,
         interruption,
+        omissions: projected.omissions,
+        detection_matches: projected.detection_matches,
     })
 }
 
