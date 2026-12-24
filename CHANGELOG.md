@@ -6,6 +6,43 @@
 
 ## Unreleased
 
+- Fixed, detection: `chain.download_then_execute` now links a download run in more
+  ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
+  an interpreter's full path or with options, by `source` or `.`, after
+  `cd /tmp && ./i.sh`, under another spelling of its path, or fed to a shell
+  (`cat i.sh | bash`). It is also known when `tee`, `curl -fsSLO`,
+  `curl --output-dir` or `wget -P` saved it, and when the download also redirects its
+  errors (`curl -o i.sh … 2>&1`). Before, only `bash FILE` and the file by its path
+  linked. A download piped into `dash`, `bash -x` or `python3 -u`, or run by
+  `sudo bash -c "$(curl …)"`, links too. Such sessions go from 35 to 70. Hooks in
+  enforce mode now ask about these commands, or deny them where the harness cannot
+  ask, as they did for `curl … | bash`. Links found before are still found, except to
+  `/dev/null`.
+  **The native action profile is 21**, so every `semantic_identity` changes once
+  (replay identities do not); rebaseline as after a rule change. See
+  [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
+- Fixed, hooks: a stopped call used up the first step of its chain, so the next try
+  could get through. After a download, `bash /tmp/i.sh` was stopped, but the stopped
+  call counted as the run of that download, so `/tmp/i.sh` was then allowed. The other
+  two-step chains, such as a secret read and an upload, lost their first step in the
+  same way. Now a call uses the first step up only when the harness reports that it
+  finished without an error.
+  A secret or credential read stays a first step for a limited time, whichever calls
+  after it ran, so a harmless `docker push --help` no longer lets the `npm publish` after
+  it through; a second publish soon after the first can ask again.
+  **You may meet this as a new, repeated block** where the harness cannot ask (Codex
+  CLI, OpenCode, Pi) and wherever `hooks.ask: model` is set: a denied run never
+  finishes, so in enforce mode every run of a downloaded file is denied for some time
+  after the download, and every upload soon after a secret read, where the second try
+  often got through before. Run a script you have checked in your own
+  terminal; the deny message now says so. Or allow such runs in one project with
+  `telltale hooks allow <record> --project`. Each try is judged on its full score, but
+  adds the chain to the session's rolling and lifetime risk once, and a denial that only
+  the repeated chain led to does not count towards `repeated_denials`. Scan output is
+  unchanged. Hosts that embed Telltale can set
+  `DetailedEvaluationOptions::chains_need_results`; hooks do, so their
+  `semantic_identity` changes. Existing session state needs no change. See
+  [A stopped call and the next try](docs/hooks/README.md#a-stopped-call-and-the-next-try).
 - Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
   same OpenCode stores in `~/.local/share/opencode` as the default root. On
   macOS it skipped that directory without a warning; on every platform it
@@ -20,6 +57,28 @@
 - Fixed, CLI: `telltale investigate transcript --root` no longer fails when one
   discovered source cannot be read and another holds the session. It prints the
   session and warns on stderr about what it could not read.
+- Fixed, privacy: secrets that only a neighbouring field, list item or line
+  names are now masked in events, evidence, action records, hook output and
+  session transcripts. Nothing masked before becomes readable, and detections do
+  not change. Some forms of secrets still stay readable: the
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
+  recognized and what is not. A finding whose evidence text changes can be
+  reported once more after the upgrade. Records stored earlier can still show
+  such values. A session record whose text changes gets a new `record_key`: a
+  cursor saved on one fails with `session_record_cursor_changed`, and the
+  session has to be read again from its start.
+- Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
+  session files takes less CPU, and long files take less memory. A file is now
+  read completely, held in a compact form and mapped one record at a time.
+  Results and failures are unchanged, except that Claude tool results stored in
+  their own files are now read as their records are handled, not all beforehand,
+  so a scan can pick up a change made to such a file a little later than before.
+  Some unusual files cost more than before. In our measurements, a scan took up
+  to 20% more CPU for a file of nothing but skipped entries, 45% more for one
+  8 MB call made of small numbers, and up to 5% more memory for a file that ends
+  in a long skipped part. Reading records without evaluating them, as session
+  record pages do, took up to 80% more CPU and about 40% more memory for such
+  files, and between 5% less and 6% more CPU for ordinary ones.
 - Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
   built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
   unchanged. See the

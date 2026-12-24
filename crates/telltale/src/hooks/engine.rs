@@ -247,6 +247,10 @@ pub struct Evaluation {
     /// Action records anchored at the focus observation, in Telltale order,
     /// each with its upload destination facts.
     pub focus_records: Vec<TelltaleAction>,
+    /// What the call adds to the session's totals: the highest promotion score at
+    /// the focus without the points of a chain that an earlier call completed from
+    /// the same first step ([`crate::ActionFinding::repeated_chain_points`]).
+    pub counted_score: u64,
     /// Action records anchored elsewhere in the window (already reported earlier).
     pub other_record_count: usize,
     /// Focus lines Telltale excluded (quarantined), out of `focus_count`. All
@@ -283,6 +287,7 @@ impl Evaluation {
             visibility_limits: Vec::new(),
             failure_code: None,
             focus_records: Vec::new(),
+            counted_score: 0,
             other_record_count: 0,
             unevaluated_focus: focus_count,
             focus_count,
@@ -409,6 +414,9 @@ impl Engine {
             .map_err(EngineError::Build)?;
         let mut options = DetailedEvaluationOptions::default();
         options.process_chain = rules.process_chain;
+        // The journal holds calls that were stopped, and a result only for one
+        // the harness reports as finished.
+        options.chains_need_results = true;
         let semantic_identity = pipeline
             .semantic_provenance(&options)
             .map_err(EngineError::Provenance)?
@@ -702,6 +710,7 @@ impl Engine {
         best.status = EvalStatus::VisibilityLimited;
         best.coverage = Some("partial");
         best.focus_records.extend(scan.focus_records);
+        best.counted_score = best.counted_score.max(scan.counted_score);
         for limit in scan.visibility_limits {
             if !best.visibility_limits.contains(&limit) {
                 best.visibility_limits.push(limit);
@@ -754,6 +763,7 @@ impl Engine {
             merged.status = EvalStatus::VisibilityLimited;
             merged.coverage = Some("partial");
             merged.focus_records.extend(scan.focus_records);
+            merged.counted_score = merged.counted_score.max(scan.counted_score);
             for limit in scan.visibility_limits {
                 if !merged.visibility_limits.contains(&limit) {
                     merged.visibility_limits.push(limit);
@@ -916,8 +926,12 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
     let actions = records
         .into_iter()
         .zip(&scan.action_findings)
-        .map(|(record, finding)| TelltaleAction::new(record, finding.destination_facts().cloned()));
-    let (focus_records, others): (Vec<_>, Vec<_>) = actions.partition(|action| {
+        .map(|(record, finding)| {
+            let counted = finding.promotion_score() - finding.repeated_chain_points();
+            let destinations = finding.destination_facts().cloned();
+            (TelltaleAction::new(record, destinations), counted)
+        });
+    let (at_focus, others): (Vec<_>, Vec<_>) = actions.partition(|(action, _)| {
         focus.iter().any(|f| {
             action.record.stage() == f.stage
                 && action
@@ -926,6 +940,8 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
                     .is_some_and(|at| same_instant(at, &f.occurred_at))
         })
     });
+    let counted_score = at_focus.iter().map(|(_, counted)| *counted).max();
+    let focus_records = at_focus.into_iter().map(|(action, _)| action).collect();
     let status = if quarantined.len() == focus.len() {
         EvalStatus::NotEvaluated
     } else if !quarantined.is_empty() {
@@ -944,6 +960,7 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
         visibility_limits,
         failure_code: focus_quarantine,
         focus_records,
+        counted_score: counted_score.unwrap_or(0),
         other_record_count: others.len(),
         unevaluated_focus: quarantined.len(),
         focus_count: focus.len(),

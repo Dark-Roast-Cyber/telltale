@@ -381,3 +381,54 @@ fn canonical_identity_encoding_normalizes_unicode_and_sorts_objects() {
         "obs:v2:sha256:81ad3e8e171654579fde3de76a7a9f56bddefa04322928035445932410c4a21c"
     );
 }
+
+/// Normalization returns ASCII text as it is. That is exact because no ASCII
+/// character changes under NFC, alone or beside another.
+#[test]
+fn ascii_text_is_its_own_normal_form() {
+    use unicode_normalization::UnicodeNormalization;
+    for first in 0u8..128 {
+        for second in 0u8..128 {
+            let text = String::from_utf8(vec![first, second, first]).unwrap();
+            assert_eq!(text.nfc().collect::<String>(), text);
+            assert_eq!(crate::observation::value::nfc(&text), text);
+        }
+        // Text with any other character is still normalized.
+        let first = char::from(first);
+        for other in ["e\u{301}", "\u{301}", "\u{212b}"] {
+            let text = format!("{first}{other}{first}");
+            assert_eq!(
+                crate::observation::value::nfc(&text),
+                text.nfc().collect::<String>()
+            );
+        }
+    }
+}
+
+/// Identities hash strings as `serde_json` writes them, and bounds count the
+/// same bytes.
+#[test]
+fn strings_are_encoded_and_counted_as_json() {
+    let mut values = (0..0x180)
+        .filter_map(char::from_u32)
+        .flat_map(|character| {
+            [
+                character.to_string(),
+                format!("a{character}{character}é\u{10ffff}b"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    values.push(String::new());
+    values.push("line \"one\"\r\n\tC:\\two\u{1b}[0m\u{7f}".repeat(50));
+    for value in values {
+        let expected = serde_json::to_string(&value).unwrap();
+        assert_eq!(
+            crate::observation::value::escaped_string_bytes(&value),
+            expected.len(),
+            "{value:?}"
+        );
+        let mut encoded = Vec::new();
+        crate::observation::identity::encode_string(&value, &mut encoded);
+        assert_eq!(encoded, expected.as_bytes(), "{value:?}");
+    }
+}

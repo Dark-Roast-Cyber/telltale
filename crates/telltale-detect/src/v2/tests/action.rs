@@ -6,6 +6,14 @@ fn sanitizer_budget_rules() -> telltale_rules::RuleV1CompatibilityExport {
     telltale_rules::load_rule_set_from_documents(&["title: synthetic\nid: 3ae13e5d-7e73-4707-832b-e01986743da8\nname: synthetic.sanitizer\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.command|re: 'MATCH'\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: 'synthetic'\n"], None).unwrap().compatibility_export()
 }
 
+/// The observations whose action finding has `rule`.
+pub(super) fn chained(observations: &[CanonicalObservationV2], rule: &str) -> Vec<usize> {
+    let output = actions(observations);
+    let findings = output.sessions()[0].action_findings().iter();
+    let findings = findings.filter(|finding| finding.rule_ids().iter().any(|id| id == rule));
+    findings.map(|finding| finding.timeline_index()).collect()
+}
+
 /// Whether the session view and the action view each link `chain` over these
 /// observations, in order.
 fn chain_in_both_views(observations: &[CanonicalObservationV2], chain: &str) -> (bool, bool) {

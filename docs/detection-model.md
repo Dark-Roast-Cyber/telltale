@@ -45,6 +45,34 @@ it scans. Unknown inherited variables do not affect threshold resolution, and
 Telltale libraries never read them. An embedding host sets bands per pipeline
 with `PipelineBuilder::risk_thresholds`, which applies the same check.
 
+### When a saved download has run
+
+`chain.download_then_execute` links a download that saves a file to a later command
+that runs it, for a limited time. A file runs when it is
+
+- the program itself (`/tmp/i.sh`, `cd /tmp && ./i.sh`);
+- the script of a shell, PowerShell, Python (also `uv run FILE.py` and
+  `uv run python FILE`), Node.js, Perl or Ruby, by any path or version and past the
+  interpreter's options (`/bin/bash -x /tmp/i.sh`, `bash < /tmp/i.sh`), or a shell's
+  `--rcfile`;
+- read by `source` or `.`;
+- fed to a shell or one of those interpreters: `cat i.sh | bash`,
+  `bash -c "$(cat i.sh)"`, `bash <(cat i.sh)` or `eval "$(cat i.sh)"`.
+
+A download that is piped or substituted into an interpreter without being saved is
+read the same way. `sudo`, `env`, `timeout`, `nohup` and other local wrappers may
+stand before it. Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl -c`,
+`shellcheck`) does not run it.
+
+Names that are equal as written link, whatever directory each call works in: the
+records do not say where a session stands. So `curl -O https://…/setup.py` and
+`python3 setup.py` in another project link as well. Another spelling of the same path
+links too, by a `cd` or a variable of the call for example.
+
+Other ways to run a saved file may not link. In
+[Telltale Hooks](hooks/README.md#a-stopped-call-and-the-next-try) a run that was
+stopped does not count as the run, so the next try links again.
+
 ## Rule Categories
 
 - `secret_access`: `.env`, auth files, SSH keys, cloud credentials, package tokens.
