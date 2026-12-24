@@ -87,7 +87,7 @@ documents.
 Copilot production acquisition now shares the 128 MiB source and 8 MiB physical
 line limits and admits at most 100,000 native events, including ignored output
 items. Limit failures are source-atomic and do not install accounting/progress.
-Source fingerprints stream at most 128 MiB instead of allocating another full
+Source fingerprints stream at most 1 GiB instead of allocating another full
 source copy; fingerprinting does not establish acquisition success.
 
 Full-scan MCP collection is acquired once for inventory and usage inference:

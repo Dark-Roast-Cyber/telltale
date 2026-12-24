@@ -1131,7 +1131,7 @@ fn source_instance_id(source: &Source) -> String {
 
 /// Source fingerprints sampled for one scan, so every use of a source in that
 /// scan (baseline accounting and each candidate event) shares one content read
-/// instead of rehashing up to 128 MiB per use.
+/// instead of rehashing up to 1 GiB per use.
 ///
 /// The sample is an independent post-acquisition read, not a digest of the
 /// bytes acquisition parsed. Under a concurrent append or replacement, the
@@ -1193,15 +1193,24 @@ fn sqlite_source_fingerprint(source: &Source) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// The path and complete content digest, or `None` when the source is not a
-/// readable regular file within the bound through end of file.
+/// The path and content digest, or `None` when the source is not a readable
+/// regular file within the bound acquisition reads through end of file. Of a
+/// larger source that is still read in part, the digest covers that part.
 fn content_source_fingerprint(source: &Source) -> Option<String> {
     use std::io::Read;
-    const MAX_FINGERPRINT_BYTES: usize = 128 * 1024 * 1024;
+    use telltale_sources::acquisition::{
+        MAX_LARGE_SOURCE_BYTES, MAX_WHOLE_SOURCE_BYTES, reads_large_sources,
+    };
+    let in_part = reads_large_sources(source);
+    let most = if in_part {
+        MAX_LARGE_SOURCE_BYTES
+    } else {
+        MAX_WHOLE_SOURCE_BYTES
+    };
     // Acquisition owns validity and progress. Fingerprinting must not reread a
     // rejected source into an unbounded allocation (including scanner errors).
     let (mut file, length) = crate::file_lock::open_regular_input(&source.path).ok()?;
-    if length > MAX_FINGERPRINT_BYTES as u64 {
+    if length > most as u64 && !in_part {
         return None;
     }
     let mut hasher = source_path_hasher(source);
@@ -1211,10 +1220,11 @@ fn content_source_fingerprint(source: &Source) -> Option<String> {
         match file.read(&mut buffer) {
             Ok(0) => return Some(hex::encode(hasher.finalize())),
             Ok(count) => {
-                total += count;
-                if total > MAX_FINGERPRINT_BYTES {
-                    return None;
+                let count = count.min(most - total);
+                if count == 0 {
+                    return in_part.then(|| hex::encode(hasher.finalize()));
                 }
+                total += count;
                 hasher.update(&buffer[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
