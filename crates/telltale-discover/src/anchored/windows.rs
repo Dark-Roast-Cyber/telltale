@@ -26,7 +26,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FileDirectoryInformation, NtCreateFile, NtQueryDirectoryFile,
 };
 use windows_sys::Win32::Foundation::{
-    HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+    HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_DELETE_PENDING,
     STATUS_IO_REPARSE_TAG_NOT_HANDLED, STATUS_NO_MORE_FILES, STATUS_REPARSE_POINT_ENCOUNTERED,
     UNICODE_STRING,
 };
@@ -94,7 +94,24 @@ pub(super) fn open_metadata_budgeted<E>(
     }
 }
 
+/// A file that was deleted but that another handle still keeps. Win32 reports
+/// it as a refused access, which it is not.
+#[derive(Debug)]
+struct DeletePending;
+
+impl std::fmt::Display for DeletePending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the file is being deleted")
+    }
+}
+
+impl std::error::Error for DeletePending {}
+
 fn nt_error(status: i32) -> io::Error {
+    if status == STATUS_DELETE_PENDING {
+        // The kind Win32 gives it, so only a caller that asks sees a difference.
+        return io::Error::new(io::ErrorKind::PermissionDenied, DeletePending);
+    }
     // SAFETY: pure NT status translation, no pointer arguments.
     io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
 }
@@ -282,6 +299,13 @@ pub(super) fn child(parent: &Directory, name: &OsStr, _: bool) -> Result<Option<
     match open_at(Some(parent), name, false) {
         Ok(node) => Ok(Some(node)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<DeletePending>()) =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(io_error(error)),
     }
 }
