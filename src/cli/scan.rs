@@ -58,6 +58,7 @@ use parts::{ScanReport, ScanTotals, run_scan_with_recorder};
 use processing::{
     SourceProcessingStatus, should_stage_sqlite_ingestion_cursors, sqlite_progress_candidate,
 };
+use watch::LargeAdmission;
 
 use discovery::{
     SourceDiscoveryAccounting, discover_operational_sources, load_project_configuration,
@@ -160,6 +161,8 @@ pub(crate) struct ScanConfig<'a> {
     pub(crate) max_sources: Option<usize>,
     /// Opt-in diagnostics records; `None` when every category is off.
     pub(crate) diagnostics: Option<ScanDiagnosticsOptions<'a>>,
+    /// When `watch` reads which large source again. Without it every scan does.
+    pub(crate) large_sources: Option<&'a std::cell::RefCell<watch::LargeSources>>,
 }
 
 pub(crate) fn run_scan_loop(
@@ -517,6 +520,7 @@ fn run_scan_part(
     let mcp_servers = so_far.map_or(&mcp_scan.servers, |report| &report.mcp_servers);
     recorder.enter(ScanPhase::SourceProcessing);
     let mut large_sources = Vec::new();
+    let mut waiting_large_source_count = 0;
     let mut source_admission =
         admission::AdmissionAccounting::new(config.execution.max_source_bytes);
     let mut deferred_clients = BTreeSet::new();
@@ -532,7 +536,14 @@ fn run_scan_part(
         if so_far.is_none() && parts::is_large(source) {
             // Not seen by this part, as a deferred one.
             deferred_clients.insert(source.client);
-            large_sources.push(source.clone());
+            let admission = config.large_sources.map_or(LargeAdmission::Read, |large| {
+                large.borrow_mut().admit(source, Instant::now())
+            });
+            match admission {
+                LargeAdmission::Read => large_sources.push(source.clone()),
+                LargeAdmission::Waits => waiting_large_source_count += 1,
+                LargeAdmission::Unchanged => {}
+            }
             continue;
         }
         admitted.push(source);
@@ -575,6 +586,7 @@ fn run_scan_part(
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
+    source_processing.waiting_large_source_count = waiting_large_source_count;
     for (source, result) in admitted.iter().zip(&processed_sources) {
         if let Some(format) = result.unsupported_format {
             source_processing
@@ -1742,6 +1754,8 @@ struct SourceProcessingAccounting {
     /// Whether a source over 128 MiB was not read, or its activity not counted,
     /// completely.
     large_source_incomplete: bool,
+    /// Changed sources over 128 MiB that `watch` reads later.
+    waiting_large_source_count: usize,
     quarantined_unit_count: usize,
     /// Tool requests whose name no source tool table lists and that are not
     /// MCP-shaped, and declared requests that lack an operand their table row
@@ -2486,6 +2500,7 @@ impl SourceProcessingAccounting {
             || self.incomplete_window_source_count > 0
             || self.visibility_limited_source_count > 0
             || self.accounting_partial_source_count > 0
+            || self.waiting_large_source_count > 0
         {
             "partial"
         } else {
@@ -2535,6 +2550,9 @@ impl SourceProcessingAccounting {
         });
         if let Some(admission) = self.admission.json() {
             json["admission"] = admission;
+        }
+        if self.waiting_large_source_count > 0 {
+            json["waiting_large_source_count"] = self.waiting_large_source_count.into();
         }
         json
     }

@@ -271,6 +271,7 @@ fn every_scan_rereads_the_rule_files_discovered_at_startup() {
             rebuild_baselines: false,
             max_sources: None,
             diagnostics: None,
+            large_sources: None,
         })
         .map_err(|error| error.to_string())
     };

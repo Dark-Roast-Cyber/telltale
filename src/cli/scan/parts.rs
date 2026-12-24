@@ -6,6 +6,7 @@
 //! it, in this scan or any later one. The summary is of the whole scan.
 
 use super::*;
+use std::time::SystemTime;
 use telltale_sources::acquisition::{MAX_WHOLE_SOURCE_BYTES, reads_large_sources};
 
 /// Whether the source is read after all others.
@@ -14,7 +15,12 @@ pub(super) fn is_large(source: &Source) -> bool {
 }
 
 fn size(source: &Source) -> u64 {
-    std::fs::metadata(&source.path).map_or(0, |file| file.len())
+    stamp(source).0
+}
+
+/// The size and the time of the last change of a source's file.
+pub(super) fn stamp(source: &Source) -> (u64, Option<SystemTime>) {
+    std::fs::metadata(&source.path).map_or((0, None), |file| (file.len(), file.modified().ok()))
 }
 
 pub(super) fn run_scan_with_recorder(
@@ -31,12 +37,18 @@ pub(super) fn run_scan_with_recorder(
         if report.alert_persistence_error.is_some() {
             break;
         }
+        let (began, stamp) = (Instant::now(), stamp(&source));
         let targets = ScanTargets::Targeted {
-            sources: vec![source],
+            sources: vec![source.clone()],
             discovery: report.source_discovery.clone(),
         };
         let part = run_scan_part(config, targets, save_policy, recorder, Some(&report))?;
         report.add(part)?;
+        if let Some(large) = config.large_sources {
+            large
+                .borrow_mut()
+                .note_read(&source, stamp, began, Instant::now());
+        }
     }
     report_scan(config, recorder, report)
 }
@@ -127,6 +139,7 @@ impl SourceProcessingAccounting {
         for (category, count) in part.failures {
             *self.failures.entry(category).or_default() += count;
         }
+        self.waiting_large_source_count += part.waiting_large_source_count;
         self.large_source_incomplete |= part.large_source_incomplete;
         self.quarantined_unit_count += part.quarantined_unit_count;
         self.quarantined_units.extend(part.quarantined_units);

@@ -1074,9 +1074,15 @@ initial scan is always uncounted, even when it also handles a due heartbeat;
 Heartbeat scans use normal persistence; with `--dry-run`, neither events nor
 scanner state are persisted.
 
-A changed session file over 128 MiB waits for as long as its last scan took, at
-most 60 seconds after that scan completed, and is then scanned without another
-change. The first time, watch says so on stderr. Full scans do not wait.
+Watch reads a session file over 128 MiB again only when it has changed, and then
+only after three times as long as its last scan took. A session that grows all
+the time so uses about a quarter of one core, whatever its size, and what is new
+in it is reported after at most about four times what one scan takes. The scan
+after the wait needs no further change. This holds for full scans too, which
+every new session file triggers: they leave such a file out, and count it in
+`source_processing.waiting_large_source_count` if it has changed. The first time
+a file waits, watch says so on stderr. After a change of rules, restart watch
+with `--initial-scan` to have unchanged large files evaluated with them.
 
 Once later changes will be seen, watch prints one line to stderr that starts
 with `telltale watch: ready`. It reports the number of watched roots and
