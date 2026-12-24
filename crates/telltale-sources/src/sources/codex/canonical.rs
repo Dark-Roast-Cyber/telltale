@@ -18,7 +18,8 @@ use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, Rete
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
-    with_joined_result, with_searchable_text, with_source_arguments, with_source_result,
+    joined_texts, with_joined_result, with_searchable_text, with_source_arguments,
+    with_source_result,
 };
 
 use super::native::{
@@ -1300,20 +1301,10 @@ fn with_tool_result(
     result: &Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, CanonicalError> {
-    let joined = joined_text_result(result);
+    let joined = result
+        .as_array()
+        .and_then(|blocks| joined_texts(blocks, &["input_text", "output_text", "text"], "\n"));
     Ok(with_joined_result(body, joined.as_ref(), result, bounds)?)
-}
-
-fn joined_text_result(result: &Value) -> Option<Value> {
-    let items = result.as_array()?;
-    let texts = items
-        .iter()
-        .map(|item| match item.get("type").and_then(Value::as_str) {
-            Some("input_text" | "output_text" | "text") => item.get("text").and_then(Value::as_str),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!texts.is_empty()).then(|| Value::String(texts.join("\n")))
 }
 
 impl CodexContentBlock {

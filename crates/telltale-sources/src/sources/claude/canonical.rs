@@ -15,7 +15,8 @@ use telltale_schema::observation::CanonicalFieldCategory;
 
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::tool_operation::{
-    ToolSpec, ValueBounds, build_fitted, declare, table, with_joined_result, with_source_arguments,
+    ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
+    with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -529,7 +530,10 @@ fn tool_body(
             let mut body = ToolObservation::new();
             let mut paths = Vec::new();
             if let Some(content) = content {
-                let joined = joined_text_result(content);
+                // Claude Code stores most output as `[{"type":"text","text":...}]`.
+                let joined = content
+                    .as_array()
+                    .and_then(|blocks| joined_texts(blocks, &["text"], "\n"));
                 body = with_joined_result(body, joined.as_ref(), content, bounds)?;
                 paths.push((
                     "tool.result",
@@ -638,23 +642,6 @@ fn resource_path(value: &JsonValue) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-/// Claude Code stores most tool output as `[{"type":"text","text":...}]`.
-/// Join an all-text result into one direct string so it gets the tool-result
-/// text budget; any other shape keeps ordinary structured conversion.
-fn joined_text_result(content: &serde_json::Value) -> Option<serde_json::Value> {
-    let items = content.as_array()?;
-    let texts = items
-        .iter()
-        .map(
-            |item| match item.get("type").and_then(serde_json::Value::as_str) {
-                Some("text") => item.get("text").and_then(serde_json::Value::as_str),
-                _ => None,
-            },
-        )
-        .collect::<Option<Vec<_>>>()?;
-    (!texts.is_empty()).then(|| serde_json::Value::String(texts.join("\n")))
 }
 
 #[cfg(test)]

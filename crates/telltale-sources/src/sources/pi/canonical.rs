@@ -16,7 +16,7 @@ use telltale_schema::observation::BoundedTarget;
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ValueBounds, build_fitted, declare_in, with_joined_result, with_source_arguments,
+    ValueBounds, build_fitted, declare_in, joined_texts, with_joined_result, with_source_arguments,
 };
 
 use super::native::{
@@ -505,16 +505,9 @@ fn with_tool_result(
     result: &Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, CanonicalError> {
-    let joined = result.as_array().and_then(|items| {
-        let texts = items
-            .iter()
-            .map(|item| match item.get("type").and_then(Value::as_str) {
-                Some("text") => item.get("text").and_then(Value::as_str),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
-        (!texts.is_empty()).then(|| Value::String(texts.join("\n")))
-    });
+    let joined = result
+        .as_array()
+        .and_then(|blocks| joined_texts(blocks, &["text"], "\n"));
     Ok(with_joined_result(body, joined.as_ref(), result, bounds)?)
 }
 

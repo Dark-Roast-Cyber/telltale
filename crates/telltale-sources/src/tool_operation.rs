@@ -593,6 +593,27 @@ pub(crate) fn with_source_result(
     with_result_of(body, result, result, text, bounds)
 }
 
+/// The blocks of a result that are all text, joined into one string: direct
+/// text with the tool-result budget. `kinds` are the types a source gives such
+/// a block. `None` keeps the list, as for a block that also holds text in the
+/// place of another kind, which the joined string would lose unseen.
+pub(crate) fn joined_texts(
+    blocks: &[serde_json::Value],
+    kinds: &[&str],
+    separator: &str,
+) -> Option<serde_json::Value> {
+    let texts = blocks
+        .iter()
+        .map(|block| {
+            let kind = block.get("type")?.as_str()?;
+            let more = block.get("resource").and_then(|held| held.get("text"));
+            let text = block.get("text")?.as_str()?;
+            (kinds.contains(&kind) && more.is_none()).then_some(text)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!texts.is_empty()).then(|| serde_json::Value::String(texts.join(separator)))
+}
+
 /// [`with_source_result`] for a result that may be a list of texts alone, which
 /// a source joins into one string (`joined`): direct text. One that is replaced
 /// whole still leaves the text of `blocks`.
