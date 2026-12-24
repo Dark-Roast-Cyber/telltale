@@ -46,6 +46,9 @@
   call or message not evaluated is listed as quarantined with
   `evaluation_capacity_exceeded`. Any unit with that code, an OpenCode row
   included, now makes `scan --once --fail-on-source-errors` exit with status 3.
+  The scan reports such a source with `canonical_units_quarantined`, again when
+  another session is affected and when the number of units doubles, and gives
+  both counts in the event's evidence.
   `omissions().unread_observations` counts what was not read for actions, which
   makes the coverage of a detailed scan partial. Scanning a source that runs out
   can take about twice as long. With tokenization on, a source whose tokenizing
@@ -55,7 +58,8 @@
   detections. More than about 2,000 calls of `whoami`, or 90 short sessions with
   three results each, could fail a file of up to 1 MiB. All matches still decide
   scores, repeats and correlations; the most severe chains of every session keep
-  their events, and the others are counted in
+  their events, unless the source runs out of evaluation work and their call is
+  too costly to read again, and the others are counted in
   `source_processing.process_event_omitted_count`, in
   `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
   reported with a `canonical_process_events_omitted` scanner error.
@@ -72,7 +76,8 @@
   count, and the ID is cited by its digest. Missing activity is reported with a
   `canonical_activity_failed` scanner error and `SourceScan::omissions()`. It,
   or more than 4,096 sessions, makes the source's accounting partial, which
-  replaces no baseline.
+  replaces no baseline. Missing activity makes `scan --once
+  --fail-on-source-errors` exit with status 3 (`source_activity_omitted`).
 - Known limit, detection: a source can still be lost as a whole when its rules
   and results take 256 MiB more than its bounds. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).

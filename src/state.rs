@@ -21,14 +21,66 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
+use telltale_core::canonical_runtime::{EVALUATION_CAPACITY_EXCEEDED, UNITS_QUARANTINED};
 use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
+use telltale_sources::acquisition::QuarantinedUnit;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
 const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
+
+/// What a source's `canonical_units_quarantined` event says about the units it
+/// had no evaluation work left for, and what decides whether that is news.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unevaluated {
+    /// The sessions of those units; `None` for units without one.
+    pub(crate) sessions: BTreeSet<Option<String>>,
+    pub(crate) units: usize,
+    /// Whether the event stands for other quarantined units as well.
+    pub(crate) others: bool,
+}
+
+impl Unevaluated {
+    /// The evidence that counts them. It does not identify the event.
+    const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
+
+    /// `None` when every quarantined unit was left out for itself.
+    pub(crate) fn of(quarantined: &[(String, QuarantinedUnit)]) -> Option<Self> {
+        let mut unevaluated = Self::default();
+        for (_, unit) in quarantined {
+            if unit.code == EVALUATION_CAPACITY_EXCEEDED {
+                unevaluated.sessions.insert(unit.session_id.clone());
+                unevaluated.units += 1;
+            } else {
+                unevaluated.others = true;
+            }
+        }
+        (unevaluated.units > 0).then_some(unevaluated)
+    }
+
+    /// Adds the counts to `event` when it is the source's quarantine event.
+    pub(crate) fn describe(&self, event: &mut Event) -> bool {
+        let quarantine = event.event_type == "scanner_error"
+            && event.evidence.iter().any(|evidence| {
+                evidence.field == "error" && evidence.redacted_value == UNITS_QUARANTINED
+            });
+        if quarantine {
+            let counts = [self.sessions.len(), self.units];
+            for (field, count) in Self::FIELDS.into_iter().zip(counts) {
+                event.evidence.push(Evidence {
+                    field: field.to_owned(),
+                    redacted_value: count.to_string(),
+                    hash: None,
+                    rule_id: None,
+                });
+            }
+        }
+        quarantine
+    }
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ScanState {
@@ -250,6 +302,53 @@ impl ScanState {
         debug_assert_eq!(event.event_type, "session_risk_summary");
         let posture = session_risk_summary_fingerprint(event, &source_fingerprint);
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
+    }
+
+    /// Whether the units a source had no evaluation work left for are news: in a
+    /// session that had none so far, or in all as many as the next power of two.
+    /// A source that goes on growing is then reported again, but not each time.
+    /// Other units the event stands for are news once, as before.
+    pub(crate) fn should_emit_unevaluated(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        unevaluated: &Unevaluated,
+    ) -> bool {
+        let mut uncounted = event.clone();
+        uncounted
+            .evidence
+            .retain(|evidence| !Unevaluated::FIELDS.contains(&evidence.field.as_str()));
+        let notice = detection_fingerprint(&uncounted, &source_fingerprint);
+        let seen = &mut self.seen_detection_fingerprints;
+        let mut news = false;
+        for session in &unevaluated.sessions {
+            let mut hasher = Sha256::new();
+            hasher.update(b"telltale:unevaluated_session\0");
+            hasher.update(&notice);
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(session.is_some())]);
+            hasher.update(session.as_deref().unwrap_or_default());
+            news |= seen.insert(hex::encode(hasher.finalize()));
+        }
+        // One key, for the highest power reached: two digits keep them in order.
+        let units = format!("telltale:unevaluated_units_v1:{notice}:");
+        let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
+        let known = seen
+            .range(units.clone()..)
+            .next()
+            .filter(|key| key.starts_with(&units))
+            .cloned();
+        if known.as_ref().is_none_or(|known| *known < reached) {
+            if let Some(known) = known {
+                seen.remove(&known);
+            }
+            seen.insert(reached);
+            news = true;
+        }
+        if unevaluated.others {
+            news |= seen.insert(notice);
+        }
+        news
     }
 
     fn has_posture(

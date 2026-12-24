@@ -573,7 +573,10 @@ from every observation. A source within them is unchanged.
   `VisibilityLimit::ProcessEventsOmitted` (`process_events_omitted`) marks the
   scan. An event shows up to 64 further forms of the same match in its call,
   and counts the rest with `evidence_omitted`. Past 65,536 matches per MiB
-  read, further calls are reported as not evaluated.
+  read, further calls are reported as not evaluated. Equal commands in a row
+  within one call count once past the copies kept, but commands that alternate
+  count each: a call of about 520 KB that repeats `whoami;hostname;` reaches the
+  bound of a file of up to 1 MiB alone.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
   scoring goes on with as much again. Excerpts, context and actions are given up
@@ -2014,7 +2017,7 @@ Items behind optional features are classified in
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
 | `VisibilityLimit` | Why an evaluation is visibility limited. |
-| `OutputOmissions` | Matches without evidence, omitted or shortened action records, omitted process events, actions without a session-record link, and whether activity is missing; see [busy sources](#busy-sources) and [sources that still fail](#sources-that-still-fail). |
+| `OutputOmissions` | Matches without evidence, omitted or shortened action records, omitted process events, observations not read for actions, actions without a session-record link, and whether activity is missing; see [busy sources](#busy-sources) and [sources that still fail](#sources-that-still-fail). |
 | `QuarantinedUnit` | A native unit a scan excluded. |
 | `BoundedUnit` | A native unit evaluated with a replaced value. |
 | `BoundedTarget` | The tool field a value was replaced in. |

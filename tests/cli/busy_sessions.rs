@@ -7,6 +7,8 @@ struct Store {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
     commands: Vec<String>,
+    /// Commands of a second session, which comes after the first one.
+    other: Vec<String>,
 }
 
 struct Scanned {
@@ -57,6 +59,7 @@ impl Store {
             _temp: temp,
             root,
             commands: commands.into_iter().collect(),
+            other: Vec::new(),
         }
     }
 
@@ -92,11 +95,18 @@ impl Store {
     }
 
     fn write(&self) {
-        let rows: String = self
+        let first = self
             .commands
             .iter()
+            .map(|command| ("synthetic-busy", command));
+        let other = self
+            .other
+            .iter()
+            .map(|command| ("synthetic-other", command));
+        let rows: String = first
+            .chain(other)
             .enumerate()
-            .map(|(index, command)| {
+            .map(|(index, (session, command))| {
                 let time = format!(
                     "2026-09-17T{:02}:{:02}:{:02}Z",
                     index / 3600,
@@ -104,7 +114,7 @@ impl Store {
                     index % 60
                 );
                 let row = serde_json::json!({"type": "assistant", "uuid": format!("call-{index}"),
-                    "sessionId": "synthetic-busy", "timestamp": time, "message": {
+                    "sessionId": session, "timestamp": time, "message": {
                         "role": "assistant", "content": [{"type": "tool_use",
                             "id": format!("toolu-{index}"), "name": "Bash",
                             "input": {"command": command}}]}});
@@ -392,6 +402,7 @@ fn process_chains_without_an_event_are_counted_and_reported() {
         _temp: temp,
         root,
         commands: Vec::new(),
+        other: Vec::new(),
     };
     let log = store.root.join("events.jsonl");
     let output = store.run(None);
@@ -501,4 +512,74 @@ fn a_growing_source_does_not_repeat_a_detection_without_a_new_match() {
     // A match no event shows.
     store.commands[30] = step(9_001);
     assert_eq!(scan(&store), (1, Some(3)));
+}
+
+/// Every session that loses calls to missing evaluation work is reported once,
+/// and a source that goes on growing when the number of lost calls has doubled.
+#[test]
+fn calls_not_evaluated_are_reported_again_for_a_new_session_and_when_they_double() {
+    let mut store = Store::new((0..40).map(|_| "sc;".repeat(4_000)));
+    let scan = |store: &Store| {
+        let log = store.root.join("events.jsonl");
+        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let output = store.run(None);
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let units = summary["source_processing"]["quarantined_unit_count"]
+            .as_u64()
+            .unwrap();
+        let text = fs::read_to_string(&log).unwrap();
+        let notices = text
+            .lines()
+            .skip(seen)
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["event_type"] == "scanner_error")
+            .inspect(|event| assert!(event_schema_validator().is_valid(event), "{event}"))
+            .map(|event| {
+                let evidence = event["evidence"].as_array().unwrap().clone();
+                let value = |field: &str| {
+                    let item = evidence.iter().find(|item| item["field"] == field);
+                    item.map(|item| item["redacted_value"].as_str().unwrap().to_owned())
+                };
+                assert_eq!(value("error").unwrap(), "canonical_units_quarantined");
+                let count = |field: &str| value(field).unwrap().parse::<u64>().unwrap();
+                (count("unevaluated_sessions"), count("unevaluated_units"))
+            })
+            .collect::<Vec<_>>();
+        (units, notices)
+    };
+    // Enough of them to leave some without work.
+    let (mut units, mut notices) = scan(&store);
+    while units == 0 {
+        store
+            .commands
+            .extend(std::iter::repeat_n("sc;".repeat(4_000), 10));
+        (units, notices) = scan(&store);
+    }
+    assert_eq!(notices, [(1, units)]);
+    assert_eq!(scan(&store), (units, vec![]));
+
+    // Growth inside the session is told at the next power of two only.
+    let mut reported = 0;
+    for _ in 0..3 {
+        store
+            .commands
+            .extend(std::iter::repeat_n("sc;".repeat(4_000), 4));
+        let (now, notices) = scan(&store);
+        let doubled = now.ilog2() > units.ilog2();
+        assert_eq!(
+            notices,
+            if doubled { vec![(1, now)] } else { vec![] },
+            "{units} {now}"
+        );
+        reported += usize::from(doubled);
+        units = now;
+    }
+    assert!(reported < 3);
+
+    // Another session that is not evaluated is news at once.
+    store.other = vec!["cmd.exe /c nltest /domain_trusts".to_owned()];
+    let (now, notices) = scan(&store);
+    assert!(now > units);
+    assert_eq!(notices, [(2, now)]);
+    assert_eq!(scan(&store), (now, vec![]));
 }

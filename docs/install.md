@@ -1185,9 +1185,10 @@ For a current pass or fail result, run
 usual and writes only what it would have written anyway. `--dry-run` writes
 nothing, and `--history` writes events but never reads or writes scan state.
 It then exits with status 3 if any source failed: a parse error, degraded
-discovery such as a missing `--root`, a failed project config, or calls and
-messages not evaluated because the source exceeded its evaluation capacity
-(quarantined as `evaluation_capacity_exceeded`). Other quarantined units and
+discovery such as a missing `--root`, a failed project config, activity and MCP
+usage events that could not be built (`source_activity_omitted`, the detections
+are kept), or calls and messages not evaluated because the source exceeded its
+evaluation capacity (quarantined as `evaluation_capacity_exceeded`). Other quarantined units and
 replaced over-bound values are coverage limits, not failures, and do not change
 the exit status.
 Without the flag, exit 0 means only that the scan completed.

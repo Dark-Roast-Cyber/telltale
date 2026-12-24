@@ -363,3 +363,60 @@ fn acquisition_error_text_is_not_exposed() {
     assert!(json.contains("canonical_acquisition_failed"));
     assert!(!json.contains("PRIVATE"));
 }
+
+/// A source without its activity events keeps its detections, and a strict scan
+/// fails on it as on any other part of a source that could not be reported.
+#[test]
+fn missing_activity_is_an_observed_failure_beside_the_detections() {
+    use super::super::super::tests::{test_discovery_accounting, warning_codes};
+    use super::super::super::{
+        DetectionFlowAccounting, PolicyMatchAccountingState, diagnostic_warnings,
+        source_processing_accounting,
+    };
+    let directory = tempdir().unwrap();
+    let source = source(directory.path().join("synthetic.jsonl"));
+    let row = serde_json::json!({"type": "user", "uuid": "message", "sessionId": "synthetic",
+        "timestamp": "2026-09-17T00:00:01Z", "message": {"role": "user", "content": "needle"}});
+    std::fs::write(&source.path, row.to_string()).unwrap();
+    for omitted in [false, true] {
+        let context = SourceContext {
+            mcp_servers: &[],
+            rules: &plan("user_context"),
+            pre_policy_rules: None,
+            process: None,
+            prior: &Default::default(),
+            baseline_deviation: Default::default(),
+            tokenization: None,
+            risk_thresholds: Default::default(),
+        };
+        let mut result =
+            telltale_core::canonical_runtime::process_source(&source, clock(), None, context)
+                .unwrap();
+        result.omissions.activity = omitted;
+        let result = adapt_result(&source, Ok(result));
+        assert_eq!(result.status, SourceProcessingStatus::Succeeded);
+        let detected = |event: &Event| event.event_type == "detection";
+        assert!(result.events.iter().any(detected));
+        let counts = source_processing_accounting(&[result]).unwrap();
+        let flow = DetectionFlowAccounting {
+            effective_detection_candidate_count: 1,
+            matched_rule_id_count: 1,
+            allowlist_marked_detection_count: 0,
+            state_deduplicated_detection_count: 0,
+            emitted_detection_count: 1,
+            policy_match_accounting: PolicyMatchAccountingState::NotApplicable,
+        };
+        let warnings = diagnostic_warnings(&test_discovery_accounting(), &counts, &flow, 1);
+        let failed = warnings
+            .iter()
+            .filter(|warning| warning["classification"] == "observed_failure")
+            .cloned()
+            .collect::<Vec<_>>();
+        let expected: &[&str] = if omitted {
+            &["source_activity_omitted"]
+        } else {
+            &[]
+        };
+        assert_eq!(warning_codes(&failed), expected);
+    }
+}

@@ -250,8 +250,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
-  messages it had no evaluation work left for. These are coordinates only, never content. Quarantine makes
-  `selected_source_coverage` `partial`.
+  messages it had no evaluation work left for. These are coordinates only,
+  never content. Quarantine makes `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
   nothing is derived from the replaced one): a value over its own bound, or
@@ -275,13 +275,19 @@ otherwise ambiguous zero-detection result without exposing session content:
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both. The health event's `scanner_error_count`
+  several windows can emit both. When units had no evaluation work left,
+  `canonical_units_quarantined` also has `unevaluated_sessions` and
+  `unevaluated_units` evidence, which count their sessions and them. It is
+  reported again when a further session has such units and when their number
+  reaches the next power of two, so a source that keeps growing without being
+  evaluated does not go quiet. The health event's `scanner_error_count`
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.
   `process_event_omitted_count` counts process-chain detections without an event,
   because a source had more than it can retain. All were evaluated, and each
-  session shows the most severe. Such a window emits one `scanner_error` with
+  session shows the most severe, unless the source ran out of evaluation work and
+  that call costs more to read again than its share of what is left. Such a window emits one `scanner_error` with
   `error` evidence `canonical_process_events_omitted`, unless units of it were
   quarantined.
   `evidence_match_omitted_count` counts rule matches whose evidence no session
@@ -404,9 +410,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   document contributes no projects.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
-  `source_discovery_degraded`, `source_parse_error_observed`, and
+  `source_discovery_degraded`, `source_parse_error_observed`,
   `evaluation_capacity_exceeded`, which reports that at least one unit was
-  quarantined with that code.
+  quarantined with that code, and `source_activity_omitted`, which reports that
+  the activity and MCP usage events of at least one source could not be built.
+  Its detections are kept.
   `source_admission_deferred` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that the admission limit deferred a
   source; it does not change the exit status, even with

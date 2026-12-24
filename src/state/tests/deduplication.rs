@@ -1,3 +1,4 @@
+use super::super::Unevaluated;
 use super::*;
 
 #[test]
@@ -382,4 +383,53 @@ fn a_match_hidden_by_the_event_size_is_not_recorded_as_shown() {
     let mut state = ScanState::default();
     assert!(emits(&mut state, &whole, false, "first"));
     assert!(!emits(&mut state, &trimmed, true, "first"));
+}
+
+/// Units without evaluation work are news for a new session and when their number
+/// reaches a power of two, whatever an older state holds for the source.
+#[test]
+fn unevaluated_units_are_news_by_session_and_power_of_two() {
+    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    });
+    let news = |state: &mut ScanState, sessions: &[Option<&str>], units: usize, others: bool| {
+        let unevaluated = Unevaluated {
+            sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
+            units,
+            others,
+        };
+        let mut event = event.clone();
+        assert!(unevaluated.describe(&mut event));
+        state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated)
+    };
+    // The state of a version that did not count: the notice alone.
+    let mut state = ScanState::default();
+    assert!(state.should_emit_detection("source".to_owned(), &event, &BTreeSet::new(), None));
+
+    let state = &mut state;
+    assert!(news(state, &[Some("a")], 5, true));
+    for units in [5, 6, 7, 4, 1] {
+        assert!(!news(state, &[Some("a")], units, true), "{units}");
+    }
+    assert!(news(state, &[Some("a")], 8, false));
+    assert!(!news(state, &[Some("a")], 15, false));
+    assert!(news(state, &[Some("a"), Some("")], 15, false));
+    assert!(news(state, &[Some("a"), None], 15, false));
+    assert!(!news(state, &[Some("a"), Some(""), None], 15, false));
+    assert!(news(state, &[Some("a")], 1_000, false));
+    assert!(!news(state, &[Some("a")], 1_000, false));
+    // Sources do not share it, and a later version of the state reads the same.
+    let text = serde_json::to_string(state).unwrap();
+    let mut state = serde_json::from_str::<ScanState>(&text).unwrap();
+    assert!(!news(&mut state, &[Some("a")], 1_000, true));
+    assert_eq!(state.seen_detection_fingerprints.len(), 5);
+
+    let mut fresh = ScanState::default();
+    assert!(news(&mut fresh, &[Some("a")], 1, false));
+    // Units left out for themselves are news of their own.
+    assert!(news(&mut fresh, &[Some("a")], 1, true));
+    assert!(!news(&mut fresh, &[Some("a")], 1, true));
 }

@@ -70,8 +70,11 @@ pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
 /// Content-free `scanner_error` marking a source that was evaluated without
 /// its quarantined units. Coordinates stay in the caller's local report.
 pub fn quarantine_event(source: &Source) -> Event {
-    canonical_scanner_error(source, "canonical_units_quarantined")
+    canonical_scanner_error(source, UNITS_QUARANTINED)
 }
+
+/// The code of [`quarantine_event`].
+pub const UNITS_QUARANTINED: &str = "canonical_units_quarantined";
 
 /// Content-free `scanner_error` marking a source with more process-chain
 /// detections than it reports events of. All were evaluated; the count stays in
