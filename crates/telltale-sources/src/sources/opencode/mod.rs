@@ -8,8 +8,9 @@
 //! retired format [`RETIRED_MESSAGE_PART`] and never read; any other store
 //! without the v2 tables fails as an unsupported schema. Shared reading
 //! belongs in `source_read`, not here.
-//! Environment-resolved discovery of the store files (data directory,
-//! channels, `OPENCODE_DB`) follows `telltale_discover::layout::opencode`.
+//! Discovery of the store files (data directory and channels, and `OPENCODE_DB`
+//! for environment-resolved discovery only) follows
+//! `telltale_discover::layout::opencode`.
 
 use crate::clients::{ClientSourceDef, PathRoot, SourcePattern};
 use crate::retired::RetiredSourceFormat;

@@ -6,6 +6,20 @@
 
 ## Unreleased
 
+- Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
+  same OpenCode stores in `~/.local/share/opencode` as the default root. On
+  macOS it skipped that directory without a warning; on every platform it
+  skipped channel databases such as `opencode-stable.db`. This applies to
+  `telltale watch` too. The first scan after the upgrade reads the newest 5,000
+  messages of each newly found store, so it can report detections from past
+  sessions once, with their original event times. To inspect older messages, run
+  a [history scan](docs/opencode-live-ingestion.md#native-schemas). For
+  embedding hosts, bounded discovery below an explicit root now counts every
+  entry of that directory, so it can report that its limit was exceeded, and on
+  macOS it fails when that directory is reached through a link.
+- Fixed, CLI: `telltale investigate transcript --root` no longer fails when one
+  discovered source cannot be read and another holds the session. It prints the
+  session and warns on stderr about what it could not read.
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
   session files takes less CPU, and long files take less memory. A file is now
   read completely, held in a compact form and mapped one record at a time.
