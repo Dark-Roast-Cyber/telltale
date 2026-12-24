@@ -482,12 +482,10 @@ fn rank(
         let (group, weight) = match &result.source {
             ResultSource::Atomic(variants) => {
                 occurrence_of.extend(variants.iter().map(|index| (*index, at)));
-                let weight = variants
-                    .iter()
-                    .map(|index| Weight::new(matches[*index].severity, matches[*index].score))
-                    .max();
-                let rule = matches[variants[0]].rule_id.as_ref();
-                ((false, rule), weight.unwrap_or_default())
+                // Its variants are of one rule, which gives severity and score.
+                let first = &matches[variants[0]];
+                let weight = Weight::new(first.severity, first.score);
+                ((false, first.rule_id.as_ref()), weight)
             }
             ResultSource::Correlation(index) => {
                 let decision = &correlations[*index];
@@ -497,16 +495,16 @@ fn rank(
                 } else {
                     severity(&rule.severity).map_err(processing_error)?
                 };
-                let steps = decision.candidate_indexes.iter();
-                let steps = steps.map(|index| Weight::new(matches[*index].severity, 0));
-                // The steps rank with the correlation, so it ranks as they do.
-                let score = decision
-                    .candidate_indexes
-                    .iter()
-                    .fold(decision.effective_score, |score, index| {
-                        score.saturating_add(matches[*index].score)
-                    });
-                let weight = steps.fold(Weight::new(severity, score), Weight::max);
+                // As severe as the most severe of it and its steps, with the scores
+                // of all of them.
+                let steps = decision.candidate_indexes.iter().map(|at| &matches[*at]);
+                let (severity, score) = steps.fold(
+                    (severity, decision.effective_score),
+                    |(most, total), step| {
+                        (most.max(step.severity), total.saturating_add(step.score))
+                    },
+                );
+                let weight = Weight::new(severity, score);
                 ((true, rule.id.as_str()), weight)
             }
         };
@@ -523,11 +521,10 @@ fn rank(
             results[at].level = group.level_of(place);
         }
     }
-    // The first of the most important, a correlation before a single match.
-    let best = (0..results.len()).max_by_key(|at| {
-        let correlation = matches!(results[*at].source, ResultSource::Correlation(_));
-        (weights[*at], correlation, std::cmp::Reverse(*at))
-    });
+    // Of equal ones the first: a single match before a correlation, then by the
+    // session's order of time, source sequence and place in the record. Readers
+    // give every observation these, so arrival order does not matter.
+    let best = (0..results.len()).max_by_key(|at| (weights[*at], std::cmp::Reverse(*at)));
     if let Some(best) = best {
         results[best].level = Level::LOWEST;
     }

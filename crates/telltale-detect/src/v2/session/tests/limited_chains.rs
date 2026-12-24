@@ -3,7 +3,9 @@
 use super::super::super::DetailedEvaluationOptions;
 use super::super::super::event3::{ProjectedSource, project_event3};
 use super::*;
+use crate::process_chain::ProcessChainConfig;
 use std::collections::BTreeSet;
+use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::event::{EVIDENCE_OMITTED_FIELD, Event, Event3Record};
 
 /// Downloads a program with a tool that is not made for it.
@@ -40,6 +42,24 @@ fn run(
     detailed: bool,
     work: &EvaluationWorkBudget,
 ) -> Result<(CanonicalSourceEvaluation, ProjectedSource), ProcessingError> {
+    let rules = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+    run_with(&rules, &config(), observations, detailed, work)
+}
+
+fn config() -> ProcessChainConfig {
+    ProcessChainConfig {
+        max_correlation_risk_per_entity: 1_000,
+        ..Default::default()
+    }
+}
+
+fn run_with(
+    rules: &CompiledProcessChainRules,
+    config: &ProcessChainConfig,
+    observations: &[CanonicalObservationV2],
+    detailed: bool,
+    work: &EvaluationWorkBudget,
+) -> Result<(CanonicalSourceEvaluation, ProjectedSource), ProcessingError> {
     let instance = CorrelationId::source_reported("synthetic-source-instance").unwrap();
     let input = CanonicalSourceInput {
         client: ClientId::Claude,
@@ -47,12 +67,7 @@ fn run(
         source_instance: Some(&instance),
         observations,
     };
-    let rules = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
-    let config = crate::process_chain::ProcessChainConfig {
-        max_correlation_risk_per_entity: 1_000,
-        ..Default::default()
-    };
-    let process = Some((&rules, &config));
+    let process = Some((rules, config));
     let plan = plan(0);
     let evaluation = if detailed {
         let options = DetailedEvaluationOptions::default();
@@ -233,28 +248,39 @@ fn four_thousand_calls_do_not_hide_a_program_download() {
 fn a_call_with_hundreds_of_matches_counts_the_ones_it_does_not_show() {
     let text = "whoami; ".repeat(500);
     let observations = [call("first", 0, DOWNLOAD), call("second", 0, &text)];
-    let limiting = budget(|bounds| bounds.projection_items = 500);
-    let (evaluation, projected) = run(&observations, true, &limiting).unwrap();
-    assert!(evaluation.unevaluated().is_empty());
-    let shown = process_events(&projected);
-    let event = shown
-        .iter()
-        .find(|event| event.session_id == "second")
-        .unwrap();
-    let count = |field| {
-        event
-            .evidence
+    // Sequences read one copy of a match, a few, or more than 16 KiB of them.
+    let bundled = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+    let single = pack(&[("whoami", ("low", 20)), ("certutil", ("high", 60))], None);
+    for (rules, copies, shown_variants) in [(&single, 1, 0), (&bundled, 1, 2), (&bundled, 200, 47)]
+    {
+        let config = ProcessChainConfig {
+            max_correlations_per_rule_entity: copies,
+            ..config()
+        };
+        let limiting = budget(|bounds| bounds.projection_items = 500);
+        let (evaluation, projected) =
+            run_with(rules, &config, &observations, true, &limiting).unwrap();
+        assert!(evaluation.unevaluated().is_empty());
+        let shown = process_events(&projected);
+        let event = shown
             .iter()
-            .filter(move |item| item.field == field)
-    };
-    let variants = count("process_context_variant").count();
-    assert!((1..=64).contains(&variants), "{variants}");
-    let omitted = count(EVIDENCE_OMITTED_FIELD)
-        .map(|item| item.redacted_value.parse::<usize>().unwrap())
-        .sum::<usize>();
-    assert_eq!(1 + variants + omitted, 500);
-    assert_eq!(projected.omissions.process_events, 0);
-    assert!(shown.iter().any(|event| event.session_id == "first"));
+            .find(|event| event.session_id == "second")
+            .unwrap();
+        let count = |field| {
+            event
+                .evidence
+                .iter()
+                .filter(move |item| item.field == field)
+        };
+        let variants = count("process_context_variant").count();
+        assert_eq!(variants, shown_variants);
+        let omitted = count(EVIDENCE_OMITTED_FIELD)
+            .map(|item| item.redacted_value.parse::<usize>().unwrap())
+            .sum::<usize>();
+        assert_eq!(1 + variants + omitted, 500);
+        assert_eq!(projected.omissions.process_events, 0);
+        assert!(shown.iter().any(|event| event.session_id == "first"));
+    }
 }
 
 /// Matches held to decide the sessions have a bound of their own, and a call
@@ -273,4 +299,242 @@ fn calls_past_the_matches_a_source_holds_are_named() {
             .visibility_limits()
             .contains(&VisibilityLimit::DetectorNotEvaluated)
     );
+}
+
+/// A severity with a score of its band.
+type Importance = (&'static str, usize);
+
+/// Rules for single commands named after them, and one for `hostname` followed by
+/// `whoami` within a minute.
+fn pack(
+    commands: &[(&str, Importance)],
+    sequence: Option<Importance>,
+) -> CompiledProcessChainRules {
+    let mut pack = "version: 1
+description: synthetic
+defaults: { enabled: true, risk_entity: host, suppression_window_seconds: 60 }
+categories:
+  discovery: { detection_class: security_detection, analytic_intent: alert, investigation_fields: [], falsepositives: [] }
+rules: []
+standalone:
+"
+    .to_owned();
+    for (name, (severity, score)) in commands {
+        pack += &format!(
+            "  - {{ id: procchain.synthetic.{name}, title: {name}, category: discovery, severity: {severity}, score: {score}, confidence: high, match: command_line, patterns: ['\\b{name}\\b'], mitre: [T1082], reason: {name} }}\n"
+        );
+    }
+    if let Some((severity, score)) = sequence {
+        pack += &format!(
+            "correlations:
+  - id: procchain.correlation.synthetic
+    title: synthetic
+    category: discovery
+    severity: {severity}
+    score: {score}
+    confidence: high
+    mitre: [T1082]
+    reason: synthetic
+    window_seconds: 60
+    entity: host
+    sequence:
+      - {{ any_rule_id: [procchain.synthetic.hostname] }}
+      - {{ any_rule_id: [procchain.synthetic.whoami] }}
+"
+        );
+    }
+    telltale_rules::process_chain::load_process_chain_rules(&pack).unwrap()
+}
+
+const NOTHING: Importance = ("informational", 0);
+
+/// `hostname` then `whoami`, two equal calls of `systeminfo` at one time, and many
+/// of `ipconfig`.
+fn session_with_a_sequence(session: &str) -> Vec<CanonicalObservationV2> {
+    let first = [
+        ("cmd.exe /c hostname", "2019-01-01T00:00:00Z"),
+        ("cmd.exe /c whoami", "2019-01-01T00:00:30Z"),
+        ("systeminfo /s one", "2019-01-01T01:00:00Z"),
+        ("systeminfo /s two", "2019-01-01T01:00:00Z"),
+    ];
+    let first = first.into_iter().enumerate().map(|(place, (text, time))| {
+        let id = format!("{session}-{place}");
+        command_in(session, &id, text, Some(time), place as u64)
+    });
+    first
+        .chain((4..60).map(|place| call(session, place, "ipconfig")))
+        .collect()
+}
+
+fn rule_names(shown: &[&Event]) -> BTreeSet<String> {
+    let names = shown.iter().map(|event| {
+        let id = event.rule_ids[0].trim_start_matches("procchain.");
+        id.trim_start_matches("synthetic.").to_owned()
+    });
+    names.collect()
+}
+
+/// Limits of a source that shows `kept` results.
+fn keeping(kept: usize) -> EvaluationWorkBudget {
+    budget(|bounds| {
+        bounds.compatibility_bytes = 20_000;
+        bounds.kept_chains = kept;
+    })
+}
+
+/// Which of two equally important results a session always shows is decided by
+/// the session, not by the order its records or the sessions arrive in.
+#[test]
+fn an_exact_tie_is_decided_alike_in_every_arrival_order() {
+    let observations = ["a", "b"].map(session_with_a_sequence).concat();
+    let mut orders = vec![observations.clone(), observations.clone(), Vec::new()];
+    orders[1].reverse();
+    // Each session's records in between the other's, the later half first.
+    orders[2] = (0..60)
+        .map(|place| (place + 30) % 60)
+        .flat_map(|place| [60 + place, place].map(|index| observations[index].clone()))
+        .collect();
+    // The sequence scores 45 with its steps, and so does the single match between
+    // the two that decide it.
+    for single in [44, 45, 46] {
+        let rules = pack(
+            &[
+                ("hostname", NOTHING),
+                ("whoami", NOTHING),
+                ("systeminfo", ("medium", single)),
+                ("ipconfig", NOTHING),
+            ],
+            Some(("medium", 45)),
+        );
+        let mut first = None;
+        for observations in &orders {
+            let (_, projected) =
+                run_with(&rules, &config(), observations, false, &keeping(1)).unwrap();
+            let shown = process_events(&projected);
+            let expected = if single == 44 { 3 } else { 1 };
+            assert_eq!(rule_names(&shown).len(), expected, "{single}");
+            for session in ["a", "b"] {
+                let shown = shown.iter().filter(|event| event.session_id == session);
+                assert_eq!(shown.count(), expected, "{single}");
+            }
+            let reports = shown.into_iter().map(report).collect::<Vec<_>>();
+            // Of the two equal calls, the one first in the source.
+            assert!(single == 44 || reports.iter().all(|report| report.contains("/s one")));
+            assert_eq!(first.get_or_insert_with(|| reports.clone()), &reports);
+        }
+    }
+}
+
+/// A correlation is as important as it and its steps are together, and one past
+/// the risk cap is only as important as its steps.
+#[test]
+fn a_correlation_ranks_with_its_steps() {
+    let observations = session_with_a_sequence("a");
+    let sequence = &["correlation.synthetic", "hostname", "whoami"][..];
+    let single = &["systeminfo"][..];
+    for (step, other_step, correlation, alone, risk_cap, expected) in [
+        // The scores of the steps count,
+        (
+            ("low", 20),
+            ("low", 20),
+            ("medium", 45),
+            ("medium", 49),
+            1_000,
+            sequence,
+        ),
+        (
+            NOTHING,
+            NOTHING,
+            ("medium", 45),
+            ("medium", 49),
+            1_000,
+            single,
+        ),
+        // as does their severity.
+        (
+            ("high", 60),
+            ("low", 20),
+            ("low", 20),
+            ("high", 70),
+            1_000,
+            sequence,
+        ),
+        (
+            ("low", 20),
+            ("low", 20),
+            ("low", 20),
+            ("high", 70),
+            1_000,
+            single,
+        ),
+        (NOTHING, NOTHING, ("high", 60), ("low", 20), 1_000, sequence),
+        (NOTHING, NOTHING, ("high", 60), ("low", 20), 10, single),
+    ] {
+        let rules = pack(
+            &[
+                ("hostname", step),
+                ("whoami", other_step),
+                ("systeminfo", alone),
+                ("ipconfig", NOTHING),
+            ],
+            Some(correlation),
+        );
+        let config = ProcessChainConfig {
+            max_correlation_risk_per_entity: risk_cap,
+            ..Default::default()
+        };
+        let (_, projected) = run_with(&rules, &config, &observations, false, &keeping(1)).unwrap();
+        let shown = rule_names(&process_events(&projected));
+        let expected = expected.iter().map(|name| (*name).to_owned());
+        assert_eq!(shown, expected.collect(), "{correlation:?} {risk_cap}");
+    }
+}
+
+/// A rule that matched once is shown before the later matches of another that is
+/// as important.
+#[test]
+fn an_equal_rule_does_not_hide_a_rare_one() {
+    let mut observations = session_with_a_sequence("a");
+    observations.push(call("a", 60, "ipconfig"));
+    let rules = pack(
+        &[("systeminfo", ("low", 20)), ("ipconfig", ("low", 20))],
+        None,
+    );
+    // `ipconfig` surrounds the rare one, which the first and last places miss.
+    let mut early = call("a", 0, "ipconfig");
+    observations.retain(|o| o.sequence() != Some(0));
+    std::mem::swap(&mut observations[0], &mut early);
+    let (_, projected) = run_with(&rules, &config(), &observations, false, &keeping(3)).unwrap();
+    let shown = process_events(&projected);
+    assert!(shown.len() <= 3);
+    assert_eq!(
+        rule_names(&shown),
+        ["ipconfig".to_owned(), "systeminfo".to_owned()].into()
+    );
+}
+
+/// Starts of a sequence within one call are one result.
+#[test]
+fn a_correlation_of_the_same_calls_is_reported_once() {
+    let observations = [
+        ("hostname; hostname; hostname", "2019-01-01T00:00:00Z"),
+        ("whoami", "2019-01-01T00:00:30Z"),
+    ];
+    let observations = observations
+        .iter()
+        .enumerate()
+        .map(|(place, (text, time))| {
+            command_in("a", &format!("a-{place}"), text, Some(time), place as u64)
+        });
+    let observations = observations.collect::<Vec<_>>();
+    let rules = pack(
+        &[("hostname", NOTHING), ("whoami", NOTHING)],
+        Some(("medium", 45)),
+    );
+    let config = ProcessChainConfig {
+        max_correlations_per_rule_entity: 5,
+        ..Default::default()
+    };
+    let (_, projected) = run_with(&rules, &config, &observations, false, &budget(|_| ())).unwrap();
+    assert_eq!(process_events(&projected).len(), 3);
 }
