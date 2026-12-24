@@ -28,8 +28,8 @@
   as JSON, instead of one JSON list, so its `record_key` changes.
 - Fixed, sources: rules now read the error text of a failed Codex MCP call,
   also beside a result. A Codex MCP item with two names that are equal once
-  normalized no longer fails its session, and one whose id is a path is left
-  out alone.
+  normalized no longer fails its session, and its other arguments, such as a
+  command, are read. One whose id is a path is left out alone.
 - Fixed, detection: text in a tool result that also holds an image or another
   non-text part is now read by `tool.result` rules, from every session source
   that keeps such a result. Before, only a result made of text alone was read.

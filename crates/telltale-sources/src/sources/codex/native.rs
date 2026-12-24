@@ -564,37 +564,41 @@ fn local_shell_fields(value: &Value) -> (CodexToolFields, Option<&'static str>) 
         return (tool, Some("unknown_discriminator"));
     };
     let mut action = action.clone();
-    for value in action
-        .as_object_mut()
-        .into_iter()
-        .flat_map(|a| a.values_mut())
-    {
-        list_colliding_members(value);
-    }
+    list_colliding_members(&mut action);
     tool.name = Some("local_shell".to_owned());
     tool.arguments = Some(action);
     (tool, None)
 }
 
-/// Lists the members of every object in `value` of which two have one name
-/// once normalized, each entry with its `name` and `value`. No canonical object
-/// holds both, and leaving one out would hide it.
+/// In every object in `value`, lists members whose names are one once normalized
+/// under that name, each as an object of its own. No canonical object holds both,
+/// and leaving one out would hide it. The object's other members stay its own,
+/// and every value stays beside its name, by which a credential is redacted.
 pub(super) fn list_colliding_members(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(list_colliding_members),
         Value::Object(members) => {
             members.values_mut().for_each(list_colliding_members);
-            let mut names = std::collections::BTreeSet::new();
-            let distinct = members.keys().all(|name| name.is_ascii())
-                || members.keys().all(|name| match JsonValue::string(name) {
-                    JsonValue::String(name) => names.insert(name),
-                    _ => false,
-                });
-            if !distinct {
-                *value = std::mem::take(members)
-                    .into_iter()
-                    .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
-                    .collect();
+            if members.keys().all(|name| name.is_ascii()) {
+                return;
+            }
+            let mut named = std::collections::BTreeMap::<String, Vec<Value>>::new();
+            for (name, value) in std::mem::take(members) {
+                let name = match JsonValue::string(&name) {
+                    JsonValue::String(name) => name,
+                    _ => name,
+                };
+                named.entry(name).or_default().push(value);
+            }
+            for (name, mut values) in named {
+                let value = match values.len() {
+                    1 => values.remove(0),
+                    _ => values
+                        .into_iter()
+                        .map(|value| Value::Object([(name.clone(), value)].into_iter().collect()))
+                        .collect(),
+                };
+                members.insert(name, value);
             }
         }
         _ => {}

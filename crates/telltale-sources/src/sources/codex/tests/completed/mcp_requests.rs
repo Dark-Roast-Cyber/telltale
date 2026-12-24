@@ -557,6 +557,56 @@ fn an_item_with_colliding_names_or_a_path_for_an_id_costs_no_other_record() {
             let batch = acquire(source, &[meta(), call, item]).unwrap();
             assert_eq!(requested(&batch).len(), 1);
         }
+        // Nor do such names cost what the same arguments name beside them.
+        for key in ["command", "path", "url"] {
+            for size in [1, 1_500] {
+                let mut arguments = json!({key: "/synthetic"});
+                arguments["caf\u{e9}"] = json!("x".repeat(size));
+                arguments["cafe\u{301}"] = json!("y".repeat(size));
+                let mut item = mcp_call("srv", "read");
+                item["payload"]["item"]["arguments"] = arguments;
+                let batch = acquire(source, &[meta(), item]).unwrap();
+                assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+                let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+                    panic!("tool")
+                };
+                let Some(JsonValue::Object(held)) = tool.arguments() else {
+                    panic!("arguments stay an object")
+                };
+                assert_eq!(held[key], JsonValue::string("/synthetic"));
+                let text = tool.searchable_arguments().unwrap();
+                assert!(text.contains("/synthetic") && text.contains(&"y".repeat(size)));
+                let facets = batch.observations[0].facets();
+                assert_eq!(facets.contains_key("command.text"), key == "command");
+            }
+        }
+        // A credential's name hides each of the values given under it: `K` here
+        // is one letter with the Kelvin sign once normalized.
+        let secrets = ["Synth.val-9x", "Synth.val-8y"];
+        let named = json!({"to\u{212a}en": secrets[0], "toKen": secrets[1]});
+        let mut item = mcp_call("srv", "read");
+        let fields = &mut item["payload"]["item"];
+        fields["arguments"] = named.clone();
+        fields["result"]["content"] = json!([]);
+        fields["result"]["structuredContent"] = named;
+        let batch = acquire(source, &[meta(), item]).unwrap();
+        assert_eq!(batch.observations.len(), 2);
+        for observation in &batch.observations {
+            let ObservationBody::Tool(tool) = observation.body() else {
+                panic!("tool")
+            };
+            let held = tool.result().or(tool.arguments()).unwrap();
+            let held = telltale_schema::observation::canonical_identity_json(held).unwrap();
+            let held = String::from_utf8(held).unwrap();
+            for text in [Some(&*held), tool.searchable_arguments()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(secrets.iter().all(|secret| text.contains(secret)), "{text}");
+                let (redacted, _) = telltale_schema::event::redact_multiline_full(text);
+                assert!(!redacted.contains("Synth.val"), "{redacted}");
+            }
+        }
         let mut item = mcp_call("srv", "read");
         item["payload"]["item"]["id"] = json!("a/b");
         let call = named_call(Some("mcp__srv"), "read", "{}");
