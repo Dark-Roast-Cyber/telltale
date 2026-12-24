@@ -29,7 +29,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
 /// Versions what the action view reads, the shared transfer reading included.
-const NATIVE_ACTION_PROFILE_VERSION: u32 = 20;
+const NATIVE_ACTION_PROFILE_VERSION: u32 = 21;
 pub const REPLAY_ALGORITHM_VERSION: u32 = 1;
 /// Canonical action-only content; the frozen Event3 modifier remains unchanged.
 pub const DEFAULT_ACTION_DOWNLOAD_LINK_SCORE: u64 = 50;
@@ -778,6 +778,7 @@ pub(crate) struct ActionRules {
 }
 
 mod downloads;
+mod run_forms;
 mod selection;
 
 const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
@@ -2721,12 +2722,8 @@ pub(super) fn download_runs(
         else {
             continue;
         };
-        for (artifact, stage) in downloaded_artifacts(&view.commands, budget)? {
-            if artifact != "-" {
-                downloads.add(artifact, time, index, stage);
-            }
-        }
-        if let Some(executed) = downloads.executed(&view.commands, index, time, budget)? {
+        let found = downloads.read(&view, (index, time), true, budget)?;
+        if let Some(executed) = downloads.executed(&found, (index, time), budget)? {
             downloads.take(&executed);
             if !piped {
                 runs.push(vec![executed.observation, index]);
@@ -3312,17 +3309,11 @@ impl<'a> ActionEvaluator<'a> {
             if let Some(time) =
                 time.filter(|_| observation.session_id().is_some() && !view.commands.is_empty())
             {
-                if ids.contains("network.download") {
-                    for (artifact, stage) in downloaded_artifacts(&view.commands, budget)? {
-                        // Two readings of one stage are one download.
-                        if artifact != "-" && !downloads.just_added(&artifact, index) {
-                            downloads.add(artifact, time, index, stage);
-                        }
-                    }
-                }
+                let fetches = ids.contains("network.download");
+                let runs = downloads.read(view, (index, time), fetches, budget)?;
                 if let Some(modifier) = modifiers.artifact {
-                    let linked = downloads.executed(&view.commands, index, time, budget)?;
-                    let pipe = if ids.contains("network.download") {
+                    let linked = downloads.executed(&runs, (index, time), budget)?;
+                    let pipe = if fetches {
                         piped_execution(view, budget)?
                     } else {
                         None
@@ -3893,8 +3884,132 @@ fn safe_session_id(text: &str, budget: &mut RetentionBudget) -> Result<String, P
     Ok(terminal_session_id(text))
 }
 
+/// How many of the files a `tee` writes are read.
+const MAX_TEE_FILES: usize = 8;
+
+/// The file a stage saves a download to.
+#[derive(Default)]
+struct SavedFile {
+    /// Its name where one plain option gives it.
+    plain: Option<String>,
+    /// Every name read for it, in whatever way.
+    names: Vec<String>,
+    /// The directory an option of its own names for it.
+    below: Option<String>,
+}
+
+/// The files the call saves a download to, by stage: by its client, or by `tee`
+/// after it.
+fn saved_files(
+    view: &ActionView,
+    budget: &mut RetentionBudget,
+) -> Result<BTreeMap<usize, SavedFile>, ProcessingError> {
+    let mut saved = BTreeMap::<usize, SavedFile>::new();
+    for (name, stage) in downloaded_artifacts(&view.commands, false, budget)? {
+        if !matches!(name.as_str(), "-" | "/dev/null") {
+            saved.entry(stage).or_default().plain = Some(name);
+        }
+    }
+    let tee = |tokens: &[String]| {
+        program(tokens).is_some_and(|word| super::http::client_name(word) == "tee")
+    };
+    let mut tees = false;
+    for (stage, tokens) in view.commands.iter().enumerate() {
+        tees |= tee(tokens);
+        let elsewhere = super::http::downloads_elsewhere(tokens);
+        let Some(tokens) = download_command(tokens, budget)?.filter(|_| !elsewhere) else {
+            continue;
+        };
+        if let [(name, _)] = &downloaded_artifacts(&[plainer(tokens)], true, budget)?[..] {
+            let save = saved.entry(stage).or_default();
+            save.names.push(name.clone());
+            save.below = download_directory(tokens);
+        }
+    }
+    if tees {
+        let prints = |stage, budget: &mut _| prints_download(view, stage, budget);
+        for (_, stage) in piped_code(view, false, budget, prints, tee)? {
+            let words = view.commands[stage].iter();
+            let words = words.skip_while(|word| !tee(std::slice::from_ref(word)));
+            let words = words.skip(1).take_while(|word| !word.contains('>'));
+            let files = words
+                .filter(|word| !word.starts_with('-'))
+                .take(MAX_TEE_FILES);
+            saved.entry(stage).or_default().names.extend(files.cloned());
+        }
+    }
+    Ok(saved)
+}
+
+/// The directory curl or wget is told to save in.
+fn download_directory(tokens: &[String]) -> Option<String> {
+    let (option, short) = match super::http::client_name(&tokens[0]).as_str() {
+        "curl" => ("--output-dir", "--output-dir"),
+        "wget" => ("--directory-prefix", "-P"),
+        _ => return None,
+    };
+    let mut words = tokens.iter();
+    let word = words.find(|word| word.starts_with(option) || *word == short)?;
+    match word.strip_prefix(option) {
+        Some(value) if !value.is_empty() => Some(value.trim_start_matches('=').to_owned()),
+        _ => words.next().cloned(),
+    }
+}
+
+/// Whether the stage passes a download on to what reads its output.
+fn prints_download(
+    view: &ActionView,
+    stage: usize,
+    budget: &mut RetentionBudget,
+) -> Result<bool, ProcessingError> {
+    let tokens = tokenize(&view.text("command")[view.stage_spans[stage].clone()]);
+    let tokens = joined_script(&tokens).unwrap_or(&tokens);
+    Ok(is_download(tokens, budget)? && download_stdout(tokens, budget)?)
+}
+
+/// A download command without what hides the file it saves: a directory, error
+/// output, output that is thrown away, and curl's options in one word (`-fsSLO` is `-O`).
+fn plainer(tokens: &[String]) -> Vec<String> {
+    let curl = super::http::client_name(&tokens[0]) == "curl";
+    let mut plain = Vec::with_capacity(tokens.len());
+    let mut words = tokens.iter().peekable();
+    while let Some(word) = words.next() {
+        if curl && word.starts_with("--output-dir") {
+            words.next_if(|_| word == "--output-dir");
+            continue;
+        }
+        let operator = word.trim_start_matches(['1', '2', '&']);
+        if let Some(to) = operator.strip_prefix('>') {
+            let to = to.trim_start_matches('>');
+            let next = if to.is_empty() { words.next() } else { None };
+            let to = next.map_or(to, String::as_str);
+            if !(word.starts_with('2') || to.starts_with('&') || to == "/dev/null") {
+                plain.push(word.clone());
+                plain.extend(next.cloned());
+            }
+            continue;
+        }
+        let cluster = word.strip_prefix('-').filter(|_| curl && word.len() > 2);
+        let Some(cluster) = cluster.filter(|cluster| !cluster.starts_with('-')) else {
+            plain.push(word.clone());
+            continue;
+        };
+        // The first option that takes a value ends a cluster.
+        let at = cluster.find(|option| "oOAbcCdDeEFHKmPQrtTuUwxXyYz".contains(option));
+        plain.push(match at.map(|at| cluster[at..].split_at(1)) {
+            Some(("O", _)) => "-O".to_owned(),
+            Some(("o", file)) => format!("-o{file}"),
+            _ => "-s".to_owned(),
+        });
+    }
+    plain
+}
+
+/// The file each stage saves a download to, `-` for standard output. A name that
+/// is not known is left out, one with `variables` in it unless they are asked for.
 fn downloaded_artifacts(
     commands: &[Vec<String>],
+    variables: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<(String, usize)>, ProcessingError> {
     let mut artifacts = Vec::new();
@@ -4011,7 +4126,8 @@ fn downloaded_artifacts(
                 artifact = remote_basename(t);
             }
             artifact
-                .filter(|s| !s.contains(['$', '`', '*', '%', '(', ')']) && !s.is_empty())
+                .filter(|s| !s.contains(['`', '*', '%', '(', ')']) && !s.is_empty())
+                .filter(|s| variables || !s.contains('$'))
                 .map(|s| (s.trim_start_matches("./").to_owned(), index))
         })();
         if let Some(artifact) = artifact {
@@ -4050,23 +4166,67 @@ fn piped_execution(
     view: &ActionView,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
+    let prints = |stage, budget: &mut _| prints_download(view, stage, budget);
+    let fed = piped_code(view, true, budget, prints, runs_input)?;
+    if let Some((from, to)) = fed.first() {
+        return Ok(Some(
+            view.stage_spans[*from].start..view.stage_spans[*to].end,
+        ));
+    }
+    inline_execution(view, budget)
+}
+
+/// The stages that print a file into something that runs it, each with the stage
+/// that does: `cat FILE | bash`, `bash -c "$(cat FILE)"`, `bash <(cat FILE)`.
+fn fed_files(
+    view: &ActionView,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
+    let prints = |tokens: &[String]| !run_forms::printed_files(tokens).is_empty();
+    if !view.commands.iter().any(|tokens| prints(tokens)) {
+        return Ok(Vec::new());
+    }
+    let prints = |stage: usize, _: &mut RetentionBudget| Ok(prints(&view.commands[stage]));
+    let mut fed = piped_code(view, false, budget, prints, runs_input)?;
+    fed.extend(inlined_code(view, false, budget, prints)?);
+    Ok(fed)
+}
+
+/// Whether a stage runs what a pipe brings it, by any interpreter and past its
+/// options.
+fn runs_input(tokens: &[String]) -> bool {
+    let place = interpreter_place(tokens, run_forms::runs_code);
+    consumes_stdin_code(tokens)
+        || place.is_some_and(|(name, args)| run_forms::code(&name, args).input)
+}
+
+/// The stages `feeds` accepts whose output a pipe carries to a program that `takes`
+/// it, each with that program's stage; or the `first` alone.
+fn piped_code(
+    view: &ActionView,
+    first: bool,
+    budget: &mut RetentionBudget,
+    mut feeds: impl FnMut(usize, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+    takes: impl Fn(&[String]) -> bool,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
     let command = view.text("command");
     budget.charge(command.len())?;
     let spans = &view.stage_spans;
+    let mut found = Vec::new();
     // A stage ends after the commands it holds, so a pipe follows what ends last.
-    let mut by_end = spans.iter().collect::<Vec<_>>();
-    by_end.sort_by_key(|span| span.end);
-    by_end.dedup();
+    let mut by_end = spans.iter().enumerate().collect::<Vec<_>>();
+    by_end.sort_by_key(|(_, span)| span.end);
+    by_end.dedup_by_key(|(_, span)| (span.start, span.end));
     for pipes in &view.pipes {
-        // A walk that finds no shell says the same for each download it passed.
+        // A walk that finds no shell says the same for each stage it passed.
         let mut walked = 0;
         let mut judged = None;
         for (index, pipe) in pipes.iter().enumerate() {
             if index < walked {
                 continue;
             }
-            let ended = by_end.partition_point(|span| span.end <= *pipe);
-            let Some(last) = ended.checked_sub(1).map(|at| by_end[at]) else {
+            let ended = by_end.partition_point(|(_, span)| span.end <= *pipe);
+            let Some((_, last)) = ended.checked_sub(1).map(|at| by_end[at]) else {
                 continue;
             };
             // Pipes with nothing between them follow the same stage.
@@ -4074,33 +4234,39 @@ fn piped_execution(
                 continue;
             }
             // Readings that split `2>&1` differently still end in the same place.
-            let mut download = None;
-            for left in by_end[..ended]
+            let mut from = None;
+            for (stage, left) in by_end[..ended]
                 .iter()
                 .rev()
-                .take_while(|span| span.end == last.end)
+                .take_while(|(_, span)| span.end == last.end)
             {
                 budget.charge(left.len())?;
-                let tokens = tokenize(&command[(*left).clone()]);
-                let tokens = joined_script(&tokens).unwrap_or(&tokens);
-                if is_download(tokens, budget)? && download_stdout(tokens, budget)? {
-                    download = Some(*left);
+                if feeds(*stage, budget)? {
+                    from = Some(*stage);
                     break;
                 }
             }
-            let Some(left) = download else {
+            let Some(from) = from else {
                 continue;
             };
             // What a pipeline carries reaches each command in turn, up to the
             // first thing between two of them that is not a pipe.
             let mut after = *pipe;
             walked = index + 1;
-            while let Some(right) = spans.get(spans.partition_point(|span| span.start <= after)) {
+            loop {
+                let to = spans.partition_point(|span| span.start <= after);
+                let Some(right) = spans.get(to) else {
+                    break;
+                };
                 budget.charge(right.len())?;
                 let tokens = tokenize(&command[right.clone()]);
                 charge_tokens(&tokens, budget)?;
-                if consumes_stdin_code(&tokens) {
-                    return Ok(Some(left.start..right.end));
+                if takes(&tokens) {
+                    found.push((from, to));
+                    if first {
+                        return Ok(found);
+                    }
+                    break;
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {
                     command
@@ -4114,8 +4280,9 @@ fn piped_execution(
             }
         }
     }
-    inline_execution(view, budget)
+    Ok(found)
 }
+
 /// The byte range of a command that runs, as code, what a download inside one
 /// of its words prints: `bash <(curl …)`, `source <(…)`, `eval "$(…)"`,
 /// `sh -c "$(…)"` or `iex (iwr …)`; or of a local Python one-liner that runs a
@@ -4128,43 +4295,76 @@ fn inline_execution(
         if fetches_code(tokens, budget)?.is_some_and(|fetch| !fetch.elsewhere) {
             return Ok(Some(outer.clone()));
         }
+    }
+    let fed = inlined_code(view, true, budget, |stage, budget| {
+        let tokens = &view.commands[stage];
+        Ok(is_download(tokens, budget)? && download_stdout(tokens, budget)?)
+    })?;
+    Ok(fed.first().map(|(_, to)| view.stage_spans[*to].clone()))
+}
+
+/// The stages `feeds` accepts whose output the command around them runs as its
+/// code, each with that command's stage; or the `first` alone.
+fn inlined_code(
+    view: &ActionView,
+    first: bool,
+    budget: &mut RetentionBudget,
+    mut feeds: impl FnMut(usize, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
+    let mut found = Vec::new();
+    for (to, (outer, tokens)) in view.stage_spans.iter().zip(&view.commands).enumerate() {
         let Some(program) = inline_code(tokens) else {
             continue;
         };
-        for (inner, inner_tokens) in view.stage_spans.iter().zip(&view.commands) {
-            if inner.start > outer.start
-                && inner.end <= outer.end
+        let within = view
+            .stage_spans
+            .partition_point(|span| span.start <= outer.start);
+        for from in within..view.commands.len() {
+            let (inner, inner_tokens) = (&view.stage_spans[from], &view.commands[from]);
+            if inner.start >= outer.end {
+                break;
+            }
+            if inner.end <= outer.end
                 && inner_tokens.first().is_some_and(|word| word == program)
-                && is_download(inner_tokens, budget)?
-                && download_stdout(inner_tokens, budget)?
+                && feeds(from, budget)?
             {
-                return Ok(Some(outer.clone()));
+                found.push((from, to));
+                if first {
+                    return Ok(found);
+                }
             }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 /// The program of the substitution that a command runs as its code: the script
 /// operand of a shell or `source`, the script after a shell's `-c`, or what
 /// `eval` or `iex` evaluates.
 fn inline_code(tokens: &[String]) -> Option<&str> {
-    let args = tokens.get(1..)?;
-    let (word, openers): (&String, &[&str]) =
-        match super::http::client_name(tokens.first()?).as_str() {
-            "source" | "." => (args.first()?, &["<("]),
-            "eval" => (args.first()?, &["$(", "`"]),
-            "iex" | "invoke-expression" => (args.first()?, &["(", "$("]),
-            shell if super::shell_text::SHELLS.contains(&shell) => {
-                match args
-                    .iter()
-                    .position(|word| super::shell_text::script_flag(word))
-                {
-                    Some(flag) => (args.get(flag + 1)?, &["$(", "`"]),
-                    None => (args.iter().find(|word| !word.starts_with('-'))?, &["<("]),
+    let word = program(tokens)?;
+    let at = tokens.iter().position(|token| std::ptr::eq(token, word))?;
+    let args = &tokens[at + 1..];
+    let (word, openers): (&str, &[&str]) = match super::http::client_name(word).as_str() {
+        "source" | "." => (args.first()?, &["<("]),
+        "eval" => (args.first()?, &["$(", "`"]),
+        "iex" | "invoke-expression" => (args.first()?, &["(", "$("]),
+        shell if super::shell_text::SHELLS.contains(&shell) => {
+            match args
+                .iter()
+                .position(|word| super::shell_text::script_flag(word))
+            {
+                Some(flag) => (args.get(flag + 1)?, &["$(", "`"]),
+                None => {
+                    let first = args.iter().find(|word| !word.starts_with('-'));
+                    let mut words = first.map(String::as_str).into_iter();
+                    let files = run_forms::code(shell, args).files;
+                    let substituted = |word: &&str| word.starts_with("<(");
+                    (words.by_ref().chain(files).find(substituted)?, &["<("])
                 }
             }
-            _ => return None,
-        };
+        }
+        other => (*run_forms::code(other, args).files.first()?, &["<("]),
+    };
     openers
         .iter()
         .find_map(|opener| word.strip_prefix(opener))
@@ -4177,7 +4377,7 @@ fn download_stdout(
     let Some(tokens) = download_command(tokens, budget)? else {
         return Ok(false);
     };
-    let artifacts = downloaded_artifacts(&[tokens.to_vec()], budget)?;
+    let artifacts = downloaded_artifacts(&[tokens.to_vec()], false, budget)?;
     if artifacts.iter().any(|(path, _)| path == "-") {
         return Ok(true);
     }
@@ -4205,44 +4405,18 @@ fn download_stdout(
                     && token[1..].contains(['o', 'O', 'I']))
         }))
 }
+/// The plain ways to give an interpreter its code on standard input.
 pub(super) fn consumes_stdin_code(tokens: &[String]) -> bool {
-    let name = |token: &String| command_word(std::slice::from_ref(token)).to_ascii_lowercase();
-    let Some(first) = tokens.first() else {
+    let known = |name: &str| {
+        matches!(
+            name,
+            "bash" | "sh" | "zsh" | "python" | "python3" | "node" | "perl" | "ruby"
+        )
+    };
+    let Some((name, args)) = interpreter_place(tokens, known) else {
         return false;
     };
-    // A wrapper's options can take values, so any later word may be the program,
-    // until one that reads data: `sudo tee /usr/local/bin/node` writes that file.
-    // `xargs` hands its input over as arguments, which no program reads as code.
-    let at = if command_effect::local_wrapper(first) && super::http::client_name(first) != "xargs" {
-        let runs_code = |token: &&String| {
-            matches!(
-                name(token).as_str(),
-                "bash"
-                    | "sh"
-                    | "zsh"
-                    | "python"
-                    | "python3"
-                    | "node"
-                    | "perl"
-                    | "ruby"
-                    | "iex"
-                    | "invoke-expression"
-                    | "powershell"
-                    | "pwsh"
-            )
-        };
-        tokens
-            .iter()
-            .take_while(|token| runs_code(token) || !super::shell_text::reads_data(&name(token)))
-            .position(|token| runs_code(&token))
-    } else {
-        Some(0)
-    };
-    let Some(at) = at else {
-        return false;
-    };
-    let args = &tokens[at + 1..];
-    match name(&tokens[at]).as_str() {
+    match name.as_str() {
         "bash" | "sh" | "zsh" => {
             args.is_empty()
                 || args == ["-"]
@@ -4256,6 +4430,36 @@ pub(super) fn consumes_stdin_code(tokens: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// The interpreter a stage starts, one that is `known` or PowerShell's, and its
+/// arguments.
+fn interpreter_place(
+    tokens: &[String],
+    known: impl Fn(&str) -> bool,
+) -> Option<(String, &[String])> {
+    let name = |token: &String| command_word(std::slice::from_ref(token)).to_ascii_lowercase();
+    let first = tokens.first()?;
+    // A wrapper's options can take values, so any later word may be the program,
+    // until one that reads data: `sudo tee /usr/local/bin/node` writes that file.
+    // `xargs` hands its input over as arguments, which no program reads as code.
+    let at = if command_effect::local_wrapper(first) && super::http::client_name(first) != "xargs" {
+        let runs_code = |token: &&String| {
+            let name = name(token);
+            known(&name)
+                || matches!(
+                    name.as_str(),
+                    "iex" | "invoke-expression" | "powershell" | "pwsh"
+                )
+        };
+        tokens
+            .iter()
+            .take_while(|token| runs_code(token) || !super::shell_text::reads_data(&name(token)))
+            .position(|token| runs_code(&token))?
+    } else {
+        0
+    };
+    Some((name(&tokens[at]), &tokens[at + 1..]))
 }
 
 fn replay(

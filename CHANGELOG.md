@@ -6,6 +6,21 @@
 
 ## Unreleased
 
+- Fixed, detection: `chain.download_then_execute` now links a download run in more
+  ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
+  an interpreter's full path or with options, by `source` or `.`, after
+  `cd /tmp && ./i.sh`, under another spelling of its path, or fed to a shell
+  (`cat i.sh | bash`). It is also known when `tee`, `curl -fsSLO`,
+  `curl --output-dir` or `wget -P` saved it, and when the download also redirects its
+  errors (`curl -o i.sh … 2>&1`). Before, only `bash FILE` and the file by its path
+  linked. A download piped into `dash`, `bash -x` or `python3 -u`, or run by
+  `sudo bash -c "$(curl …)"`, links too. Such sessions go from 35 to 70. Hooks in
+  enforce mode now ask about these commands, or deny them where the harness cannot
+  ask, as they did for `curl … | bash`. Links found before are still found, except to
+  `/dev/null`.
+  **The native action profile is 21**, so every `semantic_identity` changes once
+  (replay identities do not); rebaseline as after a rule change. See
+  [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
 - Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
   built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
   unchanged. See the

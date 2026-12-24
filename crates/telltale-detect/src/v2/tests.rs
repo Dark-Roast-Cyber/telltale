@@ -482,7 +482,7 @@ mod declared_role;
 
 pub(super) mod declared_role_selector;
 
-mod download_link;
+pub(in crate::v2) mod download_link;
 
 #[cfg(test)]
 mod process_chain_contract;
