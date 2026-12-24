@@ -117,6 +117,27 @@ pub(crate) struct ProcessProjection {
 }
 
 impl ProcessProjection {
+    /// The text it holds, about.
+    pub(crate) fn text_bytes(&self) -> usize {
+        let process = &self.process;
+        let texts = [
+            &process.source_process_path,
+            &process.source_process_command_line,
+            &process.target_process_path,
+            &process.target_process_command_line,
+            &process.parent_process_path,
+        ];
+        let texts = texts.into_iter().flatten().map(String::len);
+        self.reason.len() + texts.sum::<usize>()
+    }
+
+    /// Puts its observation at another place of the session.
+    pub(crate) fn move_to(&mut self, occurrence: usize) {
+        for (_, place) in &mut self.occurrences {
+            *place = occurrence;
+        }
+    }
+
     pub(crate) fn atomic(
         input: &ProcessObservation,
         detection: &ProcessChainDetection,

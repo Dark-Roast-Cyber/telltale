@@ -186,7 +186,7 @@ pub(crate) fn each_jsonl_value(
             open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
             max_bytes,
         ),
-        SourceAccess::Resolved => (
+        SourceAccess::Resolved | SourceAccess::Large => (
             open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
             PRODUCTION_SOURCE_BYTES,
         ),
@@ -197,6 +197,8 @@ pub(crate) fn each_jsonl_value(
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const PRODUCTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
+/// What is read at most of a source over [`PRODUCTION_SOURCE_BYTES`].
+pub(crate) const LARGE_SOURCE_BYTES: usize = 1024 * 1024 * 1024;
 /// The line buffer kept from one line to the next.
 const KEPT_LINE_BYTES: usize = 1024 * 1024;
 /// The native unit floor; JSONL session sources scale it by bytes read.
@@ -276,6 +278,113 @@ fn decode_production_record(
         .filter(|count| *count <= units)
         .ok_or_else(limit_error)?;
     Ok(Some(serde_json::from_str(line)?))
+}
+
+/// How the read of a large source ended.
+pub(crate) struct LargeRead {
+    pub(crate) bytes: usize,
+    /// Why the source was not read to its end.
+    pub(crate) cut: Option<Cut>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Cut {
+    /// It holds more bytes or records than are read.
+    Ceiling,
+    /// Reading it failed.
+    Interrupted,
+}
+
+/// Reads a source over [`PRODUCTION_SOURCE_BYTES`] as far as possible. Passes on
+/// the object each line holds, or `None` for a line that holds none or is over
+/// the record limit. The source is closed when this returns.
+pub(crate) fn each_large_jsonl_value(
+    source: &Source,
+    visit: impl FnMut(Option<Value>),
+) -> Result<LargeRead, SourceReadError> {
+    let file = open_resolved(&source.path).map_err(SourceReadError::Bounded)?;
+    let length = file.metadata()?.len();
+    let scale = SourceScale::for_source_bytes(usize::try_from(length).unwrap_or(usize::MAX));
+    let units = scale.apply(PRODUCTION_NATIVE_UNITS);
+    Ok(read_large_jsonl(file, LARGE_SOURCE_BYTES, units, visit))
+}
+
+fn read_large_jsonl(
+    mut reader: impl Read,
+    source_bytes: usize,
+    units: usize,
+    mut visit: impl FnMut(Option<Value>),
+) -> LargeRead {
+    let mut chunk = [0u8; 64 * 1024];
+    let mut record = Vec::new();
+    let mut bytes = 0;
+    let mut count = 0;
+    // Whether the open line is over the limit, and only its end is looked for.
+    let mut too_long = false;
+    // Gives whether the source may hold another record.
+    let mut line = |record: &[u8], too_long: bool| {
+        if !too_long && record.iter().all(u8::is_ascii_whitespace) {
+            return true;
+        }
+        if count == units {
+            return false;
+        }
+        count += 1;
+        let value = if too_long {
+            None
+        } else {
+            serde_json::from_slice::<Value>(record).ok()
+        };
+        visit(value.filter(Value::is_object));
+        true
+    };
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            // A part of a line says nothing.
+            Err(_) => {
+                return LargeRead {
+                    bytes,
+                    cut: Some(Cut::Interrupted),
+                };
+            }
+        };
+        if read == 0 {
+            let whole = line(&record, too_long);
+            return LargeRead {
+                bytes,
+                cut: (!whole).then_some(Cut::Ceiling),
+            };
+        }
+        let room = source_bytes - bytes;
+        for part in chunk[..read.min(room)].split_inclusive(|byte| *byte == b'\n') {
+            too_long |= record.len() + part.len() > PRODUCTION_RECORD_BYTES;
+            if too_long {
+                record.clear();
+            } else {
+                record.extend_from_slice(part);
+            }
+            if part.last() == Some(&b'\n') {
+                if !line(&record, too_long) {
+                    return LargeRead {
+                        bytes,
+                        cut: Some(Cut::Ceiling),
+                    };
+                }
+                too_long = false;
+                record.clear();
+                record.shrink_to(KEPT_LINE_BYTES);
+            }
+        }
+        bytes += read.min(room);
+        if read > room {
+            return LargeRead {
+                bytes,
+                cut: Some(Cut::Ceiling),
+            };
+        }
+    }
 }
 
 // Validate the opened object, not a pathname precheck. Nonblocking open avoids

@@ -97,6 +97,8 @@ impl RecordReader for EnvelopeReader<'_> {
 
     fn read(&mut self, value: &Value) -> Result<EnvelopeRecord, SourceReadError> {
         let (adapter, source) = (self.adapter, self.source);
+        let source_sequence = self.source_sequence;
+        self.source_sequence += 1;
         if !value.is_object() {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -145,7 +147,7 @@ impl RecordReader for EnvelopeReader<'_> {
                     },
                 )
             }),
-            source_sequence: self.source_sequence,
+            source_sequence,
             native_id: message_native_id(value, discriminator.as_deref()),
             kind,
             session_id,
@@ -164,7 +166,6 @@ impl RecordReader for EnvelopeReader<'_> {
             tool_calls,
             tool,
         };
-        self.source_sequence += 1;
         Ok(native)
     }
 

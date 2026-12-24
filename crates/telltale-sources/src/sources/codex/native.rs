@@ -625,6 +625,11 @@ impl Ordinals {
                 inherited,
                 expected,
             } => {
+                if !value.is_object() {
+                    // Its line is the one of the next ordinal all the same.
+                    *expected = expected.and_then(|ordinal| ordinal.checked_add(1));
+                    return Err(missing);
+                }
                 let ordinal = value
                     .get("ordinal")
                     .and_then(Value::as_u64)

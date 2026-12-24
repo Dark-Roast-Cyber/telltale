@@ -203,6 +203,33 @@ impl EvaluationWorkBudget {
         RetentionBudget::within_bounds(self.used.clone(), self.bounds()).charge(bytes)
     }
 
+    /// The same allowance, scan control included.
+    pub(super) fn share(&self) -> Self {
+        Self {
+            probe: self.probe.clone(),
+            fails_out_of_work: self.fails_out_of_work,
+            ..self.without_control()
+        }
+    }
+
+    /// What evaluating the source of this name and instance may retain.
+    pub(super) fn retention(
+        &self,
+        tokenized: bool,
+        source_id: &str,
+        instance: Option<&CorrelationId>,
+    ) -> Result<RetentionBudget, ProcessingError> {
+        let mut budget = RetentionBudget::within_bounds(self.used.clone(), self.bounds())
+            .limiting(self.limits_output);
+        budget.accounts = self.shows_what_it_scored();
+        budget.tokenized = tokenized;
+        budget.retain_text(source_id)?;
+        if let Some(instance) = instance {
+            budget.retain_text(instance.value())?;
+        }
+        Ok(budget)
+    }
+
     #[cfg(test)]
     pub(crate) fn with_used_bytes(bytes: usize) -> Self {
         Self {
@@ -316,6 +343,16 @@ impl RetentionBudget {
         self.limiting = limiting;
         self.accounts = limiting;
         self
+    }
+
+    /// Lets scan control stop what is charged from here on, or no more of it.
+    pub(super) fn control(&mut self, work: Option<&EvaluationWorkBudget>) {
+        self.probe = work.map(|work| work.probe.clone()).unwrap_or_default();
+    }
+
+    /// The stop scan control asks for now, or one it asked for before.
+    pub(super) fn check_stop(&self) -> Option<ScanStop> {
+        self.probe.check()
     }
 
     pub(crate) fn limits_output(&self) -> bool {
@@ -946,6 +983,20 @@ struct SessionOutcome<'a> {
     unevaluated: Vec<&'a CanonicalObservationV2>,
 }
 
+/// The adapter every observation of the source names.
+pub(super) fn adapter_type(
+    client: ClientId,
+    source_id: &str,
+) -> Result<&'static str, ProcessingError> {
+    match NativeSource::lookup(client, source_id) {
+        Some(source) => Ok(source.adapter_type()),
+        // A client's hook journal: host-fed, never discovered.
+        #[cfg(feature = "hook-journal")]
+        None if client.owns_hook_journal(source_id) => Ok(ClientId::HOOK_JOURNAL_ADAPTER_TYPE),
+        None => Err(ProcessingError::InvalidSource),
+    }
+}
+
 /// How a session was read, as far as its limits depend on it.
 pub(super) struct SessionRead {
     pub(super) verified: bool,
@@ -1027,6 +1078,29 @@ impl<K: Copy + Ord> SessionSummary<K> {
         Ok(())
     }
 
+    /// The limits that apply to the session, some of whose observations a rule may
+    /// not have evaluated.
+    pub(super) fn limits(&self, read: SessionRead, not_evaluated: bool) -> Vec<VisibilityLimit> {
+        [
+            (!read.verified, VisibilityLimit::UnverifiedSourceInstance),
+            (
+                self.session_id.is_none(),
+                VisibilityLimit::MissingSessionIdentity,
+            ),
+            (
+                read.unevaluated || not_evaluated,
+                VisibilityLimit::DetectorNotEvaluated,
+            ),
+            (
+                read.process && self.process_unavailable,
+                VisibilityLimit::ProcessCapabilityUnavailable,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(applies, limit)| applies.then_some(limit))
+        .collect()
+    }
+
     /// The session's evaluation, with the limits that apply to it.
     pub(super) fn finish(
         self,
@@ -1036,29 +1110,11 @@ impl<K: Copy + Ord> SessionSummary<K> {
         action_findings: Vec<super::ActionFinding>,
         budget: &mut RetentionBudget,
     ) -> Result<(CanonicalSessionEvaluation, Vec<VisibilityLimit>), ProcessingError> {
-        let limits = [
-            (!read.verified, VisibilityLimit::UnverifiedSourceInstance),
-            (
-                self.session_id.is_none(),
-                VisibilityLimit::MissingSessionIdentity,
-            ),
-            (
-                read.unevaluated
-                    || rules
-                        .detectors()
-                        .iter()
-                        .any(|d| d.not_evaluated_count() != 0),
-                VisibilityLimit::DetectorNotEvaluated,
-            ),
-            (
-                read.process && self.process_unavailable,
-                VisibilityLimit::ProcessCapabilityUnavailable,
-            ),
-        ];
-        let limits = limits
-            .into_iter()
-            .filter_map(|(applies, limit)| applies.then_some(limit))
-            .collect::<Vec<_>>();
+        let not_evaluated = rules
+            .detectors()
+            .iter()
+            .any(|d| d.not_evaluated_count() != 0);
+        let limits = self.limits(read, not_evaluated);
         for name in &self.tools {
             budget.retain_text(name)?;
         }
@@ -1106,15 +1162,7 @@ fn evaluate_source_inner<'a>(
     if input.observations.len() > bounds.observations {
         return Err(ProcessingError::Bounds);
     }
-    let adapter_type = match NativeSource::lookup(input.client, input.source_id) {
-        Some(source) => source.adapter_type(),
-        // A client's hook journal: host-fed, never discovered.
-        #[cfg(feature = "hook-journal")]
-        None if input.client.owns_hook_journal(input.source_id) => {
-            ClientId::HOOK_JOURNAL_ADAPTER_TYPE
-        }
-        None => return Err(ProcessingError::InvalidSource),
-    };
+    let adapter_type = adapter_type(input.client, input.source_id)?;
     if let Some(instance) = input.source_instance {
         RetentionBudget::validate_text(instance.value())?;
     }
@@ -1140,21 +1188,14 @@ fn evaluate_source_inner<'a>(
     let tokens = tokens
         .map(|tokens| super::tokenization::SourceTokens::new(tokens, input.observations))
         .transpose()?;
-    let mut budget =
-        RetentionBudget::within_bounds(work.used.clone(), bounds).limiting(work.limits_output);
-    budget.accounts = work.shows_what_it_scored();
-    budget.tokenized = tokens.is_some();
-    budget.retain_text(input.source_id)?;
-    if let Some(instance) = input.source_instance {
-        budget.retain_text(instance.value())?;
-    }
+    let mut budget = work.retention(tokens.is_some(), input.source_id, input.source_instance)?;
     let actions = detailed
         .map(|options| {
             super::actions::ActionEvaluator::new(
                 rules.action_export(),
                 &rules.action_rules,
                 options,
-                tokens.as_ref(),
+                tokens.as_ref().map(|tokens| tokens.identity()),
             )
         })
         .transpose()?;
@@ -1245,12 +1286,12 @@ fn evaluate_source_inner<'a>(
     let mut replay_counts = BTreeMap::new();
     let mut interruption = None;
     // Control applies from here, so a stop never fails the source-wide charges above.
-    budget.probe = work.probe.clone();
+    budget.control(Some(work));
     let groups = group_sessions(input.observations, input.source_instance.is_some());
     let mut evaluated_actions = Vec::new();
     let mut unevaluated = Vec::new();
     for observations in &groups {
-        if let Some(stop) = budget.probe.check() {
+        if let Some(stop) = budget.check_stop() {
             interruption = Some(stop);
             break;
         }
@@ -1279,7 +1320,7 @@ fn evaluate_source_inner<'a>(
         outcome.add(session, limits);
     }
     // Finishing the evaluated sessions always completes, stopped or not.
-    budget.probe = ControlProbe::default();
+    budget.control(None);
     let views = groups
         .iter()
         .map(|observations| HeldObservations(observations))
@@ -1439,6 +1480,15 @@ impl SourceOutcome {
         self.visibility_limits.insert(limit);
     }
 
+    /// How many matches there are to show evidence of.
+    pub(super) fn matches(&self) -> usize {
+        let groups = self
+            .sessions
+            .iter()
+            .flat_map(|session| session.rules.groups());
+        groups.map(|group| group.matches).sum()
+    }
+
     /// Finds the later links of every session's chains.
     pub(super) fn find_links(
         &mut self,
@@ -1514,7 +1564,11 @@ impl SourceOutcome {
             .iter()
             .flat_map(|session| session.rules.groups())
             .collect::<Vec<_>>();
-        let level = super::retention::fit(&matches, budget.kept_matches());
+        let level = if budget.is_limited() {
+            super::retention::fit(&matches, budget.kept_matches())
+        } else {
+            super::retention::whole(&matches)
+        };
         let mut left = matches.iter().map(|group| group.kept(level)).sum();
         for (session, view) in self.sessions.iter_mut().zip(views) {
             session.rules.retain(level, view, &mut left, budget)?;
@@ -1567,7 +1621,7 @@ impl SourceOutcome {
     }
 }
 
-fn processing_error(error: DetectionError) -> ProcessingError {
+pub(super) fn processing_error(error: DetectionError) -> ProcessingError {
     match error {
         DetectionError::InvalidBounds => ProcessingError::Bounds,
         _ => ProcessingError::Evaluation,

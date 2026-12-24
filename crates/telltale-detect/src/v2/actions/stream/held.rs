@@ -1,0 +1,532 @@
+//! What a streamed source holds while it is read, and how that is let go.
+use super::*;
+
+/// Matches, actions and text a streamed source holds. Its bounds are what it
+/// shows at most, whatever its size.
+#[derive(Clone, Copy)]
+pub(super) struct HeldLimits {
+    pub(super) matches: usize,
+    pub(super) actions: usize,
+    /// The last observations something matched, of which nothing is let go, and by
+    /// how many more they grow before the next time.
+    pub(super) recent: usize,
+    /// What is held of matches. The oldest of the last ones go beyond it.
+    pub(super) bytes: usize,
+    /// Text of the last observations, for the context of findings among them.
+    pub(super) text: usize,
+    pub(super) sessions: usize,
+}
+
+impl Default for HeldLimits {
+    fn default() -> Self {
+        Self {
+            matches: crate::v2::retention::MAX_KEPT_SOURCE_MATCHES,
+            actions: crate::v2::retention::MAX_KEPT_ACTIONS,
+            recent: 65_536,
+            bytes: 384 * 1024 * 1024,
+            text: 128 * 1024 * 1024,
+            sessions: 16_384,
+        }
+    }
+}
+
+/// A session some observation named, or a matched observation that named none.
+#[derive(Default)]
+pub(super) struct Session {
+    pub(super) id: Option<CorrelationId>,
+    pub(super) tallies: RuleTallies,
+    pub(super) summary: SessionSummary<Order>,
+    /// Whether some of its observations were imported.
+    pub(super) imports: bool,
+    /// The first match of the shell rule so far.
+    pub(super) first_shell: Option<Order>,
+    /// How many of its observations were read.
+    pub(super) placed: u32,
+    /// Where, among those, the ones are whose context may be shown.
+    pub(super) near: Vec<(u32, u32)>,
+}
+
+impl Session {
+    pub(super) fn new(rules: &RuleV1CompatibilityPlan) -> Self {
+        Self {
+            tallies: RuleTallies::new(rules),
+            ..Self::default()
+        }
+    }
+
+    /// Whether something held is near enough to show the observation at `place`.
+    fn shows_beside(&self, place: u32, options: &ContextOptions) -> bool {
+        let (before, after) = (options.before as u64, options.after as u64);
+        let place = u64::from(place);
+        let first = self
+            .near
+            .partition_point(|(at, _)| u64::from(*at) + after < place);
+        let near = self.near.get(first);
+        near.is_some_and(|(at, _)| u64::from(*at) <= place + before)
+    }
+}
+
+/// A match of a session rule.
+pub(super) struct RuleMatch {
+    pub(super) at: u32,
+    pub(super) rule: u16,
+    /// The selectors it matched, by their bits.
+    pub(super) paths: u16,
+}
+
+/// The rules an action matched. Many actions match the same ones.
+#[derive(Default)]
+pub(super) struct Shape<'a> {
+    pub(super) rules: Vec<&'a RuleV1CompatibilityRule>,
+    pub(super) ids: BTreeSet<String>,
+    pub(super) categories: BTreeSet<String>,
+}
+
+/// What a record shows of an action beside what its rules say.
+pub(super) struct HeldAction {
+    pub(super) evidence: Vec<ActionEvidence>,
+    pub(super) destinations: Option<DestinationFacts>,
+}
+
+/// A command that may run a download, for the evidence of that link.
+pub(super) struct HeldCommand {
+    /// Holds nothing but the command.
+    pub(super) view: ActionView,
+    /// The stages that run a file.
+    pub(super) stages: Vec<(u32, Range<usize>)>,
+    pub(super) pipe: Option<Range<usize>>,
+}
+
+/// What is held of an observation something matched.
+pub(super) struct Kept {
+    pub(super) kind: ObservationFamily,
+    pub(super) stage: ObservationStage,
+    pub(super) tool: Option<Rc<str>>,
+    pub(super) time: Option<Box<str>>,
+    /// The redacted text of the fields session rules matched.
+    pub(super) fields: Vec<(u8, Box<str>)>,
+    pub(super) action: Option<HeldAction>,
+    pub(super) command: Option<HeldCommand>,
+    /// What is reported of its process-chain matches, by their place.
+    pub(super) chains: Vec<(usize, ShownMatch)>,
+}
+
+impl Kept {
+    pub(super) fn of(o: &CanonicalObservationV2, tools: &mut HashSet<Rc<str>>) -> Self {
+        let tool = match o.body() {
+            ObservationBody::Tool(tool) => tool.name(),
+            _ => None,
+        };
+        Self {
+            kind: o.kind(),
+            stage: o.stage(),
+            tool: tool.map(|name| match tools.get(name) {
+                Some(known) => Rc::clone(known),
+                None => {
+                    let name = Rc::<str>::from(name);
+                    tools.insert(Rc::clone(&name));
+                    name
+                }
+            }),
+            time: o.occurred_at().map(|time| time.as_str().into()),
+            fields: Vec::new(),
+            action: None,
+            command: None,
+            chains: Vec::new(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.fields.is_empty() && !self.shows_context()
+    }
+
+    /// Whether something is held that is reported with its neighbors.
+    pub(super) fn shows_context(&self) -> bool {
+        self.action.is_some() || self.command.is_some() || !self.chains.is_empty()
+    }
+
+    fn bytes(&self) -> usize {
+        let fields = self.fields.iter().map(|(_, text)| 24 + text.len());
+        let evidence = self.action.iter().flat_map(|action| &action.evidence);
+        let evidence = evidence.map(|e| 160 + e.redacted_value.len());
+        let command = self.command.iter().map(|command| {
+            let breaks = command.view.added_breaks.len() + 4 * command.stages.len();
+            400 + command.view.text("command").len() + 8 * breaks
+        });
+        let chains = self.chains.iter().map(|(_, shown)| shown.bytes());
+        256 + fields
+            .chain(evidence)
+            .chain(command)
+            .chain(chains)
+            .sum::<usize>()
+    }
+}
+
+/// A neighbor as a record shows it, whose raw text is held no longer.
+pub(super) struct Neighbor {
+    /// Its place in the file among its session's observations.
+    place: u32,
+    pub(super) text: RawText,
+}
+
+/// Everything held of the observations read so far.
+pub(super) struct Store<'a> {
+    /// How many session rules there are.
+    pub(super) rules: usize,
+    pub(super) facts: Blocks<Fact>,
+    pub(super) sessions: Vec<Session>,
+    pub(super) last_session: Option<(CorrelationId, u32)>,
+    pub(super) files: Files,
+    /// The names of the files downloaded so far.
+    downloaded: HashSet<NameDigest>,
+    pub(super) matches: Blocks<RuleMatch>,
+    /// What identifies the text of each matched field: (observation, field, hash).
+    pub(super) hashes: Blocks<(u32, u8, [u8; 32])>,
+    /// (observation, its number in `shapes`)
+    pub(super) acts: Blocks<(u32, u32)>,
+    pub(super) shapes: Vec<Rc<Shape<'a>>>,
+    shape_numbers: HashMap<BTreeSet<String>, u32>,
+    /// Process-chain matches, with the observation's number for its place.
+    pub(super) chains: Blocks<WorkingMatch>,
+    pub(super) tools: HashSet<Rc<str>>,
+    pub(super) kept: HashMap<u32, Kept>,
+    pub(super) kept_bytes: usize,
+    pub(super) texts: TextStore,
+    /// The neighbors of what is held whose text the store above let go.
+    pub(super) neighbors: HashMap<u32, Neighbor>,
+    /// Observations some rule did not read.
+    pub(super) unevaluated: Vec<u32>,
+    /// Observations that were not read at all, and the first of them.
+    pub(super) passed_over: usize,
+    passed_places: Vec<UnevaluatedPlace>,
+    /// Whether some action was not read, and how many of those a rule matched.
+    pub(super) actions_unread: bool,
+    pub(super) unread_actions: usize,
+}
+
+/// Places of unevaluated observations a source reports.
+const MAX_UNEVALUATED_PLACES: usize = 65_536;
+
+impl<'a> Store<'a> {
+    pub(super) fn new(rules: usize, limits: &HeldLimits) -> Self {
+        Self {
+            rules,
+            facts: Blocks::default(),
+            sessions: Vec::new(),
+            last_session: None,
+            files: Files::default(),
+            downloaded: HashSet::new(),
+            matches: Blocks::default(),
+            hashes: Blocks::default(),
+            acts: Blocks::default(),
+            shapes: Vec::new(),
+            shape_numbers: HashMap::new(),
+            chains: Blocks::default(),
+            tools: HashSet::new(),
+            kept: HashMap::new(),
+            kept_bytes: 0,
+            texts: TextStore::new(limits.text),
+            neighbors: HashMap::new(),
+            unevaluated: Vec::new(),
+            passed_over: 0,
+            passed_places: Vec::new(),
+            actions_unread: false,
+            unread_actions: 0,
+        }
+    }
+
+    /// Counts an observation that is not read.
+    pub(super) fn pass_over(&mut self, o: &CanonicalObservationV2) {
+        self.passed_over += 1;
+        if self.passed_places.len() < MAX_UNEVALUATED_PLACES {
+            self.passed_places.push(UnevaluatedPlace {
+                session_id: o.session_id().map(|id| id.value().to_owned()),
+                source_sequence: o.source().source_sequence(),
+            });
+        }
+    }
+
+    pub(super) fn unevaluated_places(&self) -> Vec<UnevaluatedPlace> {
+        let read = self.unevaluated.iter().map(|at| {
+            let fact = self.facts.get(*at as usize);
+            let session = self.sessions.get(fact.session as usize);
+            let id = session.and_then(|session| session.id.as_ref());
+            UnevaluatedPlace {
+                session_id: id.map(|id| id.value().to_owned()),
+                source_sequence: fact.sequence(),
+            }
+        });
+        read.chain(self.passed_places.iter().cloned())
+            .take(MAX_UNEVALUATED_PLACES)
+            .collect()
+    }
+
+    /// Keeps what `view`'s commands do with files, and gives where they pipe a
+    /// download to an interpreter.
+    pub(super) fn read_files(
+        &mut self,
+        at: u32,
+        fact: &mut Fact,
+        view: &ActionView,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<Range<usize>>, ProcessingError> {
+        if Commands::is_empty(view) {
+            return Ok(None);
+        }
+        fact.set(Fact::COMMANDS);
+        let named = |stage: usize, name: &str| {
+            Ok(NamedFile {
+                at,
+                stage: u32::try_from(stage).map_err(|_| ProcessingError::Bounds)?,
+                name: name_digest(name),
+            })
+        };
+        for (name, stage) in view.downloads(budget)? {
+            let file = named(stage, &name)?;
+            self.downloaded.insert(file.name);
+            self.files.downloads.push(file);
+        }
+        for (stage, name) in Commands::runs(view, budget)? {
+            self.files.runs.push(named(stage, &name)?);
+        }
+        let pipe = view.piped(budget)?;
+        if pipe.is_some() {
+            fact.set(Fact::PIPED);
+        }
+        Ok(pipe)
+    }
+
+    pub(super) fn runs_files(&self, at: u32) -> bool {
+        self.files.runs.last().is_some_and(|file| file.at == at)
+    }
+
+    /// The command, if it may be shown to run a download. A download that comes
+    /// later in the file but not in the session is missed once much is held.
+    pub(super) fn command(
+        &self,
+        at: u32,
+        view: &ActionView,
+        pipe: Option<Range<usize>>,
+        limits: &HeldLimits,
+    ) -> Option<HeldCommand> {
+        let early = self.kept.len() < limits.recent;
+        let files = self.files.runs.of(at, |file| file.at);
+        let mut stages = Vec::new();
+        for file in files {
+            if (early || self.downloaded.contains(&file.name))
+                && stages.last().is_none_or(|(stage, _)| *stage != file.stage)
+            {
+                stages.push((file.stage, view.stage_spans[file.stage as usize].clone()));
+            }
+        }
+        let command = || ActionView {
+            fields: BTreeMap::from([("command", view.text("command").to_owned())]),
+            added_breaks: view.added_breaks.clone(),
+            ..ActionView::default()
+        };
+        (!stages.is_empty() || pipe.is_some()).then(|| HeldCommand {
+            view: command(),
+            stages,
+            pipe,
+        })
+    }
+
+    pub(super) fn shape(&mut self, matched: &Matched<'a>) -> u32 {
+        if let Some(number) = self.shape_numbers.get(&matched.ids) {
+            return *number;
+        }
+        let number = self.shapes.len() as u32;
+        self.shape_numbers.insert(matched.ids.clone(), number);
+        self.shapes.push(Rc::new(Shape {
+            rules: matched.hits.iter().map(|hit| hit.rule).collect(),
+            ids: matched.ids.clone(),
+            categories: matched.categories.clone(),
+        }));
+        number
+    }
+
+    pub(super) fn keep(&mut self, at: u32, kept: Kept) {
+        if !kept.is_empty() {
+            self.kept_bytes += kept.bytes();
+            self.kept.insert(at, kept);
+        }
+    }
+
+    /// Lets go of the oldest raw text past what fits. What is near a match found
+    /// so far stays, as findings show it.
+    pub(super) fn let_go_texts(
+        &mut self,
+        detailed: Option<&DetailedEvaluationOptions>,
+        budget: &RetentionBudget,
+    ) -> Result<(), ProcessingError> {
+        let Some(options) = detailed else {
+            return Ok(());
+        };
+        while let Some((at, place, mut text)) = self.texts.overflow() {
+            let session = self.facts.get(at as usize).session;
+            if self.sessions[session as usize].shows_beside(place, &options.context) {
+                let mut free = budget.detached();
+                let shown = sanitized_context(&text.text, budget.tokenized, &mut |bytes| {
+                    free.charge(bytes)
+                })?;
+                text.text = shown.into();
+                self.neighbors.insert(at, Neighbor { place, text });
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets go of all but `stay` and what the last observations matched.
+    pub(super) fn retain(
+        &mut self,
+        stay: Stay,
+        limits: &HeldLimits,
+        detailed: Option<&DetailedEvaluationOptions>,
+    ) {
+        let mut recent = self.kept.keys().copied().collect::<Vec<_>>();
+        recent.sort_unstable_by(|a, b| b.cmp(a));
+        recent.truncate(limits.recent);
+        let mut bytes = 0;
+        let mut last = recent.into_iter().take_while(|at| {
+            bytes += self.kept[at].bytes();
+            bytes <= limits.bytes / 2
+        });
+        let from = last.by_ref().last().unwrap_or(u32::MAX);
+        self.kept.retain(|at, kept| {
+            if *at >= from {
+                return true;
+            }
+            if !stay.fields.contains(at) {
+                kept.fields = Vec::new();
+            }
+            if !stay.actions.contains(at) {
+                kept.action = None;
+            }
+            if !stay.commands.contains(at) {
+                kept.command = None;
+            }
+            if !stay.all_chains {
+                let places = stay.chains.get(at);
+                kept.chains
+                    .retain(|(place, _)| places.is_some_and(|places| places.contains(place)));
+                kept.chains.shrink_to_fit();
+            }
+            !kept.is_empty()
+        });
+        self.kept.shrink_to_fit();
+        self.kept_bytes = self.kept.values().map(Kept::bytes).sum();
+        let Some(options) = detailed else {
+            return;
+        };
+        for session in &mut self.sessions {
+            let kept = &self.kept;
+            session
+                .near
+                .retain(|(_, at)| kept.get(at).is_some_and(Kept::shows_context));
+            session.near.shrink_to_fit();
+        }
+        let (facts, sessions) = (&self.facts, &self.sessions);
+        self.neighbors.retain(|at, neighbor| {
+            let session = facts.get(*at as usize).session;
+            sessions[session as usize].shows_beside(neighbor.place, &options.context)
+        });
+        self.neighbors.shrink_to_fit();
+    }
+
+    /// Fails a source that has an observation twice, and marks the actions whose
+    /// replay identity another one has.
+    pub(super) fn compare_identities(&mut self) -> Result<(), ProcessingError> {
+        let facts = &self.facts;
+        let mut order = (0..facts.len() as u32).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|at| facts.get(*at as usize).id);
+        if order
+            .windows(2)
+            .any(|two| facts.get(two[0] as usize).id == facts.get(two[1] as usize).id)
+        {
+            return Err(ProcessingError::DuplicateObservation);
+        }
+        order.retain(|at| facts.get(*at as usize).replay().is_some());
+        order.sort_unstable_by_key(|at| facts.get(*at as usize).replay());
+        for two in order.windows(2) {
+            let (first, second) = (two[0] as usize, two[1] as usize);
+            if self.facts.get(first).replay() == self.facts.get(second).replay() {
+                self.facts.get_mut(first).set(Fact::REPEATED);
+                self.facts.get_mut(second).set(Fact::REPEATED);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The observations of a source in the order its sessions are decided in.
+pub(super) struct Timeline {
+    /// By session, each in its order.
+    pub(super) order: Vec<u32>,
+    /// The place of each observation in its session.
+    pub(super) positions: Vec<u32>,
+    /// The sessions in the order of [`crate::v2::session::group_sessions`], with
+    /// the part of `order` each has.
+    pub(super) sessions: Vec<(u32, Range<usize>)>,
+    /// Where each session is in `sessions`.
+    pub(super) input_of: Vec<u32>,
+}
+
+impl Timeline {
+    pub(super) fn of(store: &Store<'_>) -> Self {
+        let facts = &store.facts;
+        let mut order = (0..facts.len() as u32)
+            .filter(|at| facts.get(*at as usize).session != Fact::NO_SESSION)
+            .collect::<Vec<_>>();
+        let key = |at: u32| {
+            let fact = facts.get(at as usize);
+            (fact.session, fact.order(at))
+        };
+        // The file is in order nearly always.
+        if !order.is_sorted_by_key(|at| key(*at)) {
+            order.sort_unstable_by_key(|at| key(*at));
+        }
+        let mut positions = vec![0; facts.len()];
+        let mut sessions = Vec::with_capacity(store.sessions.len());
+        let mut from = 0;
+        for own in
+            order.chunk_by(|a, b| facts.get(*a as usize).session == facts.get(*b as usize).session)
+        {
+            for (place, at) in own.iter().enumerate() {
+                positions[*at as usize] = place as u32;
+            }
+            let session = facts.get(own[0] as usize).session;
+            sessions.push((session, from..from + own.len()));
+            from += own.len();
+        }
+        sessions.sort_by_cached_key(|(session, range)| {
+            match &store.sessions[*session as usize].id {
+                Some(id) => {
+                    let reported = id.origin() == CorrelationOrigin::SourceReported;
+                    (u8::from(!reported), id.value().to_owned())
+                }
+                None => (2, facts.get(order[range.start] as usize).observation_id()),
+            }
+        });
+        let mut input_of = vec![0; store.sessions.len()];
+        for (input, (session, _)) in sessions.iter().enumerate() {
+            input_of[*session as usize] = input as u32;
+        }
+        Self {
+            order,
+            positions,
+            sessions,
+            input_of,
+        }
+    }
+}
+
+/// What may still be shown of the observations read so far.
+#[derive(Default)]
+pub(super) struct Stay {
+    pub(super) fields: HashSet<u32>,
+    pub(super) actions: HashSet<u32>,
+    pub(super) commands: HashSet<u32>,
+    pub(super) chains: HashMap<u32, BTreeSet<usize>>,
+    /// Whether the source's process chains are within its bounds, and all shown.
+    pub(super) all_chains: bool,
+}

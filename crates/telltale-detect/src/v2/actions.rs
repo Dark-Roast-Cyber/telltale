@@ -9,6 +9,7 @@ use crate::process_chain::{statement_spans, tokenize};
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -780,6 +781,7 @@ pub(crate) struct ActionRules {
 mod downloads;
 mod links;
 mod selection;
+pub mod stream;
 
 const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
 const ENCODED_HOST: &str = r"https?://[A-Za-z0-9-]*[0-9][A-Za-z0-9-]{15,}\.";
@@ -2882,7 +2884,7 @@ fn weights<'a: 'b, 'b, A: Action<'a>>(
 
 /// What reports show of one observation beside the text a match is about.
 struct Subject<'s> {
-    observation_id: &'s str,
+    observation_id: Cow<'s, str>,
     kind: ObservationFamily,
     stage: ObservationStage,
     tool_name: Option<&'s str>,
@@ -2893,7 +2895,7 @@ struct Subject<'s> {
 impl<'s> Subject<'s> {
     fn of(observation: &'s CanonicalObservationV2) -> Self {
         Self {
-            observation_id: observation.observation_id(),
+            observation_id: observation.observation_id().into(),
             kind: observation.kind(),
             stage: observation.stage(),
             tool_name: match observation.body() {
@@ -3092,15 +3094,10 @@ impl<'a> ActionEvaluator<'a> {
         export: &'a RuleV1CompatibilityExport,
         rules: &'a ActionRules,
         options: &'a DetailedEvaluationOptions,
-        tokens: Option<&super::tokenization::SourceTokens<'_>>,
+        tokenization: Option<&str>,
     ) -> Result<Self, ProcessingError> {
         options.validate()?;
-        let provenance = provenance_with(
-            export,
-            &rules.bundled,
-            options,
-            tokens.map(|tokens| tokens.identity()),
-        );
+        let provenance = provenance_with(export, &rules.bundled, options, tokenization);
         Ok(Self {
             export,
             rules,
@@ -3117,48 +3114,30 @@ impl<'a> ActionEvaluator<'a> {
         sessions: Vec<(&[&CanonicalObservationV2], SessionActions<'a>)>,
         budget: &mut RetentionBudget,
     ) -> Result<RetainedActions, ProcessingError> {
-        let mut retained = RetainedActions {
-            sessions: Vec::with_capacity(sessions.len()),
-            omitted: 0,
-            shortened: 0,
-        };
         if sessions
             .iter()
             .all(|(_, actions)| actions.findings.len() == actions.candidates.len())
         {
-            retained
-                .sessions
-                .extend(sessions.into_iter().map(|(_, actions)| actions.findings));
-            return Ok(retained);
+            let findings = sessions.into_iter().map(|(_, actions)| actions.findings);
+            return Ok(RetainedActions {
+                sessions: findings.collect(),
+                omitted: 0,
+                shortened: 0,
+            });
         }
-        let selected = selection::select(
-            &sessions
-                .iter()
-                .map(|(_, actions)| actions.candidates.as_slice())
-                .collect::<Vec<_>>(),
-            budget.bounds.kept_actions,
-        );
-        let mut unbuilt = Vec::new();
-        for (session, ((_, actions), selected)) in sessions.iter().zip(&selected).enumerate() {
-            for (at, (level, kept)) in selected.iter().enumerate() {
-                if !kept {
-                    retained.omitted += 1;
-                } else if at >= actions.findings.len() {
-                    unbuilt.push((*level, session, at));
-                }
-            }
-        }
-        // The records that would be the last to go are the first with excerpts.
-        unbuilt.sort_unstable();
-        let mut built = BTreeMap::new();
+        let (observations, actions): (Vec<_>, Vec<_>) = sessions.into_iter().unzip();
+        let (findings, candidates): (Vec<_>, Vec<_>) = actions
+            .into_iter()
+            .map(|actions: SessionActions<'a>| (actions.findings, actions.candidates))
+            .unzip();
         let mut texts = NeighborTexts::default();
-        let left = unbuilt.len();
-        for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
-            let (observations, actions) = &sessions[session];
-            let candidate = &actions.candidates[at];
-            let observation = observations[candidate.index];
-            let detailed = budget.keeps_detail();
-            let record = budget.reporting(1, left - done, |budget| {
+        self.retain(
+            &candidates,
+            findings,
+            budget,
+            |session, candidate, budget| {
+                let observations: &[&CanonicalObservationV2] = observations[session];
+                let observation = observations[candidate.index];
                 let view = view(observation, budget)?;
                 let identity = replay(observation, &view, budget)?;
                 let mut session = HeldSession {
@@ -3167,8 +3146,54 @@ impl<'a> ActionEvaluator<'a> {
                 };
                 let mut text = self.viewed(candidate, &view);
                 self.record(candidate, &mut session, &mut text, identity, budget)
+                    .map(Some)
+            },
+        )
+    }
+
+    /// The records of the actions chosen among all of a source's. `findings`
+    /// holds those already built, of the first actions of each session; `record`
+    /// builds the others, or gives none for an action it cannot show.
+    fn retain<A: Action<'a>>(
+        &self,
+        sessions: &[Vec<A>],
+        findings: Vec<Vec<ActionFinding>>,
+        budget: &mut RetentionBudget,
+        mut record: impl FnMut(
+            usize,
+            &A,
+            &mut RetentionBudget,
+        ) -> Result<Option<ActionFinding>, ProcessingError>,
+    ) -> Result<RetainedActions, ProcessingError> {
+        let mut retained = RetainedActions {
+            sessions: Vec::with_capacity(sessions.len()),
+            omitted: 0,
+            shortened: 0,
+        };
+        let selected = selection::select(
+            &sessions.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            budget.bounds.kept_actions,
+        );
+        let mut unbuilt = Vec::new();
+        for (session, (findings, selected)) in findings.iter().zip(&selected).enumerate() {
+            for (at, (level, kept)) in selected.iter().enumerate() {
+                if !kept {
+                    retained.omitted += 1;
+                } else if at >= findings.len() {
+                    unbuilt.push((*level, session, at));
+                }
+            }
+        }
+        // The records that would be the last to go are the first with excerpts.
+        unbuilt.sort_unstable();
+        let mut built = BTreeMap::new();
+        let left = unbuilt.len();
+        for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
+            let detailed = budget.keeps_detail();
+            let record = budget.reporting(1, left - done, |budget| {
+                record(session, &sessions[session][at], budget)
             })?;
-            match record {
+            match record.flatten() {
                 Some(record) => {
                     retained.shortened += usize::from(!detailed);
                     built.insert((session, at), record);
@@ -3176,9 +3201,8 @@ impl<'a> ActionEvaluator<'a> {
                 None => retained.omitted += 1,
             }
         }
-        for (session, ((_, actions), selected)) in sessions.into_iter().zip(selected).enumerate() {
-            let mut findings = actions
-                .findings
+        for (session, (findings, selected)) in findings.into_iter().zip(selected).enumerate() {
+            let mut findings = findings
                 .into_iter()
                 .zip(selected)
                 .filter(|(_, (_, kept))| *kept)
@@ -3677,7 +3701,7 @@ impl<'a> ActionEvaluator<'a> {
             .map(|f| f.severity())
             .max()
             .ok_or(ProcessingError::Evaluation)?;
-        let coordinate = ActionCoordinate(subject.observation_id.to_owned());
+        let coordinate = ActionCoordinate(subject.observation_id.to_string());
         let canonical_findings = native
             .iter()
             .map(|finding| CanonicalActionFinding::from_finding(finding, budget))
@@ -3736,7 +3760,7 @@ impl<'a> ActionEvaluator<'a> {
             severity,
             supporting_observation_ids,
             detector_kind: "rule_v1_action".into(),
-            observation_id: subject.observation_id.to_owned(),
+            observation_id: subject.observation_id.to_string(),
             kind: subject.kind,
             stage: subject.stage,
             tool_name,
@@ -3851,7 +3875,7 @@ fn report_processes(
         };
         let action = ActionFinding {
             canonical_findings: vec![CanonicalActionFinding::from_finding(&finding, budget)?],
-            coordinate: ActionCoordinate(subject.observation_id.to_owned()),
+            coordinate: ActionCoordinate(subject.observation_id.to_string()),
             finding_kind: match result.finding_kind() {
                 super::FindingKind::Correlation => ActionFindingKind::Correlation,
                 _ => ActionFindingKind::Atomic,
@@ -4484,6 +4508,30 @@ fn try_project_context<E>(
     tokenized: bool,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Option<ContextProjection>, E> {
+    let Some((kind, text, tool)) = context_text(o, options, charge)? else {
+        return Ok(None);
+    };
+    let text = sanitized_context(&text, tokenized, charge)?;
+    Ok(Some((kind, text, tool)))
+}
+
+/// A neighbor's text as a record shows it.
+fn sanitized_context<E>(
+    text: &str,
+    tokenized: bool,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<String, E> {
+    super::tokenization::sanitized(tokenized, text, &mut |text| {
+        PrivacySanitizer::try_sanitize_record_text(text, charge)
+    })
+}
+
+/// [`try_project_context`] before its text is sanitized.
+fn context_text<E>(
+    o: &CanonicalObservationV2,
+    options: &ContextOptions,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<ContextProjection>, E> {
     if o.source().ingestion_mode() == IngestionMode::Import {
         return Ok(None);
     }
@@ -4546,9 +4594,6 @@ fn try_project_context<E>(
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let text = super::tokenization::sanitized(tokenized, &text, &mut |text| {
-        PrivacySanitizer::try_sanitize_record_text(text, charge)
-    })?;
     Ok(Some((kind, text, tool)))
 }
 

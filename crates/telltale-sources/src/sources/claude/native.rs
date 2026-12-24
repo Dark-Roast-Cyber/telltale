@@ -9,8 +9,9 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 use crate::source_read::{
-    PRODUCTION_SOURCE_BYTES, SourceReadError, anchored_file_bytes, bounded_file_bytes,
-    collect_string_values, confined_file_bytes, nested_string_field, resolved_file_bytes,
+    LARGE_SOURCE_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError, anchored_file_bytes,
+    bounded_file_bytes, collect_string_values, confined_file_bytes, nested_string_field,
+    resolved_file_bytes,
 };
 use telltale_schema::observation::{
     LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_STRING_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
@@ -110,6 +111,8 @@ impl RecordReader for ClaudeReader<'_> {
 
     fn read(&mut self, value: &Value) -> Result<ClaudeNativeRecord, SourceReadError> {
         let source = self.source;
+        let source_sequence = self.source_sequence;
+        self.source_sequence += 1;
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -168,7 +171,7 @@ impl RecordReader for ClaudeReader<'_> {
         });
         let native = ClaudeNativeRecord {
             attestation: ownership.and_then(|_| claude_attestation(value)),
-            source_sequence: self.source_sequence,
+            source_sequence,
             native_id: value
                 .get("uuid")
                 .and_then(Value::as_str)
@@ -188,7 +191,6 @@ impl RecordReader for ClaudeReader<'_> {
             },
             blocks,
         };
-        self.source_sequence += 1;
         Ok(native)
     }
 
@@ -198,6 +200,7 @@ impl RecordReader for ClaudeReader<'_> {
             SourceAccess::Direct(direct) => direct.limits.bytes,
             SourceAccess::Anchored(anchored) => anchored.max_bytes,
             SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
+            SourceAccess::Large => LARGE_SOURCE_BYTES,
         };
         self.spill_budget = Some(limit.saturating_sub(bytes));
         self.source_sequence = 0;
@@ -805,7 +808,7 @@ fn resolve_spilled_results(
         let bytes = match access {
             SourceAccess::Direct(DirectRead { root, .. }) => confined_file_bytes(root, &path, cap),
             SourceAccess::Anchored(anchored) => anchored_file_bytes(anchored.root, &path, cap),
-            SourceAccess::Resolved => resolved_file_bytes(&path, cap),
+            SourceAccess::Resolved | SourceAccess::Large => resolved_file_bytes(&path, cap),
             SourceAccess::ByName => bounded_file_bytes(&path, cap),
         };
         if let Some(text) = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {

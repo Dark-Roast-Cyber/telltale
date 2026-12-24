@@ -91,6 +91,8 @@ pub(super) struct Linked<'a> {
 pub(super) struct Links<'a, F> {
     export: &'a RuleV1CompatibilityExport,
     modifiers: ModifierGroups<'a>,
+    /// Whether some modifier needs only what one action matched.
+    same_action: bool,
     /// What the artifact-linked modifier scores.
     artifact_score: u64,
     /// The rule IDs and categories a declared link names.
@@ -122,6 +124,10 @@ impl<'a, F: Ord + Clone> Links<'a, F> {
         }
         Self {
             export,
+            same_action: export
+                .modifiers()
+                .iter()
+                .any(|modifier| matches!(ModifierKind::of(modifier), ModifierKind::SameAction)),
             artifact_score: modifiers
                 .artifact
                 .map_or(0, |modifier| linked_score(modifier, bundled, options)),
@@ -222,18 +228,20 @@ impl<'a, F: Ord + Clone> Links<'a, F> {
             }
         }
         // Rule-ID-only modifiers retain their effective same-action predicates.
-        let atomic = ids.iter().map(String::as_str).collect::<BTreeSet<_>>();
-        completed.extend(
-            self.export
-                .triggered_modifiers(&atomic)
-                .into_iter()
-                .filter(|m| matches!(ModifierKind::of(m), ModifierKind::SameAction))
-                .map(|modifier| Completed {
-                    modifier,
-                    score: modifier.score,
-                    support: Vec::new(),
-                }),
-        );
+        if self.same_action {
+            let atomic = ids.iter().map(String::as_str).collect::<BTreeSet<_>>();
+            completed.extend(
+                self.export
+                    .triggered_modifiers(&atomic)
+                    .into_iter()
+                    .filter(|m| matches!(ModifierKind::of(m), ModifierKind::SameAction))
+                    .map(|modifier| Completed {
+                        modifier,
+                        score: modifier.score,
+                        support: Vec::new(),
+                    }),
+            );
+        }
         Ok(Linked {
             completed,
             execution,

@@ -1,0 +1,124 @@
+//! A source over the size that is read whole or not at all: its observations are
+//! evaluated as they are made, and none is held.
+use super::*;
+use telltale_detect::v2::actions::stream::{SourceStream, StreamedSource};
+use telltale_schema::observation::{CanonicalObservationV2, SourceScale};
+use telltale_sources::acquisition::{
+    MAX_WHOLE_SOURCE_BYTES, ObservationSink, acquire_large_source,
+};
+
+/// Whether the source is over that size now. One that grows past it later is a
+/// failure of this read, as before, and large at the next.
+pub(super) fn is_large(resolved: &Source) -> bool {
+    #[cfg(test)]
+    let most = tests::whole_source_bytes().unwrap_or(MAX_WHOLE_SOURCE_BYTES);
+    #[cfg(not(test))]
+    let most = MAX_WHOLE_SOURCE_BYTES;
+    std::fs::metadata(&resolved.path).is_ok_and(|metadata| metadata.len() > most as u64)
+}
+
+/// Evaluates observations as acquisition hands them over.
+struct Evaluating<'a> {
+    source: StreamedSource<'a>,
+    control: Option<&'a telltale_detect::v2::ScanControl>,
+    work: EvaluationWorkBudget,
+    stream: Option<Result<SourceStream<'a>, ProcessingError>>,
+}
+
+impl ObservationSink for Evaluating<'_> {
+    fn start(&mut self, scale: SourceScale) {
+        self.work = EvaluationWorkBudget::for_source(scale).limiting_output();
+        if let Some(control) = self.control {
+            self.work = std::mem::take(&mut self.work).with_control(control.clone());
+        }
+        self.stream = Some(SourceStream::new(self.source, &self.work));
+    }
+
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
+        if let Some(Ok(stream)) = &mut self.stream {
+            stream.read(observations);
+        }
+    }
+
+    fn discard(&mut self) {
+        self.stream = None;
+    }
+}
+
+pub(super) fn process(
+    source: &Source,
+    resolved: &Source,
+    instance: &CorrelationId,
+    observed_at: ObservedAt,
+    context: SourceContext<'_>,
+    detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+    control: Option<&telltale_detect::v2::ScanControl>,
+) -> Result<SourceResult, SourceFailure> {
+    let mut sink = Evaluating {
+        source: StreamedSource {
+            client: source.client,
+            source_id: &source.source_id,
+            source_instance: instance,
+            rules: context.rules,
+            process: context.process,
+            detailed,
+            tokenization: context.tokenization.map(|tokenization| tokenization.rules),
+        },
+        control,
+        work: EvaluationWorkBudget::default(),
+        stream: None,
+    };
+    let fail = |stage, acquisition, processing| SourceFailure {
+        stage,
+        progress: AcquisitionProgress::None,
+        acquisition,
+        processing,
+    };
+    // Its actions get no links to session records, whose reader holds a source
+    // whole.
+    let read = acquire_large_source(resolved, AcquisitionOptions::new(observed_at), &mut sink)
+        .map_err(|error| fail(FailureStage::Acquisition, Some(error), None))?;
+    let mut batch = read.batch;
+    let Evaluating { work, stream, .. } = sink;
+    let result = stream
+        .unwrap_or(Err(ProcessingError::Evaluation))
+        .and_then(SourceStream::finish)
+        .map_err(|error| fail(FailureStage::Evaluation, None, Some(error)))
+        .and_then(|streamed| {
+            let units = streamed
+                .unevaluated
+                .into_iter()
+                .map(|place| QuarantinedUnit {
+                    session_id: place.session_id,
+                    native_id: String::new(),
+                    source_sequence: place.source_sequence.unwrap_or_default(),
+                    code: EVALUATION_CAPACITY_EXCEEDED,
+                    bound: None,
+                });
+            let mut unevaluated = units.collect::<Vec<_>>();
+            unevaluated.dedup();
+            let evaluated = Evaluated {
+                evaluation: streamed.evaluation,
+                accounting: std::mem::take(&mut batch.accounting),
+                quarantined: std::mem::take(&mut batch.quarantined),
+                bounded: std::mem::take(&mut batch.bounded),
+                unevaluated,
+                activity_incomplete: read.activity_incomplete,
+            };
+            // A comparison would need the observations once more.
+            let compare = |evaluation: &CanonicalSourceEvaluation| {
+                let compared = context.pre_policy_rules.is_some();
+                (compared && evaluation.interruption().is_none())
+                    .then_some(Err(PolicyMatchAccountingError))
+            };
+            report(source, &batch, context, detailed, &work, evaluated, compare)
+        });
+    let progress = AcquisitionProgress::None;
+    match stopped_on_capacity(&result, &work, progress, context, detailed) {
+        Some(stopped) => Ok(stopped),
+        None => result,
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

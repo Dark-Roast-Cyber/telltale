@@ -29,7 +29,9 @@ use super::{
     Excluded, NativeUnit, QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess,
     account_unit, ambiguous_sessions, map_canonical_error, map_source_read, unit_tool_calls,
 };
-use crate::source_read::{HeldValues, SourceReadError, each_jsonl_value};
+use crate::source_read::{
+    Cut, HeldValues, SourceReadError, each_jsonl_value, each_large_jsonl_value,
+};
 use crate::sources::claude::native::ClaudeNativeRecord;
 use crate::sources::codex::native::CodexNativeRecord;
 use crate::sources::envelope::native::EnvelopeRecord;
@@ -218,6 +220,51 @@ pub(super) struct AcquiredRecords {
     pub(super) accounting: AccountingBuilder,
     pub(super) quarantined: Vec<QuarantinedUnit>,
     pub(super) bounded: Vec<BoundedUnit>,
+    /// Whether accounting held no more activity of a large source.
+    pub(super) activity_incomplete: bool,
+}
+
+/// Records of a large source that could not be read or counted, by their place
+/// in it. They are passed over, and the first of them listed.
+#[derive(Default)]
+struct PassedOver {
+    /// Ascending.
+    places: Vec<u32>,
+    listed: Vec<QuarantinedUnit>,
+    first: Option<AcquisitionError>,
+}
+
+/// Records of a large source that are listed as passed over.
+const MAX_LISTED_RECORDS: usize = 65_536;
+/// Codes of what [`super::acquire_large_source`] passes over.
+const UNREADABLE_RECORD: &str = "unreadable_record";
+const SOURCE_CEILING: &str = "source_ceiling_exceeded";
+const READ_INTERRUPTED: &str = "source_read_interrupted";
+
+impl PassedOver {
+    fn add(&mut self, place: usize, code: &'static str, error: AcquisitionError) {
+        self.first.get_or_insert(error);
+        if let Ok(place) = u32::try_from(place) {
+            self.places.push(place);
+        }
+        self.list(place, code);
+    }
+
+    fn list(&mut self, place: usize, code: &'static str) {
+        if self.listed.len() < MAX_LISTED_RECORDS {
+            self.listed.push(QuarantinedUnit {
+                session_id: None,
+                native_id: String::new(),
+                source_sequence: place as u64,
+                code,
+                bound: None,
+            });
+        }
+    }
+
+    fn holds(&self, place: usize) -> bool {
+        u32::try_from(place).is_ok_and(|place| self.places.binary_search(&place).is_ok())
+    }
 }
 
 /// Reads a JSONL source through an adapter's `reader`. `project` maps adjacent
@@ -230,27 +277,59 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     sink: &mut dyn ObservationSink,
     project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
+    let large = matches!(access, SourceAccess::Large);
     let read_error = |error| map_source_read(error, access);
     let mut values = HeldValues::default();
-    let bytes = each_jsonl_value(source, access, |mut value| {
-        reader.observe(&mut value);
-        values.push(&value);
-    })
-    .map_err(read_error)?;
+    let (bytes, cut) = if large {
+        let read = each_large_jsonl_value(source, |value| {
+            let value = value.map(|mut value| {
+                reader.observe(&mut value);
+                value
+            });
+            // No reader takes this for a record, and each counts its line.
+            values.push(&value.unwrap_or_default());
+        })
+        .map_err(read_error)?;
+        (read.bytes, read.cut)
+    } else {
+        let bytes = each_jsonl_value(source, access, |mut value| {
+            reader.observe(&mut value);
+            values.push(&value);
+        })
+        .map_err(read_error)?;
+        (bytes, None)
+    };
     let mut accounting = AccountingBuilder::default();
     let mut counted = Ok(());
     let mut sessions = Sessions::default();
+    let mut passed = PassedOver::default();
     let unread = reader.clone();
-    for value in values.iter() {
-        let record = reader.read(&value).map_err(read_error)?;
-        sessions.add(record.facts().session_id);
+    let mut records = 0;
+    for (place, value) in values.iter().enumerate() {
+        records += 1;
+        let record = match reader.read(&value).map_err(read_error) {
+            Ok(record) => record,
+            Err(error) if large => {
+                passed.add(place, UNREADABLE_RECORD, error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         // A failure to map wins, so the rest is still mapped.
         if counted.is_ok() {
             counted = count(&mut accounting, &record, &BTreeSet::new());
+            if let Err(error) = counted
+                && large
+            {
+                counted = Ok(());
+                passed.add(place, error.code(), error);
+                continue;
+            }
             if counted.is_err() {
                 accounting = AccountingBuilder::default();
             }
         }
+        sessions.add(record.facts().session_id);
     }
     let ambiguous = sessions.ambiguous();
     if !ambiguous.is_empty() {
@@ -259,9 +338,12 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         accounting = AccountingBuilder::default();
         counted = Ok(());
         let mut reader = unread;
-        for value in values.iter() {
-            let record = reader.read(&value).map_err(read_error)?;
-            counted = count(&mut accounting, &record, &ambiguous);
+        for (place, value) in values.iter().enumerate() {
+            let record = reader.read(&value).map_err(read_error);
+            if passed.holds(place) {
+                continue;
+            }
+            counted = count(&mut accounting, &record?, &ambiguous);
             if counted.is_err() {
                 break;
             }
@@ -269,15 +351,30 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     }
     reader.rewind(bytes).map_err(read_error)?;
     counted?;
+    if let Some(error) = passed.first
+        && passed.places.len() == records
+    {
+        return Err(error);
+    }
+    match cut {
+        Some(Cut::Ceiling) => passed.list(records, SOURCE_CEILING),
+        Some(Cut::Interrupted) => passed.list(records, READ_INTERRUPTED),
+        None => {}
+    }
     let scale = SourceScale::for_source_bytes(bytes);
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
     sink.start(scale);
     let mut run = RecordRun::new(accounting, ambiguous, limit, sink, project);
-    for value in values.into_values() {
-        let record = reader.read(&value).map_err(read_error)?;
+    run.large = large;
+    run.quarantined = std::mem::take(&mut passed.listed);
+    for (place, value) in values.into_values().enumerate() {
+        let record = reader.read(&value).map_err(read_error);
         // Its record holds what is projected of it.
         drop(value);
-        run.record(record)?;
+        if passed.holds(place) {
+            continue;
+        }
+        run.record(record?)?;
     }
     Ok((run.finish()?, scale))
 }
@@ -359,6 +456,10 @@ struct RecordRun<'s, R, P> {
     bounded: Vec<BoundedUnit>,
     /// The open run of adjacent records that are projected together.
     run: Vec<R>,
+    /// Whether nobody holds the observations, and a record that fails is passed
+    /// over instead of failing the source.
+    large: bool,
+    activity_incomplete: bool,
     /// The first failure to account a projected record. The records after it
     /// are still projected, because a failure to project wins over it.
     unaccounted: Option<AcquisitionError>,
@@ -385,6 +486,8 @@ where
             quarantined: Vec::new(),
             bounded: Vec::new(),
             run: Vec::new(),
+            large: false,
+            activity_incomplete: false,
             unaccounted: None,
         }
     }
@@ -410,14 +513,24 @@ where
     }
 
     fn project_records(&mut self, records: &[R]) -> Result<(), AcquisitionError> {
-        let projection = (self.project)(records, self.remaining).map_err(map_canonical_error)?;
+        let projection = match (self.project)(records, self.remaining).map_err(map_canonical_error)
+        {
+            Ok(projection) => projection,
+            Err(error) if self.large => {
+                self.pass_over(records, error);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         let retained = projection
             .observations
             .iter()
             .map(CanonicalObservationV2::retained_byte_len)
             .sum::<usize>();
         // Projection holds its observations to the limit it is given.
-        self.remaining = self.remaining.saturating_sub(retained);
+        if !self.large {
+            self.remaining = self.remaining.saturating_sub(retained);
+        }
         if self.unaccounted.is_none()
             && let Err(error) = self.account(records, projection)
         {
@@ -427,6 +540,22 @@ where
             self.bounded = Vec::new();
         }
         Ok(())
+    }
+
+    /// Lists the records of a projection that failed.
+    fn pass_over(&mut self, records: &[R], error: AcquisitionError) {
+        let room = MAX_LISTED_RECORDS.saturating_sub(self.quarantined.len());
+        let units = records.iter().take(room).map(|record| {
+            let facts = record.facts();
+            QuarantinedUnit {
+                session_id: facts.session_id.map(str::to_owned),
+                native_id: record.native_id(),
+                source_sequence: facts.source_sequence,
+                code: error.code(),
+                bound: error.bound_context(),
+            }
+        });
+        self.quarantined.extend(units);
     }
 
     fn account(
@@ -468,12 +597,22 @@ where
                 texts: facts.texts,
                 replaced: replaced.is_some(),
             };
-            if account_unit(
+            let accounted = account_unit(
                 &mut self.accounting,
                 &mut excluded,
                 &mut self.quarantined,
                 unit,
-            )? {
+            );
+            let accounted = match accounted {
+                Err(AcquisitionError::ContributionCapacity) if self.large => {
+                    // The record is valid, only what it adds to activity is not
+                    // held. It is evaluated all the same.
+                    self.activity_incomplete = true;
+                    true
+                }
+                accounted => accounted?,
+            };
+            if accounted {
                 self.bounded
                     .extend(replaced.into_iter().flatten().map(|replaced| {
                         let (session_id, native_id) =
@@ -481,6 +620,10 @@ where
                         BoundedUnit::new(session_id, native_id, replaced.clone())
                     }));
             }
+        }
+        if self.large {
+            self.quarantined.truncate(MAX_LISTED_RECORDS);
+            self.bounded.truncate(MAX_LISTED_RECORDS);
         }
         // A record that accounting refused leaves its observations out, but
         // they were part of the retained budget.
@@ -506,6 +649,7 @@ where
             accounting: self.accounting,
             quarantined: self.quarantined,
             bounded: self.bounded,
+            activity_incomplete: self.activity_incomplete,
         })
     }
 }
