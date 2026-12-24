@@ -99,14 +99,15 @@ passed the message is in the next scan. That can happen to the newest assistant
 message of a session, and to an earlier one when OpenCode settles an interrupted
 Code Mode call after a restart or a client rewrites the content of a message.
 Telltale checks the newest assistant message of every session and the messages
-of the 4,096 parts stored last. The check reads them by key: its cost grows with
-the number of sessions, not with the size of the stored tool output. A later
+of the 4,096 parts stored last. The check reads them by key in every window: its
+cost grows with the number of sessions and with the parts of each one's newest
+assistant message, up to ordinal 32,767, not with the size of the stored tool
+output. A later
 change to an older part, without an update of its message, is not noticed. A
 part that names another session than its message never moves the cursor.
 
 Nothing a message holds is dropped silently. An entry with a value that cannot
-be kept (`unbounded_value`, `invalid_body` or `invalid_native_contribution`
-below) is left out alone, wherever it is stored. In a message with parts, so is
+be kept (`unbounded_value`, `invalid_body` or `invalid_tool_input` below) is left out alone, wherever it is stored. In a message with parts, so is
 an entry that cannot be read. The message is listed in
 `source_processing.quarantined_units` with the reason, which marks the source as
 partial:
@@ -114,10 +115,11 @@ partial:
 | Code | Entry |
 | --- | --- |
 | `unknown_content_variant` | A type this release does not know. |
-| `invalid_native_part` | No valid JSON object, ordinal (up to 32,767) or time. |
+| `invalid_native_part` | No valid JSON object, type (up to 64 bytes), ordinal (up to 32,767) or time. |
 | `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message that no longer fits its read, when the read cannot stop before it (see below). |
 | `conflicting_session_ownership` | Names another session than its message. |
-| `unbounded_value`, `invalid_body`, `invalid_native_contribution` | One of its own values is over a bound or cannot be represented. |
+| `unbounded_value`, `invalid_body` | One of its own values is over a bound or cannot be represented. |
+| `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. |
 | `misplaced_native_part` | Text stored for a message that is not from the assistant. A tool call stored there is evaluated. |
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
 | `orphaned_native_part` | Its message is not in the store. The unit names that message and has position 0. |
@@ -128,7 +130,7 @@ OpenCode deletes parts with their message and stores them for assistant messages
 only, so orphaned, misplaced and foreign parts come from another writer. The
 first scan, the catch-up and a history scan look for orphans among all parts. A
 routine scan looks among the 4,096 parts stored last, for orphans, for parts of
-another session and for parts without a time, because none of them brings its
+another session and for parts without a valid time or ordinal, because none of them brings its
 message into the scan. It lists them again in each scan. Such a part that is no
 longer among them is reported when its message is next written.
 
@@ -150,7 +152,8 @@ read stops early once the stored payloads it took, parts included, reach twice
 the window budget, so a large backlog is read a window at a time. In a store
 with parts, bootstrap also stops at 64 MiB of payloads or 50,000 rows, counting
 what it loads, newest first. It then lists the newest message it left out as
-`older_messages_not_sampled`; a history scan, below, reads the rest. Every part
+`older_messages_not_sampled`, with how many of the 5,000 it left out as the
+position; a history scan, below, reads the rest. Every part
 counts toward 50,000 entries per read, whatever it holds and whether it is
 loaded; transcript reads have the same bound and continue after it. A v2 selection is evaluated in
 **rolling windows**:
@@ -163,8 +166,8 @@ loaded; transcript reads have the same bound and continue after it. A v2 selecti
   `timestamp_capacity_exceeded`, those of sessions past the session limit as
   `session_capacity_exceeded`, and those read without their parts as
   `oversized_native_cell`. The first 10,000 are named;
-  `timestamp_messages_not_named` then has no ID, and its position is how many
-  more there are;
+  `timestamp_messages_not_named` then has the timestamp in milliseconds as its
+  ID, and its position is how many more there are;
 - one scan drains a cut selection window after window, up to 64 windows. Each
   next window re-reads the tail of the last one (at most half of it, and at
   most one hour before its high-water), so a correlation that straddles the cut
@@ -286,9 +289,11 @@ v2 `read`, `write` and `edit` paths become `resource.path`. A command duplicated
 in arguments and `command.text` fits up to roughly 32 KB within the
 per-observation aggregate.
 
-A v2 row whose own values still exceed a bound is **quarantined**, not fatal:
-- it emits nothing and contributes nothing;
-- it is listed by session, message ID, `seq` and bound code (never content) in
+An entry of a v2 row (its text or one tool call) whose own values still exceed a
+bound is **quarantined**, not fatal:
+- the entry emits nothing and contributes nothing; the row's other entries are
+  evaluated. A row over 8 MiB is left out whole, except for its parts;
+- the row is listed by session, message ID, `seq` and bound code (never content) in
   the scan summary's `source_processing.quarantined_units`;
 - it marks the source with one degraded `scanner_error`;
 - the rest of the selection is evaluated, and the cursor moves past it.
@@ -399,7 +404,8 @@ gained in between and the cursor passed is not read either.
 A message or part with a time ahead of the clock moves the cursor there, and what
 OpenCode writes until then is not selected. While the cursor is more than the
 ten-minute overlap ahead of the scan's clock, each scan warns with
-`source_position_ahead_of_clock`, in the summary and on stderr. Correct the clock
+`source_position_ahead_of_clock`, in the summary and on stderr, and `telltale
+status` lists it in `attention_reasons`. Correct the clock
 if it is wrong. If a stored message has the wrong time, delete its session in
 OpenCode and then use the cursor reset below; while that message exists, the
 next scan moves the cursor ahead again.

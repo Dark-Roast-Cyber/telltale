@@ -1109,6 +1109,8 @@ plus one code for each kind of operational alert recorded after it
 the scanner state instead: a session store still has older messages to read, so
 its newer activity is not evaluated yet. It clears when a scan with that state
 finishes the backlog, and is reported without a readable journal too.
+`source_position_ahead_of_clock` comes from it too: a stored cursor is ahead of
+the clock, so what is written until then is not evaluated.
 `telltale cursor list` shows which stored cursor is
 draining; if its store no longer exists, reset that cursor.
 

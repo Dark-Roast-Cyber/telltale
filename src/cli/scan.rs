@@ -1789,6 +1789,30 @@ fn source_processing_accounting(
         results.iter().flat_map(|result| &result.bounded),
         MAX_REPORTED_QUARANTINED_UNITS,
     );
+    // A unit that stands for others comes first, where the bound of the list
+    // does not reach it.
+    accounting.quarantined_units = [true, false]
+        .into_iter()
+        .flat_map(|stands_for_others| {
+            results
+                .iter()
+                .filter(|result| result.unsupported_format.is_none())
+                .flat_map(|result| &result.quarantined)
+                .filter(move |(_, unit)| unit.stands_for().is_some() == stands_for_others)
+        })
+        .take(MAX_REPORTED_QUARANTINED_UNITS)
+        .map(|(source_id, unit)| {
+            serde_json::json!({
+                "source": source_id,
+                "session_id": unit.session_id,
+                "native_id": unit.native_id,
+                "source_sequence": unit.source_sequence,
+                "code": unit.code,
+                "bound_category": unit.bound.map(|bound| format!("{:?}", bound.category)),
+                "bound_dimension": unit.bound.map(|bound| format!("{:?}", bound.dimension)),
+            })
+        })
+        .collect();
     for result in results {
         use telltale_detect::v2::EvaluationCompletion;
         if result.unsupported_format.is_some() {
@@ -1808,19 +1832,10 @@ fn source_processing_accounting(
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
-        for (source_id, unit) in &result.quarantined {
-            accounting.quarantined_unit_count += 1;
-            if accounting.quarantined_units.len() < MAX_REPORTED_QUARANTINED_UNITS {
-                accounting.quarantined_units.push(serde_json::json!({
-                    "source": source_id,
-                    "session_id": unit.session_id,
-                    "native_id": unit.native_id,
-                    "source_sequence": unit.source_sequence,
-                    "code": unit.code,
-                    "bound_category": unit.bound.map(|bound| format!("{:?}", bound.category)),
-                    "bound_dimension": unit.bound.map(|bound| format!("{:?}", bound.dimension)),
-                }));
-            }
+        for (_, unit) in &result.quarantined {
+            accounting.quarantined_unit_count = accounting.quarantined_unit_count.saturating_add(
+                usize::try_from(unit.stands_for().unwrap_or(1)).unwrap_or(usize::MAX),
+            );
         }
         if let Some(failure) = &result.failure {
             let context = failure.acquisition.and_then(|error| error.bound_context());
@@ -2146,9 +2161,10 @@ pub(crate) fn run_status(
                 status_json("unavailable", None, 0, log_path, state_path, durable_health);
             status["detection_count"] = serde_json::Value::Null;
             // The scanner state is known without the journal.
-            if backlog_unfinished(state_path) {
+            let reasons = state_attention_reasons(state_path);
+            if !reasons.is_empty() {
                 status["attention_required"] = true.into();
-                status["attention_reasons"] = serde_json::json!([BACKLOG_UNFINISHED]);
+                status["attention_reasons"] = reasons.into();
             }
             status["journal_status"] = serde_json::json!({
                 "availability": "unavailable",
@@ -2162,8 +2178,18 @@ pub(crate) fn run_status(
     Ok(())
 }
 
-fn backlog_unfinished(state_path: &Path) -> bool {
-    ScanState::load_snapshot(state_path).is_ok_and(|state| state.has_unfinished_backlog())
+/// The attention reasons that the scanner state gives.
+fn state_attention_reasons(state_path: &Path) -> Vec<&'static str> {
+    let Ok(state) = ScanState::load_snapshot(state_path) else {
+        return Vec::new();
+    };
+    [
+        (state.has_unfinished_backlog(), BACKLOG_UNFINISHED),
+        (state.has_position_ahead_of(unix_ms_now()), POSITION_AHEAD),
+    ]
+    .into_iter()
+    .filter_map(|(applies, reason)| applies.then_some(reason))
+    .collect()
 }
 
 fn journal_status_json(
@@ -2205,9 +2231,7 @@ fn journal_status_json(
     if scanner_errors == Some(true) {
         native_alert_reasons.insert("scanner_errors");
     }
-    if backlog_unfinished(state_path) {
-        native_alert_reasons.insert(BACKLOG_UNFINISHED);
-    }
+    native_alert_reasons.extend(state_attention_reasons(state_path));
     status["attention_required"] = if !native_alert_reasons.is_empty() {
         true.into()
     } else if scanner_errors.is_none() {

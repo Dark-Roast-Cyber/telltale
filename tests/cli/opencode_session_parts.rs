@@ -47,7 +47,7 @@ impl Harness {
 }
 
 impl Harness {
-    fn telltale(&self, subcommand: &str) -> Command {
+    pub(super) fn telltale(&self, subcommand: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
         command
             .env_clear()

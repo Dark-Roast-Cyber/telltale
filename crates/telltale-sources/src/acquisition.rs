@@ -98,7 +98,8 @@ pub struct QuarantinedUnit {
     pub session_id: Option<String>,
     /// The unit's native ID.
     pub native_id: String,
-    /// The unit's position in the source.
+    /// The unit's position in the source, or how many units it stands for (see
+    /// [`Self::stands_for`]).
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_tool_input` (an OpenCode tool input of a type its status does
@@ -127,16 +128,36 @@ pub struct QuarantinedUnit {
     /// more than are named, `orphaned_native_parts_not_named` has no ID and
     /// says how many in [`Self::source_sequence`].
     /// `older_messages_not_sampled` names the newest message left out of a
-    /// bootstrap that ended before its message limit.
+    /// bootstrap that ended before its message limit, with how many of that
+    /// limit it left out in [`Self::source_sequence`].
     /// `session_capacity_exceeded` marks a message of a session past
     /// [`MAX_ATTESTED_SESSIONS`] in one timestamp, which was not evaluated.
     /// `timestamp_capacity_exceeded` marks a message past the row or byte
     /// bounds of one timestamp, which was not evaluated either. When there are
-    /// more than are named, `timestamp_messages_not_named` has no ID and says
-    /// how many in [`Self::source_sequence`].
+    /// more than are named, `timestamp_messages_not_named` has the timestamp as
+    /// its ID and says how many in [`Self::source_sequence`].
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
+}
+
+/// The newest message that a bootstrap sample ends before, because the ones
+/// after it fill it.
+pub(crate) const NOT_SAMPLED: &str = "older_messages_not_sampled";
+/// Further messages like the named ones of a timestamp or without a row.
+pub(crate) const TIMESTAMP_NOT_NAMED: &str = "timestamp_messages_not_named";
+pub(crate) const ORPHANS_NOT_NAMED: &str = "orphaned_native_parts_not_named";
+
+impl QuarantinedUnit {
+    /// How many units this one stands for, when it reports more than itself:
+    /// its [`Self::source_sequence`] then, which is no position.
+    pub fn stands_for(&self) -> Option<u64> {
+        matches!(
+            self.code,
+            NOT_SAMPLED | TIMESTAMP_NOT_NAMED | ORPHANS_NOT_NAMED
+        )
+        .then_some(self.source_sequence)
+    }
 }
 
 /// Where a native unit with replaced tool values is, which field and which
@@ -1336,7 +1357,11 @@ pub(crate) fn acquire_opencode_read(
                 let mut tools = record.tool_accounting();
                 let (observations, left_out) =
                     projector.row(record).map_err(map_canonical_error)?;
-                tools.retain(|tool| left_out.iter().all(|left| left.child != tool.child));
+                let without = left_out
+                    .iter()
+                    .map(|left| left.child)
+                    .collect::<std::collections::HashSet<_>>();
+                tools.retain(|tool| !without.contains(&tool.child));
                 let replaced = bounded_records(record.seq, &observations);
                 let mut outcome = Ok((observations, replaced, left_out));
                 if let Ok((observations, ..)) = &outcome {

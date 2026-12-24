@@ -485,16 +485,30 @@ impl ScanState {
     /// than the overlap of the next read reaches back. That read selects
     /// nothing written before then.
     pub(crate) fn source_position_ahead_of(&self, source: &Source, now_unix_ms: u64) -> bool {
-        use telltale_sources::acquisition::{OPENCODE_SQLITE_RESUME_OVERLAP_MS, resume_descriptor};
-        let reach = i64::try_from(now_unix_ms)
-            .unwrap_or(i64::MAX)
-            .saturating_add(OPENCODE_SQLITE_RESUME_OVERLAP_MS);
+        use telltale_sources::acquisition::resume_descriptor;
+        let reach = position_reach(now_unix_ms);
         resume_descriptor(source).is_some_and(|descriptor| {
             descriptor
                 .windowed_streams()
                 .iter()
                 .filter_map(|stream| self.sqlite_ingestion_cursor_time_updated(source, stream))
                 .any(|checkpoint| checkpoint > reach)
+        })
+    }
+
+    /// [`Self::source_position_ahead_of`] for any source.
+    pub(crate) fn has_position_ahead_of(&self, now_unix_ms: u64) -> bool {
+        use telltale_sources::acquisition::RESUMABLE_SOURCES;
+        let reach = position_reach(now_unix_ms);
+        self.sqlite_ingestion_cursors.values().any(|cursor| {
+            cursor.last_time_updated > reach
+                && RESUMABLE_SOURCES.iter().any(|descriptor| {
+                    cursor.client == descriptor.client().as_str()
+                        && cursor.source_id == descriptor.source_id()
+                        && descriptor
+                            .windowed_streams()
+                            .contains(&cursor.table.as_str())
+                })
         })
     }
 
@@ -1102,6 +1116,13 @@ fn sqlite_ingestion_cursor_key(source: &Source, table: &str) -> String {
         &source_instance_id(source),
         table,
     )
+}
+
+/// The latest saved position whose next read still selects what is written now.
+fn position_reach(now_unix_ms: u64) -> i64 {
+    i64::try_from(now_unix_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_add(telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS)
 }
 
 pub(crate) fn sqlite_ingestion_cursor_key_for_instance(

@@ -45,6 +45,7 @@ use super::native::{SqliteAdmission, part_read_error, stream_sqlite_rows};
 use super::session_message::{
     Notice, OpenCodeAssistantContent, OpenCodeAssistantEntry, decode_content, has_columns,
 };
+use crate::acquisition::ORPHANS_NOT_NAMED;
 use crate::source_read::SourceReadError;
 
 const COLUMNS: &[&str] = &[
@@ -59,14 +60,18 @@ const COLUMNS: &[&str] = &[
 /// Far above [`Bounds::message_parts`], and low enough that every entry of a
 /// message has a transcript position.
 const MAX_ORDINAL: i64 = i16::MAX as i64;
+/// The literal in `RECENT_STRAYS`.
+const _: () = assert!(MAX_ORDINAL == 32_767);
+
+/// Far above the length of any type name. The literal in `OUTLINE`.
+const MAX_TYPE_BYTES: usize = 64;
+const _: () = assert!(MAX_TYPE_BYTES == 64);
 
 /// Codes of a part that is not read.
 const INVALID: &str = "invalid_native_part";
 const OVERSIZED: &str = "oversized_native_cell";
 const FOREIGN: &str = "conflicting_session_ownership";
 const ORPHANED: &str = "orphaned_native_part";
-/// Further messages like those named; the notice's `seq` is how many.
-const MORE_ORPHANED: &str = "orphaned_native_parts_not_named";
 
 /// Whether the store has the table. The name in another case or kind (a view),
 /// a missing column or another primary key is an unsupported schema: messages
@@ -142,7 +147,9 @@ pub(super) fn late_messages(
 
 /// The grouping reads each message once, from the `(session_id, type, seq)`
 /// index where the store has it, so a store without indexes costs one table
-/// scan and never one per session. Only numbers are sorted.
+/// scan and never one per session. Only numbers are sorted. A part past
+/// [`MAX_ORDINAL`] is never read, so it does not place its message, and a
+/// message costs no more than the parts before that; [`strays`] reports it.
 fn late_sql(order: &str) -> String {
     format!(
         "select id, max(newest) as newest, own from ( \
@@ -151,11 +158,13 @@ fn late_sql(order: &str) -> String {
                  where type = 'assistant' group by session_id) as step \
            cross join session_message m on m.rowid = step.id \
            cross join session_part p on p.message_id = m.id and p.session_id = m.session_id \
+             and p.ordinal between 0 and {MAX_ORDINAL} \
            union all \
            select m.rowid, m.time_updated, r.time_updated \
-           from (select message_id, session_id, time_updated from session_part \
+           from (select message_id, session_id, ordinal, time_updated from session_part \
                  order by rowid desc limit ?2) as r \
-           cross join session_message m on m.id = r.message_id and m.session_id = r.session_id) \
+           cross join session_message m on m.id = r.message_id and m.session_id = r.session_id \
+           where r.ordinal between 0 and {MAX_ORDINAL}) \
          where typeof(newest) = 'integer' and typeof(own) = 'integer' and newest > own and newest >= ?1 \
          group by id order by 2 {order}, 1 {order}"
     )
@@ -195,7 +204,7 @@ pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, Source
                 message: String::new(),
                 session: None,
                 seq: unnamed,
-                code: MORE_ORPHANED,
+                code: ORPHANS_NOT_NAMED,
             },
         );
     }
@@ -211,14 +220,15 @@ const ORPHANS: &str = "with lost as materialized \
      group by 1 order by 1 limit ?1";
 
 /// Parts whose message is not in the store, parts of another session and parts
-/// without a time: none of them places its message, so a read can have passed
-/// it before they were stored.
+/// without a time or an ordinal that is read: none of them places its message,
+/// so a read can have passed it before they were stored.
 const RECENT_STRAYS: &str = "select p.message_id, ifnull(m.session_id, min(p.session_id)), m.seq, \
        case when m.id is null then 0 when m.session_id is not p.session_id then 1 else 2 end as kind, 0 \
-     from (select message_id, session_id, typeof(time_updated) = 'integer' as timed from session_part \
+     from (select message_id, session_id, typeof(time_updated) = 'integer' \
+             and ordinal between 0 and 32767 as placed from session_part \
            order by rowid desc limit ?1) as p \
      left join session_message m on m.id = p.message_id \
-     where m.id is null or m.session_id is not p.session_id or not p.timed \
+     where m.id is null or m.session_id is not p.session_id or not p.placed \
      group by p.message_id, kind order by p.message_id, kind";
 
 /// One message's parts before any payload is loaded.
@@ -252,7 +262,12 @@ impl PartOutline {
     }
 }
 
-const OUTLINE: &str = "select ordinal, type, octet_length(data), typeof(time_updated) = 'integer' \
+/// The columns beside the payload are not weighed, so none that could be large
+/// is loaded: a type past [`MAX_TYPE_BYTES`] is null, as is an ordinal that is
+/// no number.
+const OUTLINE: &str = "select case when typeof(ordinal) = 'integer' then ordinal end, \
+       case when typeof(type) = 'text' and octet_length(type) <= 64 then type end, \
+       octet_length(data), typeof(time_updated) = 'integer' \
      from session_part \
      where message_id = (select id from session_message where rowid = ?1) \
      order by ordinal limit ?2";

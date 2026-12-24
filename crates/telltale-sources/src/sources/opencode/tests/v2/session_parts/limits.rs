@@ -283,7 +283,14 @@ fn plain_messages_past_the_row_bound_in_one_timestamp_are_reported_and_passed() 
             .filter(|unit| unit.code == "timestamp_messages_not_named")
             .map(|unit| (unit.native_id.as_str(), unit.source_sequence))
             .collect::<Vec<_>>();
-        assert_eq!(rest, [("", left_out as u64 - 5)]);
+        assert_eq!(rest, [(T0.to_string().as_str(), left_out as u64 - 5)]);
+        let count = batches.iter().flat_map(|batch| &batch.quarantined);
+        assert_eq!(
+            count
+                .map(|unit| unit.stands_for().unwrap_or(1))
+                .sum::<u64>() as usize,
+            left_out + unread
+        );
         assert_eq!(read_ids(&batches).len(), 1 + 20 - unread);
     }
 }
@@ -437,8 +444,9 @@ fn a_sample_is_shortened_only_by_what_it_loads_and_says_so() {
     };
     assert_eq!(
         (unit.native_id.as_str(), unit.source_sequence, unit.code),
-        ("msg_large", 10, "older_messages_not_sampled")
+        ("msg_large", 7, "older_messages_not_sampled")
     );
+    assert_eq!(unit.stands_for(), Some(7));
 }
 
 /// The late lookup reaches only the parts stored last, so a message it found
@@ -502,4 +510,103 @@ fn a_damaged_message_outside_the_read_does_not_fail_it() {
     let batch = with_bounds(bounds, || store.acquire_default());
     assert_eq!(messages(&batch), ["msg_last"]);
     assert_eq!(quarantine_codes(&batch), ["older_messages_not_sampled"]);
+}
+
+/// Two timestamps that leave out equally many are two reports.
+#[test]
+fn the_rest_of_each_timestamp_is_reported_with_that_timestamp() {
+    let bounds = Bounds {
+        group_rows: 2,
+        named: 1,
+        ..PRODUCTION
+    };
+    let store = store();
+    for (seq, time) in (1..).zip([T0; 5].into_iter().chain([T0 + 1; 5])) {
+        store.message(&format!("msg_{seq:02}"), seq, time, user("plain", T0));
+    }
+    let (batches, codes) = with_bounds(bounds, || drain_timestamp(&store, Some(2)));
+    assert_eq!(codes["timestamp_messages_not_named"], 2);
+    let rest = batches
+        .iter()
+        .flat_map(|batch| &batch.quarantined)
+        .filter(|unit| unit.code == "timestamp_messages_not_named")
+        .map(|unit| (unit.native_id.clone(), unit.stands_for().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(rest, [(T0.to_string(), 2), ((T0 + 1).to_string(), 2)]);
+}
+
+/// The columns beside `data` have no room of their own in a read, so one of
+/// them over any sensible length is a defect of its part, and one that no
+/// single row bound refuses fills no read.
+#[test]
+fn a_part_with_oversized_text_beside_its_data_costs_itself_only() {
+    const OVER: i64 = 9 * 1024 * 1024;
+    const UNDER: i64 = 8 * 1024 * 1024 - 1;
+    for (column, bytes, count) in [("type", OVER, 1), ("type", UNDER, 17), ("ordinal", OVER, 1)] {
+        let store = store();
+        store.message("msg", 1, T0, assistant(json!([]), T0));
+        store.part("msg", 100, T0, call("beside"));
+        for ordinal in 0..count {
+            store.part("msg", ordinal, T0, call("damaged"));
+            let sql = format!(
+                "update session_part set {column} = replace(hex(zeroblob(?1 / 2)), '0', 'x'), data = '{{}}' \
+                 where message_id = 'msg' and ordinal = ?2"
+            );
+            store.connection.execute(&sql, [bytes, ordinal]).unwrap();
+        }
+        store.message("later", 2, T0 + HOUR, user("later", T0));
+        for mut host in [Host::default(), Host::at("session_message", T0 + HOUR)] {
+            let batches = host.drain(&store);
+            let codes = batches.iter().flat_map(quarantine_codes);
+            assert_eq!(
+                codes.collect::<Vec<_>>(),
+                ["invalid_native_part"],
+                "{column}"
+            );
+            let calls = batches.iter().flat_map(calls).collect::<Vec<_>>();
+            assert_eq!(calls, [call_of("msg", 100, "beside")]);
+            assert!(read_ids(&batches).contains(&"later".to_owned()));
+        }
+    }
+}
+
+/// The newest step of a session is looked at in every window, up to the last
+/// ordinal that a part can be read at. A part after it, which is reported, does
+/// not place its message: the look would have to reach it every time.
+#[test]
+fn a_part_with_an_ordinal_that_is_never_read_does_not_place_its_message() {
+    let bounds = Bounds {
+        message_parts: 3,
+        recent_parts: 1,
+        ..PRODUCTION
+    };
+    for (ordinal, found) in [
+        (0, true),
+        (7, true),
+        (32_767, true),
+        (32_768, false),
+        (-1, false),
+    ] {
+        let store = store();
+        store.message("msg_step", 1, T0, assistant(json!([]), T0));
+        store.message("msg_last", 2, T0 + 5 * HOUR, user("last", T0));
+        for before in 1..5 {
+            store.part("msg_step", before, T0, call(&format!("call_{before}")));
+        }
+        let late = T0 + 6 * HOUR;
+        store.part("msg_step", ordinal, late, call("late"));
+        let read = || {
+            with_bounds(bounds, || {
+                Host::at("session_part", T0 + 5 * HOUR).window(&store)
+            })
+        };
+        let batch = read();
+        let codes = quarantine_codes(&batch);
+        assert_eq!(codes.contains(&"invalid_native_part"), !found, "{ordinal}");
+        assert_eq!(messages(&batch).contains(&"msg_step".to_owned()), found);
+        // The same when the part is no longer the one stored last.
+        store.message("msg_other", 0, T0, user("other", T0));
+        store.part("msg_other", 0, T0, call("other"));
+        assert_eq!(messages(&read()).contains(&"msg_step".to_owned()), found);
+    }
 }

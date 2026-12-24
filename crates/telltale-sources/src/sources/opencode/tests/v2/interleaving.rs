@@ -24,8 +24,10 @@ struct Host {
     seen: BTreeSet<String>,
     /// Messages it was told are incomplete, by code.
     reported: BTreeSet<(String, String)>,
-    /// Markers of messages older than a sample that was reported as shortened.
-    before_sample: BTreeSet<String>,
+    /// Markers it was told were left out: of messages older than a sample that
+    /// was reported as shortened, and of a message as it was when its read had
+    /// no room for it.
+    left_out: BTreeSet<String>,
 }
 
 const OLD: &str = "session_message";
@@ -71,8 +73,16 @@ impl Host {
         for unit in &batch.quarantined {
             self.reported
                 .insert((unit.native_id.clone(), unit.code.to_owned()));
-            if unit.code == "older_messages_not_sampled" {
-                self.before_sample.extend(writer.up_to(&unit.native_id));
+            match unit.code {
+                "older_messages_not_sampled" => {
+                    self.left_out.extend(writer.up_to(&unit.native_id));
+                }
+                "oversized_native_cell"
+                | "session_capacity_exceeded"
+                | "timestamp_capacity_exceeded" => {
+                    self.left_out.extend(writer.held_by(&unit.native_id));
+                }
+                _ => {}
             }
         }
         if lost {
@@ -136,7 +146,7 @@ fn run(seed: u64) -> Result<usize, String> {
         takes_over: random.one_in(2),
         seen: BTreeSet::new(),
         reported: BTreeSet::new(),
-        before_sample: BTreeSet::new(),
+        left_out: BTreeSet::new(),
     };
     writer.work(40);
     if random.one_in(2) {
@@ -180,10 +190,7 @@ fn run(seed: u64) -> Result<usize, String> {
         let accounted = match &item.reported_as {
             Some(code) => told(code),
             None => host.seen.contains(&item.marker),
-        } || told("oversized_native_cell")
-            || told("session_capacity_exceeded")
-            || told("timestamp_capacity_exceeded")
-            || host.before_sample.contains(&item.marker);
+        } || host.left_out.contains(&item.marker);
         if !accounted {
             return Err(format!("seed {seed}: {item:?} was lost"));
         }

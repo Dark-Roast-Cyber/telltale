@@ -576,6 +576,19 @@ impl Writer {
         .collect()
     }
 
+    /// The markers a message holds now.
+    pub(crate) fn held_by(&self, message: &str) -> Vec<String> {
+        let mut sql = format!("select data from session_message where id = '{message}'");
+        if self.has_parts() {
+            sql +=
+                &format!(" union all select data from session_part where message_id = '{message}'");
+        }
+        let data = self.strings(&sql);
+        data.iter()
+            .flat_map(|data| markers(data).collect::<Vec<_>>())
+            .collect()
+    }
+
     pub(crate) fn newest(&self) -> Option<i64> {
         self.store
             .query_row("select max(time_updated) from session_message", [], |row| {

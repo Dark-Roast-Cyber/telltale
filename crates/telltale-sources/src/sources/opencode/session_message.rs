@@ -9,6 +9,7 @@
 //! instead, which [`super::session_part`] reads; everything after decoding is
 //! the same for both shapes.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::types::ValueRef;
@@ -25,7 +26,8 @@ use super::native::{
 };
 use super::session_part::{self, EffectiveKeys, Late, LateMessage, PartOutline, PartReader};
 use crate::acquisition::{
-    AcquisitionError, SessionMetadata, SourceRead, TranscriptOrderBudget, session_identity,
+    AcquisitionError, NOT_SAMPLED, SessionMetadata, SourceRead, TIMESTAMP_NOT_NAMED,
+    TranscriptOrderBudget, session_identity,
 };
 use crate::source_read::{SourceReadError, collect_string_values};
 use crate::sources::sqlite_session::{
@@ -252,37 +254,27 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) unfound_sessions: BTreeSet<String>,
 }
 
-/// Streaming input is the text of the request so far: it is the same one while
-/// the other continues it. White space between tokens does not count. Another
-/// order of the fields does: then both are evaluated.
-fn is_same_request(left: Option<&Value>, right: Option<&Value>) -> bool {
-    let text = |input: &Value| match input {
-        Value::String(streamed) => {
-            let mut quoted = false;
-            let mut escaped = false;
-            streamed
-                .chars()
-                .filter(|&character| {
-                    if quoted {
-                        quoted = escaped || character != '"';
-                        escaped = !escaped && character == '\\';
-                        return true;
-                    }
-                    quoted = character == '"';
-                    !character.is_ascii_whitespace()
-                })
-                .collect()
-        }
-        input => input.to_string(),
+/// The text of an input, to compare with the text of a streaming one. White
+/// space between tokens does not count. Another order of the fields does: then
+/// both calls are evaluated.
+fn request_text(input: Option<&Value>) -> String {
+    let Some(Value::String(streamed)) = input else {
+        return input.map(Value::to_string).unwrap_or_default();
     };
-    match (left, right) {
-        (Some(left @ Value::String(_)), Some(right))
-        | (Some(left), Some(right @ Value::String(_))) => {
-            let (left, right) = (text(left), text(right));
-            left.starts_with(&right) || right.starts_with(&left)
-        }
-        _ => left == right,
-    }
+    let mut quoted = false;
+    let mut escaped = false;
+    streamed
+        .chars()
+        .filter(|&character| {
+            if quoted {
+                quoted = escaped || character != '"';
+                escaped = !escaped && character == '\\';
+                return true;
+            }
+            quoted = character == '"';
+            !character.is_ascii_whitespace()
+        })
+        .collect()
 }
 
 /// Something a read has to report that none of its records shows, by the message
@@ -292,6 +284,8 @@ pub(crate) struct Notice {
     pub(crate) message: String,
     /// The message's session, or the one a part names when there is none.
     pub(crate) session: Option<String>,
+    /// The message's position, or how many messages the notice stands for (see
+    /// [`stands_for`](crate::acquisition::QuarantinedUnit::stands_for)).
     pub(crate) seq: u64,
     /// Its quarantine code.
     pub(crate) code: &'static str,
@@ -320,13 +314,8 @@ impl Notice {
     }
 }
 
-/// The newest message that a bootstrap sample ends before, because the ones
-/// after it fill it.
-const NOT_SAMPLED: &str = "older_messages_not_sampled";
 /// A message past the bounds of a timestamp that a position cannot stop inside.
 pub(crate) const TIMESTAMP_CAPACITY_EXCEEDED: &str = "timestamp_capacity_exceeded";
-/// Further messages like those named; the notice's `seq` is how many.
-const MORE_AT_TIMESTAMP: &str = "timestamp_messages_not_named";
 
 #[derive(Clone, Debug)]
 pub(crate) struct OpenCodeSessionMessageRecord {
@@ -452,16 +441,38 @@ pub(crate) struct OpenCodeAssistantTool {
 }
 
 impl OpenCodeAssistantTool {
+    fn streams(&self) -> bool {
+        self.status == OpenCodeToolStatus::Streaming
+    }
+
+    /// Whether two entries of one name and with one outcome at most have the
+    /// same request. Streaming input is the text of it so far, so it is the
+    /// same one while the other continues it.
+    fn is_same_request(&self, text: &RequestText, other: &Self, other_text: &RequestText) -> bool {
+        if !self.streams() && !other.streams() {
+            return self.input == other.input;
+        }
+        let (text, other_text) = (text.of(self), other_text.of(other));
+        self.streams() && other_text.starts_with(text)
+            || other.streams() && text.starts_with(other_text)
+    }
+
     /// Whether two entries with one id are one call at different moments: the
     /// same request, and no two different outcomes.
-    fn is_same_call(&self, other: &Self) -> bool {
+    fn is_same_call(&self, text: &RequestText, other: &Self, other_text: &RequestText) -> bool {
         self.name == other.name
-            && is_same_request(self.input.as_ref(), other.input.as_ref())
             && (!(self.status.is_terminal() && other.status.is_terminal())
                 || self.status == other.status
                     && self.result == other.result
                     && self.result_facts == other.result_facts
                     && self.shell_settlement == other.shell_settlement)
+            && self.is_same_request(text, other, other_text)
+    }
+
+    /// Whether this entry of the same call says more than `other`.
+    fn is_further(&self, text: &RequestText, other: &Self, other_text: &RequestText) -> bool {
+        self.status.progress() > other.status.progress()
+            || self.streams() && other.streams() && text.of(self).len() > other_text.of(other).len()
     }
 
     /// Why the entry cannot be mapped, as a stable code and its detail.
@@ -759,7 +770,10 @@ fn extract_bootstrap_messages(
         keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         let fit = newest_that_fit(&mut reader, &keys)?;
         if let Some(&(_, rowid)) = keys.get(fit) {
-            notices.push(notice(conn, rowid, NOT_SAMPLED)?);
+            notices.push(Notice {
+                seq: (keys.len() - fit) as u64,
+                ..notice(conn, rowid, NOT_SAMPLED)?
+            });
         }
         keys.truncate(fit);
         let start = keys.last().map_or(i64::MIN, |key| key.0);
@@ -833,16 +847,18 @@ fn window_read_bytes(window_bytes: Option<usize>) -> usize {
 #[derive(Default)]
 struct LeftOut {
     count: usize,
+    timestamp: i64,
 }
 
 impl LeftOut {
     fn add(
         &mut self,
         conn: &Connection,
-        rowid: i64,
+        (timestamp, rowid): (i64, i64),
         notices: &mut Vec<Notice>,
     ) -> Result<(), SourceReadError> {
         self.count += 1;
+        self.timestamp = timestamp;
         if self.count <= bounds().named {
             notices.push(notice(conn, rowid, TIMESTAMP_CAPACITY_EXCEEDED)?);
         }
@@ -856,10 +872,10 @@ impl LeftOut {
             notices.insert(
                 0,
                 Notice {
-                    message: String::new(),
+                    message: self.timestamp.to_string(),
                     session: None,
                     seq: unnamed as u64,
-                    code: MORE_AT_TIMESTAMP,
+                    code: TIMESTAMP_NOT_NAMED,
                 },
             );
         }
@@ -927,7 +943,7 @@ fn select_messages(
         if pass {
             let full = records.len() >= bounds().group_rows.max(selection.limit as usize);
             if full || !fits(read.saturating_add(reader.stored_bytes(key.1)?)) {
-                left_out.add(conn, key.1, notices)?;
+                left_out.add(conn, key, notices)?;
                 continue;
             }
         } else if records.len() as i64 >= selection.limit || left_out.count > 0 {
@@ -1139,36 +1155,52 @@ fn assistant_content(
 /// that repeats an id more often keeps the rest as calls of their own.
 const CALL_VERSIONS: usize = 8;
 
+/// [`request_text`] of one entry, written when a comparison first needs it. An
+/// entry can be compared with every later one of its message.
+#[derive(Default)]
+struct RequestText(OnceCell<String>);
+
+impl RequestText {
+    fn of(&self, tool: &OpenCodeAssistantTool) -> &str {
+        self.0.get_or_init(|| request_text(tool.input.as_ref()))
+    }
+}
+
 /// A call stored twice is one call. An older release that ran in between
 /// writes calls inline that also have a part, and moving the inline entries
 /// then appends them after the parts, so both can be parts. The call keeps the
 /// place of its first entry, which the move does not change, and the state of
-/// the one that got furthest. Entries that say different things stay apart.
+/// the one that got furthest, or the longer text of two that stream. Entries
+/// that say different things stay apart.
 fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEntry> {
     let mut merged: Vec<OpenCodeAssistantEntry> = Vec::with_capacity(content.len());
-    let mut versions: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut versions: HashMap<String, Vec<(usize, RequestText)>> = HashMap::new();
     for entry in content {
         if let OpenCodeAssistantContent::Tool(tool) = &entry.content
             && tool.defect().is_none()
             && let Some(id) = &tool.id
         {
             let places = versions.entry(id.clone()).or_default();
+            let text = RequestText::default();
             let same = places
-                .iter()
-                .find_map(|&place| match &merged[place].content {
-                    OpenCodeAssistantContent::Tool(first) if first.is_same_call(tool) => {
-                        Some((place, tool.status.progress() > first.status.progress()))
+                .iter_mut()
+                .find_map(|(place, known)| match &merged[*place].content {
+                    OpenCodeAssistantContent::Tool(first)
+                        if first.is_same_call(known, tool, &text) =>
+                    {
+                        Some((*place, tool.is_further(&text, first, known), known))
                     }
                     _ => None,
                 });
-            if let Some((place, further)) = same {
+            if let Some((place, further, known)) = same {
                 if further {
+                    *known = text;
                     merged[place].content = entry.content;
                 }
                 continue;
             }
             if places.len() < CALL_VERSIONS {
-                places.push(merged.len());
+                places.push((merged.len(), text));
             }
         }
         merged.push(entry);

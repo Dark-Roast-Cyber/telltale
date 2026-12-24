@@ -252,7 +252,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   `evaluation_capacity_exceeded`. An OpenCode message with parts that cannot be
   read or evaluated is listed once per reason, under the codes in
   [message parts](opencode-live-ingestion.md#message-parts), and its other parts
-  are evaluated. These are coordinates only, never content. Quarantine makes
+  are evaluated. An entry with the code `older_messages_not_sampled`,
+  `timestamp_messages_not_named` or `orphaned_native_parts_not_named` stands for
+  as many messages as its `source_sequence` says. The count adds all of them,
+  and these entries come first in the list. These are coordinates only, never
+  content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
@@ -396,7 +400,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   `basis=source_processing`) reports a session store whose saved cursor is ahead
   of the scan's clock, so what is written there until then is not evaluated; see
   [recovery](opencode-live-ingestion.md#failure-recovery-and-coverage).
-  `scan` and `watch` also print it on stderr.
+  `scan` and `watch` also print it on stderr, and `telltale status` lists it in
+  `attention_reasons` while it lasts.
   `source_backlog_unfinished` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that a selected source has an unfinished
   backlog: it is read oldest first, and its newer activity has not been

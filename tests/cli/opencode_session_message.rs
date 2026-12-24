@@ -435,6 +435,15 @@ fn a_cursor_ahead_of_the_clock_is_reported() {
             .iter()
             .any(|warning| warning["code"] == CODE);
         assert_eq!(coded, stderr.contains(CODE), "{summary}\n{stderr}");
+        let status = h.telltale("status").output().unwrap();
+        let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+        let reasons = status["attention_reasons"].as_array().unwrap();
+        assert_eq!(
+            coded,
+            reasons.iter().any(|reason| reason == CODE),
+            "{status}"
+        );
+        assert_eq!(status["attention_required"], coded, "{status}");
         coded
     };
     let text = || serde_json::json!({"type": "user", "text": "synthetic", "time": {"created": T0}});
