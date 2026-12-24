@@ -220,8 +220,12 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
             tokenization: None,
         },
     );
-    assert_eq!(
-        result.err().expect("origin collision").stage,
-        FailureStage::Activity
+    let result = result.unwrap();
+    assert!(result.omissions.activity);
+    assert!(
+        result
+            .events
+            .iter()
+            .all(|event| event.event_type == "detection")
     );
 }

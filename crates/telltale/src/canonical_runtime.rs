@@ -86,6 +86,11 @@ pub fn bounded_values_event(source: &Source) -> Event {
     canonical_scanner_error(source, "canonical_values_bounded")
 }
 
+/// Scanner error for a source reported without its activity and MCP usage events.
+pub fn omitted_activity_event(source: &Source) -> Event {
+    canonical_scanner_error(source, FailureStage::Activity.code())
+}
+
 fn canonical_scanner_error(source: &Source, code: &'static str) -> Event {
     let mut event = telltale_schema::event::scanner_error_event(source, &code);
     for evidence in &mut event.evidence {
@@ -108,7 +113,10 @@ pub enum FailureStage {
     Evaluation,
     /// Event 3 or action projection failed.
     Projection,
-    /// Activity projection failed.
+    /// Activity projection failed. No scan fails at this stage any more: the
+    /// rest of the source is reported, with [`OutputOmissions::activity`].
+    ///
+    /// [`OutputOmissions::activity`]: telltale_detect::v2::OutputOmissions::activity
     Activity,
 }
 
@@ -667,8 +675,7 @@ fn finish_batch_with_work(
         context.prior,
         context.baseline_deviation,
         context.risk_thresholds,
-    )
-    .map_err(|error| fail(error, FailureStage::Activity))?;
+    );
     // Diagnostic-only comparison over the same acquisition. No second source read,
     // no legacy record conversion. Its failures remain diagnostic-only, except
     // that work exhaustion leads to a smaller window where one can be read.
@@ -758,13 +765,27 @@ fn finish_batch_with_work(
         &batch.accounting,
         context.mcp_servers,
         context.risk_thresholds,
-    )
-    .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
-    projected.events.extend(activity.events);
-    projected.events.extend(mcp);
-    if detailed.is_some() {
-        crate::session_records::link_actions(&batch, &mut projected.action_findings)
-            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Projection))?;
+    );
+    // Neither decides a detection, so neither may take one with it.
+    let baseline_replacement = match (activity, mcp) {
+        (Ok(activity), Ok(mcp)) => {
+            projected.events.extend(activity.events);
+            projected.events.extend(mcp);
+            activity.replacement
+        }
+        _ => {
+            projected.omissions.activity = true;
+            BaselineReplacement::NoReplacement
+        }
+    };
+    if projected.omissions.activity {
+        batch.accounting.coverage =
+            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+    }
+    if detailed.is_some()
+        && crate::session_records::link_actions(&batch, &mut projected.action_findings).is_err()
+    {
+        projected.omissions.unlinked_action_records = projected.action_findings.len();
     }
     let mut visibility_limits = evaluation.visibility_limits().clone();
     if projected.omissions.process_events > 0 {
@@ -779,7 +800,7 @@ fn finish_batch_with_work(
         visibility_limits: visibility_limits.into_iter().collect(),
         progress: batch.progress,
         accounting: batch.accounting,
-        baseline_replacement: activity.replacement,
+        baseline_replacement,
         policy_accounting,
         quarantined: batch.quarantined,
         bounded: batch.bounded,

@@ -672,3 +672,68 @@ fn a_lookup_is_charged_for_the_metadata_it_copies() {
     };
     assert_eq!(charge(100_000) - charge(8), 100_000 - 8);
 }
+
+/// An observation near several actions is redacted once, whichever of them come
+/// first, and each action shows the same text of it.
+#[test]
+fn a_neighbor_of_many_actions_is_redacted_once() {
+    let observations = (0..120)
+        .map(|index| {
+            let text = format!(
+                "whoami; echo needle {index} {}",
+                "synthetic words ".repeat(120)
+            );
+            let time = format!("2026-09-17T{:02}:{:02}:00Z", index / 60, index % 60);
+            command(&format!("call-{index}"), &text, Some(&time), index)
+        })
+        .collect::<Vec<_>>();
+    let rules = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+    let config = crate::process_chain::ProcessChainConfig::default();
+    let instance = CorrelationId::source_reported("synthetic-source-instance").unwrap();
+    let plan = target_plan("command", "needle");
+    for process in [None, Some((&rules, &config))] {
+        let run = |neighbors| {
+            let mut options = super::super::super::DetailedEvaluationOptions::default();
+            options.context.before = neighbors;
+            options.context.after = neighbors;
+            options.context.tool_arguments = true;
+            let input = CanonicalSourceInput {
+                client: ClientId::Claude,
+                source_id: "claude.projects",
+                source_instance: Some(&instance),
+                observations: &observations,
+            };
+            let work = EvaluationWorkBudget::default().limiting_output();
+            let evaluation = evaluate_source_with_options_and_work_budget(
+                input, &plan, process, &options, &work,
+            )
+            .unwrap();
+            (work.used_bytes(), evaluation, options)
+        };
+        let (none, ..) = run(0);
+        let (few, ..) = run(2);
+        let (many, evaluation, options) = run(32);
+        assert!(few > none);
+        // What an action shows is copied, which is far less than redacting it.
+        assert!(many - none < 3 * (few - none), "{none} {few} {many}");
+        let actions = evaluation.sessions()[0].action_findings();
+        assert!(actions.len() >= 120);
+        let texts = observations.iter().map(|observation| {
+            super::super::super::actions::project_context(observation, &options.context)
+                .unwrap()
+                .1
+        });
+        let texts = texts.collect::<Vec<_>>();
+        for action in actions {
+            let at = observations
+                .iter()
+                .position(|o| action.observation_id() == o.observation_id())
+                .unwrap();
+            assert!(action.context().len() >= 32);
+            for entry in action.context() {
+                let neighbor = at.strict_add_signed(entry.offset() as isize);
+                assert_eq!(entry.redacted_text(), texts[neighbor]);
+            }
+        }
+    }
+}

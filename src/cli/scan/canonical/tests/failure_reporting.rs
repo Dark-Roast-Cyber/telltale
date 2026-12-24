@@ -107,8 +107,8 @@ fn processing_failures_retain_distinct_content_free_diagnostic_codes() {
 }
 
 #[test]
-fn activity_failure_reports_its_closed_processing_reason() {
-    // More tool-name bytes than session activity retains: 1,500 calls, each
+fn a_source_with_many_long_tool_names_is_reported_whole() {
+    // More tool-name bytes than a small source may retain: 1,500 calls, each
     // to a tool with its own 4,000-byte name.
     let directory = tempdir().unwrap();
     let source = source(directory.path().join("PRIVATE-activity.jsonl"));
@@ -123,6 +123,11 @@ fn activity_failure_reports_its_closed_processing_reason() {
             .to_string()
                 + "\n"
         })
+        .chain([
+            serde_json::json!({"type": "user", "uuid": "message", "sessionId": "synthetic-session",
+            "timestamp": "2026-09-17T00:00:01Z", "message": {"role": "user", "content": "needle"}})
+            .to_string(),
+        ])
         .collect::<String>();
     std::fs::write(&source.path, lines).unwrap();
     let result = process_canonical_source(
@@ -133,17 +138,22 @@ fn activity_failure_reports_its_closed_processing_reason() {
         &plan("user_context"),
         None,
     );
-    assert_eq!(result.status, SourceProcessingStatus::Failed);
-    assert!(result.accounting.is_empty());
-    assert_eq!(result.sqlite_progress_candidate(false, false), None);
+    assert_eq!(result.status, SourceProcessingStatus::Succeeded);
+    let kinds = result.events.iter().map(|event| event.event_type.as_str());
+    let kinds = kinds.collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&"detection") && kinds.contains(&"activity"),
+        "{kinds:?}"
+    );
+    // Its bounds grow with the bytes read, so they hold every name.
+    assert_ne!(
+        result.baseline_replacement,
+        telltale_detect::v2::activity::BaselineReplacement::NoReplacement
+    );
     let summary = super::super::super::source_processing_accounting(&[result])
         .unwrap()
         .json();
-    assert_eq!(summary["failures"][0]["stage"], "Activity");
-    assert_eq!(
-        summary["failures"][0]["processing_code"],
-        "canonical_processing_bounds"
-    );
+    assert_eq!(summary["failures"], serde_json::json!([]));
     assert!(!summary.to_string().contains("PRIVATE"));
     assert!(!summary.to_string().contains("TTTT"));
 }

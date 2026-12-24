@@ -308,6 +308,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   argument) that the call does not carry. Both are plain counts across the
   selected sources, never a tool name or argument, and neither changes a
   verdict, score or event.
+  When activity or MCP usage events cannot be built at all, the source's
+  detections are still reported, with one `scanner_error` whose `error`
+  evidence is `canonical_activity_failed`, unless the window already has a
+  scanner error for quarantined units or process chains without an event. Its
+  accounting is then partial and replaces no baseline.
   Development builds after RC1 additionally report
   `evaluation_complete_source_count`, `visibility_limited_source_count`,
   `accounting_complete_source_count`, and `accounting_partial_source_count`.

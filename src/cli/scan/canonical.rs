@@ -404,13 +404,18 @@ fn adapt_result(
                 let mut events = result.events;
                 // One scanner error per evaluated window: quarantine, the
                 // stronger condition, takes precedence over process chains
-                // without an event, and those over replaced values.
+                // without an event, those over missing activity, and that over
+                // replaced values.
                 if !result.quarantined.is_empty() {
                     events.push(telltale_core::canonical_runtime::quarantine_event(source));
                 } else if result.omissions.process_events > 0 {
                     events.push(
                         telltale_core::canonical_runtime::omitted_process_events_event(source),
                     );
+                } else if result.omissions.activity {
+                    events.push(telltale_core::canonical_runtime::omitted_activity_event(
+                        source,
+                    ));
                 } else if !result.bounded.is_empty() {
                     events.push(telltale_core::canonical_runtime::bounded_values_event(
                         source,

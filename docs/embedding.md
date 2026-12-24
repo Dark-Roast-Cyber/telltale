@@ -597,16 +597,14 @@ evaluation runs out is retried with less history and then in pieces, as before.
 Any scan, `scan_sessions` and `telltale scan` included, can still lose a source
 as a whole, with no findings or detections. Beside a source that the
 [limits on its size and records](#source-size) or its reader refuse, that
-happens in these ways. Unless noted, the numbers are for a file of up to 1 MiB
-and grow with the bytes read, up to 64 MiB. They are measured examples, not
-guarantees: they depend on the commands and the rules.
+happens when what is left after the limits above exceeds the source's bounds by
+256 MiB.
 
-**Many long tool names.** Session activity keeps the distinct tool names of
-every session, within 4 MiB in all whatever the size of the source. 1,500 calls
-to tools with distinct names of 4,000 bytes fail.
-
-**Other bounds.** What is left after the limits above exceeds the source's
-bounds by 256 MiB.
+Activity and MCP usage events, baselines and session-record links are built
+beside the detections and never cost them. `omissions().activity` tells that the
+source's activity and MCP usage events are missing, and
+`omissions().unlinked_action_records` counts actions without a link. Missing
+activity or more than 4,096 sessions make coverage partial.
 
 ### Session-only scans
 
@@ -2006,7 +2004,7 @@ Items behind optional features are classified in
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
 | `VisibilityLimit` | Why an evaluation is visibility limited. |
-| `OutputOmissions` | Matches without evidence and omitted or shortened action records; see [busy sources](#busy-sources). |
+| `OutputOmissions` | Matches without evidence, omitted or shortened action records, omitted process events, actions without a session-record link, and whether activity is missing; see [busy sources](#busy-sources) and [sources that still fail](#sources-that-still-fail). |
 | `QuarantinedUnit` | A native unit a scan excluded. |
 | `BoundedUnit` | A native unit evaluated with a replaced value. |
 | `BoundedTarget` | The tool field a value was replaced in. |
