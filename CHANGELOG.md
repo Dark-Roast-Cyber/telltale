@@ -6,6 +6,13 @@
 
 ## Unreleased
 
+- Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
+  built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
+  unchanged. See the
+  [systems tested](docs/platform-support.md#linux-archive-tests).
+- Added, packaging: `linux-musl` release archives for `x86_64` and `aarch64`,
+  built for Alpine, with no dynamic libc dependency. See
+  [which Linux archive](docs/install.md#which-linux-archive).
 - Fixed, sources: two session IDs in one store or file that differ only in
   Unicode normalization no longer fail the whole source. The session stored
   under the normalized ID is evaluated with every other session. Any other
