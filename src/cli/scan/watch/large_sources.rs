@@ -8,7 +8,6 @@
 //! fail may last, such as a line that is no JSON, so each time in a row it waits
 //! twice as long as before, up to a limit.
 use super::*;
-use std::fs::Metadata;
 use std::sync::Arc;
 use std::time::SystemTime;
 use telltale_detect::v2::RuleV1CompatibilityPlan;
@@ -31,35 +30,31 @@ pub(in crate::cli::scan) enum Admission {
 }
 
 /// What tells whether a file is as it was. A copy put in its place can have its
-/// size and time, but is another file, or changed later.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// size and time, but is another file.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(in crate::cli::scan) struct Stamp {
     bytes: u64,
     modified: Option<SystemTime>,
+    identity: Option<String>,
+    /// When anything of it changed, which no program sets.
     #[cfg(unix)]
-    file: (u64, u64, i64, i64),
-    #[cfg(windows)]
-    created: u64,
+    changed: (i64, i64),
 }
 
 impl Stamp {
-    fn of(file: &Metadata) -> Self {
+    fn at(path: &Path) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
-        #[cfg(windows)]
-        use std::os::windows::fs::MetadataExt;
+        let Ok(file) = std::fs::metadata(path) else {
+            return Self::default();
+        };
         Self {
             bytes: file.len(),
             modified: file.modified().ok(),
+            identity: crate::file_lock::stable_file_identity(path).ok(),
             #[cfg(unix)]
-            file: (file.dev(), file.ino(), file.ctime(), file.ctime_nsec()),
-            #[cfg(windows)]
-            created: file.creation_time(),
+            changed: (file.ctime(), file.ctime_nsec()),
         }
-    }
-
-    fn at(path: &Path) -> Self {
-        std::fs::metadata(path).map_or_else(|_| Self::default(), |file| Self::of(&file))
     }
 
     /// The stamp of a file about to be read, or `None` if a change right after it

@@ -139,6 +139,31 @@ fn a_large_source_that_is_not_read_completely_is_tried_again() {
     assert_queued_at(&mut sources, &large, ended + 60 * SECOND);
 }
 
+/// What is wrong with a session that is still written, such as one damaged or
+/// planted line, does not delay what comes after it, however often it failed.
+#[test]
+fn a_growing_large_source_that_always_fails_waits_no_longer_than_others() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let large = session(root.join("large.jsonl"));
+    let mut sources = LargeSources::default();
+    let mut now = Instant::now();
+    for round in 0..10 {
+        // Whether its last change is long ago when the read begins or not.
+        if round % 2 == 0 {
+            let age = Duration::from_secs(3_600 - round);
+            set_modified(&large.path, SystemTime::now() - age);
+        }
+        let ended = read(&mut sources, &large, now, SECOND, false);
+        grow(&large);
+        let mut pending = changed(&[&large.path]);
+        sources.hold(&mut pending, ended);
+        assert!(pending.is_empty());
+        now = ended + 3 * SECOND;
+        assert_queued_at(&mut sources, &large, now);
+    }
+}
+
 #[test]
 fn a_replaced_large_source_has_changed_whatever_its_size_and_time() {
     let directory = tempfile::tempdir().unwrap();

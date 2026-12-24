@@ -225,6 +225,20 @@ fn watch_reads_a_large_session_again_after_a_wait() {
     let (mut scans, last) = until(&third);
     scans.push(last);
     assert!(!scans.iter().any(|s| reads_large(s) || waited(s)));
+
+    // A line that can never be read delays nothing that is written after it.
+    for (line, found) in [
+        (&next[..next.len() / 2], 2),
+        (next.as_str(), 3),
+        (next.as_str(), 4),
+    ] {
+        let mut file = fs::File::options().append(true).open(&path).unwrap();
+        writeln!(file, "{}", line.replace("other", &format!("new{found}"))).unwrap();
+        drop(file);
+        let (_, partial) = until(&reads_large);
+        assert_eq!(count(&partial, "quarantined_unit_count"), Some(1));
+        assert_eq!(detections(), found);
+    }
     watch.child.kill().unwrap();
     watch.child.wait().unwrap();
 }
