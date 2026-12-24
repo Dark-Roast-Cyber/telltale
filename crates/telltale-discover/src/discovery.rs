@@ -193,10 +193,6 @@ impl DiscoveryRoot {
             Self::Profile(_) => false,
         }
     }
-
-    fn setting(&self, name: &str) -> Option<OsString> {
-        self.profile().and_then(|profile| profile.setting(name))
-    }
 }
 
 struct DiscoveryContext<'a> {
@@ -312,6 +308,19 @@ pub fn discover_sources_bounded(
                     &mut sources,
                 )?;
             }
+            if let Some((store, directory)) = explicit_store_directory(root, *source_def, registry)
+            {
+                bounded_paths(
+                    &directory,
+                    &anchors,
+                    client,
+                    *source_def,
+                    &mut remaining,
+                    1,
+                    Some(store),
+                    &mut sources,
+                )?;
+            }
         }
     }
     sources.sort_by(|a, b| (&a.source_id, &a.path).cmp(&(&b.source_id, &b.path)));
@@ -413,9 +422,15 @@ fn bounded_node(
             if *remaining == 0 {
                 return Err(BoundedDiscoveryError::LimitExceeded);
             }
-            let child = node
-                .child_for_walk(&name, def.recursive)?
-                .ok_or(BoundedDiscoveryError::Traversal)?;
+            let Some(child) = node.child_for_walk(&name, def.recursive)? else {
+                // SQLite removes its sidecars at any time, so in a store
+                // directory a listed name can be gone. It still counts.
+                if channels.is_none() {
+                    return Err(BoundedDiscoveryError::Traversal);
+                }
+                *remaining -= 1;
+                continue;
+            };
             if !def.recursive && child.kind == Kind::Directory {
                 *remaining -= 1;
                 continue;
@@ -751,15 +766,7 @@ fn discover_source(
                 _ => {}
             }
             sources.extend(
-                walk_files(&directory, 1, context, mode)?
-                    .into_iter()
-                    .filter(|entry| entry.file_type().is_file())
-                    .map(|entry| entry.into_path())
-                    .filter(|path| {
-                        path.file_name()
-                            .is_some_and(|name| name != store.default_file)
-                            && store_file_name(store, path)
-                    })
+                channel_stores(&directory, store, context, mode)?
                     .map(|path| new_source(client, source_def, path)),
             );
         }
@@ -793,6 +800,20 @@ fn discover_source(
         });
     }
 
+    if !root.is_fixture(registry)
+        && let Some(store) = layout::store_files(&source_def)
+    {
+        return explicit_store_sources(
+            current_host_platform(),
+            root,
+            client,
+            source_def,
+            store,
+            context,
+            mode,
+        );
+    }
+
     let mut sources = Vec::new();
     for search_root in source_search_roots(root, source_def, registry) {
         let paths = discover_matching_paths(
@@ -809,6 +830,61 @@ fn discover_source(
         );
     }
     Ok(sources)
+}
+
+/// The stores below an explicit root. Every location searched before the
+/// harness's own directory was, on every platform, keeps its source: scanner
+/// state and a caller may know a store by any of those names, links included.
+/// What that directory adds is left out when one of them already names the same
+/// file. Hard links are not recognized.
+fn explicit_store_sources(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    client: ClientId,
+    source_def: ClientSourceDef,
+    store: &'static StoreFiles,
+    context: &DiscoveryContext<'_>,
+    mode: DiscoveryMode,
+) -> Result<Vec<Source>, DiscoveryError> {
+    let matching = |path: &Path| {
+        discover_matching_paths(
+            path,
+            source_def.pattern,
+            source_def.recursive,
+            context,
+            mode,
+        )
+    };
+    let known = known_store_roots(platform, root.path(), source_def, store);
+    let mut paths = Vec::new();
+    for location in &known {
+        paths.extend(matching(location)?);
+    }
+    let directory = store_data_directory(store, root.path(), None);
+    let default = directory.join(store.default_file);
+    let mut added = Vec::new();
+    if !known.contains(&default) {
+        added.extend(matching(&default)?);
+    }
+    // Channel names count only in the directory itself. A link to it, or above
+    // it below the root, still leads to the default store but is not listed.
+    let mut remaining = usize::MAX;
+    match inspect_path(&directory, &trust_anchors(root), &mut remaining, true) {
+        Ok(true) => added.extend(channel_stores(&directory, store, context, mode)?),
+        Ok(false) | Err(BoundedDiscoveryError::SymlinkRoot) => {}
+        Err(_) if mode.is_checked() => return Err(context.traversal_error()),
+        Err(_) => {}
+    }
+    let mut named = paths
+        .iter()
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect::<BTreeSet<_>>();
+    added.retain(|path| fs::canonicalize(path).map_or(true, |path| named.insert(path)));
+    paths.append(&mut added);
+    Ok(paths
+        .into_iter()
+        .map(|path| new_source(client, source_def, path))
+        .collect())
 }
 
 /// The files [`discover_project_local_files`] found, and whether that search
@@ -1038,7 +1114,15 @@ pub fn source_search_root(
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> PathBuf {
-    let root = &root.into();
+    source_search_root_on(current_host_platform(), &root.into(), source_def, registry)
+}
+
+fn source_search_root_on(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> PathBuf {
     if root.is_fixture(registry) {
         return source_def.fixture_path(root.path());
     }
@@ -1049,7 +1133,7 @@ pub fn source_search_root(
                 .project_relative_path
                 .unwrap_or(source_def.relative_path),
         ),
-        _ => resolve_path_root(root, source_def.root).join(source_def.relative_path),
+        _ => resolve_path_root(platform, root, source_def.root).join(source_def.relative_path),
     }
 }
 
@@ -1071,11 +1155,24 @@ fn source_search_roots(
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
+    source_search_roots_on(current_host_platform(), root, source_def, registry)
+}
+
+/// The locations discovery searches for one source on `platform`, so the
+/// registry's owner can compare platforms from any of them. Not a supported
+/// interface.
+#[doc(hidden)]
+pub fn source_search_roots_on(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> Vec<PathBuf> {
     if root.is_fixture(registry) {
-        return vec![source_search_root(root, source_def, registry)];
+        return vec![source_search_root_on(platform, root, source_def, registry)];
     }
     let Some(store) = layout::store_files(&source_def) else {
-        let default = source_search_root(root, source_def, registry);
+        let default = source_search_root_on(platform, root, source_def, registry);
         let Some(profile) = root.profile() else {
             return vec![default];
         };
@@ -1083,16 +1180,20 @@ fn source_search_roots(
             profile.setting(name)
         });
     };
-    let platform = current_host_platform();
-    let mut context = match root.profile() {
-        Some(profile) => profile_root_context(platform, profile),
-        None => rooted_path_context(platform, root.path()),
+    let Some(profile) = root.profile() else {
+        let mut roots = known_store_roots(platform, root.path(), source_def, store);
+        let own = store_data_directory(store, root.path(), None).join(store.default_file);
+        if !roots.contains(&own) {
+            roots.push(own);
+        }
+        return roots;
     };
-    let xdg_data_home = root
+    let mut context = profile_root_context(platform, profile);
+    let xdg_data_home = profile
         .setting(store.data_home_variable)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    if root.is_profile() && platform == HostPlatform::Linux {
+    if platform == HostPlatform::Linux {
         context.data_home = Some(
             xdg_data_home
                 .clone()
@@ -1106,18 +1207,64 @@ fn source_search_roots(
         store,
         xdg_data_home.as_deref(),
     );
-    if root.is_profile() {
-        roots.push(
-            store_data_directory(store, &context.home, xdg_data_home.as_deref())
-                .join(store.default_file),
-        );
-    } else {
-        // Also accept an explicit data-home root without classifying it as fixtures.
-        roots.push(root.path().join(source_def.relative_path));
-    }
+    roots.push(
+        store_data_directory(store, &context.home, xdg_data_home.as_deref())
+            .join(store.default_file),
+    );
     roots.sort_unstable();
     roots.dedup();
     roots
+}
+
+/// Where an explicit root is searched for the default store besides the
+/// harness's own directory: the platform data home below it, on Windows the
+/// harness's directory too, and the root as a data home itself, which does not
+/// classify it as fixtures.
+fn known_store_roots(
+    platform: HostPlatform,
+    root: &Path,
+    source_def: ClientSourceDef,
+    store: &StoreFiles,
+) -> Vec<PathBuf> {
+    let context = rooted_path_context(platform, root);
+    let mut roots = store_search_roots(&context, platform, source_def, store, None);
+    roots.push(root.join(source_def.relative_path));
+    roots.sort_unstable();
+    roots.dedup();
+    roots
+}
+
+/// The harness's own directory below an explicit root, the only one there
+/// searched for channel stores. Fixtures and profiles have none: a profile's
+/// directories are all searched for them (see [`environment_store`]).
+fn explicit_store_directory(
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> Option<(&'static StoreFiles, PathBuf)> {
+    if root.is_profile() || root.is_fixture(registry) {
+        return None;
+    }
+    let store = layout::store_files(&source_def)?;
+    Some((store, store_data_directory(store, root.path(), None)))
+}
+
+/// The channel stores directly in `directory`; links are not followed.
+fn channel_stores<'a>(
+    directory: &Path,
+    store: &'a StoreFiles,
+    context: &DiscoveryContext<'_>,
+    mode: DiscoveryMode,
+) -> Result<impl Iterator<Item = PathBuf> + use<'a>, DiscoveryError> {
+    Ok(walk_files(directory, 1, context, mode)?
+        .into_iter()
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| entry.into_path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name != store.default_file)
+                && store_file_name(store, path)
+        }))
 }
 
 /// The store-file layout profile discovery applies to this source, if any.
@@ -1621,8 +1768,9 @@ fn store_search_roots(
     roots
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum HostPlatform {
+pub enum HostPlatform {
     Linux,
     MacOs,
     Windows,
@@ -1639,8 +1787,7 @@ struct RootResolutionContext {
     data_home: Option<PathBuf>,
 }
 
-fn resolve_path_root(root: &DiscoveryRoot, path_root: PathRoot) -> PathBuf {
-    let platform = current_host_platform();
+fn resolve_path_root(platform: HostPlatform, root: &DiscoveryRoot, path_root: PathRoot) -> PathBuf {
     let context = match root.profile() {
         Some(profile) => profile_root_context(platform, profile),
         None => rooted_path_context(platform, root.path()),
