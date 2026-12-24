@@ -1,10 +1,13 @@
 //! Waiting for another Telltale process, such as a scheduled scan, that holds the
-//! scanner state or the durable outbox. It holds them for as long as its scan
-//! takes, so watch goes on, keeps what changed, and tries again.
+//! scanner state, an event log or the durable outbox. It holds them for as long as
+//! its scan takes, so watch goes on, keeps what changed, and tries again. What
+//! waits is not seen by anyone, so watch gives up after [`LIMIT`].
 use super::*;
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// How long to go without one success.
+const LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How often a wait that goes on is reported.
 const REPORT_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
@@ -39,16 +42,27 @@ impl Busy {
     ) -> Result<Option<T>, Box<dyn std::error::Error>> {
         match result {
             Err(error) if crate::file_lock::is_lock_busy(&*error) => {
+                if now.duration_since(*self.since.get_or_insert(now)) >= LIMIT {
+                    return Err(format!(
+                        "another Telltale process has kept the scanner state, log or outbox busy for an hour, so nothing new was reported; watch ends: {error}"
+                    )
+                    .into());
+                }
                 if let Some(message) = self.message(now) {
                     eprintln!("{message}");
                 }
                 Ok(None)
             }
             result => {
-                (self.since, self.next_report, self.wait) = (None, None, FIRST_WAIT);
+                self.over();
                 result.map(Some)
             }
         }
+    }
+
+    /// Nothing waits any more.
+    pub(super) fn over(&mut self) {
+        *self = Self::new(self.what, self.quiet);
     }
 
     /// What to say about a failed attempt: once, and again if it lasts.
@@ -66,7 +80,7 @@ impl Busy {
             format!(" for {minutes} minutes")
         };
         Some(format!(
-            "telltale watch: another Telltale process is using the scanner state or outbox{lasting}; {} until it is done",
+            "telltale watch: another Telltale process is using the scanner state, log or outbox{lasting}; {} until it is done",
             self.what
         ))
     }
@@ -82,40 +96,4 @@ impl Busy {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::file_lock::LockBusy;
-
-    #[test]
-    fn a_long_wait_is_reported_at_intervals_and_tried_ever_less_often() {
-        let start = Instant::now();
-        let at = |seconds| start + Duration::from_secs(seconds);
-        let mut busy = Busy::new("changes are kept", Duration::ZERO);
-        assert_eq!(busy.next_wait(), None);
-        let first = busy.message(at(0)).unwrap();
-        assert!(first.ends_with("scanner state or outbox; changes are kept until it is done"));
-        let waits = [(); 6].map(|()| busy.next_wait().unwrap().as_secs());
-        assert_eq!(waits, [1, 2, 4, 8, 10, 10]);
-        assert_eq!(busy.message(at(599)), None);
-        assert!(busy.message(at(600)).unwrap().contains("for 10 minutes;"));
-        assert_eq!(busy.message(at(1199)), None);
-        assert!(busy.message(at(1205)).unwrap().contains("for 20 minutes;"));
-
-        // One that ends before the quiet time is not reported.
-        let mut quiet = Busy::new("delivery waits", Duration::from_secs(60));
-        assert_eq!(quiet.message(at(0)), None);
-        assert_eq!(quiet.message(at(59)), None);
-        assert!(quiet.message(at(60)).is_some());
-    }
-
-    #[test]
-    fn only_a_busy_lock_is_waited_for() {
-        let mut busy = Busy::new("changes are kept", Duration::ZERO);
-        let now = Instant::now();
-        assert_eq!(busy.attempt::<()>(Err(LockBusy.into()), now).unwrap(), None);
-        assert!(busy.next_wait().is_some());
-        assert!(busy.attempt::<()>(Err("other".into()), now).is_err());
-        assert_eq!(busy.next_wait(), None);
-        assert_eq!(busy.attempt(Ok(1), now).unwrap(), Some(1));
-    }
-}
+mod tests;

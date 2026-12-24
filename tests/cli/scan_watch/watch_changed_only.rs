@@ -17,8 +17,22 @@ fn attack(session: &str) -> String {
     format!("{record}\n")
 }
 
+/// A session in which nothing is found.
+const HARMLESS: &str = "{\"type\":\"user\",\"sessionId\":\"harmless\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n";
+
+/// Windows and macOS report what was written shortly before.
+fn settle_files() {
+    let settle = if cfg!(target_os = "linux") {
+        100
+    } else {
+        3_000
+    };
+    thread::sleep(Duration::from_millis(settle));
+}
+
 /// A running watch over a home that already holds two sessions, `old-a` and
-/// `old-b`, and an OpenCode store of one record. None of them was ever scanned.
+/// `old-b`, and an OpenCode store of one record. A scan told that they are there,
+/// but none has read what the two sessions say now.
 struct Watched {
     temp: tempfile::TempDir,
     watch: WatchProcess,
@@ -34,21 +48,21 @@ impl Watched {
         let home = temp.path().join("home");
         let project = home.join(".claude/projects/demo");
         fs::create_dir_all(&project).unwrap();
-        for name in ["old-a", "old-b"] {
-            fs::write(project.join(format!("{name}.jsonl")), attack(name)).unwrap();
-        }
         let stores = home.join(".local/share/opencode");
         drop(opencode_relocation::seed_relocated_opencode(
             &stores.join("opencode.db"),
         ));
         prepare(temp.path());
-        // Windows and macOS report what was written shortly before.
-        let settle = if cfg!(target_os = "linux") {
-            100
-        } else {
-            3_000
-        };
-        thread::sleep(Duration::from_millis(settle));
+        for name in ["old-a", "old-b"] {
+            fs::write(project.join(format!("{name}.jsonl")), HARMLESS).unwrap();
+        }
+        let mut scan = isolated_session_store_command(&home, temp.path(), "scan");
+        scan.args(["--client", "claude", "--client", "opencode"]);
+        assert_success(&scan.output().unwrap());
+        for name in ["old-a", "old-b"] {
+            fs::write(project.join(format!("{name}.jsonl")), attack(name)).unwrap();
+        }
+        settle_files();
         let mut command = isolated_session_store_command(&home, temp.path(), "watch");
         command
             .args(["--client", "claude", "--client", "opencode"])
@@ -81,6 +95,15 @@ impl Watched {
             .collect::<Vec<_>>();
         sessions.sort_unstable();
         sessions
+    }
+
+    /// The scanner errors of each health event so far.
+    fn health(&self) -> Vec<u64> {
+        let events = log_events(&self.temp.path().join("events.jsonl"));
+        let health = events.iter().filter(|e| e["event_type"] == "health");
+        health
+            .map(|event| event["scanner_error_count"].as_u64().unwrap())
+            .collect()
     }
 
     /// Takes scan summaries until exactly `wanted` is reported, and gives them.
@@ -141,12 +164,9 @@ fn a_new_session_file_is_the_only_one_read() {
     watched.scans_until(&["new", "newer", "old-a"]);
     watched.settle();
     assert_eq!(watched.reported(), ["new", "newer", "old-a"]);
-    // The first scan of an installation tells what there is.
-    let events = log_events(&watched.temp.path().join("events.jsonl"));
-    let health = events
-        .iter()
-        .filter(|event| event["event_type"] == "health");
-    assert_eq!(health.count(), 1);
+    // A scan that did not read the others cannot tell their errors, so the one
+    // health event is that of the scan before.
+    assert_eq!(watched.health().len(), 1);
 }
 
 #[test]
@@ -247,6 +267,48 @@ fn a_new_sqlite_store_is_read_and_the_old_one_is_not() {
     assert!(watched.reported().is_empty());
 }
 
+/// Sessions left out because they were read before count as looked at: the alert
+/// for a store of a retired format is over when the store is gone, and another
+/// store of it alerts again.
+#[test]
+fn a_retired_store_that_comes_back_alerts_again() {
+    let mut watched = Watched::start(&["--initial-scan"]);
+    watched.scans_until(&["old-a", "old-b"]);
+    let stores = watched.temp.path().join("home/.local/share/opencode");
+    let retired = stores.join("opencode-retired.db");
+    let log = watched.temp.path().join("events.jsonl");
+    let alerts = || {
+        let mut alerts = log_events(&log);
+        alerts.retain(|event| {
+            event["event_type"] == "operational_alert"
+                && event["evidence"][0]["redacted_value"] == "unsupported_harness_format"
+        });
+        alerts.len()
+    };
+    for (count, sessions) in [
+        (1, &["new", "old-a", "old-b"][..]),
+        (2, &["new", "newer", "old-a", "old-b"]),
+    ] {
+        rusqlite::Connection::open(&retired)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+                 CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);",
+            )
+            .unwrap();
+        while alerts() < count {
+            watched.watch.next_summary(LONG);
+        }
+        watched.settle();
+        assert_eq!(alerts(), count);
+        fs::remove_file(&retired).unwrap();
+        let session = if count == 1 { "new" } else { "newer" };
+        watched.write(&format!("demo/{session}.jsonl"), session);
+        watched.scans_until(sessions);
+        watched.settle();
+    }
+}
+
 /// A file that is no session, and a session that is deleted, give nothing to read.
 #[test]
 fn other_files_and_deletions_cause_no_scan() {
@@ -268,30 +330,44 @@ fn a_tool_result_written_beside_its_session_reads_the_session_again() {
     let results = watched.projects().join("demo/old-a/tool-results");
     fs::create_dir_all(&results).unwrap();
     fs::write(results.join("toolu_1.txt"), "synthetic").unwrap();
-    watched.scans_until(&["old-a"]);
-    watched.settle();
-    assert_eq!(watched.reported(), ["old-a"]);
+    // The name of a transcript does not tell which session its records are of.
+    watched.scans_until(&["old-a", "old-b"]);
+    watched.write("other/new.jsonl", "new");
+    let scans = watched.scans_until(&["new", "old-a", "old-b"]);
+    assert_eq!(parsed(&scans), 1);
 }
 
-/// The rules are read for every scan. Others than before are applied to all
-/// sessions once anything changes.
+/// The rules are read for every scan. Others than before, or another allowlist,
+/// are applied to all sessions once anything changes.
 #[test]
 fn a_rule_change_scans_every_session() {
-    let mut watched = Watched::prepared(&["--allowlist", "allow.yaml"], |work| {
-        fs::write(work.join("allow.yaml"), "version: 1\nsuppressions: []\n").unwrap();
-    });
-    watched.write("demo/new.jsonl", "new");
-    watched.scans_until(&["new"]);
-    watched.settle();
-    let allowlist = watched.temp.path().join("allow.yaml");
-    fs::write(
-        allowlist,
-        "version: 1\nsuppressions:\n  - name: synthetic\n    rule_ids: [secrets.env_file]\n",
-    )
-    .unwrap();
-    watched.write("demo/newer.jsonl", "newer");
-    watched.scans_until(&["new", "newer", "old-a", "old-b"]);
-    assert_eq!(watched.settle(), Vec::<Value>::new());
+    let rule = |score: u32| {
+        format!(
+            "title: synthetic\nid: 1523429f-99fb-4ca1-85ff-dfa1ea08477d\nname: synthetic.rule\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: message\ndetection:\n    selection:\n        - message.user_text|re: 'synthetic-needle'\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: {score}\n    explanation: 'synthetic'\n    analytic_intent: alert\n    detection_class: security_detection\n    signal_type: atomic\n    tags: [synthetic]\n"
+        )
+    };
+    let allowlist =
+        "version: 1\nsuppressions:\n  - name: synthetic\n    rule_ids: [secrets.env_file]\n";
+    let cases = [
+        (
+            "--allowlist",
+            "version: 1\nsuppressions: []\n".to_string(),
+            allowlist.to_string(),
+        ),
+        ("--rules", rule(1), rule(2)),
+    ];
+    for (option, before, after) in cases {
+        let mut watched = Watched::prepared(&[option, "file.yaml"], |work| {
+            fs::write(work.join("file.yaml"), before).unwrap();
+        });
+        watched.write("demo/new.jsonl", "new");
+        watched.scans_until(&["new"]);
+        watched.settle();
+        fs::write(watched.temp.path().join("file.yaml"), after).unwrap();
+        watched.write("demo/newer.jsonl", "newer");
+        watched.scans_until(&["new", "newer", "old-a", "old-b"]);
+        assert_eq!(watched.settle(), Vec::<Value>::new());
+    }
 }
 
 /// Health counts the errors of every source. A scan that leaves out sources this
@@ -302,9 +378,6 @@ fn a_new_session_does_not_hide_the_errors_of_sessions_left_out() {
         let home = work.join("home");
         let broken = home.join(".claude/projects/demo/broken.jsonl");
         fs::write(broken, MALFORMED_SOURCE).unwrap();
-        let mut scan = isolated_session_store_command(&home, work, "scan");
-        scan.args(["--client", "claude", "--client", "opencode"]);
-        assert_success(&scan.output().unwrap());
     });
     let (log, state) = (
         watched.temp.path().join("events.jsonl"),
@@ -312,7 +385,141 @@ fn a_new_session_does_not_hide_the_errors_of_sessions_left_out() {
     );
     assert_eq!(scan_status(&log, &state)["attention_required"], true);
     watched.write("demo/new.jsonl", "new");
+    watched.scans_until(&["new"]);
+    watched.settle();
+    assert_eq!(watched.health(), [1]);
+    assert_eq!(scan_status(&log, &state)["attention_required"], true);
+}
+
+/// Where no scan ever told what there is, the first one that is not only for a
+/// known session reads everything, once.
+#[test]
+fn the_first_scan_of_an_installation_reads_every_session() {
+    let mut watched = Watched::prepared(&[], |_| {});
+    watched.watch.child.kill().unwrap();
+    let work = watched.temp.path().to_path_buf();
+    for name in ["events.jsonl", "state.json"] {
+        fs::remove_file(work.join(name)).unwrap();
+    }
+    let demo = watched.projects().join("demo");
+    fs::write(demo.join("broken.jsonl"), MALFORMED_SOURCE).unwrap();
+    settle_files();
+    let mut command = isolated_session_store_command(&work.join("home"), &work, "watch");
+    command
+        .args(["--client", "claude", "--client", "opencode"])
+        .args(["--debounce-ms", "200", "--min-scan-interval-ms", "0"]);
+    watched.watch = WatchProcess::spawn(command);
+    // One that is known does not count.
+    let mut old = fs::OpenOptions::new()
+        .append(true)
+        .open(demo.join("old-a.jsonl"))
+        .unwrap();
+    old.write_all(HARMLESS.as_bytes()).unwrap();
+    drop(old);
+    watched.scans_until(&["old-a"]);
+    watched.settle();
+    watched.write("demo/new.jsonl", "new");
     watched.scans_until(&["new", "old-a", "old-b"]);
     watched.settle();
-    assert_eq!(scan_status(&log, &state)["attention_required"], true);
+    let status = scan_status(&work.join("events.jsonl"), &work.join("state.json"));
+    assert_eq!(status["attention_required"], true);
+    assert_eq!(*watched.health().last().unwrap(), 1);
+    // From now on every session is known, and the broken one still counts.
+    watched.write("demo/newer.jsonl", "newer");
+    let scans = watched.scans_until(&["new", "newer", "old-a", "old-b"]);
+    assert_eq!(parsed(&scans), 1);
+    assert!(watched.health().iter().all(|errors| *errors == 1));
+}
+
+/// Sessions of one client that another one finds through a link are read as those
+/// of both, also when only they change.
+#[cfg(unix)]
+#[test]
+fn a_session_that_two_clients_find_is_read_as_both() {
+    let work = tempdir().unwrap();
+    let home = work.path().join("home");
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    std::os::unix::fs::symlink(&sessions, home.join(".pi/agent/sessions")).unwrap();
+    let session = sessions.join("linked.jsonl");
+    let meta = "{\"type\":\"session_meta\",\"session_id\":\"linked\",\"timestamp\":\"2026-04-01T00:00:00Z\",\"payload\":{\"source\":\"cli\"}}\n";
+    fs::write(&session, meta).unwrap();
+    let clients = ["--client", "codex", "--client", "pi"];
+    let mut scan = isolated_session_store_command(&home, work.path(), "scan");
+    assert_success(&scan.args(clients).output().unwrap());
+    let mut command = isolated_session_store_command(&home, work.path(), "watch");
+    command
+        .args(clients)
+        .args(["--debounce-ms", "200", "--min-scan-interval-ms", "0"]);
+    let mut watch = WatchProcess::spawn(command);
+    fs::write(&session, UC001_POSITIVE).unwrap();
+    let scan = watch.next_summary(LONG);
+    assert_eq!(scan["source_processing"]["selected_source_count"], 2);
+    let events = log_events(&work.path().join("events.jsonl"));
+    let found = events
+        .iter()
+        .any(|event| event["event_type"] == "detection" && event["client"] == "codex");
+    assert!(found, "{events:?}");
+}
+
+/// Another name of a session file or of a stored tool result can be changed where
+/// nothing is watched, so such a file is read with every new session.
+#[test]
+fn a_file_with_another_name_is_read_again_with_the_next_session() {
+    let mut watched = Watched::prepared(&[], |work| {
+        fs::write(work.join("elsewhere"), HARMLESS).unwrap();
+        fs::hard_link(
+            work.join("elsewhere"),
+            work.join("home/.claude/projects/demo/linked.jsonl"),
+        )
+        .unwrap();
+    });
+    fs::write(watched.temp.path().join("elsewhere"), attack("linked")).unwrap();
+    settle_files();
+    watched.write("demo/new.jsonl", "new");
+    watched.scans_until(&["linked", "new"]);
+}
+
+/// A search that fails in part shows in the summary of a scan. Where nothing is
+/// found to scan, watch says it once.
+#[cfg(unix)]
+#[test]
+fn a_search_that_fails_in_part_is_told_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut watched = Watched::start(&[]);
+    let locked = watched.projects().join("locked");
+    let lock = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    fs::create_dir(&locked).unwrap();
+    lock(0o000);
+    if fs::read_dir(&locked).is_ok() {
+        return; // Nothing is unreadable for this user.
+    }
+    let told = |watched: &Watched| {
+        let lines = watched.watch.messages.lock().unwrap();
+        let told = lines
+            .iter()
+            .filter(|l| l.contains("could not look everywhere"));
+        told.count()
+    };
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        fs::write(watched.projects().join("demo").join(name), "synthetic").unwrap();
+        thread::sleep(Duration::from_secs(1));
+    }
+    assert_eq!(told(&watched), 1);
+    // Once more after it went well.
+    lock(0o755);
+    fs::write(watched.projects().join("demo/four.txt"), "synthetic").unwrap();
+    thread::sleep(Duration::from_secs(1));
+    lock(0o000);
+    fs::write(watched.projects().join("demo/five.txt"), "synthetic").unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(told(&watched), 2);
+    lock(0o755);
+    assert!(
+        watched
+            .settle()
+            .iter()
+            .all(|scan| parsed(std::slice::from_ref(scan)) == 0)
+    );
 }

@@ -8,7 +8,7 @@ fn pending_rescan_without_paths_requires_full_scan_even_when_coalesced() {
         source_id: "codex.sessions".to_string(),
         path: PathBuf::from("/watch-test/codex/sessions/session-a.jsonl"),
     };
-    let index = BTreeMap::from([(source.path.clone(), source.clone())]);
+    let index = BTreeMap::from([(source.path.clone(), vec![source.clone()])]);
     let mut pending = PendingWatchChanges::default();
     pending.absorb(&NotifyEvent::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
     assert!(!pending.is_empty(), "rescan must wake the pending loop");
@@ -46,7 +46,7 @@ fn pending_changes_look_for_sources_for_unknown_paths_and_removes() {
         source_id: "codex.sessions".to_string(),
         path: PathBuf::from("/watch-test/codex/sessions/session-a.jsonl"),
     };
-    let index = BTreeMap::from([(source.path.clone(), source)]);
+    let index = BTreeMap::from([(source.path.clone(), vec![source])]);
 
     let mut unknown = PendingWatchChanges::default();
     unknown
@@ -74,11 +74,13 @@ fn sqlite_rechecks_sample_every_indexed_store_for_a_full_or_widened_scan() {
     std::fs::write(sqlite_sidecar_path(&first, "-shm"), [1; 96]).unwrap();
     std::fs::write(sqlite_sidecar_path(&second, "-shm"), [2; 96]).unwrap();
     std::fs::write(sqlite_sidecar_path(&jsonl, "-shm"), [3; 96]).unwrap();
-    let source = |path: &Path, kind| Source {
-        path: path.to_path_buf(),
-        client: ClientId::OpenCode,
-        source_id: "synthetic".into(),
-        kind,
+    let source = |path: &Path, kind| {
+        vec![Source {
+            path: path.to_path_buf(),
+            client: ClientId::OpenCode,
+            source_id: "synthetic".into(),
+            kind,
+        }]
     };
     let index = BTreeMap::from([
         (first.clone(), source(&first, SourceKind::Sqlite)),
@@ -177,19 +179,22 @@ fn sqlite_recheck_of_an_unchanged_store_ends_after_its_last_delay() {
     assert_eq!(next_sqlite_recheck(&rechecks), None);
 }
 
+/// A file that two clients find, one of them through a link, is read as both.
 #[test]
-fn watch_snapshot_count_matches_canonical_path_index_for_duplicate_projects() {
-    let path = PathBuf::from("duplicate-project/session.jsonl");
-    let first = Source {
-        client: ClientId::Codex,
+fn a_file_of_two_clients_is_two_sources_of_a_targeted_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("session.jsonl");
+    std::fs::write(&path, "synthetic").unwrap();
+    let source = |client, source_id: &str| Source {
+        client,
         kind: SourceKind::Jsonl,
-        source_id: "project-one".to_string(),
+        source_id: source_id.to_string(),
         path: path.clone(),
     };
-    let second = Source {
-        source_id: "project-two".to_string(),
-        ..first.clone()
-    };
+    let sources = vec![
+        source(ClientId::Codex, "codex.sessions"),
+        source(ClientId::Pi, "pi.agent"),
+    ];
     let discovery = SourceDiscoveryAccounting {
         checked_status: "succeeded",
         first_error_category: None,
@@ -198,7 +203,12 @@ fn watch_snapshot_count_matches_canonical_path_index_for_duplicate_projects() {
         operational_source_count: 2,
         project_configuration: ProjectConfigurationAccounting::none(),
     };
-    let (index, snapshot) = watch_index_from_sources(vec![first, second], discovery);
-    assert_eq!(index.len(), 1);
-    assert_eq!(snapshot.operational_source_count, index.len());
+    let (index, snapshot) = watch_index_from_sources(sources.clone(), discovery);
+    assert_eq!((index.len(), snapshot.operational_source_count), (1, 2));
+    let mut pending = PendingWatchChanges::default();
+    pending.paths.insert(path);
+    assert_eq!(
+        pending.scan_action(&index),
+        WatchScanAction::Targeted(sources)
+    );
 }

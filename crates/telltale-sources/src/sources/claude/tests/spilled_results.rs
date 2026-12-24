@@ -135,25 +135,28 @@ fn spills_outside_a_plain_session_directory_are_not_read() {
     assert_eq!(spilled_result(&source), notice);
 }
 
+/// Records name their session, so a result can belong to any transcript beside it.
 #[test]
-fn what_holds_a_spilled_result_belongs_to_the_transcripts_of_its_session() {
-    use crate::sources::claude::native::holds_spilled_result;
-    let project = std::path::Path::new("/p");
-    let main = project.join("s.jsonl");
-    let agent = project.join("s/subagents/agent-a.jsonl");
-    for path in ["s", "s/tool-results", "s/tool-results/r.txt"] {
-        assert!(holds_spilled_result(&main, &project.join(path)), "{path}");
-        assert!(holds_spilled_result(&agent, &project.join(path)), "{path}");
+fn a_spilled_result_belongs_to_every_transcript_beside_its_session() {
+    use crate::acquisition::{files_read_along, read_along_for};
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    write_spill(project, "r.txt", SPILL_MARKER.as_bytes());
+    std::fs::write(project.join("notes.txt"), "synthetic").unwrap();
+    let session = project.join(SPILL_SESSION);
+    let result = session.join("tool-results/r.txt");
+    let readers = [project.to_path_buf(), session.join("subagents")];
+    let readers = readers.map(|directory| (ClientId::Claude, directory));
+    for path in [&session, &session.join("tool-results"), &result] {
+        assert_eq!(read_along_for(path), readers, "{path:?}");
     }
-    for path in [
-        "",
-        "t",
-        "t/tool-results/r.txt",
-        "s/subagents",
-        "s.txt",
-        "s/r.txt",
-    ] {
-        assert!(!holds_spilled_result(&main, &project.join(path)), "{path}");
-        assert!(!holds_spilled_result(&agent, &project.join(path)), "{path}");
+    for path in ["", "other", "notes.txt", "other/r.txt"] {
+        assert_eq!(read_along_for(&project.join(path)), [], "{path}");
     }
+    let along = |client, directory: &std::path::Path| files_read_along(client, directory).unwrap();
+    let result = vec![result];
+    assert_eq!(along(ClientId::Claude, project), result);
+    assert_eq!(along(ClientId::Claude, &readers[1].1), result);
+    assert!(along(ClientId::Claude, &project.join("other")).is_empty());
+    assert!(along(ClientId::Codex, project).is_empty());
 }

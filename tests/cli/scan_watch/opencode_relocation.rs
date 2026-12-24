@@ -810,12 +810,13 @@ fn opencode_relocation_watch_skips_linked_default_database() {
     assert!(output.status.success(), "{output:?}");
     let bytes = reader.join().unwrap().unwrap();
     let summary: Value = serde_json::from_slice(&bytes).unwrap();
+    // The first scan of an installation reads every store but the linked one.
     assert_eq!(
-        summary["source_processing"]["selected_source_count"], 1,
+        summary["source_processing"]["selected_source_count"], 2,
         "{summary}"
     );
     assert_eq!(
-        summary["source_processing"]["parsed_record_count"], 1,
+        summary["source_processing"]["parsed_record_count"], 2,
         "{summary}"
     );
     assert_eq!(summary["source_discovery"]["checked_status"], "first_error");

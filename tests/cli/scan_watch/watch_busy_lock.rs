@@ -33,6 +33,11 @@ impl Store {
         let temp = tempdir().unwrap();
         let store = Self { temp };
         fs::create_dir_all(store.sessions()).unwrap();
+        // A scan told that there is one, but none has read what it says now.
+        fs::write(store.sessions().join("old.jsonl"), "").unwrap();
+        let (home, work) = (store.temp.path().join("home"), store.temp.path());
+        let mut scan = isolated_session_store_command(&home, work, "scan");
+        assert_success(&scan.args(["--client", "codex"]).output().unwrap());
         store.write("old");
         store
     }
@@ -173,6 +178,62 @@ fn a_busy_outbox_does_not_end_an_idle_watch() {
     wait_until(&mut watch, |watch| busy_messages(watch) == 2);
     drop(lock);
     wait_until(&mut watch, |_| store.detections() == 2);
+}
+
+/// What is said about a scan is said once, however often the scan is tried, and a
+/// wait whose cause is gone is over.
+#[test]
+fn a_wait_says_once_why_and_ends_when_nothing_is_left_to_read() {
+    let store = Store::new();
+    let mut watch = WatchProcess::spawn(store.command(&[]));
+    let lock = hold(&store.state());
+    let gone = store.sessions().join("gone.jsonl");
+    store.write("gone");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 1);
+    fs::remove_file(&gone).unwrap();
+    // Longer than until the next tries, which find nothing to read.
+    thread::sleep(Duration::from_secs(8));
+    store.write("new");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 2);
+
+    // More changes than are kept.
+    let many = store.sessions().join("many");
+    fs::create_dir(&many).unwrap();
+    thread::sleep(Duration::from_secs(1));
+    for number in 0..6_000 {
+        fs::write(many.join(format!("{number}.txt")), "").unwrap();
+    }
+    let told = |watch: &WatchProcess| {
+        let lines = watch.messages.lock().unwrap();
+        let told = lines
+            .iter()
+            .filter(|l| l.contains("scanning every session"));
+        told.count()
+    };
+    wait_until(&mut watch, |watch| told(watch) == 1);
+    // At least one further try.
+    thread::sleep(Duration::from_secs(12));
+    assert_eq!(told(&watch), 1);
+    drop(lock);
+    wait_until(&mut watch, |_| store.detections() == 2);
+}
+
+/// The locks of the event log and the outbox are looked at before the sessions
+/// are read, and not only once there is something to write.
+#[test]
+fn a_busy_log_is_found_before_the_sessions_are_read() {
+    let store = Store::new();
+    let mut watch = WatchProcess::spawn(store.command(&[]));
+    store.write("first");
+    wait_until(&mut watch, |_| store.detections() == 1);
+    let lock = hold(&store.temp.path().join("events.jsonl"));
+    // Nothing would be written for this one, written anew with what it said.
+    store.write("first");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 1);
+    drop(lock);
+    // One scan was done before.
+    watch.next_summary(LONG);
+    watch.next_summary(LONG);
 }
 
 #[test]

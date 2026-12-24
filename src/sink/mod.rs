@@ -209,6 +209,19 @@ impl std::error::Error for DeliveryError {
     }
 }
 
+/// A failure once something was written. A lock that another process holds is no
+/// reason to try again then: that would write the same events twice.
+pub(crate) fn after_write(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    match error.downcast::<DeliveryError>() {
+        Ok(mut error) => {
+            error.busy = None;
+            error
+        }
+        Err(error) if crate::file_lock::is_lock_busy(&*error) => error.to_string().into(),
+        Err(error) => error,
+    }
+}
+
 fn delivery_error_details(
     error: &(dyn std::error::Error + 'static),
 ) -> (DeliveryErrorClass, String) {
@@ -649,7 +662,9 @@ impl SinkSet {
             {
                 entry.sink.emit_canonical_jsonl_bytes(&batch.jsonl_bytes)?;
             }
-            outbox.reconcile_jsonl(log_path, &sink_ids)?;
+            outbox
+                .reconcile_jsonl(log_path, &sink_ids)
+                .map_err(after_write)?;
         }
         drop(outbox);
         admission_lock
@@ -672,17 +687,38 @@ impl SinkSet {
         self.deliver_remote_best_effort(events)
     }
 
+    /// Refuses while another process holds the lock of an event log or of the
+    /// outbox, before anything is done that would have to be done again.
+    pub(crate) fn refuse_if_held(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.local_persistence_paths()
+            .iter()
+            .chain(&self.durable_outbox_path)
+            .try_for_each(|path| crate::file_lock::refuse_if_held(path))
+    }
+
     /// The canonical JSONL write when no persistent replay owns it. A failure
     /// aborts the batch before any remote sink sees it.
     pub(crate) fn write_canonical_best_effort(
         &self,
         events: &[Event],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        for entry in self.entries.iter().filter(|entry| {
-            entry.persistence_role == PersistenceRole::CanonicalFirstWrite
-                && !self.has_persistent_replay()
-        }) {
-            entry.sink.emit(events)?;
+        if self.has_persistent_replay() {
+            return Ok(());
+        }
+        if !events.is_empty() {
+            self.refuse_if_held()?;
+        }
+        let logs = self
+            .entries
+            .iter()
+            .filter(|entry| entry.persistence_role == PersistenceRole::CanonicalFirstWrite);
+        for (written, entry) in logs.enumerate() {
+            let result = entry.sink.emit(events);
+            if written > 0 {
+                result.map_err(after_write)?;
+            } else {
+                result?;
+            }
         }
         Ok(())
     }

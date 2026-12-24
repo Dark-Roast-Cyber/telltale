@@ -26,6 +26,7 @@ mod watch_capacity;
 mod watch_changed_only;
 #[cfg(target_os = "linux")]
 mod watch_durable;
+mod watch_health;
 mod watch_process;
 #[cfg(target_os = "linux")]
 mod watch_soak;

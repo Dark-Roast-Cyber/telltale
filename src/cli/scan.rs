@@ -429,9 +429,6 @@ fn run_scan_with_recorder(
     } else {
         Some((sources.clone(), source_discovery.clone()))
     };
-    // Whether this scan can speak for every source.
-    let whole_inventory = !targeted && unchanged.values().all(Option::is_some);
-    let unchanged_errors = unchanged.values().flatten().sum::<u64>();
     recorder.enter(ScanPhase::Preparation);
     // A history pass never touches scan state, so it needs no lock and can
     // run beside a routine scanner.
@@ -440,6 +437,10 @@ fn run_scan_with_recorder(
     } else {
         Some(StateLock::acquire(config.execution.state_path)?)
     };
+    if state_lock.is_some() && save_policy == StateSavePolicy::OnChange {
+        // Watch tries again, so it finds out before it reads every source.
+        config.execution.sinks.refuse_if_held()?;
+    }
     let resolution = config.execution.rules.resolve()?;
     let diagnostics = super::rule_diagnostics_value(&resolution.diagnostics);
     let policy_active = config.execution.rules.policy.is_some();
@@ -463,6 +464,10 @@ fn run_scan_with_recorder(
     };
     let first_run = saved_state.is_none();
     let mut state = saved_state.unwrap_or_default();
+    // Watch may leave out what it never read only once a scan told what there is.
+    if !state.has_inventory() && unchanged.values().any(Option::is_none) {
+        unchanged.clear();
+    }
     let state_probe = match save_policy {
         StateSavePolicy::Always => None,
         StateSavePolicy::OnChange => Some(StateChangeProbe::capture(&state)),
@@ -527,16 +532,35 @@ fn run_scan_with_recorder(
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
     let mut unchanged_source_count = 0;
+    // Whether this scan can speak for every source.
+    let mut whole_inventory = !targeted;
+    let mut unchanged_errors = 0;
+    let mut read_well_before = Vec::new();
+    let mut reads = Vec::with_capacity(sources.len());
     for source in &sources {
-        if !unchanged.is_empty() && unchanged.contains_key(&canonical_path(&source.path)) {
-            // Not seen by this scan, as a deferred one.
-            unchanged_source_count += 1;
-            deferred_clients.insert(source.client);
-            continue;
-        }
         if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
             source_admission.defer(bytes);
             deferred_clients.insert(source.client);
+            reads.push(ReadSource {
+                path: canonical_path(&source.path),
+                errors: 0,
+                again: false,
+            });
+            continue;
+        }
+        let left_out = (!unchanged.is_empty())
+            .then(|| unchanged.get(&canonical_path(&source.path)))
+            .flatten();
+        if let Some(errors) = left_out {
+            whole_inventory &= errors.is_some();
+            unchanged_errors += errors.unwrap_or_default();
+            unchanged_source_count += 1;
+            // One that failed is never left out, so this one is not seen at all,
+            // as a deferred one, or was read well.
+            match errors {
+                Some(_) => read_well_before.push((source.client, false)),
+                None => _ = deferred_clients.insert(source.client),
+            }
             continue;
         }
         admitted.push(source);
@@ -577,10 +601,9 @@ fn run_scan_with_recorder(
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
     source_processing.unchanged_source_count = unchanged_source_count;
-    let reads = admitted
-        .iter()
-        .zip(&processed_sources)
-        .map(|(source, result)| ReadSource {
+    let read = admitted.iter().zip(&processed_sources);
+    reads.extend(read.map(|(source, result)| {
+        ReadSource {
             path: canonical_path(&source.path),
             errors: result
                 .events
@@ -590,8 +613,8 @@ fn run_scan_with_recorder(
             again: result.failure.is_some()
                 || result.unsupported_format.is_some()
                 || result.progress.is_cut(),
-        })
-        .collect::<Vec<_>>();
+        }
+    }));
     for (source, result) in admitted.iter().zip(&processed_sources) {
         if let Some(format) = result.unsupported_format {
             source_processing
@@ -637,7 +660,8 @@ fn run_scan_with_recorder(
                 .iter()
                 .zip(&processed_sources)
                 .filter(|(_, result)| result.unsupported_format.is_none())
-                .map(|(source, result)| (source.client, result.accounting.is_empty())),
+                .map(|(source, result)| (source.client, result.accounting.is_empty()))
+                .chain(read_well_before),
         )
     };
     let policy_accounting = compute_policy_match_accounting(
@@ -738,11 +762,9 @@ fn run_scan_with_recorder(
     // slice against prior observations would misreport every unscanned source
     // as removed, so inventory-change tracking is left to full scans. One that
     // left out sources whose errors are unknown leaves it to the next, because
-    // the health event of a change would hide the errors an earlier one stated;
-    // before the first there are none. A history scan has no prior state and
-    // would report a baseline every run.
-    let inventory_told = whole_inventory || first_run && !targeted;
-    let source_inventory_change = if !inventory_told || config.history {
+    // the health event of a change would hide them. A history scan has no prior
+    // state and would report a baseline every run.
+    let source_inventory_change = if !whole_inventory || config.history {
         None
     } else {
         Some(state.source_inventory_change_summary(&sources, first_run))
@@ -898,8 +920,11 @@ fn run_scan_with_recorder(
     }
 
     if targeted {
-        state.observe_sources(&sources, observed_at_unix_ms);
-    } else if !inventory_told {
+        // The first scan that is not tells what there is.
+        if state.has_inventory() {
+            state.observe_sources(&sources, observed_at_unix_ms);
+        }
+    } else if !whole_inventory {
         // The scan that reports the others as new is still to come.
         sources.retain(|source| state.has_observed(source));
         state.observe_sources(&sources, observed_at_unix_ms);
@@ -961,13 +986,14 @@ fn run_scan_with_recorder(
                 Err(error)
                     if save_policy == StateSavePolicy::OnChange
                         && crate::file_lock::is_lock_busy(&*error) => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(crate::sink::after_write(error)),
             }
             sink_failures.extend(
                 config
                     .execution
                     .sinks
-                    .deliver_best_effort(&emitted_events)?,
+                    .deliver_best_effort(&emitted_events)
+                    .map_err(crate::sink::after_write)?,
             );
         } else {
             // The same order as `SinkSet::deliver`, timed in two parts.
@@ -1146,7 +1172,7 @@ fn run_scan_with_recorder(
         } else {
             ScanPhase::CanonicalWrite
         });
-        return Err(error);
+        return Err(crate::sink::after_write(error));
     }
     Ok(ScanRunResult {
         full_scan_discovery,

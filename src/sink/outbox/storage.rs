@@ -608,8 +608,29 @@ fn validate_windows_owner_only(path: &Path, name: &str) -> Result<(), Box<dyn st
     Err(format!("{name} {reason}").into())
 }
 
-pub(super) fn storage_error(context: &str, error: impl fmt::Display) -> Box<dyn std::error::Error> {
-    storage_message(format!("outbox {context}: {error}"))
+/// Keeps whether another process only held the lock or the database.
+pub(super) fn storage_error(
+    context: &str,
+    error: impl fmt::Display + 'static,
+) -> Box<dyn std::error::Error> {
+    use crate::file_lock::{LockBusy, is_lock_busy};
+    let any: &dyn std::any::Any = &error;
+    let locked = any
+        .downcast_ref::<Box<dyn std::error::Error>>()
+        .is_some_and(|error| is_lock_busy(&**error));
+    let busy = any
+        .downcast_ref::<rusqlite::Error>()
+        .is_some_and(|error| error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy));
+    let message = PrivacySanitizer::sanitize(
+        SanitizationContext::Diagnostic,
+        &format!("outbox {context}: {error}"),
+    );
+    let failure = DeliveryError::new(DeliveryErrorClass::DurableStorage, 0, message);
+    Box::new(if locked || busy {
+        failure.caused_by(&LockBusy)
+    } else {
+        failure
+    })
 }
 
 pub(super) fn storage_delivery_error(context: &str, error: impl fmt::Display) -> DeliveryError {
@@ -618,14 +639,6 @@ pub(super) fn storage_delivery_error(context: &str, error: impl fmt::Display) ->
         0,
         format!("outbox {context}: {error}"),
     )
-}
-
-/// [`storage_error`] that keeps whether another process only held the lock.
-pub(super) fn storage_lock_error(
-    context: &str,
-    error: &(dyn std::error::Error + 'static),
-) -> Box<dyn std::error::Error> {
-    Box::new(storage_delivery_error(context, error).caused_by(error))
 }
 
 pub(super) fn storage_message(message: impl Into<String>) -> Box<dyn std::error::Error> {

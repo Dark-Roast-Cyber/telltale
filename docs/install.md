@@ -1082,7 +1082,7 @@ The watch command accepts the same repeated `--client <id>` filters as
 selected supported clients:
 
 ```sh
-cargo run --bin telltale -- watch --client codex --client opencode --root "$HOME"
+cargo run --bin telltale -- watch --initial-scan --client codex --client opencode --root "$HOME"
 ```
 
 Keep scanner state, JSONL, and the durable outbox outside watched session-store
@@ -1121,12 +1121,29 @@ made watch read all of them. **If watch runs as a service, or is restarted, use
 reported from being reported again. For a deleted session file nothing is
 scanned; the inventory change is reported with a later scan.
 
+Watch tells a changed file by its size, times and identity. For a SQLite store it
+also compares the write-ahead log, for Claude Code the stored tool results beside
+the session. A file with more than one hard link, and any that cannot be
+examined, is read with every scan for a new session. A change that leaves size,
+times and identity as they were is read only by a scan of every session, as in
+the list above. A heartbeat makes such scans regular.
+
+What spans more than one session file is worked out from the files a scan reads.
+With `--emit-session-risk-summary`, the summary of a session kept in several
+files covers those read. A changed MCP configuration, with `--emit-activity`, and
+a changed baseline, with `--baseline-deviation-scoring`, apply to an old session
+when that is next read.
+
 Another Telltale process, such as a scheduled `scan --once`, can hold the
-scanner state or the durable outbox. Watch then keeps the changes, says so once
-on stderr, and tries again after 1 second, later up to every 10 seconds. It
-repeats the message every 10 minutes while this lasts. This also applies to the
-initial scan, so the ready line can come late. Any other failure to use the
-state or the outbox still ends watch.
+scanner state, the event log or the durable outbox. Watch then keeps the
+changes, says so once on stderr, and tries again after 1 second, later up to
+every 10 seconds. Delivery of what is already in the outbox goes on where it
+can. `telltale status` does not show the wait. Watch repeats the message every
+10 minutes while this lasts, and ends with exit status 1 after one hour without
+a success. A service manager can start it again; the changes that waited are
+then read with `--initial-scan`. This also applies to the initial scan, so the
+ready line can come late. Any other failure to use the state, the log or the
+outbox ends watch at once.
 
 Watch reads settings, environment variables and the set of discovered config
 files once, when it starts. Restart it to apply an edit to `settings.d`; a new

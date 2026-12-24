@@ -2314,23 +2314,23 @@ fn durable_scan_with_a_shared_outbox_parent_is_rejected_before_artifacts_or_fall
     assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 0);
 }
 
-fn unauthorized_response() -> String {
+pub(super) fn unauthorized_response() -> String {
     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
 }
 
-fn accepted_hec_response() -> String {
+pub(super) fn accepted_hec_response() -> String {
     "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"code\":0}".to_string()
 }
 
-struct SwitchableStatusServer {
-    endpoint: String,
-    response: std::sync::Arc<std::sync::Mutex<String>>,
+pub(super) struct SwitchableStatusServer {
+    pub(super) endpoint: String,
+    pub(super) response: std::sync::Arc<std::sync::Mutex<String>>,
     requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    shutdown: mpsc::Sender<()>,
-    handle: thread::JoinHandle<()>,
+    pub(super) shutdown: mpsc::Sender<()>,
+    pub(super) handle: thread::JoinHandle<()>,
 }
 
-fn start_switchable_status_server() -> SwitchableStatusServer {
+pub(super) fn start_switchable_status_server() -> SwitchableStatusServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind synthetic sink");
     listener
         .set_nonblocking(true)
@@ -2379,7 +2379,7 @@ fn yaml_quote(path: &std::path::Path) -> String {
         .to_string()
 }
 
-fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str) {
+pub(super) fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str) {
     let sessions = root.join("codex/sessions");
     fs::create_dir_all(&sessions).expect("synthetic sessions");
     fs::write(
@@ -2391,7 +2391,7 @@ fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str)
     .expect("synthetic session");
 }
 
-fn run_episode_scan(
+pub(super) fn run_episode_scan(
     root: &std::path::Path,
     config_dir: &std::path::Path,
     log_path: &std::path::Path,
@@ -2442,7 +2442,7 @@ fn assert_authentication_failure_summary(output: &std::process::Output) {
     );
 }
 
-fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
+pub(super) fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
     fs::read_to_string(log_path)
         .expect("jsonl")
         .lines()
@@ -2453,7 +2453,9 @@ fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
         .count()
 }
 
-fn delivery_rows(outbox_path: &std::path::Path) -> Vec<(String, i64, Option<String>, Option<i64>)> {
+pub(super) fn delivery_rows(
+    outbox_path: &std::path::Path,
+) -> Vec<(String, i64, Option<String>, Option<i64>)> {
     let connection = Connection::open(outbox_path).expect("open outbox");
     let mut statement = connection
         .prepare(
@@ -2489,7 +2491,7 @@ fn episode_latched(state_path: &std::path::Path) -> bool {
         })
 }
 
-fn write_episode_outputs(
+pub(super) fn write_episode_outputs(
     config_dir: &std::path::Path,
     outbox_path: &std::path::Path,
     log_path: &std::path::Path,
@@ -2597,7 +2599,7 @@ impl Drop for EpisodeWatchChild {
     }
 }
 
-fn release_synthetic_remote(outbox_path: &std::path::Path) {
+pub(super) fn release_synthetic_remote(outbox_path: &std::path::Path) {
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .args(["delivery", "retry-blocked", "--outbox-path"])
         .arg(outbox_path)
@@ -2810,7 +2812,13 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
         "idle delivery unexpectedly wrote scanner state"
     );
     *response.lock().unwrap() = unauthorized_response();
-    write_synthetic_session(&root, "synthetic-c.jsonl", "synthetic-episode-c");
+    // Watch has not read the sessions before, so it writes no health event for
+    // this one; what is found in it is delivered.
+    fs::copy(
+        "tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl",
+        root.join("codex/sessions/synthetic-c.jsonl"),
+    )
+    .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let exit = loop {
         if let Some(exit) = child.0.try_wait().unwrap() {

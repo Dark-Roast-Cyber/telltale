@@ -844,19 +844,47 @@ fn spill_directory(transcript: &Path, session_id: &str) -> Option<PathBuf> {
     Some(session_directory.join("tool-results"))
 }
 
-/// Whether `path` is or holds a file that [`resolve_spilled_results`] may read
-/// for `transcript`: a tool result, its directory, or that of the session. A
-/// directory that was filled at once can be all that is known to have changed.
-pub(crate) fn holds_spilled_result(transcript: &Path, path: &Path) -> bool {
-    let results = [Some(path), path.parent()]
+/// The directories whose transcripts [`resolve_spilled_results`] may read `path`
+/// for, if it is or holds a tool result: the file, its directory, or that of the
+/// session, which can be all that is known to have changed when it was filled at
+/// once. Records name their session, so any transcript beside it can be one.
+pub(crate) fn spilled_result_readers(path: &Path) -> Option<[PathBuf; 2]> {
+    let results = path.ancestors().take(2);
+    let session = match results
         .into_iter()
-        .flatten()
-        .find(|path| path.ends_with("tool-results"));
-    let Some(session) = results.map_or(Some(path), Path::parent) else {
-        return false;
+        .find(|path| path.ends_with("tool-results"))
+    {
+        Some(results) => results.parent()?,
+        None => path.join("tool-results").is_dir().then_some(path)?,
     };
-    transcript.parent() == Some(&session.join("subagents"))
-        || transcript.parent() == session.parent() && transcript.file_stem() == session.file_name()
+    Some([session.parent()?.to_path_buf(), session.join("subagents")])
+}
+
+/// The files that [`resolve_spilled_results`] may read for the transcripts in
+/// `directory`.
+pub(crate) fn spilled_results(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let list = |directory: &Path| match std::fs::read_dir(directory) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
+    };
+    if directory.ends_with("subagents") {
+        return directory.parent().map_or(Ok(Vec::new()), |session| {
+            list(&session.join("tool-results"))
+        });
+    }
+    let mut results = Vec::new();
+    for session in list(directory)? {
+        results.append(&mut list(&session.join("tool-results"))?);
+    }
+    Ok(results)
 }
 
 fn is_plain_name(name: &str) -> bool {

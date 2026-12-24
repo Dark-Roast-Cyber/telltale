@@ -181,6 +181,19 @@ impl SidecarLock {
     }
 }
 
+/// Refuses with [`LockBusy`] while another process holds the lock of `target`.
+/// Anything else that is wrong with it is left to its user to find.
+pub(crate) fn refuse_if_held(target: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    // Without a lock file nobody holds it, and none is made here.
+    if !sidecar_path(target).exists() {
+        return Ok(());
+    }
+    match SidecarLock::acquire_lock_only(target) {
+        Err(error) if is_lock_busy(&*error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn sidecar_path(path: &Path) -> PathBuf {
     let mut value = path.as_os_str().to_os_string();
     value.push(".lock");
@@ -421,13 +434,22 @@ pub(crate) fn read_snapshot(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::
     file.snapshot()
 }
 
+fn is_not_found(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 pub(crate) fn safe_path_info(path: &Path) -> Result<Option<FileInfo>, Box<dyn std::error::Error>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if !metadata.file_type().is_file() {
                 return Err("unsafe persistence target: expected a regular file".into());
             }
-            let file = open_read(path)?;
+            let file = match open_read(path) {
+                Err(error) if is_not_found(&*error) => return Ok(None),
+                file => file?,
+            };
             Ok(Some(safe_file_info(&file, true)?))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

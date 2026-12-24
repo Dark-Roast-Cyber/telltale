@@ -63,7 +63,7 @@ fn pending_changes_dedupe_sqlite_db_and_wal_to_one_target() {
         source_id: "opencode.sqlite".to_string(),
         path: database.clone(),
     };
-    let index = BTreeMap::from([(db_source.path.clone(), db_source.clone())]);
+    let index = BTreeMap::from([(db_source.path.clone(), vec![db_source.clone()])]);
 
     let mut pending = PendingWatchChanges::default();
     let event = NotifyEvent {
@@ -93,7 +93,7 @@ fn pending_changes_target_arbitrarily_named_sqlite_wal() {
         source_id: "opencode.sqlite".into(),
         path: database,
     };
-    let index = BTreeMap::from([(source.path.clone(), source.clone())]);
+    let index = BTreeMap::from([(source.path.clone(), vec![source.clone()])]);
     let mut pending = PendingWatchChanges::default();
     pending.absorb_with_filter(
         &change(sqlite_sidecar_path(&source.path, "-wal")),

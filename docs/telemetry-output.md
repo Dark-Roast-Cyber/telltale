@@ -387,7 +387,7 @@ otherwise ambiguous zero-detection result without exposing session content:
   `selected_source_count`, and coverage describes the selected ones. The key is
   absent when no source was left out. `returned_source_count` counts sources found for the
   requested clients before `max_sources`. `operational_source_count` is the capped
-  count for a full scan or the canonical path-keyed watch index size.
+  count for a full scan or the number of sources in the watch index.
 - Checked discovery reports only the first error category (`invalid_root`,
   `traversal`, or `other`). On that error, the CLI uses the best-effort partial
   result and marks `best_effort_fallback_used`; this is first-error status, not
@@ -653,12 +653,17 @@ safe historical version metadata.
 
 Without it, a scan writes `health` only when something changed: a source
 inventory change, a new `scanner_error` or an alert (and on every `--backfill`
-scan). A `watch` that has not read every existing session since it started
-reports an inventory change with a later scan, because it cannot count the
-errors of the others. The first scan always writes one, as the inventory baseline, even when it
+scan). The first scan always writes one, as the inventory baseline, even when it
 finds no sources. Ordinary full scans suppress unchanged standing warnings, so a
 quiet, healthy host writes no events, and a stopped timer, crashed service or
 removed binary looks the same. Full backfill scans repeat those alerts.
+
+A `watch` cannot count the errors of sessions it has not read since it started.
+It reports an inventory change, and evaluates the `max_scanner_errors` alert,
+only by a scan after every session has been read. New sessions alone therefore
+write no `health` event, and a remote sink that fails is noticed only with the
+next event of another kind. `watch --initial-scan` reads every session at the
+start; a due heartbeat does so whenever it is due.
 
 The heartbeat is off by default. Set `events.health_heartbeat_interval_seconds`
 in `settings.d`, `TELLTALE_HEALTH_HEARTBEAT_INTERVAL_SECONDS`, or

@@ -717,15 +717,27 @@ pub fn acquire_resolved_source(
     acquire_source_impl(source, options, SourceAccess::Resolved)
 }
 
-/// Whether reading the source at `path` may also read `other`, which is no source
-/// of its own, or a file in it. Both paths are of the same form, for example
-/// canonical.
-pub fn is_part_of_source(
+/// The files that the sources of `client` in `directory` may be read along with.
+#[doc(hidden)]
+pub fn files_read_along(
     client: ClientId,
-    path: &std::path::Path,
-    other: &std::path::Path,
-) -> bool {
-    client == ClientId::Claude && crate::sources::claude::native::holds_spilled_result(path, other)
+    directory: &std::path::Path,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    match client {
+        ClientId::Claude => crate::sources::claude::native::spilled_results(directory),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The directories of the sources that `path`, which is none, may be read along
+/// with, or a file in it.
+#[doc(hidden)]
+pub fn read_along_for(path: &std::path::Path) -> Vec<(ClientId, std::path::PathBuf)> {
+    let claude = crate::sources::claude::native::spilled_result_readers(path);
+    let directories = claude.into_iter().flatten();
+    directories
+        .map(|directory| (ClientId::Claude, directory))
+        .collect()
 }
 
 /// Finite direct JSONL read controls for on-demand investigation. These do not
