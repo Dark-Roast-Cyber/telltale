@@ -20,8 +20,10 @@ mod summary;
 #[cfg(target_os = "linux")]
 mod sustained_process;
 mod unsupported_formats;
+mod watch_busy_lock;
 #[cfg(target_os = "linux")]
 mod watch_capacity;
+mod watch_changed_only;
 #[cfg(target_os = "linux")]
 mod watch_durable;
 mod watch_process;

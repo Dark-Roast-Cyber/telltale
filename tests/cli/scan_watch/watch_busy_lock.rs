@@ -1,0 +1,193 @@
+//! `telltale watch` beside another scan that holds the state or outbox lock.
+
+use super::*;
+use fs4::FileExt;
+use std::path::PathBuf;
+
+const LONG: Duration = Duration::from_secs(60);
+const BUSY: &str = "another Telltale process is using";
+
+/// Holds the lock another Telltale process would hold while it uses `target`.
+fn hold(target: &Path) -> fs::File {
+    let mut path = target.as_os_str().to_owned();
+    path.push(".lock");
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path).unwrap();
+    let deadline = Instant::now() + LONG;
+    while FileExt::try_lock(&file).is_err() {
+        assert!(Instant::now() < deadline, "lock stays taken");
+        thread::sleep(Duration::from_millis(1));
+    }
+    file
+}
+
+struct Store {
+    temp: tempfile::TempDir,
+}
+
+impl Store {
+    fn new() -> Self {
+        let temp = tempdir().unwrap();
+        let store = Self { temp };
+        fs::create_dir_all(store.sessions()).unwrap();
+        store.write("old");
+        store
+    }
+
+    fn sessions(&self) -> PathBuf {
+        self.temp.path().join("home/.codex/sessions")
+    }
+
+    fn state(&self) -> PathBuf {
+        self.temp.path().join("state.json")
+    }
+
+    fn write(&self, name: &str) {
+        let session = UC001_POSITIVE.replace("uc001", name);
+        fs::write(self.sessions().join(format!("{name}.jsonl")), session).unwrap();
+    }
+
+    fn command(&self, options: &[&str]) -> Command {
+        let home = self.temp.path().join("home");
+        let mut command = isolated_session_store_command(&home, self.temp.path(), "watch");
+        command
+            .args(["--client", "codex", "--debounce-ms", "100"])
+            .args(["--min-scan-interval-ms", "0"])
+            .args(options);
+        command
+    }
+
+    fn detections(&self) -> usize {
+        let log = self.temp.path().join("events.jsonl");
+        if !log.exists() {
+            return 0;
+        }
+        let events = log_events(&log);
+        let detections = events.iter().filter(|e| e["event_type"] == "detection");
+        detections.count()
+    }
+}
+
+fn busy_messages(watch: &WatchProcess) -> usize {
+    let lines = watch.messages.lock().unwrap();
+    lines.iter().filter(|line| line.contains(BUSY)).count()
+}
+
+#[track_caller]
+fn wait_until(watch: &mut WatchProcess, mut done: impl FnMut(&WatchProcess) -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !done(watch) {
+        if watch.child.try_wait().unwrap().is_some() || Instant::now() > deadline {
+            watch.fail("watch did not get there");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_change_during_another_scan_is_reported_after_it() {
+    let store = Store::new();
+    let mut watch = WatchProcess::spawn(store.command(&[]));
+    let lock = hold(&store.state());
+    store.write("first");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 1);
+    // More comes while it waits, over several tries.
+    store.write("second");
+    thread::sleep(Duration::from_secs(5));
+    store.write("third");
+    thread::sleep(Duration::from_secs(1));
+    assert!(watch.child.try_wait().unwrap().is_none());
+    assert_eq!(busy_messages(&watch), 1);
+    assert_eq!(store.detections(), 0);
+    drop(lock);
+    wait_until(&mut watch, |_| store.detections() == 3);
+    let scans = watch.kill();
+    assert_eq!(scans.len(), 1, "{scans:?}");
+    assert_eq!(scans[0]["source_processing"]["selected_source_count"], 3);
+}
+
+#[test]
+fn a_watch_started_during_another_scan_waits_for_it() {
+    for initial in [true, false] {
+        let store = Store::new();
+        // A heartbeat makes watch read the state before anything else.
+        let mut options = vec!["--health-heartbeat-interval-seconds", "3600"];
+        options.extend(initial.then_some("--initial-scan"));
+        let lock = hold(&store.state());
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_secs(4));
+            drop(lock);
+        });
+        let mut watch = WatchProcess::spawn(store.command(&options));
+        assert_eq!(watch.ready.contains("initial scan complete"), initial);
+        wait_until(&mut watch, |_| store.detections() == 1);
+        release.join().unwrap();
+        assert_eq!(busy_messages(&watch), 1);
+        store.write("later");
+        wait_until(&mut watch, |_| store.detections() == 2);
+    }
+}
+
+/// Watch delivers what the outbox still holds about once a second.
+#[test]
+fn a_busy_outbox_does_not_end_an_idle_watch() {
+    let store = Store::new();
+    let work = store.temp.path();
+    let quoted = |path: &Path| serde_json::to_string(&path.to_string_lossy()).unwrap();
+    let outbox = work.join("private/outbox.sqlite");
+    let config = work.join("config");
+    fs::create_dir_all(config.join("outputs.d")).unwrap();
+    let outputs = format!(
+        "version: 1\ndelivery:\n  policy: durable\n  outbox_path: {}\nsinks:\n  - name: canonical\n    type: jsonl\n    path: {}\n",
+        quoted(&outbox),
+        quoted(&work.join("events.jsonl")),
+    );
+    fs::write(config.join("outputs.d/outputs.yaml"), outputs).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
+        .args(["watch", "--install-inventory-disabled", "--allow-fixtures"])
+        .args(["--client", "codex", "--debounce-ms", "100"])
+        .args(["--min-scan-interval-ms", "0", "--root"])
+        .arg(work.join("home"))
+        .arg("--config-dir")
+        .arg(&config)
+        .arg("--state-path")
+        .arg(store.state());
+    let mut watch = WatchProcess::spawn(command);
+    let lock = hold(&outbox);
+    // Nothing waits yet, so that is not said.
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(busy_messages(&watch), 0);
+    store.write("new");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 1);
+    assert!(watch.child.try_wait().unwrap().is_none());
+    drop(lock);
+    wait_until(&mut watch, |_| store.detections() == 1);
+    // The next time it is busy is said again.
+    let lock = hold(&outbox);
+    store.write("newer");
+    wait_until(&mut watch, |watch| busy_messages(watch) == 2);
+    drop(lock);
+    wait_until(&mut watch, |_| store.detections() == 2);
+}
+
+#[test]
+fn another_failure_still_ends_watch() {
+    let store = Store::new();
+    let mut watch = WatchProcess::spawn(store.command(&[]));
+    fs::write(store.state(), "not a state").unwrap();
+    store.write("new");
+    let deadline = Instant::now() + LONG;
+    let status = loop {
+        if let Some(status) = watch.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "watch goes on");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(busy_messages(&watch), 0);
+}

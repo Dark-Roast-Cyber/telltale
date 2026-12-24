@@ -89,19 +89,27 @@ fn watch_admission_relevance_preserves_rescan_remove_and_mixed_paths() {
     let (tx, rx) = mpsc::sync_channel(WATCH_NOTIFICATION_CAPACITY);
     let (error_tx, _errors) = mpsc::sync_channel(1);
     let overflow = AtomicBool::new(false);
-    for event in [
-        NotifyEvent::new(EventKind::Access(notify::event::AccessKind::Any))
-            .set_flag(notify::event::Flag::Rescan),
-        NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any))
-            .add_path("/watch-test/database.db-shm".into()),
+    for (event, action) in [
+        (
+            NotifyEvent::new(EventKind::Access(notify::event::AccessKind::Any))
+                .set_flag(notify::event::Flag::Rescan),
+            WatchScanAction::Full,
+        ),
+        (
+            NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any))
+                .add_path("/watch-test/database.db-shm".into()),
+            WatchScanAction::Find,
+        ),
+        // Without a path it is not known what to look for.
+        (
+            NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any)),
+            WatchScanAction::Full,
+        ),
     ] {
         admit_watch_event(&tx, &error_tx, &overflow, Ok(event));
         let mut pending = PendingWatchChanges::default();
         pending.absorb(&rx.try_recv().unwrap());
-        assert!(matches!(
-            pending.scan_action(&BTreeMap::new()),
-            WatchScanAction::Full
-        ));
+        assert_eq!(pending.scan_action(&BTreeMap::new()), action);
     }
     let mut mixed = change("/watch-test/real.jsonl".into());
     mixed.paths.extend(

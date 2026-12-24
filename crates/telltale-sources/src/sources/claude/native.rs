@@ -844,6 +844,21 @@ fn spill_directory(transcript: &Path, session_id: &str) -> Option<PathBuf> {
     Some(session_directory.join("tool-results"))
 }
 
+/// Whether `path` is or holds a file that [`resolve_spilled_results`] may read
+/// for `transcript`: a tool result, its directory, or that of the session. A
+/// directory that was filled at once can be all that is known to have changed.
+pub(crate) fn holds_spilled_result(transcript: &Path, path: &Path) -> bool {
+    let results = [Some(path), path.parent()]
+        .into_iter()
+        .flatten()
+        .find(|path| path.ends_with("tool-results"));
+    let Some(session) = results.map_or(Some(path), Path::parent) else {
+        return false;
+    };
+    transcript.parent() == Some(&session.join("subagents"))
+        || transcript.parent() == session.parent() && transcript.file_stem() == session.file_name()
+}
+
 fn is_plain_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name

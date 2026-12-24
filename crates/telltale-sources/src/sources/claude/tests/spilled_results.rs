@@ -134,3 +134,26 @@ fn spills_outside_a_plain_session_directory_are_not_read() {
     };
     assert_eq!(spilled_result(&source), notice);
 }
+
+#[test]
+fn what_holds_a_spilled_result_belongs_to_the_transcripts_of_its_session() {
+    use crate::sources::claude::native::holds_spilled_result;
+    let project = std::path::Path::new("/p");
+    let main = project.join("s.jsonl");
+    let agent = project.join("s/subagents/agent-a.jsonl");
+    for path in ["s", "s/tool-results", "s/tool-results/r.txt"] {
+        assert!(holds_spilled_result(&main, &project.join(path)), "{path}");
+        assert!(holds_spilled_result(&agent, &project.join(path)), "{path}");
+    }
+    for path in [
+        "",
+        "t",
+        "t/tool-results/r.txt",
+        "s/subagents",
+        "s.txt",
+        "s/r.txt",
+    ] {
+        assert!(!holds_spilled_result(&main, &project.join(path)), "{path}");
+        assert!(!holds_spilled_result(&agent, &project.join(path)), "{path}");
+    }
+}

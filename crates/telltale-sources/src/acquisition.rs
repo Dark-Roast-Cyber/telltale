@@ -717,6 +717,17 @@ pub fn acquire_resolved_source(
     acquire_source_impl(source, options, SourceAccess::Resolved)
 }
 
+/// Whether reading the source at `path` may also read `other`, which is no source
+/// of its own, or a file in it. Both paths are of the same form, for example
+/// canonical.
+pub fn is_part_of_source(
+    client: ClientId,
+    path: &std::path::Path,
+    other: &std::path::Path,
+) -> bool {
+    client == ClientId::Claude && crate::sources::claude::native::holds_spilled_result(path, other)
+}
+
 /// Finite direct JSONL read controls for on-demand investigation. These do not
 /// alter production scanning or enable retired source identities.
 #[derive(Debug, Clone, Copy)]

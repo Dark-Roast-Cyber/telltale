@@ -39,7 +39,7 @@ fn pending_rescan_flag_precedes_kind_filter_but_plain_other_is_ignored() {
 }
 
 #[test]
-fn pending_changes_fall_back_to_full_scan_for_unknown_paths_and_removes() {
+fn pending_changes_look_for_sources_for_unknown_paths_and_removes() {
     let source = Source {
         client: ClientId::Codex,
         kind: SourceKind::Jsonl,
@@ -52,13 +52,13 @@ fn pending_changes_fall_back_to_full_scan_for_unknown_paths_and_removes() {
     unknown
         .paths
         .insert(PathBuf::from("/watch-test/codex/sessions/new-file.jsonl"));
-    assert!(matches!(unknown.scan_action(&index), WatchScanAction::Full));
+    assert!(matches!(unknown.scan_action(&index), WatchScanAction::Find));
 
     let removed = PendingWatchChanges {
         saw_remove: true,
         ..Default::default()
     };
-    assert!(matches!(removed.scan_action(&index), WatchScanAction::Full));
+    assert!(matches!(removed.scan_action(&index), WatchScanAction::Find));
 
     let idle = PendingWatchChanges::default();
     assert!(matches!(idle.scan_action(&index), WatchScanAction::Skip));
@@ -91,14 +91,12 @@ fn sqlite_rechecks_sample_every_indexed_store_for_a_full_or_widened_scan() {
     let mut woken = PendingWatchChanges::default();
     woken.paths.insert(first.clone());
     assert_eq!(
-        sample_sqlite_sources(&woken, true, &index, &mut rechecks),
+        sample_sqlite_sources(woken.paths, true, &index, &mut rechecks),
         expected
     );
     // Overflow and rescan notifications clear the changed paths.
-    let mut rescan = PendingWatchChanges::default();
-    rescan.require_full_scan();
     assert_eq!(
-        sample_sqlite_sources(&rescan, false, &index, &mut rechecks),
+        sample_sqlite_sources(BTreeSet::new(), true, &index, &mut rechecks),
         expected
     );
 }
@@ -111,11 +109,9 @@ fn sqlite_rechecks_sample_a_new_store_beside_its_shm() {
     let no_shm = root.join("no-shm.sqlite");
     std::fs::write(&new_store, b"synthetic").unwrap();
     std::fs::write(sqlite_sidecar_path(&new_store, "-shm"), [4; 96]).unwrap();
-    let mut pending = PendingWatchChanges::default();
-    pending.paths.insert(new_store.clone());
-    pending.paths.insert(no_shm);
+    let changed = BTreeSet::from([new_store.clone(), no_shm]);
     assert_eq!(
-        sample_sqlite_sources(&pending, false, &BTreeMap::new(), &mut BTreeMap::new()),
+        sample_sqlite_sources(changed, false, &BTreeMap::new(), &mut BTreeMap::new()),
         vec![(new_store, [4; 96])]
     );
 }

@@ -112,6 +112,16 @@ impl SqliteMetadataWatch {
                     *stamp = Some(snapshot(path));
                 }
             }
+            ScanTargets::Changed { unchanged } => {
+                for (path, stamp) in &mut self.targets {
+                    let read = path
+                        .canonicalize()
+                        .is_ok_and(|path| !unchanged.contains_key(&path));
+                    if read {
+                        *stamp = Some(snapshot(path));
+                    }
+                }
+            }
             ScanTargets::Targeted { sources, .. } => {
                 for source in sources {
                     if let Some(stamp) = self.targets.get_mut(&source.path) {

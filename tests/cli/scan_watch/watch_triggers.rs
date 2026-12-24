@@ -174,13 +174,12 @@ fn watch_skips_no_op_state_save() {
         .arg(&state_path);
     let mut watch = WatchProcess::spawn(command);
 
-    // An unknown path forces a full reconciliation. Waiting for its summary
-    // keeps this trigger from also satisfying the second iteration.
-    fs::write(
-        root.join("codex/sessions/first-trigger.txt"),
-        b"watch first trigger\n",
-    )
-    .expect("write first trigger");
+    // Written anew with the same content: a change with nothing to report.
+    // Waiting for the summary keeps this trigger from also satisfying the
+    // second iteration.
+    let session = session_dir.join("session-a.jsonl");
+    let content = fs::read(&session).expect("read session");
+    fs::write(&session, &content).expect("write first trigger");
     let first_summary = watch.next_summary(Duration::from_secs(60));
 
     let state_before = fs::read(&state_path).expect("read first state snapshot");
@@ -189,11 +188,9 @@ fn watch_skips_no_op_state_save() {
         .modified()
         .expect("state mtime");
 
-    // Trigger a full reconciliation with an unrelated path. No new records
-    // means no emitted events and no durable state changes, so the state-save
-    // should be skipped.
-    let noop_trigger = root.join("codex/sessions/noop-trigger.txt");
-    fs::write(&noop_trigger, b"watch test trigger\n").expect("write no-op trigger");
+    // No new records means no emitted events and no durable state changes, so
+    // the state-save should be skipped.
+    fs::write(&session, &content).expect("write no-op trigger");
 
     let summaries = watch.wait_for_exit(Duration::from_secs(60));
     assert_eq!(summaries.len(), 2, "{summaries:?}");
@@ -204,18 +201,9 @@ fn watch_skips_no_op_state_save() {
         summaries[0]["effective_configuration"],
         summaries[1]["effective_configuration"]
     );
-    assert_eq!(
-        summaries[0]["source_discovery"]["basis"],
-        "current_full_scan"
-    );
-    assert_eq!(
-        summaries[0]["source_discovery"]["performed_for_current_scan"],
-        true
-    );
-    assert_eq!(
-        summaries[1]["source_discovery"]["basis"],
-        "current_full_scan"
-    );
+    for summary in &summaries {
+        assert_eq!(summary["source_processing"]["selected_source_count"], 1);
+    }
 
     let state_after = fs::read(&state_path).expect("read second state snapshot");
     let mtime_after = fs::metadata(&state_path)
@@ -264,7 +252,6 @@ fn watch_recovers_a_deleted_and_recreated_root() {
     let mut watch = WatchProcess::spawn(command);
 
     fs::remove_dir_all(&store).expect("delete watched store");
-    watch.next_summary(Duration::from_secs(60));
     // Windows refuses the name until the watch closes its deleted directory.
     let deadline = Instant::now() + Duration::from_secs(20);
     while let Err(error) = fs::create_dir_all(&store) {
@@ -323,6 +310,7 @@ fn watch_survives_an_unreadable_directory_created_later() {
         .mode(0o000)
         .create(sessions.join("locked"))
         .expect("create unreadable directory");
+    fs::write(sessions.join("next.jsonl"), UC001_POSITIVE).expect("write next session");
     watch.next_summary(Duration::from_secs(60));
     fs::write(sessions.join("later.jsonl"), UC001_POSITIVE).expect("write later session");
     let summaries = watch.wait_for_exit(Duration::from_secs(60));
