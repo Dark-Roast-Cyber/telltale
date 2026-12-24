@@ -28,7 +28,7 @@ pub(crate) use storage::{
     acquire_admission_lock, reserved_outbox_paths, validate_outbox_jsonl_paths,
     validate_outbox_path_without_activation,
 };
-use storage::{storage_delivery_error, storage_error, storage_message};
+use storage::{storage_delivery_error, storage_error, storage_lock_error, storage_message};
 
 const CURSOR_INTEGRITY_WINDOW: usize = 4 * 1024;
 const MAX_CURSOR_TEXT: usize = 128;
@@ -371,7 +371,7 @@ impl Outbox {
     ) -> Result<(), Box<dyn std::error::Error>> {
         validate_capacity_limits(limits)?;
         let _log_lock = SidecarLock::acquire_lock_only(log_path)
-            .map_err(|error| storage_error("lock canonical JSONL for capacity", error))?;
+            .map_err(|error| storage_lock_error("lock canonical JSONL for capacity", &*error))?;
         self.check_capacity_payloads_locked(log_path, prospective, limits)
     }
 
@@ -537,7 +537,7 @@ impl Outbox {
         let sink_ids = validate_sink_ids(sink_ids, false)?;
         let path_hash = journal_path_hash(log_path);
         let _log_lock = SidecarLock::acquire_lock_only(log_path)
-            .map_err(|error| storage_error("lock canonical JSONL", error))?;
+            .map_err(|error| storage_lock_error("lock canonical JSONL", &*error))?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

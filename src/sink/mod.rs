@@ -171,6 +171,8 @@ pub(crate) struct DeliveryError {
     pub class: DeliveryErrorClass,
     pub attempts: u32,
     pub message: String,
+    /// The lock another process held, if that is why.
+    busy: Option<crate::file_lock::LockBusy>,
 }
 
 impl DeliveryError {
@@ -184,7 +186,14 @@ impl DeliveryError {
             class,
             attempts,
             message,
+            busy: None,
         }
+    }
+
+    /// Keeps that `cause` was only a lock another process holds.
+    pub(crate) fn caused_by(mut self, cause: &(dyn std::error::Error + 'static)) -> Self {
+        self.busy = crate::file_lock::is_lock_busy(cause).then_some(crate::file_lock::LockBusy);
+        self
     }
 }
 
@@ -194,7 +203,11 @@ impl std::fmt::Display for DeliveryError {
     }
 }
 
-impl std::error::Error for DeliveryError {}
+impl std::error::Error for DeliveryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.busy.as_ref().map(|busy| busy as _)
+    }
+}
 
 fn delivery_error_details(
     error: &(dyn std::error::Error + 'static),
@@ -580,11 +593,14 @@ impl SinkSet {
         // and the follow-up reconciliation so two Telltale writers cannot both
         // admit against the same observed headroom.
         let admission_lock = outbox::acquire_admission_lock(outbox_path).map_err(|error| {
-            Box::new(DeliveryError::new(
-                DeliveryErrorClass::DurableStorage,
-                0,
-                format!("durable capacity admission lock unavailable: {error}"),
-            )) as Box<dyn std::error::Error>
+            Box::new(
+                DeliveryError::new(
+                    DeliveryErrorClass::DurableStorage,
+                    0,
+                    format!("durable capacity admission lock unavailable: {error}"),
+                )
+                .caused_by(&*error),
+            ) as Box<dyn std::error::Error>
         })?;
         let mut outbox = outbox::Outbox::open(outbox_path)?;
         #[cfg(test)]
@@ -741,7 +757,7 @@ impl SinkSet {
         };
         self.validate_persistent_replay_paths()?;
         let admission_lock = outbox::acquire_admission_lock(outbox_path)
-            .map_err(|error| storage_admission_error("dispatch lock", error))?;
+            .map_err(|error| storage_admission_error("dispatch lock", &error).caused_by(&*error))?;
         let mut outbox = outbox::Outbox::open(outbox_path)?;
         let failures = self.dispatch_durable_with_outbox(&mut outbox, clock)?;
         drop(outbox);

@@ -620,6 +620,14 @@ pub(super) fn storage_delivery_error(context: &str, error: impl fmt::Display) ->
     )
 }
 
+/// [`storage_error`] that keeps whether another process only held the lock.
+pub(super) fn storage_lock_error(
+    context: &str,
+    error: &(dyn std::error::Error + 'static),
+) -> Box<dyn std::error::Error> {
+    Box::new(storage_delivery_error(context, error).caused_by(error))
+}
+
 pub(super) fn storage_message(message: impl Into<String>) -> Box<dyn std::error::Error> {
     Box::new(DeliveryError::new(
         DeliveryErrorClass::DurableStorage,
