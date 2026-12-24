@@ -292,6 +292,17 @@ pub struct ToolTableCounts {
     pub tool_operand_drift: u64,
 }
 
+impl ToolTableCounts {
+    pub(super) fn add(&mut self, other: Self) {
+        self.unclassified_tool_calls = self
+            .unclassified_tool_calls
+            .saturating_add(other.unclassified_tool_calls);
+        self.tool_operand_drift = self
+            .tool_operand_drift
+            .saturating_add(other.tool_operand_drift);
+    }
+}
+
 /// Facts about this acquired batch only, never a cumulative session snapshot.
 /// Counts outside canonical session scope remain explicitly unscoped.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]

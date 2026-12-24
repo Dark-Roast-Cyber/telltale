@@ -237,11 +237,17 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
             let expected = project(limit)
                 .map(|whole| ids(&whole.observations))
                 .map_err(AcquisitionError::code);
-            let actual = acquire_native_records(records.clone(), limit, |records, limit| {
-                canonical.retained_limit = limit;
-                project_codex_native_records(records, &canonical)
-            })
-            .map(|acquired| ids(&acquired.observations))
+            let mut observations = Vec::new();
+            let actual = acquire_native_records(
+                records.clone(),
+                limit,
+                &mut observations,
+                |records, limit| {
+                    canonical.retained_limit = limit;
+                    project_codex_native_records(records, &canonical)
+                },
+            )
+            .map(|_| ids(&observations))
             .map_err(AcquisitionError::code);
             assert_eq!(actual, expected, "fatal at {position:?}, limit {limit}");
             outcomes.insert(expected.map_or_else(|code| code, |_| "ok"));
@@ -488,20 +494,21 @@ fn projections(
         T::Record: NativeRecord,
     {
         let mut runs = Vec::new();
-        let result = acquire_jsonl_records(source, ByName, reader, |records, _| {
-            runs.push(records.len());
-            if fails_at == Some(runs.len()) {
-                return Err(CanonicalError::Mapping {
-                    code: "synthetic_failure",
-                    detail: "synthetic",
-                });
-            }
-            Ok(RecordProjection {
-                observations: Vec::new(),
-                quarantined: Vec::new(),
-                bounded: Vec::new(),
-            })
-        });
+        let result =
+            acquire_jsonl_records(source, ByName, reader, &mut Vec::new(), |records, _| {
+                runs.push(records.len());
+                if fails_at == Some(runs.len()) {
+                    return Err(CanonicalError::Mapping {
+                        code: "synthetic_failure",
+                        detail: "synthetic",
+                    });
+                }
+                Ok(RecordProjection {
+                    observations: Vec::new(),
+                    quarantined: Vec::new(),
+                    bounded: Vec::new(),
+                })
+            });
         (result.map(|_| ()), runs)
     }
     let directory = tempdir().unwrap();
@@ -684,3 +691,5 @@ fn records_of_a_look_alike_session_are_counted_and_left_out_in_any_order() {
         }
     }
 }
+
+mod sink;

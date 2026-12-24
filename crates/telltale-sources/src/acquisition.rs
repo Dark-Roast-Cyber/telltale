@@ -52,6 +52,8 @@ pub use accounting::{
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
+#[doc(hidden)]
+pub use records::ObservationSink;
 pub(crate) use records::RecordReader;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
@@ -708,7 +710,7 @@ pub fn acquire_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::ByName)
+    acquire_source_impl(source, options, SourceAccess::ByName, None)
 }
 
 /// Acquire a source whose path is already resolved: a canonical path, as from
@@ -725,7 +727,45 @@ pub fn acquire_resolved_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::Resolved)
+    acquire_source_impl(source, options, SourceAccess::Resolved, None)
+}
+
+/// [`acquire_resolved_source`] for a JSONL source that hands the observations
+/// to `sink` as they are made and returns a batch without them. A SQLite store
+/// is read by rows and has no such read.
+#[doc(hidden)]
+pub fn acquire_resolved_source_into(
+    source: &Source,
+    options: AcquisitionOptions,
+    sink: &mut dyn ObservationSink,
+) -> Result<AcquisitionBatch, AcquisitionError> {
+    if source.kind == SourceKind::Sqlite {
+        return Err(AcquisitionError::UnsupportedSourceIdentity);
+    }
+    acquire_source_impl(source, options, SourceAccess::Resolved, Some(sink))
+}
+
+/// Counts what the tool table says of observations nobody keeps.
+struct Counted<'s> {
+    client: ClientId,
+    tool_table: ToolTableCounts,
+    sink: &'s mut dyn ObservationSink,
+}
+
+impl ObservationSink for Counted<'_> {
+    fn start(&mut self, scale: SourceScale) {
+        self.sink.start(scale);
+    }
+
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
+        self.tool_table
+            .add(crate::tool_operation::count(self.client, &observations));
+        self.sink.take(observations);
+    }
+
+    fn discard(&mut self) {
+        self.sink.discard();
+    }
 }
 
 /// Finite direct JSONL read controls for on-demand investigation. These do not
@@ -831,6 +871,7 @@ pub fn acquire_source_bounded(
         source,
         options,
         SourceAccess::Direct(DirectRead { root, limits }),
+        None,
     )
 }
 
@@ -838,6 +879,7 @@ fn acquire_source_impl(
     source: &Source,
     options: AcquisitionOptions,
     access: SourceAccess<'_>,
+    sink: Option<&mut dyn ObservationSink>,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
     let limits = access.limits();
     // The hook-journal identity of a client (`ClientId::hook_journal_source_id`)
@@ -887,6 +929,16 @@ fn acquire_source_impl(
         return Err(AcquisitionError::SourceKindMismatch);
     }
 
+    let mut observations = Vec::new();
+    let mut counted = sink.map(|sink| Counted {
+        client: source.client,
+        tool_table: ToolTableCounts::default(),
+        sink,
+    });
+    let sink: &mut dyn ObservationSink = match &mut counted {
+        Some(counted) => counted,
+        None => &mut observations,
+    };
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
@@ -910,6 +962,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 ClaudeReader::new(source, access),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_claude_native_records(records, &canonical)
@@ -922,6 +975,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 CodexReader::new(source),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_codex_native_records(records, &canonical)
@@ -939,6 +993,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 EnvelopeReader::new(adapter, source),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     let observations = project_envelope_records(records, &canonical)?;
@@ -964,6 +1019,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 PiReader::new(source),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_pi_native_records(records, &canonical)
@@ -979,6 +1035,7 @@ fn acquire_source_impl(
             let mut acquired = acquire_native_records(
                 records,
                 source_scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_pi_native_records(records, &canonical)
@@ -994,16 +1051,20 @@ fn acquire_source_impl(
             let source_scale = SourceScale::for_source_bytes(bytes);
             let mut accounting = AccountingBuilder::default();
             let mut quarantined = Vec::new();
-            let observations = session_events::project(
+            let projected = session_events::project(
                 &events,
                 &options.observed_at,
                 source_scale,
                 &mut accounting,
                 &mut quarantined,
             )?;
+            let bounded = bounded_units(&projected);
+            sink.start(source_scale);
+            if !projected.is_empty() {
+                sink.take(projected);
+            }
             let acquired = AcquiredRecords {
-                bounded: bounded_units(&observations),
-                observations,
+                bounded,
                 accounting,
                 quarantined,
             };
@@ -1012,7 +1073,6 @@ fn acquire_source_impl(
         _ => unreachable!("exact acquisition identity was validated"),
     };
     let AcquiredRecords {
-        observations,
         accounting,
         quarantined,
         bounded,
@@ -1029,7 +1089,10 @@ fn acquire_source_impl(
     } else {
         AccountingCoverage::PartialSource
     });
-    accounting.tool_table = crate::tool_operation::count(source.client, &observations);
+    accounting.tool_table = counted.map_or_else(
+        || crate::tool_operation::count(source.client, &observations),
+        |counted| counted.tool_table,
+    );
     Ok(AcquisitionBatch {
         // Hook journals are not transcripts.
         transcript_positions: if options.transcript_positions.is_none() || hook_journal {

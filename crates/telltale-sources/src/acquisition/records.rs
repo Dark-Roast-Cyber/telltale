@@ -187,9 +187,34 @@ impl NativeRecord for EnvelopeRecord {
     }
 }
 
-/// The admitted parts of a per-record source.
+/// Takes the observations of a source as its records are projected.
+///
+/// Nothing comes before the whole source was read, mapped and counted, and
+/// observations come in source order. A failure after that still fails the
+/// source: what was taken before it must then not be used.
+pub trait ObservationSink {
+    /// Comes once, before any observation: how far the source's bounds scale.
+    fn start(&mut self, _scale: SourceScale) {}
+
+    /// The admitted observations of one projection, never none.
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>);
+
+    /// The source failed, or will: nothing taken is used any more.
+    fn discard(&mut self);
+}
+
+impl ObservationSink for Vec<CanonicalObservationV2> {
+    fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
+        self.append(&mut observations);
+    }
+
+    fn discard(&mut self) {
+        *self = Vec::new();
+    }
+}
+
+/// The admitted parts of a per-record source beside its observations.
 pub(super) struct AcquiredRecords {
-    pub(super) observations: Vec<CanonicalObservationV2>,
     pub(super) accounting: AccountingBuilder,
     pub(super) quarantined: Vec<QuarantinedUnit>,
     pub(super) bounded: Vec<BoundedUnit>,
@@ -202,6 +227,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     source: &Source,
     access: SourceAccess<'_>,
     mut reader: T,
+    sink: &mut dyn ObservationSink,
     project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
     let read_error = |error| map_source_read(error, access);
@@ -245,7 +271,8 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     counted?;
     let scale = SourceScale::for_source_bytes(bytes);
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
-    let mut run = RecordRun::new(accounting, ambiguous, limit, project);
+    sink.start(scale);
+    let mut run = RecordRun::new(accounting, ambiguous, limit, sink, project);
     for value in values.into_values() {
         let record = reader.read(&value).map_err(read_error)?;
         // Its record holds what is projected of it.
@@ -261,6 +288,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
 pub(super) fn acquire_native_records<R: NativeRecord>(
     records: Vec<R>,
     limit: usize,
+    sink: &mut dyn ObservationSink,
     project: impl FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<AcquiredRecords, AcquisitionError> {
     let mut accounting = AccountingBuilder::default();
@@ -272,7 +300,7 @@ pub(super) fn acquire_native_records<R: NativeRecord>(
     for record in &records {
         count(&mut accounting, record, &ambiguous)?;
     }
-    let mut run = RecordRun::new(accounting, ambiguous, limit, project);
+    let mut run = RecordRun::new(accounting, ambiguous, limit, sink, project);
     for record in records {
         run.record(record)?;
     }
@@ -320,13 +348,13 @@ fn count(
 }
 
 /// Projects and accounts counted records given in source order.
-struct RecordRun<R, P> {
+struct RecordRun<'s, R, P> {
     project: P,
     accounting: AccountingBuilder,
     ambiguous: BTreeSet<String>,
     /// The retained bytes that observations may still take.
     remaining: usize,
-    observations: Vec<CanonicalObservationV2>,
+    sink: &'s mut dyn ObservationSink,
     quarantined: Vec<QuarantinedUnit>,
     bounded: Vec<BoundedUnit>,
     /// The open run of adjacent records that are projected together.
@@ -336,7 +364,7 @@ struct RecordRun<R, P> {
     unaccounted: Option<AcquisitionError>,
 }
 
-impl<R, P> RecordRun<R, P>
+impl<'s, R, P> RecordRun<'s, R, P>
 where
     R: NativeRecord,
     P: FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
@@ -345,6 +373,7 @@ where
         accounting: AccountingBuilder,
         ambiguous: BTreeSet<String>,
         limit: usize,
+        sink: &'s mut dyn ObservationSink,
         project: P,
     ) -> Self {
         Self {
@@ -352,7 +381,7 @@ where
             accounting,
             ambiguous,
             remaining: limit,
-            observations: Vec::new(),
+            sink,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             run: Vec::new(),
@@ -393,7 +422,7 @@ where
             && let Err(error) = self.account(records, projection)
         {
             self.unaccounted = Some(error);
-            self.observations = Vec::new();
+            self.sink.discard();
             self.quarantined = Vec::new();
             self.bounded = Vec::new();
         }
@@ -455,13 +484,16 @@ where
         }
         // A record that accounting refused leaves its observations out, but
         // they were part of the retained budget.
-        self.observations
-            .extend(projection.observations.into_iter().filter(|observation| {
-                observation
-                    .source()
-                    .source_sequence()
-                    .is_none_or(|sequence| !excluded.contains_key(&sequence))
-            }));
+        let mut observations = projection.observations;
+        observations.retain(|observation| {
+            observation
+                .source()
+                .source_sequence()
+                .is_none_or(|sequence| !excluded.contains_key(&sequence))
+        });
+        if !observations.is_empty() {
+            self.sink.take(observations);
+        }
         Ok(())
     }
 
@@ -471,7 +503,6 @@ where
             return Err(error);
         }
         Ok(AcquiredRecords {
-            observations: self.observations,
             accounting: self.accounting,
             quarantined: self.quarantined,
             bounded: self.bounded,
