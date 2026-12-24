@@ -493,3 +493,53 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
     assert_eq!(news(&[], 10, &[(10, 1), (20, 7)]), (true, 0));
     assert_eq!(news(&["a"], 10, &[(10, 1), (20, 7)]), (true, 1));
 }
+
+/// A store is read in windows, so a scan can see less damage than one before.
+/// Each kind is news once, beside units left out for capacity as well.
+#[test]
+fn each_kind_of_damage_is_news_once() {
+    let mut state = ScanState::default();
+    let mut news = |source: &str, kinds: &[&str], units: usize| {
+        let mut event = telltale_core::canonical_runtime::quarantine_event(&Source {
+            client: telltale_schema::clients::ClientId::OpenCode,
+            kind: telltale_schema::clients::SourceKind::Sqlite,
+            source_id: "opencode.sqlite".into(),
+            path: "synthetic.db".into(),
+        });
+        let count = (super::super::DAMAGED_UNITS_FIELD, "9");
+        let kinds = kinds.iter().map(|kind| (super::super::DAMAGE_FIELD, *kind));
+        for (field, value) in kinds.chain([count]) {
+            event.evidence.push(telltale_schema::event::Evidence {
+                field: field.to_owned(),
+                redacted_value: value.to_owned(),
+                hash: None,
+                rule_id: None,
+            });
+        }
+        if units == 0 {
+            return state.should_emit(source.to_owned(), &event, &BTreeSet::new());
+        }
+        let unevaluated = Unevaluated {
+            sessions: [Some("a".to_owned())].into(),
+            sessions_left_out: Default::default(),
+            units,
+            others: true,
+        };
+        state.should_emit_unevaluated(source.to_owned(), &event, &unevaluated)
+    };
+    for (kinds, is_news) in [
+        (&["a", "b"][..], true),
+        (&["a"], false),
+        (&["b", "a"], false),
+        (&[], false),
+        (&["b", "c"], true),
+        (&["a", "b", "c"], false),
+    ] {
+        assert_eq!(news("source", kinds, 0), is_news, "{kinds:?}");
+    }
+    assert!(news("source", &["a"], 1), "units without work");
+    assert!(!news("source", &["c"], 1));
+    assert!(news("source", &["d"], 1));
+    assert!(!news("source", &["d"], 0));
+    assert!(news("other", &["a"], 0));
+}

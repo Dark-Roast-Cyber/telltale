@@ -420,7 +420,9 @@ fn describe_damage(event: &mut Event, quarantined: &[QuarantinedUnit]) {
         return;
     }
     let codes = codes.collect::<std::collections::BTreeSet<_>>();
-    let codes = codes.into_iter().map(|code| ("damage", code.to_owned()));
+    let codes = codes
+        .into_iter()
+        .map(|code| (crate::state::DAMAGE_FIELD, code.to_owned()));
     let count = (crate::state::DAMAGED_UNITS_FIELD, count.to_string());
     for (field, redacted_value) in codes.chain([count]) {
         event.evidence.push(telltale_schema::event::Evidence {

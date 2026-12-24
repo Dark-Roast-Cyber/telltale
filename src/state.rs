@@ -34,8 +34,11 @@ pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
 const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
 
-/// The evidence of a `canonical_units_quarantined` event that counts its damaged
-/// records. It does not identify the event: more of them are not news.
+/// The evidence of a `canonical_units_quarantined` event that names a kind of
+/// damage, and that counts the damaged records. Neither identifies the event:
+/// each kind is news once by itself (see [`ScanState::is_new_damage`]), because
+/// a store that is read in windows does not show all of them each time.
+pub(crate) const DAMAGE_FIELD: &str = "damage";
 pub(crate) const DAMAGED_UNITS_FIELD: &str = "damaged_units";
 
 /// What a source's `canonical_units_quarantined` event says about the units it
@@ -305,12 +308,29 @@ impl ScanState {
             );
         }
         let fingerprint = detection_fingerprint(event, &source_fingerprint);
-        if self.seen_detection_fingerprints.contains(&fingerprint) {
+        let new_damage = self.is_new_damage(event, &fingerprint);
+        if self.seen_detection_fingerprints.contains(&fingerprint) && !new_damage {
             return false;
         }
         self.seen_source_fingerprints.insert(source_fingerprint);
         self.seen_detection_fingerprints.insert(fingerprint);
         true
+    }
+
+    /// Records the kinds of damage the event names, and whether one of them is
+    /// new for its source. `notice` identifies the event without them.
+    fn is_new_damage(&mut self, event: &Event, notice: &str) -> bool {
+        let mut news = false;
+        for evidence in &event.evidence {
+            if event.event_type == "scanner_error" && evidence.field == DAMAGE_FIELD {
+                let kind = &evidence.redacted_value;
+                let key = format!("telltale:damage_v1\0{notice}\0{kind}");
+                news |= self
+                    .seen_detection_fingerprints
+                    .insert(hex::encode(Sha256::digest(key)));
+            }
+        }
+        news
     }
 
     /// Records a `session_risk_summary` fingerprint that ignores evidence and
@@ -342,8 +362,8 @@ impl ScanState {
             .evidence
             .retain(|evidence| !Unevaluated::FIELDS.contains(&evidence.field.as_str()));
         let notice = detection_fingerprint(&uncounted, &source_fingerprint);
+        let mut news = self.is_new_damage(event, &notice);
         let seen = &mut self.seen_detection_fingerprints;
-        let mut news = false;
         for session in &unevaluated.sessions {
             let mut hasher = Sha256::new();
             hasher.update(b"telltale:unevaluated_session\0");
@@ -1393,10 +1413,11 @@ fn scanner_error_threshold_fingerprint() -> String {
 pub(crate) fn detection_fingerprint(event: &Event, source_fingerprint: &str) -> String {
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
-    let counts = |evidence: &&Evidence| {
-        event.event_type == "scanner_error" && evidence.field == DAMAGED_UNITS_FIELD
+    let damage = |evidence: &&Evidence| {
+        event.event_type == "scanner_error"
+            && [DAMAGE_FIELD, DAMAGED_UNITS_FIELD].contains(&evidence.field.as_str())
     };
-    for evidence in event.evidence.iter().filter(|item| !counts(item)) {
+    for evidence in event.evidence.iter().filter(|item| !damage(item)) {
         hash_evidence_item(&mut hasher, evidence);
     }
     hex::encode(hasher.finalize())
