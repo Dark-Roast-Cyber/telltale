@@ -28,6 +28,7 @@ mod modifier_link;
 mod observation_match;
 pub mod policy_accounting;
 pub(crate) mod process_chain;
+mod retention;
 
 pub(crate) mod rule_v1;
 mod selector;
@@ -40,13 +41,14 @@ mod tool_arguments;
 mod types;
 
 pub use event3::{
-    Event3CompatibilityContext, Event3SessionMetadata, ProjectedSource, project_event3,
+    DetectionMatches, Event3CompatibilityContext, Event3SessionMetadata, ProjectedSource,
+    project_event3,
 };
 pub use matcher::{MAX_PATTERN_BYTES, MatchState};
 pub use session::{
     CanonicalActivity, CanonicalSessionEvaluation, CanonicalSourceEvaluation, CanonicalSourceInput,
-    EvaluationCompletion, EvaluationWorkBudget, ProcessingError, VisibilityLimit, evaluate_source,
-    evaluate_source_tokenized, evaluate_source_with_options,
+    EvaluationCompletion, EvaluationWorkBudget, OutputOmissions, ProcessingError, VisibilityLimit,
+    evaluate_source, evaluate_source_tokenized, evaluate_source_with_options,
     evaluate_source_with_options_and_work_budget, evaluate_source_with_work_budget,
 };
 

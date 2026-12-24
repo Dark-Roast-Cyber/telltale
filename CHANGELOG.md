@@ -123,6 +123,86 @@
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.
+- Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
+  built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
+  unchanged. See the
+  [systems tested](docs/platform-support.md#linux-archive-tests).
+- Added, packaging: `linux-musl` release archives for `x86_64` and `aarch64`,
+  built for Alpine, with no dynamic libc dependency. See
+  [which Linux archive](docs/install.md#which-linux-archive).
+- Fixed, sources: two session IDs in one store or file that differ only in
+  Unicode normalization no longer fail the whole source. The session stored
+  under the normalized ID is evaluated with every other session. Any other
+  spelling is quarantined as `ambiguous_session_identity` and the scan is
+  reported as partial.
+- Fixed, detection: a source with more matches than it may retain no longer
+  loses all of its detections. About 150 matches of one rule in a session, or a
+  few hundred short sessions in one file, could fail it with
+  `canonical_evaluation_failed` or `canonical_projection_failed`; a download
+  piped to a shell was then not reported at all. Passing those retention bounds
+  now limits only the evidence shown: rules, scores and chains still come from
+  every match, and what contributes most to each session is shown first.
+  Detections mark omitted evidence with
+  `evidence_omitted`, the scan summary counts it in
+  `source_processing.evidence_match_omitted_count`, and embedding hosts read
+  `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
+  Sources that scanned before are unchanged. A detection already reported that
+  starts to show less in the first scan after the upgrade may be reported once
+  more. See
+  [busy sources](docs/embedding.md#busy-sources).
+- Fixed, detection: one long word no longer hides a source or a call. Redacting
+  a long word was charged for far more work than it takes. A file could lose all
+  of its detections, and Telltale Hooks did not evaluate such a call, so a
+  command it denies was not denied.
+- Fixed, detection: a source that runs out of evaluation work no longer loses its
+  detections. Such a source now keeps its rules, scores and chains and shows
+  fewer action records. One that needs more than
+  twice its allowance is reported as partial: findings so far are kept, and each
+  call or message not evaluated is listed as quarantined with
+  `evaluation_capacity_exceeded`. Any unit with that code, an OpenCode row
+  included, now makes `scan --once --fail-on-source-errors` exit with status 3.
+  The scan reports such a source with `canonical_units_quarantined`, again when
+  another session is affected and when the number of units reaches the next power
+  of two, and gives both counts in the event's evidence. An OpenCode store that
+  already listed such rows is reported once more after the upgrade.
+  `omissions().unread_observations` counts what was not read for actions, which
+  makes the coverage of a detailed scan partial. Scanning a source that runs out
+  can take up to about two and a half times as long. With tokenization on, a
+  source whose tokenizing alone uses up its work still fails. Telltale Hooks
+  still refuses a call it cannot evaluate within the allowance.
+- Fixed, detection: a source with many process-chain matches no longer loses its
+  detections. All matches still decide scores, repeats and correlations; the most
+  severe chains of every session keep their events, unless the source runs out of
+  evaluation work and their call is too costly to read again, and the others are
+  counted in `source_processing.process_event_omitted_count`, in
+  `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
+  reported with a `canonical_process_events_omitted` scanner error.
+- Fixed, detection: the search for linked chains no longer fails a source after a
+  fixed number of steps. It costs what it reads, and gives the same links. A
+  session that shows less than it matched now ranks a linked chain above single
+  rules of the same severity, shows it with all its steps, and shows a download
+  that is run with the command that runs it.
+- Fixed, detection: what is built beside the detections no longer costs a
+  source its detections. Distinct tool names over 4 MiB, a session ID over 96
+  bytes in a detailed scan, or an activity or MCP usage event that cannot be
+  built failed the whole source. All tool names now count, and the ID is cited by
+  its digest. Missing activity is reported with a `canonical_activity_failed`
+  scanner error and `SourceScan::omissions()`. It, or more than 4,096 sessions,
+  makes the source's accounting partial, which replaces no baseline. Missing
+  activity makes `scan --once --fail-on-source-errors` exit with status 3
+  (`source_activity_omitted`).
+- Fixed, detection: a source with more than 4,096 sessions no longer loses its
+  detections. The 4,096 sessions written last are evaluated whole. The calls and
+  messages of the others are listed as quarantined with
+  `evaluation_capacity_exceeded`, which makes the source partial and `scan --once
+  --fail-on-source-errors` exit with status 3. An event reports sessions among
+  them that no scan evaluated. A session that is evaluated again after it was left
+  out is not reported again for what it already reported.
+- Known limit, detection: what is evaluated of one source stays limited, and a
+  source can still be lost as a whole. A source that exceeds those limits is
+  always reported, by an event, in the scan summary and by exit status 3 of `scan
+  --once --fail-on-source-errors`. Treat such a source as unchecked, not as clean.
+  See [sources over a limit](docs/telemetry-output.md#sources-over-a-limit).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

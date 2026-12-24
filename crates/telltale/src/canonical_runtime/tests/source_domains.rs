@@ -191,6 +191,8 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
             bounded: Vec::new(),
             skipped_contributions: 0,
             message_overlap_from: None,
+            row_times: None,
+            more_sessions: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations: vec![message("one", Some("s"))],
@@ -221,8 +223,12 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
             tokenization: None,
         },
     );
-    assert_eq!(
-        result.err().expect("origin collision").stage,
-        FailureStage::Activity
+    let result = result.unwrap();
+    assert!(result.omissions.activity);
+    assert!(
+        result
+            .events
+            .iter()
+            .all(|event| event.event_type == "detection")
     );
 }

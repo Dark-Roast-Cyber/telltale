@@ -768,6 +768,8 @@ fn health_constructor_normalizes_blank_policy_names_for_schema() {
     }
 }
 
+#[path = "cli/busy_sessions.rs"]
+mod busy_sessions;
 #[path = "cli/claude_code_current_format.rs"]
 mod claude_code_current_format;
 #[path = "cli/codex_current_format.rs"]
@@ -786,6 +788,8 @@ mod investigate_transcript;
 mod long_messages;
 #[path = "cli/long_tool_arguments.rs"]
 mod long_tool_arguments;
+#[path = "cli/many_sessions.rs"]
+mod many_sessions;
 #[path = "cli/migration.rs"]
 mod migration;
 

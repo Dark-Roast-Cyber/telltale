@@ -116,13 +116,24 @@ fn overflow_and_capacity_fail_without_private_diagnostics() {
             )
             .unwrap();
     }
+    // One more session is counted outside session scope, and costs the source
+    // its baseline, not its records.
+    let past = Some("private-marker");
+    let call = RecordKind::ToolCall;
     assert_eq!(
-        builder.record(
-            Some("private-marker"),
-            &Ok(SessionMetadata::default()),
-            &[],
-            0
-        ),
-        Err(AcquisitionError::AttestationCapacity)
+        builder.tool_usage(past, call, Some("tool"), None),
+        Err(AcquisitionError::InvalidAttestation)
     );
+    builder
+        .record(past, &Ok(SessionMetadata::default()), &[call], 1)
+        .unwrap();
+    builder.tool_usage(past, call, Some("tool"), None).unwrap();
+    builder
+        .contribute(past, call, Some("tool"), None, [])
+        .unwrap();
+    let (accounting, skipped) = builder.finish(AccountingCoverage::CompleteSource);
+    assert_eq!(skipped, 0);
+    assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
+    assert_eq!(accounting.sessions.len(), MAX_ATTESTED_SESSIONS);
+    assert_eq!(accounting.unscoped.record_counts.tool_call, 1);
 }

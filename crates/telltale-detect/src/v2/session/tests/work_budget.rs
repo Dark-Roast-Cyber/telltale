@@ -1,5 +1,7 @@
 use super::*;
 
+mod selector_charges;
+
 #[test]
 fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
     let observations = (0..128)
@@ -13,7 +15,7 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
                         .with_arguments(
                             JsonValue::object([(
                                 "command".into(),
-                                JsonValue::string("x".repeat(60_000)),
+                                JsonValue::string("x".repeat(30_000)),
                             )])
                             .unwrap(),
                         ),
@@ -37,6 +39,12 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
             )
             .fact_metadata("tool.name", metadata())
             .fact_metadata("tool.arguments", metadata())
+            .facet(
+                "command.text",
+                SemanticFacet::new(JsonValue::string("x".repeat(30_000))),
+            )
+            .unwrap()
+            .fact_metadata("command.text", metadata())
             .build()
             .unwrap()
         })
@@ -49,7 +57,12 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
             < telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES
     );
     let instance = CorrelationId::source_reported("synthetic-instance").unwrap();
-    for (target, field) in [("arguments", "tool.arguments"), ("tool_name", "tool.name")] {
+    // The arguments are an object, which is no text to a rule on their text.
+    for (field, reads_text) in [
+        ("tool.command", true),
+        ("tool.arguments", false),
+        ("tool.name", false),
+    ] {
         let document = (0..40)
             .map(|index| synthetic_never_match_rule(index, field))
             .collect::<Vec<_>>()
@@ -68,7 +81,7 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
             None,
             &work,
         );
-        if target == "arguments" {
+        if reads_text {
             assert!(matches!(result, Err(ProcessingError::Bounds)));
             assert!(work.is_exhausted(), "actual full-input scans remain fatal");
         } else {
@@ -522,4 +535,69 @@ fn evaluation_work_is_charged_for_no_matches_and_never_reset_between_detectors()
     budget.charge(MAX_EVALUATION_BYTE_VISITS).unwrap();
     assert_eq!(budget.charge(0), Err(ProcessingError::Bounds));
     assert_eq!(budget.charge(0), Err(ProcessingError::Bounds));
+}
+
+/// An observation near several actions is redacted once, whichever of them come
+/// first, and each action shows the same text of it.
+#[test]
+fn a_neighbor_of_many_actions_is_redacted_once() {
+    let observations = (0..120)
+        .map(|index| {
+            let text = format!(
+                "whoami; echo needle {index} {}",
+                "synthetic words ".repeat(120)
+            );
+            let time = format!("2026-09-17T{:02}:{:02}:00Z", index / 60, index % 60);
+            command(&format!("call-{index}"), &text, Some(&time), index)
+        })
+        .collect::<Vec<_>>();
+    let rules = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+    let config = crate::process_chain::ProcessChainConfig::default();
+    let instance = CorrelationId::source_reported("synthetic-source-instance").unwrap();
+    let plan = target_plan("command", "needle");
+    for process in [None, Some((&rules, &config))] {
+        let run = |neighbors| {
+            let mut options = super::super::super::DetailedEvaluationOptions::default();
+            options.context.before = neighbors;
+            options.context.after = neighbors;
+            options.context.tool_arguments = true;
+            let input = CanonicalSourceInput {
+                client: ClientId::Claude,
+                source_id: "claude.projects",
+                source_instance: Some(&instance),
+                observations: &observations,
+            };
+            let work = EvaluationWorkBudget::default().limiting_output();
+            let evaluation = evaluate_source_with_options_and_work_budget(
+                input, &plan, process, &options, &work,
+            )
+            .unwrap();
+            (work.used_bytes(), evaluation, options)
+        };
+        let (none, ..) = run(0);
+        let (few, ..) = run(2);
+        let (many, evaluation, options) = run(32);
+        assert!(few > none);
+        // What an action shows is copied, which is far less than redacting it.
+        assert!(many - none < 3 * (few - none), "{none} {few} {many}");
+        let actions = evaluation.sessions()[0].action_findings();
+        assert!(actions.len() >= 120);
+        let texts = observations.iter().map(|observation| {
+            super::super::super::actions::project_context(observation, &options.context)
+                .unwrap()
+                .1
+        });
+        let texts = texts.collect::<Vec<_>>();
+        for action in actions {
+            let at = observations
+                .iter()
+                .position(|o| action.observation_id() == o.observation_id())
+                .unwrap();
+            assert!(action.context().len() >= 32);
+            for entry in action.context() {
+                let neighbor = at.strict_add_signed(entry.offset() as isize);
+                assert_eq!(entry.redacted_text(), texts[neighbor]);
+            }
+        }
+    }
 }
