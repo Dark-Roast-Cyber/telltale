@@ -57,6 +57,28 @@
 - Fixed, CLI: `telltale investigate transcript --root` no longer fails when one
   discovered source cannot be read and another holds the session. It prints the
   session and warns on stderr about what it could not read.
+- Fixed, privacy: secrets that only a neighbouring field, list item or line
+  names are now masked in events, evidence, action records, hook output and
+  session transcripts. Nothing masked before becomes readable, and detections do
+  not change. Some forms of secrets still stay readable: the
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
+  recognized and what is not. A finding whose evidence text changes can be
+  reported once more after the upgrade. Records stored earlier can still show
+  such values. A session record whose text changes gets a new `record_key`: a
+  cursor saved on one fails with `session_record_cursor_changed`, and the
+  session has to be read again from its start.
+- Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
+  session files takes less CPU, and long files take less memory. A file is now
+  read completely, held in a compact form and mapped one record at a time.
+  Results and failures are unchanged, except that Claude tool results stored in
+  their own files are now read as their records are handled, not all beforehand,
+  so a scan can pick up a change made to such a file a little later than before.
+  Some unusual files cost more than before. In our measurements, a scan took up
+  to 20% more CPU for a file of nothing but skipped entries, 45% more for one
+  8 MB call made of small numbers, and up to 5% more memory for a file that ends
+  in a long skipped part. Reading records without evaluating them, as session
+  record pages do, took up to 80% more CPU and about 40% more memory for such
+  files, and between 5% less and 6% more CPU for ordinary ones.
 - Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
   built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
   unchanged. See the

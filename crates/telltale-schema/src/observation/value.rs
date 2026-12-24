@@ -603,6 +603,11 @@ impl Default for LocalEvidence {
 }
 
 pub(crate) fn nfc(value: &str) -> String {
+    // ASCII text is in NFC already: no ASCII character decomposes, composes
+    // with another, or has a combining class to reorder by.
+    if value.is_ascii() {
+        return value.to_owned();
+    }
     value.nfc().collect()
 }
 
@@ -1527,16 +1532,13 @@ pub(crate) fn validate_bounded_values(
     Ok(())
 }
 
+/// The bytes of `value` as an encoded JSON string, quotes included. Escapes
+/// only stand for single bytes: the short ones add one, `\u00xx` adds five.
 pub(crate) fn escaped_string_bytes(value: &str) -> usize {
-    2 + value
-        .chars()
-        .map(|character| match character {
-            '"' | '\\' => 2,
-            '\u{08}' | '\u{0c}' | '\n' | '\r' | '\t' => 2,
-            character if character <= '\u{1f}' => 6,
-            character => character.len_utf8(),
-        })
-        .sum::<usize>()
+    let count = |is: fn(u8) -> bool| value.bytes().filter(|byte| is(*byte)).count();
+    let escaped = count(|byte| byte < 0x20 || byte == b'"' || byte == b'\\');
+    let long = count(|byte| byte < 0x20 && !matches!(byte, 0x08..=0x0a | 0x0c | 0x0d));
+    2 + value.len() + escaped + 4 * long
 }
 
 fn encoded_number_len(number: &impl std::fmt::Display) -> usize {

@@ -24,6 +24,11 @@ use super::{
 #[doc(hidden)]
 pub struct ShownWords {
     words: HashSet<String>,
+    /// Whether the command masks anything, so that its words count.
+    masks: bool,
+    /// The parts of its words that it no longer shows once the values that only a
+    /// neighbour names are masked too.
+    named: HashSet<String>,
     /// Words the command's evidence masks behind a quote that nothing closes.
     masked: HashSet<String>,
     /// What stands for a word the command does not show.
@@ -39,7 +44,15 @@ impl ShownWords {
     /// value, and is not charged: a share of the work budget could fail an
     /// evaluation that finishes without it.
     pub fn of(command: &str, breaks: &[usize], given: &str) -> Option<Self> {
-        let redacted = redact_private_text(command);
+        let [redacted, named] = redact_private_text(command);
+        let named = if named == redacted {
+            HashSet::new()
+        } else {
+            let shown: HashSet<_> = [&named, given].into_iter().flat_map(word_parts).collect();
+            let mut parts: HashSet<_> = word_parts(&redacted).collect();
+            parts.retain(|part| !shown.contains(part));
+            parts
+        };
         let masked: HashSet<String> = secret_breaks(command, breaks.iter().copied())
             .into_iter()
             .flat_map(|at| {
@@ -50,35 +63,80 @@ impl ShownWords {
         let marker = [REDACTED_SECRET, SENSITIVE_PATH, ENCODED_BLOB]
             .into_iter()
             .find(|marker| redacted.contains(marker))
-            .or((!masked.is_empty()).then_some(REDACTED_SECRET))?;
+            .or((!masked.is_empty()).then_some(REDACTED_SECRET));
+        if marker.is_none() && named.is_empty() {
+            return None;
+        }
         // A plain reading ends a word at a line break a shell takes out.
         let split = redacted.replace("\\\n", "\n");
         let words = [&redacted, &split, given].into_iter().flat_map(words);
         Some(Self {
             words: words.collect(),
+            masks: marker.is_some(),
+            named,
             masked,
-            marker,
+            marker: marker.unwrap_or(REDACTED_SECRET),
         })
     }
 
     /// The tokens of `redacted` with a word the command does not show.
     pub(super) fn hidden(&self, redacted: &str) -> Vec<Range<usize>> {
+        if !self.masks {
+            return Vec::new();
+        }
         let shows = |word: String| self.words.contains(&word) && !self.masked.contains(&word);
         let mut tokens = token_spans(redacted);
         tokens.retain(|token| !words(&redacted[token.clone()]).into_iter().all(shows));
         tokens
     }
+
+    /// The parts of the words of `redacted` that the command shows only as values
+    /// that a neighbour names. What stands beside one in its word stays.
+    pub(super) fn named(&self, redacted: &str) -> Vec<Range<usize>> {
+        if self.named.is_empty() {
+            return Vec::new();
+        }
+        let is_named = |part: &&str| self.named.contains(&plain(part));
+        redacted
+            .split(|c: char| c.is_whitespace() || ends_part(c))
+            .filter(is_named)
+            .map(|part| {
+                let signs = |c| "\\\"'".contains(c);
+                let start = part.as_ptr() as usize - redacted.as_ptr() as usize;
+                let start = start + part.len() - part.trim_start_matches(signs).len();
+                start..start + part.trim_matches(signs).len()
+            })
+            .collect()
+    }
+}
+
+/// The parts of the words of `text` between what separates a name and its value.
+fn word_parts(text: &str) -> impl Iterator<Item = String> {
+    let parts = words(text).into_iter().flat_map(|word| {
+        let parts = word.split(ends_part).map(str::to_owned);
+        parts.collect::<Vec<_>>()
+    });
+    parts.filter(|part| part.contains(char::is_alphanumeric))
+}
+
+fn ends_part(character: char) -> bool {
+    ";|&<>(){}`,:=[]".contains(character)
+}
+
+/// `part` as a shell reads it, without quotes and escapes.
+fn plain(part: &str) -> String {
+    part.replace(['\\', '"', '\''], "")
 }
 
 /// `text` as [`redact_multiline_full_values`] shows it, with the words of a package
 /// manager or a decoder command in place: their markers name a kind of command and
 /// hide nothing private.
-fn redact_private_text(text: &str) -> String {
+fn redact_private_text(text: &str) -> [String; 2] {
     // A control character ends the match and no value, quote or path.
     let apart = |found: &regex::Captures<'_>| found[0].replacen(char::is_whitespace, "\u{1} ", 1);
     let text = PACKAGE_MANAGER_RE.replace_all(text, apart);
     let text = ENCODED_DECODER_RE.replace_all(&text, apart);
-    redact_multiline_full_values(&text).replace('\u{1}', "")
+    redact_multiline_full_values(&text).map(|text| text.replace('\u{1}', ""))
 }
 
 /// The words of `text` as a shell may read them: without quotes, escapes and
@@ -91,8 +149,7 @@ fn words(text: &str) -> Vec<String> {
             plain = plain.replace(marker, " ");
         }
     }
-    plain
-        .replace(['\\', '"', '\''], "")
+    self::plain(&plain)
         .split(|c: char| c.is_whitespace() || ";|&<>(){}`".contains(c))
         .filter(|word| word.contains(char::is_alphanumeric))
         .map(str::to_owned)

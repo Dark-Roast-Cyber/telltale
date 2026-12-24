@@ -13,12 +13,14 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod neighbour_values;
 mod record_text;
 mod shown_words;
 use cover::{End, beside_script, carried, cover, cover_values, joined, opened_values};
 use declared_values::{
     Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
 };
+use neighbour_values::{Neighbours, mask_all, mask_neighbours};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -411,8 +413,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize(SanitizationContext::Evidence, text, charge)
-            .map(record_text::record_text)
+        Self::sanitize_record_text(text, charge, record_text::record_text)
     }
 
     /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
@@ -424,15 +425,32 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize(SanitizationContext::Evidence, text, charge).map(|text| {
-            let text =
-                record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH);
+        let within =
+            |text| record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH);
+        Self::sanitize_record_text(text, charge, within).map(|text| {
             if text.is_empty() {
                 crate::scoring::DEFAULT_RISK_RATIONALE.to_owned()
             } else {
                 text
             }
         })
+    }
+
+    /// `text` as evidence that `accepted` makes a text its readers accept.
+    fn sanitize_record_text<E>(
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+        accepted: impl Fn(String) -> String,
+    ) -> Result<String, E> {
+        let context = SanitizationContext::Evidence;
+        let cut = evidence_cut(context);
+        let named = named_in(text);
+        let (text, told) = Self::sanitize_uncovered(context, text, charge, &cut, Some(&named))?;
+        let end = accepted(text.clone());
+        let told = carried(&text, &end, told);
+        Ok(mask_named(end, told, &named, &cut, |text| {
+            accepted(sanitize_again(context, text, &cut))
+        }))
     }
 
     /// Budget-aware evidence sanitization. Composite scanners reserve conservative
@@ -443,9 +461,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_cut(context, text, charge, |text| {
-            truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
-        })
+        Self::try_sanitize_cut(context, text, charge, evidence_cut(context))
     }
 
     /// [`Self::try_sanitize`] for an Event 3 evidence value, with the same
@@ -472,6 +488,22 @@ impl PrivacySanitizer {
         charge: &mut dyn FnMut(usize) -> Result<(), E>,
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
+        let named = named_in(text);
+        let (end, told) = Self::sanitize_uncovered(context, text, charge, &cut, Some(&named))?;
+        Ok(mask_named(end, told, &named, &cut, |text| {
+            sanitize_again(context, text, &cut)
+        }))
+    }
+
+    /// [`Self::try_sanitize_cut`] before its last step, [`mask_neighbours`], with the
+    /// ranges that the text's lines tell for it.
+    fn sanitize_uncovered<E>(
+        context: SanitizationContext,
+        text: &str,
+        charge: &mut dyn FnMut(usize) -> Result<(), E>,
+        cut: impl Fn(&str) -> String,
+        named: Option<&Neighbours>,
+    ) -> Result<(String, Vec<Range<usize>>), E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
         let source = Source::new(&text[..floor_char_boundary(text, MAX_INPUT_BYTES)]);
         let mut spans = uncovered_values(&lines, &source, false);
@@ -480,8 +512,17 @@ impl PrivacySanitizer {
         }
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
-        let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, None, &source, read, |_| ()).text)
+        let told = named.map_or_else(Vec::new, |named| {
+            let mut spans = named.values(&lines);
+            if context != SanitizationContext::CommandResult {
+                spans = joined(&lines, spans);
+            }
+            carried(&normalized, &kept, spans)
+        });
+        let end = End::ReadAgain(EvidenceExcerpt::whole(kept.clone()));
+        let covered = cover(end, spans, None, &source, read, |_| ()).text;
+        let told = carried(&kept, &covered, told);
+        Ok((covered, told))
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -526,6 +567,41 @@ impl PrivacySanitizer {
     }
 }
 
+/// The cut of a text for `context`.
+fn evidence_cut(context: SanitizationContext) -> impl Fn(&str) -> String {
+    move |text| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
+}
+
+/// What one sanitizer call reads of `text`, with the names around it.
+fn named_in(text: &str) -> Neighbours<'_> {
+    Neighbours::around(text, 0..text.len().min(MAX_INPUT_BYTES))
+}
+
+/// [`mask_neighbours`] for a text that is no excerpt, whose size `cut` keeps.
+fn mask_named(
+    end: String,
+    told: Vec<Range<usize>>,
+    named: &Neighbours,
+    cut: impl Fn(&str) -> String,
+    again: impl Fn(&str) -> String,
+) -> String {
+    let told = named.carried(&end, told);
+    let again = |text: &str, _| (again(text), false);
+    let fit = |found: &mut EvidenceExcerpt| found.text = cut(&found.text);
+    mask_neighbours(EvidenceExcerpt::whole(end), told, named, again, fit).text
+}
+
+/// [`PrivacySanitizer::sanitize_uncovered`] without a charge.
+fn sanitize_again(
+    context: SanitizationContext,
+    text: &str,
+    cut: impl Fn(&str) -> String,
+) -> String {
+    let Ok((text, _)) =
+        PrivacySanitizer::sanitize_uncovered(context, text, &mut uncharged, cut, None);
+    text
+}
+
 /// What a reader of action and hooks records makes of their evidence text: the
 /// passes, without redaction's last step, and the cut.
 fn readers_reading(text: &str) -> String {
@@ -533,8 +609,7 @@ fn readers_reading(text: &str) -> String {
 }
 
 fn readers_reading_in(context: SanitizationContext, text: &str) -> String {
-    let cut = |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
-    redact_again(context, text, cut)
+    redact_again(context, text, evidence_cut(context))
 }
 
 /// What the passes leave of `text` at the end, without a charge.
@@ -1021,6 +1096,9 @@ fn without_cut(text: &str, truncated: bool) -> &str {
 /// call over their source text; where that differs from their outputs
 /// joined, the text is withheld from the first of the two on. This covers
 /// a construct within two chunks, not a wider one.
+///
+/// This reads the raw text, once. Redacting its result again can cut that: the
+/// markers of [`mask_all`], which come last, move where the chunks end.
 #[doc(hidden)]
 pub fn redact_multiline_full(text: &str) -> (String, bool) {
     redact_multiline_full_with_limits(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES)
@@ -1036,16 +1114,21 @@ fn redact_multiline_full_with_limits(
     let values = full.cover_values(&source);
     let read = |text: &str, truncated| full.read(text, truncated);
     let covered = beside_script(values, &source, read, |_| ());
-    (covered.text, covered.elided_after)
+    // A name can stand after the cut.
+    let named = Neighbours::around(text, 0..text.len().min(input_limit));
+    (mask_all(covered.text, &named), covered.elided_after)
 }
 
 /// [`redact_multiline_full`]'s text without the marker over a token beside a
 /// letter of another script (see [`cover()`]): such a marker splits a word into
-/// parts a command does not show on their own.
-fn redact_multiline_full_values(text: &str) -> String {
+/// parts a command does not show on their own. Once before [`mask_all`], and
+/// once after it.
+fn redact_multiline_full_values(text: &str) -> [String; 2] {
     let full = FullSessionText::new(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES);
     let values = full.cover_values(&Source::new(&full.input));
-    values.unwrap_or_else(|end| end).text
+    let end = values.unwrap_or_else(|end| end).text;
+    let named = Neighbours::around(text, 0..text.len().min(MAX_MULTILINE_INPUT_BYTES));
+    [end.clone(), mask_all(end, &named)]
 }
 
 /// Session text that [`redact_multiline_full`] redacts, in chunks of at most
@@ -1240,8 +1323,37 @@ fn redact_multiline_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
+    let redact = |text: &str, truncated| {
+        redact_multiline_unnamed(text, truncated, max_output_bytes, chunk_limit, input_limit)
+    };
+    let (end, truncated) = redact(text, false);
+    let end = EvidenceExcerpt {
+        elided_after: truncated,
+        ..EvidenceExcerpt::whole(end)
+    };
+    // A name can stand after the cut.
+    let named = Neighbours::around(text, 0..text.len().min(input_limit));
+    let again = |text: &str, truncated| redact(without_cut(text, truncated), truncated);
+    let fit = |found: &mut EvidenceExcerpt| {
+        let end = floor_char_boundary(&found.text, max_output_bytes.min(MAX_INPUT_BYTES));
+        found.text.truncate(end);
+    };
+    let masked = mask_neighbours(end, Vec::new(), &named, again, fit);
+    (masked.text, masked.elided_after)
+}
+
+/// [`redact_multiline_with_limits`] before its last step, [`mask_neighbours`], of a
+/// text that was cut before, or not.
+fn redact_multiline_unnamed(
+    text: &str,
+    truncated: bool,
+    max_output_bytes: usize,
+    chunk_limit: usize,
+    input_limit: usize,
+) -> (String, bool) {
     let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
     let (input, over) = multiline_input(text, input_limit);
+    let over = over || truncated;
     let (text, truncated) = redact_multiline_uncovered(&input, over, max_output_bytes, chunk_limit);
     let read = |text: &str, truncated| {
         redact_then_fit(without_cut(text, truncated).to_owned(), truncated, maximum)
@@ -2196,17 +2308,24 @@ impl PrivacySanitizer {
             free,
         ));
         let mut spans = joined(&lines, spans);
+        // A cut can take the name of an object's value from it.
+        let named = Neighbours::around(text, start..end);
+        let told = joined(&lines, named.values(&lines));
         if open_to > start {
             let Ok(shown) = shown_from(region, open_to.min(end) - start, &redacted, &mut uncharged);
             spans.push(0..shown);
         }
         let (from, to) = (floor + window.start, floor + window.end);
-        let spans = spans
-            .into_iter()
-            .map(|span| span.start.clamp(from, to) - from..span.end.clamp(from, to) - from)
-            .filter(|span| !span.is_empty())
-            .collect();
-        let spans = carried(&whole[window], &found.text, spans);
+        let placed = |spans: Vec<Range<usize>>| {
+            let spans = spans
+                .into_iter()
+                .map(|span| span.start.clamp(from, to) - from..span.end.clamp(from, to) - from)
+                .filter(|span| !span.is_empty())
+                .collect();
+            carried(&whole[window.clone()], &found.text, spans)
+        };
+        let (spans, told) = (placed(spans), placed(told));
+        let before = found.text.clone();
         let read = |text: &str, _| {
             let again = redact_again(SanitizationContext::Evidence, text, fit);
             (again, false)
@@ -2219,7 +2338,16 @@ impl PrivacySanitizer {
             read,
             EvidenceExcerpt::fit,
         );
-        Ok(record_text::record_excerpt(covered))
+        let covered = record_text::record_excerpt(covered);
+        let told = carried(&before, &covered.text, told);
+        let mut told = named.carried(&covered.text, told);
+        told.extend(shown.map_or_else(Vec::new, |shown| shown.named(&covered.text)));
+        let again = |text: &str, _| {
+            let text = sanitize_again(SanitizationContext::Evidence, text, fit);
+            (record_text::record_text(text), false)
+        };
+        let fit = EvidenceExcerpt::fit;
+        Ok(mask_neighbours(covered, told, &named, again, fit))
     }
 }
 
@@ -3839,6 +3967,19 @@ impl KeySuffixes {
             tail,
             tail_len,
         }
+    }
+
+    /// Whether [`Self::is_secret_from`] holds from any offset, as an unquoted key is
+    /// read at each: the last letters and digits then spell a word.
+    fn is_secret_from_any(&self) -> bool {
+        let tail = &self.tail[..self.tail_len];
+        SECRET_KEY_WORDS.iter().any(|word| {
+            let start = tail.len().checked_sub(word.len());
+            start.is_some_and(|start| {
+                let letters = tail[start..].iter().map(|(_, byte)| *byte);
+                letters.eq(word.bytes())
+            })
+        })
     }
 
     fn is_secret_from(&self, from: usize) -> bool {

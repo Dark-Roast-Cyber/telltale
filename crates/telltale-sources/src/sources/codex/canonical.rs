@@ -29,20 +29,17 @@ use super::native::{
 #[derive(Clone)]
 pub(crate) struct CodexCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    /// The retained bytes one projection may hold. Each record of a
+    /// per-record projection keeps the floor as well.
+    pub(crate) retained_limit: usize,
 }
 
 impl CodexCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
         }
-    }
-
-    /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
     }
 }
 
@@ -55,7 +52,7 @@ pub(crate) fn project_codex_native_records(
     records: &[CodexNativeRecord],
     options: &CodexCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code);
+    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
     let mut index = 0;
     while index < records.len() {
         if let Some((raw, end)) = legacy_message_group(records, index) {
