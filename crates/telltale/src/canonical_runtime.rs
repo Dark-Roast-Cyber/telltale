@@ -1010,7 +1010,7 @@ fn report(
     }
     let accounted = accounting.sessions.iter();
     let accounted = accounted.map(|session| (&session.session_id, &session.metadata));
-    let more = accounting.more_sessions.iter();
+    let more = batch.more_sessions.iter();
     let sessions = accounted
         .chain(more.map(|(id, metadata)| (id, metadata)))
         .filter(|(id, _)| evaluated_sessions.get(id).is_some())

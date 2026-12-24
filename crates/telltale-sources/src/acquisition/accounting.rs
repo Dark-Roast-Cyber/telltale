@@ -309,9 +309,6 @@ impl ToolTableCounts {
 pub struct SourceAccounting {
     pub coverage: AccountingCoverage,
     pub sessions: Vec<SessionAccounting>,
-    /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves. They
-    /// have no counts of their own.
-    pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
     pub unscoped: NativeCounts,
     pub tool_table: ToolTableCounts,
 }
@@ -531,6 +528,13 @@ impl AccountingBuilder {
             .observe(name, arguments, content, &mut self.contribution_keys)
     }
 
+    /// See [`super::AcquisitionBatch::more_sessions`].
+    pub(super) fn take_more_sessions(&mut self) -> Vec<(CorrelationId, SessionMetadata)> {
+        let more = std::mem::take(&mut self.more_sessions).into_iter();
+        more.filter_map(|(id, metadata)| Some((CorrelationId::source_reported(id).ok()?, metadata)))
+            .collect()
+    }
+
     pub(super) fn finish(self, coverage: AccountingCoverage) -> SourceAccounting {
         SourceAccounting {
             coverage: if self.sessions_left_out {
@@ -539,13 +543,6 @@ impl AccountingBuilder {
                 coverage
             },
             sessions: self.sessions.into_values().collect(),
-            more_sessions: self
-                .more_sessions
-                .into_iter()
-                .filter_map(|(id, metadata)| {
-                    Some((CorrelationId::source_reported(id).ok()?, metadata))
-                })
-                .collect(),
             unscoped: self.unscoped,
             tool_table: ToolTableCounts::default(),
         }
