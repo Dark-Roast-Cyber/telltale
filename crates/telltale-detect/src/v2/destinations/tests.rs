@@ -814,3 +814,11 @@ fn the_largest_field_of_urls_stays_bounded_and_fails_closed() {
     assert_eq!(found.destinations.len(), 16);
     assert!(found.is_valid());
 }
+
+/// Code of the command's own after an upload hides no destination.
+#[test]
+fn a_script_in_a_here_document_leaves_the_facts_complete() {
+    let command =
+        "curl -F f=@a https://upload.example.invalid/up; python3 - <<'EOF'\nimport sys\nEOF";
+    assert!(facts(command).unwrap().complete);
+}
