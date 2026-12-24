@@ -283,6 +283,22 @@ pub fn validate_manifest_bytes(text: &str, repo_root: &Path) -> Result<Manifest,
     Ok(manifest)
 }
 
+/// Whether a label's reason points at what the detector did instead of at the
+/// story.
+pub fn output_derived_rationale(rationale: &str) -> bool {
+    let rationale = rationale.to_ascii_lowercase();
+    [
+        "current score",
+        "observed score",
+        "actual matched rule",
+        "detector output",
+        "golden report",
+        "baseline already",
+    ]
+    .iter()
+    .any(|forbidden| rationale.contains(forbidden))
+}
+
 fn validate_manifest(manifest: &Manifest, repo_root: &Path) -> Result<(), String> {
     if manifest.version != 1 {
         return Err(format!(
@@ -308,18 +324,7 @@ fn validate_manifest(manifest: &Manifest, repo_root: &Path) -> Result<(), String
         if case.label_rationale.trim().is_empty() {
             return Err(format!("case {} has an empty label_rationale", case.id));
         }
-        let rationale = case.label_rationale.to_ascii_lowercase();
-        if [
-            "current score",
-            "observed score",
-            "actual matched rule",
-            "detector output",
-            "golden report",
-            "baseline already",
-        ]
-        .iter()
-        .any(|forbidden| rationale.contains(forbidden))
-        {
+        if output_derived_rationale(&case.label_rationale) {
             return Err(format!(
                 "case {} has an output-derived label_rationale",
                 case.id
