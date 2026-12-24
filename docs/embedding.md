@@ -541,19 +541,17 @@ from every observation. A source within them is unchanged.
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
   for most shell calls, so about 512 of those are kept. Every session keeps the
-  match that contributes most to it. Then the first match of each rule and the
-  matches a linked chain rests on are kept in the order of what the rule or
-  chain contributes, across all sessions: its severity, a chain before a rule
-  of the same severity, then its score, for a chain with the scores of the
-  rules it links. Then each rule keeps its last match and more from both ends,
-  every rule equally deep. An event that leaves out matches shows a download
-  that is run with the command that runs it, which other events do not name as
-  evidence. Of several downloads that are run, and of several completions of
-  any other linked chain, this holds for the first only: a later one is among
-  the ordinary matches and may not be shown, though the session is scored as
-  before. A detection event marks what it lost with `evidence_omitted`, which
-  counts evidence items; `omissions().evidence_matches` counts matches.
-  `completion` stays `Complete`.
+  match or linked chain that contributes most to it. Then the first match of
+  each rule and the first completion of each linked chain are kept in the order
+  of what the rule or chain contributes, across all sessions: its severity, a
+  chain before a rule of the same severity, then its score, for a chain with
+  the scores of the rules it links. Then each rule keeps its last match, each
+  chain its last completion, and both more from both ends, equally deep. A
+  completion is kept with all its steps. An event that leaves out matches shows
+  a download that is run with the command that runs it, which other events do
+  not name as evidence. A detection event marks what it lost with
+  `evidence_omitted`, which counts evidence items;
+  `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
   action keeps the records of the actions that support it.
   `omissions().action_records` counts the others, and
@@ -607,8 +605,8 @@ guarantees: they depend on the commands and the rules.
 every session, within 4 MiB in all whatever the size of the source. 1,500 calls
 to tools with distinct names of 4,000 bytes fail.
 
-**Other bounds.** The search for linked chains reaches its limit, or what is
-left after the limits above exceeds the source's bounds by 256 MiB.
+**Other bounds.** What is left after the limits above exceeds the source's
+bounds by 256 MiB.
 
 ### Session-only scans
 

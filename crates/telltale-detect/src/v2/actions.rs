@@ -1,6 +1,7 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
 use super::Severity;
+use super::modifier_link::{SearchWork, Sequence};
 use super::retention::Weight;
 use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
@@ -9,7 +10,7 @@ use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use telltale_rules::command_effect::{self, scheme};
 use telltale_rules::{
@@ -2680,18 +2681,23 @@ pub(super) fn linked_modifier(modifier: &RuleV1CompatibilityModifier) -> bool {
         && modifier.when_all_categories == ["download", "execution"]
         && modifier.when_all_rule_ids.is_empty()
 }
-/// The observations that first show downloaded content run in the session, the
-/// download and what runs it, by the same links that arm
+/// The first `most` times downloaded content runs in the session, each as the
+/// observations of the download and of what runs it, by the same links that arm
 /// the linked modifier for action findings: a download piped to an
 /// interpreter, or a downloaded file executed within the chain window. Session
 /// scoring uses it so the modifier needs execution of what was fetched, not a
 /// download and any shell call anywhere in the session.
-pub(super) fn download_execution_linked(
+pub(super) fn download_runs(
     observations: &[&CanonicalObservationV2],
+    most: usize,
     budget: &mut RetentionBudget,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
+) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut downloads = Downloads::default();
+    let mut runs = Vec::new();
     for (index, observation) in observations.iter().enumerate() {
+        if runs.len() == most {
+            break;
+        }
         if !matches!(observation.body(), ObservationBody::Tool(_))
             || observation.stage() == ObservationStage::ToolResultReturned
         {
@@ -2701,8 +2707,12 @@ pub(super) fn download_execution_linked(
         if view.commands.is_empty() {
             continue;
         }
-        if piped_execution(&view, budget)?.is_some() {
-            return Ok(Some(vec![index]));
+        let piped = piped_execution(&view, budget)?.is_some();
+        if piped {
+            runs.push(vec![index]);
+            if runs.len() == most {
+                break;
+            }
         }
         // A file link is timed, as for action findings; a pipe is not.
         let Some(time) = observation
@@ -2717,10 +2727,13 @@ pub(super) fn download_execution_linked(
             }
         }
         if let Some(executed) = downloads.executed(&view.commands, index, time, budget)? {
-            return Ok(Some(vec![executed.observation, index]));
+            downloads.take(&executed);
+            if !piped {
+                runs.push(vec![executed.observation, index]);
+            }
         }
     }
-    Ok(None)
+    Ok(runs)
 }
 fn linked_score(
     modifier: &RuleV1CompatibilityModifier,
@@ -2734,61 +2747,6 @@ fn linked_score(
             modifier.score
         }
     })
-}
-
-struct ActionStep {
-    index: usize,
-    time: OffsetDateTime,
-    ids: BTreeSet<String>,
-    categories: BTreeSet<String>,
-}
-fn ordered_support(
-    modifier: &RuleV1CompatibilityModifier,
-    history: &VecDeque<ActionStep>,
-    used: &BTreeSet<usize>,
-    completing: usize,
-    remaining_work: &mut usize,
-) -> Result<Option<Vec<usize>>, ProcessingError> {
-    let requirements = modifier
-        .when_all_categories
-        .iter()
-        .map(|s| (true, s))
-        .chain(modifier.when_all_rule_ids.iter().map(|s| (false, s)))
-        .collect::<Vec<_>>();
-    if requirements.is_empty() {
-        return Ok(None);
-    }
-    if history.back().is_none_or(|end| end.index != completing) {
-        return Ok(None);
-    }
-    crate::process_chain_session::ordered_predecessors(
-        history.len() - 1,
-        time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64),
-        requirements.len(),
-        |position| history[position].time,
-        |step, position| {
-            let candidate = &history[position];
-            if step == 0 && used.contains(&candidate.index) {
-                return false;
-            }
-            let (category, name) = requirements[step];
-            if category {
-                candidate.categories.contains(name)
-            } else {
-                candidate.ids.contains(name)
-            }
-        },
-        remaining_work,
-    )
-    .map(|result| {
-        result.map(|positions| {
-            positions
-                .into_iter()
-                .map(|position| history[position].index)
-                .collect()
-        })
-    })
-    .map_err(|_| ProcessingError::Bounds)
 }
 
 #[cfg(test)]
@@ -3089,10 +3047,17 @@ impl<'a> ActionEvaluator<'a> {
         } else {
             Vec::new()
         };
-        let mut link_steps = super::modifier_link::Steps::new();
+        let mut link_steps = super::modifier_link::Steps::default();
         let mut downloads = Downloads::default();
-        let mut history: VecDeque<ActionStep> = VecDeque::new();
-        let mut remaining_sequence_work = 1_000_000usize;
+        let mut sequences = modifiers
+            .sequences
+            .iter()
+            .map(|&modifier| {
+                let window = time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64);
+                (modifier, Sequence::new(modifier, window))
+            })
+            .collect::<Vec<_>>();
+        let mut search = SearchWork::default();
         let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for (index, observation) in observations.iter().enumerate() {
             if skips(&index) {
@@ -3273,34 +3238,14 @@ impl<'a> ActionEvaluator<'a> {
             if let Some(time) =
                 time.filter(|_| observation.session_id().is_some() && sequence_candidate)
             {
-                while history.front().is_some_and(|step| {
-                    time - step.time > time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64)
-                }) {
-                    remaining_sequence_work = remaining_sequence_work
-                        .checked_sub(1)
-                        .ok_or(ProcessingError::Bounds)?;
-                    history.pop_front();
-                }
-                history.push_back(ActionStep {
-                    index,
-                    time,
-                    ids: ids.clone(),
-                    categories: categories.clone(),
-                });
-                for &modifier in &modifiers.sequences {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    if let Some(indexes) = ordered_support(
-                        modifier,
-                        &history,
-                        used,
-                        index,
-                        &mut remaining_sequence_work,
-                    )? {
-                        used.insert(indexes[0]);
+                for (modifier, sequence) in &mut sequences {
+                    let linked =
+                        sequence.complete(index, time, &ids, &categories, &mut search, budget)?;
+                    if let Some(support) = linked {
                         completed.push(Completed {
                             modifier,
                             score: modifier.score,
-                            support: indexes,
+                            support,
                         });
                     }
                 }
@@ -3312,14 +3257,7 @@ impl<'a> ActionEvaluator<'a> {
                 && !ids.is_empty()
             {
                 let key = (positions[index], index);
-                link_steps.insert(
-                    key,
-                    super::modifier_link::Step {
-                        time,
-                        ids: ids.clone(),
-                        categories: categories.clone(),
-                    },
-                );
+                link_steps.insert(key, time, &ids, &categories);
                 for &(modifier, link) in &modifiers.declared {
                     let used = consumed.entry(modifier.id.clone()).or_default();
                     let Some(mut support) = super::modifier_link::support(
@@ -3328,7 +3266,8 @@ impl<'a> ActionEvaluator<'a> {
                         &link_steps,
                         key,
                         |index| !used.contains(&index),
-                        &mut remaining_sequence_work,
+                        &mut search,
+                        budget,
                     )?
                     else {
                         continue;

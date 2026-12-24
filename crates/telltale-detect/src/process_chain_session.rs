@@ -357,41 +357,5 @@ fn find_sequences<E>(
     Ok(sequences)
 }
 
-/// A completion-anchored sequence for streaming action correlations. Work is
-/// explicitly debited even for candidates that cannot satisfy a predecessor.
-pub(crate) fn ordered_predecessors(
-    end_index: usize,
-    window: Duration,
-    steps: usize,
-    timestamp: impl Fn(usize) -> OffsetDateTime,
-    matches: impl Fn(usize, usize) -> bool,
-    remaining_work: &mut usize,
-) -> Result<Option<Vec<usize>>, ()> {
-    if steps == 0 || !matches(steps - 1, end_index) {
-        return Ok(None);
-    }
-    let end = timestamp(end_index);
-    let mut previous = end;
-    let mut support = Vec::with_capacity(steps);
-    let mut step = steps - 1;
-    for index in (0..=end_index).rev() {
-        *remaining_work = remaining_work.checked_sub(1).ok_or(())?;
-        let time = timestamp(index);
-        if time > previous || end - time > window {
-            continue;
-        }
-        if matches(step, index) {
-            support.push(index);
-            previous = time;
-            if step == 0 {
-                support.reverse();
-                return Ok(Some(support));
-            }
-            step -= 1;
-        }
-    }
-    Ok(None)
-}
-
 #[cfg(test)]
 mod tests;

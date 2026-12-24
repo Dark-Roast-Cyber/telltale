@@ -6,7 +6,10 @@ fn group(matches: usize, chain: &[usize]) -> Group {
         weight: LIGHT,
         matches,
         width: 1,
-        chain: chain.iter().map(|place| (*place, HEAVY)).collect(),
+        chain: chain
+            .iter()
+            .map(|place| (*place, Link::new(HEAVY, 0, 1)))
+            .collect(),
         best: None,
     }
 }
@@ -23,7 +26,10 @@ fn kept(group: &Group, level: Level) -> Vec<usize> {
 #[test]
 fn levels_add_the_best_match_then_by_weight_then_from_both_ends() {
     let mut group = group(10, &[4, 5]);
-    mark_best([&mut group].into_iter());
+    assert_eq!(
+        mark_best([&mut group].into_iter()),
+        Some(Link::new(HEAVY, 0, 1))
+    );
     let levels = [Level::LOWEST, Level::of(HEAVY), Level::of(LIGHT)]
         .into_iter()
         .chain((DEPTH + 1..=whole(&[&group]).0).map(Level))
@@ -32,7 +38,7 @@ fn levels_add_the_best_match_then_by_weight_then_from_both_ends() {
     assert_eq!(
         levels,
         [
-            vec![4],
+            vec![4, 5],
             vec![4, 5],
             vec![0, 4, 5],
             vec![0, 4, 5, 9],
@@ -42,6 +48,27 @@ fn levels_add_the_best_match_then_by_weight_then_from_both_ends() {
             vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
         ]
     );
+}
+
+/// The matches behind a link are kept together, and of many links the ones at
+/// both ends come before those between them.
+#[test]
+fn links_are_kept_whole_and_from_both_ends() {
+    let mut group = group(100, &[]);
+    group.chain = (0..5)
+        .flat_map(|link| [0, 3].map(|step| (20 + 10 * link + step, Link::new(HEAVY, link, 5))))
+        .collect();
+    mark_best([&mut group].into_iter());
+    let shown = |level| {
+        let mut places = kept(&group, level);
+        places.retain(|place| (20..64).contains(place));
+        places
+    };
+    assert_eq!(shown(Level::LOWEST), [20, 23]);
+    assert_eq!(shown(Level::FIRST), [20, 23]);
+    assert_eq!(shown(Level(DEPTH + 1)), [20, 23, 60, 63]);
+    assert_eq!(shown(Level(DEPTH + 2)), [20, 23, 30, 33, 50, 53, 60, 63]);
+    assert_eq!(shown(Level(DEPTH + 3)).len(), 10);
 }
 
 /// Only a source with more rules and sessions than it can show gets here.
@@ -128,7 +155,7 @@ fn the_level_is_the_highest_that_fits_and_never_below_the_first_match() {
     let mut groups = [group(1_000, &[500]), group(3, &[]), group(1, &[])];
     groups
         .iter_mut()
-        .for_each(|group| mark_best([group].into_iter()));
+        .for_each(|group| _ = mark_best([group].into_iter()));
     let groups = groups.iter().collect::<Vec<_>>();
     let cost = |level| {
         groups

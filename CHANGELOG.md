@@ -48,10 +48,14 @@
   `source_processing.process_event_omitted_count`, in
   `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
   reported with a `canonical_process_events_omitted` scanner error.
+- Fixed, detection: the search for linked chains no longer fails a source after a
+  fixed number of steps, as in a session of thousands of matching calls beside a
+  chain rule. It costs what it reads, and gives the same links. A session that
+  shows less than it matched now ranks a linked chain above single rules of the
+  same severity, shows it with all its steps, and shows a download that is run
+  with the command that runs it.
 - Known limit, detection: a source can still be lost as a whole. A source of any
-  size is lost when its distinct tool names exceed 4 MiB. When a session holds
-  more than it shows, the first download that is run is shown with the command
-  that runs it, but a later one may not be. See
+  size is lost when its distinct tool names exceed 4 MiB. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.

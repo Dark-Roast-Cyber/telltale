@@ -756,17 +756,7 @@ pub fn project_event3(
                 .groups()
                 .map(|group| group.matches)
                 .sum::<usize>()
-                .saturating_add(if limited {
-                    // Shown beside the matches counted.
-                    let steps = session.rules.run_steps().iter();
-                    steps
-                        .map(|item| item.occurrence)
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                } else {
-                    0
-                })
-                .saturating_sub(shown_matches(&event));
+                .saturating_sub(shown_matches(&event, &session.rules));
             detection_matches.push(DetectionMatches {
                 event_id: event.event_id.clone(),
                 limited,
@@ -1081,7 +1071,11 @@ fn evidence_at(
                 .iter()
                 .filter(move |item| level.is_none_or(|level| rule.group().keeps(level, item.place)))
         })
-        .chain(level.into_iter().flat_map(|_| session.run_steps()))
+        .chain(
+            level
+                .into_iter()
+                .flat_map(|level| session.run_steps(Some(level))),
+        )
 }
 
 /// The session's rule detection event with its occurrences. Without a `level`
@@ -1250,11 +1244,25 @@ fn evidence_items(
 }
 
 /// How many matches an event shows evidence of.
-fn shown_matches(event: &Event) -> usize {
+fn shown_matches(event: &Event, rules: &RuleV1SessionEvaluation) -> usize {
+    // Shown beside the matches counted.
+    let steps = rules
+        .run_steps(None)
+        .map(|step| {
+            (
+                step.evidence.rule_id.clone(),
+                evidence_hash(&step.observation_id),
+            )
+        })
+        .collect::<BTreeSet<_>>();
     event
         .evidence
         .iter()
         .filter(|item| item.field == OBSERVATION_ID_FIELD)
+        .filter(|item| {
+            let hash = item.hash.clone().unwrap_or_default();
+            steps.is_empty() || !steps.contains(&(item.rule_id.clone(), hash))
+        })
         .map(|item| (&item.rule_id, &item.hash))
         .collect::<BTreeSet<_>>()
         .len()

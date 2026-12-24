@@ -14,7 +14,10 @@ use std::fmt;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use telltale_rules::{RuleV1CompatibilityExport, RuleV1CompatibilityRule, RuleV1ContentMatcher};
+use telltale_rules::{
+    RuleV1CompatibilityExport, RuleV1CompatibilityModifier, RuleV1CompatibilityRule,
+    RuleV1ContentMatcher,
+};
 use telltale_schema::event::{Evidence, PrivacySanitizer, SanitizationContext, evidence_hash};
 use telltale_schema::observation::{
     CanonicalObservationV2, JsonValue, ObservationFamily, ObservationStage,
@@ -24,7 +27,7 @@ use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
 use super::classification::finding_kind_for_detection_class;
 use super::matcher::{MAX_PATTERN_BYTES, MatchState};
 use super::observation_match::{CompiledObservationMatchDetector, ObservationOutcome, RuleContent};
-use super::retention::{self, Group, Level, Weight};
+use super::retention::{self, Group, Level, Link, Weight};
 use super::selector::SelectorPresence;
 use super::session::{Account, RetentionBudget};
 use super::types::{
@@ -559,13 +562,56 @@ pub(crate) struct RuleV1SessionEvaluation {
     /// The observations some rule did not read, or whose links were not read,
     /// because the source ran out of work.
     unevaluated: Vec<usize>,
-    /// What [`run_steps`] holds for an event that leaves out matches.
-    run_steps: Vec<RuleV1MatchEvidence>,
+    chains: LinkedChains,
 }
 
 impl RuleV1SessionEvaluation {
-    pub(crate) fn run_steps(&self) -> &[RuleV1MatchEvidence] {
-        &self.run_steps
+    /// The steps of linked chains that an event at `level`, or at any, shows
+    /// beside the matches of its rules.
+    pub(crate) fn run_steps(
+        &self,
+        level: Option<Level>,
+    ) -> impl Iterator<Item = &RuleV1MatchEvidence> {
+        let steps = self.chains.steps.iter();
+        steps
+            .filter(move |(shown, _)| level.is_none_or(|level| *shown <= level))
+            .map(|(_, item)| item)
+    }
+
+    /// Finds the later links of the session's chains, for a source that shows
+    /// less and so has to choose among them.
+    pub(crate) fn find_links(
+        &mut self,
+        plan: &RuleV1CompatibilityPlan,
+        observations: &[&CanonicalObservationV2],
+        budget: &mut RetentionBudget,
+    ) -> Result<(), super::session::ProcessingError> {
+        let mut linked = Vec::new();
+        for modifier in plan.export.modifiers() {
+            if self.chains.modifiers.contains(&modifier.id) {
+                let occurrences = &self.chains.occurrences;
+                let links = linked_steps(
+                    plan,
+                    modifier,
+                    occurrences,
+                    observations,
+                    usize::MAX,
+                    budget,
+                )?;
+                linked.push((modifier, links));
+            }
+        }
+        if linked.is_empty() {
+            return Ok(());
+        }
+        self.chains.places = chain_places(plan, &self.chains.occurrences, &linked);
+        mark_chain(
+            &mut self.detectors,
+            plan,
+            &self.chains.occurrences,
+            &mut self.chains.places,
+        );
+        Ok(())
     }
 
     pub(crate) fn unevaluated(&self) -> &[usize] {
@@ -602,7 +648,8 @@ impl RuleV1SessionEvaluation {
         let mut hashes = BTreeMap::new();
         self.detectors.iter_mut().try_for_each(|detector| {
             detector.retain(level, observations, &mut hashes, left, budget)
-        })
+        })?;
+        self.chains.show(Some(level), observations, budget)
     }
 
     /// The observations behind the matches kept at `level`, or behind all.
@@ -738,91 +785,47 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
     // The linked download modifier needs the downloaded content to run, as it
     // does for action findings. A modifier with a declared link needs its steps
     // within that link; one without keeps co-occurrence anywhere in the session.
-    let triggered = plan.export.triggered_modifiers(&selected);
-    let mut linking = |read: &mut dyn FnMut(&mut RetentionBudget) -> Linked| {
-        let linked = budget
-            .linking(read)
+    let mut withheld = BTreeSet::new();
+    let mut linked = Vec::new();
+    for modifier in plan.export.triggered_modifiers(&selected) {
+        if !links(modifier) {
+            continue;
+        }
+        let first = budget
+            .linking(|budget| linked_steps(plan, modifier, &occurrences, observations, 1, budget))
             .map_err(|_| RuleV1SessionError::Bounds)?;
         // A link that was not read is not claimed.
-        if linked.is_none() && unevaluated.is_empty() {
+        if first.is_none() && unevaluated.is_empty() {
             unevaluated.extend(observations.len().checked_sub(1));
         }
-        Ok::<_, RuleV1SessionError>(linked.flatten())
-    };
-    let mut steps = super::modifier_link::Steps::new();
-    if triggered
-        .iter()
-        .any(|modifier| modifier.link.is_some() && !super::actions::linked_modifier(modifier))
-    {
-        linking(&mut |budget| {
-            steps = super::modifier_link::session_steps(
-                &plan.export,
-                &occurrences,
-                observations,
-                budget,
-            )?;
-            Ok(None)
-        })?;
-    }
-    let mut withheld = BTreeSet::new();
-    // The observations behind each linked modifier, whose evidence shows why it
-    // applies. One without a link has any match of each of its rules.
-    let mut chain = BTreeMap::<usize, Weight>::new();
-    for modifier in triggered {
-        let linked = if super::actions::linked_modifier(modifier) {
-            linking(&mut |budget| super::actions::download_execution_linked(observations, budget))?
-        } else if let Some(link) = &modifier.link {
-            linking(&mut |_| super::modifier_link::linked_in_session(modifier, link, &steps))?
+        let first = first.unwrap_or_default();
+        if first.is_empty() {
+            withheld.insert(modifier.id.as_str());
         } else {
-            Some(Vec::new())
-        };
-        match linked {
-            Some(support) => {
-                // Every rule that matched one of its steps.
-                let steps = plan.export.rules().iter().filter(|rule| {
-                    occurrences.get(&rule.id).is_some_and(|matched| {
-                        support.iter().any(|at| matched.binary_search(at).is_ok())
-                    })
-                });
-                let weight = Weight::of_chain(modifier.score, steps.map(rule_contribution));
-                for &occurrence in &support {
-                    let kept = chain.entry(occurrence).or_default();
-                    *kept = weight.max(*kept);
-                }
-            }
-            None => {
-                withheld.insert(modifier.id.as_str());
-            }
+            linked.push((modifier, first));
         }
     }
-    for (detector, rule) in detectors.iter_mut().zip(plan.export.rules()) {
-        let Some(matched) = occurrences
-            .get(&detector.detector_id)
-            .filter(|_| detector.group.matches > 0)
-        else {
-            continue;
-        };
-        let (severity, score) = rule_contribution(rule);
-        detector.group.weight = Weight::new(severity, score);
-        detector.group.chain = chain
+    let mut chains = LinkedChains::default();
+    let mut chain = chain_places(plan, &occurrences, &linked);
+    mark_chain(&mut detectors, plan, &occurrences, &mut chain);
+    if !linked.is_empty() && budget.limits_output() {
+        chains.modifiers = linked
             .iter()
-            .filter_map(|(occurrence, weight)| {
-                let place = matched.binary_search(occurrence).ok()?;
-                (place < detector.group.matches).then_some((place, *weight))
-            })
+            .map(|(modifier, _)| modifier.id.clone())
             .collect();
-    }
-    retention::mark_best(detectors.iter_mut().map(|detector| &mut detector.group));
-    let run_steps = {
         // A step some other rule matched is shown by it.
-        unshown.retain(|matched| {
-            chain.contains_key(&matched.occurrence)
-                && !occurrences.iter().any(|(rule, at)| {
-                    rule != SHELL_RULE && at.binary_search(&matched.occurrence).is_ok()
-                })
+        unshown.retain(|matched: &Unheld| {
+            !occurrences.iter().any(|(rule, at)| {
+                rule != SHELL_RULE && at.binary_search(&matched.occurrence).is_ok()
+            })
         });
-        run_steps(observations, &unshown, budget)?
-    };
+        chains.unshown = unshown;
+        chains.occurrences = std::mem::take(&mut occurrences);
+        chains.places = chain;
+        chains
+            .show(None, observations, budget)
+            .map_err(|_| RuleV1SessionError::Bounds)?;
+    }
     for modifier in plan
         .export
         .triggered_modifiers_without(&selected, &withheld)
@@ -894,49 +897,157 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         compatibility_score,
         compatibility_metadata,
         unevaluated,
-        run_steps,
+        chains,
     })
 }
 
-/// The evidence of [`SHELL_RULE`] for the steps of a linked chain that nothing
-/// else shows, as that rule shows only its first match: the command that runs a
-/// download. Only an event that leaves out other matches holds it, so it counts
-/// as detail and not against what the source may retain.
-fn run_steps(
+/// Whether a session has to show the modifier's steps linked.
+fn links(modifier: &RuleV1CompatibilityModifier) -> bool {
+    modifier.link.is_some() || super::actions::linked_modifier(modifier)
+}
+
+/// The observations behind each of the first `most` links of a modifier that
+/// [`links`].
+fn linked_steps(
+    plan: &RuleV1CompatibilityPlan,
+    modifier: &RuleV1CompatibilityModifier,
+    occurrences: &BTreeMap<String, Vec<usize>>,
     observations: &[&CanonicalObservationV2],
-    unshown: &[Unheld],
+    most: usize,
     budget: &mut RetentionBudget,
-) -> Result<Vec<RuleV1MatchEvidence>, RuleV1SessionError> {
-    let mut steps = Vec::new();
-    for &matched in unshown {
-        if !budget.limits_output() || !budget.keeps_detail() {
-            break;
+) -> Result<Vec<Vec<usize>>, super::session::ProcessingError> {
+    use super::modifier_link::{links_in_session, session_steps};
+    match &modifier.link {
+        _ if super::actions::linked_modifier(modifier) => {
+            super::actions::download_runs(observations, most, budget)
         }
-        // What it costs is not taken from what the source has without it.
-        let mut own = budget.detached();
-        let items = evidence_of(
-            SHELL_RULE,
-            observations[matched.occurrence],
-            (matched.occurrence, usize::MAX),
-            matched,
-            &mut own,
-            &mut Material::new(),
-        )
-        .map_err(|_| RuleV1SessionError::Bounds)?;
-        let bytes = items
-            .iter()
-            .map(|item| item.evidence.redacted_value.len() + 256);
-        budget.add_detail(bytes.sum());
-        steps.extend(items);
+        Some(link) => {
+            let steps = session_steps(&plan.export, occurrences, observations, budget)?;
+            links_in_session(modifier, link, &steps, most, budget)
+        }
+        None => Ok(Vec::new()),
     }
-    Ok(steps)
+}
+
+/// The observations behind the links of each modifier, whose evidence shows why
+/// it applies, with the link that is shown first.
+fn chain_places(
+    plan: &RuleV1CompatibilityPlan,
+    occurrences: &BTreeMap<String, Vec<usize>>,
+    linked: &[(&RuleV1CompatibilityModifier, Vec<Vec<usize>>)],
+) -> BTreeMap<usize, Link> {
+    let mut chain = BTreeMap::<usize, Link>::new();
+    for (modifier, links) in linked {
+        for (place, support) in links.iter().enumerate() {
+            // Every rule that matched one of its steps.
+            let steps = plan.export.rules().iter().filter(|rule| {
+                occurrences.get(&rule.id).is_some_and(|matched| {
+                    support.iter().any(|at| matched.binary_search(at).is_ok())
+                })
+            });
+            let weight = Weight::of_chain(modifier.score, steps.map(rule_contribution));
+            let link = Link::new(weight, place, links.len());
+            for occurrence in support {
+                let kept = chain.entry(*occurrence).or_insert(link);
+                if link.level() < kept.level() {
+                    *kept = link;
+                }
+            }
+        }
+    }
+    chain
+}
+
+/// Marks the matches behind the links, and what contributes most.
+fn mark_chain(
+    detectors: &mut [RuleV1DetectorSessionEvaluation],
+    plan: &RuleV1CompatibilityPlan,
+    occurrences: &BTreeMap<String, Vec<usize>>,
+    chain: &mut BTreeMap<usize, Link>,
+) {
+    for (detector, rule) in detectors.iter_mut().zip(plan.export.rules()) {
+        let Some(matched) = occurrences
+            .get(&detector.detector_id)
+            .filter(|_| detector.group.matches > 0)
+        else {
+            continue;
+        };
+        let (severity, score) = rule_contribution(rule);
+        detector.group.weight = Weight::new(severity, score);
+        detector.group.chain = chain
+            .iter()
+            .filter_map(|(occurrence, link)| {
+                let place = matched.binary_search(occurrence).ok()?;
+                (place < detector.group.matches).then_some((place, *link))
+            })
+            .collect();
+    }
+    let best = retention::mark_best(detectors.iter_mut().map(|detector| &mut detector.group));
+    chain.values_mut().for_each(|link| link.keep_if(best));
+}
+
+/// What a session with linked chains keeps to show more of them once its source
+/// shows less.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+struct LinkedChains {
+    modifiers: Vec<String>,
+    /// The observations each matched rule matched.
+    occurrences: BTreeMap<String, Vec<usize>>,
+    /// The observations behind the links that are known.
+    places: BTreeMap<usize, Link>,
+    /// Steps that only [`SHELL_RULE`] matched, which shows no match but its first.
+    unshown: Vec<Unheld>,
+    /// The evidence of those that a link rests on, with the lowest level that
+    /// shows it. Only an event that leaves out other matches holds it.
+    steps: Vec<(Level, RuleV1MatchEvidence)>,
+}
+
+impl LinkedChains {
+    /// Builds the evidence of the steps nothing else shows, up to `level` or of
+    /// the first links. It counts as detail and not against what the source may
+    /// retain, and what it costs is not taken from what the source has without it.
+    fn show(
+        &mut self,
+        level: Option<Level>,
+        observations: &[&CanonicalObservationV2],
+        budget: &mut RetentionBudget,
+    ) -> Result<(), super::session::ProcessingError> {
+        self.steps.clear();
+        for matched in &self.unshown {
+            let Some(shown) = self
+                .places
+                .get(&matched.occurrence)
+                .map(|link| link.level())
+            else {
+                continue;
+            };
+            if level.map_or(shown > Level::FIRST, |level| shown > level) {
+                continue;
+            }
+            if !budget.keeps_detail() {
+                break;
+            }
+            let items = evidence_of(
+                SHELL_RULE,
+                observations[matched.occurrence],
+                (matched.occurrence, usize::MAX),
+                *matched,
+                &mut budget.detached(),
+                &mut Material::new(),
+            )?;
+            let bytes = items
+                .iter()
+                .map(|item| item.evidence.redacted_value.len() + 256);
+            budget.add_detail(bytes.sum());
+            self.steps
+                .extend(items.into_iter().map(|item| (shown, item)));
+        }
+        Ok(())
+    }
 }
 
 /// The rule that credits a session for its first shell command.
 const SHELL_RULE: &str = "execution.shell";
-
-/// The observations that link a modifier's steps, if any do.
-type Linked = Result<Option<Vec<usize>>, super::session::ProcessingError>;
 
 /// One rule's reading of a session, observation by observation.
 struct DetectorReading<'a> {

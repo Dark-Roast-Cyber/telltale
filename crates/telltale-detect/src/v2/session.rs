@@ -1210,6 +1210,16 @@ fn evaluate_source_inner<'a>(
     }
     // Finishing the evaluated sessions always completes, stopped or not.
     budget.probe = ControlProbe::default();
+    if budget.is_limited() {
+        for (session, observations) in sessions.iter_mut().zip(&groups) {
+            // Where the work is spent, the first link of each chain is known.
+            budget.on(Account::Detail, |budget| {
+                budget.within(usize::MAX, |budget| {
+                    session.rules.find_links(rules, observations, budget)
+                })
+            })?;
+        }
+    }
     let unread = match &actions {
         Some(evaluator) => read_rest(
             evaluator,
