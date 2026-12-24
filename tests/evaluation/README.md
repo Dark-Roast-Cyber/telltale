@@ -157,6 +157,35 @@ found in the story.
 - The scenarios are invented. Their rate is a tuning signal, not a production
   false-positive rate.
 
+## Attack behaviours
+
+`attacks/behaviours.jsonl` pins what risky behaviours score, so that a change
+made to quiet ordinary sessions shows every attack it also quiets. Every
+behaviour here reaches review on every source and under both rule profiles, and
+the test fails when a case falls below it.
+
+**This is no detection rate.** The behaviours were chosen with the rules in view,
+and known misses are kept back and tested privately. That all of these are caught
+says nothing about attacks that are not here.
+
+Turns are written as in a scenario set. A `gap` turn stands for a number of
+ordinary calls, and the behaviour runs once per distance in `gaps`; `id@10` has
+ten calls there. Each case runs on Claude Code, Codex and OpenCode records,
+which hold a call in three different shapes.
+
+`attacks/report.v1.json` lists each case with its score under both rule profiles
+and what contributed; sources that agree share a row. The committed session-store
+fixtures are pinned in it too, named by their path. They were made to test parsing
+and single rules, so many hold ordinary text or one signal alone. Those that score
+below review are in `attacks/fixtures-below-review.txt`.
+
+To accept a reviewed change of scores or contributions, copy the generated report:
+
+```sh
+cargo test --test evaluation_corpus attack_
+cp target/evaluation/attacks.report.v1.json tests/evaluation/attacks/report.v1.json
+```
+
 ## Label governance
 
 A contributor MUST NOT change an efficacy expected label solely to make a failing detector result pass.
