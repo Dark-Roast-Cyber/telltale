@@ -115,3 +115,63 @@ fn a_hook_journal_contains_nothing() {
     assert!(containment.malformed_metadata().is_err());
     assert_eq!(containment.code(), None);
 }
+
+#[test]
+fn names_that_become_one_are_listed_with_every_value() {
+    let mut value = json!({
+        "command": "ls",
+        "caf\u{e9}": 1,
+        "cafe\u{301}": {"cafe\u{301}": 2},
+        "na\u{ef}ve": 3,
+        "nested": [{"\u{212b}": "a", "\u{c5}": "b", "A\u{30a}": "c"}],
+    });
+    assert!(list_colliding_members(&mut value));
+    let expected = json!({
+        "command": "ls",
+        "caf\u{e9}": [{"caf\u{e9}": {"cafe\u{301}": 2}}, {"caf\u{e9}": 1}],
+        "na\u{ef}ve": 3,
+        "nested": [{"\u{c5}": [{"\u{c5}": "c"}, {"\u{c5}": "b"}, {"\u{c5}": "a"}]}],
+    });
+    assert_eq!(value, expected);
+    // Once listed, no name in it is another one's.
+    assert!(!list_colliding_members(&mut value));
+    assert_eq!(value, expected);
+    for alone in [
+        json!({"cafe\u{301}": 1, "cafe": 2}),
+        json!([{"cafe\u{301}": 1}, {"caf\u{e9}": 1}]),
+        json!("caf\u{e9}"),
+    ] {
+        let mut unchanged = alone.clone();
+        assert!(!list_colliding_members(&mut unchanged));
+        assert_eq!(unchanged, alone);
+    }
+}
+
+#[test]
+fn a_result_read_as_its_text_and_a_hook_journal_keep_their_names() {
+    let twins = || json!({"caf\u{e9}": 1, "cafe\u{301}": 2});
+    let mut text = twins();
+    text["type"] = json!("text");
+    text["text"] = json!("output");
+    for (strict, results, value, code) in [
+        (false, true, json!([text.clone()]), None),
+        (
+            false,
+            true,
+            json!([text.clone(), twins()]),
+            Some(COLLIDING_NAMES),
+        ),
+        (false, false, json!([text]), Some(COLLIDING_NAMES)),
+        (true, false, twins(), None),
+    ] {
+        let mut containment = Containment::new(strict);
+        let mut changed = Some(value.clone());
+        if results {
+            containment.result_names(&mut changed);
+        } else {
+            containment.names(&mut changed);
+        }
+        assert_eq!(containment.code(), code, "{value}");
+        assert_eq!(changed == Some(value), code.is_none());
+    }
+}

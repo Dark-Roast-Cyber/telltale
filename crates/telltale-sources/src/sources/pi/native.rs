@@ -238,9 +238,16 @@ fn pi_native_record(
     let mut blocks =
         source_blocks.map(|blocks| blocks.iter().map(content_block).collect::<Vec<_>>());
     for block in blocks.iter_mut().flatten() {
-        if let PiContentBlock::ToolCall { id, name, .. } = block {
+        if let PiContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            ..
+        } = block
+        {
             containment.optional_call_id(id);
             containment.optional_tool_name(name);
+            containment.names(arguments);
         }
     }
     let message_content = conversational
@@ -254,10 +261,14 @@ fn pi_native_record(
     if let Some(result) = &mut tool_result {
         containment.optional_call_id(&mut result.call_id);
         containment.optional_tool_name(&mut result.name);
+        containment.result_names(&mut result.content);
     }
-    let bash = message
+    let mut bash = message
         .filter(|_| role == Some("bashExecution"))
         .map(bash_execution);
+    if let Some(bash) = &mut bash {
+        containment.result_names(&mut bash.output);
+    }
 
     let mut contribution_strings = Vec::new();
     for block in blocks.iter().flatten() {

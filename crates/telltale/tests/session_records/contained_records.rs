@@ -195,6 +195,43 @@ fn a_call_with_an_unusable_id_or_name_is_still_evaluated() {
     }
 }
 
+/// Two names in a call's arguments that are one in a canonical object: every
+/// value stays, under that name, and the command beside them is read as ever.
+#[test]
+fn names_that_become_one_cost_a_call_none_of_its_values() {
+    let pipeline = bundled();
+    let (composed, decomposed) = ("caf\u{e9}", "cafe\u{301}");
+    let twins = json!({composed:"first-value",decomposed:"second-value"});
+    for (place, extra) in [
+        ("top", twins.clone()),
+        ("nested", json!({"env":twins})),
+        ("listed", json!({"steps":[twins]})),
+    ] {
+        let call = |n: usize| json!({"command":format!("echo {n}; {DOWNLOAD}")});
+        let mut middle = call(1);
+        let members = middle.as_object_mut().unwrap();
+        members.extend(extra.as_object().unwrap().clone());
+        for store in stores("synthetic prompt", &[call(0), middle, call(2)]) {
+            let label = format!("{} {place}", store.label);
+            // Codex writes arguments as text, in which both names have room.
+            let codes: &[_] = match store.label {
+                "codex.sessions" => &[],
+                _ => &["colliding_names"],
+            };
+            let scan = store.scan(&pipeline);
+            assert_contained(&label, &scan, codes);
+            assert_eq!(downloads(&scan), 3, "{label}");
+            assert_eq!(detected_sessions(&label, &scan), [SESSION], "{label}");
+            let page = store.records();
+            let texts = call_texts(&page);
+            assert_eq!(texts.len(), 3, "{label}");
+            for value in ["echo 1", "first-value", "second-value"] {
+                assert!(texts[1].contains(value), "{label} {value}: {}", texts[1]);
+            }
+        }
+    }
+}
+
 /// Stores every record of which states its session; in the others the first
 /// record states it for all.
 fn states_session_per_record(store: &Stored) -> bool {

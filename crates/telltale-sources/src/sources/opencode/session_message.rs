@@ -710,6 +710,8 @@ fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadErro
                 if let OpenCodeAssistantContent::Tool(tool) = entry {
                     containment.call_id(&mut tool.id);
                     containment.tool_name(&mut tool.name);
+                    containment.names(&mut tool.input);
+                    containment.names(&mut tool.result);
                 }
             }
         }

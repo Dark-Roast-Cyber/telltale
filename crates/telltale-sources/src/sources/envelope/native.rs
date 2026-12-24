@@ -205,16 +205,34 @@ fn contain_tools(
     tool: Option<&mut ToolFields>,
 ) {
     for block in blocks.iter_mut().flatten() {
-        if let ContentBlock::ToolUse { call_id, name, .. }
-        | ContentBlock::ToolResult { call_id, name, .. } = block
+        if let ContentBlock::ToolUse {
+            call_id,
+            name,
+            input: value,
+            ..
+        }
+        | ContentBlock::ToolResult {
+            call_id,
+            name,
+            result: value,
+            ..
+        } = block
         {
             containment.optional_call_id(call_id);
             containment.optional_tool_name(name);
+            containment.names(value);
         }
     }
     for call in tool_calls.iter_mut().chain(tool) {
         containment.optional_call_id(&mut call.call_id);
         containment.optional_tool_name(&mut call.name);
+        containment.names(&mut call.arguments);
+        // An error is read only where no result is.
+        if call.result.is_some() {
+            containment.names(&mut call.result);
+        } else {
+            containment.names(&mut call.error);
+        }
     }
 }
 

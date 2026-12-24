@@ -114,6 +114,9 @@
   source of which no record can be read still fails. New detections can appear.
   See the [migration
   guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Fixed, sources: a call or result with two names that are equal once
+  Unicode-normalized no longer makes a whole session unreadable. That name then
+  holds a list of every value, and the record is listed as damaged.
 - Fixed, sources: a long command in an older Codex record that holds it directly
   is scanned. Before, that record was left out.
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi

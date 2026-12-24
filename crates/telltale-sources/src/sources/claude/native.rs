@@ -177,12 +177,18 @@ impl RecordReader for ClaudeReader<'_> {
         }
         for block in blocks.iter_mut().flatten() {
             match block {
-                ClaudeContentBlock::ToolUse { id, name, .. } => {
+                ClaudeContentBlock::ToolUse { id, name, input } => {
                     containment.call_id(id);
                     containment.tool_name(name);
+                    containment.names(input);
                 }
-                ClaudeContentBlock::ToolResult { tool_use_id, .. } => {
+                ClaudeContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => {
                     containment.call_id(tool_use_id);
+                    containment.result_names(content);
                 }
                 _ => {}
             }

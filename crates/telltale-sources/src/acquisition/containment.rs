@@ -5,9 +5,13 @@
 //! contains nothing: there such a value fails as it always did, so the hooks
 //! runtime judges the call.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::Value;
 use telltale_schema::event::evidence_hash;
-use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES, ToolObservation};
+use telltale_schema::observation::{
+    CorrelationId, JsonValue, LOCAL_MAX_STRING_BYTES, ToolObservation,
+};
 
 use super::accounting::{AttestedValue, SessionMetadata, session_identity};
 use super::{AcquisitionError, CanonicalError};
@@ -27,6 +31,10 @@ pub(crate) const UNUSABLE_TOOL_NAME: &str = "unusable_tool_name";
 pub(crate) const UNUSABLE_RECORD_ID: &str = "unusable_record_id";
 /// An agent, model or provider value was left out.
 pub(crate) const UNUSABLE_SESSION_METADATA: &str = "unusable_session_metadata";
+
+/// Names in a call's arguments or result are one name once normalized: their
+/// values are listed under it.
+pub(crate) const COLLIDING_NAMES: &str = "colliding_names";
 
 /// The session that ownership locations name, observed one at a time.
 #[derive(Clone, Debug, Default)]
@@ -173,6 +181,27 @@ impl Containment {
         self.optional(name, is_tool_name, UNUSABLE_TOOL_NAME);
     }
 
+    /// A call's arguments or result, in which no two names may be one.
+    pub(crate) fn names(&mut self, value: &mut Option<Value>) {
+        if !self.strict && value.as_mut().is_some_and(list_colliding_members) {
+            self.note(COLLIDING_NAMES);
+        }
+    }
+
+    /// [`Self::names`] of a result that is read as its text where it is a list
+    /// of texts. Then no other name in it is read.
+    pub(crate) fn result_names(&mut self, value: &mut Option<Value>) {
+        let is_text = |item: &Value| {
+            matches!(
+                item["type"].as_str(),
+                Some("text" | "input_text" | "output_text")
+            ) && item["text"].is_string()
+        };
+        if !matches!(value, Some(Value::Array(items)) if items.iter().all(is_text)) {
+            self.names(value);
+        }
+    }
+
     /// The id of a record, which it may lack.
     pub(crate) fn record_id(&mut self, id: &mut Option<String>) {
         self.optional(id, is_identifier, UNUSABLE_RECORD_ID);
@@ -233,6 +262,53 @@ fn session_marker(value: &Value) -> String {
 /// Whether `id` stands for a session id that was no identifier.
 pub(crate) fn is_session_marker(id: &str) -> bool {
     id.starts_with(SESSION_MARKER_PREFIX)
+}
+
+/// In every object in `value`, lists members whose names are one once normalized
+/// under that name, each as an object of its own, and returns whether there were
+/// any. No canonical object holds both, and leaving one out would hide it. The
+/// object's other members stay its own, and every value stays beside its name,
+/// by which a credential is redacted.
+pub(crate) fn list_colliding_members(value: &mut Value) -> bool {
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |found, item| list_colliding_members(item) | found),
+        Value::Object(members) => {
+            let mut found = members
+                .values_mut()
+                .fold(false, |found, value| list_colliding_members(value) | found);
+            // Normalization changes no ASCII name.
+            if members.keys().all(|name| name.is_ascii()) {
+                return found;
+            }
+            let normalized = |name: &str| match JsonValue::string(name) {
+                JsonValue::String(name) => name,
+                _ => unreachable!("a string is a string"),
+            };
+            let mut names = BTreeSet::new();
+            if members.keys().all(|name| names.insert(normalized(name))) {
+                return found;
+            }
+            found = true;
+            let mut named = BTreeMap::<String, Vec<Value>>::new();
+            for (name, value) in std::mem::take(members) {
+                named.entry(normalized(&name)).or_default().push(value);
+            }
+            for (name, mut values) in named {
+                let value = match values.len() {
+                    1 => values.remove(0),
+                    _ => values
+                        .into_iter()
+                        .map(|value| Value::Object([(name.clone(), value)].into_iter().collect()))
+                        .collect(),
+                };
+                members.insert(name, value);
+            }
+            found
+        }
+        _ => false,
+    }
 }
 
 /// The text of a field that may be absent. A value of another type is not

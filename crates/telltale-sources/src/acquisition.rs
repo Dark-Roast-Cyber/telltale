@@ -53,12 +53,12 @@ pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
+use containment::{
+    COLLIDING_NAMES, INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNUSABLE_CALL_ID,
+    UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, UNUSABLE_TOOL_NAME,
+};
 pub(crate) use containment::{
     Containment, SessionClaim, first_stated_text, stated_session, stated_text,
-};
-use containment::{
-    INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNUSABLE_CALL_ID, UNUSABLE_RECORD_ID,
-    UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, UNUSABLE_TOOL_NAME,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
 pub(crate) use records::RecordReader;
@@ -137,6 +137,8 @@ pub struct QuarantinedUnit {
     /// value, and listed once under the first of `unusable_session_id` (its
     /// session is reported as a hash of the stated value), `unusable_call_id`
     /// (the call and its result are not linked), `unusable_tool_name`,
+    /// `colliding_names` (names in its arguments or result that are one once
+    /// Unicode-normalized; the values are listed under that name),
     /// `unusable_record_id` and `unusable_session_metadata` (an agent, model or
     /// provider). `missing_session_id` (the unit states no session) and
     /// `invalid_tool_request` (a call without a name and arguments) exclude it.
@@ -153,6 +155,7 @@ impl QuarantinedUnit {
         matches!(
             self.code,
             MISSING_SESSION_ID
+                | COLLIDING_NAMES
                 | INVALID_TOOL_REQUEST
                 | UNUSABLE_CALL_ID
                 | UNUSABLE_TOOL_NAME

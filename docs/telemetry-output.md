@@ -261,6 +261,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   the stated id, apart from every other session; events show that name as
   `[session:<hash>]`), `unusable_call_id`
   (the call and its result are not linked), `unusable_tool_name`,
+  `colliding_names` (names in the arguments or result that are one once
+  Unicode-normalized; that name then holds a list of every value),
   `unusable_record_id`, or `unusable_session_metadata` (an agent, model or
   provider). These records also cause the warning `damaged_records_observed`. A
   source of which no record can be read fails instead. These are coordinates

@@ -780,17 +780,38 @@ fn contain_tools(
 ) {
     for block in blocks.iter_mut().flatten() {
         match block {
-            CodexContentBlock::ToolUse { id, name, .. } => {
+            CodexContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
                 containment.optional_call_id(id);
                 containment.optional_tool_name(name);
+                containment.names(input);
             }
-            CodexContentBlock::ToolResult { call_id, .. } => containment.optional_call_id(call_id),
+            CodexContentBlock::ToolResult {
+                call_id, result, ..
+            } => {
+                containment.optional_call_id(call_id);
+                containment.result_names(result);
+            }
             _ => {}
         }
     }
     if let Some(tool) = tool {
         containment.optional_call_id(&mut tool.call_id);
         containment.optional_tool_name(&mut tool.name);
+        contain_names(containment, tool);
+    }
+}
+
+/// An error is read only where no result is.
+fn contain_names(containment: &mut Containment, tool: &mut CodexToolFields) {
+    containment.names(&mut tool.arguments);
+    if tool.result.is_none() {
+        containment.names(&mut tool.error);
+    } else if tool.completed_search {
+        containment.names(&mut tool.result);
+    } else {
+        containment.result_names(&mut tool.result);
     }
 }
 
@@ -1033,6 +1054,9 @@ fn completed_record(
             ("item_completed", None, false)
         }
     };
+    if quarantine.is_none() {
+        contain_names(&mut containment, &mut tool);
+    }
     let attestation = containment.session([thread]).and_then(|_| {
         let mut metadata = SessionMetadata::default();
         for envelope in [value, payload, item] {

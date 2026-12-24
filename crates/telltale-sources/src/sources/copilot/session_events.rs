@@ -189,11 +189,16 @@ pub(crate) fn project(
                     if call.reported_name.is_none() {
                         containment.tool_name(&mut None);
                     }
+                    let mut arguments = request
+                        .get("arguments")
+                        .filter(|value| !value.is_null())
+                        .cloned();
+                    containment.names(&mut arguments);
                     if let Some(code) = containment.code() {
                         unit.quarantine(code, None);
                     }
-                    let arguments = request.get("arguments").filter(|value| !value.is_null());
-                    let projection = unit.request(call_id, &call, arguments, index as u32 + 1);
+                    let projection =
+                        unit.request(call_id, &call, arguments.as_ref(), index as u32 + 1);
                     if let Ok(observation) = &projection {
                         let ObservationBody::Tool(tool) = observation.body() else {
                             unreachable!("a tool request has a tool body");
