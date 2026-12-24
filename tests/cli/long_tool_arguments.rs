@@ -384,7 +384,11 @@ fn an_oversized_message_does_not_hide_the_calls_around_it() {
             );
             let units = processing["quarantined_units"].as_array().unwrap();
             assert_eq!(units.len(), 1, "{processing}");
-            assert_eq!(units[0]["code"], "unbounded_value");
+            assert_eq!(units[0]["code"], "unusable_content");
+            // Only Qwen's adapter names the bound.
+            if client == "qwen" {
+                assert_eq!(units[0]["bound_dimension"], "StringBytes");
+            }
             assert_eq!(units[0]["source_sequence"], 1);
         }
     }
