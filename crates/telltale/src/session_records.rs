@@ -399,7 +399,8 @@ impl SessionRecordPage {
     }
 
     /// Native units of the part of the store this read covered that were
-    /// left out because their own values exceed a bound.
+    /// left out because their own values exceed a bound, or returned without an
+    /// id, name or model value that cannot be one.
     pub fn quarantined_units(&self) -> usize {
         self.quarantined_units
     }

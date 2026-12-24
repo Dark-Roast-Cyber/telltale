@@ -210,7 +210,13 @@ fn completed_world_state_owner_is_direct_envelope_only_and_never_inherited() {
                     &mut bad["payload"]
                 };
                 at["session_id"] = id;
-                assert!(acquire(source, &[meta(), bad, completed("UserMessage", "u")]).is_err());
+                // The record is left out by itself, under no other session.
+                let batch = acquire(source, &[meta(), bad, completed("UserMessage", "u")]).unwrap();
+                assert_eq!(batch.observations.len(), 1);
+                assert_eq!(batch.quarantined.len(), 1);
+                assert_eq!(batch.quarantined[0].code, "unusable_session_id");
+                assert_eq!(batch.accounting.sessions.len(), 2);
+                assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
             }
             let mut auxiliary = good.clone();
             auxiliary["session_meta"] = json!({"session_id":"b"});

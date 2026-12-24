@@ -454,6 +454,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `QuarantinedUnit` coordinates (session, native ID, source sequence, code and,
   when the bound reports one, bound context) without content. A unit is
   excluded for an unsupported shape or an oversized or invalid value of its own.
+  A unit with an `unusable_…` code was evaluated, without the call id, tool name,
+  session id, entry id or model value the code names.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
@@ -1239,7 +1241,8 @@ page's cursor after the final page.
   session on its own. Keep one cursor for each.
 - Check `truncated()` on every record and `quarantined_units()` on every page:
   a full transcript can still be cut or leave a record out under the bounds
-  below.
+  below. A record returned without an id or name that cannot be one is counted
+  too.
 - Tool results stay off unless `content.tool_results` is set. Hand-off
   receives redacted text only.
 

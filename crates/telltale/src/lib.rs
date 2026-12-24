@@ -741,8 +741,9 @@ impl SourceScan {
     }
 
     /// Native units this successful scan excluded because their own values
-    /// exceed a size bound, by coordinates only. Every other unit was
-    /// evaluated; progress covers these units, so rescanning will not retry
+    /// exceed a size bound or are invalid, by coordinates only. A unit with an
+    /// `unusable_…` code was evaluated without the value the code names (see
+    /// [`QuarantinedUnit::code`]). Every other unit was evaluated; progress covers these units, so rescanning will not retry
     /// them. Empty for failed sources.
     pub fn quarantined(&self) -> &[QuarantinedUnit] {
         &self.quarantined

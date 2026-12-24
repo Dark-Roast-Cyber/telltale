@@ -130,6 +130,7 @@ fn long_message_source_batch_retention_failure_is_atomic() {
                 let (records, _) = extract_claude_native_records_with_limits(
                     &source,
                     crate::acquisition::SourceAccess::ByName,
+                    false,
                 )
                 .unwrap();
                 map_canonical_error(

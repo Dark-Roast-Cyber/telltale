@@ -133,7 +133,7 @@ fn oversized_rows_are_quarantined_without_blinding_the_source() {
 /// body cannot hold. That row is quarantined like an oversized one instead of
 /// failing the source.
 #[test]
-fn unrepresentable_tool_names_are_quarantined() {
+fn an_unrepresentable_tool_name_is_left_out_of_its_call() {
     let store = Store::v2();
     store.message(
         "msg_odd",
@@ -156,12 +156,12 @@ fn unrepresentable_tool_names_are_quarantined() {
         panic!("{:?}", batch.quarantined)
     };
     assert_eq!(unit.native_id, "msg_odd");
-    assert_eq!(unit.code, "invalid_body");
+    assert_eq!(unit.code, "unusable_tool_name");
     let ids = shape(&batch)
         .into_iter()
         .map(|(id, ..)| id)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(ids, ["msg_after"].map(str::to_owned).into());
+    assert_eq!(ids, ["msg_after", "msg_odd"].map(str::to_owned).into());
 }
 
 /// A tool input of a type OpenCode does not write is one call's own fault: its

@@ -1,7 +1,9 @@
 //! Envelope record structures and their extraction from JSONL. A known schema
 //! failure is terminal; there is no fallback parser.
 
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{
+    AcquisitionError, Containment, SessionMetadata, first_stated_text, stated_text,
+};
 use serde_json::Value;
 
 use super::EnvelopeAdapter;
@@ -65,6 +67,8 @@ pub(crate) struct EnvelopeRecord {
     pub(crate) tool_calls: Vec<ToolFields>,
     pub(crate) tool: ToolFields,
     pub(crate) contribution_strings: Vec<String>,
+    /// The code of what the record is evaluated without.
+    pub(crate) contained: Option<&'static str>,
     /// The harness wrote this user message.
     pub(crate) injected: Option<InjectedText>,
 }
@@ -97,9 +101,10 @@ pub(crate) fn extract_envelope_records_with_limits(
 
         let selected_envelope = selected_envelope(&value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
-        let ownership = canonical_session_id(&value);
+        let mut containment = Containment::default();
+        let ownership = canonical_session_id(&value, &mut containment);
         let session_id = ownership.as_ref().ok().cloned().flatten();
-        let blocks = content_blocks(&value)
+        let mut blocks: Option<Vec<ContentBlock>> = content_blocks(&value)
             .map(|blocks| {
                 blocks
                     .iter()
@@ -109,8 +114,19 @@ pub(crate) fn extract_envelope_records_with_limits(
             .or_else(|| {
                 selected_envelope.and_then(|envelope| (adapter.message_blocks)(envelope.value))
             });
-        let tool_calls = record_tool_calls(adapter, &value);
-        let tool = record_tool_fields(adapter, &value);
+        let mut tool_calls = record_tool_calls(adapter, &value);
+        let mut tool = record_tool_fields(adapter, &value);
+        // The record's own tool is projected only for a tool record.
+        let own = matches!(
+            discriminator.as_deref(),
+            Some("tool_call" | "tool_result" | "tool")
+        ) && blocks.is_none();
+        contain_tools(
+            &mut containment,
+            &mut blocks,
+            &mut tool_calls,
+            own.then_some(&mut tool),
+        );
         let role = record_role(&value);
         let kind = accounting_kind(
             adapter,
@@ -120,23 +136,25 @@ pub(crate) fn extract_envelope_records_with_limits(
             &tool_calls,
             &tool,
         );
+        let attestation = ownership.and_then(|_| {
+            selected_envelope.map_or_else(
+                || Ok(SessionMetadata::default()),
+                |envelope| {
+                    let mut metadata = session_metadata(envelope.value, &mut containment)?;
+                    if let Some(message) = envelope.value.get("message").filter(|v| v.is_object()) {
+                        metadata.merge(&session_metadata(message, &mut containment)?);
+                    }
+                    Ok(metadata)
+                },
+            )
+        });
+        let mut native_id = message_native_id(&value, discriminator.as_deref());
+        containment.record_id(&mut native_id);
         let native = EnvelopeRecord {
-            attestation: ownership.and_then(|_| {
-                selected_envelope.map_or_else(
-                    || Ok(SessionMetadata::default()),
-                    |envelope| {
-                        let mut metadata = session_metadata(envelope.value)?;
-                        if let Some(message) =
-                            envelope.value.get("message").filter(|v| v.is_object())
-                        {
-                            metadata.merge(&session_metadata(message)?);
-                        }
-                        Ok(metadata)
-                    },
-                )
-            }),
+            attestation,
+            contained: containment.code(),
             source_sequence: source_sequence as u64,
-            native_id: message_native_id(&value, discriminator.as_deref()),
+            native_id,
             kind,
             session_id,
             source_timestamp: selected_envelope
@@ -159,6 +177,28 @@ pub(crate) fn extract_envelope_records_with_limits(
     }
 
     Ok((records, bytes))
+}
+
+/// Leaves out the call ids and tool names projection would emit that no harness
+/// writes. A call or result may lack either.
+fn contain_tools(
+    containment: &mut Containment,
+    blocks: &mut Option<Vec<ContentBlock>>,
+    tool_calls: &mut [ToolFields],
+    tool: Option<&mut ToolFields>,
+) {
+    for block in blocks.iter_mut().flatten() {
+        if let ContentBlock::ToolUse { call_id, name, .. }
+        | ContentBlock::ToolResult { call_id, name, .. } = block
+        {
+            containment.optional_call_id(call_id);
+            containment.optional_tool_name(name);
+        }
+    }
+    for call in tool_calls.iter_mut().chain(tool) {
+        containment.optional_call_id(&mut call.call_id);
+        containment.optional_tool_name(&mut call.name);
+    }
 }
 
 impl EnvelopeRecord {
@@ -345,7 +385,10 @@ fn record_role(value: &Value) -> Option<String> {
     })
 }
 
-fn canonical_session_id(value: &Value) -> Result<Option<String>, AcquisitionError> {
+fn canonical_session_id(
+    value: &Value,
+    containment: &mut Containment,
+) -> Result<Option<String>, AcquisitionError> {
     let Some(selected) = selected_envelope(value) else {
         return Ok(None);
     };
@@ -353,15 +396,18 @@ fn canonical_session_id(value: &Value) -> Result<Option<String>, AcquisitionErro
     if let Some(message) = selected.value.get("message").filter(|v| v.is_object()) {
         envelopes.push(message);
     }
-    session_identity(envelopes.into_iter().flat_map(|envelope| {
+    containment.session(envelopes.into_iter().flat_map(|envelope| {
         ["session_id", "sessionID", "sessionId"]
             .into_iter()
             .filter_map(move |key| envelope.get(key))
     }))
 }
 
-fn session_metadata(value: &Value) -> Result<SessionMetadata, AcquisitionError> {
-    SessionMetadata::from_fields(
+fn session_metadata(
+    value: &Value,
+    containment: &mut Containment,
+) -> Result<SessionMetadata, AcquisitionError> {
+    containment.metadata(
         value,
         &["agent", "agent_nickname"],
         &["model", "model_name", "modelID"],
@@ -398,10 +444,7 @@ fn content_block(adapter: &EnvelopeAdapter, value: &Value) -> ContentBlock {
         },
         Some("tool_use") => ContentBlock::ToolUse {
             call_id: (adapter.call_object_id)(object),
-            name: object
-                .get("name")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
+            name: stated_text(object.get("name")),
             input: object.get("input").cloned(),
             input_present: object.contains_key("input"),
         },
@@ -438,11 +481,7 @@ fn record_tool_calls(adapter: &EnvelopeAdapter, value: &Value) -> Vec<ToolFields
 fn tool_call_fields(adapter: &EnvelopeAdapter, value: &Value) -> ToolFields {
     let arguments = value.get("arguments").or_else(|| value.get("input"));
     ToolFields {
-        name: value
-            .get("name")
-            .or_else(|| value.get("tool_name"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        name: stated_text(value.get("name").or_else(|| value.get("tool_name"))),
         arguments: arguments.cloned(),
         arguments_present: arguments.is_some(),
         call_id: value.as_object().and_then(adapter.call_object_id),
@@ -484,9 +523,7 @@ fn record_tool_fields(adapter: &EnvelopeAdapter, value: &Value) -> ToolFields {
     };
 
     ToolFields {
-        name: selected_string_field(value, "tool_name")
-            .or_else(|| selected_string_field(value, "tool"))
-            .or_else(|| selected_string_field(value, "name")),
+        name: first_selected_string(value, &["tool_name", "tool", "name"]),
         arguments: arguments.cloned(),
         arguments_present: arguments.is_some(),
         call_id: (adapter.record_call_id)(value, discriminator == "tool_result"),
@@ -527,24 +564,18 @@ fn selected_state_field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get("state").and_then(|state| state.get(key))
 }
 
-/// The first of `keys` that the selected envelope holds as a string.
+/// The first text of `keys` in the selected envelope (see [`stated_text`]).
 pub(crate) fn first_selected_string(value: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|key| {
-        selected_field(value, key)
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-    })
+    first_stated_text(
+        keys.iter()
+            .map(|key| stated_text(selected_field(value, key))),
+    )
 }
 
-/// The first of `keys` that `object` holds as a string.
+/// The first text of `keys` in `object` (see [`stated_text`]).
 pub(crate) fn first_string(
     object: &serde_json::Map<String, Value>,
     keys: &[&str],
 ) -> Option<String> {
-    keys.iter().find_map(|key| {
-        object
-            .get(*key)
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-    })
+    first_stated_text(keys.iter().map(|key| stated_text(object.get(*key))))
 }

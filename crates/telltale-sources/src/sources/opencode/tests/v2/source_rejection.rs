@@ -63,22 +63,6 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             "invalid_tool_state",
         ),
         (
-            "no_tool_id",
-            assistant(
-                json!([{"type": "tool", "name": "bash", "state": {"status": "streaming", "input": secret}, "time": {"created": T0}}]),
-                T0,
-            ),
-            "missing_tool_id",
-        ),
-        (
-            "no_tool_name",
-            assistant(
-                json!([{"type": "tool", "id": "call", "state": {"status": "streaming", "input": secret}, "time": {"created": T0}}]),
-                T0,
-            ),
-            "missing_tool_name",
-        ),
-        (
             "content_type",
             json!({"type": "assistant", "content": secret, "time": {"created": T0}}),
             "invalid_assistant_content",
@@ -109,10 +93,11 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
 
     let store = Store::v2();
     store.message("", 1, T0, user(secret, T0));
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "replay_unverifiable"
-    );
+    let batch = store.acquire_default();
+    assert_eq!(batch.quarantined.len(), 1);
+    assert_eq!(batch.quarantined[0].code, "unusable_record_id");
+    assert_eq!(batch.observations.len(), 1);
+    assert!(!format!("{:?}", batch.quarantined).contains(secret));
 
     for (name, statement) in [
         (
@@ -165,10 +150,12 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             [],
         )
         .unwrap();
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "missing_session_id"
-    );
+    // A row of no session is left out by itself: a window of one such row must
+    // not stop every later read.
+    let batch = store.acquire_default();
+    assert!(batch.observations.is_empty());
+    assert_eq!(batch.quarantined.len(), 1);
+    assert_eq!(batch.quarantined[0].code, "missing_session_id");
 
     let store = Store::new(&V2_SCHEMA.replace(
         "`id` text PRIMARY KEY, `session_id`",

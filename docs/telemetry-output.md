@@ -247,7 +247,17 @@ otherwise ambiguous zero-detection result without exposing session content:
   corrupt, truncated or fails its checksum), `compressed_native_cell` (an
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary) or
-  `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
+  `evaluation_capacity_exceeded`, `missing_session_id` (the record states no
+  session, so no event can report it) or `invalid_tool_request` (a call with
+  neither a name nor arguments).
+  A record with a value its harness never writes is listed here too, but it is
+  evaluated without that value. Its `code` names the first one:
+  `unusable_session_id` (the record is reported under `unusable-session-` and a
+  hash of the stated id, apart from every other session), `unusable_call_id`
+  (the call and its result are not linked), `unusable_tool_name`,
+  `unusable_record_id`, or `unusable_session_metadata` (an agent, model or
+  provider). A source of which no record can be read fails instead.
+  These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and

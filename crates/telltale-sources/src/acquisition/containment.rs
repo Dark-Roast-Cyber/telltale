@@ -1,0 +1,268 @@
+//! What acquisition leaves out of one native record because no harness writes
+//! it: an id, a tool name or a session value that is empty, of a wrong type,
+//! too long, or not an identifier. The record keeps everything else and is
+//! evaluated; the caller reports it once, by the code noted here. A hook journal
+//! contains nothing: there such a value fails as it always did, so the hooks
+//! runtime judges the call.
+
+use serde_json::Value;
+use telltale_schema::event::evidence_hash;
+use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES, ToolObservation};
+
+use super::accounting::{AttestedValue, SessionMetadata, session_identity};
+use super::{AcquisitionError, CanonicalError};
+
+/// The session id a record states is no identifier; the record is evaluated
+/// under [`session_marker`].
+pub(crate) const UNUSABLE_SESSION_ID: &str = "unusable_session_id";
+/// The record states no session, so nothing in it can be reported.
+pub(crate) const MISSING_SESSION_ID: &str = "missing_session_id";
+/// A call with neither a tool name nor arguments.
+pub(crate) const INVALID_TOOL_REQUEST: &str = "invalid_tool_request";
+/// A call or result has no usable call id: it is linked to nothing.
+pub(crate) const UNUSABLE_CALL_ID: &str = "unusable_call_id";
+/// A call has no usable tool name: it is evaluated without one.
+pub(crate) const UNUSABLE_TOOL_NAME: &str = "unusable_tool_name";
+/// The record's own id is no identifier; its position locates it instead.
+pub(crate) const UNUSABLE_RECORD_ID: &str = "unusable_record_id";
+/// An agent, model or provider value was left out.
+pub(crate) const UNUSABLE_SESSION_METADATA: &str = "unusable_session_metadata";
+
+/// Collects what is left out of one record. The first code noted is the one
+/// reported, so a record counts once.
+#[derive(Debug, Default)]
+pub(crate) struct Containment {
+    strict: bool,
+    code: Option<&'static str>,
+}
+
+impl Containment {
+    /// `strict` contains nothing, as a hook journal is read.
+    pub(crate) fn new(strict: bool) -> Self {
+        Self { strict, code: None }
+    }
+
+    /// The code the record is reported under, if anything was left out.
+    pub(crate) fn code(&self) -> Option<&'static str> {
+        self.code
+    }
+
+    fn note(&mut self, code: &'static str) {
+        self.code.get_or_insert(code);
+    }
+
+    /// The session the given ownership locations name. An id that cannot be
+    /// one is left out beside a usable one, and replaced by its marker
+    /// otherwise. Two usable ids that differ are a conflict.
+    pub(crate) fn session<'a>(
+        &mut self,
+        candidates: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<Option<String>, AcquisitionError> {
+        if self.strict {
+            return session_identity(candidates);
+        }
+        let mut selected = None;
+        let mut marker = None;
+        for value in candidates {
+            match stated_session(value) {
+                Some((id, true)) => match &selected {
+                    Some(previous) if *previous != id => {
+                        return Err(AcquisitionError::ConflictingSessionOwnership);
+                    }
+                    _ => selected = Some(id),
+                },
+                Some((id, false)) => {
+                    self.note(UNUSABLE_SESSION_ID);
+                    marker.get_or_insert(id);
+                }
+                None => {}
+            }
+        }
+        Ok(selected.or(marker))
+    }
+
+    /// The record belongs to a session whose id was replaced by its marker.
+    pub(crate) fn unusable_session(&mut self) {
+        self.note(UNUSABLE_SESSION_ID);
+    }
+
+    /// The agent, model and provider under the given keys, without the values
+    /// that cannot be one.
+    pub(crate) fn metadata(
+        &mut self,
+        value: &Value,
+        agent: &[&str],
+        model: &[&str],
+        provider: &[&str],
+    ) -> Result<SessionMetadata, AcquisitionError> {
+        let mut metadata = SessionMetadata::default();
+        for (field, keys) in [
+            (&mut metadata.agent, agent),
+            (&mut metadata.model, model),
+            (&mut metadata.provider, provider),
+        ] {
+            for value in keys.iter().filter_map(|key| value.get(key)) {
+                self.attest(field, value)?;
+            }
+        }
+        Ok(metadata)
+    }
+
+    fn attest(&mut self, field: &mut AttestedValue, value: &Value) -> Result<(), AcquisitionError> {
+        match field.observe(value) {
+            Err(_) if !self.strict => {
+                self.note(UNUSABLE_SESSION_METADATA);
+                Ok(())
+            }
+            observed => observed,
+        }
+    }
+
+    /// An object that should hold session metadata holds something else.
+    pub(crate) fn malformed_metadata(&mut self) -> Result<(), AcquisitionError> {
+        if self.strict {
+            return Err(AcquisitionError::InvalidAttestation);
+        }
+        self.note(UNUSABLE_SESSION_METADATA);
+        Ok(())
+    }
+
+    /// The id of a call or result that its format always writes.
+    pub(crate) fn call_id(&mut self, id: &mut Option<String>) {
+        self.required(id, is_identifier, UNUSABLE_CALL_ID);
+    }
+
+    /// The id of a call or result that a record may lack.
+    pub(crate) fn optional_call_id(&mut self, id: &mut Option<String>) {
+        self.optional(id, is_identifier, UNUSABLE_CALL_ID);
+    }
+
+    /// The tool name of a call that its format always writes.
+    pub(crate) fn tool_name(&mut self, name: &mut Option<String>) {
+        self.required(name, is_tool_name, UNUSABLE_TOOL_NAME);
+    }
+
+    /// A tool name that a record may lack.
+    pub(crate) fn optional_tool_name(&mut self, name: &mut Option<String>) {
+        self.optional(name, is_tool_name, UNUSABLE_TOOL_NAME);
+    }
+
+    /// The id of a record, which it may lack.
+    pub(crate) fn record_id(&mut self, id: &mut Option<String>) {
+        self.optional(id, is_identifier, UNUSABLE_RECORD_ID);
+    }
+
+    /// The id of a record that its format always writes.
+    pub(crate) fn required_record_id(&mut self, id: &mut Option<String>) {
+        self.required(id, is_identifier, UNUSABLE_RECORD_ID);
+    }
+
+    fn required(
+        &mut self,
+        value: &mut Option<String>,
+        usable: fn(&str) -> bool,
+        code: &'static str,
+    ) {
+        if !self.strict && !value.as_deref().is_some_and(usable) {
+            *value = None;
+            self.note(code);
+        }
+    }
+
+    fn optional(
+        &mut self,
+        value: &mut Option<String>,
+        usable: fn(&str) -> bool,
+        code: &'static str,
+    ) {
+        if value.is_some() {
+            self.required(value, usable, code);
+        }
+    }
+}
+
+/// The session `value` states, and whether it is usable as stated. Nothing is
+/// stated by a missing, null or blank value: no session is guessed for it.
+pub(crate) fn stated_session(value: &Value) -> Option<(String, bool)> {
+    match value {
+        Value::Null => None,
+        Value::String(id) if id.trim().is_empty() => None,
+        Value::String(id) if is_session_id(id) => Some((id.clone(), true)),
+        _ => Some((session_marker(value), false)),
+    }
+}
+
+/// Starts the id of every session whose stated id was no identifier. A stated
+/// id of this form is replaced as well, so none can join such a session.
+const SESSION_MARKER_PREFIX: &str = "unusable-session-";
+
+/// Stands for a session id that is no identifier: a one-way hash of what the
+/// record states. Records that state the same value stay one session, and no
+/// other id is replaced by it.
+fn session_marker(value: &Value) -> String {
+    let digest = evidence_hash(&format!("unusable-session-id:v1\0{value}"));
+    format!("{SESSION_MARKER_PREFIX}{digest}")
+}
+
+/// Whether `id` stands for a session id that was no identifier.
+pub(crate) fn is_session_marker(id: &str) -> bool {
+    id.starts_with(SESSION_MARKER_PREFIX)
+}
+
+/// The text of a field that may be absent. A value of another type is not
+/// absent: it is read as an empty text, which nothing accepts.
+pub(crate) fn stated_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => Some(String::new()),
+    }
+}
+
+/// The first nonempty text, or an empty one when only such are stated.
+pub(crate) fn first_stated_text(texts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let mut empty = None;
+    for text in texts.into_iter().flatten() {
+        if !text.is_empty() {
+            return Some(text);
+        }
+        empty = Some(text);
+    }
+    empty
+}
+
+fn is_session_id(id: &str) -> bool {
+    is_identifier(id) && !id.chars().any(char::is_control) && !is_session_marker(id)
+}
+
+fn is_identifier(id: &str) -> bool {
+    id.len() <= LOCAL_MAX_STRING_BYTES
+        && !id.trim().is_empty()
+        && CorrelationId::source_reported(id)
+            .is_ok_and(|id| id.value().len() <= LOCAL_MAX_STRING_BYTES)
+}
+
+fn is_tool_name(name: &str) -> bool {
+    name.len() <= LOCAL_MAX_STRING_BYTES
+        && !name.trim().is_empty()
+        && ToolObservation::new().with_name(name).is_ok_and(|tool| {
+            tool.name()
+                .is_some_and(|name| name.len() <= LOCAL_MAX_STRING_BYTES)
+        })
+}
+
+/// The code of a failure that leaves out its whole record, but no other: it
+/// states no session, or it holds a call of which nothing is left to evaluate.
+pub(super) fn excluding_code(error: &CanonicalError) -> Option<&'static str> {
+    match error {
+        CanonicalError::Mapping { code, .. } => [MISSING_SESSION_ID, INVALID_TOOL_REQUEST]
+            .into_iter()
+            .find(|known| known == code),
+        CanonicalError::Observation(error) => {
+            (error.code() == "replay_unverifiable").then_some(MISSING_SESSION_ID)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

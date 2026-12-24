@@ -253,14 +253,22 @@ fn codex_auxiliary_preserves_metadata_and_session_validation() {
         path: directory.path().join("synthetic.jsonl"),
     };
     // Bookkeeping payloads are opaque: a token usage record's payload names
-    // the root session, not this thread. Their envelope is still validated.
+    // the root session, not this thread. A session or metadata value of their
+    // envelope that cannot be one is left out and the record is counted;
+    // two sessions in one record still fail.
+    let contained = |value: &serde_json::Value, code: &str| {
+        std::fs::write(&source.path, value.to_string()).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        let codes: Vec<_> = batch.quarantined.iter().map(|unit| unit.code).collect();
+        assert_eq!(codes, [code], "{value}");
+        assert!(batch.observations.is_empty(), "{value}");
+    };
     let (opaque, auxiliaries): (Vec<_>, Vec<_>) = codex_auxiliary_records()
         .into_iter()
         .partition(|v| matches!(v["type"].as_str(), Some("token_usage_record" | "compacted")));
     for mut value in opaque {
         value["session_id"] = json!(42);
-        std::fs::write(&source.path, value.to_string()).unwrap();
-        assert!(acquire_source(&source, options()).is_err(), "{value}");
+        contained(&value, "unusable_session_id");
     }
     for auxiliary in auxiliaries {
         for invalid in [
@@ -277,6 +285,10 @@ fn codex_auxiliary_preserves_metadata_and_session_validation() {
                 if let Some(invalid_field) = invalid.get(field) {
                     value["payload"][field] = invalid_field.clone();
                 }
+            }
+            if invalid.get("payload_session_id").is_none() {
+                contained(&value, "unusable_session_metadata");
+                continue;
             }
             std::fs::write(&source.path, value.to_string()).unwrap();
             assert!(acquire_source(&source, options()).is_err(), "{value}");

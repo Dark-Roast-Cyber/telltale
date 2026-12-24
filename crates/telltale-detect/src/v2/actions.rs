@@ -3260,11 +3260,9 @@ pub(crate) fn evaluate_with_tokens(
                 .map_err(|_| ProcessingError::Evaluation)?
                 .with_semantic_identity(&semantic_identity)
                 .map_err(|_| ProcessingError::Evaluation)?;
-            if let Some(session) = observation.session_id() {
-                metadata = metadata
-                    .with_session_id(session.value())
-                    .map_err(|_| ProcessingError::Evaluation)?;
-            }
+            metadata = metadata
+                .with_session_of(observation)
+                .map_err(|_| ProcessingError::Evaluation)?;
             let support = correlation_support
                 .get(id)
                 .cloned()

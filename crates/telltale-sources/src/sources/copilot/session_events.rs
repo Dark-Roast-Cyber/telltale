@@ -17,8 +17,8 @@ use telltale_schema::record::RecordKind;
 
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
-    AccountingBuilder, AcquisitionError, CanonicalCollector, QuarantinedUnit, SessionMetadata,
-    account_activity, map_observation_error, session_identity,
+    AccountingBuilder, AcquisitionError, CanonicalCollector, Containment, QuarantinedUnit,
+    SessionMetadata, account_activity, map_observation_error, stated_session,
 };
 use crate::tool_operation::{
     ResultText, ValueBound, ValueBounds, build_fitted, declare, with_source_arguments,
@@ -53,15 +53,17 @@ pub(crate) fn project(
     {
         return Err(AcquisitionError::UnsupportedSourceSchema);
     }
-    let session = session_identity(header["data"].get("sessionId"))?
+    let mut owner = Containment::default();
+    let session = owner
+        .session(header["data"].get("sessionId"))?
         .ok_or(AcquisitionError::InvalidAttestation)?;
     let session = CorrelationId::source_reported(session)
         .map_err(|_| AcquisitionError::InvalidAttestation)?;
     // Check ownership before interpreting any evidence from the file.
     for event in &events[1..] {
         if text(event, "type") == Some("session.start")
-            || session_identity(event["data"].get("sessionId"))?
-                .is_some_and(|id| id != session.value())
+            || stated_session(&event["data"]["sessionId"])
+                .is_some_and(|(id, usable)| usable && id != session.value())
         {
             return Err(AcquisitionError::ConflictingSessionOwnership);
         }
@@ -95,9 +97,17 @@ pub(crate) fn project(
             timestamp: text(event, "timestamp"),
             quarantined,
         };
+        let mut containment = Containment::default();
+        // An event that states another session, though not a usable one, has no
+        // certain place in this one.
+        let foreign = index > 0
+            && stated_session(&data["sessionId"]).is_some_and(|(id, _)| id != session.value());
+        if foreign || owner.code().is_some() {
+            containment.unusable_session();
+        }
         let metadata = match kind {
             "session.start" | "session.resume" if !child_agent => {
-                SessionMetadata::from_fields(data, &[], &["selectedModel"], &[])
+                containment.metadata(data, &[], &["selectedModel"], &[])
             }
             _ => Ok(SessionMetadata::default()),
         };
@@ -116,7 +126,10 @@ pub(crate) fn project(
 
         // Bookkeeping can be large, and can contain prompts or tool declarations.
         // It is counted but never interpreted as user, assistant, or tool evidence.
-        if is_bookkeeping(kind) {
+        if is_bookkeeping(kind) || foreign {
+            if let Some(code) = containment.code() {
+                unit.quarantine(code, None);
+            }
             continue;
         }
         if CorrelationId::source_reported(id).is_err() || !event_ids.insert(id) || !data.is_object()
@@ -133,6 +146,9 @@ pub(crate) fn project(
         if non_user_origin {
             unit.quarantine("unsupported_copilot_user_origin", None);
             continue;
+        }
+        if let Some(code) = containment.code() {
+            unit.quarantine(code, None);
         }
         match kind {
             "user.message" | "assistant.message" => {
@@ -155,12 +171,14 @@ pub(crate) fn project(
                     unit.quarantine("invalid_copilot_tool_request", None);
                 }
                 for (index, request) in requests.into_iter().flatten().enumerate() {
-                    let Some(call_id) = text(request, "toolCallId") else {
-                        unit.quarantine("invalid_copilot_tool_request", None);
-                        continue;
-                    };
+                    let mut containment = Containment::default();
+                    let mut usable = text(request, "toolCallId").map(ToOwned::to_owned);
+                    containment.call_id(&mut usable);
+                    // A request without a usable ID is evaluated, and no result
+                    // is joined to it.
+                    let call_id = text(request, "toolCallId").filter(|_| usable.is_some());
                     // Never join a result to either of two requests with the same ID.
-                    if calls.insert(call_id, None).is_some() {
+                    if call_id.is_some_and(|id| calls.insert(id, None).is_some()) {
                         unit.quarantine("duplicate_copilot_tool_call", None);
                         continue;
                     }
@@ -168,6 +186,12 @@ pub(crate) fn project(
                         unit.quarantine("invalid_copilot_tool_request", None);
                         continue;
                     };
+                    if call.reported_name.is_none() {
+                        containment.tool_name(&mut None);
+                    }
+                    if let Some(code) = containment.code() {
+                        unit.quarantine(code, None);
+                    }
                     let arguments = request.get("arguments").filter(|value| !value.is_null());
                     let projection = unit.request(call_id, &call, arguments, index as u32 + 1);
                     if let Ok(observation) = &projection {
@@ -200,7 +224,9 @@ pub(crate) fn project(
                             timestamp,
                             &operands,
                         )?;
-                        calls.insert(call_id, Some(call));
+                        if let Some(call_id) = call_id {
+                            calls.insert(call_id, Some(call));
+                        }
                     }
                     unit.retain(projection, &mut observations)?;
                 }
@@ -208,7 +234,9 @@ pub(crate) fn project(
             "tool.execution_start" => {
                 let pending = text(data, "toolCallId").and_then(|id| calls.get_mut(id));
                 match pending {
-                    Some(Some(call)) if text(data, "toolName") == Some(call.reported_name) => {}
+                    Some(Some(call))
+                        if call.reported_name.is_none()
+                            || text(data, "toolName") == call.reported_name => {}
                     Some(slot) => {
                         *slot = None;
                         unit.quarantine("unlinked_copilot_tool_start", None);
@@ -279,15 +307,18 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
 }
 
+/// A tool request. One without a usable name has neither.
 struct Call<'a> {
-    reported_name: &'a str,
-    name: String,
+    reported_name: Option<&'a str>,
+    name: Option<String>,
 }
 
 impl<'a> Call<'a> {
     fn from_request(value: &'a Value) -> Option<Self> {
-        let reported_name = text(value, "name")?;
-        if reported_name.trim().is_empty()
+        let mut usable = text(value, "name").map(ToOwned::to_owned);
+        Containment::default().tool_name(&mut usable);
+        let reported_name = text(value, "name").filter(|_| usable.is_some());
+        if reported_name.is_none() && value["arguments"].is_null()
             || value
                 .get("type")
                 .is_some_and(|kind| !matches!(kind.as_str(), Some("function" | "custom")))
@@ -299,13 +330,13 @@ impl<'a> Call<'a> {
             return None;
         }
         let name = match (value.get("mcpServerName"), value.get("mcpToolName")) {
-            (None, None) => reported_name.to_owned(),
+            (None, None) => usable,
             (Some(server), Some(tool)) => {
                 let (server, tool) = (server.as_str()?, tool.as_str()?);
                 if server.trim().is_empty() || tool.trim().is_empty() {
                     return None;
                 }
-                format!("mcp__{server}__{tool}")
+                Some(format!("mcp__{server}__{tool}"))
             }
             _ => return None,
         };
@@ -315,8 +346,15 @@ impl<'a> Call<'a> {
         })
     }
 
+    fn tool(&self) -> Result<ToolObservation, ObservationError> {
+        match &self.name {
+            Some(name) => ToolObservation::new().with_name(name),
+            None => Ok(ToolObservation::new()),
+        }
+    }
+
     fn name_metadata(&self) -> Result<FactMetadata, ObservationError> {
-        if self.name == self.reported_name {
+        if self.name.as_deref() == self.reported_name {
             FactMetadata::reported()
         } else {
             FactMetadata::parsed()
@@ -390,16 +428,20 @@ impl Unit<'_> {
 
     fn request(
         &self,
-        id: &str,
+        id: Option<&str>,
         call: &Call<'_>,
         arguments: Option<&Value>,
         child: u32,
     ) -> Result<CanonicalObservationV2, ObservationError> {
-        let correlation = CorrelationIds::new().with_call_id(CorrelationId::source_reported(id)?);
+        let correlation = id
+            .map(CorrelationId::source_reported)
+            .transpose()?
+            .map(|id| CorrelationIds::new().with_call_id(id));
         build_fitted(ValueBounds::Replace, ValueBound::of, |bounds| {
-            let mut tool = ToolObservation::new().with_name(&call.name)?;
+            let mut tool = call.tool()?;
             if let Some(arguments) = arguments {
-                tool = with_source_arguments(TOOLS, Some(&call.name), tool, arguments, bounds)?;
+                let name = call.name.as_deref();
+                tool = with_source_arguments(TOOLS, name, tool, arguments, bounds)?;
             }
             let tool = declare(TOOLS, tool);
             let operation = tool.operation();
@@ -411,14 +453,17 @@ impl Unit<'_> {
                         .or_else(|| op.written_paths().first())
                 })
                 .cloned();
-            let mut builder = self
-                .builder(
-                    ObservationBody::Tool(tool),
-                    ObservationStage::ToolRequested,
-                    child,
-                )?
-                .correlation(correlation.clone())
-                .fact_metadata("tool.name", call.name_metadata()?);
+            let mut builder = self.builder(
+                ObservationBody::Tool(tool),
+                ObservationStage::ToolRequested,
+                child,
+            )?;
+            if let Some(correlation) = &correlation {
+                builder = builder.correlation(correlation.clone());
+            }
+            if call.name.is_some() {
+                builder = builder.fact_metadata("tool.name", call.name_metadata()?);
+            }
             if arguments.is_some() {
                 builder = builder.fact_metadata("tool.arguments", FactMetadata::reported()?);
             }
@@ -452,8 +497,8 @@ impl Unit<'_> {
             ToolStatus::Failed
         };
         build_fitted(ValueBounds::Replace, ValueBound::of, |bounds| {
-            let mut tool = ToolObservation::new()
-                .with_name(&call.name)?
+            let mut tool = call
+                .tool()?
                 .with_is_error(!success)
                 .with_reported_status(status);
             if let Some(result) = result {
@@ -466,12 +511,14 @@ impl Unit<'_> {
                     0,
                 )?
                 .correlation(correlation.clone())
-                .fact_metadata(
-                    "tool.name",
-                    FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
-                )
                 .fact_metadata("tool.is_error", FactMetadata::parsed()?)
                 .fact_metadata("tool.reported_status", FactMetadata::parsed()?);
+            if call.name.is_some() {
+                builder = builder.fact_metadata(
+                    "tool.name",
+                    FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
+                );
+            }
             if result.is_some() {
                 builder = builder.fact_metadata("tool.result", FactMetadata::reported()?);
             }

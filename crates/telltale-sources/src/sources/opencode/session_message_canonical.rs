@@ -28,7 +28,9 @@ use super::session_message::{
     OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
     SHELL_TOOL_NAME,
 };
+use crate::acquisition::containment::{INVALID_TOOL_REQUEST, MISSING_SESSION_ID};
 use crate::acquisition::{CanonicalError, mapping};
+use crate::sources::tool_correlation;
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
@@ -70,22 +72,21 @@ impl<'a> SessionMessageProjector<'a> {
         &mut self,
         record: &'a OpenCodeSessionMessageRecord,
     ) -> Result<RowProjection, CanonicalError> {
-        let id = require_source_id(record.source_id.as_deref())?;
-        if !self.identities.insert(id) {
+        let id = record.source_id.as_deref();
+        if id.is_some_and(|id| !self.identities.insert(id)) {
             return Err(mapping(
                 "ambiguous_source_identity",
                 "OpenCode session message identity is not unique",
             ));
         }
+        // No event can report a row of no session, and none is guessed.
+        let Some(session) = record.session_id.as_deref() else {
+            return Ok(RowProjection::Quarantined(MISSING_SESSION_ID, None));
+        };
         let context = Context {
             record,
             id,
-            session: record.session_id.as_deref().ok_or_else(|| {
-                mapping(
-                    "missing_session_id",
-                    "OpenCode session message has no source session",
-                )
-            })?,
+            session,
             observed_at: self.observed_at,
         };
         let mut observations = Vec::new();
@@ -99,7 +100,7 @@ impl<'a> SessionMessageProjector<'a> {
             }
             // One call's input is a value of this row, not the store's format.
             Err(CanonicalError::Mapping {
-                code: code @ INVALID_TOOL_INPUT,
+                code: code @ (INVALID_TOOL_INPUT | INVALID_TOOL_REQUEST),
                 ..
             }) => {
                 rejected.get_or_insert((code, None));
@@ -174,7 +175,7 @@ fn is_row_value_failure(error: &ObservationError) -> bool {
 
 struct Context<'a> {
     record: &'a OpenCodeSessionMessageRecord,
-    id: &'a str,
+    id: Option<&'a str>,
     session: &'a str,
     observed_at: &'a ObservedAt,
 }
@@ -221,14 +222,7 @@ impl Context<'_> {
         child: u32,
         observations: &mut Vec<CanonicalObservationV2>,
     ) -> Result<(), CanonicalError> {
-        let call_id = tool
-            .id
-            .as_deref()
-            .ok_or_else(|| mapping("missing_tool_id", "OpenCode tool entry has no source id"))?;
-        let name = tool
-            .name
-            .as_deref()
-            .ok_or_else(|| mapping("missing_tool_name", "OpenCode tool entry has no name"))?;
+        let name = tool.name.as_deref();
         if tool.malformed {
             return Err(mapping(
                 "invalid_tool_state",
@@ -245,6 +239,12 @@ impl Context<'_> {
             return Err(mapping(
                 INVALID_TOOL_INPUT,
                 "OpenCode tool entry input has a type its status does not allow",
+            ));
+        }
+        if name.is_none() && tool.input.is_none() {
+            return Err(mapping(
+                INVALID_TOOL_REQUEST,
+                "OpenCode tool entry has no name or input",
             ));
         }
         let mut stages = vec![(ObservationStage::ToolRequested, tool.created.as_deref())];
@@ -273,10 +273,14 @@ impl Context<'_> {
                 ValueBounds::Replace,
                 CanonicalError::value_bound,
                 |bounds| {
-                    let mut body = ToolObservation::new().with_name(name)?;
-                    let mut metadata = vec![("tool.name", FactProvenance::Reported)];
+                    let mut body = ToolObservation::new();
+                    let mut metadata = Vec::new();
+                    if let Some(name) = name {
+                        body = body.with_name(name)?;
+                        metadata.push(("tool.name", FactProvenance::Reported));
+                    }
                     if let Some(input) = &tool.input {
-                        body = arguments(body, Some(name), input, bounds)?;
+                        body = arguments(body, name, input, bounds)?;
                         metadata.push(("tool.arguments", FactProvenance::Reported));
                     }
                     if outcome && let Some(result) = &tool.result {
@@ -328,7 +332,7 @@ impl Context<'_> {
                         )?;
                         // v2 file tools name the file `path`; other tools' `path` is a
                         // search root or working directory, not the resource acted on.
-                        if V2_FILE_TOOLS.contains(&name)
+                        if name.is_some_and(|name| V2_FILE_TOOLS.contains(&name))
                             && !replaced.contains(&"path")
                             && let Some(Value::String(path)) = input.get("path")
                         {
@@ -380,10 +384,9 @@ impl Context<'_> {
                             .facet("tool.signal", SemanticFacet::new(JsonValue::string(signal)))?
                             .fact_metadata("tool.signal", FactMetadata::reported()?);
                     }
-                    builder = builder.correlation(
-                        CorrelationIds::new()
-                            .with_call_id(CorrelationId::source_reported(call_id)?),
-                    );
+                    if let Some(correlation) = tool_correlation(tool.id.as_deref())? {
+                        builder = builder.correlation(correlation);
+                    }
                     Ok(builder.build()?)
                 },
             )?;
@@ -510,14 +513,17 @@ impl Context<'_> {
         occurred_at: Option<&str>,
         tool_execution: CapabilityAvailability,
     ) -> Result<ObservationBuilder, CanonicalError> {
-        let source = SourceProvenance::new(
+        let mut source = SourceProvenance::new(
             IngestionMode::SessionStore,
             NativeSource::OPENCODE_SQLITE.adapter_type(),
             NativeSource::OPENCODE_SQLITE.source_id(),
             Fidelity::PartialStructured,
         )?
-        .with_source_sequence(self.record.seq)
-        .with_native_id(self.id)?;
+        .with_source_sequence(self.record.seq);
+        source = match self.id {
+            Some(id) => source.with_native_id(id)?,
+            None => source.with_identity_source_sequence(self.session, self.record.seq)?,
+        };
         let mut builder =
             CanonicalObservationV2::builder(body, stage, self.observed_at.clone(), source)
                 .sequence(self.record.seq)
@@ -590,13 +596,4 @@ fn with_argument_facets(
             .fact_metadata("resource.path", FactMetadata::parsed()?);
     }
     Ok(builder)
-}
-
-fn require_source_id(value: Option<&str>) -> Result<&str, CanonicalError> {
-    value.ok_or_else(|| {
-        mapping(
-            "replay_unverifiable",
-            "OpenCode source identity is unavailable",
-        )
-    })
 }

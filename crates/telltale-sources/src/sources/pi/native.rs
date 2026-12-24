@@ -9,7 +9,9 @@
 use serde_json::Value;
 
 use crate::acquisition::transcript::InjectedText;
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{
+    AcquisitionError, Containment, SessionMetadata, is_session_marker, stated_session, stated_text,
+};
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
@@ -81,6 +83,8 @@ pub(crate) struct PiNativeRecord {
     pub(crate) source_sequence: u64,
     /// The entry's own `id`; the header's is the session ID.
     pub(crate) native_id: Option<String>,
+    /// The code of what the entry is evaluated without.
+    pub(crate) contained: Option<&'static str>,
     pub(crate) session_id: Option<String>,
     pub(crate) timestamp: Option<String>,
     /// The entry `type`.
@@ -128,7 +132,8 @@ pub(crate) fn pi_native_records(
     }
 
     let owner = owner.map(|owner| Value::String(owner.to_owned()));
-    let ownership = session_identity(
+    let mut headers = Containment::default();
+    let ownership = headers.session(
         owner.iter().chain(
             values
                 .iter()
@@ -137,10 +142,15 @@ pub(crate) fn pi_native_records(
         ),
     );
     let session_id = ownership.as_ref().ok().cloned().flatten();
+    let marked = headers.code().is_some() && session_id.as_deref().is_some_and(is_session_marker);
 
     let mut records = Vec::with_capacity(values.len());
     for (index, value) in values.into_iter().enumerate() {
         let source_sequence = first_sequence + index as u64;
+        let mut containment = Containment::default();
+        if marked {
+            containment.unusable_session();
+        }
         let discriminator = value.get("type").and_then(Value::as_str);
         let message = (discriminator == Some("message"))
             .then(|| value.get("message"))
@@ -167,16 +177,26 @@ pub(crate) fn pi_native_records(
                 detail: "Pi content block must be an object with a string type",
             });
         }
-        let blocks =
+        let mut blocks =
             source_blocks.map(|blocks| blocks.iter().map(content_block).collect::<Vec<_>>());
+        for block in blocks.iter_mut().flatten() {
+            if let PiContentBlock::ToolCall { id, name, .. } = block {
+                containment.optional_call_id(id);
+                containment.optional_tool_name(name);
+            }
+        }
         let message_content = conversational
             .then(|| message.and_then(|message| message.get("content")))
             .flatten()
             .filter(|content| content.is_string())
             .cloned();
-        let tool_result = message
+        let mut tool_result = message
             .filter(|_| role == Some("toolResult"))
             .map(tool_result);
+        if let Some(result) = &mut tool_result {
+            containment.optional_call_id(&mut result.call_id);
+            containment.optional_tool_name(&mut result.name);
+        }
         let bash = message
             .filter(|_| role == Some("bashExecution"))
             .map(bash_execution);
@@ -195,15 +215,29 @@ pub(crate) fn pi_native_records(
             contribution_strings.push(command.clone());
         }
 
+        let mut native_id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        if discriminator == Some("session") {
+            // The header's id is the session's; a bad one beside a good owner
+            // is its own.
+            if value
+                .get("id")
+                .and_then(stated_session)
+                .is_some_and(|(_, usable)| !usable)
+            {
+                containment.unusable_session();
+            }
+        } else {
+            containment.record_id(&mut native_id);
+        }
         let native = PiNativeRecord {
             attestation: ownership
                 .clone()
-                .and_then(|_| attestation(discriminator, &value, message)),
+                .and_then(|_| attestation(discriminator, &value, message, &mut containment)),
             source_sequence,
-            native_id: value
-                .get("id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
+            native_id,
             session_id: session_id.clone(),
             timestamp: value
                 .get("timestamp")
@@ -217,6 +251,7 @@ pub(crate) fn pi_native_records(
             bash,
             contribution_strings,
             injected: None,
+            contained: containment.code(),
         };
         records.push(native);
     }
@@ -274,14 +309,13 @@ fn attestation(
     discriminator: Option<&str>,
     value: &Value,
     message: Option<&Value>,
+    containment: &mut Containment,
 ) -> Result<SessionMetadata, AcquisitionError> {
     match discriminator {
-        Some("model_change") => {
-            SessionMetadata::from_fields(value, &[], &["modelId"], &["provider"])
-        }
+        Some("model_change") => containment.metadata(value, &[], &["modelId"], &["provider"]),
         Some("message") => match message {
             Some(message) if message.get("role").and_then(Value::as_str) == Some("assistant") => {
-                SessionMetadata::from_fields(message, &[], &["model"], &["provider"])
+                containment.metadata(message, &[], &["model"], &["provider"])
             }
             _ => Ok(SessionMetadata::default()),
         },
@@ -304,8 +338,8 @@ fn content_block(value: &Value) -> PiContentBlock {
             text: string("text"),
         },
         Some("toolCall") => PiContentBlock::ToolCall {
-            id: string("id"),
-            name: string("name"),
+            id: stated_text(object.get("id")),
+            name: stated_text(object.get("name")),
             arguments: object.get("arguments").cloned(),
             namespace: string("namespace"),
         },
@@ -317,14 +351,8 @@ fn content_block(value: &Value) -> PiContentBlock {
 fn tool_result(message: &Value) -> PiToolResult {
     let is_error = message.get("isError");
     PiToolResult {
-        call_id: message
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        name: message
-            .get("toolName")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        call_id: stated_text(message.get("toolCallId")),
+        name: stated_text(message.get("toolName")),
         content: message.get("content").cloned(),
         is_error: is_error.and_then(Value::as_bool),
         is_error_present: is_error.is_some(),

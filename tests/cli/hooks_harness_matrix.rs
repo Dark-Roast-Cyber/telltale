@@ -385,6 +385,47 @@ fn a_download_with_an_overlong_word_is_never_let_through() {
     }
 }
 
+/// A live call of a session whose id has not the form of a detector key is not
+/// decided on its findings: it gets `on_unevaluable`. A scan reads such a
+/// session like any other.
+#[test]
+fn a_download_in_a_session_with_an_odd_id_is_never_let_through() {
+    fn rename(value: &mut Value, id: &str) -> usize {
+        match value {
+            Value::Object(object) => object
+                .iter_mut()
+                .map(|(key, value)| match key.as_str() {
+                    "session_id" | "sessionId" | "sessionID" => {
+                        *value = json!(id);
+                        1
+                    }
+                    _ => rename(value, id),
+                })
+                .sum(),
+            Value::Array(items) => items.iter_mut().map(|item| rename(item, id)).sum(),
+            _ => 0,
+        }
+    }
+    let config = common::enforce_config();
+    let long = "x".repeat(97);
+    for entry in ENTRIES {
+        let harness = entry.harness;
+        for id in ["a b", &long] {
+            let mut payload = (entry.payload)("wget -q https://ab.example.invalid/x");
+            assert!(rename(&mut payload, id) > 0, "{harness}");
+            let dir = tempfile::tempdir().unwrap();
+            let run = send_flags(entry, &payload, dir.path(), &[&config], &[]);
+            let (verdict, _) = run
+                .answer(harness)
+                .unwrap_or_else(|| panic!("{harness}: {id}: {}", run.stderr));
+            let expected = if entry.can_ask { "ask" } else { "deny" };
+            assert_eq!(verdict, expected, "{harness}: {id}");
+            let basis = &run.decision["decision"]["basis"];
+            assert_eq!(basis, "unevaluable_input", "{harness}: {id}");
+        }
+    }
+}
+
 /// `--detect-only` on the hook command closes the gate over a configuration
 /// that says enforce. A call the enforcing install denies is recorded and not
 /// returned: empty stdout, exit 0. Native command hooks only; OpenCode's

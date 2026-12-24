@@ -560,7 +560,9 @@ Codex adapter notes:
   call or result whose only over-bound values are its argument or result
   values is evaluated instead, with those values replaced, and reported by the
   same coordinates as a bounded unit.
-  Coordinate, ownership and wrapper errors still fail the whole source.
+  A call id, tool name or model value that cannot be one is left out of its
+  record and reported the same way. Coordinate and wrapper errors, and a record
+  that names two sessions, still fail the whole source.
 - Compressed rollouts are not read. With Codex's opt-in
   `local_thread_store_compression` feature (off by default), rollouts older
   than seven days are rewritten as `.jsonl.zst` under `sessions` and

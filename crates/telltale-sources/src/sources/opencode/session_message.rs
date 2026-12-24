@@ -18,9 +18,7 @@ use super::native::{
     OpenCodeSqliteReadOptions, SQLITE_CELL_BYTES, SqliteAdmission, part_read_error,
     source_time_field, sqlite_table_exists, stream_sqlite_rows,
 };
-use crate::acquisition::{
-    AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
-};
+use crate::acquisition::{AcquisitionError, Containment, SessionMetadata, TranscriptOrderBudget};
 use crate::source_read::{SourceReadError, collect_string_values, limit_error};
 use crate::sources::sqlite_session::{
     compares_bytes, is_reported_as_stored, stored_session_id, unfound_by_hash,
@@ -173,6 +171,8 @@ pub(crate) struct OpenCodeSessionMessageRecord {
     /// The update coordinate this row was selected by.
     pub(crate) time_updated: i64,
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
+    /// The code of what the row is evaluated without.
+    pub(crate) contained: Option<&'static str>,
     pub(crate) occurrence_time: Option<String>,
     pub(crate) body: OpenCodeSessionMessageBody,
 }
@@ -598,12 +598,17 @@ fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadErro
                 "shell" => RecordKind::ToolCall,
                 _ => RecordKind::Other,
             };
+            let mut containment = Containment::default();
+            let (session_id, attestation) = attestation(&row, &Map::new(), &mut containment);
+            let mut source_id = non_empty_string(row.get("id"));
+            containment.record_id(&mut source_id);
             return Ok(OpenCodeSessionMessageRecord {
-                source_id: non_empty_string(row.get("id")),
-                session_id: non_empty_string(row.get("session_id")),
+                source_id,
+                session_id,
                 seq,
                 time_updated,
-                attestation: attestation(&row, &Map::new()),
+                attestation,
+                contained: containment.code(),
                 occurrence_time: None,
                 body: OpenCodeSessionMessageBody::Oversized(kind),
             });
@@ -615,13 +620,14 @@ fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadErro
     if data.contains_key("id") || data.contains_key("type") {
         return Err(part_read_error("ambiguous session message identity"));
     }
-    let source_id = non_empty_string(row.get("id"));
-    let session_id = non_empty_string(row.get("session_id"));
-    let attestation = attestation(&row, &data);
+    let mut containment = Containment::default();
+    let (session_id, attestation) = attestation(&row, &data, &mut containment);
+    let mut source_id = non_empty_string(row.get("id"));
+    containment.required_record_id(&mut source_id);
     let occurrence_time = data
         .get("time")
         .and_then(|time| source_time_field(time.get("created"), "created"));
-    let body = match kind.as_str() {
+    let mut body = match kind.as_str() {
         "user" => OpenCodeSessionMessageBody::User {
             text: data
                 .get("text")
@@ -643,12 +649,27 @@ fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadErro
         }
         _ => OpenCodeSessionMessageBody::Unsupported,
     };
+    match &mut body {
+        OpenCodeSessionMessageBody::Assistant { content } => {
+            for entry in content.iter_mut().flatten() {
+                if let OpenCodeAssistantContent::Tool(tool) = entry {
+                    containment.call_id(&mut tool.id);
+                    containment.tool_name(&mut tool.name);
+                }
+            }
+        }
+        OpenCodeSessionMessageBody::Shell(shell) => {
+            containment.optional_call_id(&mut shell.shell_id);
+        }
+        _ => {}
+    }
     Ok(OpenCodeSessionMessageRecord {
         source_id,
         session_id,
         seq,
         time_updated,
         attestation,
+        contained: containment.code(),
         occurrence_time,
         body,
     })
@@ -671,40 +692,55 @@ fn non_empty_string(value: Option<&Value>) -> Option<String> {
 fn attestation(
     row: &Map<String, Value>,
     data: &Map<String, Value>,
+    containment: &mut Containment,
+) -> (Option<String>, Result<SessionMetadata, AcquisitionError>) {
+    match containment.session(row.get("session_id")) {
+        Ok(session) => (session, metadata(row, data, containment)),
+        Err(error) => (None, Err(error)),
+    }
+}
+
+fn metadata(
+    row: &Map<String, Value>,
+    data: &Map<String, Value>,
+    containment: &mut Containment,
 ) -> Result<SessionMetadata, AcquisitionError> {
-    session_identity(row.get("session_id"))?;
     let mut metadata = SessionMetadata::default();
     let agent = serde_json::json!({ "agent": data.get("agent") });
-    metadata.merge(&agent_model_metadata(&agent, data.get("model"))?);
+    metadata.merge(&agent_model_metadata(
+        &agent,
+        data.get("model"),
+        containment,
+    )?);
     let session_model = match row.get("__telltale_session_model") {
-        Some(Value::String(model)) => Some(
-            serde_json::from_str::<Value>(model)
-                .map_err(|_| AcquisitionError::InvalidAttestation)?,
-        ),
-        None | Some(Value::Null) => None,
-        Some(_) => return Err(AcquisitionError::InvalidAttestation),
+        Some(Value::String(model)) => serde_json::from_str::<Value>(model).ok(),
+        None | Some(Value::Null) => Some(Value::Null),
+        Some(_) => None,
     };
+    if session_model.is_none() {
+        containment.malformed_metadata()?;
+    }
     let session = serde_json::json!({ "agent": row.get("__telltale_session_agent") });
-    metadata.merge(&agent_model_metadata(&session, session_model.as_ref())?);
+    metadata.merge(&agent_model_metadata(
+        &session,
+        session_model.as_ref(),
+        containment,
+    )?);
     Ok(metadata)
 }
 
 fn agent_model_metadata(
     agent: &Value,
     model: Option<&Value>,
+    containment: &mut Containment,
 ) -> Result<SessionMetadata, AcquisitionError> {
-    let mut metadata = SessionMetadata::from_fields(agent, &["agent"], &[], &[])?;
+    let mut metadata = containment.metadata(agent, &["agent"], &[], &[])?;
     match model {
         None | Some(Value::Null) => {}
         Some(model @ Value::Object(_)) => {
-            metadata.merge(&SessionMetadata::from_fields(
-                model,
-                &[],
-                &["id"],
-                &["providerID"],
-            )?);
+            metadata.merge(&containment.metadata(model, &[], &["id"], &["providerID"])?);
         }
-        Some(_) => return Err(AcquisitionError::InvalidAttestation),
+        Some(_) => containment.malformed_metadata()?,
     }
     Ok(metadata)
 }

@@ -14,11 +14,14 @@ use std::process::Command;
 
 use rusqlite::{Connection, types::Value as SqlValue};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use telltale_schema::observation::{ObservationBody, ObservedAt};
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
 use telltale_sources::clients::{ClientDef, ClientSourceDef, supported_clients};
+
+#[path = "upstream_formats/field_mutations.rs"]
+mod field_mutations;
 
 const CASES: &str = "tests/upstream_formats/cases";
 const HARNESSES: &str = "tests/upstream_formats/harnesses.json";

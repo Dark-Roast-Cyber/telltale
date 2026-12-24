@@ -68,7 +68,7 @@ pub(crate) fn project_envelope_records(
             project_record(record, options, unit)
         })?;
     }
-    Ok(projector.finish())
+    projector.finish()
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {

@@ -111,18 +111,6 @@ fn malformed_known_part_fields_remain_atomic_mapping_failures() {
             "invalid_content_block",
         ),
         (
-            json!({"type":"tool_use","id":null,"name":"Read","input":{}}),
-            "missing_tool_id",
-        ),
-        (
-            json!({"type":"tool_use","id":"call","name":false,"input":{}}),
-            "missing_tool_name",
-        ),
-        (
-            json!({"type":"tool_result","tool_use_id":null,"content":"PRIVATE-result"}),
-            "missing_tool_id",
-        ),
-        (
             json!({"type":"tool_result","tool_use_id":"call","is_error":null}),
             "invalid_content_block",
         ),
@@ -135,6 +123,67 @@ fn malformed_known_part_fields_remain_atomic_mapping_failures() {
             };
             assert_eq!(error, AcquisitionError::CanonicalMapping { code });
             assert!(!format!("{error} {error:?}").contains("PRIVATE"));
+        }
+    }
+}
+
+#[test]
+fn a_call_without_a_usable_id_or_name_keeps_its_other_facts() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("PRIVATE-known-part.jsonl"),
+    };
+    let prefix = json!({"type":"user","sessionId":"synthetic","content":"valid prefix"});
+    for (block, code) in [
+        (
+            json!({"type":"tool_use","id":null,"name":"Read","input":{"file_path":"a"}}),
+            "unusable_call_id",
+        ),
+        (
+            json!({"type":"tool_use","id":"call","name":false,"input":{"file_path":"a"}}),
+            "unusable_tool_name",
+        ),
+        (
+            json!({"type":"tool_result","tool_use_id":null,"content":"synthetic result"}),
+            "unusable_call_id",
+        ),
+        (
+            json!({"type":"tool_use","id":"call","name":false}),
+            "invalid_tool_request",
+        ),
+    ] {
+        for record in conversation_forms(&json!([block])) {
+            std::fs::write(&source.path, format!("{prefix}\n{record}\n")).unwrap();
+            let batch = acquire_source(&source, options()).unwrap();
+            let codes: Vec<_> = batch.quarantined.iter().map(|unit| unit.code).collect();
+            assert_eq!(codes, [code], "{record}");
+            let tools: Vec<_> = batch
+                .observations
+                .iter()
+                .filter_map(|observation| match observation.body() {
+                    ObservationBody::Tool(tool) => Some((observation, tool)),
+                    _ => None,
+                })
+                .collect();
+            if code == "invalid_tool_request" {
+                assert!(tools.is_empty(), "{record}");
+                continue;
+            }
+            let [(observation, tool)] = tools.as_slice() else {
+                panic!("{record}")
+            };
+            assert!(tool.arguments().is_some() || tool.result().is_some());
+            assert_eq!(
+                observation.correlation().call_id().is_none(),
+                code == "unusable_call_id"
+            );
+            assert_eq!(
+                tool.name(),
+                (block["name"] == json!("Read")).then_some("Read")
+            );
         }
     }
 }

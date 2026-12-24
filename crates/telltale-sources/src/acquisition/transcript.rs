@@ -522,6 +522,7 @@ fn opencode_rows(
                     observations,
                     &InjectedTexts::new(),
                 ));
+                quarantined.extend(record.contained.map(|code| unit(code, None)));
             }
             RowProjection::Quarantined(code, bound) => quarantined.push(unit(code, bound)),
             RowProjection::OversizedCell => quarantined.push(unit("oversized_native_cell", None)),
@@ -620,6 +621,7 @@ fn openclaw_rows(
         &records,
         &PiCanonicalOptions::new(options.observed_at)
             .with_adapter(ADAPTER)
+            .of_window()
             .with_scale(telltale_schema::observation::SourceScale::for_source_bytes(
                 window.bytes,
             )),
@@ -638,6 +640,24 @@ fn openclaw_rows(
             code: unit.code,
             bound: unit.bound,
         });
+    }
+    for record in &records {
+        // One unit per entry: an entry left out is listed already.
+        let listed = quarantined
+            .iter()
+            .any(|unit| unit.source_sequence == record.source_sequence);
+        quarantined.extend(
+            record
+                .contained
+                .filter(|_| !listed)
+                .map(|code| QuarantinedUnit {
+                    session_id: record.session_id.clone(),
+                    native_id: record.native_id.clone().unwrap_or_default(),
+                    source_sequence: record.source_sequence,
+                    code,
+                    bound: None,
+                }),
+        );
     }
     // This read numbers each entry by its own `seq`.
     let positions = openclaw_positions(&projection.observations, Some)

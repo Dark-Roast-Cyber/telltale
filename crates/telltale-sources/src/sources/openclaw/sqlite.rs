@@ -34,8 +34,8 @@ use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
 
-use crate::acquisition::QuarantinedUnit;
 use crate::acquisition::transcript::InjectedText;
+use crate::acquisition::{QuarantinedUnit, stated_session};
 use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
@@ -164,7 +164,8 @@ pub(crate) fn extract_openclaw_sqlite_records(
                         first,
                     )?);
                     read.quarantined.push(QuarantinedUnit {
-                        session_id: Some(session_id.clone()),
+                        session_id: stated_session(&Value::String(session_id.clone()))
+                            .map(|(id, _)| id),
                         native_id: String::new(),
                         source_sequence: sequence,
                         code,

@@ -15,7 +15,7 @@ fn unknown_discriminators_are_quarantined_without_content() {
 }
 
 #[test]
-fn source_schema_errors_remain_distinct_and_missing_call_ids_fail_closed() {
+fn source_schema_errors_and_records_of_no_session_remain_distinct() {
     let drift = fixture_source("parser_maturity/non_discovered/schema-drift.jsonl");
     let error = crate::acquisition::acquire_source(
         &drift,
@@ -46,8 +46,8 @@ fn source_schema_errors_remain_distinct_and_missing_call_ids_fail_closed() {
         &super::super::super::native::extract_claude_native_records(&source).unwrap(),
         &ClaudeCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
     )
-    .expect_err("tool_use without id must fail");
-    assert_eq!(error.code(), "missing_tool_id");
+    .expect_err("a source that states no session must fail");
+    assert_eq!(error.code(), "replay_unverifiable");
 }
 
 #[test]

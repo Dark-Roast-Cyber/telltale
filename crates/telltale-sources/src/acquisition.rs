@@ -41,13 +41,16 @@ use crate::sources::pi::native::extract_pi_native_records_with_limits;
 use crate::sources::envelope::native::extract_envelope_records;
 
 mod accounting;
+pub(crate) mod containment;
 mod contributions;
 pub(crate) mod transcript;
 pub(crate) use accounting::AccountingBuilder;
-pub(crate) use accounting::session_identity;
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
+};
+pub(crate) use containment::{
+    Containment, first_stated_text, is_session_marker, stated_session, stated_text,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
 pub use transcript::{
@@ -107,6 +110,14 @@ pub struct QuarantinedUnit {
     /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
     /// exceeded evaluation work or projection capacity).
+    ///
+    /// A unit with a value its harness never writes is evaluated without that
+    /// value, and listed once under the first of `unusable_session_id` (its
+    /// session is reported as a hash of the stated value), `unusable_call_id`
+    /// (the call and its result are not linked), `unusable_tool_name`,
+    /// `unusable_record_id` and `unusable_session_metadata` (an agent, model or
+    /// provider). `missing_session_id` (the unit states no session) and
+    /// `invalid_tool_request` (a call without a name and arguments) exclude it.
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -238,6 +249,17 @@ pub(crate) struct RecordProjector {
     quarantined: Vec<QuarantinedRecord>,
     bounded: Vec<BoundedRecord>,
     quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
+    /// Contains nothing, as a hook journal is read (see [`containment`]).
+    strict: bool,
+    /// The records are a window of their source: that none of them can be read
+    /// says nothing about its format.
+    window: bool,
+    /// One record names the session of all others: a record without one means
+    /// that record is not understood, not this one.
+    owned_by_file: bool,
+    /// The first failure that was contained: the source's, if nothing in it
+    /// can be read.
+    contained: Option<CanonicalError>,
 }
 
 impl RecordProjector {
@@ -250,7 +272,27 @@ impl RecordProjector {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             quarantine_code,
+            strict: false,
+            window: false,
+            owned_by_file: false,
+            contained: None,
         }
+    }
+
+    /// Fails on every record `quarantine_code` does not name.
+    pub(crate) fn strict(self, strict: bool) -> Self {
+        Self { strict, ..self }
+    }
+
+    pub(crate) fn owned_by_file(self) -> Self {
+        Self {
+            owned_by_file: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn window(self, window: bool) -> Self {
+        Self { window, ..self }
     }
 
     /// Projects one record into its own collector and returns whether it was
@@ -270,7 +312,7 @@ impl RecordProjector {
                 }
                 Ok(true)
             }
-            Err(error) => match (self.quarantine_code)(&error) {
+            Err(error) => match (self.quarantine_code)(&error).or_else(|| self.contain(&error)) {
                 Some(code) => {
                     self.quarantined.push(QuarantinedRecord {
                         source_sequence,
@@ -287,11 +329,27 @@ impl RecordProjector {
         }
     }
 
-    pub(crate) fn finish(self) -> RecordProjection {
-        RecordProjection {
-            observations: self.observations.finish(),
-            quarantined: self.quarantined,
-            bounded: self.bounded,
+    /// The code of a failure that excludes only its own record.
+    fn contain(&mut self, error: &CanonicalError) -> Option<&'static str> {
+        let code = (!self.strict)
+            .then(|| containment::excluding_code(error))
+            .flatten()
+            .filter(|code| !self.owned_by_file || *code != containment::MISSING_SESSION_ID)?;
+        self.contained.get_or_insert_with(|| error.clone());
+        Some(code)
+    }
+
+    /// The projection, or the first contained failure when no record of the
+    /// source could be read: then its format is unknown, not one record wrong.
+    pub(crate) fn finish(self) -> Result<RecordProjection, CanonicalError> {
+        let observations = self.observations.finish();
+        match self.contained {
+            Some(error) if observations.is_empty() && !self.window => Err(error),
+            _ => Ok(RecordProjection {
+                observations,
+                quarantined: self.quarantined,
+                bounded: self.bounded,
+            }),
         }
     }
 }
@@ -905,8 +963,9 @@ fn acquire_source_impl(
     };
     let observations = match reader {
         ClientId::Claude => {
-            let (records, bytes) = extract_claude_native_records_with_limits(source, access)
-                .map_err(|error| map_source_read(error, access))?;
+            let (records, bytes) =
+                extract_claude_native_records_with_limits(source, access, hook_journal)
+                    .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
             label(
                 &mut records
@@ -940,6 +999,7 @@ fn acquire_source_impl(
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
+                    contained: record.contained,
                 },
                 |record| record.native_id.clone().unwrap_or_default(),
                 || project_claude_native_records(&records, &canonical),
@@ -969,6 +1029,7 @@ fn acquire_source_impl(
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
+                    contained: record.contained,
                 },
                 |record| record.quarantine_native_id(),
                 || project_codex_native_records(&records, &canonical),
@@ -1003,6 +1064,7 @@ fn acquire_source_impl(
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.source_timestamp.as_deref(),
                     texts: record.contribution_strings(),
+                    contained: record.contained,
                 },
                 |record| record.native_id.clone().unwrap_or_default(),
                 || project_envelope_records(&records, &canonical),
@@ -1037,6 +1099,7 @@ fn acquire_source_impl(
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
+                    contained: record.contained,
                 },
                 |record| record.native_id.clone().unwrap_or_default(),
                 || project_pi_native_records(&records, &canonical),
@@ -1407,6 +1470,13 @@ pub fn acquire_opencode_sqlite(
                                 .push(observation)
                                 .map_err(|error| map_canonical_error(error.into()))?;
                         }
+                        quarantined.extend(record.contained.map(|code| QuarantinedUnit {
+                            session_id: record.session_id.clone(),
+                            native_id: record.source_id.clone().unwrap_or_default(),
+                            source_sequence: record.seq,
+                            code,
+                            bound: None,
+                        }));
                     }
                     Err((code, bound)) => quarantined.push(QuarantinedUnit {
                         session_id: record.session_id.clone(),
@@ -1572,6 +1642,8 @@ struct RecordFacts<'a> {
     tool_names: Vec<Option<&'a str>>,
     timestamp: Option<&'a str>,
     texts: &'a [String],
+    /// The code of what the record is evaluated without.
+    contained: Option<&'static str>,
 }
 
 /// Counts, projects and accounts the records of a per-record source, and
@@ -1625,6 +1697,13 @@ fn acquire_records<R>(
                     replaced.clone(),
                 )
             }));
+            quarantined.extend(facts.contained.map(|code| QuarantinedUnit {
+                session_id: facts.session_id.map(str::to_owned),
+                native_id: native_id(record),
+                source_sequence: facts.source_sequence,
+                code,
+                bound: None,
+            }));
         }
     }
     Ok(without_excluded(projection.observations, &excluded))
@@ -1658,6 +1737,7 @@ pub(crate) fn map_observation_error(
 /// A source adapter's canonical mapping failure, shared by every adapter.
 /// `detail` is static adapter text for local debugging. Acquisition forwards
 /// the code and the bound coordinates alone.
+#[derive(Clone)]
 pub(crate) enum CanonicalError {
     Mapping {
         code: &'static str,

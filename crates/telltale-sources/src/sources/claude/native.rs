@@ -3,7 +3,7 @@
 //! parser.
 
 use crate::acquisition::{
-    AcquisitionError, DirectRead, SessionMetadata, SourceAccess, session_identity,
+    AcquisitionError, Containment, DirectRead, SessionMetadata, SourceAccess,
 };
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -60,6 +60,8 @@ pub(crate) struct ClaudeNativeRecord {
     /// Source strings scanned for tool-call activity contributions. Empty unless
     /// this unit is an accounting tool call.
     pub(crate) contribution_strings: Vec<String>,
+    /// The code of what the record is evaluated without.
+    pub(crate) contained: Option<&'static str>,
     /// Claude Code wrote this user record.
     pub(crate) injected: Option<InjectedText>,
 }
@@ -68,13 +70,18 @@ pub(crate) struct ClaudeNativeRecord {
 pub(crate) fn extract_claude_native_records(
     source: &Source,
 ) -> Result<Vec<ClaudeNativeRecord>, SourceReadError> {
-    extract_claude_native_records_with_limits(source, crate::acquisition::SourceAccess::ByName)
-        .map(|(records, _)| records)
+    extract_claude_native_records_with_limits(
+        source,
+        crate::acquisition::SourceAccess::ByName,
+        false,
+    )
+    .map(|(records, _)| records)
 }
 
 pub(crate) fn extract_claude_native_records_with_limits(
     source: &Source,
     access: SourceAccess<'_>,
+    strict: bool,
 ) -> Result<(Vec<ClaudeNativeRecord>, usize), SourceReadError> {
     let (values, bytes) =
         crate::source_read::read_jsonl_mapped_with_limits(source, access, |value, line| {
@@ -112,7 +119,8 @@ pub(crate) fn extract_claude_native_records_with_limits(
         } else {
             &["session_id", "sessionID", "sessionId"]
         };
-        let ownership = session_identity(
+        let mut containment = Containment::new(strict);
+        let ownership = containment.session(
             claude_envelopes(&value)
                 .into_iter()
                 .flat_map(|envelope| keys.iter().filter_map(move |key| envelope.get(*key))),
@@ -136,16 +144,34 @@ pub(crate) fn extract_claude_native_records_with_limits(
         }
         let mut blocks =
             source_blocks.map(|blocks| blocks.iter().map(claude_content_block).collect::<Vec<_>>());
-        if let (Some(blocks), Some(session_id)) = (blocks.as_mut(), session_id.as_deref()) {
+        // A marker names no directory of spilled results.
+        let usable_session = session_id
+            .as_deref()
+            .filter(|_| containment.code().is_none());
+        if let (Some(blocks), Some(session_id)) = (blocks.as_mut(), usable_session) {
             resolve_spilled_results(source, access, session_id, blocks, &mut spill_budget);
         }
+        for block in blocks.iter_mut().flatten() {
+            match block {
+                ClaudeContentBlock::ToolUse { id, name, .. } => {
+                    containment.call_id(id);
+                    containment.tool_name(name);
+                }
+                ClaudeContentBlock::ToolResult { tool_use_id, .. } => {
+                    containment.call_id(tool_use_id);
+                }
+                _ => {}
+            }
+        }
+        let attestation = ownership.and_then(|_| claude_attestation(&value, &mut containment));
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
                 .iter()
                 .any(|block| matches!(block, ClaudeContentBlock::ToolUse { .. }))
         });
         let native = ClaudeNativeRecord {
-            attestation: ownership.and_then(|_| claude_attestation(&value)),
+            attestation,
+            contained: containment.code(),
             source_sequence: source_sequence as u64,
             native_id: value
                 .get("uuid")
@@ -265,10 +291,13 @@ impl ClaudeNativeRecord {
     }
 }
 
-fn claude_attestation(value: &Value) -> Result<SessionMetadata, AcquisitionError> {
+fn claude_attestation(
+    value: &Value,
+    containment: &mut Containment,
+) -> Result<SessionMetadata, AcquisitionError> {
     let mut metadata = SessionMetadata::default();
     for envelope in claude_envelopes(value) {
-        metadata.merge(&SessionMetadata::from_fields(
+        metadata.merge(&containment.metadata(
             envelope,
             &["agent", "agent_nickname"],
             &["model"],

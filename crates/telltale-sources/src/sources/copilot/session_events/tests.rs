@@ -345,10 +345,55 @@ fn an_mcp_request_with_replaced_arguments_is_a_call_without_usage_and_still_corr
 }
 
 #[test]
+fn requests_without_a_usable_id_are_evaluated_and_joined_to_no_result() {
+    let request =
+        |id: Value| json!({"toolCallId":id,"name":"bash","arguments":{"command":"echo synthetic"}});
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests":[request(json!("a/b")), request(json!(5)), request(json!("ok"))]}),
+        ),
+        event("bad", "tool.execution_complete", json!({"toolCallId":"a/b","success":true,"result":{"content":"x"}})),
+        event("good", "tool.execution_complete", json!({"toolCallId":"ok","success":true,"result":{"content":"x"}})),
+    ])
+    .unwrap();
+    let calls: Vec<_> = batch
+        .observations
+        .iter()
+        .map(|unit| {
+            (
+                unit.stage(),
+                unit.correlation().call_id().map(CorrelationId::value),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (ObservationStage::ToolRequested, None),
+            (ObservationStage::ToolRequested, None),
+            (ObservationStage::ToolRequested, Some("ok")),
+            (ObservationStage::ToolResultReturned, Some("ok")),
+        ]
+    );
+    let codes: Vec<_> = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect();
+    assert_eq!(
+        codes,
+        [(1, "unusable_call_id"), (2, "unlinked_copilot_tool_result")]
+    );
+}
+
+#[test]
 fn malformed_requests_cost_one_diagnostic_per_event_and_no_evidence() {
     // Requests are counted, never retained: each malformed one only adds to
     // the call total, and the event reports one quarantined unit.
-    let requests = vec![json!({"name":"view"}); 200];
+    let requests = vec![json!({"type":"function"}); 200];
     let batch = read(&[
         header(),
         event(

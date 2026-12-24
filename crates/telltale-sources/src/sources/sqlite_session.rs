@@ -4,9 +4,11 @@
 use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension};
+use serde_json::Value;
 use telltale_schema::event::terminal_session_id;
 use telltale_schema::observation::CorrelationId;
 
+use crate::acquisition::stated_session;
 use crate::source_read::{SourceReadError, limit_error};
 
 /// Ends a read whose rows are complete, and returns what `proof` finds in its
@@ -54,6 +56,15 @@ pub(super) fn compares_bytes(conn: &Connection, table: &str) -> rusqlite::Result
     )
 }
 
+/// The form a stored session id has in reported events: one that is no
+/// identifier is reported by its marker.
+fn reported_session_id(stored: &str) -> String {
+    match stated_session(&Value::String(stored.to_owned())) {
+        Some((id, _)) => terminal_session_id(&id),
+        None => terminal_session_id(stored),
+    }
+}
+
 /// Sessions scanned to match a terminal session id that is not the stored
 /// one (a stored id with credential material is shown hashed), and the bytes
 /// of one scanned id and of all of them. Past any bound the read fails.
@@ -83,7 +94,7 @@ pub(super) fn stored_session_id(
     }
     let mut found = None;
     walk_stored_session_ids(conn, scan, |stored| {
-        if terminal_session_id(stored) == session {
+        if reported_session_id(stored) == session {
             found = Some(stored.to_owned());
         }
         found.is_some()
@@ -101,14 +112,14 @@ pub(super) fn unfound_by_hash<'a>(
 ) -> BTreeSet<String> {
     let mut pending = sessions
         .into_iter()
-        .map(|session| (terminal_session_id(session), session))
+        .map(|session| (reported_session_id(session), session))
         .filter(|(hash, session)| hash != session)
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut unfound = BTreeSet::new();
     if !pending.is_empty() {
         // A walk that fails has found what it listed before.
         let _ = walk_stored_session_ids(conn, scan, |stored| {
-            if let Some(session) = pending.remove(&terminal_session_id(stored))
+            if let Some(session) = pending.remove(&reported_session_id(stored))
                 && session != stored
             {
                 unfound.insert(session.to_owned());

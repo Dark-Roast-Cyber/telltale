@@ -39,7 +39,7 @@ impl AttestedValue {
         }
     }
 
-    fn observe(&mut self, value: &Value) -> Result<(), AcquisitionError> {
+    pub(super) fn observe(&mut self, value: &Value) -> Result<(), AcquisitionError> {
         let value = match value {
             Value::Null => return Ok(()),
             Value::String(value) => value,
@@ -78,28 +78,6 @@ pub struct SessionMetadata {
 }
 
 impl SessionMetadata {
-    /// Field names and semantic envelope selection belong to the calling adapter.
-    pub(crate) fn from_fields(
-        value: &Value,
-        agent: &[&str],
-        model: &[&str],
-        provider: &[&str],
-    ) -> Result<Self, AcquisitionError> {
-        let mut metadata = Self::default();
-        for (field, keys) in [
-            (&mut metadata.agent, agent),
-            (&mut metadata.model, model),
-            (&mut metadata.provider, provider),
-        ] {
-            for key in keys {
-                if let Some(value) = value.get(key) {
-                    field.observe(value)?;
-                }
-            }
-        }
-        Ok(metadata)
-    }
-
     pub(crate) fn merge(&mut self, other: &Self) {
         self.agent.merge(&other.agent);
         self.model.merge(&other.model);

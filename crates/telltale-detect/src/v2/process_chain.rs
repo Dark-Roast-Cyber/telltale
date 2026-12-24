@@ -570,9 +570,7 @@ fn correlation_result(
         .first()
         .and_then(|candidate| observations.get(candidate.observation_index).copied())
         .ok_or(DetectionError::RuntimeEvaluation)?;
-    if let Some(session_id) = anchor.session_id() {
-        metadata = metadata.with_session_id(session_id.value())?;
-    }
+    metadata = metadata.with_session_of(anchor)?;
     let observation_ids = matched
         .iter()
         .flat_map(|candidate| {

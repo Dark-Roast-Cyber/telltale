@@ -6,6 +6,7 @@
 use std::fmt;
 
 use sha2::{Digest, Sha256};
+use telltale_schema::clients::ClientId;
 use telltale_schema::event::is_canonical_sha256_hex;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityContext, CorrelationId, JsonValue, LocalReference,
@@ -827,6 +828,22 @@ impl FindingMetadata {
     }
     pub fn with_session_id(mut self, value: impl AsRef<str>) -> Result<Self, DetectionError> {
         self.session_id = Some(bounded_opaque(value.as_ref(), MAX_ID_BYTES)?);
+        Ok(self)
+    }
+    /// The session of `observation`, as it states it: it may hold spaces or be
+    /// longer than a detector key. In a hook journal it must have the form of
+    /// one: a live call of any other session is not decided on its findings.
+    pub(crate) fn with_session_of(
+        mut self,
+        observation: &CanonicalObservationV2,
+    ) -> Result<Self, DetectionError> {
+        let Some(session) = observation.session_id() else {
+            return Ok(self);
+        };
+        if observation.source().adapter_type() == ClientId::HOOK_JOURNAL_ADAPTER_TYPE {
+            return self.with_session_id(session.value());
+        }
+        self.session_id = Some(session.value().to_owned());
         Ok(self)
     }
     pub fn with_semantic_identity(

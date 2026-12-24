@@ -53,6 +53,24 @@
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.
+- Fixed, sources: one tool call, session, entry or model value that its harness
+  would never write, such as a call id with a slash, a tool name that is a number
+  or a session id with a line break, no longer makes a whole session file
+  unreadable, for any client. The value is left out, and the rest of the record
+  and every other record are scanned. A record under such a session id is
+  reported under `unusable-session-` and a hash of the id. A record that states
+  no session, where others do, is left out and counted when no event could
+  report it. The scan summary counts
+  each such record in `source_processing.quarantined_units` with a new code, and
+  the source is partial. A source of which no record can be read still fails.
+  New detections can appear. With `scan --once --fail-on-source-errors`, one such
+  record used to exit 3; the scan now exits 0 and reports partial coverage. See
+  the [migration
+  guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Fixed, embedding: a session id that holds a space, or is longer than 96 bytes,
+  no longer fails a detailed scan of its whole source.
+- Fixed, sources: a command over 4 KiB in an older Codex record that holds it
+  directly is scanned. Before, that record was left out.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

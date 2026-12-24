@@ -1,0 +1,117 @@
+use serde_json::json;
+
+use super::*;
+
+fn unusable_ids() -> Vec<Value> {
+    vec![
+        json!(5),
+        json!(true),
+        json!({"a": 1}),
+        json!(["a"]),
+        json!("a/b"),
+        json!("a\\b"),
+        json!("../x"),
+        json!("a\nb"),
+        json!("a\u{1}b"),
+        json!("x".repeat(LOCAL_MAX_STRING_BYTES + 1)),
+    ]
+}
+
+#[test]
+fn a_blank_session_states_nothing_and_an_unusable_one_gets_a_marker() {
+    for value in [Value::Null, json!(""), json!(" \n")] {
+        assert_eq!(stated_session(&value), None, "{value}");
+    }
+    assert_eq!(
+        stated_session(&json!("session-a")),
+        Some(("session-a".to_owned(), true))
+    );
+    let mut markers = std::collections::BTreeSet::new();
+    for value in unusable_ids() {
+        let (marker, usable) = stated_session(&value).unwrap();
+        assert!(!usable, "{value:.40}");
+        assert!(is_session_marker(&marker));
+        assert!(is_identifier(&marker), "a marker is itself an identifier");
+        assert_eq!(stated_session(&value).unwrap().0, marker, "stable");
+        assert!(markers.insert(marker), "two values share a marker");
+    }
+}
+
+/// A number and the text of that number are two values, and a source that
+/// states a marker does not join the session the marker stands for.
+#[test]
+fn no_stated_id_reaches_the_session_of_another() {
+    let (number, _) = stated_session(&json!(5)).unwrap();
+    assert_eq!(stated_session(&json!("5")), Some(("5".to_owned(), true)));
+    let (forged, usable) = stated_session(&json!(number)).unwrap();
+    assert!(!usable);
+    assert_ne!(forged, number);
+}
+
+#[test]
+fn a_usable_session_wins_and_two_usable_ones_conflict() {
+    let (good, other, bad) = (json!("a"), json!("b"), json!("a/b"));
+    for candidates in [[&good, &bad], [&bad, &good]] {
+        let mut containment = Containment::new(false);
+        let session = containment.session(candidates).unwrap();
+        assert_eq!(session.as_deref(), Some("a"));
+        assert_eq!(containment.code(), Some(UNUSABLE_SESSION_ID));
+    }
+    let mut containment = Containment::new(false);
+    assert_eq!(
+        containment.session([&good, &bad, &other]),
+        Err(AcquisitionError::ConflictingSessionOwnership)
+    );
+}
+
+#[test]
+fn a_record_is_reported_by_the_first_thing_left_out() {
+    let mut containment = Containment::new(false);
+    let (mut id, mut name) = (Some("a/b".to_owned()), Some(String::new()));
+    containment.call_id(&mut id);
+    containment.tool_name(&mut name);
+    assert_eq!((id, name), (None, None));
+    assert_eq!(containment.code(), Some(UNUSABLE_CALL_ID));
+}
+
+#[test]
+fn only_a_field_its_format_always_writes_is_counted_when_absent() {
+    let mut containment = Containment::new(false);
+    containment.optional_call_id(&mut None);
+    containment.optional_tool_name(&mut None);
+    containment.record_id(&mut None);
+    assert_eq!(containment.code(), None);
+    containment.required_record_id(&mut None);
+    assert_eq!(containment.code(), Some(UNUSABLE_RECORD_ID));
+}
+
+#[test]
+fn an_unusable_model_leaves_the_other_values() {
+    let value = json!({"agent": "build", "model": {"a": 1}, "provider": "p"});
+    let read = |strict| {
+        let mut containment = Containment::new(strict);
+        let metadata = containment.metadata(&value, &["agent"], &["model"], &["provider"]);
+        (metadata, containment.code())
+    };
+    let (metadata, code) = read(false);
+    let metadata = metadata.unwrap();
+    assert_eq!(metadata.agent, AttestedValue::Known("build".to_owned()));
+    assert_eq!(metadata.model, AttestedValue::Missing);
+    assert_eq!(metadata.provider, AttestedValue::Known("p".to_owned()));
+    assert_eq!(code, Some(UNUSABLE_SESSION_METADATA));
+    assert!(read(true).0.is_err());
+}
+
+/// A hook journal is read as before: nothing is left out, so what cannot be
+/// read still fails.
+#[test]
+fn a_hook_journal_contains_nothing() {
+    let mut containment = Containment::new(true);
+    assert!(containment.session([&json!(5)]).is_err());
+    let mut id = Some("a/b".to_owned());
+    containment.call_id(&mut id);
+    containment.optional_tool_name(&mut id);
+    assert_eq!(id.as_deref(), Some("a/b"));
+    assert!(containment.malformed_metadata().is_err());
+    assert_eq!(containment.code(), None);
+}

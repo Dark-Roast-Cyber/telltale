@@ -55,7 +55,7 @@ pub(crate) fn project_codex_native_records(
     records: &[CodexNativeRecord],
     options: &CodexCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code);
+    let mut projector = RecordProjector::new(options.scale, quarantine_code).owned_by_file();
     let mut index = 0;
     while index < records.len() {
         if let Some((raw, end)) = legacy_message_group(records, index) {
@@ -86,7 +86,7 @@ pub(crate) fn project_codex_native_records(
             index = end;
         }
     }
-    let mut projection = projector.finish();
+    let mut projection = projector.finish()?;
     projection
         .quarantined
         .sort_by_key(|record| record.source_sequence);

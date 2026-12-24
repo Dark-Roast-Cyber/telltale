@@ -1340,6 +1340,10 @@ mod action_links;
 mod credential_shapes;
 
 #[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/contained_records.rs"]
+mod contained_records;
+
+#[cfg(feature = "opencode-sqlite")]
 #[path = "session_records/every_store.rs"]
 mod every_store;
 

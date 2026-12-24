@@ -20,6 +20,9 @@ use crate::tool_operation::{
 };
 use telltale_schema::observation::BoundedTarget;
 
+use crate::acquisition::containment::INVALID_TOOL_REQUEST;
+use crate::sources::tool_correlation;
+
 use super::native::{ClaudeContentBlock, ClaudeNativeRecord, is_known_claude_discriminator};
 
 #[derive(Clone)]
@@ -90,13 +93,14 @@ pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code);
+    let mut projector = RecordProjector::new(options.scale, quarantine_code)
+        .strict(options.value_bounds == ValueBounds::Strict);
     for record in records {
         projector.record(record.source_sequence, |unit| {
             project_record(record, options, unit)
         })?;
     }
-    Ok(projector.finish())
+    projector.finish()
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
@@ -311,16 +315,12 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalErro
         // results live once, on the linked tool observation, so a message
         // never repeats them under the tighter nested-value bounds.
         ClaudeContentBlock::ToolUse { id, name, .. } => {
-            let id = id.as_deref().ok_or_else(|| {
-                mapping("missing_tool_id", "tool_use block has no source call id")
-            })?;
-            let name = name
-                .as_deref()
-                .ok_or_else(|| mapping("missing_tool_name", "tool_use block has no tool name"))?;
-            let fields = vec![
-                ("id".to_owned(), JsonValue::string(id)),
-                ("name".to_owned(), JsonValue::string(name)),
-            ];
+            let fields = [("id", id), ("name", name)]
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    Some((key.to_owned(), JsonValue::string(value.as_deref()?)))
+                })
+                .collect::<Vec<_>>();
             Ok(ContentPart::new(
                 ContentPartKind::ToolUse,
                 JsonValue::object(fields)?,
@@ -332,16 +332,16 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalErro
             is_error_present,
             ..
         } => {
-            let tool_use_id = tool_use_id.as_deref().ok_or_else(|| {
-                mapping("missing_tool_id", "tool_result block has no source call id")
-            })?;
             if *is_error_present && is_error.is_none() {
                 return Err(mapping(
                     "invalid_content_block",
                     "tool_result error state is not boolean",
                 ));
             }
-            let mut fields = vec![("tool_use_id".to_owned(), JsonValue::string(tool_use_id))];
+            let mut fields = Vec::new();
+            if let Some(tool_use_id) = tool_use_id {
+                fields.push(("tool_use_id".to_owned(), JsonValue::string(tool_use_id)));
+            }
             if let Some(is_error) = is_error {
                 fields.push(("is_error".to_owned(), JsonValue::Bool(*is_error)));
             }
@@ -426,6 +426,7 @@ fn tool_observation(
     child_ordinal: usize,
     bounds: ValueBounds,
 ) -> Result<CanonicalObservationV2, CanonicalError> {
+    let call_id = tool_call_id(block, options)?;
     let ToolBody {
         body,
         facts,
@@ -443,7 +444,7 @@ fn tool_observation(
             ClaudeContentBlock::ToolResult { .. } => ObservationStage::ToolResultReturned,
             _ => unreachable!(),
         },
-        tool_call_id(block)?,
+        call_id,
         child_ordinal,
     )?;
     for (path, provenance) in facts {
@@ -492,14 +493,30 @@ fn tool_body(
 ) -> Result<ToolBody, CanonicalError> {
     match block {
         ClaudeContentBlock::ToolUse { id: _, name, input } => {
-            let name = name
-                .as_deref()
-                .ok_or_else(|| mapping("missing_tool_name", "tool_use block has no tool name"))?;
-            let mut body = ToolObservation::new().with_name(name)?;
-            let mut paths = vec![("tool.name", FactProvenance::Reported)];
+            let mut body = ToolObservation::new();
+            let mut paths = Vec::new();
+            match name {
+                Some(name) => {
+                    body = body.with_name(name)?;
+                    paths.push(("tool.name", FactProvenance::Reported));
+                }
+                None if options.value_bounds == ValueBounds::Strict => {
+                    return Err(mapping(
+                        "missing_tool_name",
+                        "tool_use block has no tool name",
+                    ));
+                }
+                None if input.is_none() => {
+                    return Err(mapping(
+                        INVALID_TOOL_REQUEST,
+                        "tool_use block has no tool name or input",
+                    ));
+                }
+                None => {}
+            }
             let mut facet = None;
             if let Some(input) = input {
-                body = with_source_arguments(options.tools, Some(name), body, input, bounds)?;
+                body = with_source_arguments(options.tools, name.as_deref(), body, input, bounds)?;
                 facet = body
                     .arguments_or_operands()
                     .and_then(resource_path)
@@ -566,16 +583,24 @@ fn tool_body(
     }
 }
 
-fn tool_call_id(block: &ClaudeContentBlock) -> Result<Option<CorrelationIds>, CanonicalError> {
+/// The block's correlation. One without a usable id is linked to nothing,
+/// except in a hook journal, where it fails.
+fn tool_call_id(
+    block: &ClaudeContentBlock,
+    options: &ClaudeCanonicalOptions,
+) -> Result<Option<CorrelationIds>, CanonicalError> {
     let value = match block {
         ClaudeContentBlock::ToolUse { id, .. } => id.as_deref(),
         ClaudeContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.as_deref(),
         _ => None,
+    };
+    if value.is_none() && options.value_bounds == ValueBounds::Strict {
+        return Err(mapping(
+            "missing_tool_id",
+            "tool block has no source call id",
+        ));
     }
-    .ok_or_else(|| mapping("missing_tool_id", "tool block has no source call id"))?;
-    Ok(Some(
-        CorrelationIds::new().with_call_id(CorrelationId::source_reported(value)?),
-    ))
+    tool_correlation(value)
 }
 
 fn common_builder(

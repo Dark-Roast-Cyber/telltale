@@ -2,12 +2,17 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{
+    AcquisitionError, Containment, SessionMetadata, first_stated_text, stated_session, stated_text,
+};
 use serde_json::Value;
 use std::ops::Range;
 
 use crate::acquisition::transcript::InjectedText;
-use crate::source_read::{SourceReadError, collect_string_values, nested_string_field};
+use crate::source_read::{
+    SourceReadError, collect_string_values, field_value, nested_string_field,
+};
+use telltale_schema::observation::LOCAL_MAX_STRING_BYTES;
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
@@ -108,6 +113,8 @@ pub(crate) struct CodexNativeRecord {
     /// A record this adapter recognizes as a unit but cannot map; projection
     /// quarantines it by itself with this code.
     pub(crate) quarantine: Option<&'static str>,
+    /// The code of what the record is evaluated without.
+    pub(crate) contained: Option<&'static str>,
     /// Codex wrote this user message.
     pub(crate) injected: Option<InjectedText>,
 }
@@ -260,16 +267,24 @@ pub(crate) fn extract_codex_native_records_with_limits(
         }) {
             return Err(drift("Codex inherited history coordinates are unsupported"));
         }
+        let mut containment = Containment::default();
+        let mut root = None;
         let ownership = if let Some(meta) = public_meta {
-            let id = required_string(meta, "id").map_err(drift)?;
-            if let Some(root) = meta.get("session_id").filter(|v| !v.is_null()) {
-                required_string(meta, "session_id").map_err(drift)?;
-                session_identity([root])
-                    .map_err(|_| drift("Codex root session correlation is invalid"))?;
+            let owner = &meta["id"];
+            if stated_session(owner).is_none() {
+                return Err(drift(COORDINATE_REQUIRED));
             }
-            let owner = Value::String(id.to_owned());
-            session_identity(
-                std::iter::once(&owner)
+            // A root session that cannot be one is left out: it links a thread
+            // to its parent and owns nothing here.
+            root = containment
+                .session(meta.get("session_id"))
+                .map_err(|_| drift(COORDINATE_REQUIRED))?;
+            root = root.filter(|_| containment.code().is_none());
+            if root.is_none() && meta.get("session_id").is_some_and(|root| !root.is_null()) {
+                containment.unusable_session();
+            }
+            containment.session(
+                std::iter::once(owner)
                     .chain(
                         ["session_id", "sessionID", "sessionId", "thread_id"]
                             .into_iter()
@@ -282,7 +297,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
                     ),
             )
         } else {
-            session_identity(
+            containment.session(
                 codex_envelopes(&value, semantic_value)
                     .into_iter()
                     .flat_map(|envelope| {
@@ -315,10 +330,11 @@ pub(crate) fn extract_codex_native_records_with_limits(
         if response_message || legacy_message || web_search {
             for envelope in [&value, semantic_value] {
                 if let Some(thread) = envelope.get("thread_id")
-                    && (thread.as_str().is_none_or(|id| id.trim().is_empty())
-                        || effective_session_id
+                    && stated_session(thread).is_none_or(|(thread, _)| {
+                        effective_session_id
                             .as_deref()
-                            .is_some_and(|owner| thread.as_str() != Some(owner)))
+                            .is_some_and(|owner| thread != owner)
+                    })
                 {
                     return Err(drift("Codex raw response has conflicting thread ownership"));
                 }
@@ -329,7 +345,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
         } else {
             None
         };
-        let blocks = if legacy_message {
+        let mut blocks = if legacy_message {
             Some(vec![CodexContentBlock::Text {
                 text: Some(
                     semantic_value
@@ -347,7 +363,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
                 .flatten()
                 .map(|blocks| blocks.iter().map(codex_content_block).collect())
         };
-        let (tool, quarantine) = if web_search {
+        let (mut tool, quarantine) = if web_search {
             web_search_fields(semantic_value).map_err(drift)?
         } else if auxiliary || legacy_message || inter_agent {
             (
@@ -364,11 +380,31 @@ pub(crate) fn extract_codex_native_records_with_limits(
         } else {
             codex_role(&value, semantic_value)
         };
+        // Only a tool record's own fields are a call or result.
+        let own = !blocks.as_ref().is_some_and(|blocks| !blocks.is_empty())
+            && matches!(
+                codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool),
+                RecordKind::ToolCall | RecordKind::ToolResult
+            );
+        contain_tools(&mut containment, &mut blocks, own.then_some(&mut tool));
+        let mut response_id = (response_message || web_search)
+            .then(|| {
+                semantic_value
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .flatten();
+        containment.record_id(&mut response_id);
+        let attestation =
+            ownership.and_then(|_| codex_attestation(&value, semantic_value, &mut containment));
         let is_tool_call = !auxiliary
             && codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool)
                 == RecordKind::ToolCall;
         let native = CodexNativeRecord {
-            attestation: ownership.and_then(|_| codex_attestation(&value, semantic_value)),
+            attestation,
+            contained: containment.code(),
             source_sequence,
             adapter_id: source.source_id.clone(),
             effective_session_id,
@@ -399,15 +435,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
             tool,
             completed: None,
             root_session_id: None,
-            response_id: (response_message || web_search)
-                .then(|| {
-                    semantic_value
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                        .map(ToOwned::to_owned)
-                })
-                .flatten(),
+            response_id,
             response_turn_id,
             paginated,
             mirrored: false,
@@ -422,11 +450,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
             && let Some(session_id) = session_id
         {
             inherited_session_id = Some(session_id);
-            inherited_root_id = public_meta
-                .and_then(|p| p.get("session_id"))
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(ToOwned::to_owned);
+            inherited_root_id = root;
             paginated = public_meta.is_some_and(|p| {
                 p.get("history_mode").and_then(Value::as_str) == Some("paginated")
             });
@@ -443,16 +467,18 @@ pub(crate) fn extract_codex_native_records_with_limits(
     Ok((records, bytes))
 }
 
+const COORDINATE_REQUIRED: &str = "Codex source coordinates must be nonempty bounded strings";
+
 fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, &'static str> {
     value
         .get(key)
         .and_then(Value::as_str)
         .filter(|v| {
             !v.trim().is_empty()
-                && v.len() <= telltale_schema::observation::LOCAL_MAX_STRING_BYTES
+                && v.len() <= LOCAL_MAX_STRING_BYTES
                 && !v.chars().any(char::is_control)
         })
-        .ok_or("Codex source coordinates must be nonempty bounded strings")
+        .ok_or(COORDINATE_REQUIRED)
 }
 
 fn optional_string(value: &Value, key: &str) -> Result<Option<String>, &'static str> {
@@ -641,6 +667,29 @@ fn raw_message_turn_id(value: &Value, payload: &Value) -> Result<Option<String>,
     Ok(turn.map(ToOwned::to_owned))
 }
 
+/// Leaves out the call ids and tool names Codex never writes. A call or result
+/// may lack either, as older records do.
+fn contain_tools(
+    containment: &mut Containment,
+    blocks: &mut Option<Vec<CodexContentBlock>>,
+    tool: Option<&mut CodexToolFields>,
+) {
+    for block in blocks.iter_mut().flatten() {
+        match block {
+            CodexContentBlock::ToolUse { id, name, .. } => {
+                containment.optional_call_id(id);
+                containment.optional_tool_name(name);
+            }
+            CodexContentBlock::ToolResult { call_id, .. } => containment.optional_call_id(call_id),
+            _ => {}
+        }
+    }
+    if let Some(tool) = tool {
+        containment.optional_call_id(&mut tool.call_id);
+        containment.optional_tool_name(&mut tool.name);
+    }
+}
+
 /// A unit that is another thread's, not this file owner's. It is quarantined
 /// by itself under the file's owner and never attributed or projected here.
 fn foreign_record(
@@ -679,6 +728,7 @@ fn foreign_record(
         paginated,
         mirrored: false,
         quarantine: Some("foreign_thread_item"),
+        contained: None,
         injected: None,
     }
 }
@@ -705,13 +755,18 @@ fn completed_record(
         .get("item")
         .filter(|v| v.is_object())
         .ok_or("Codex completed item must be an object")?;
-    let owner = required_string(payload, "thread_id")?;
+    let mut containment = Containment::default();
+    let thread = payload.get("thread_id").unwrap_or(&Value::Null);
+    // An id that cannot be one is accepted only as the file's own.
+    let (owner, _) = stated_session(thread)
+        .filter(|(id, usable)| *usable || inherited_owner == Some(id))
+        .ok_or(COORDINATE_REQUIRED)?;
     let turn_id = required_string(payload, "turn_id")?.to_owned();
     let item_id = required_string(item, "id")?.to_owned();
     for envelope in [value, payload, item] {
         for key in ["session_id", "sessionID", "sessionId", "thread_id"] {
             if let Some(id) = envelope.get(key)
-                && id.as_str() != Some(owner)
+                && id != thread
             {
                 return Err("Codex completed item has conflicting owner coordinates");
             }
@@ -722,7 +777,7 @@ fn completed_record(
             return Err("Codex completed item has conflicting turn coordinates");
         }
     }
-    if let Some(file_owner) = inherited_owner.filter(|id| *id != owner) {
+    if let Some(file_owner) = inherited_owner.filter(|id| **id != owner) {
         // A parent thread's rollout repeats its subagents' completed items.
         return Ok(foreign_record(
             source,
@@ -874,10 +929,10 @@ fn completed_record(
             ("item_completed", None, false)
         }
     };
-    let attestation = session_identity([&Value::String(owner.to_owned())]).and_then(|_| {
+    let attestation = containment.session([thread]).and_then(|_| {
         let mut metadata = SessionMetadata::default();
         for envelope in [value, payload, item] {
-            metadata.merge(&SessionMetadata::from_fields(
+            metadata.merge(&containment.metadata(
                 envelope,
                 &["agent", "agent_nickname"],
                 &["model"],
@@ -890,7 +945,7 @@ fn completed_record(
         attestation,
         source_sequence: sequence,
         adapter_id: source.source_id.clone(),
-        effective_session_id: Some(owner.to_owned()),
+        effective_session_id: Some(owner),
         timestamp: value
             .get("timestamp")
             .and_then(Value::as_str)
@@ -913,6 +968,7 @@ fn completed_record(
         paginated,
         mirrored: false,
         quarantine,
+        contained: containment.code(),
         // Codex completes a user message item only for a real prompt.
         injected: None,
     })
@@ -1310,10 +1366,14 @@ pub(crate) fn legacy_message_group(
     Some((raw, if raw == start { event_end } else { raw + 1 }))
 }
 
-fn codex_attestation(value: &Value, semantic: &Value) -> Result<SessionMetadata, AcquisitionError> {
+fn codex_attestation(
+    value: &Value,
+    semantic: &Value,
+    containment: &mut Containment,
+) -> Result<SessionMetadata, AcquisitionError> {
     let mut metadata = SessionMetadata::default();
     for envelope in codex_envelopes(value, semantic) {
-        metadata.merge(&SessionMetadata::from_fields(
+        metadata.merge(&containment.metadata(
             envelope,
             &["agent", "agent_nickname"],
             &["model"],
@@ -1698,14 +1758,8 @@ fn codex_content_block(value: &Value) -> CodexContentBlock {
                 .map(ToOwned::to_owned),
         },
         Some("tool_use") => CodexContentBlock::ToolUse {
-            id: object
-                .get("id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
-            name: object
-                .get("name")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
+            id: stated_text(object.get("id")),
+            name: stated_text(object.get("name")),
             input: object.get("input").cloned(),
             input_present: object.contains_key("input"),
         },
@@ -1716,11 +1770,7 @@ fn codex_content_block(value: &Value) -> CodexContentBlock {
                 .or_else(|| object.get("result"))
                 .cloned();
             CodexContentBlock::ToolResult {
-                call_id: object
-                    .get("tool_use_id")
-                    .or_else(|| object.get("call_id"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
+                call_id: stated_text(object.get("tool_use_id").or_else(|| object.get("call_id"))),
                 result_present: result.is_some(),
                 result,
                 is_error: object.get("is_error").and_then(Value::as_bool),
@@ -1756,10 +1806,19 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
     } else {
         value.get("error").cloned()
     };
+    // A record of an older shape holds its command itself. A long one is read as
+    // the argument it is in every later shape, which has room for it.
+    let command = value.get("command").and_then(Value::as_str);
+    let (arguments, command) = match command {
+        Some(text) if arguments.is_none() && text.len() > LOCAL_MAX_STRING_BYTES => {
+            (Some(serde_json::json!({ "command": text })), None)
+        }
+        _ => (arguments.cloned(), command.map(ToOwned::to_owned)),
+    };
     CodexToolFields {
-        name: nested_string_field(value, "tool_name")
-            .or_else(|| nested_string_field(value, "tool"))
-            .or_else(|| nested_string_field(value, "name")),
+        name: first_stated_text(
+            ["tool_name", "tool", "name"].map(|key| stated_text(field_value(value, key))),
+        ),
         namespace: value
             .get("namespace")
             .and_then(Value::as_str)
@@ -1767,12 +1826,8 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
         web_run_call: value.get("namespace").and_then(Value::as_str) == Some("web")
             && value.get("name").and_then(Value::as_str) == Some("run")
             && value.get("call_id").is_some_and(Value::is_string),
-        arguments: arguments.cloned(),
-        call_id: value
-            .get("call_id")
-            .or_else(|| value.get("tool_use_id"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        arguments,
+        call_id: stated_text(value.get("call_id").or_else(|| value.get("tool_use_id"))),
         result_present: result.is_some(),
         result,
         status: state
@@ -1783,10 +1838,7 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
         error,
         is_error: value.get("is_error").and_then(Value::as_bool),
         is_error_present: value.get("is_error").is_some(),
-        command: value
-            .get("command")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        command,
         ..CodexToolFields::default()
     }
 }

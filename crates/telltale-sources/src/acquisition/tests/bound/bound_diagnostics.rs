@@ -393,8 +393,9 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::ArrayItems,
             ),
+            // A command the record holds itself has the room of an argument.
             (
-                json!({"type":"tool_call", "session_id":"synthetic", "name":"exec", "command":"x".repeat(4097)}),
+                json!({"type":"tool_call", "session_id":"synthetic", "name":"exec", "arguments":{}, "command":"x".repeat(4097)}),
                 CanonicalFieldCategory::CommandText,
                 BoundDimension::StringBytes,
             ),
@@ -465,11 +466,10 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 dimension: BoundDimension::StringBytes
             })
         );
-        // Native accounting owns attestation failures and precedes canonical mapping.
-        let error = acquire(json!({"type":"user", "session_id":42, "content":"x".repeat(4097)}))
-            .err()
-            .expect("invalid attestation");
-        assert_eq!(error, AcquisitionError::InvalidAttestation);
-        assert_eq!(error.bound_context(), None);
+        // A session id that cannot be one does not hide a bound of the record.
+        let batch = acquire(json!({"type":"user", "session_id":42, "content":"x".repeat(300_000)}))
+            .unwrap();
+        let codes: Vec<_> = batch.quarantined.iter().map(|unit| unit.code).collect();
+        assert_eq!(codes, ["unbounded_value"]);
     }
 }

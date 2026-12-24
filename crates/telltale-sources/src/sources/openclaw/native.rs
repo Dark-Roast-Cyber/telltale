@@ -5,6 +5,7 @@
 use serde_json::{Map, Value};
 use telltale_schema::clients::NativeSource;
 
+use crate::acquisition::{first_stated_text, stated_text};
 use crate::sources::envelope::EnvelopeAdapter;
 use crate::sources::envelope::native::{first_selected_string, first_string, selected_field};
 
@@ -51,13 +52,14 @@ fn record_call_id(envelope: &Value, result: bool) -> Option<String> {
     };
     if result {
         // The first key present decides, even when its value is not a string.
-        RESULT_CALL_ID_KEYS
+        let own = RESULT_CALL_ID_KEYS
             .iter()
-            .find_map(|key| selected_field(envelope, key))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| nested(RESULT_CALL_ID_KEYS))
+            .find_map(|key| selected_field(envelope, key));
+        first_stated_text([stated_text(own), nested(RESULT_CALL_ID_KEYS)])
     } else {
-        first_selected_string(envelope, CALL_ID_KEYS).or_else(|| nested(CALL_ID_KEYS))
+        first_stated_text([
+            first_selected_string(envelope, CALL_ID_KEYS),
+            nested(CALL_ID_KEYS),
+        ])
     }
 }

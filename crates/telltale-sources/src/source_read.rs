@@ -450,7 +450,7 @@ pub(crate) fn nested_string_field(value: &Value, key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn field_value<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn field_value<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value
         .get(key)
         .or_else(|| value.get("message").and_then(|message| message.get(key)))
