@@ -1320,6 +1320,7 @@ fn counts_summary_omits_only_the_per_unit_lists() {
             "empty_source_count",
             "evaluated_window_count",
             "evaluation_complete_source_count",
+            "evidence_match_omitted_count",
             "failures",
             "incomplete_window_source_count",
             "parse_error_source_count",

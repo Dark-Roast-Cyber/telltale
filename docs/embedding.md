@@ -457,7 +457,7 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   Claude Code and OpenCode v2 support native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
-  evaluation work or projection capacity. Only OpenCode returns progress covering
+  [evaluation capacity](#source-size). Only OpenCode returns progress covering
   quarantined units; other units in its selected window were evaluated. Claude
   quarantine does not add a progress or resume mechanism.
 - `bounded_units()` lists native units a successful scan evaluated with an
@@ -483,6 +483,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   entry and `BoundedUnit` carry the target `SearchableArguments` or
   `SearchableResult`, and a rule condition that reads an omitted searchable
   text is not evaluated for that call (insufficient visibility).
+- `omissions()` counts what a scan matched but does not show, as
+  `OutputOmissions`: `evidence_matches`, `action_records` and
+  `shortened_action_records`. See [busy sources](#busy-sources).
 
 ### Source size
 
@@ -504,7 +507,10 @@ the floors.
   The whole source is re-evaluated on every scan, so throttle rescans of large,
   growing sources.
 - Memory is not bounded by these limits. Peak RSS was about 15 times the source
-  size on one synthetic workload (939 MiB for a 64 MiB source); peak memory
+  size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
+  times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
+  calls). A pipeline evaluates the sources of one call one after another, so
+  these peaks add up only across calls a host runs at once. Peak memory
   varies with record count and projected text. Measure representative sources
   and budget for concurrent scans, or schedule large sources one at a time.
   Standalone `scan` and `watch` can defer JSONL
@@ -519,21 +525,92 @@ the floors.
   count>", "rule_id": "<rule>"}` (`EVIDENCE_OMITTED_FIELD`), without a hash.
   Rules, scores, risk and action records are unchanged, and an event that fits
   is unchanged. If the anchors alone exceed 1 MiB (about 6,000 matched
-  occurrences in one session, at about 170 bytes per anchor), the source fails
-  at projection (`canonical_projection_failed`).
+  occurrences in one session, at about 170 bytes per anchor), the event drops
+  anchors together with their evidence, as below.
+
+### Busy sources
+
+A source can match more often than its retained items and compatibility text
+hold, such as a session of a few hundred downloads. Passing those bounds limits
+only what it shows: rules, scores, chains and which actions matched still come
+from every observation. A source within them is unchanged. Running out of
+evaluation work, or of room for process-chain results, is different: either
+still [loses the whole source](#sources-that-still-fail).
+
+- Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
+  evidence and timeline anchor. A match counts every field it matched in, two
+  for most shell calls, so about 512 of those are kept. Every session keeps the
+  match that contributes most to it.
+  Then the first match of each rule and the matches a linked chain rests on are
+  kept in the order of what the rule or chain contributes, its severity before
+  its score, across all sessions. Then each rule keeps its last match and more
+  from both ends, every rule equally deep. Of a download that is run, only the
+  download is sure to be shown, not the command that runs it. Of several
+  downloads that are run, and of several completions of any other linked chain,
+  this holds for the first only: a later one is among the ordinary matches and
+  may not be shown, though the session is scored as before. A detection event
+  marks what it lost with
+  `evidence_omitted`, which counts evidence items;
+  `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
+- Actions: up to 65,536 keep their record, chosen the same way, and a kept
+  action keeps the records of the actions that support it.
+  `omissions().action_records` counts the others, and
+  `VisibilityLimit::ActionRecordsOmitted` (`action_records_omitted`) marks the
+  scan. Once excerpts and context reach 64 MiB, or 4 MiB per MiB read if that is
+  more, further records have neither and count as
+  `omissions().shortened_action_records`. They keep their coordinate, rules,
+  score, destination facts and replay identity.
+- An OpenCode window that is too dense is first read in smaller windows, which
+  show everything. Only the smallest one is limited this way.
+
+### Sources that still fail
+
+Any scan, `scan_sessions` and `telltale scan` included, can still lose a source
+as a whole, with no findings or detections. Beside a source that the
+[limits on its size and records](#source-size) or its reader refuse, that
+happens in these ways. Unless noted, the numbers are for a file of up to 1 MiB
+and grow with the bytes read, up to 64 MiB. They are measured examples, not
+guarantees: they depend on the commands and the rules.
+
+**Text that is costly to redact.** Redaction charges a long unbroken word, such
+as an encoded payload or a chain of hyphenated words, for up to the square of
+its length. A few such words in matching text use up the evaluation work
+budget of even a small file: `telltale scan` lost an 8 KB file with
+two matching messages that each held one hyphenated word of 4 KB, and a file
+with three uploads that each sent one unbroken word of 3.9 KB.
+
+**Many matches.** Every match costs work too. `scan_sources_detailed`,
+`scan_source_detailed_resuming` and the controlled scans reach the budget
+first, because they also redact an excerpt for every matching action. For one
+session:
+
+| Commands in the session | `scan_sources_detailed` | `scan_sessions` |
+|---|---|---|
+| Uploads (`curl -X POST -d @file`) | works at 1,500, fails at 2,000 | works at 4,000 |
+| Downloads (`curl -o file`) | works at 2,000, fails at 3,000 | works at 4,000 |
+
+**Many process-chain results.** With process chains on, as in `telltale scan`,
+their results are never left out, and must fit 4,096 retained items and 4 MiB of
+text on their own, whatever the work budget. A match takes two items before
+repeats are suppressed, so more than 2,048 matches fail: 2,000 calls of `whoami`
+in an hour work and 2,100 fail. A result that is reported takes about a dozen: 80 sessions
+that each run `hostname` and `whoami` work and 90 fail, as do 400 calls of
+`whoami` hours apart, where 300 work.
+
+**Many long tool names.** Session activity keeps the distinct tool names of
+every session, within 4 MiB in all whatever the size of the source. 1,500 calls
+to tools with distinct names of 4,000 bytes fail.
+
+**Other bounds.** The search for linked chains reaches its limit, or what is
+left after the limits above exceeds the source's bounds by 256 MiB.
 
 ### Session-only scans
 
-Action evaluation uses the same per-source bounds as the session projection
-but spends more of them. Every action keeps its findings, evidence and context,
-which count against the retained items and compatibility text, and redacting
-each action's evidence excerpt charges the evaluation work budget with a
+Action evaluation spends the same evaluation work budget as the session
+projection, but more of it: redacting each action's evidence excerpt charges a
 conservative model that can approach the square of a long quoted or escaped
-run's length. The session projection keeps one detection event per session
-and spends far less of either. So a source can fail a detailed scan while its session
-Event 3 fits. In the tested synthetic case, one Codex session of 4,001 shell
-calls, each an action, fails the detailed scan over capacity while its session
-scan succeeds.
+run's length. So a source can fail a detailed scan while its session Event 3
+fits.
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is
@@ -557,9 +634,9 @@ call `Pipeline::scan_sessions(&sources)`:
   actions this call never evaluated.
 - It is uncontrolled: it takes no `ScanControl`, so no deadline or
   cancellation bounds the second read.
-- The session projection has its own limits (see [source size](#source-size)):
-  a source over them fails here too, with no partial session. Other failures,
-  such as acquisition, are not capacity failures and are not retried this way.
+- The session scan can run out of capacity as well (see
+  [sources that still fail](#sources-that-still-fail)), with no partial
+  session. Other failures, such as acquisition, are not capacity failures and are not retried this way.
 
 ### Rule v1 URL target
 
@@ -1926,6 +2003,7 @@ Items behind optional features are classified in
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
 | `VisibilityLimit` | Why an evaluation is visibility limited. |
+| `OutputOmissions` | Matches without evidence and omitted or shortened action records; see [busy sources](#busy-sources). |
 | `QuarantinedUnit` | A native unit a scan excluded. |
 | `BoundedUnit` | A native unit evaluated with a replaced value. |
 | `BoundedTarget` | The tool field a value was replaced in. |

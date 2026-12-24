@@ -1,7 +1,10 @@
 //! Native acquisition facts for the canonical runtime (Issue #51).
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
@@ -131,6 +134,35 @@ pub(crate) fn session_identity<'a>(
         selected = Some(value);
     }
     Ok(selected.map(str::to_owned))
+}
+
+/// Quarantine code of a unit whose session [`ambiguous_sessions`] names.
+pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity";
+
+/// Of the session ids one source stores, those that cannot be reported as
+/// their own session: a reported id is normalized, so ids that differ only in
+/// normalization cannot be told apart downstream. In each such group the id
+/// stored exactly as it is reported keeps the session, and no other spelling
+/// can displace it. Without one, nothing shows which id is the real one, and
+/// every id of the group is named. An id that cannot be reported is not judged
+/// here; accounting refuses it.
+pub(super) fn ambiguous_sessions<'a>(
+    stored: impl IntoIterator<Item = Option<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let mut groups = BTreeMap::<String, Vec<&str>>::new();
+    for id in stored.into_iter().flatten().collect::<BTreeSet<_>>() {
+        if let Ok(reported) = CorrelationId::source_reported(id) {
+            groups
+                .entry(reported.value().to_owned())
+                .or_default()
+                .push(id);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .flat_map(|(reported, ids)| ids.into_iter().filter(move |id| *id != reported))
+        .collect()
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.
