@@ -538,3 +538,92 @@ fn what_a_streamed_source_lets_go_is_counted() {
     }
     assert!(missed * 20 < all, "{missed} of {all}");
 }
+
+/// What is past the observations or sessions a source may hold changes nothing
+/// of what came before, and is counted.
+#[test]
+fn a_source_past_its_limits_reports_what_is_within_them() {
+    let mut numbers = Numbers(6);
+    let shape = Shape {
+        count: 90,
+        sessions: 4,
+        spread: 30,
+        ordered: true,
+        timeless: 1_000_000,
+        unscoped: 1_000_000,
+    };
+    for _ in 0..4 {
+        let observations = source(&mut numbers, shape);
+        let mut setup = Setup::new(true);
+        let same = |within: &Report, streamed: &Report, beyond: usize| {
+            assert_eq!(within.digests, streamed.digests);
+            assert_eq!(within.actions.len(), streamed.actions.len());
+            assert_eq!(streamed.unevaluated, beyond);
+            assert!(streamed.limits.contains("DetectorNotEvaluated"));
+            assert_eq!(streamed.failure, None);
+        };
+        for held in [1, 60, 89] {
+            let within = setup.whole(&observations[..held]);
+            setup.bounds.observations = held;
+            let streamed = setup.streamed(&observations, HeldLimits::default());
+            same(&within, &streamed, observations.len() - held);
+            setup = Setup::new(true);
+        }
+        setup.bounds.observations = observations.len();
+        let whole = setup.whole(&observations);
+        let limits = HeldLimits {
+            sessions: 4,
+            ..HeldLimits::default()
+        };
+        whole.assert_same(&setup.streamed(&observations, limits), "at the limits");
+
+        let mut first = Vec::new();
+        for observation in &observations {
+            let id = observation.session_id().unwrap().value().to_owned();
+            if !first.contains(&id) {
+                first.push(id);
+            }
+        }
+        first.truncate(2);
+        let within = observations
+            .iter()
+            .filter(|o| first.iter().any(|id| id == o.session_id().unwrap().value()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let limits = HeldLimits {
+            sessions: 2,
+            ..HeldLimits::default()
+        };
+        let streamed = setup.streamed(&observations, limits);
+        let beyond = observations.len() - within.len();
+        same(&setup.whole(&within), &streamed, beyond);
+    }
+}
+
+/// A source that runs out of work keeps what was found with the work it had.
+#[test]
+fn a_streamed_source_out_of_work_keeps_its_findings() {
+    let mut numbers = Numbers(7);
+    let mut partial = 0;
+    for round in 0..rounds(12) {
+        let mut shape = random_shape(&mut numbers, 160);
+        shape.count += 40;
+        shape.unscoped = 1_000_000;
+        let observations = source(&mut numbers, shape);
+        let mut setup = Setup::new(round % 2 == 0);
+        let all = setup.whole(&observations);
+        // Enough for any one observation, which is read apart from the source.
+        for work in [200_000, 500_000, 800_000] {
+            setup.bounds.work = work;
+            let streamed = setup.streamed(&observations, HeldLimits::default());
+            assert_eq!(streamed.failure, None, "round {round} {work}");
+            assert_eq!(streamed.sessions.len(), all.sessions.len());
+            if streamed.unevaluated > 0 {
+                partial += 1;
+                assert!(!streamed.events.is_empty(), "round {round} {work}");
+                assert!(streamed.limits.contains("DetectorNotEvaluated"));
+            }
+        }
+    }
+    assert!(partial > rounds(12), "{partial}");
+}
