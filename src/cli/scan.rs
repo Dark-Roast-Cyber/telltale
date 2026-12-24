@@ -35,7 +35,7 @@ use crate::state::{
 };
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
-use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
+use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting, SessionScoring};
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
@@ -102,6 +102,7 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) tokenization: Option<&'a crate::settings::TokenizationRequest>,
     /// Event 3 severity bands from the validated settings.
     pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    pub(crate) session_scoring: SessionScoring,
 }
 
 /// How much of the JSON scan summary a scan prints to stdout.
@@ -236,7 +237,10 @@ pub(super) fn validate_scan_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
     let resolution = execution.rules.resolve()?;
-    let plan = cached_rule_plan(&resolution.rule_set.compatibility_export())?;
+    let plan = cached_rule_plan(
+        &resolution.rule_set.compatibility_export(),
+        execution.session_scoring,
+    )?;
     if let Some(request) = execution.tokenization {
         cached_tokenization(&plan, request)?;
     }
@@ -292,6 +296,7 @@ fn cached_tokenization(
 /// would build. Two entries cover the active rules and their pre-policy peer.
 fn cached_rule_plan(
     export: &telltale_rules::RuleV1CompatibilityExport,
+    scoring: SessionScoring,
 ) -> Result<
     std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
     telltale_detect::v2::RuleCompileError,
@@ -301,14 +306,15 @@ fn cached_rule_plan(
         std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
     );
     static PLANS: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
-    let key = format!("{export:?}");
+    let key = format!("{scoring:?} {export:?}");
     let mut plans = PLANS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, plan)) = plans.iter().find(|(cached, _)| *cached == key) {
         return Ok(plan.clone());
     }
-    let plan = std::sync::Arc::new(telltale_detect::v2::compile_rule_v1(export)?);
+    let plan = telltale_detect::v2::compile_rule_v1(export)?.with_session_scoring(scoring);
+    let plan = std::sync::Arc::new(plan);
     if plans.len() == 2 {
         plans.remove(0);
     }
@@ -474,11 +480,17 @@ fn run_scan_with_recorder(
         );
         install_inventory_event = Some((snapshot_to_event(&snapshot)?, snapshot));
     }
-    let rules = cached_rule_plan(&rule_set.compatibility_export())?;
+    let rules = cached_rule_plan(
+        &rule_set.compatibility_export(),
+        config.execution.session_scoring,
+    )?;
     let pre_policy_rules = policy_active.then(|| {
         let compiled = content.compile(None)?;
-        cached_rule_plan(&compiled.compatibility_export())
-            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+        cached_rule_plan(
+            &compiled.compatibility_export(),
+            config.execution.session_scoring,
+        )
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
     });
     let tokenization = config
         .execution

@@ -6,6 +6,13 @@
 
 ## Unreleased
 
+- Added, detection: `detections.related_session_scoring`
+  (`TELLTALE_RELATED_SESSION_SCORING`), or
+  `PipelineBuilder::session_scoring(SessionScoring::Related)`, scores a session by
+  its strongest group of related matches instead of the sum of every match, so long
+  sessions of small unrelated steps reach security review less often. It is off by
+  default because it also sends fewer attacks to review. See
+  [Related-step scoring](docs/detection-model.md#related-step-scoring).
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after

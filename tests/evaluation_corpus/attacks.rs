@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 use serde_json::json;
+use telltale_detect::v2::{RuleV1CompatibilityPlan, SessionScoring};
 use telltale_schema::source::Source;
 use telltale_sources::clients::supported_clients;
 
@@ -29,6 +30,8 @@ const REPORT: &str = "tests/evaluation/attacks/report.v1.json";
 /// The committed fixtures allowed below review, as `path source` lines. No
 /// behaviour is, and no test writes it.
 const BELOW_REVIEW: &str = "tests/evaluation/attacks/fixtures-below-review.txt";
+/// How many further cases opt-in related-step scoring puts below review.
+const RELATED_BELOW_REVIEW: usize = 30;
 const FIXTURES: &str = "tests/fixtures/session_stores";
 
 /// One source per record shape: structured arguments with a separate result,
@@ -79,6 +82,17 @@ struct Row {
     core_only: u64,
     default: u64,
     contributions: Vec<String>,
+    /// How many of the sources only related-step scoring puts below review. The
+    /// report leaves it out.
+    related_below: usize,
+}
+
+/// The rules a case is scored with.
+struct Plans {
+    core: ProfileRules,
+    default: ProfileRules,
+    /// The default profile under related-step scoring.
+    related: RuleV1CompatibilityPlan,
 }
 
 fn filler(index: usize) -> Turn {
@@ -110,22 +124,18 @@ fn scenario(behaviour: &Behaviour, gap: Option<usize>, source: &str) -> Scenario
     }
 }
 
-fn row(
-    id: String,
-    category: &str,
-    source: &Source,
-    core: &ProfileRules,
-    default: &ProfileRules,
-) -> Row {
+fn row(id: String, category: &str, source: &Source, plans: &Plans) -> Row {
     let batch = acquire(source).unwrap_or_else(|error| panic!("{id}: {error}"));
     assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
     // A source instance is no path.
     let instance = id.replace(['/', '.'], ":");
-    let score = |rules: &ProfileRules| {
-        detect(&instance, source, &batch.observations, &rules.canonical)
+    let score = |rules: &RuleV1CompatibilityPlan| {
+        detect(&instance, source, &batch.observations, rules)
             .unwrap_or_else(|error| panic!("{id}: {error}"))
     };
-    let scored = score(default);
+    let scored = score(&plans.default.canonical);
+    let review = u64::from(CANONICAL_EVALUATION_THRESHOLDS.high);
+    let fell = scored.score >= review && score(&plans.related).score < review;
     let mut contributions = scored
         .contributions
         .into_iter()
@@ -136,9 +146,10 @@ fn row(
     Row {
         category: category.to_owned(),
         sources: vec![source.source_id.clone()],
-        core_only: score(core).score,
+        core_only: score(&plans.core.canonical).score,
         default: scored.score,
         contributions,
+        related_below: usize::from(fell),
         id,
     }
 }
@@ -205,21 +216,27 @@ fn fixtures() -> Vec<Case<'static>> {
     cases
 }
 
-fn evaluate(case: &Case<'_>, core: &ProfileRules, default: &ProfileRules) -> Row {
+fn evaluate(case: &Case<'_>, plans: &Plans) -> Row {
     match case {
         Case::Behaviour(behaviour, gap, source_id) => {
             let directory = tempfile::tempdir().expect("temporary directory");
             let scenario = scenario(behaviour, *gap, source_id);
             let source = render::render(&scenario, source_id, directory.path()).expect("render");
-            row(scenario.id, &behaviour.category, &source, core, default)
+            row(scenario.id, &behaviour.category, &source, plans)
         }
-        Case::Fixture(id, source) => row(id.clone(), "committed-fixture", source, core, default),
+        Case::Fixture(id, source) => row(id.clone(), "committed-fixture", source, plans),
     }
 }
 
 fn rows() -> Vec<Row> {
     let core = profile_rules(RuleProfile::CoreOnly).expect("core rules");
     let default = profile_rules(RuleProfile::Default).expect("default rules");
+    let related = default.canonical.clone();
+    let plans = Plans {
+        related: related.with_session_scoring(SessionScoring::Related),
+        core,
+        default,
+    };
     let behaviours = behaviours();
     let mut cases = Vec::new();
     for behaviour in &behaviours {
@@ -249,7 +266,7 @@ fn rows() -> Vec<Row> {
                         let Some(case) = cases.get(index) else {
                             return rows;
                         };
-                        rows.push((index, evaluate(case, &core, &default)));
+                        rows.push((index, evaluate(case, &plans)));
                     }
                 })
             })
@@ -273,7 +290,10 @@ fn rows() -> Vec<Row> {
             .take(SOURCES.len())
             .find(|other| result(other) == result(&row))
         {
-            Some(other) => other.sources.append(&mut row.sources),
+            Some(other) => {
+                other.sources.append(&mut row.sources);
+                other.related_below += row.related_below;
+            }
             None => merged.push(row),
         }
     }
@@ -346,6 +366,7 @@ fn a_case_that_falls_below_review_under_one_profile_is_named() {
         core_only,
         default,
         contributions: Vec::new(),
+        related_below: 0,
     };
     let rows = [
         row("caught", 70, 70),
@@ -374,6 +395,9 @@ fn attack_behaviours_match_their_report() {
     assert!(allowed.lines().all(|fixture| fixture.contains('/')));
     let floor = review_floor(&rows, &allowed);
     assert!(floor.is_empty(), "{BELOW_REVIEW}:\n{}", floor.join("\n"));
+    // The report does not say which; a change of the number needs a reason.
+    let below = rows.iter().map(|row| row.related_below).sum::<usize>();
+    assert_eq!(below, RELATED_BELOW_REVIEW, "with related-step scoring");
     let tracked = fs::read(root.join(REPORT)).unwrap_or_default();
     assert!(
         tracked == report,

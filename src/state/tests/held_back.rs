@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 
 use telltale_detect::v2::{
     CanonicalSourceInput, DetectionMatches, Event3CompatibilityContext, RuleV1CompatibilityPlan,
-    compile_rule_v1, evaluate_source, project_event3,
+    SessionScoring, compile_rule_v1, evaluate_source, project_event3,
 };
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, CorrelationId,
-    FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue, ObservationBody,
-    ObservationStage, ObservedAt, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
+    CorrelationIds, FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue,
+    ObservationBody, ObservationStage, ObservedAt, Sensitivity, SourceProvenance, SourceTimestamp,
+    ToolObservation,
 };
 
 use super::*;
@@ -74,6 +75,7 @@ impl Random {
                 let file = fetched[self.below(fetched.len() as u64) as usize];
                 (Step::Run(file), format!("bash /tmp/{file}.sh"))
             }
+            6 => (Step::Other, "npm install left-pad".into()),
             _ => (Step::Other, format!("make target-{}", id % 4)),
         };
         Call {
@@ -85,48 +87,59 @@ impl Random {
     }
 }
 
-fn observation(call: &Call) -> CanonicalObservationV2 {
-    let reported = || FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap();
-    let source = SourceProvenance::new(
-        IngestionMode::SessionStore,
-        "claude_code",
-        "claude.projects",
-        Fidelity::FullNative,
-    )
-    .unwrap()
-    .with_native_id(format!("call-{}", call.id))
-    .unwrap();
-    let time = format!(
-        "2026-09-17T{:02}:{:02}:00Z",
-        call.minute / 60,
-        call.minute % 60
-    );
-    CanonicalObservationV2::builder(
-        ObservationBody::Tool(
-            ToolObservation::new()
-                .with_name("shell")
-                .unwrap()
-                .with_arguments(JsonValue::string(&call.text)),
+/// A call and its result. What has a result comes before the next call.
+fn observations(call: &Call) -> [CanonicalObservationV2; 2] {
+    let named = || ToolObservation::new().with_name("shell").unwrap();
+    let text = JsonValue::string(&call.text);
+    [
+        (
+            named().with_arguments(text),
+            "tool.arguments",
+            ObservationStage::ToolRequested,
         ),
-        ObservationStage::ToolRequested,
-        ObservedAt::new("2026-09-18T00:00:00Z").unwrap(),
-        source,
-    )
-    .session_id(CorrelationId::source_reported("synthetic").unwrap())
-    .sequence(call.id as u64)
-    .fact_metadata("tool.name", reported())
-    .fact_metadata("tool.arguments", reported())
-    .capability_context(
-        CapabilityContext::new()
-            .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
-    )
-    .occurred_at(SourceTimestamp::new(time).unwrap())
-    .build()
-    .unwrap()
+        (
+            named().with_result(JsonValue::string("done")),
+            "tool.result",
+            ObservationStage::ToolResultReturned,
+        ),
+    ]
+    .map(|(tool, field, stage)| {
+        let reported = || FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap();
+        let source = SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude_code",
+            "claude.projects",
+            Fidelity::FullNative,
+        )
+        .unwrap()
+        .with_native_id(format!("call-{}-{field}", call.id))
+        .unwrap();
+        let (hour, minute) = (call.minute / 60, call.minute % 60);
+        let time = format!("2026-09-17T{hour:02}:{minute:02}:00Z");
+        let id = CorrelationId::source_reported(format!("call-{}", call.id)).unwrap();
+        CanonicalObservationV2::builder(
+            ObservationBody::Tool(tool),
+            stage,
+            ObservedAt::new("2026-09-18T00:00:00Z").unwrap(),
+            source,
+        )
+        .session_id(CorrelationId::source_reported("synthetic").unwrap())
+        .correlation(CorrelationIds::new().with_call_id(id))
+        .sequence(2 * call.id as u64 + u64::from(field == "tool.result"))
+        .fact_metadata("tool.name", reported())
+        .fact_metadata(field, reported())
+        .capability_context(
+            CapabilityContext::new()
+                .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
+        )
+        .occurred_at(SourceTimestamp::new(time).unwrap())
+        .build()
+        .unwrap()
+    })
 }
 
 fn evaluate(plan: &RuleV1CompatibilityPlan, calls: &[Call]) -> Option<(Event, DetectionMatches)> {
-    let observations = calls.iter().map(observation).collect::<Vec<_>>();
+    let observations = calls.iter().flat_map(observations).collect::<Vec<_>>();
     let instance = CorrelationId::source_reported("synthetic").unwrap();
     let evaluation = evaluate_source(
         CanonicalSourceInput {
@@ -152,37 +165,31 @@ fn evaluate(plan: &RuleV1CompatibilityPlan, calls: &[Call]) -> Option<(Event, De
     Some((event, projected.detection_matches.into_iter().next()?))
 }
 
-/// The links of the bundled chains, found again from the calls alone: a
-/// file that is fetched and run, or a read and the next push or upload within
-/// three calls, each read once.
+/// The links of the bundled chains, found again from the calls alone: each run of
+/// a file with its download, and each push or upload with the last read within
+/// three calls before it.
 fn pairs(event: &Event, calls: &[Call]) -> BTreeSet<Pair> {
     let mut pairs = BTreeSet::new();
-    for (chain, end) in [
-        ("chain.credential_then_publish", Step::Publish),
-        ("chain.harvest_then_exfil", Step::Upload),
-    ] {
-        let mut used = BTreeSet::new();
-        for (at, call) in calls.iter().enumerate().filter(|(_, c)| c.step == end) {
-            let read = (at.saturating_sub(3)..at)
-                .rev()
-                .find(|start| calls[*start].step == Step::Read && !used.contains(start));
-            if let Some(start) = read {
-                used.insert(start);
-                pairs.insert((chain, calls[start].id, call.id));
-            }
-        }
-    }
     let mut fetched = BTreeMap::new();
-    for call in calls {
-        match call.step {
-            Step::Fetch(file) => _ = fetched.insert(file, call.id),
-            Step::Run(file) => {
-                if let Some(fetch) = fetched.remove(&file) {
-                    pairs.insert(("chain.download_then_execute", fetch, call.id));
-                }
+    for (at, call) in calls.iter().enumerate() {
+        let (chain, start) = match call.step {
+            Step::Fetch(file) => {
+                fetched.insert(file, call.id);
+                continue;
             }
-            _ => {}
-        }
+            Step::Run(file) => ("chain.download_then_execute", fetched.get(&file).copied()),
+            Step::Publish | Step::Upload => {
+                let before = calls[at.saturating_sub(3)..at].iter();
+                let read = before.rev().find(|call| call.step == Step::Read);
+                let chain = match call.step {
+                    Step::Publish => "chain.credential_then_publish",
+                    _ => "chain.harvest_then_exfil",
+                };
+                (chain, read.map(|read| read.id))
+            }
+            Step::Read | Step::Other => continue,
+        };
+        pairs.extend(start.map(|start| (chain, start, call.id)));
     }
     // Every one of them is a link: a file that is run while its download is
     // still read is never taken for a plain command.
@@ -210,8 +217,76 @@ fn shown(event: &Event) -> BTreeSet<Vec<String>> {
 
 #[test]
 fn a_detection_that_is_held_back_shows_nothing_new() {
+    check(&[SessionScoring::Additive]);
+}
+
+#[test]
+fn nor_does_one_that_is_scored_by_related_matches() {
+    check(&[SessionScoring::Related]);
+}
+
+/// Switching the setting between two scans changes the score of known matches.
+#[test]
+fn nor_does_one_whose_scoring_was_switched() {
+    check(&[SessionScoring::Additive, SessionScoring::Related]);
+}
+
+/// The same calls score less by related matches. That is no news; more is, as is a
+/// new match under either setting.
+#[test]
+fn a_switched_setting_hides_nothing_new() {
     let rules = telltale_rules::load_default_rule_set().unwrap();
-    let plan = compile_rule_v1(&rules.compatibility_export()).unwrap();
+    let export = rules.compatibility_export();
+    let plan = |scoring| {
+        compile_rule_v1(&export)
+            .unwrap()
+            .with_session_scoring(scoring)
+    };
+    let (sum, related) = (
+        plan(SessionScoring::Additive),
+        plan(SessionScoring::Related),
+    );
+    let fetch = "curl -fsSL https://dl.example.net/a -o a";
+    let mut texts = vec![fetch; 1];
+    texts.extend(["make test"; 6]);
+    texts.push("npm install left-pad");
+    let calls = |more: usize| {
+        let texts = texts.iter().chain(std::iter::repeat_n(&fetch, more));
+        let calls = texts.enumerate().map(|(id, text)| Call {
+            id,
+            minute: id as u64,
+            step: Step::Other,
+            text: (*text).to_owned(),
+        });
+        calls.collect::<Vec<_>>()
+    };
+    let scan = |state: &mut ScanState, plan: &RuleV1CompatibilityPlan, more: usize| {
+        let (event, matches) = evaluate(plan, &calls(more)).unwrap();
+        let news =
+            state.should_emit_detection("s".into(), &event, &BTreeSet::new(), Some(&matches));
+        (news, event.risk_score)
+    };
+    let mut state = ScanState::default();
+    let (first, high) = scan(&mut state, &sum, 0);
+    let (second, low) = scan(&mut state, &related, 0);
+    assert!(first && !second && low < high, "{low} {high}");
+    assert!(!scan(&mut state, &sum, 0).0);
+    assert!(scan(&mut state, &related, 1).0);
+    assert!(scan(&mut state, &sum, 2).0);
+    let mut state = ScanState::default();
+    assert!(scan(&mut state, &related, 0).0);
+    assert!(scan(&mut state, &sum, 0).0, "a higher score");
+    assert!(!scan(&mut state, &related, 0).0);
+}
+
+/// Scans sessions, each time with one of `scorings`.
+fn check(scorings: &[SessionScoring]) {
+    let rules = telltale_rules::load_default_rule_set().unwrap();
+    let plans = scorings.iter().map(|scoring| {
+        let plan = compile_rule_v1(&rules.compatibility_export()).unwrap();
+        plan.with_session_scoring(*scoring)
+    });
+    let plans = plans.collect::<Vec<_>>();
     let export = rules.compatibility_export();
     let routine = export
         .rules()
@@ -219,15 +294,31 @@ fn a_detection_that_is_held_back_shows_nothing_new() {
         .filter(|rule| matches!(rule.severity.as_str(), "informational" | "low"))
         .map(|rule| rule.id.clone())
         .collect::<BTreeSet<_>>();
-    let (mut held, mut linked, mut sent_in_all) = (0, 0, 0);
-    for seed in 0..180 {
+    let points = export.rules().iter().map(|rule| (&rule.id, rule.score));
+    let modifiers = export.modifiers().iter();
+    let points = points.chain(modifiers.map(|modifier| (&modifier.id, modifier.score)));
+    let points = points.collect::<BTreeMap<_, _>>();
+    let (mut held, mut linked, mut sent_in_all, mut narrower) = (0, 0, 0, 0);
+    for seed in 0..110 {
         let mut random = Random(seed);
         let (mut state, mut content) = (ScanState::default(), ScanState::default());
         let (mut matches_sent, mut pairs_sent) = (BTreeSet::new(), BTreeSet::new());
         let (mut calls, mut fetched, mut minute) = (Vec::<Call>::new(), Vec::new(), 0);
         for id in 0..40 {
-            minute += [0, 1, 1, 3, 9][random.below(5) as usize];
-            let call = random.call(id, minute, &fetched);
+            // Every other session is busy: many calls are read together, and few
+            // use what an earlier one did, so that scores can differ.
+            let busy = seed % 2 == 0;
+            let gaps = if busy {
+                [0, 0, 1, 1, 2]
+            } else {
+                [0, 1, 4, 9, 11]
+            };
+            minute += gaps[random.below(5) as usize];
+            let mut call = random.call(id, minute, &fetched);
+            if busy && !matches!(call.step, Step::Fetch(_)) && random.below(6) > 0 {
+                let plain = ["make test", "make test", "npm install left-pad"];
+                (call.step, call.text) = (Step::Other, plain[random.below(3) as usize].to_owned());
+            }
             if let Step::Fetch(file) = call.step {
                 fetched.push(file);
             }
@@ -240,9 +331,12 @@ fn a_detection_that_is_held_back_shows_nothing_new() {
             if random.below(6) == 0 {
                 calls.remove(random.below(calls.len() as u64) as usize);
             }
-            let Some((event, matches)) = evaluate(&plan, &calls) else {
+            let plan = &plans[random.below(plans.len() as u64) as usize];
+            let Some((event, matches)) = evaluate(plan, &calls) else {
                 continue;
             };
+            let sum = event.rule_ids.iter().map(|id| points[id]).sum::<u64>();
+            narrower += usize::from(event.risk_score < sum);
             let news = |state: &mut ScanState| {
                 state.should_emit_detection("s".into(), &event, &routine, Some(&matches))
             };
@@ -262,6 +356,9 @@ fn a_detection_that_is_held_back_shows_nothing_new() {
             }
         }
     }
-    println!("sent {sent_in_all}, held back {held}, of these with a link {linked}");
-    assert!(held >= 100 && linked >= 20, "{held} {linked}");
+    println!("{scorings:?}: {sent_in_all} sent, {held} held, {linked} linked, {narrower} narrower");
+    assert!(held >= 100 && linked >= 10, "{scorings:?}: {held} {linked}");
+    // The setting took part.
+    let related = scorings.contains(&SessionScoring::Related);
+    assert_eq!(narrower >= 10, related, "{scorings:?}: {narrower}");
 }

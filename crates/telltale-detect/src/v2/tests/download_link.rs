@@ -81,7 +81,7 @@ pub(in crate::v2) fn session_links(commands: &[&str]) -> Vec<Vec<usize>> {
     let calls = calls(commands);
     let calls = calls.iter().collect::<Vec<_>>();
     let budget = &mut RetentionBudget::new();
-    crate::v2::actions::download_runs(&calls, usize::MAX, budget).unwrap()
+    crate::v2::actions::download_runs(&calls, usize::MAX, true, budget).unwrap()
 }
 
 /// What evaluating one timed call charges.

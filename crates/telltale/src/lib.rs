@@ -161,7 +161,7 @@ pub use inventory::{
     snapshot_to_event,
 };
 pub use provenance::{DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS, ProducerProvenanceOptions};
-pub use telltale_detect::v2::{ProcessingError, RuleCompileError};
+pub use telltale_detect::v2::{ProcessingError, RuleCompileError, SessionScoring};
 pub use telltale_schema::clients::{ClientId, SourceKind};
 pub use telltale_schema::event::{
     Event, Event3ConsumerError, Event3Record, Evidence, OperationalAlertConfig, ProcessContext,
@@ -942,6 +942,7 @@ pub struct PipelineBuilder {
     without_community: bool,
     skip_unknown_overrides: bool,
     risk_thresholds: RiskThresholds,
+    session_scoring: SessionScoring,
 }
 
 impl Pipeline {
@@ -1465,6 +1466,14 @@ impl PipelineBuilder {
         self
     }
 
+    /// How a session event adds up its matches, in place of the default
+    /// [`SessionScoring::Additive`]. It changes a session event's score, severity
+    /// and contributions only, never its rule IDs or evidence, nor any action.
+    pub fn session_scoring(mut self, scoring: SessionScoring) -> Self {
+        self.session_scoring = scoring;
+        self
+    }
+
     /// Resolve bundled core rules, rule packages, organization and supplied
     /// rule documents by tier, apply override documents, and compile with the
     /// optional policy, as the CLI does.
@@ -1573,6 +1582,9 @@ impl PipelineBuilder {
         resolution
             .into_pipeline(self.risk_thresholds)
             .map(|pipeline| Pipeline {
+                canonical: pipeline
+                    .canonical
+                    .with_session_scoring(self.session_scoring),
                 documents: supplied_documents,
                 skipped_overrides: skipped_overrides
                     .into_iter()

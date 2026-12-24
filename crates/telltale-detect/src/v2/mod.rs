@@ -24,6 +24,8 @@ pub mod event3;
 mod http;
 mod matcher;
 mod modifier_link;
+mod related;
+pub use related::SessionScoring;
 
 mod observation_match;
 pub mod policy_accounting;
