@@ -67,6 +67,17 @@ impl Steps {
             .map_or(0, |(_, at)| *at)
     }
 
+    /// The rules that matched at each step.
+    pub(super) fn rules(&self) -> BTreeMap<Key, BTreeSet<&str>> {
+        let mut rules = BTreeMap::<Key, BTreeSet<&str>>::new();
+        for (id, keys) in &self.ids {
+            for key in keys {
+                rules.entry(*key).or_default().insert(id);
+            }
+        }
+        rules
+    }
+
     fn matching(&self, (category, name): (bool, &str)) -> Option<&BTreeSet<Key>> {
         if category {
             self.categories.get(name)
@@ -458,12 +469,13 @@ pub(super) fn starts(
 }
 
 /// The observations behind the first `most` links of `modifier` in the session.
-/// One start completes one link, as for action findings.
+/// One start completes one link, as for action findings, if a link `uses_up` its own.
 pub(super) fn links_in_session(
     modifier: &RuleV1CompatibilityModifier,
     link: &ModifierLink,
     steps: &Steps,
     most: usize,
+    uses_up: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut work = SearchWork::default();
@@ -479,7 +491,9 @@ pub(super) fn links_in_session(
         }
         let linked = support(modifier, link, steps, end, &starts, &mut work, budget)?;
         if let Some(linked) = linked {
-            starts.remove(&linked[0]);
+            if uses_up {
+                starts.remove(&linked[0]);
+            }
             links.push(linked.into_iter().map(|key| key.1).collect());
         }
     }

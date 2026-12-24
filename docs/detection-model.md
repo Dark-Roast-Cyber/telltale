@@ -45,6 +45,36 @@ it scans. Unknown inherited variables do not affect threshold resolution, and
 Telltale libraries never read them. An embedding host sets bands per pipeline
 with `PipelineBuilder::risk_thresholds`, which applies the same check.
 
+### Related-step scoring
+
+By default a session's score adds up every match, so a long session of small
+unrelated steps can reach security review by length alone. The setting
+`detections.related_session_scoring: true` (`TELLTALE_RELATED_SESSION_SCORING`), or
+`PipelineBuilder::session_scoring(SessionScoring::Related)` in an embedding host,
+scores a session by its strongest group of related matches instead. No score goes up.
+
+**It also sends fewer attacks to review.** Of the 361 behaviours of the
+[attack suite](../tests/evaluation/README.md#attack-behaviours), which the default all
+sends to review, it loses 5. Which ones is kept back. In return it sends fewer sessions
+to review: in one measurement on 317 sessions of a single developer, 109 instead of 127.
+It cleared none of the harmless sessions of the evaluation's scenario set. Measure it on
+your own sessions first.
+
+Matches belong to one group when their calls are close to each other, when a chain joins
+them, or when one can follow from the other, such as a secret read and an upload, at any
+distance. Where the records do not show an order, matches count as near. If the search for
+the strongest group exceeds its work bound, every match counts.
+
+This goes by rule category, so custom rules take part. Where a pair of custom rules
+matters, write a [chain](rule-format.md#chains) that names both.
+
+The group decides `risk_score`, the severity and `risk_contributions` only.
+`rule_ids`, evidence, tags and timeline anchors still cover every match, so a
+matched rule can be in `rule_ids` with no contribution. Cross-session correlation
+still joins sessions on any shared rule ID, among sessions whose score reaches its
+minimum. Action findings, and hooks decisions that rest on them, do not change. The
+producer provenance manifest does not record this setting.
+
 ### When a saved download has run
 
 `chain.download_then_execute` links a download that saves a file to a later command

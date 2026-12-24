@@ -86,6 +86,7 @@ pub struct RuleV1CompatibilityPlan {
     export: RuleV1CompatibilityExport,
     detectors: Vec<CompiledObservationMatchDetector>,
     pub(crate) action_rules: super::actions::ActionRules,
+    scoring: super::SessionScoring,
 }
 
 #[derive(Debug)]
@@ -149,6 +150,12 @@ impl RuleV1CompatibilityPlan {
     }
     pub(crate) fn action_export(&self) -> &RuleV1CompatibilityExport {
         &self.export
+    }
+    /// The plan with session events scored by `scoring`.
+    #[must_use]
+    pub fn with_session_scoring(mut self, scoring: super::SessionScoring) -> Self {
+        self.scoring = scoring;
+        self
     }
     pub fn policy_name(&self) -> Option<&str> {
         self.export.policy_name()
@@ -551,6 +558,7 @@ impl RuleV1SessionEvaluation {
                     occurrences,
                     observations,
                     usize::MAX,
+                    true,
                     budget,
                 )?;
                 linked.push((modifier, links));
@@ -663,6 +671,7 @@ pub fn compile_rule_v1(
         action_rules: super::actions::compile(rules, bundled, native, &mut regexes)?,
         export: rules.clone(),
         detectors,
+        scoring: super::SessionScoring::default(),
     })
 }
 
@@ -746,7 +755,9 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
             continue;
         }
         let first = budget
-            .linking(|budget| linked_steps(plan, modifier, &occurrences, observations, 1, budget))
+            .linking(|budget| {
+                linked_steps(plan, modifier, &occurrences, observations, 1, true, budget)
+            })
             .map_err(|_| RuleV1SessionError::Bounds)?;
         // A link that was not read is not claimed.
         if first.is_none() && unevaluated.is_empty() {
@@ -759,6 +770,13 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
             linked.push((modifier, first));
         }
     }
+    let related = plan.scoring == super::SessionScoring::Related;
+    let related = related.then(|| {
+        let modifiers = plan
+            .export
+            .triggered_modifiers_without(&selected, &withheld);
+        related_ids(plan, &modifiers, &occurrences, observations, budget)
+    });
     let mut chains = LinkedChains::default();
     let mut chain = chain_places(plan, &occurrences, &linked);
     mark_chain(&mut detectors, plan, &occurrences, &mut chain);
@@ -789,7 +807,12 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         RetentionBudget::validate_text(&modifier.explanation)
             .map_err(|_| RuleV1SessionError::Bounds)?;
     }
-    let content = plan.export.evaluate_matched_without(&selected, &withheld)?;
+    let mut content = plan.export.evaluate_matched_without(&selected, &withheld)?;
+    if let (Some(matches), Some(Ok(related))) = (&mut content, related) {
+        let counted = |contribution: &RiskContribution| related.contains(contribution.id());
+        matches.contributions.retain(counted);
+        matches.score = telltale_schema::scoring::checked_risk_sum(&matches.contributions)?;
+    }
     let (
         triggered_modifier_ids,
         effective_rule_ids,
@@ -860,24 +883,58 @@ fn links(modifier: &RuleV1CompatibilityModifier) -> bool {
     modifier.link.is_some() || super::actions::linked_modifier(modifier)
 }
 
+/// The IDs of the session's strongest group of related matches, given the
+/// `modifiers` that apply. It works on a budget of its own, and on failure the
+/// caller keeps every contribution.
+fn related_ids(
+    plan: &RuleV1CompatibilityPlan,
+    modifiers: &[&RuleV1CompatibilityModifier],
+    occurrences: &BTreeMap<String, Vec<usize>>,
+    observations: &[&CanonicalObservationV2],
+    budget: &RetentionBudget,
+) -> Result<BTreeSet<String>, super::session::ProcessingError> {
+    use super::{modifier_link::session_steps, related};
+    let budget = &mut budget.detached();
+    let steps = session_steps(&plan.export, occurrences, observations, budget)?;
+    let mut linked = Vec::<related::Link<'_>>::new();
+    for &modifier in modifiers {
+        let supports = match links(modifier) {
+            true => linked_steps(
+                plan,
+                modifier,
+                occurrences,
+                observations,
+                usize::MAX,
+                false,
+                budget,
+            )?,
+            false => vec![related::co_occurrence(&plan.export, modifier, &steps)],
+        };
+        linked.extend(supports.into_iter().map(|support| (modifier, support)));
+    }
+    let work = related::MAX_WORK;
+    related::strongest(&plan.export, &steps, &linked, observations, work, budget)
+}
+
 /// The observations behind each of the first `most` links of a modifier that
-/// [`links`].
+/// [`links`]. One start completes one link if a link `uses_up` its own.
 fn linked_steps(
     plan: &RuleV1CompatibilityPlan,
     modifier: &RuleV1CompatibilityModifier,
     occurrences: &BTreeMap<String, Vec<usize>>,
     observations: &[&CanonicalObservationV2],
     most: usize,
+    uses_up: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, super::session::ProcessingError> {
     use super::modifier_link::{links_in_session, session_steps};
     match &modifier.link {
         _ if super::actions::linked_modifier(modifier) => {
-            super::actions::download_runs(observations, most, budget)
+            super::actions::download_runs(observations, most, uses_up, budget)
         }
         Some(link) => {
             let steps = session_steps(&plan.export, occurrences, observations, budget)?;
-            links_in_session(modifier, link, &steps, most, budget)
+            links_in_session(modifier, link, &steps, most, uses_up, budget)
         }
         None => Ok(Vec::new()),
     }

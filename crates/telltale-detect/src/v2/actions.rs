@@ -2691,6 +2691,7 @@ pub(super) fn linked_modifier(modifier: &RuleV1CompatibilityModifier) -> bool {
 pub(super) fn download_runs(
     observations: &[&CanonicalObservationV2],
     most: usize,
+    uses_up: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut downloads = Downloads::default();
@@ -2724,7 +2725,9 @@ pub(super) fn download_runs(
         };
         let found = downloads.read(&view, (index, time), true, budget)?;
         if let Some(executed) = downloads.executed(&found, (index, time), budget)? {
-            downloads.take(&executed);
+            if uses_up {
+                downloads.take(&executed);
+            }
             if !piped {
                 runs.push(vec![executed.observation, index]);
             }

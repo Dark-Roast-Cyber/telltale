@@ -834,6 +834,7 @@ rules:
   community: true                    # TELLTALE_COMMUNITY_RULES, --no-community-rules
 detections:
   process_chain: true                # TELLTALE_PROCESS_CHAIN_DETECTIONS
+  related_session_scoring: false     # TELLTALE_RELATED_SESSION_SCORING
 risk_thresholds:                     # TELLTALE_RISK_THRESHOLD_LOW, _MEDIUM, _HIGH, _CRITICAL
   low: 20
   medium: 50
