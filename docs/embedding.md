@@ -460,9 +460,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   [evaluation capacity](#source-size), and any source does for observations it
   had [no work left to evaluate](#busy-sources), or whose session is past the
   number evaluated: those were scored in part or not at all, and are listed by
-  session and source sequence, without a native ID where the source has none. Only OpenCode returns progress covering
-  quarantined units; other units in its selected window were evaluated. Claude
-  quarantine does not add a progress or resume mechanism.
+  session and source sequence, without a native ID where the source has none.
+  Only OpenCode returns progress covering quarantined units; other units in its
+  selected window were evaluated. Claude quarantine does not add a progress or
+  resume mechanism.
 - `bounded_units()` lists native units a successful scan evaluated with an
   over-bound tool argument or result value replaced, as `BoundedUnit`
   coordinates (session, native ID, source sequence, target and bound
@@ -574,10 +575,7 @@ from every observation. A source within them is unchanged.
   `VisibilityLimit::ProcessEventsOmitted` (`process_events_omitted`) marks the
   scan. An event shows up to 64 further forms of the same match in its call,
   and counts the rest with `evidence_omitted`. Past 65,536 matches per MiB
-  read, further calls are reported as not evaluated. Equal commands in a row
-  within one call count once past the copies kept, but commands that alternate
-  count each: calls that repeat `whoami;hostname;` use up what a file of up to 1
-  MiB has after about 520 KB of them, or 370 KB when each holds 60 KB.
+  read, further calls are reported as not evaluated.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
   scoring goes on with as much again. Excerpts, context and actions are given up
@@ -595,14 +593,17 @@ from every observation. A source within them is unchanged.
   observation that some rule did not read is listed in `quarantined()` with the
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
-  get at most half of the second allowance. An observation within 8 million
-  units, which plain text of 256 KiB is, never counts as costly.
-- Sessions: 4,096 sessions of a source are evaluated, those
-  whose last observation comes latest in it, so what is appended always is. A session is evaluated whole or not at all. The observations of the others
-  are listed in `quarantined()` with `evaluation_capacity_exceeded`, and
-  `coverage()` is `Partial`. While a file grows, a session left out now was
-  evaluated by earlier scans, unless the file passed the bound between two of
-  them. A source with no more sessions than that is unchanged.
+  get at most half of the second allowance.
+- Sessions: 4,096 sessions of a source are evaluated, those written last: in a
+  session file by their last record, in the OpenClaw agent store by the time of
+  their last row. A record without a session counts as one, because it is
+  evaluated alone. A session is evaluated whole or not at all. The observations of
+  the others are listed in `quarantined()` with `evaluation_capacity_exceeded`,
+  and `coverage()` is `Partial`. While a source grows, a session left out now was
+  evaluated by earlier scans, unless more than 4,096 were written since the last
+  one; the scan then
+  [reports that](telemetry-output.md#sources-over-a-limit). A source with no more
+  sessions than that is unchanged.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
 
@@ -618,8 +619,12 @@ as a whole, with no findings or detections. Beside a source that the
 [limits on its size and records](#source-size) or its reader refuse, that
 happens when what is left after the limits above exceeds the source's bounds by
 256 MiB, or, with tokenization on, when tokenizing the source alone uses up its
-work. The reader refuses one whose calls name more than 4,096 distinct tools,
-network hosts and kinds of path, counted for each of its first 4,096 sessions.
+work.
+
+A source that is lost, or evaluated in part, is always reported. Treat it as
+unchecked rather than clean: see
+[sources over a limit](telemetry-output.md#sources-over-a-limit). In a host,
+`failure()`, `quarantined()` and `coverage()` tell it.
 
 Activity and MCP usage events, baselines and session-record links are built
 beside the detections and never cost them. `omissions().activity` tells that the

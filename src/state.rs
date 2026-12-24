@@ -21,7 +21,9 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
-use telltale_core::canonical_runtime::{EVALUATION_CAPACITY_EXCEEDED, UNITS_QUARANTINED};
+use telltale_core::canonical_runtime::{
+    EVALUATION_CAPACITY_EXCEEDED, SessionsLeftOut, UNITS_QUARANTINED,
+};
 use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
@@ -40,9 +42,9 @@ const OLDER_STATE: &str = "scanner state may use an older format or be invalid a
 pub(crate) struct Unevaluated {
     /// The sessions of those units; `None` for units without one.
     pub(crate) sessions: BTreeSet<Option<String>>,
-    /// How many more sessions were left out whole. Which ones changes as the
-    /// source grows, so they are not told apart.
-    pub(crate) sessions_left_out: usize,
+    /// Further sessions, left out whole. Which ones changes as the source grows,
+    /// so they are not told apart.
+    pub(crate) sessions_left_out: SessionsLeftOut,
     pub(crate) units: usize,
     /// Whether the event stands for other quarantined units as well.
     pub(crate) others: bool,
@@ -55,15 +57,19 @@ impl Unevaluated {
     /// `None` when every quarantined unit was left out for itself.
     pub(crate) fn of(
         quarantined: &[(String, QuarantinedUnit)],
-        sessions_left_out: &BTreeSet<String>,
+        sessions_left_out: &SessionsLeftOut,
     ) -> Option<Self> {
         let mut unevaluated = Self {
-            sessions_left_out: sessions_left_out.len(),
+            sessions_left_out: sessions_left_out.clone(),
             ..Self::default()
         };
         for (_, unit) in quarantined {
             if unit.code == EVALUATION_CAPACITY_EXCEEDED {
-                if !matches!(&unit.session_id, Some(id) if sessions_left_out.contains(id)) {
+                let left_out = match &unit.session_id {
+                    Some(id) => sessions_left_out.ids.contains(id),
+                    None => sessions_left_out.without_id > 0,
+                };
+                if !left_out {
                     unevaluated.sessions.insert(unit.session_id.clone());
                 }
                 unevaluated.units += 1;
@@ -81,7 +87,7 @@ impl Unevaluated {
                 evidence.field == "error" && evidence.redacted_value == UNITS_QUARANTINED
             });
         if quarantine {
-            let sessions = self.sessions.len() + self.sessions_left_out;
+            let sessions = self.sessions.len() + self.sessions_left_out.count();
             let counts = [sessions, self.units];
             for (field, count) in Self::FIELDS.into_iter().zip(counts) {
                 event.evidence.push(Evidence {
@@ -340,8 +346,8 @@ impl ScanState {
     /// Whether the units a source had no evaluation work left for are news: in a
     /// session that had none so far, or in all as many as the next power of two.
     /// A source that goes on growing is then reported again, but not each time.
-    /// Sessions left out whole count as one. Other units the event stands for are
-    /// news once, as before.
+    /// Sessions left out whole are news when no scan before has read all of them.
+    /// Other units the event stands for are news once, as before.
     pub(crate) fn should_emit_unevaluated(
         &mut self,
         source_fingerprint: String,
@@ -364,20 +370,25 @@ impl ScanState {
             hasher.update(session.as_deref().unwrap_or_default());
             news |= seen.insert(hex::encode(hasher.finalize()));
         }
-        if unevaluated.sessions_left_out > 0 {
-            let mut hasher = Sha256::new();
-            hasher.update(b"telltale:unevaluated_sessions_left_out\0");
-            hasher.update(&notice);
-            news |= seen.insert(hex::encode(hasher.finalize()));
+        let key = |seen: &BTreeSet<String>, prefix: &str| {
+            let key = seen.range(prefix.to_owned()..).next();
+            key.filter(|key| key.starts_with(prefix)).cloned()
+        };
+        if unevaluated.sessions_left_out.count() > 0 {
+            // One key, for how far the source was read by the last such scan.
+            let read = format!("telltale:unevaluated_sessions_read_v1:{notice}:");
+            let known = key(seen, &read);
+            news |= known.as_ref().is_none_or(|known| {
+                let mark = &known[read.len()..];
+                unevaluated.sessions_left_out.has_unread_since(mark)
+            });
+            known.inspect(|known| _ = seen.remove(known));
+            seen.insert(format!("{read}{}", unevaluated.sessions_left_out.mark()));
         }
         // One key, for the highest power reached: two digits keep them in order.
         let units = format!("telltale:unevaluated_units_v1:{notice}:");
         let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
-        let known = seen
-            .range(units.clone()..)
-            .next()
-            .filter(|key| key.starts_with(&units))
-            .cloned();
+        let known = key(seen, &units);
         if known.as_ref().is_none_or(|known| *known < reached) {
             if let Some(known) = known {
                 seen.remove(&known);

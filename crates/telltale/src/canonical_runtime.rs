@@ -53,7 +53,7 @@ pub struct SourceResult {
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
     /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
     /// evaluated; `quarantined` lists them.
-    pub sessions_left_out: std::collections::BTreeSet<String>,
+    pub sessions_left_out: SessionsLeftOut,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -538,47 +538,134 @@ fn window_units<'a>(
 /// would need more than a hundred times its own size.
 pub const MAX_EVALUATED_SESSIONS: usize = 4096;
 
+/// The sessions of a source past [`MAX_EVALUATED_SESSIONS`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionsLeftOut {
+    pub ids: std::collections::BTreeSet<String>,
+    /// Observations without a session, which count as a session each.
+    pub without_id: usize,
+    /// The latest place in the source of what was left out: a time, or an index
+    /// where the source is read in the order it was written.
+    pub latest: i64,
+    /// The place of everything read, in order, with a part of its digest.
+    pub read: Vec<(i64, u64)>,
+}
+
+impl SessionsLeftOut {
+    pub fn count(&self) -> usize {
+        self.ids.len() + self.without_id
+    }
+
+    /// Adds those of the next window of the source.
+    pub fn extend(&mut self, next: Self) {
+        self.ids.extend(next.ids);
+        self.without_id += next.without_id;
+        self.latest = self.latest.max(next.latest);
+        self.read.extend(next.read);
+        self.read.sort_unstable();
+    }
+
+    /// How far the source was read, for [`Self::has_unread_since`] of a later
+    /// scan: the last place, what was at it, and what was read in all.
+    pub fn mark(&self) -> String {
+        let known = self.read.iter().rev().map(|(place, _)| *place);
+        let last = known.into_iter().find(|place| *place < i64::MAX);
+        let last = last.unwrap_or_default();
+        let all = self.read.iter().map(|(_, digest)| *digest);
+        let all = all.fold(0, u64::wrapping_add);
+        format!("{last}:{:016x}:{all:016x}", self.digest_at(last))
+    }
+
+    fn digest_at(&self, place: i64) -> u64 {
+        let start = self.read.partition_point(|(at, _)| *at < place);
+        let same = self.read[start..].iter().take_while(|(at, _)| *at == place);
+        same.fold(0, |sum, (_, digest)| sum.wrapping_add(*digest))
+    }
+
+    /// Whether some of what was left out came after the scan that left `mark`,
+    /// so that no scan evaluated it. All of it did in another source.
+    pub fn has_unread_since(&self, mark: &str) -> bool {
+        let mut parts = mark.split(':');
+        let last = parts.next().and_then(|last| last.parse::<i64>().ok());
+        self.mark() != mark
+            && last.is_none_or(|last| {
+                let digest = format!("{:016x}", self.digest_at(last));
+                self.latest > last || parts.next() != Some(&*digest)
+            })
+    }
+}
+
+/// Where each observation stands in the order the source was written in. What
+/// does not tell its time is taken for the newest, so that nothing hides it.
+fn places(batch: &AcquisitionBatch) -> Vec<i64> {
+    use telltale_schema::observation::CanonicalObservationV2;
+    let place = |(index, observation): (usize, &CanonicalObservationV2)| match &batch.row_times {
+        None => i64::try_from(index).unwrap_or(i64::MAX),
+        Some(times) => {
+            let row = observation.source().source_sequence();
+            let row = row.and_then(|row| usize::try_from(row).ok());
+            let time = row.and_then(|row| times.get(row).copied().flatten());
+            time.unwrap_or(i64::MAX)
+        }
+    };
+    batch.observations.iter().enumerate().map(place).collect()
+}
+
 /// Whether each observation belongs to one of the sessions to evaluate: those
-/// whose last one comes latest in the source, so that what is new always is.
-/// `None` when that is every session.
-fn latest_sessions(
-    observations: &[telltale_schema::observation::CanonicalObservationV2],
-) -> Option<Vec<bool>> {
+/// whose last one was written latest, so that what is new always is. `None` when
+/// that is every session.
+fn latest_sessions(batch: &AcquisitionBatch, places: &[i64]) -> Option<Vec<bool>> {
     let mut last = std::collections::BTreeMap::new();
-    for (place, observation) in observations.iter().enumerate() {
-        if let Some(session) = observation.session_id() {
-            last.insert(session.value(), place);
+    // Among equal places, the later one in the source.
+    let mut ranks = Vec::new();
+    for (index, observation) in batch.observations.iter().enumerate() {
+        let rank = (places[index], index);
+        match observation.session_id() {
+            None => ranks.push(rank),
+            Some(session) => {
+                let last = last.entry(session.value()).or_insert(rank);
+                *last = rank.max(*last);
+            }
         }
     }
-    let left_out = last.len().checked_sub(MAX_EVALUATED_SESSIONS)?;
+    ranks.extend(last.values());
+    let left_out = ranks.len().checked_sub(MAX_EVALUATED_SESSIONS)?;
     if left_out == 0 {
         return None;
     }
-    let mut places = last.values().copied().collect::<Vec<_>>();
-    let (_, &mut first, _) = places.select_nth_unstable(left_out);
-    let evaluated = observations.iter().map(|observation| {
-        observation
-            .session_id()
-            .is_none_or(|id| last[id.value()] >= first)
+    let (_, &mut first, _) = ranks.select_nth_unstable(left_out);
+    let observations = batch.observations.iter().enumerate();
+    let evaluated = observations.map(|(index, observation)| match observation.session_id() {
+        None => (places[index], index) >= first,
+        Some(session) => last[session.value()] >= first,
     });
     Some(evaluated.collect())
 }
 
 /// Drops the observations of the other sessions before anything is made of them,
 /// and lists their units. Returns those sessions.
-fn leave_out(
-    batch: &mut AcquisitionBatch,
-    evaluated: &[bool],
-) -> std::collections::BTreeSet<String> {
+fn leave_out(batch: &mut AcquisitionBatch, places: &[i64], evaluated: &[bool]) -> SessionsLeftOut {
     use telltale_sources::acquisition::TranscriptPositions;
-    let left_out = || {
-        let observations = batch.observations.iter().zip(evaluated);
-        observations.filter_map(|(observation, evaluated)| (!evaluated).then_some(observation))
-    };
-    let sessions = left_out()
-        .filter_map(|observation| Some(observation.session_id()?.value().to_owned()))
-        .collect::<std::collections::BTreeSet<_>>();
-    let units = window_units(left_out());
+    let mut sessions = SessionsLeftOut::default();
+    for ((observation, &place), evaluated) in batch.observations.iter().zip(places).zip(evaluated) {
+        let digest = observation.observation_id().rsplit(':').next();
+        let digest = digest.and_then(|digest| u64::from_str_radix(digest.get(..16)?, 16).ok());
+        sessions.read.push((place, digest.unwrap_or_default()));
+        if !evaluated {
+            sessions.latest = sessions.latest.max(place);
+            match observation.session_id() {
+                None => sessions.without_id += 1,
+                Some(session) if !sessions.ids.contains(session.value()) => {
+                    sessions.ids.insert(session.value().to_owned());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    sessions.read.sort_unstable();
+    let observations = batch.observations.iter().zip(evaluated);
+    let left_out = observations.filter(|(_, evaluated)| !**evaluated);
+    let units = window_units(left_out.map(|(observation, _)| observation));
     batch.quarantined.extend(units);
     // The others keep the positions they have among all of them.
     let positions = std::mem::take(&mut batch.transcript_positions);
@@ -642,13 +729,14 @@ fn finish_batch_with_work(
         acquisition: None,
         processing: Some(error),
     };
-    let sessions_left_out = match latest_sessions(&batch.observations) {
+    let places = places(&batch);
+    let sessions_left_out = match latest_sessions(&batch, &places) {
         None => Default::default(),
         // A smaller window may hold no more sessions than are evaluated.
         Some(_) if !work.shows_what_it_scored() => {
             return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
         }
-        Some(evaluated) => leave_out(&mut batch, &evaluated),
+        Some(evaluated) => leave_out(&mut batch, &places, &evaluated),
     };
     // Detection reads tokenized copies, made once and charged to the shared
     // work budget; session records, investigation context, accounting and
@@ -734,16 +822,17 @@ fn finish_batch_with_work(
                 .filter(|observation| unevaluated.contains(observation.observation_id())),
         ));
     }
-    let sessions = batch
-        .accounting
-        .sessions
-        .iter()
-        .filter(|attestation| evaluated_sessions.get(&attestation.session_id).is_some())
-        .map(|session| Event3SessionMetadata {
-            session_id: &session.session_id,
-            agent: session.metadata.agent.known(),
-            model: session.metadata.model.known(),
-            provider: session.metadata.provider.known(),
+    let accounted = batch.accounting.sessions.iter();
+    let accounted = accounted.map(|session| (&session.session_id, &session.metadata));
+    let more = batch.accounting.more_sessions.iter();
+    let sessions = accounted
+        .chain(more.map(|(id, metadata)| (id, metadata)))
+        .filter(|(id, _)| evaluated_sessions.get(id).is_some())
+        .map(|(session_id, metadata)| Event3SessionMetadata {
+            session_id,
+            agent: metadata.agent.known(),
+            model: metadata.model.known(),
+            provider: metadata.provider.known(),
         })
         .collect::<Vec<_>>();
     let hash = path_hash(&source.path);
@@ -778,7 +867,7 @@ fn finish_batch_with_work(
             // Nothing is left to compare with, or only a part of the source.
             if work.is_exhausted()
                 || !evaluation.unevaluated().is_empty()
-                || !sessions_left_out.is_empty()
+                || sessions_left_out.count() > 0
             {
                 return Err(ProcessingError::Bounds);
             }
@@ -883,7 +972,7 @@ fn finish_batch_with_work(
         visibility_limits.insert(telltale_detect::v2::VisibilityLimit::ProcessEventsOmitted);
     }
     let mut completion = projected.completion;
-    if !sessions_left_out.is_empty() {
+    if sessions_left_out.count() > 0 {
         visibility_limits.insert(telltale_detect::v2::VisibilityLimit::DetectorNotEvaluated);
         completion = EvaluationCompletion::VisibilityLimited;
     }

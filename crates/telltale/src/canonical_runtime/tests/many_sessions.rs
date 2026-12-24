@@ -9,6 +9,7 @@ fn batch(
         quarantined: Vec::new(),
         bounded: Vec::new(),
         message_overlap_from: None,
+        row_times: None,
         transcript_positions: TranscriptPositions::Index,
         source_scale: telltale_schema::observation::SourceScale::FLOOR,
         observations,
@@ -66,7 +67,7 @@ fn the_sessions_written_last_are_evaluated_whole() {
         whole.accounting.coverage,
         AccountingCoverage::CompleteSource
     );
-    assert!(whole.quarantined.is_empty() && whole.sessions_left_out.is_empty());
+    assert!(whole.quarantined.is_empty() && whole.sessions_left_out.count() == 0);
 
     let again = message("m-again", Some("s00000"));
     let observations = one_each(MAX_EVALUATED_SESSIONS + 2).chain([again]);
@@ -74,7 +75,7 @@ fn the_sessions_written_last_are_evaluated_whole() {
     let result = evaluate(observations.clone(), &shows()).unwrap();
     assert_eq!(result.events.len(), MAX_EVALUATED_SESSIONS);
     let left_out = ["s00001", "s00002"];
-    assert!(result.sessions_left_out.iter().eq(left_out));
+    assert!(result.sessions_left_out.ids.iter().eq(left_out));
     let listed = result.quarantined.iter();
     let listed = listed.map(|unit| {
         (
@@ -119,11 +120,47 @@ fn the_sessions_written_last_are_evaluated_whole() {
 
     // What stays keeps its place in the transcript.
     let mut batch = batch(observations);
-    let evaluated = latest_sessions(&batch.observations).unwrap();
-    leave_out(&mut batch, &evaluated);
+    let places = places(&batch);
+    let evaluated = latest_sessions(&batch, &places).unwrap();
+    leave_out(&mut batch, &places, &evaluated);
     let positions = [0, 1, MAX_EVALUATED_SESSIONS].map(|at| batch.transcript_positions.get(at));
     assert_eq!(
         positions,
         [Some(0), Some(3), Some(MAX_EVALUATED_SESSIONS as u64 + 2)]
     );
+}
+
+/// In a source that is not read in the order it was written, the times decide. A
+/// row that does not tell one, or has no session, is not hidden by others.
+#[test]
+fn times_decide_where_the_order_does_not() {
+    let row = |at: usize, session: Option<&str>| message(&format!("m{at}"), session);
+    let sessions = (0..MAX_EVALUATED_SESSIONS + 2).map(|at| format!("s{at:05}"));
+    let mut observations = sessions
+        .enumerate()
+        .map(|(at, session)| row(at, Some(&session)))
+        .collect::<Vec<_>>();
+    observations.push(row(9_999, None));
+    let mut batch = batch(observations);
+    let newest_first = (0..batch.observations.len() as i64)
+        .rev()
+        .collect::<Vec<_>>();
+    let left_out = |batch: &AcquisitionBatch, places: &[i64]| {
+        let evaluated = latest_sessions(batch, places).unwrap();
+        let places = evaluated
+            .iter()
+            .enumerate()
+            .filter(|(_, evaluated)| !**evaluated);
+        places.map(|(place, _)| place).collect::<Vec<_>>()
+    };
+    assert_eq!(left_out(&batch, &places(&batch)), [0, 1, 2]);
+    let last = batch.observations.len() - 1;
+    assert_eq!(left_out(&batch, &newest_first), [last - 2, last - 1, last]);
+    let evaluated = latest_sessions(&batch, &newest_first).unwrap();
+    let sessions = leave_out(&mut batch, &newest_first, &evaluated);
+    assert_eq!((sessions.ids.len(), sessions.without_id), (2, 1));
+    assert_eq!(sessions.latest, 2);
+    // These rows do not say where in the store they are.
+    batch.row_times = Some(vec![Some(1); last + 1]);
+    assert!(places(&batch).iter().all(|place| *place == i64::MAX));
 }
