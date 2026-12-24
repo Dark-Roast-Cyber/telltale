@@ -1680,6 +1680,8 @@ struct SourceProcessingAccounting {
     accounting_partial_source_count: usize,
     failures: BTreeMap<SourceFailureCategory, usize>,
     quarantined_unit_count: usize,
+    /// Whether some of them were not evaluated for want of capacity.
+    evaluation_capacity_exceeded: bool,
     /// Tool requests whose name no source tool table lists and that are not
     /// MCP-shaped, and declared requests that lack an operand their table row
     /// names. Counts only, never a name or an argument.
@@ -1810,6 +1812,8 @@ fn source_processing_accounting(
         }
         for (source_id, unit) in &result.quarantined {
             accounting.quarantined_unit_count += 1;
+            accounting.evaluation_capacity_exceeded |=
+                unit.code == telltale_core::canonical_runtime::EVALUATION_CAPACITY_EXCEEDED;
             if accounting.quarantined_units.len() < MAX_REPORTED_QUARANTINED_UNITS {
                 accounting.quarantined_units.push(serde_json::json!({
                     "source": source_id,
@@ -2527,6 +2531,13 @@ fn diagnostic_warnings(
     if source_processing.parse_error_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.evaluation_capacity_exceeded {
+        warnings.push(diagnostic_warning(
+            "evaluation_capacity_exceeded",
             "observed_failure",
             "source_processing",
         ));

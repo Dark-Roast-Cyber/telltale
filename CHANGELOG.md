@@ -37,9 +37,13 @@
   scores and chains and shows fewer action records. One that needs more than
   twice its allowance is reported as partial: findings so far are kept, and each
   call or message not evaluated is listed as quarantined with
-  `evaluation_capacity_exceeded`. Scanning a source that runs out can take about
-  twice as long. Telltale Hooks still refuses a call it cannot evaluate within
-  the allowance.
+  `evaluation_capacity_exceeded`. Any unit with that code, an OpenCode row
+  included, now makes `scan --once --fail-on-source-errors` exit with status 3.
+  `omissions().unread_observations` counts what was not read for actions, which
+  makes the coverage of a detailed scan partial. Scanning a source that runs out
+  can take about twice as long. With tokenization on, a source whose tokenizing
+  alone uses up its work still fails. Telltale Hooks still refuses a call it
+  cannot evaluate within the allowance.
 - Fixed, detection: a source with many process-chain matches no longer loses its
   detections. More than about 2,000 calls of `whoami`, or 90 short sessions with
   three results each, could fail a file of up to 1 MiB. All matches still decide

@@ -404,7 +404,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   document contributes no projects.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
-  `source_discovery_degraded`, and `source_parse_error_observed`.
+  `source_discovery_degraded`, `source_parse_error_observed`, and
+  `evaluation_capacity_exceeded`, which reports that at least one unit was
+  quarantined with that code.
   `source_admission_deferred` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that the admission limit deferred a
   source; it does not change the exit status, even with

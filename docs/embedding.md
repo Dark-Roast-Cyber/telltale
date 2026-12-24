@@ -487,8 +487,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `SearchableResult`, and a rule condition that reads an omitted searchable
   text is not evaluated for that call (insufficient visibility).
 - `omissions()` counts what a scan matched but does not show, as
-  `OutputOmissions`: `evidence_matches`, `action_records` and
-  `shortened_action_records`. See [busy sources](#busy-sources).
+  `OutputOmissions`: `evidence_matches`, `action_records`, `process_events` and
+  `shortened_action_records`, and with `unread_observations` what it did not
+  read for actions. See [busy sources](#busy-sources).
 
 ### Source size
 
@@ -562,7 +563,9 @@ from every observation. A source within them is unchanged.
   score, destination facts and replay identity.
 - Process chains: once their results alone pass the bounds, about 350 for a
   file of up to 1 MiB, 256 per MiB read (at most 16,384) keep their event and
-  action record. Every session keeps the most severe one. Then the first of
+  action record. Every session keeps the most severe one, unless the source ran
+  out of work and its call costs more to read again than its share of what is
+  left for reporting. Then the first of
   each rule and the correlations are kept by severity and score, a correlation
   always with the detections it combines. Then each rule keeps more from both
   ends. Repeats, scores and correlations are decided from all of them.
@@ -574,9 +577,14 @@ from every observation. A source within them is unchanged.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
   scoring goes on with as much again. Excerpts, context and actions are given up
-  first: actions are then read only for the calls chosen as above, and the others
-  that a rule matched are counted as omitted records. No finding keeps a replay
-  identity, because a call that was not read could repeat it.
+  first: actions are then read only for the calls chosen as above, the ones that
+  contribute most first, on a quarter of the allowance that is kept for
+  reporting. The others that a rule matched are counted as omitted records.
+  `omissions().unread_observations` counts every observation whose actions were
+  not read, matched or not, and makes `coverage()` `Partial`: an action that no
+  session rule matches, or a chain of actions through them, can be missing
+  without another count. No finding keeps a replay identity, because a call that
+  was not read could repeat it.
 - Observations not evaluated: when scoring needs still more, the source is
   partial instead of lost. What was scored is reported, a score can then be lower
   than the whole session would give, and linked chains may be missing. Each
@@ -589,8 +597,9 @@ from every observation. A source within them is unchanged.
   show everything. Only the smallest one is limited this way.
 
 A source that runs out can take a little over twice the processor time of its
-allowance. Telltale Hooks does not use the second allowance: a call whose
-evaluation runs out is retried with less history and then in pieces, as before.
+allowance. Telltale Hooks does not use the second allowance, and takes no
+verdict from a window that leaves out process chains or action records: such a
+call is retried with less history and then in pieces, as before.
 
 ### Sources that still fail
 
@@ -598,7 +607,8 @@ Any scan, `scan_sessions` and `telltale scan` included, can still lose a source
 as a whole, with no findings or detections. Beside a source that the
 [limits on its size and records](#source-size) or its reader refuse, that
 happens when what is left after the limits above exceeds the source's bounds by
-256 MiB.
+256 MiB, or, with tokenization on, when tokenizing the source alone uses up its
+work.
 
 Activity and MCP usage events, baselines and session-record links are built
 beside the detections and never cost them. `omissions().activity` tells that the

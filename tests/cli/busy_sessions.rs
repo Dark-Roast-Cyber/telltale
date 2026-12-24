@@ -418,3 +418,87 @@ fn process_chains_without_an_event_are_counted_and_reported() {
         .collect::<Vec<_>>();
     assert_eq!(codes, ["canonical_process_events_omitted"]);
 }
+
+/// Rules that each read every command, and match `routine`.
+fn many_rules() -> String {
+    let rules = (0..360).map(|index| {
+        format!(
+            "title: Synthetic {index}
+id: 00000000-0000-4000-8000-{index:012}
+name: synthetic.r{index}
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        - tool.command|re: 'routine'
+    condition: selection
+level: medium
+telltale:
+    category: synthetic
+    score: 1
+    explanation: synthetic
+"
+        )
+    });
+    rules.collect::<Vec<_>>().join("---\n")
+}
+
+/// Calls that no evaluation work was left for are a failure of their source, as
+/// losing all of it was.
+#[test]
+fn a_source_scored_in_part_fails_a_strict_scan() {
+    let rules = many_rules();
+    let long = format!("routine {}", "x ".repeat(28_000));
+    for (calls, code) in [(1, 0), (15, 3)] {
+        let store = Store::new((0..calls).map(|_| long.clone()));
+        let output = store.run(Some(("rules.d/synthetic.yaml", &rules)));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let expected = serde_json::json!({"code": "evaluation_capacity_exceeded",
+            "classification": "observed_failure", "basis": "source_processing"});
+        let warnings = summary["diagnostic_warnings"].as_array().unwrap();
+        assert_eq!(warnings.contains(&expected), code == 3);
+        // What was scored is reported either way.
+        let log = fs::read_to_string(store.root.join("events.jsonl")).unwrap();
+        assert!(log.contains("\"event_type\":\"detection\""));
+    }
+}
+
+/// A detection stays the same one while its source grows, first past what an
+/// event shows and then, at any size, past its evaluation work.
+#[test]
+fn a_growing_source_does_not_repeat_a_detection_without_a_new_match() {
+    let rules = many_rules();
+    let long = "x ".repeat(28_000);
+    // Every rule matches each of them, so the source keeps only some matches.
+    let step = |index: usize| format!("routine step {index}");
+    let mut store = Store::new((0..60).map(step));
+    // The detections a scan reports, and whether it evaluated everything. No
+    // event shows all matches.
+    let scan = |store: &Store| {
+        let log = store.root.join("events.jsonl");
+        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let output = store.run(Some(("rules.d/synthetic.yaml", &rules)));
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(summary["source_processing"]["evidence_match_omitted_count"].as_u64() > Some(0));
+        let text = fs::read_to_string(&log).unwrap();
+        let events = text.lines().skip(seen);
+        let events = events.map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let detections = events.filter(|event| event["event_type"] == "detection");
+        (detections.count(), output.status.code())
+    };
+    assert_eq!(scan(&store), (1, Some(0)));
+    // The second time past the size its allowance starts to grow at.
+    for calls in [15, 8] {
+        store
+            .commands
+            .extend(std::iter::repeat_n(long.clone(), calls));
+        assert_eq!(scan(&store), (0, Some(3)));
+    }
+    // A match no event shows.
+    store.commands[30] = step(9_001);
+    assert_eq!(scan(&store), (1, Some(3)));
+}
