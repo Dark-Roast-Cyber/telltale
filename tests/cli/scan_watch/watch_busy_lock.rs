@@ -103,10 +103,11 @@ fn a_change_during_another_scan_is_reported_after_it() {
     assert_eq!(busy_messages(&watch), 1);
     assert_eq!(store.detections(), 0);
     drop(lock);
-    wait_until(&mut watch, |_| store.detections() == 3);
-    let scans = watch.kill();
-    assert_eq!(scans.len(), 1, "{scans:?}");
-    assert_eq!(scans[0]["source_processing"]["selected_source_count"], 3);
+    let scan = watch.next_summary(LONG);
+    assert_eq!(scan["source_processing"]["selected_source_count"], 3);
+    assert_eq!(store.detections(), 3);
+    let more = watch.summaries.recv_timeout(Duration::from_secs(1));
+    assert!(more.is_err(), "{more:?}");
 }
 
 #[test]
