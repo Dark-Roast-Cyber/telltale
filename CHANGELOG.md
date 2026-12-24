@@ -71,16 +71,23 @@
   same severity, shows it with all its steps, and shows a download that is run
   with the command that runs it.
 - Fixed, detection: what is built beside the detections no longer costs a
-  source its detections. More than 4,096 sessions, distinct tool names over 4
-  MiB, a session ID over 96 bytes in a detailed scan, or an activity or MCP
-  usage event that cannot be built failed the whole source. All tool names now
-  count, and the ID is cited by its digest. Missing activity is reported with a
-  `canonical_activity_failed` scanner error and `SourceScan::omissions()`. It,
+  source its detections. Distinct tool names over 4 MiB, a session ID over 96
+  bytes in a detailed scan, or an activity or MCP usage event that cannot be
+  built failed the whole source. All tool names now count, and the ID is cited by
+  its digest. Missing activity is reported with a `canonical_activity_failed`
+  scanner error and `SourceScan::omissions()`. It,
   or more than 4,096 sessions, makes the source's accounting partial, which
   replaces no baseline. Missing activity makes `scan --once
   --fail-on-source-errors` exit with status 3 (`source_activity_omitted`).
+- Fixed, detection: a source with more than 4,096 sessions no longer loses its
+  detections. The 4,096 sessions written last are evaluated whole. The calls and
+  messages of the others are listed as quarantined with
+  `evaluation_capacity_exceeded`, which makes the source partial and `scan --once
+  --fail-on-source-errors` exit with status 3. A session that is evaluated again
+  after it was left out is not reported again for what it already reported.
 - Known limit, detection: a source can still be lost as a whole when its rules
-  and results take 256 MiB more than its bounds. See
+  and results take 256 MiB more than its bounds, or when it names more than 4,096
+  tools, hosts and kinds of path, counted for each session. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.

@@ -250,8 +250,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
-  messages it had no evaluation work left for. These are coordinates only,
-  never content. Quarantine makes `selected_source_coverage` `partial`.
+  messages it had no evaluation work left for, and for those of the sessions it
+  leaves out: of more than 4,096, the ones written last are evaluated. These are
+  coordinates only, never content. Quarantine makes `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
   nothing is derived from the replaced one): a value over its own bound, or
@@ -275,11 +276,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both. When units had no evaluation work left,
+  several windows can emit both. When units were not evaluated for capacity,
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
-  tells that these sessions are partly unscored, not each unit that is: it is
-  reported again only when a further session has such units or when their number
+  tells that these sessions are partly or wholly unscored, not each unit that
+  is. The sessions left out because the source has more than 4,096 count as one
+  for this, whichever they are. The event is reported again only when a further session has such units or when their number
   in the source reaches the next power of two. Growth from 17 to 18 units in a
   session already reported writes no event; the next one comes at 32. Every scan
   that reads such units shows them in its summary (`quarantined_unit_count`,

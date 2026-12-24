@@ -458,9 +458,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
   [evaluation capacity](#source-size), and any source does for observations it
-  had [no work left to evaluate](#busy-sources): those were scored in part or
-  not at all, and are listed by session and source sequence, without a native ID
-  where the source has none. Only OpenCode returns progress covering
+  had [no work left to evaluate](#busy-sources), or whose session is past the
+  number evaluated: those were scored in part or not at all, and are listed by
+  session and source sequence, without a native ID where the source has none. Only OpenCode returns progress covering
   quarantined units; other units in its selected window were evaluated. Claude
   quarantine does not add a progress or resume mechanism.
 - `bounded_units()` lists native units a successful scan evaluated with an
@@ -510,7 +510,8 @@ the floors.
   visits per input byte (about 100 with process-chain detections) and 5 MiB/s.
   The whole source is re-evaluated on every scan, so throttle rescans of large,
   growing sources.
-- Memory is not bounded by these limits. Peak RSS was about 15 times the source
+- Memory is not bounded by these limits, except that at most 4,096 sessions of a
+  source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
   size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
   times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
   calls). A pipeline evaluates the sources of one call one after another, so
@@ -596,6 +597,12 @@ from every observation. A source within them is unchanged.
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance. An observation within 8 million
   units, which plain text of 256 KiB is, never counts as costly.
+- Sessions: 4,096 sessions of a source are evaluated, those
+  whose last observation comes latest in it, so what is appended always is. A session is evaluated whole or not at all. The observations of the others
+  are listed in `quarantined()` with `evaluation_capacity_exceeded`, and
+  `coverage()` is `Partial`. While a file grows, a session left out now was
+  evaluated by earlier scans, unless the file passed the bound between two of
+  them. A source with no more sessions than that is unchanged.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
 
@@ -611,13 +618,15 @@ as a whole, with no findings or detections. Beside a source that the
 [limits on its size and records](#source-size) or its reader refuse, that
 happens when what is left after the limits above exceeds the source's bounds by
 256 MiB, or, with tokenization on, when tokenizing the source alone uses up its
-work.
+work. The reader refuses one whose calls name more than 4,096 distinct tools,
+network hosts and kinds of path, counted for each of its first 4,096 sessions.
 
 Activity and MCP usage events, baselines and session-record links are built
 beside the detections and never cost them. `omissions().activity` tells that the
 source's activity and MCP usage events are missing, and
 `omissions().unlinked_action_records` counts actions without a link. Missing
-activity or more than 4,096 sessions make coverage partial.
+activity or more than 4,096 sessions make coverage partial. The activity events
+of a source cover the first 4,096 sessions in it, not the ones evaluated.
 
 ### Session-only scans
 

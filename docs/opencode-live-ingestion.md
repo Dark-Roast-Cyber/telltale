@@ -210,7 +210,8 @@ observation fits. These are field policies, not limits tailored to an installati
 | Semantic body and facet aggregate | 65,536 encoded bytes per observation |
 | Retained canonical semantics | 8 MiB per acquisition, checked before retention |
 | SQLite cell / selected envelope / rows | 8 MiB / 128 MiB / 100,000; joined and unused columns count |
-| Session attestations / contribution keys | 4,096 (more are evaluated, with partial accounting) / 4,096 per acquisition |
+| Session attestations / contribution keys | 4,096 (partial accounting past them) / 4,096 per acquisition |
+| Evaluated sessions | 4,096; a window with more is read in smaller ones |
 | Evaluation observations / retained projection items / material | 65,536 / 4,096 / 4 MiB |
 | Shared evaluation work | 256 MiB of charged byte visits, including projection and optional comparison |
 | Evidence preview | Existing sanitizer: 4,096 input bytes, at most 512 redacted output bytes |

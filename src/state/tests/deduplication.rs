@@ -398,6 +398,7 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     let news = |state: &mut ScanState, sessions: &[Option<&str>], units: usize, others: bool| {
         let unevaluated = Unevaluated {
             sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
+            sessions_left_out: 0,
             units,
             others,
         };
@@ -432,4 +433,46 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     // Units left out for themselves are news of their own.
     assert!(news(&mut fresh, &[Some("a")], 1, true));
     assert!(!news(&mut fresh, &[Some("a")], 1, true));
+}
+
+/// Sessions left out whole are one, whichever they are: others in their place are
+/// no news until their units have doubled.
+#[test]
+fn sessions_left_out_whole_are_reported_as_one() {
+    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    });
+    let mut state = ScanState::default();
+    let mut news = |scored_in_part: &[&str], sessions_left_out: usize, units: usize| {
+        let unevaluated = Unevaluated {
+            sessions: scored_in_part
+                .iter()
+                .map(|id| Some(id.to_string()))
+                .collect(),
+            sessions_left_out,
+            units,
+            others: false,
+        };
+        let mut event = event.clone();
+        assert!(unevaluated.describe(&mut event));
+        let count = (sessions_left_out + scored_in_part.len()).to_string();
+        let shown = event
+            .evidence
+            .iter()
+            .find(|item| item.field == "unevaluated_sessions");
+        assert_eq!(shown.unwrap().redacted_value, count);
+        let news = state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated);
+        (news, state.seen_detection_fingerprints.len())
+    };
+    assert_eq!(news(&["a"], 0, 9), (true, 2));
+    assert_eq!(news(&["a"], 3, 12), (true, 3));
+    for sessions in [3, 4, 5, 1] {
+        assert_eq!(news(&["a"], sessions, 15), (false, 3));
+    }
+    assert_eq!(news(&[], 300_000, 300_000), (true, 3));
+    assert_eq!(news(&[], 300_001, 300_001), (false, 3));
+    assert_eq!(news(&["b"], 300_001, 300_001), (true, 4));
 }

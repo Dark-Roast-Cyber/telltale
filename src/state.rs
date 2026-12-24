@@ -38,6 +38,9 @@ const OLDER_STATE: &str = "scanner state may use an older format or be invalid a
 pub(crate) struct Unevaluated {
     /// The sessions of those units; `None` for units without one.
     pub(crate) sessions: BTreeSet<Option<String>>,
+    /// How many more sessions were left out whole. Which ones changes as the
+    /// source grows, so they are not told apart.
+    pub(crate) sessions_left_out: usize,
     pub(crate) units: usize,
     /// Whether the event stands for other quarantined units as well.
     pub(crate) others: bool,
@@ -48,11 +51,19 @@ impl Unevaluated {
     const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
 
     /// `None` when every quarantined unit was left out for itself.
-    pub(crate) fn of(quarantined: &[(String, QuarantinedUnit)]) -> Option<Self> {
-        let mut unevaluated = Self::default();
+    pub(crate) fn of(
+        quarantined: &[(String, QuarantinedUnit)],
+        sessions_left_out: &BTreeSet<String>,
+    ) -> Option<Self> {
+        let mut unevaluated = Self {
+            sessions_left_out: sessions_left_out.len(),
+            ..Self::default()
+        };
         for (_, unit) in quarantined {
             if unit.code == EVALUATION_CAPACITY_EXCEEDED {
-                unevaluated.sessions.insert(unit.session_id.clone());
+                if !matches!(&unit.session_id, Some(id) if sessions_left_out.contains(id)) {
+                    unevaluated.sessions.insert(unit.session_id.clone());
+                }
                 unevaluated.units += 1;
             } else {
                 unevaluated.others = true;
@@ -68,7 +79,8 @@ impl Unevaluated {
                 evidence.field == "error" && evidence.redacted_value == UNITS_QUARANTINED
             });
         if quarantine {
-            let counts = [self.sessions.len(), self.units];
+            let sessions = self.sessions.len() + self.sessions_left_out;
+            let counts = [sessions, self.units];
             for (field, count) in Self::FIELDS.into_iter().zip(counts) {
                 event.evidence.push(Evidence {
                     field: field.to_owned(),
@@ -307,7 +319,8 @@ impl ScanState {
     /// Whether the units a source had no evaluation work left for are news: in a
     /// session that had none so far, or in all as many as the next power of two.
     /// A source that goes on growing is then reported again, but not each time.
-    /// Other units the event stands for are news once, as before.
+    /// Sessions left out whole count as one. Other units the event stands for are
+    /// news once, as before.
     pub(crate) fn should_emit_unevaluated(
         &mut self,
         source_fingerprint: String,
@@ -328,6 +341,12 @@ impl ScanState {
             // One byte tells units without a session from an empty ID.
             hasher.update([u8::from(session.is_some())]);
             hasher.update(session.as_deref().unwrap_or_default());
+            news |= seen.insert(hex::encode(hasher.finalize()));
+        }
+        if unevaluated.sessions_left_out > 0 {
+            let mut hasher = Sha256::new();
+            hasher.update(b"telltale:unevaluated_sessions_left_out\0");
+            hasher.update(&notice);
             news |= seen.insert(hex::encode(hasher.finalize()));
         }
         // One key, for the highest power reached: two digits keep them in order.

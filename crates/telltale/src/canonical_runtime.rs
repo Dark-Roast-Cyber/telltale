@@ -51,6 +51,9 @@ pub struct SourceResult {
     pub omissions: telltale_detect::v2::OutputOmissions,
     /// Every match behind each detection event.
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
+    /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
+    /// evaluated; `quarantined` lists them.
+    pub sessions_left_out: std::collections::BTreeSet<String>,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -487,6 +490,7 @@ fn stopped_without_findings(
         interruption: Some(stop),
         omissions: Default::default(),
         detection_matches: Vec::new(),
+        sessions_left_out: Default::default(),
     }
 }
 
@@ -529,9 +533,83 @@ fn window_units<'a>(
         .collect()
 }
 
+/// Sessions of one source that are evaluated. What each one holds until the
+/// source is reported does not depend on its size, so a file of tiny sessions
+/// would need more than a hundred times its own size.
+pub const MAX_EVALUATED_SESSIONS: usize = 4096;
+
+/// Whether each observation belongs to one of the sessions to evaluate: those
+/// whose last one comes latest in the source, so that what is new always is.
+/// `None` when that is every session.
+fn latest_sessions(
+    observations: &[telltale_schema::observation::CanonicalObservationV2],
+) -> Option<Vec<bool>> {
+    let mut last = std::collections::BTreeMap::new();
+    for (place, observation) in observations.iter().enumerate() {
+        if let Some(session) = observation.session_id() {
+            last.insert(session.value(), place);
+        }
+    }
+    let left_out = last.len().checked_sub(MAX_EVALUATED_SESSIONS)?;
+    if left_out == 0 {
+        return None;
+    }
+    let mut places = last.values().copied().collect::<Vec<_>>();
+    let (_, &mut first, _) = places.select_nth_unstable(left_out);
+    let evaluated = observations.iter().map(|observation| {
+        observation
+            .session_id()
+            .is_none_or(|id| last[id.value()] >= first)
+    });
+    Some(evaluated.collect())
+}
+
+/// Drops the observations of the other sessions before anything is made of them,
+/// and lists their units. Returns those sessions.
+fn leave_out(
+    batch: &mut AcquisitionBatch,
+    evaluated: &[bool],
+) -> std::collections::BTreeSet<String> {
+    use telltale_sources::acquisition::TranscriptPositions;
+    let left_out = || {
+        let observations = batch.observations.iter().zip(evaluated);
+        observations.filter_map(|(observation, evaluated)| (!evaluated).then_some(observation))
+    };
+    let sessions = left_out()
+        .filter_map(|observation| Some(observation.session_id()?.value().to_owned()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let units = window_units(left_out());
+    batch.quarantined.extend(units);
+    batch
+        .bounded
+        .retain(|unit| !matches!(&unit.session_id, Some(id) if sessions.contains(id)));
+    // The others keep the positions they have among all of them.
+    let positions = std::mem::take(&mut batch.transcript_positions);
+    if positions != TranscriptPositions::Unknown {
+        batch.transcript_positions = TranscriptPositions::Rows {
+            positions: (0..evaluated.len())
+                .filter(|&place| evaluated[place])
+                .map(|place| positions.get(place))
+                .collect(),
+            unfound: match positions {
+                TranscriptPositions::Rows { unfound, .. } => unfound,
+                _ => Default::default(),
+            },
+        };
+    }
+    let mut evaluated = evaluated.iter();
+    batch
+        .observations
+        .retain(|_| evaluated.next().is_some_and(|evaluated| *evaluated));
+    batch.observations.shrink_to_fit();
+    batch.accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
+    sessions
+}
+
 /// Quarantine code for rows whose smallest window still exceeds evaluation
-/// work or retained projection capacity, and for units a source ran out of
-/// work for. Findings can still show such a unit when some rules read it.
+/// work or retained projection capacity, for units a source ran out of work for,
+/// and for those of sessions past [`MAX_EVALUATED_SESSIONS`]. Except for the
+/// last, findings can still show such a unit when some rules read it.
 pub const EVALUATION_CAPACITY_EXCEEDED: &str = "evaluation_capacity_exceeded";
 
 /// Source-atomic composition after acquisition by this module.
@@ -560,11 +638,20 @@ fn finish_batch_with_work(
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     work: &EvaluationWorkBudget,
 ) -> Result<SourceResult, SourceFailure> {
+    let progress = batch.progress;
     let fail = |error: ProcessingError, stage| SourceFailure {
         stage,
-        progress: batch.progress,
+        progress,
         acquisition: None,
         processing: Some(error),
+    };
+    let sessions_left_out = match latest_sessions(&batch.observations) {
+        None => Default::default(),
+        // A smaller window may hold no more sessions than are evaluated.
+        Some(_) if !work.shows_what_it_scored() => {
+            return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
+        }
+        Some(evaluated) => leave_out(&mut batch, &evaluated),
     };
     // Detection reads tokenized copies, made once and charged to the shared
     // work budget; session records, investigation context, accounting and
@@ -692,7 +779,10 @@ fn finish_batch_with_work(
         .filter(|_| interruption.is_none())
         .map(|rules| {
             // Nothing is left to compare with, or only a part of the source.
-            if work.is_exhausted() || !evaluation.unevaluated().is_empty() {
+            if work.is_exhausted()
+                || !evaluation.unevaluated().is_empty()
+                || !sessions_left_out.is_empty()
+            {
                 return Err(ProcessingError::Bounds);
             }
             let input = CanonicalSourceInput {
@@ -795,12 +885,17 @@ fn finish_batch_with_work(
     if projected.omissions.process_events > 0 {
         visibility_limits.insert(telltale_detect::v2::VisibilityLimit::ProcessEventsOmitted);
     }
+    let mut completion = projected.completion;
+    if !sessions_left_out.is_empty() {
+        visibility_limits.insert(telltale_detect::v2::VisibilityLimit::DetectorNotEvaluated);
+        completion = EvaluationCompletion::VisibilityLimited;
+    }
     Ok(SourceResult {
         action_findings: projected.action_findings,
         semantic_provenance: semantic_provenance(context, detailed),
         events: projected.events,
         occurrences: projected.occurrences,
-        completion: projected.completion,
+        completion,
         visibility_limits: visibility_limits.into_iter().collect(),
         progress: batch.progress,
         accounting: batch.accounting,
@@ -813,6 +908,7 @@ fn finish_batch_with_work(
         interruption,
         omissions: projected.omissions,
         detection_matches: projected.detection_matches,
+        sessions_left_out,
     })
 }
 

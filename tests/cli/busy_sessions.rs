@@ -130,6 +130,11 @@ impl Store {
 
     fn run(&self, settings: Option<(&str, &str)>) -> std::process::Output {
         self.write();
+        self.run_on_file(settings)
+    }
+
+    /// The same over what the file holds.
+    fn run_on_file(&self, settings: Option<(&str, &str)>) -> std::process::Output {
         let log = self.root.join("events.jsonl");
         let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
         match settings {
@@ -582,4 +587,86 @@ fn calls_not_evaluated_are_reported_again_for_a_new_session_and_when_they_double
     assert!(now > units);
     assert_eq!(notices, [(2, now)]);
     assert_eq!(scan(&store), (now, vec![]));
+}
+
+/// While a file grows past the sessions that are evaluated, each attack is
+/// reported once, when it is new, and not again when its session was left out and
+/// is evaluated again.
+#[test]
+fn a_file_of_many_sessions_reports_each_attack_once_as_it_grows() {
+    let store = Store::new([]);
+    let file = store.root.join(".claude/projects/synthetic/session.jsonl");
+    let mut rows = 0;
+    let mut padding = 0;
+    let mut scan = |before: usize, calls: &[(&str, &str)], after: usize| {
+        let mut text = fs::read_to_string(&file).unwrap_or_default();
+        let mut add = |session: &str, command: &str| {
+            let time = format!(
+                "2026-09-17T{:02}:{:02}:{:02}Z",
+                rows / 3600,
+                rows / 60 % 60,
+                rows % 60
+            );
+            let (kind, content) = if command.is_empty() {
+                ("user", serde_json::json!("hello"))
+            } else {
+                let id = format!("toolu-{rows}");
+                let call = serde_json::json!({"type": "tool_use", "id": id, "name": "Bash",
+                    "input": {"command": command}});
+                ("assistant", serde_json::json!([call]))
+            };
+            let row = serde_json::json!({"type": kind, "uuid": format!("row-{rows}"),
+                "sessionId": session, "timestamp": time,
+                "message": {"role": kind, "content": content}});
+            text.push_str(&format!("{row}\n"));
+            rows += 1;
+        };
+        for step in 0..before + after {
+            if step == before {
+                calls.iter().for_each(|(id, command)| add(id, command));
+            }
+            add(&format!("padding-{padding}"), "");
+            padding += 1;
+        }
+        if after == 0 {
+            calls.iter().for_each(|(id, command)| add(id, command));
+        }
+        fs::write(&file, text).unwrap();
+        let log = store.root.join("events.jsonl");
+        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let output = store.run_on_file(None);
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let left_out = summary["source_processing"]["quarantined_unit_count"].as_u64();
+        let expected = if left_out == Some(0) { 0 } else { 3 };
+        assert_eq!(output.status.code(), Some(expected));
+        let text = fs::read_to_string(&log).unwrap();
+        let events = text.lines().skip(seen);
+        let events = events.map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let (mut attacks, mut notices) = (Vec::new(), 0);
+        for event in events {
+            let id = event["session_id"].as_str().unwrap();
+            if event["event_type"] == "scanner_error" {
+                notices += usize::from(
+                    event["evidence"][0]["redacted_value"] == "canonical_units_quarantined",
+                );
+            } else if !id.starts_with("padding") && event["event_type"] == "detection" {
+                attacks.push(id.to_owned());
+            }
+        }
+        (attacks, left_out.unwrap(), notices)
+    };
+    let (first, second, third) = (upload(1), upload(2), upload(3));
+    let attack = |id: &str| vec![id.to_owned()];
+    assert_eq!(scan(5, &[("early", &first)], 5), (attack("early"), 0, 0));
+    let grown = scan(200, &[("middle", &second)], 2_800);
+    assert_eq!(grown, (attack("middle"), 0, 0));
+    // 4,501 sessions: `early` and `middle` are among the 405 left out.
+    let grown = scan(1_488, &[("late", &third)], 0);
+    assert_eq!(grown, (attack("late"), 405, 1));
+    assert_eq!(scan(0, &[], 0), (vec![], 405, 0));
+    // It is new that `early` attacks again; `middle` only comes back. Two others
+    // are left out for them.
+    let calls = [("early", &*upload(4)), ("middle", "")];
+    assert_eq!(scan(0, &calls, 0), (attack("early"), 405, 0));
+    assert_eq!(scan(0, &[], 0), (vec![], 405, 0));
 }

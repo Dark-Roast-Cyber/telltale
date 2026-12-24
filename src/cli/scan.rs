@@ -653,7 +653,7 @@ fn run_scan_with_recorder(
                 .into_iter()
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
-        let unevaluated = Unevaluated::of(&result.quarantined);
+        let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
         for mut event in result.events {
             if let Some(unevaluated) = &unevaluated
                 && unevaluated.describe(&mut event)

@@ -1,0 +1,113 @@
+//! A source with more sessions than are evaluated.
+use super::*;
+use telltale_sources::acquisition::{AccountingCoverage, TranscriptPositions};
+
+fn batch(
+    observations: Vec<telltale_schema::observation::CanonicalObservationV2>,
+) -> AcquisitionBatch {
+    AcquisitionBatch {
+        quarantined: Vec::new(),
+        bounded: Vec::new(),
+        message_overlap_from: None,
+        transcript_positions: TranscriptPositions::Index,
+        source_scale: telltale_schema::observation::SourceScale::FLOOR,
+        observations,
+        progress: AcquisitionProgress::None,
+        accounting: SourceAccounting {
+            coverage: AccountingCoverage::CompleteSource,
+            ..Default::default()
+        },
+    }
+}
+
+fn evaluate(
+    observations: Vec<telltale_schema::observation::CanonicalObservationV2>,
+    work: &EvaluationWorkBudget,
+) -> Result<SourceResult, SourceFailure> {
+    finish_batch_with_work(
+        &source("synthetic".into()),
+        &CorrelationId::source_reported("instance").unwrap(),
+        batch(observations),
+        SourceContext {
+            risk_thresholds: Default::default(),
+            mcp_servers: &[],
+            rules: &plan("user_context"),
+            pre_policy_rules: None,
+            process: None,
+            prior: &BaselineSnapshotStore::default(),
+            baseline_deviation: Default::default(),
+            tokenization: None,
+        },
+        None,
+        work,
+    )
+}
+
+/// One message in each session, then a second one in the first: that one is
+/// evaluated whole, and the two after it not at all.
+#[test]
+fn the_sessions_written_last_are_evaluated_whole() {
+    let one_each = |sessions: usize| {
+        (0..sessions).map(|at| message(&format!("m{at}"), Some(&format!("s{at:05}"))))
+    };
+    let shows = || EvaluationWorkBudget::default().limiting_output();
+    let whole = evaluate(one_each(MAX_EVALUATED_SESSIONS).collect(), &shows()).unwrap();
+    assert_eq!(whole.completion, EvaluationCompletion::Complete);
+    assert_eq!(
+        whole.accounting.coverage,
+        AccountingCoverage::CompleteSource
+    );
+    assert!(whole.quarantined.is_empty() && whole.sessions_left_out.is_empty());
+
+    let again = message("m-again", Some("s00000"));
+    let observations = one_each(MAX_EVALUATED_SESSIONS + 2).chain([again]);
+    let observations = observations.collect::<Vec<_>>();
+    let result = evaluate(observations.clone(), &shows()).unwrap();
+    assert_eq!(result.events.len(), MAX_EVALUATED_SESSIONS);
+    let left_out = ["s00001", "s00002"];
+    assert!(result.sessions_left_out.iter().eq(left_out));
+    let listed = result.quarantined.iter();
+    let listed = listed.map(|unit| {
+        (
+            unit.session_id.as_deref().unwrap(),
+            &*unit.native_id,
+            unit.code,
+        )
+    });
+    let expected = [("s00001", "m1"), ("s00002", "m2")]
+        .map(|(session, id)| (session, id, EVALUATION_CAPACITY_EXCEEDED));
+    assert_eq!(listed.collect::<Vec<_>>(), expected);
+    assert_eq!(
+        result.accounting.coverage,
+        AccountingCoverage::PartialSource
+    );
+    assert_eq!(result.completion, EvaluationCompletion::VisibilityLimited);
+    // Every match of the first session is behind its detection.
+    let matches = |result: &SourceResult| {
+        let mut events = result.events.iter();
+        let first = events.find(|event| event.session_id == "s00000").unwrap();
+        let mut matches = result.detection_matches.iter();
+        let matches = matches.find(|matches| matches.event_id == first.event_id);
+        matches.unwrap().rule_digests.clone()
+    };
+    let alone = [&observations[0], observations.last().unwrap()].map(Clone::clone);
+    let alone = evaluate(alone.to_vec(), &shows()).unwrap();
+    assert_eq!(matches(&result), matches(&alone));
+    assert_ne!(matches(&result), matches(&whole));
+
+    // A window is read in smaller parts before anything is left out.
+    let failure = evaluate(observations.clone(), &EvaluationWorkBudget::default());
+    let failure = failure.map(|_| ()).unwrap_err();
+    assert_eq!(failure.stage, FailureStage::Evaluation);
+    assert_eq!(failure.processing, Some(ProcessingError::Bounds));
+
+    // What stays keeps its place in the transcript.
+    let mut batch = batch(observations);
+    let evaluated = latest_sessions(&batch.observations).unwrap();
+    leave_out(&mut batch, &evaluated);
+    let positions = [0, 1, MAX_EVALUATED_SESSIONS].map(|at| batch.transcript_positions.get(at));
+    assert_eq!(
+        positions,
+        [Some(0), Some(3), Some(MAX_EVALUATED_SESSIONS as u64 + 2)]
+    );
+}
