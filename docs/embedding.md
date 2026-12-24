@@ -575,8 +575,8 @@ from every observation. A source within them is unchanged.
   and counts the rest with `evidence_omitted`. Past 65,536 matches per MiB
   read, further calls are reported as not evaluated. Equal commands in a row
   within one call count once past the copies kept, but commands that alternate
-  count each: a call of about 520 KB that repeats `whoami;hostname;` reaches the
-  bound of a file of up to 1 MiB alone.
+  count each: calls that repeat `whoami;hostname;` use up what a file of up to 1
+  MiB has after about 520 KB of them, or 370 KB when each holds 60 KB.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
   scoring goes on with as much again. Excerpts, context and actions are given up
