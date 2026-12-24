@@ -297,7 +297,8 @@ pub(crate) enum Cut {
 
 /// Reads a source over [`PRODUCTION_SOURCE_BYTES`] as far as possible. Passes on
 /// the object each line holds, or `None` for a line that holds none or is over
-/// the record limit. The source is closed when this returns.
+/// the record limit. A last line that is still being written is not passed on:
+/// it is read once it is whole. The source is closed when this returns.
 pub(crate) fn each_large_jsonl_value(
     source: &Source,
     visit: impl FnMut(Option<Value>),
@@ -307,6 +308,12 @@ pub(crate) fn each_large_jsonl_value(
     let scale = SourceScale::for_source_bytes(usize::try_from(length).unwrap_or(usize::MAX));
     let units = scale.apply(PRODUCTION_NATIVE_UNITS);
     Ok(read_large_jsonl(file, LARGE_SOURCE_BYTES, units, visit))
+}
+
+/// Whether a line that no line feed ends is the start of a value.
+fn is_unfinished(line: &[u8]) -> bool {
+    !line.iter().all(u8::is_ascii_whitespace)
+        && serde_json::from_slice::<Value>(line).is_err_and(|e| e.is_eof())
 }
 
 fn read_large_jsonl(
@@ -351,6 +358,9 @@ fn read_large_jsonl(
             }
         };
         if read == 0 {
+            if !too_long && is_unfinished(&record) {
+                record.clear();
+            }
             let whole = line(&record, too_long);
             return LargeRead {
                 bytes,

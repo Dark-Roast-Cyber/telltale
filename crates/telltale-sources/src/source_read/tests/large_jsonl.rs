@@ -50,6 +50,22 @@ fn each_line_gives_its_object_or_none() {
     assert_eq!((end.bytes, end.cut), (text.len(), None));
 }
 
+/// The writer of a live source has mostly not finished its last line.
+#[test]
+fn a_last_line_that_is_still_written_is_left_for_later() {
+    let last = "{\"n\":2,\"m\":-0.5e-7,\"text\":\"\u{e9}\\u00e9\",\"more\":[true,1.5e3]}";
+    let text = format!("{{\"n\":1}}\n{last}");
+    for end in 8..text.len() {
+        let (seen, read) = read(&text.as_bytes()[..end], 1_000, 100, false);
+        assert_eq!((seen.as_str(), read.cut), ("1 ", None), "{end}");
+    }
+    assert_eq!(read(text.as_bytes(), 1_000, 100, false).0, "1 2 ");
+    // More of a line does not make these ones, and a line feed ends the line.
+    for text in ["{\"n\":1}\nx", "{\"n\":1}\n\0\0", "{\"n\":1}\n{\"n\":\n"] {
+        assert_eq!(read(text.as_bytes(), 1_000, 100, false).0, "1 - ");
+    }
+}
+
 #[test]
 fn a_read_ends_at_a_whole_line() {
     let text = b"{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n";
