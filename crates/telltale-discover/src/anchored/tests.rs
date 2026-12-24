@@ -187,3 +187,28 @@ fn child_replacement_is_refused_or_stays_on_the_opened_handle() {
             .is_empty()
     );
 }
+
+/// A deleted file that another handle keeps open is gone, not refused. Where
+/// Windows removes the name at once, it is plainly absent.
+#[cfg(windows)]
+#[test]
+fn a_child_pending_deletion_is_absent() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let path = temp.path().join("opencode.db-wal");
+    fs::write(&path, b"synthetic").unwrap();
+    let parent = Node::open(temp.path(), &[]).unwrap().unwrap();
+    let kept = fs::File::open(&path).unwrap();
+    drop(
+        fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)
+            .unwrap(),
+    );
+    let child = parent.child(OsStr::new("opencode.db-wal"));
+    assert_eq!(child.map(|node| node.is_some()), Ok(false));
+    drop(kept);
+}
