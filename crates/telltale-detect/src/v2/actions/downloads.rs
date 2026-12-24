@@ -17,6 +17,11 @@ pub(super) struct Downloads {
     /// By what else a file is found by, see [`Names::saved`].
     keys: ByName,
     latest: Option<OffsetDateTime>,
+    /// `plain` as it would be if every plain run took its download, where runs may
+    /// leave one, and the places of the downloads some run linked to. See
+    /// [`Self::first_time`].
+    once: Option<ByName>,
+    ran: BTreeSet<usize>,
 }
 
 struct Download {
@@ -37,6 +42,14 @@ pub(super) struct ExecutedDownload {
 }
 
 impl Downloads {
+    /// Downloads that count which runs repeat one, if some runs do not take theirs.
+    pub(super) fn counting(repeats: bool) -> Self {
+        Self {
+            once: repeats.then(ByName::new),
+            ..Self::default()
+        }
+    }
+
     /// Notes what the observation `at` saves, if it `fetches`, and returns what it
     /// runs: nothing where no download is within the chain window.
     pub(super) fn read(
@@ -91,7 +104,10 @@ impl Downloads {
         }
         let place = self.saved.len();
         if let Some(name) = &plain {
-            self.plain.entry(name.clone()).or_default().insert(place);
+            for names in [Some(&mut self.plain), self.once.as_mut()] {
+                let places = names.map(|names| names.entry(name.clone()).or_default());
+                places.map(|places| places.insert(place));
+            }
         }
         for key in &keys {
             self.keys.entry(key.clone()).or_default().insert(place);
@@ -127,6 +143,29 @@ impl Downloads {
             observation: self.saved[place].observation,
             stage,
         }))
+    }
+
+    /// Whether the run that [`Self::executed`] just linked is the first of its
+    /// download, or would link plainly if every plain run took what it runs. Always
+    /// so unless runs that repeat one are counted.
+    pub(super) fn first_time(
+        &mut self,
+        executed: &ExecutedDownload,
+        runs: &Runs,
+        at: (usize, OffsetDateTime),
+        budget: &mut RetentionBudget,
+    ) -> Result<bool, ProcessingError> {
+        let Some(once) = &mut self.once else {
+            return Ok(true);
+        };
+        let plain = first_run(&self.saved, once, &runs.plain, at, budget)?;
+        let name = plain.and_then(|(place, _)| self.saved[place].plain.as_ref());
+        if let (Some((place, _)), Some(places)) = (plain, name.and_then(|name| once.get_mut(name)))
+        {
+            places.remove(&place);
+        }
+        let place = plain.map_or(executed.place, |(place, _)| place);
+        Ok(self.ran.insert(place) || plain.is_some())
     }
 
     /// Takes a download [`Self::executed`] just returned, so a plain run links once.

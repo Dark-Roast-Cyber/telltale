@@ -464,9 +464,11 @@ struct RequestDecision {
     /// What the session's lifetime score gained, as the record reports it:
     /// less than the call's promotion score once that score saturates.
     action_score: u64,
-    /// The promotion score the call was decided on, which the rolling
-    /// windows count whatever the lifetime score has reached.
+    /// The promotion score the call was decided on.
     promotion_score: u64,
+    /// What the session's thresholds count, whatever the lifetime score has
+    /// reached.
+    counted: policy::Counted,
     delivery: Delivery,
     /// What the matched rules are about, for the reason: their categories,
     /// the highest-scoring first ([`concerns`]).
@@ -546,8 +548,8 @@ impl RequestDecision {
 }
 
 /// Count the decision in the session's scores, rolling windows and attempts.
-/// The windows take the call's promotion score, a denied attempt's too, and
-/// a request with none still takes a command slot. A call that only an
+/// The windows take the call's points ([`policy::Counted`]), a denied attempt's
+/// too, and a request with none still takes a command slot. A call that only an
 /// enforcement test signature matched counts nowhere: a test must not make
 /// the session's later calls stricter. Nor does a call a grant covered: the
 /// user allowed it. Either still moves the windows' clock to its second.
@@ -565,10 +567,12 @@ fn apply_decision(
         return;
     }
     session.state.cumulative_score = decision.outcome.session_score_after;
+    let repeated = decision.promotion_score - decision.counted.action;
+    session.state.repeated_score = session.state.repeated_score.saturating_add(repeated);
     session.state.risk.request(
         decision.risk_second,
         record_id,
-        decision.promotion_score,
+        decision.counted.action,
         &config.thresholds,
     );
     if decision.action_score > 0 {
@@ -704,6 +708,19 @@ fn what_happened(returned: Verdict) -> &'static str {
         Verdict::Deny => "this tool call was blocked and has not been executed",
         Verdict::Ask | Verdict::Allow => "this tool call needs approval before it runs",
     }
+}
+
+/// What the user can do about a download that may not be run. Hooks see the
+/// calls of the harness only, so this holds on every one.
+const RUN_DOWNLOAD_NOTE: &str =
+    " If the user has checked what was downloaded, they can run it in their own terminal.";
+
+/// Whether running a download is all the call was stopped for.
+fn only_runs_a_download(decision: &RequestDecision) -> bool {
+    const CHAIN: &str = "chain.download_then_execute";
+    let rules = &decision.rule_ids;
+    let known = [CHAIN, "execution.shell", "network.download"];
+    rules.iter().any(|id| id == CHAIN) && rules.iter().all(|id| known.contains(&id.as_str()))
 }
 
 /// A reason that names no detection: the record holds the detail.
@@ -2011,6 +2028,10 @@ impl Runtime {
         let risk_second = now_second();
         let denied_before = session.state.denied_attempts;
         let mut test_signature = false;
+        let mut counted = policy::Counted {
+            action: 0,
+            session: session_before.saturating_sub(session.state.repeated_score),
+        };
         let (mut outcome, rule_ids, categories, telltale) = match result {
             Ok(evaluation) if evaluation.status != EvalStatus::NotEvaluated => {
                 let rule_ids = evaluation.rule_ids();
@@ -2031,8 +2052,10 @@ impl Runtime {
                 } else {
                     Some(&session.state)
                 };
+                counted.action = evaluation.counted_score;
                 let outcome = self.scored_outcome(
                     &evaluation,
+                    counted,
                     decided_against,
                     risk_second,
                     separated,
@@ -2100,6 +2123,7 @@ impl Runtime {
             denied_before,
             action_score,
             promotion_score,
+            counted,
             delivery,
             test_signature,
         }
@@ -2113,6 +2137,7 @@ impl Runtime {
     fn scored_outcome(
         &self,
         evaluation: &Evaluation,
+        counted: policy::Counted,
         session: Option<&SessionState>,
         risk_second: i64,
         separated: bool,
@@ -2126,6 +2151,7 @@ impl Runtime {
                     session_score: state.cumulative_score,
                     denied_attempts: state.denied_attempts,
                 },
+                counted,
                 &self.config.thresholds,
                 &state.risk,
                 risk_second,
@@ -2264,7 +2290,7 @@ impl Runtime {
         let session_score = if decision.test_signature {
             decision.promotion_score
         } else {
-            decision.outcome.session_score_after
+            decision.counted.lifetime(action_score)
         };
         let t = &self.config.thresholds;
         let why = match decision.outcome.basis {
@@ -2345,6 +2371,11 @@ impl Runtime {
         } else {
             ""
         };
+        let way_out = if returned == Verdict::Deny && only_runs_a_download(decision) {
+            RUN_DOWNLOAD_NOTE
+        } else {
+            ""
+        };
         let rules = match rule_ids.len().checked_sub(REASON_RULE_IDS) {
             _ if rule_ids.is_empty() => String::new(),
             Some(more @ 1..) => format!(
@@ -2354,7 +2385,7 @@ impl Runtime {
             _ => format!(" Detections: {}.", rule_ids.join(", ")),
         };
         format!(
-            "Telltale Hooks: {what}.{concern} Reason: {why}.{advice}{rules} Record {record_id}."
+            "Telltale Hooks: {what}.{concern} Reason: {why}.{advice}{way_out}{rules} Record {record_id}."
         )
     }
 
