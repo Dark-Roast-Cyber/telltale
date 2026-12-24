@@ -62,13 +62,14 @@ pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code);
-    for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
-        })?;
-    }
-    Ok(projector.finish())
+    RecordProjector::project(options.scale, quarantine_code, false, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |unit| {
+                project_record(record, options, unit)
+            })?;
+        }
+        Ok(())
+    })
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
@@ -279,7 +280,7 @@ fn emit_message(
             ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
         )
     });
-    let observation = build_message_parts(has_tool_parts, |tools| {
+    let observation = build_message_parts(has_tool_parts, observations.retention(), |tools| {
         build_message(record, options, blocks, *child_ordinal, tools)
     })?;
     observations.push(observation)?;
@@ -521,6 +522,7 @@ fn emit_tool(
 
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();

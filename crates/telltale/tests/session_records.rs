@@ -1352,6 +1352,10 @@ mod injected;
 #[path = "session_records/long_arguments.rs"]
 mod long_arguments;
 
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/retained_budget.rs"]
+mod retained_budget;
+
 #[path = "session_records/tool_call_text.rs"]
 mod tool_call_text;
 

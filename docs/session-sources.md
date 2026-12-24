@@ -483,7 +483,7 @@ Codex adapter notes:
   command with the same id. A value over its bound beside the argv, such as a
   large `env`, is replaced and reported and leaves the command read. Two `env`
   names that are one once normalized are listed, each with its value, and a
-  `call_id` that is no usable id is left out. An action
+  `call_id` that is no usable id is left out of the call and its output. An action
   other than an `exec` with an argv, a call that is not a direct
   `response_item`, and one that names another `thread_id` are quarantined by
   themselves. `tool_search_call` and `tool_search_output` stay quarantined.
@@ -511,7 +511,7 @@ Codex adapter notes:
   of the same call is in the rollout, before or after the item, the item is
   the call's request as well: a requested Tool observation with that name and
   call id and the arguments, also as JSON text as a direct call's are, and no
-  status or result, also for a call that failed or that the user rejected,
+  status or result; the item's result then does not repeat the arguments, also for a call that failed or that the user rejected,
   which Codex reports as `failed`. The call then counts as one tool call and
   one result. The same call means the same id, server, tool and arguments, as
   Codex names them, also where it ends a name with a hash or cuts it, and

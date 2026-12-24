@@ -106,8 +106,9 @@ impl JsonValue {
     }
 
     /// The text of a content block in a tool result's list: the `text` of a
-    /// text block, or of an embedded resource. Any other value has none, so
-    /// image data and a resource's `blob` are never text.
+    /// text block, or of an embedded resource, or the name of a linked one. Any
+    /// other value has none, so image data and a resource's `blob` are never
+    /// text.
     pub fn content_block_text(&self) -> Option<&str> {
         let mut value = self;
         for key in block_text_path(block_kind(self))? {
@@ -120,6 +121,21 @@ impl JsonValue {
             Self::String(text) => Some(text),
             _ => None,
         }
+    }
+
+    /// This content block without its [`Self::content_block_text`].
+    pub fn without_content_block_text(&self) -> Self {
+        fn remove(value: &mut JsonValue, path: &[&str]) {
+            if let (JsonValue::Object(members), [key, rest @ ..]) = (value, path) {
+                match members.get_mut(*key) {
+                    Some(value) if !rest.is_empty() => remove(value, rest),
+                    _ => _ = members.remove(*key),
+                }
+            }
+        }
+        let mut block = self.clone();
+        remove(&mut block, block_text_path(block_kind(self)).unwrap_or(&[]));
+        block
     }
 
     /// [`Self::content_block_text`] of a block as its source reports it.
@@ -783,6 +799,7 @@ fn block_text_path(kind: Option<&str>) -> Option<&'static [&'static str]> {
     match kind? {
         "text" | "input_text" | "output_text" => Some(&["text"]),
         "resource" => Some(&["resource", "text"]),
+        "resource_link" => Some(&["name"]),
         _ => None,
     }
 }

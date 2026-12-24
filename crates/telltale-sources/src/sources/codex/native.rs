@@ -150,6 +150,8 @@ pub(crate) fn extract_codex_native_records_with_limits(
     let mut import_turns = std::collections::BTreeMap::new();
     let mut inherited_root_id = None;
     let mut paginated = false;
+    // Call ids that cannot be one, of the local shell calls so far.
+    let mut unusable_ids = std::collections::BTreeSet::new();
 
     for (position, value) in values.into_iter().enumerate() {
         let source_sequence = if ordinal_mode {
@@ -374,7 +376,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
                 .flatten()
                 .map(|blocks| blocks.iter().map(codex_content_block).collect())
         };
-        let (tool, quarantine) = if web_search {
+        let (mut tool, quarantine) = if web_search {
             web_search_fields(semantic_value).map_err(drift)?
         } else if local_shell {
             local_shell_fields(semantic_value)
@@ -393,6 +395,13 @@ pub(crate) fn extract_codex_native_records_with_limits(
         } else {
             codex_role(&value, semantic_value)
         };
+        // The output of such a call links nothing either.
+        if local_shell && tool.call_id.is_none() {
+            let id = semantic_value.get("call_id").and_then(Value::as_str);
+            unusable_ids.extend(id.map(ToOwned::to_owned));
+        } else if discriminator.as_deref() == Some("function_call_output") {
+            tool.call_id = tool.call_id.filter(|id| !unusable_ids.contains(id));
+        }
         let is_tool_call = !auxiliary
             && codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool)
                 == RecordKind::ToolCall;

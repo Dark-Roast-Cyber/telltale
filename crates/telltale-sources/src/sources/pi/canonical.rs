@@ -77,13 +77,14 @@ pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code);
-    for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
-        })?;
-    }
-    Ok(projector.finish())
+    RecordProjector::project(options.scale, quarantine_code, false, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |unit| {
+                project_record(record, options, unit)
+            })?;
+        }
+        Ok(())
+    })
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
@@ -302,6 +303,7 @@ fn emit_tool_call(
 ) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
@@ -394,6 +396,7 @@ fn emit_tool_result(
     }
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
@@ -454,6 +457,7 @@ fn emit_bash_execution(
     }
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body =

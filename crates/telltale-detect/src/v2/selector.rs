@@ -1419,12 +1419,11 @@ const BLOCK_TEXT_KEYS: [&str; 6] = [
 /// replaced for its size, except the kinds known to hold none: image and audio
 /// data, a resource's `blob`, a file that is image, audio or video data or only
 /// named, and a reference to a tool or a resource. One of those that also has
-/// a member for text counts, unless it is empty. What a block with text holds
-/// beside it, or lost there to a bound, is no text.
+/// a member for text counts, unless it is empty. Of a block with text, so does
+/// text in the place where another kind of block holds it, or about a linked
+/// resource beside its name. What else it holds, or lost there to a bound, is
+/// no text.
 fn is_unread_block(block: &JsonValue) -> bool {
-    if block.content_block_text().is_some() {
-        return false;
-    }
     let JsonValue::Object(members) = block else {
         return true;
     };
@@ -1432,6 +1431,21 @@ fn is_unread_block(block: &JsonValue) -> bool {
         Some(JsonValue::String(value)) => Some(value.as_str()),
         _ => None,
     };
+    let described = |keys: &[&str]| {
+        keys.iter()
+            .any(|key| members.contains_key(*key) && string(key) != Some(""))
+    };
+    if block.content_block_text().is_some() {
+        let resource = match members.get("resource") {
+            Some(JsonValue::Object(resource)) => resource.contains_key("text"),
+            _ => false,
+        };
+        return match string("type") {
+            Some("resource") => described(&["text"]),
+            Some("resource_link") => described(&BLOCK_TEXT_KEYS),
+            _ => resource,
+        };
+    }
     let known = match string("type") {
         Some(
             "image" | "input_image" | "audio" | "input_audio" | "tool_reference" | "resource_link",
@@ -1444,10 +1458,7 @@ fn is_unread_block(block: &JsonValue) -> bool {
         ),
         _ => false,
     };
-    !known
-        || BLOCK_TEXT_KEYS
-            .iter()
-            .any(|key| members.contains_key(*key) && string(key) != Some(""))
+    !known || described(&BLOCK_TEXT_KEYS)
 }
 
 /// Whether a file block names a file outside the result, or holds image, audio

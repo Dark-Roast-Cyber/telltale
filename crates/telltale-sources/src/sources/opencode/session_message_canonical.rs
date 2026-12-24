@@ -28,7 +28,8 @@ use super::session_message::{
     OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
     SHELL_TOOL_NAME,
 };
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, Retention, largest_within, mapping};
+use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
@@ -56,6 +57,7 @@ pub(crate) enum RowProjection {
 pub(crate) struct SessionMessageProjector<'a> {
     identities: BTreeSet<&'a str>,
     observed_at: &'a ObservedAt,
+    whole: usize,
 }
 
 impl<'a> SessionMessageProjector<'a> {
@@ -63,7 +65,13 @@ impl<'a> SessionMessageProjector<'a> {
         Self {
             identities: BTreeSet::new(),
             observed_at,
+            whole: MAX_CANONICAL_RETAINED_BYTES,
         }
+    }
+
+    /// The retained bytes a row may have and keep all its calls' values.
+    pub(crate) fn keeping_whole(self, whole: usize) -> Self {
+        Self { whole, ..self }
     }
 
     pub(crate) fn row(
@@ -77,7 +85,34 @@ impl<'a> SessionMessageProjector<'a> {
                 "OpenCode session message identity is not unique",
             ));
         }
+        let mut unmapped = None;
+        let observations = largest_within(self.whole, |unit| {
+            match self.mapped_row(record, id, unit.retention())? {
+                RowProjection::Mapped(observations) => Ok(unit.extend(observations)?),
+                row => {
+                    unmapped = Some(row);
+                    Ok(())
+                }
+            }
+        });
+        match (unmapped, observations) {
+            (Some(row), _) => Ok(row),
+            // No window holds this row.
+            (None, Err(CanonicalError::Observation(error))) if is_row_value_failure(&error) => Ok(
+                RowProjection::Quarantined(error.code(), error.bound_context()),
+            ),
+            (None, observations) => observations.map(RowProjection::Mapped),
+        }
+    }
+
+    fn mapped_row(
+        &self,
+        record: &'a OpenCodeSessionMessageRecord,
+        id: &'a str,
+        retention: Retention,
+    ) -> Result<RowProjection, CanonicalError> {
         let context = Context {
+            retention,
             record,
             id,
             session: record.session_id.as_deref().ok_or_else(|| {
@@ -173,6 +208,7 @@ fn is_row_value_failure(error: &ObservationError) -> bool {
 }
 
 struct Context<'a> {
+    retention: Retention,
     record: &'a OpenCodeSessionMessageRecord,
     id: &'a str,
     session: &'a str,
@@ -271,6 +307,7 @@ impl Context<'_> {
             );
             let observation = build_fitted(
                 ValueBounds::Replace,
+                self.retention,
                 CanonicalError::value_bound,
                 |bounds| {
                     let mut body = ToolObservation::new().with_name(name)?;
@@ -439,6 +476,7 @@ impl Context<'_> {
             let outcome = stage != ObservationStage::ToolExecutionStarted;
             let observation = build_fitted(
                 ValueBounds::Replace,
+                self.retention,
                 CanonicalError::value_bound,
                 |bounds| {
                     let mut body = arguments(
