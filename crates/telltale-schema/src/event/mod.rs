@@ -43,7 +43,8 @@ pub use identifier::{
     parse_canonical_opaque_identifier, terminal_historical_identifier,
     terminal_historical_product_metadata, terminal_historical_rule_identifier,
     terminal_historical_session_id, terminal_historical_tool_label, terminal_identifier,
-    terminal_product_metadata, terminal_rule_identifier, terminal_session_id, terminal_tool_label,
+    terminal_listed_id, terminal_product_metadata, terminal_rule_identifier, terminal_session_id,
+    terminal_tool_label,
 };
 pub(crate) use identifier::{is_native_rule_identifier, is_terminal_rule_identifier};
 use identifier::{

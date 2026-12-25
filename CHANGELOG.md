@@ -169,6 +169,8 @@
   such a file fails a strict scan.
   See the [migration
   guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Security: the scan summary no longer shows a credential of a recognized form that
+  the session or record ID of a listed record holds.
 - Fixed, sources: a message over a size bound, or with a content part Telltale does
   not know, no longer hides the tool calls and results in the same record.
 - Fixed, sources: a last line that a harness is still writing no longer fails its

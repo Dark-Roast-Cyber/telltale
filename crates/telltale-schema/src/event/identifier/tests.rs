@@ -126,3 +126,50 @@ fn canonical_opaque_identifier_recognizer_requires_registered_exact_markers() {
         );
     }
 }
+
+#[test]
+fn a_listed_id_is_changed_only_for_a_credential() {
+    let hex = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+    let token = format!("gh{}{}", "p_", "Ab1".repeat(12));
+    let key = format!("s{}{}", "k-", "Ab1".repeat(12));
+    for id in [
+        "",
+        "a b",
+        "line\nbreak",
+        "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+        "ses_e57cb5a02ffewgumoWnFn6ydFQ",
+        "01JABCDEFGHJKMNPQRSTVWXYZ0",
+        "chatcmpl-tool-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "task-1a2b3c4d5e6f",
+        "disk-12345678|fc_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "functions.bash:12",
+        "functions.get_token:0",
+        "functions.read_password:12",
+        "mcp__vault__list_secrets:3",
+        "\u{4ee4}\u{724c}",
+        hex,
+        &format!("unusable-session-{hex}{hex}"),
+        &"x-".repeat(5_000),
+    ] {
+        assert_eq!(terminal_listed_id("session", id), id);
+        assert_eq!(terminal_listed_id("source-event", id), id);
+    }
+    for id in [
+        token.clone(),
+        format!("call-{token}"),
+        format!("msg_{token}"),
+        format!("a\n{token}"),
+        key.clone(),
+        format!("msg_{key}"),
+        format!("task-1a2b3c4d {key}"),
+        "password=synthetic-value".to_owned(),
+        format!("{token}:0"),
+        "password:synthetic-value:12".to_owned(),
+        "https://user:synthetic-value@example.invalid/x".to_owned(),
+        format!("{} {token}", "x-".repeat(5_000)),
+    ] {
+        assert_eq!(terminal_listed_id("session", &id), terminal_session_id(&id));
+        assert!(terminal_session_id(&id).starts_with("[session:"));
+        assert!(terminal_listed_id("source-event", &id).starts_with("[source-event:"));
+    }
+}

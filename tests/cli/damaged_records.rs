@@ -40,6 +40,8 @@ struct Scan {
     failures: Vec<String>,
     /// The codes of the quarantined units.
     codes: Vec<String>,
+    /// The session and record id of each listed unit, bounded ones last.
+    listed: Vec<(String, String)>,
     /// The sessions with a detection.
     sessions: Vec<String>,
     /// What the events of the source say of its damage: codes and a count.
@@ -86,6 +88,15 @@ fn scan_text(temp: &Path, client: &str, path: &str, text: &str, strict: bool) ->
     let code = |value: &Value| value["code"].as_str().unwrap().to_owned();
     let warnings = summary["diagnostic_warnings"].as_array().unwrap();
     let units = &summary["source_processing"]["quarantined_units"];
+    let bounded = &summary["source_processing"]["bounded_value_units"];
+    let listed = [units, bounded]
+        .into_iter()
+        .flat_map(|units| units.as_array().unwrap())
+        .map(|unit| {
+            ["session_id", "native_id"].map(|id| unit[id].as_str().unwrap_or_default().to_owned())
+        })
+        .map(|[session, record]| (session, record))
+        .collect();
     let events = fs::read_to_string(&log).unwrap();
     let events = || {
         let lines = events.lines();
@@ -111,6 +122,7 @@ fn scan_text(temp: &Path, client: &str, path: &str, text: &str, strict: bool) ->
             .map(code)
             .collect(),
         codes: units.as_array().unwrap().iter().map(code).collect(),
+        listed,
         sessions,
         told,
     }
@@ -231,6 +243,55 @@ fn an_unusable_session_id_is_repeated_nowhere() {
             assert!(scan.codes.iter().all(|code| code == "unusable_session_id"));
         }
     }
+}
+
+/// The summary lists a record by its ids, so that it can be found. One that holds
+/// a credential is replaced, also for a record that is not damaged but only over
+/// a bound.
+#[test]
+fn a_listed_id_is_shown_as_written_unless_it_holds_a_credential() {
+    let secret = format!("gh{}{}", "p_PRIVATE", "Ab1".repeat(9));
+    let long = "x".repeat(300_000);
+    let path = ".claude/projects/synthetic/session.jsonl";
+    let one = |session: &str, record: &str, call: Value, name: &str, input: &str| {
+        let mut row = claude(session.into(), serde_json::json!({"id":call, "name":name}));
+        row["uuid"] = record.into();
+        if !input.is_empty() {
+            row["message"]["content"][0]["input"] = serde_json::json!({"note":input});
+        }
+        scan("claude", path, &[row], false).listed
+    };
+    for (call, input) in [(Value::from(5), ""), (Value::from("toolu-1"), &long[..])] {
+        // Ids as harnesses write them, one of them no more than random digits.
+        for (session, record) in [
+            (
+                "0b5d6c1e-0000-7000-8000-000000000001",
+                "toolu_01AbCdEfGhIjKlMnOpQrStUv",
+            ),
+            (
+                "01JABCDEFGHJKMNPQRSTVWXYZ0",
+                "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            ),
+            ("a b", "functions.get_token:0"),
+        ] {
+            let listed = one(session, record, call.clone(), "Bash", input);
+            assert_eq!(listed, [(session.to_owned(), record.to_owned())]);
+        }
+        let [(session, record)] = &one(&secret, &secret, call.clone(), &secret, input)[..] else {
+            panic!("one listed record")
+        };
+        assert!(session.starts_with("[session:"), "{session}");
+        assert!(record.starts_with("[source-event:"), "{record}");
+    }
+    // A call id over a bound is listed by its record alone.
+    let listed = one(
+        "session",
+        "record",
+        format!("{secret}{long}").into(),
+        "Bash",
+        "",
+    );
+    assert_eq!(listed, [("session".to_owned(), "record".to_owned())]);
 }
 
 /// A value over a bound in a message failed a whole Qwen or OpenClaw file. It

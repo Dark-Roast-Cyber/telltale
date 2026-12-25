@@ -312,8 +312,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   is `arguments` or `result` (a replaced value) or `searchable_arguments` or
   `searchable_result` (an omitted searchable text) and `dimension` is the
   bound; a count above the
-  distinct units listed means the list was cut. These are coordinates only,
-  never content, and also make `selected_source_coverage` `partial`. Each
+  distinct units listed means the list was cut. In both lists an ID that holds a
+  credential in a recognized form is replaced by a marker with its hash. These
+  are coordinates only, never content, and also make `selected_source_coverage` `partial`. Each
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in

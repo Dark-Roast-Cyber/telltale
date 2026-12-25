@@ -3102,6 +3102,28 @@ pub(crate) fn contains_high_confidence_credential_marker(text: &str) -> bool {
         || HIGH_CONFIDENCE_PRIVATE_KEY_RE.is_match(text)
 }
 
+/// Whether an id holds a credential in a form of its own: a known token, an
+/// assignment, a scheme or a login in a URL. A run of random characters alone is
+/// none, because most ids are one, nor is `sk-` at the end of a word (`task-…`)
+/// or a tool name with the number of its call (`get_token:0`).
+/// [`contains_credential_material`] says yes to both.
+pub(super) fn id_holds_credential(id: &str) -> bool {
+    let counted = |(_, count): &(&str, &str)| {
+        (1..=3).contains(&count.len()) && count.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    let id = id
+        .rsplit_once(':')
+        .filter(counted)
+        .map_or(id, |(name, _)| name);
+    has_credential_form(id)
+        || HIGH_CONFIDENCE_SK_KEY_RE
+            .find_iter(id)
+            .any(|key| !id[..key.start()].ends_with(|before: char| before.is_ascii_alphabetic()))
+        || ESCAPED_CREDENTIAL_RE
+            .captures_iter(id)
+            .any(|captures| is_escaped_credential(id, &captures))
+}
+
 /// Classifies source-controlled credential material before values are admitted
 /// to structured metadata or retained after URL component decoding.
 pub(crate) fn contains_credential_material(text: &str) -> bool {
@@ -3116,7 +3138,18 @@ pub(crate) fn contains_credential_material(text: &str) -> bool {
 /// can take away the start of the next secret (`Bearer`, `-----BEGIN`), while
 /// [`redact_escaped_credentials`] masks such a credential in place.
 fn contains_credential_at_boundary(text: &str) -> bool {
-    contains_high_confidence_credential_marker(text)
+    has_credential_form(text)
+        || HIGH_CONFIDENCE_SK_KEY_RE.is_match(text)
+        || ENCODED_BLOB_RE.is_match(text)
+}
+
+/// Every form but a key marked `sk-`, which ends some words, and an encoded run.
+fn has_credential_form(text: &str) -> bool {
+    HIGH_CONFIDENCE_GH_TOKEN_RE.is_match(text)
+        || HIGH_CONFIDENCE_AKIA_RE.is_match(text)
+        || HIGH_CONFIDENCE_XOX_RE.is_match(text)
+        || HIGH_CONFIDENCE_JWT_RE.is_match(text)
+        || HIGH_CONFIDENCE_PRIVATE_KEY_RE.is_match(text)
         || CREDENTIAL_GH_TOKEN_RE.is_match(text)
         || CREDENTIAL_SK_KEY_RE.is_match(text)
         || CREDENTIAL_AKIA_RE.is_match(text)
@@ -3124,7 +3157,6 @@ fn contains_credential_at_boundary(text: &str) -> bool {
         || CREDENTIAL_VENDOR_TOKEN_RE.is_match(text)
         || CREDENTIAL_JWT_RE.is_match(text)
         || CREDENTIAL_BEARER_RE.is_match(text)
-        || ENCODED_BLOB_RE.is_match(text)
         || contains_secret_assignment(text)
         || contains_url_userinfo(text)
 }

@@ -20,7 +20,7 @@ use crate::event::{
     Event, Evidence, HealthEventInput, OperationalAlertConfig, OperationalAlertInput,
     PrivacySanitizer, SanitizationContext, SessionRiskSummaryEventInput, evidence_hash,
     health_event_with_metadata, opaque_identifier, operational_alert_event,
-    sanitize_serialized_event, session_risk_summary_event, terminal_identifier,
+    sanitize_serialized_event, session_risk_summary_event, terminal_identifier, terminal_listed_id,
 };
 use crate::file_lock::validate_runtime_paths;
 use crate::install_inventory::{
@@ -1794,6 +1794,16 @@ struct SourceFailureCategory {
     bound_dimension: Option<String>,
 }
 
+/// The ids of a listed unit, by which its record can be found, without a
+/// credential one of them holds.
+fn listed_ids(session_id: &Option<String>, native_id: &str) -> (Option<String>, String) {
+    let session_id = session_id.as_deref();
+    (
+        session_id.map(|id| terminal_listed_id("session", id)),
+        terminal_listed_id("source-event", native_id),
+    )
+}
+
 /// Counts each bounded unit once, however many fields, bounds or drain windows
 /// report it, and lists every entry of the first `max_units` units, so a count
 /// above the distinct units listed shows the list was cut.
@@ -1813,10 +1823,11 @@ fn bounded_value_units<'a>(
         );
         units.insert(key);
         if listed.contains(&key) || (listed.len() < max_units && listed.insert(key)) {
+            let (session_id, native_id) = listed_ids(&unit.session_id, &unit.native_id);
             reported.push(serde_json::json!({
                 "source": source_id,
-                "session_id": unit.session_id,
-                "native_id": unit.native_id,
+                "session_id": session_id,
+                "native_id": native_id,
                 "source_sequence": unit.source_sequence,
                 "target": unit.target.as_str(),
                 "dimension": unit.dimension.as_str(),
@@ -1869,10 +1880,11 @@ fn source_processing_accounting(
         })
         .take(MAX_REPORTED_QUARANTINED_UNITS)
         .map(|(source_id, unit)| {
+            let (session_id, native_id) = listed_ids(&unit.session_id, &unit.native_id);
             serde_json::json!({
                 "source": source_id,
-                "session_id": unit.session_id,
-                "native_id": unit.native_id,
+                "session_id": session_id,
+                "native_id": native_id,
                 "source_sequence": unit.source_sequence,
                 "code": unit.code,
                 "bound_category": unit.bound.map(|bound| format!("{:?}", bound.category)),
