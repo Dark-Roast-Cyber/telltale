@@ -147,4 +147,43 @@ mod tests {
         monitor.advance(2, MonitorState::Off);
         assert_eq!(monitor.state, MonitorState::Off);
     }
+
+    /// Starts monitoring with `program`, waits until it watches, stops it and
+    /// waits until it is off.
+    #[cfg(unix)]
+    fn watch_then_stop(program: &str) {
+        use crate::app::testing::{app, runtime, settle};
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some(program)));
+        runtime.update(|app, _| app.start_monitor());
+        settle(&mut runtime, |app| {
+            app.monitor.state != MonitorState::Starting
+        });
+        assert_eq!(runtime.state.monitor.state, MonitorState::Watching);
+        runtime.update(|app, _| app.monitor.stop());
+        settle(&mut runtime, |app| {
+            app.monitor.state != MonitorState::Stopping
+        });
+        assert_eq!(runtime.state.monitor.state, MonitorState::Off);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitoring_follows_the_child_from_ready_to_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let script = "#!/bin/sh\necho 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        watch_then_stop(program.to_str().unwrap());
+    }
+
+    /// Run in a throwaway home: `TELLTALE_BIN=... cargo test -- --ignored`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "scans the current user's sessions with a real telltale"]
+    fn monitoring_runs_the_real_telltale() {
+        watch_then_stop(&std::env::var("TELLTALE_BIN").unwrap());
+    }
 }
