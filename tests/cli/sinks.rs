@@ -2854,6 +2854,8 @@ struct RewrittenSession {
     temp: TempDir,
     /// A sink given on the command line.
     remote: Option<String>,
+    /// Entries of a MiB that say nothing, after the calls.
+    megabytes: usize,
 }
 
 impl RewrittenSession {
@@ -2869,7 +2871,11 @@ impl RewrittenSession {
             let sinks = sinks.replace("LOG", &log).replace("OUTBOX", &outbox);
             fs::write(outputs.join("outputs.yaml"), format!("version: 1\n{sinks}")).unwrap();
         }
-        Self { temp, remote: None }
+        Self {
+            temp,
+            remote: None,
+            megabytes: 0,
+        }
     }
 
     /// How many detections a scan of these downloads writes. Records are known by
@@ -2890,7 +2896,10 @@ impl RewrittenSession {
         });
         let file = ".claude/projects/synthetic/session.jsonl";
         let file = self.temp.path().join("root").join(file);
-        fs::write(file, rows.collect::<String>()).unwrap();
+        let nothing = r#"{"type":"file-history-snapshot"}"#.to_owned() + &" ".repeat(1 << 20);
+        let nothing = nothing + "\n";
+        let rows = rows.collect::<String>() + &nothing.repeat(self.megabytes);
+        fs::write(file, rows).unwrap();
         let output = self.command("scan").arg("--once").output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -3131,11 +3140,17 @@ fn a_detection_in_a_deleted_outbox_is_not_taken_for_reported() {
 /// A session of which something is held back while its delivery is pending. Retries
 /// wait for an hour unless the test makes them due.
 fn held_back_beside_a_pending_delivery(server: &SwitchableStatusServer) -> RewrittenSession {
+    held_back_of(server, 0)
+}
+
+/// The same of a session file with so many MiB that say nothing.
+fn held_back_of(server: &SwitchableStatusServer, megabytes: usize) -> RewrittenSession {
     let remote = hec_sink("remote", &server.endpoint, "").replace(
         "max_attempts: 1, base_delay_ms: 0",
         "max_attempts: 2, base_delay_ms: 3600000",
     );
-    let session = RewrittenSession::new(Some(&durable_sinks(&remote)));
+    let mut session = RewrittenSession::new(Some(&durable_sinks(&remote)));
+    session.megabytes = megabytes;
     *server.response.lock().unwrap() = status_response(503);
     assert_eq!(session.scan(0..2), 1);
     assert_eq!(session.scan(0..1), 0, "the delivery is not lost yet");
@@ -3238,6 +3253,49 @@ fn a_watch_that_reads_no_session_again_sends_what_was_held_back() {
         server.shutdown.send(()).unwrap();
         server.handle.join().unwrap();
     }
+}
+
+/// A session over 128 MiB is evaluated while it is read. What it showed is known
+/// all the same, also once its file grows past that size or is smaller again.
+#[test]
+fn a_large_session_that_lost_evidence_is_not_reported_again() {
+    let mut session = RewrittenSession::new(None);
+    let scans = [
+        (0, 0..2, 1),
+        (129, 0..2, 0),
+        (129, 0..1, 0),
+        (129, 1..3, 1),
+        (129, 2..3, 0),
+        (0, 1..2, 0),
+    ];
+    for (megabytes, calls, news) in scans {
+        session.megabytes = megabytes;
+        let written = session.scan(calls.clone());
+        assert_eq!(written, news, "{megabytes} MiB with {calls:?}");
+    }
+}
+
+/// Watch does not read a session over 128 MiB again that is as it read it, and lets
+/// one that changed wait. What was held back of it for a delivery that is given up
+/// comes all the same, once its wait is over, and once.
+#[test]
+fn a_watch_sends_what_was_held_back_of_a_large_session_it_has_read() {
+    let server = start_switchable_status_server();
+    let session = held_back_of(&server, 129);
+    let watch = session.watch(&["--initial-scan"]);
+    assert_eq!(session.detections(), 1);
+    session.make_retries_due();
+    session.wait_for("a lost delivery", || session.has_delivery("dead"));
+    *server.response.lock().unwrap() = accepted_hec_response();
+    server.received.lock().unwrap().clear();
+    session.wait_for("what was held back", || {
+        session.detections_in_summaries() == 1
+    });
+    drop(watch);
+    assert_delivered_once(&session, &server);
+    assert_eq!(session.detections(), 2);
+    server.shutdown.send(()).unwrap();
+    server.handle.join().unwrap();
 }
 
 /// A watch scan for a new session leaves the others out. When it finds that a

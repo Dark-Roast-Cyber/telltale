@@ -446,11 +446,13 @@ fn bookkeeping_replays_are_opaque_to_observations_and_activity() {
         let mut conflict = record;
         conflict["message"]["sessionId"] = json!("synthetic-other");
         std::fs::write(&source.path, format!("{prefix}\n{conflict}\n")).unwrap();
-        assert!(
-            matches!(
-                acquire_source(&source, options()),
-                Err(AcquisitionError::ConflictingSessionOwnership)
-            ),
+        let batch = acquire_source(&source, options()).unwrap();
+        assert_eq!(batch.observations.len(), 1, "{kind}");
+        let units = batch.quarantined.iter();
+        let units = units.map(|unit| (unit.source_sequence, unit.code));
+        assert_eq!(
+            units.collect::<Vec<_>>(),
+            [(1, "conflicting_session_ids")],
             "{kind}"
         );
     }

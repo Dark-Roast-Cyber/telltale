@@ -324,3 +324,50 @@ fn a_session_scan_reports_calls_with_long_words_without_actions() {
         .remove(0);
     assert!(!scan.failure().unwrap().capacity_exceeded());
 }
+
+/// A session over 128 MiB is scanned, unless the host keeps the former limit.
+#[test]
+fn a_host_chooses_whether_a_session_over_128_mib_is_read() {
+    use std::io::{Seek, SeekFrom, Write};
+    use telltale_core::{AcquisitionError, BoundedReadError};
+    const FORMER: u64 = 128 * 1024 * 1024;
+    let root = tempfile::tempdir().unwrap();
+    let rows = [user(0)];
+    let sources = [source(root.path().join("large.jsonl"), &rows)];
+    let mut file = std::fs::File::options()
+        .write(true)
+        .open(&sources[0].path)
+        .unwrap();
+    // Empty lines of a mebibyte each.
+    let mut blank = vec![b' '; 1024 * 1024];
+    *blank.last_mut().unwrap() = b'\n';
+    file.seek(SeekFrom::End(0)).unwrap();
+    for _ in 0..128 {
+        file.write_all(&blank).unwrap();
+    }
+    let bytes = file.metadata().unwrap().len();
+    assert!(bytes > FORMER);
+    let limited = |bytes| {
+        Pipeline::builder()
+            .without_bundled_defaults()
+            .rules_document(NEEDLE_RULE)
+            .max_source_bytes(bytes)
+            .build()
+            .unwrap()
+    };
+    let options = DetailedEvaluationOptions::default();
+    for (pipeline, read) in [
+        (needle_pipeline(), true),
+        (limited(bytes), true),
+        (limited(FORMER), false),
+    ] {
+        let scan = &pipeline.scan_sources_detailed(&sources, &options).unwrap()[0];
+        let detections = scan.events.iter().filter(|e| e.event_type == "detection");
+        assert_eq!(detections.count(), usize::from(read));
+        let failure = scan
+            .failure()
+            .and_then(|failure| failure.acquisition_error());
+        let limit = AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded);
+        assert_eq!(failure, (!read).then_some(limit));
+    }
+}

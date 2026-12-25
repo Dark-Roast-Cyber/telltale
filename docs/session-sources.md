@@ -615,8 +615,10 @@ Codex adapter notes:
   record and reported the same way. So is an ordinal out of order: the record
   keeps its place in the file. The whole source still fails where nothing
   certain says whose its records are: a first record or later `session_meta`
-  that cannot be read, a wrong ordinal in a copied prefix, and a record that
-  names two sessions.
+  that cannot be read, a wrong ordinal in a copied prefix, and a first
+  `session_meta` that names two sessions when none after it names one. Any other
+  record that names two sessions is left out by itself
+  (`conflicting_session_ids`).
 - Compressed rollouts are not read. With Codex's opt-in
   `local_thread_store_compression` feature (off by default), rollouts older
   than seven days are rewritten as `.jsonl.zst` under `sessions` and

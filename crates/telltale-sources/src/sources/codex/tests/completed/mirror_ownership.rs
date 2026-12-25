@@ -97,7 +97,13 @@ fn completed_native_identity_is_owner_turn_item_scoped_not_file_position() {
         );
         let mut poison = meta();
         poison["session_id"] = json!("poison");
-        assert!(acquire(source, &[poison, first]).is_err());
+        // Metadata of two sessions names no owner, and the item names its own.
+        let batch = acquire(source, &[poison, first]).unwrap();
+        assert_eq!(damage(&batch), [(0, "conflicting_session_ids")]);
+        let [item] = &batch.observations[..] else {
+            panic!("one item")
+        };
+        assert_eq!(item.session_id().unwrap().value(), "child");
     });
 }
 

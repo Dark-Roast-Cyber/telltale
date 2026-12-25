@@ -105,7 +105,9 @@ fn pass_failures() -> Vec<PassFailures> {
 }
 
 /// The failure of the earliest pass is reported wherever it is in the file:
-/// a later line still decides over an earlier one.
+/// a later line still decides over an earlier one. Only a hook journal fails for
+/// one line that cannot be read; elsewhere it stands beside what is wrong with
+/// the others.
 #[test]
 fn the_earliest_pass_that_fails_is_reported_wherever_its_failure_is() {
     let directory = tempdir().unwrap();
@@ -114,8 +116,9 @@ fn the_earliest_pass_that_fails_is_reported_wherever_its_failure_is() {
     for (client, source_id, failures) in pass_failures() {
         let source = jsonl_source(client, source_id, directory.path().join("synthetic.jsonl"));
         // Reading, then the mapping to native records, come first.
-        let mut passes = vec![(long_line.clone(), "source_limit_exceeded")];
+        let mut passes = Vec::new();
         if failures.len() > 1 {
+            passes.push((long_line.clone(), "source_limit_exceeded"));
             passes.push(("[]".to_owned(), "malformed_source"));
         }
         passes.extend(failures);
@@ -251,11 +254,13 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
                 })
                 .map_err(AcquisitionError::code);
             let room = Room::first(true);
+            let mut observations = Vec::new();
             let actual = acquire_native_records(
                 records.clone(),
                 limit,
                 usize::MAX,
                 room,
+                &mut observations,
                 |records, room| {
                     canonical.room = room;
                     project_codex_native_records(records, &canonical)
@@ -266,7 +271,7 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
                 let left_out = left_out.map(|unit| (unit.source_sequence, unit.code));
                 let shorter = acquired.bounded.iter().map(|unit| unit.source_sequence);
                 (
-                    ids(&acquired.observations),
+                    ids(&observations),
                     left_out.collect::<Vec<_>>(),
                     shorter.collect::<Vec<_>>(),
                 )
@@ -515,9 +520,10 @@ fn projections(
             access: ByName,
             new_accounting: super::super::AccountingBuilder::default,
             room: Room::first(true),
-            strict: false,
+            strict: reader.is_strict(),
         };
-        let result = acquire_jsonl_records(source, reading, reader, |records, _| {
+        let mut taken = Vec::new();
+        let result = acquire_jsonl_records(source, reading, reader, &mut taken, |records, _| {
             runs.push(records.len());
             if fails_at == Some(runs.len()) {
                 return Err(CanonicalError::Mapping {
@@ -581,8 +587,16 @@ fn nothing_is_projected_before_the_whole_source_is_counted() {
         let (result, runs) = projections(client, source_id, &lines, Some(3));
         assert_eq!(result.unwrap_err().code(), "synthetic_failure");
         assert_eq!(runs, [1; 3], "{client:?}");
-        // Only a hook journal fails to be read for one bad line.
+        // Only a hook journal fails to be read for one bad line. A second Pi
+        // header leaves open whose every entry is; elsewhere the record that
+        // states two sessions is not projected, and the others are.
         let journal = source_id != "claude.projects" && client == ClientId::Claude;
+        if !journal && client != ClientId::Pi {
+            lines.push(counting.0);
+            let (_, runs) = projections(client, source_id, &lines, None);
+            assert_eq!(runs, [1; 20], "{client:?}");
+            continue;
+        }
         let unread = ["{malformed", "[]"].iter().filter(|_| journal);
         for last in unread.copied().chain([&*counting.0]) {
             lines.push(last.to_owned());
@@ -755,3 +769,5 @@ fn records_of_a_look_alike_session_are_counted_and_left_out_in_any_order() {
         }
     }
 }
+
+mod sink;

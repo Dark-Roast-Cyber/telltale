@@ -41,6 +41,26 @@ fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
     }
 }
 
+/// A session over 128 MiB is evaluated, so a change to it is a change of its
+/// fingerprint.
+#[test]
+fn a_large_session_is_fingerprinted_by_its_content() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let source = telltale_schema::source::Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: dir.path().join("session.jsonl"),
+    };
+    let mut file = std::fs::File::create(&source.path).unwrap();
+    file.set_len(128 * 1024 * 1024 + 1).unwrap();
+    let before = super::super::source_fingerprint(&source);
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(b"x").unwrap();
+    assert_ne!(super::super::source_fingerprint(&source), before);
+}
+
 #[test]
 fn scan_fingerprints_reuse_only_a_complete_sample_within_one_scan() {
     use sha2::{Digest, Sha256};

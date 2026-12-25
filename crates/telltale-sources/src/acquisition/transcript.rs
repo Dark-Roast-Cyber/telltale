@@ -317,7 +317,7 @@ pub fn acquire_transcript(
             root: read.root,
             max_bytes: read.max_source_bytes,
         }),
-        Some(&mut injected),
+        Some(super::Beside::Injected(&mut injected)),
     )?;
     let positions = batch.transcript_positions;
     let entries = batch

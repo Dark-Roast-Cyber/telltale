@@ -265,9 +265,14 @@ fn production_jsonl_all_six_acquisition_semantics_identity_and_atomic_limits() {
         file.write_all(record.as_bytes()).unwrap();
         file.write_all(b"\n").unwrap();
         file.write_all(&vec![b' '; RECORD_BYTES + 1]).unwrap();
+        // A line over the limit costs only itself, and fails a source of no other.
+        let batch = acquire_source(&source, options()).unwrap();
+        assert_eq!(damage(&batch), [(1, UNREADABLE_RECORD)], "{source_id}");
+        assert_eq!(batch.observations.len(), 1);
+        fs::write(&source.path, vec![b' '; RECORD_BYTES + 1]).unwrap();
         let error = acquire_source(&source, options())
             .err()
-            .expect("oversized tail must fail atomically");
+            .expect("nothing of the source is read");
         assert_eq!(
             format!("{error} {error:?}"),
             "source_limit_exceeded BoundedSourceRead(LimitExceeded)"
@@ -308,7 +313,12 @@ fn production_jsonl_reads_growth_after_opened_file_metadata() {
     let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writer.write_all(&vec![b' '; RECORD_BYTES + 1]).unwrap();
     assert!(matches!(
-        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, true, |_| {}),
+        read_jsonl(
+            reader,
+            ReadBounds::whole(PRODUCTION_SOURCE_BYTES),
+            true,
+            |_| true
+        ),
         Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded))
     ));
 }
@@ -333,12 +343,14 @@ fn production_jsonl_short_reads_interruption_and_utf8_boundary() {
         interrupted: false,
     };
     let mut values = Vec::new();
-    let bytes = read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, true, |value| {
-        values.extend(value)
+    let bounds = ReadBounds::whole(PRODUCTION_SOURCE_BYTES);
+    let read = read_jsonl(reader, bounds, true, |value| {
+        values.extend(value);
+        true
     })
     .unwrap();
     assert_eq!(
-        (values, bytes),
+        (values, read.bytes),
         (vec![serde_json::json!("é中"), serde_json::json!({})], 16)
     );
 }

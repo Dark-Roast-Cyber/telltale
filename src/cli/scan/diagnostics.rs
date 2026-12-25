@@ -114,11 +114,15 @@ impl<'a> ScanRecorder<'a> {
         }
     }
 
-    /// The scan starts at `at`, the instant `scan_duration_ms` counts from.
+    /// The scan, or its next part, starts at `at`, the instant
+    /// `scan_duration_ms` counts from.
     pub(super) fn start(&mut self, at: Instant) {
         let Some(options) = self.options else {
             return;
         };
+        if self.clock.is_some() {
+            return self.enter_at(ScanPhase::Discovery, at);
+        }
         if self.first_scan {
             self.startup = Some(at.saturating_duration_since(options.command_started));
         }
@@ -147,7 +151,8 @@ impl<'a> ScanRecorder<'a> {
 
     pub(super) fn observe_scan_duration(&mut self, scan_duration_ms: u64) {
         if self.options.is_some() {
-            self.scan_duration_ms = Some(scan_duration_ms);
+            let earlier = self.scan_duration_ms.unwrap_or_default();
+            self.scan_duration_ms = Some(earlier + scan_duration_ms);
         }
     }
 

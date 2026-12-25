@@ -15,13 +15,17 @@ use telltale_schema::observation::{
 
 use super::accounting::{AttestedValue, SessionMetadata, session_identity};
 use super::{
-    AcquisitionError, CanonicalError, INVALID_NATIVE_ROW, ORPHANED_PART, ORPHANED_PART_NOT_READ,
-    ORPHANS_NOT_NAMED, UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
+    AcquisitionError, CanonicalError, DAMAGED_NOT_NAMED, INVALID_NATIVE_ROW, ORPHANED_PART,
+    ORPHANED_PART_NOT_READ, ORPHANS_NOT_NAMED, UNREAD_NOT_NAMED, UNTIMED_NATIVE_ROW,
+    UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
 };
 
 /// The session id a record states is no identifier; the record is evaluated
 /// under [`session_marker`].
 pub(crate) const UNUSABLE_SESSION_ID: &str = "unusable_session_id";
+/// The record states two sessions, and is evaluated under neither. An OpenCode part
+/// of another session than its message has a code of its own.
+pub(crate) const CONFLICTING_SESSION_IDS: &str = "conflicting_session_ids";
 /// The record states no session, so nothing in it can be reported.
 pub(crate) const MISSING_SESSION_ID: &str = "missing_session_id";
 /// Nothing of the record is evaluated: it does not decode, or it is of a kind,
@@ -112,9 +116,12 @@ pub(crate) fn is_damage(code: &str) -> bool {
             | UNUSABLE_RECORD_ID
             | MISSING_RECORDS
             | UNUSABLE_SESSION_ID
+            | CONFLICTING_SESSION_IDS
             | UNUSABLE_SEQUENCE
             | UNREADABLE_RECORD
             | UNUSABLE_CONTENT
+            | UNREAD_NOT_NAMED
+            | DAMAGED_NOT_NAMED
     )
 }
 

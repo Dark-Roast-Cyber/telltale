@@ -19,7 +19,7 @@ fn source(path: std::path::PathBuf) -> Source {
 
 /// A plan with one rule matching `needle` in the field that compiles to the
 /// target `target`.
-fn plan(target: &str) -> RuleV1CompatibilityPlan {
+pub(super) fn plan(target: &str) -> RuleV1CompatibilityPlan {
     let (field, category) = match target {
         "user_context" => ("message.user_text", "message"),
         "assistant_context" => ("message.assistant_text", "message"),
@@ -37,7 +37,7 @@ fn plan(target: &str) -> RuleV1CompatibilityPlan {
     .unwrap()
 }
 
-fn message(
+pub(super) fn message(
     id: &str,
     session: Option<&str>,
 ) -> telltale_schema::observation::CanonicalObservationV2 {
@@ -110,6 +110,7 @@ mod pinned_read {
             None,
             SourceContext {
                 risk_thresholds: Default::default(),
+                large_source_bytes: Default::default(),
                 mcp_servers: &[],
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
@@ -216,6 +217,7 @@ mod pinned_read {
                 None,
                 SourceContext {
                     risk_thresholds: Default::default(),
+                    large_source_bytes: Default::default(),
                     mcp_servers: &[],
                     rules: &rules,
                     pre_policy_rules: None,
@@ -237,4 +239,4 @@ mod policy_evaluation;
 pub(super) mod scan_control;
 mod source_domains;
 mod tokenization;
-mod unlisted_text;
+pub(super) mod unlisted_text;

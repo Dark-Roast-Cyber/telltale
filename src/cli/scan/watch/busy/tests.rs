@@ -55,6 +55,35 @@ fn a_lock_that_is_never_free_ends_watch_after_an_hour() {
     assert!(busy.attempt::<()>(Err(LockBusy.into()), later).is_ok());
 }
 
+/// A scan of several large sources can take longer than the limit. It saves the
+/// state after each of them, which shows that it goes on.
+#[test]
+fn another_process_that_saves_the_state_is_waited_for_longer() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("state.json");
+    let start = Instant::now();
+    let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+    let mut busy = Busy::new("changes are kept", Duration::ZERO);
+    let mut refused = |minutes: u64| {
+        busy.note_saved(&state, at(minutes));
+        busy.attempt::<()>(Err(LockBusy.into()), at(minutes))
+    };
+    assert!(refused(0).is_ok());
+    for (saved, age) in [(50, 300), (100, 200), (150, 100)] {
+        std::fs::write(&state, "").unwrap();
+        let file = std::fs::File::options().write(true).open(&state).unwrap();
+        let time = SystemTime::now() - Duration::from_secs(age);
+        file.set_modified(time).unwrap();
+        assert!(refused(saved).is_ok(), "{saved}");
+        assert!(refused(saved + 40).is_ok(), "{saved}");
+    }
+    assert!(refused(209).is_ok());
+    assert!(refused(210).is_err());
+    // The whole wait is told, not the time since the last save.
+    let told = busy.ended(at(211)).unwrap();
+    assert!(told.ends_with(&format!("after {} seconds", 211 * 60)));
+}
+
 /// What waits can go while the lock stays: watch then looks only at the lock, and
 /// the limit still counts from the first refusal.
 #[test]

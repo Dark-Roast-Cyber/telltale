@@ -552,7 +552,7 @@ fn persisted_claude_baseline_survives_quarantine_and_malformed_then_replaces_on_
             serde_json::json!({"opaque":format!("token={EXCLUDED}")}),
         ),
     ];
-    let malformed = vec![
+    let mut malformed = vec![
         user(
             "malformed-user",
             serde_json::json!("Distinct malformed-source prefix."),
@@ -566,11 +566,13 @@ fn persisted_claude_baseline_survives_quarantine_and_malformed_then_replaces_on_
             "malformed-result",
             serde_json::json!([{"type":"tool_result","tool_use_id":"malformed-call","content":"synthetic-claude-result-marker malformed-prefix-only"}]),
         ),
-        // A record that names two sessions fails its whole source.
+        // A record that names two sessions is left out.
         serde_json::json!({"type":"user","sessionId":SESSION,"uuid":"malformed-tail",
             "message":{"sessionId":"another-session","role":"user","content":format!("token={EXCLUDED}")}})
         .to_string(),
     ];
+    // More records than are read fail the whole source.
+    malformed.extend(std::iter::repeat_n("{}".to_owned(), 100_000));
     let repaired = vec![
         user(
             "repaired-user-a",
@@ -792,7 +794,7 @@ fn persisted_claude_baseline_survives_quarantine_and_malformed_then_replaces_on_
             processing["failures"],
             if is_malformed {
                 serde_json::json!([{
-                    "stage":"Acquisition","acquisition_code":"conflicting_session_ownership","processing_code":null,"bound_category":null,"bound_dimension":null,"source_count":1
+                    "stage":"Acquisition","acquisition_code":"source_limit_exceeded","processing_code":null,"bound_category":null,"bound_dimension":null,"source_count":1
                 }])
             } else {
                 serde_json::json!([])

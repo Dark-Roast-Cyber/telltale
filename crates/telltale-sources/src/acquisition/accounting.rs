@@ -1,10 +1,7 @@
 //! Native acquisition facts for the canonical runtime (Issue #51).
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::{collections::BTreeMap, fmt};
 
 use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
@@ -125,9 +122,11 @@ pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity"
 /// can displace it. Without one, nothing shows which id is the real one, and
 /// every id of the group is named. An id that cannot be reported is not judged
 /// here; accounting refuses it.
+#[cfg(any(test, feature = "opencode-sqlite"))]
 pub(super) fn ambiguous_sessions<'a>(
     stored: impl IntoIterator<Item = Option<&'a str>>,
-) -> BTreeSet<&'a str> {
+) -> std::collections::BTreeSet<&'a str> {
+    use std::collections::BTreeSet;
     let mut groups = BTreeMap::<String, Vec<&str>>::new();
     for id in stored.into_iter().flatten().collect::<BTreeSet<_>>() {
         if let Ok(reported) = CorrelationId::source_reported(id) {
@@ -271,6 +270,17 @@ pub struct ToolTableCounts {
     pub tool_operand_drift: u64,
 }
 
+impl ToolTableCounts {
+    pub(super) fn add(&mut self, other: Self) {
+        self.unclassified_tool_calls = self
+            .unclassified_tool_calls
+            .saturating_add(other.unclassified_tool_calls);
+        self.tool_operand_drift = self
+            .tool_operand_drift
+            .saturating_add(other.tool_operand_drift);
+    }
+}
+
 /// Facts about this acquired batch only, never a cumulative session snapshot.
 /// Counts outside canonical session scope remain explicitly unscoped.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
@@ -296,9 +306,19 @@ pub(crate) struct AccountingBuilder {
     sessions_left_out: bool,
     /// Their metadata, where they have any.
     more_sessions: BTreeMap<String, SessionMetadata>,
+    /// Whether their metadata is only held once [`Self::describe`] names them.
+    drops_more_metadata: bool,
 }
 
 impl AccountingBuilder {
+    /// Of a source that can have as many sessions as a large one has records.
+    pub(super) fn of_large_source() -> Self {
+        Self {
+            drops_more_metadata: true,
+            ..Self::default()
+        }
+    }
+
     /// The outcome of a fact of a session that is not held.
     fn session_not_held(&self) -> Result<(), AcquisitionError> {
         if self.sessions_left_out {
@@ -383,7 +403,7 @@ impl AccountingBuilder {
         if !self.sessions.contains_key(session) {
             if self.sessions.len() >= MAX_ATTESTED_SESSIONS {
                 self.sessions_left_out = true;
-                if *metadata != SessionMetadata::default() {
+                if !self.drops_more_metadata && *metadata != SessionMetadata::default() {
                     let more = self.more_sessions.entry(session.to_owned());
                     more.or_default().merge(metadata);
                 }
@@ -406,6 +426,24 @@ impl AccountingBuilder {
             .ok_or(AcquisitionError::InvalidAttestation)?;
         entry.metadata.merge(metadata);
         entry.counts.add_unit(kinds, tool_calls)
+    }
+
+    /// Holds what a record says of its session if that is past
+    /// [`MAX_ATTESTED_SESSIONS`] and `evaluated`.
+    pub(super) fn describe(
+        &mut self,
+        session: &str,
+        metadata: &SessionMetadata,
+        evaluated: impl FnOnce() -> bool,
+    ) {
+        if self.sessions_left_out
+            && *metadata != SessionMetadata::default()
+            && !self.sessions.contains_key(session)
+            && evaluated()
+        {
+            let more = self.more_sessions.entry(session.to_owned());
+            more.or_default().merge(metadata);
+        }
     }
 
     pub(super) fn contribute<'a>(

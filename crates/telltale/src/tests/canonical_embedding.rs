@@ -654,9 +654,22 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
         BaselineReplacement::NoReplacement
     );
 
-    // A record that names two sessions fails its source whole.
+    // A record that names two sessions is left out, and fails a source of no other.
     let invalid = serde_json::json!({"type":"future_record","sessionId":"synthetic","message":{"sessionId":"different"}});
     std::fs::write(&source.path, format!("{prefix}\n{invalid}\n")).unwrap();
+    let scanned = pipeline.scan_canonical_sources(std::slice::from_ref(&source), clock());
+    let result = scanned.unwrap().remove(0).1.unwrap();
+    let units = result.quarantined.iter();
+    let units = units.map(|unit| (unit.code, unit.session_id.is_some()));
+    assert_eq!(
+        units.collect::<Vec<_>>(),
+        [("conflicting_session_ids", false)]
+    );
+    let coverage = result.accounting.coverage;
+    assert_eq!(coverage, AccountingCoverage::PartialSource);
+    let replacement = result.baseline_replacement;
+    assert_eq!(replacement, BaselineReplacement::NoReplacement);
+    std::fs::write(&source.path, format!("{invalid}\n")).unwrap();
     let failed = pipeline
         .scan_canonical_sources(std::slice::from_ref(&source), clock())
         .unwrap();

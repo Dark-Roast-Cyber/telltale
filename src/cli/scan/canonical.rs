@@ -14,8 +14,8 @@ use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::event::path_hash;
 use telltale_schema::observation::{MAX_CANONICAL_RETAINED_BYTES, ObservedAt};
 use telltale_sources::acquisition::{
-    AcquisitionError, AcquisitionProgress, BoundedUnit, QuarantinedUnit, SourceAccounting,
-    resume_descriptor,
+    AcquisitionError, AcquisitionProgress, BoundedUnit, MISSING_END_CODES, QuarantinedUnit,
+    SourceAccounting, resume_descriptor,
 };
 #[cfg(test)]
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
@@ -44,6 +44,7 @@ pub(super) struct CanonicalProcessingResult {
     >,
     /// Source ID and coordinates of units excluded for exceeding a size bound.
     pub quarantined: Vec<(String, QuarantinedUnit)>,
+    pub large: Option<telltale_core::canonical_runtime::LargeSourceReport>,
     /// Source ID and coordinates of units evaluated with replaced tool values.
     pub bounded: Vec<(String, BoundedUnit)>,
     /// Activity facts left out of the accounting, over all windows.
@@ -72,6 +73,7 @@ pub(super) struct CanonicalProcessingResult {
 pub(super) struct CanonicalProcessingOptions<'a> {
     pub mcp_servers: &'a [telltale_core::inventory::McpServerInventory],
     pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    pub large_source_bytes: telltale_sources::acquisition::LargeSourceBytes,
     pub backfill: bool,
     /// Forensic history: read windowed streams (OpenCode v2 stores) from their
     /// earliest entry and drain without a window limit. Scan state is neither
@@ -150,6 +152,7 @@ pub(super) fn process_canonical_source(
         baseline_deviation: processing.baseline_deviation,
         tokenization: processing.tokenization,
         risk_thresholds: processing.risk_thresholds,
+        large_source_bytes: processing.large_source_bytes,
     };
     let process_window = |sqlite| {
         telltale_core::canonical_runtime::process_source(
@@ -458,6 +461,7 @@ impl CanonicalProcessingResult {
             bounded: Vec::new(),
             skipped_contributions: 0,
             evidence_matches_omitted: 0,
+            large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
@@ -497,7 +501,20 @@ fn describe_damage(event: &mut Event, quarantined: &[QuarantinedUnit]) {
         .into_iter()
         .map(|code| (crate::state::DAMAGE_FIELD, code.to_owned()));
     let count = (crate::state::DAMAGED_UNITS_FIELD, count.to_string());
-    for (field, redacted_value) in codes.chain([count]) {
+    describe(event, codes.chain([count]));
+}
+
+/// Tells why the end of a source is missing. That is news whatever else was
+/// reported of the source.
+fn describe_missing_end(event: &mut Event, quarantined: &[QuarantinedUnit]) {
+    let has = |code: &&str| quarantined.iter().any(|unit| unit.code == *code);
+    let reasons = MISSING_END_CODES.into_iter().filter(has);
+    let reasons = reasons.map(|code| (crate::state::MISSING_END_FIELD, code.to_owned()));
+    describe(event, reasons);
+}
+
+fn describe(event: &mut Event, evidence: impl Iterator<Item = (&'static str, String)>) {
+    for (field, redacted_value) in evidence {
         event.evidence.push(telltale_schema::event::Evidence {
             field: field.to_owned(),
             redacted_value,
@@ -521,6 +538,7 @@ fn adapt_result(
                 // values are reported beside it: another reason hides none.
                 if !result.quarantined.is_empty() {
                     let mut event = telltale_core::canonical_runtime::quarantine_event(source);
+                    describe_missing_end(&mut event, &result.quarantined);
                     describe_damage(&mut event, &result.quarantined);
                     events.push(event);
                 } else if result.omissions.process_events > 0 {
@@ -550,6 +568,7 @@ fn adapt_result(
                 .map(|unit| (source.source_id.clone(), unit))
                 .collect(),
             evidence_matches_omitted: result.omissions.evidence_matches,
+            large: result.large,
             process_events_omitted: result.omissions.process_events,
             activity_omitted: result.omissions.activity,
             sessions_left_out: result.sessions_left_out,
@@ -579,6 +598,7 @@ fn adapt_result(
             bounded: Vec::new(),
             skipped_contributions: 0,
             evidence_matches_omitted: 0,
+            large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),

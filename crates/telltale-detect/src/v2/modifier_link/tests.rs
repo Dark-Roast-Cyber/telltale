@@ -540,8 +540,11 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
                 ids: numbers.some(&["x", "y", "z"], 2),
                 categories: numbers.some(&["a", "b", "c"], 2),
             };
-            index.insert(key, step.time, &step.ids, &step.categories);
-            if super::starts(&modifier, &step.ids, &step.categories) {
+            let ids = step.ids.iter().map(String::as_str).collect::<Vec<_>>();
+            let categories = step.categories.iter().map(String::as_str);
+            let categories = categories.collect::<Vec<_>>();
+            index.insert(key, step.time, &ids, &categories);
+            if super::starts(&modifier, &ids, &categories) {
                 starts.insert(key);
             }
             walk.insert(key, step);

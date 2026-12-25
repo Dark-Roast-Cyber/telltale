@@ -10,6 +10,7 @@ mod detections;
 mod event_privacy;
 mod heartbeat;
 mod invocation;
+mod large_sources;
 mod mcp;
 #[cfg(target_os = "linux")]
 mod opencode_cursor;
@@ -27,6 +28,7 @@ mod watch_changed_only;
 #[cfg(target_os = "linux")]
 mod watch_durable;
 mod watch_health;
+mod watch_large_unchanged;
 mod watch_process;
 #[cfg(target_os = "linux")]
 mod watch_soak;

@@ -10,7 +10,7 @@
 //! discovery root's trust anchors for investigation.
 
 pub use crate::source_read::BoundedReadError;
-use crate::source_read::SourceReadError;
+use crate::source_read::{Cut, SourceReadError};
 use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
@@ -51,30 +51,36 @@ mod accounting;
 pub(crate) mod containment;
 mod contributions;
 mod records;
+mod sessions;
 pub(crate) mod transcript;
 mod unread;
+use accounting::AMBIGUOUS_SESSION_IDENTITY;
 pub(crate) use accounting::AccountingBuilder;
-use accounting::{AMBIGUOUS_SESSION_IDENTITY, ambiguous_sessions};
+#[cfg(any(test, feature = "opencode-sqlite"))]
+use accounting::ambiguous_sessions;
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 #[doc(hidden)]
 pub use containment::is_unusable_session;
+use containment::{
+    CONFLICTING_SESSION_IDS, INVALID_TOOL_INPUT, INVALID_TOOL_REQUEST, MISSING_SESSION_ID,
+    UNREADABLE_RECORD, UNUSABLE_CONTENT,
+};
 pub(crate) use containment::{
     Containment, SessionClaim, first_stated_text, stated_session, stated_text,
 };
-use containment::{
-    INVALID_TOOL_INPUT, INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNREADABLE_RECORD,
-    UNUSABLE_CONTENT,
-};
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
+#[doc(hidden)]
+pub use records::ObservationSink;
 #[cfg(any(test, feature = "opencode-sqlite"))]
 pub(crate) use records::RetainedBound;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
 use records::{AcquiredRecords, SourceReading, acquire_jsonl_records, acquire_native_records};
 pub(crate) use records::{RecordReader, encoded_bound};
+pub use sessions::{LatestSessions, MAX_EVALUATED_SESSIONS};
 pub use transcript::{
     InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
     TranscriptOrderBudget, TranscriptPositions, TranscriptReadOptions, acquire_transcript,
@@ -164,8 +170,9 @@ pub struct QuarantinedUnit {
     /// `missing_records` says that the source numbers its records and lacks some
     /// before this one, or at its end. It is listed beside what is wrong with the
     /// record itself.
-    /// `missing_session_id` (the unit states no session, nor does the source) and
-    /// `unreadable_record` (it is no JSON object, or of a shape its harness
+    /// `missing_session_id` (the unit states no session, nor does the source),
+    /// `conflicting_session_ids` (it states two) and `unreadable_record` (it is no
+    /// JSON object, over the size limit of a record, or of a shape its harness
     /// does not write) exclude it. `invalid_tool_request` (a call without a
     /// name and arguments) excludes that call. Of a unit listed as
     /// `unbounded_value` or for an unknown content part, the calls, results and
@@ -204,6 +211,12 @@ pub struct QuarantinedUnit {
     /// ID and says how many in [`Self::source_sequence`]. A row whose `type` and `data` are
     /// readable is evaluated, and marked with the first of the codes above. One
     /// that states no session has one of its own.
+    ///
+    /// Of a source over 128 MiB, `source_ceiling_exceeded` and
+    /// `source_read_interrupted` say that its end was not read. When there are more
+    /// records than are named, `unread_records_not_named`,
+    /// `damaged_records_not_named` and `records_not_named` have no ID and say how
+    /// many in [`Self::source_sequence`].
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -221,6 +234,11 @@ pub(crate) const ORPHANED_PART: &str = "orphaned_native_part";
 pub(crate) const ORPHANED_PART_NOT_READ: &str = "orphaned_native_part_not_read";
 pub(crate) const ORPHANS_NOT_NAMED: &str = "orphaned_native_parts_not_named";
 pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
+/// Further records of a large source like the ones it lists: damaged ones with
+/// something unread, other damaged ones, and those that are not damaged.
+pub(crate) const UNREAD_NOT_NAMED: &str = "unread_records_not_named";
+pub(crate) const DAMAGED_NOT_NAMED: &str = "damaged_records_not_named";
+pub(crate) const RECORDS_NOT_NAMED: &str = "records_not_named";
 
 /// What an OpenCode store holds in a form its harness does not write: a row,
 /// a row that has no place in the read order, and a row's position. The codes
@@ -237,7 +255,13 @@ impl QuarantinedUnit {
     pub fn stands_for(&self) -> Option<u64> {
         matches!(
             self.code,
-            NOT_SAMPLED | TIMESTAMP_NOT_NAMED | ORPHANS_NOT_NAMED | UNTIMED_NOT_NAMED
+            NOT_SAMPLED
+                | TIMESTAMP_NOT_NAMED
+                | ORPHANS_NOT_NAMED
+                | UNTIMED_NOT_NAMED
+                | UNREAD_NOT_NAMED
+                | DAMAGED_NOT_NAMED
+                | RECORDS_NOT_NAMED
         )
         .then_some(self.source_sequence)
     }
@@ -258,6 +282,8 @@ impl QuarantinedUnit {
                 | UNTIMED_NOT_READ
                 | ORPHANED_PART_NOT_READ
                 | MISSING_SESSION_ID
+                | CONFLICTING_SESSION_IDS
+                | UNREAD_NOT_NAMED
                 | INVALID_TOOL_REQUEST
                 | INVALID_TOOL_INPUT
                 | UNREADABLE_RECORD
@@ -1264,6 +1290,149 @@ pub fn acquire_resolved_source(
     acquire_source_impl(source, options, SourceAccess::Resolved, None)
 }
 
+/// The bytes a source may hold to be read whole or not at all. A JSONL source over
+/// it is read by [`acquire_large_source`].
+#[doc(hidden)]
+pub const MAX_WHOLE_SOURCE_BYTES: usize = crate::source_read::PRODUCTION_SOURCE_BYTES;
+
+/// The bytes [`acquire_large_source`] can read at most of a source.
+#[doc(hidden)]
+pub const MAX_LARGE_SOURCE_BYTES: usize = crate::source_read::LARGE_SOURCE_BYTES;
+
+/// How much [`acquire_large_source`] reads at most of a source.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct LargeSourceBytes(pub(crate) usize);
+
+impl Default for LargeSourceBytes {
+    fn default() -> Self {
+        Self(512 * 1024 * 1024)
+    }
+}
+
+impl LargeSourceBytes {
+    /// All of a source an operator's or host's own size limit admits, up to
+    /// [`MAX_LARGE_SOURCE_BYTES`].
+    pub fn admitted_by(limit: Option<u64>) -> Self {
+        limit.map_or_else(Self::default, |bytes| {
+            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            Self(bytes.min(MAX_LARGE_SOURCE_BYTES))
+        })
+    }
+
+    pub fn bytes(self) -> usize {
+        self.0
+    }
+}
+
+/// Whether [`acquire_large_source`] reads sources of this identity.
+#[doc(hidden)]
+pub fn reads_large_sources(source: &Source) -> bool {
+    source.kind != SourceKind::Sqlite
+        && matches!(
+            source.client,
+            ClientId::Claude | ClientId::Codex | ClientId::OpenClaw | ClientId::Qwen | ClientId::Pi
+        )
+        && !source.client.owns_hook_journal(&source.source_id)
+}
+
+/// The rest of a source whose observations went to a sink.
+#[doc(hidden)]
+pub struct LargeSource {
+    /// Holds no observations.
+    pub batch: AcquisitionBatch,
+    /// Whether the end of the source was not read, which a smaller one fails for.
+    /// Its last [`QuarantinedUnit`] says why.
+    pub read_in_part: bool,
+    /// Whether reading the source again, as it is, may give more of it. What is
+    /// over the size limit stays there.
+    pub may_read_more: bool,
+    /// The units with replaced values that [`AcquisitionBatch::bounded`] does not
+    /// list.
+    pub unlisted_bounded: usize,
+}
+
+/// Codes of why the end of a large source is missing, each that of its last
+/// [`QuarantinedUnit`].
+#[doc(hidden)]
+pub const MISSING_END_CODES: [&str; 2] = [records::SOURCE_CEILING, records::READ_INTERRUPTED];
+
+/// [`acquire_resolved_source`] for a source over [`MAX_WHOLE_SOURCE_BYTES`], whose
+/// observations are handed to `sink` as they are made.
+///
+/// Its records are read as those of any other. At most the first `most` bytes are
+/// read, and a source that cannot be read further leaves what came before valid:
+/// that its end is missing is listed as quarantined. No record has less of its
+/// calls' values for the sake of others, unless `sink` has no room for the long
+/// text of tools that no table lists.
+#[doc(hidden)]
+pub fn acquire_large_source(
+    source: &Source,
+    options: AcquisitionOptions,
+    most: LargeSourceBytes,
+    sink: &mut dyn ObservationSink,
+) -> Result<LargeSource, AcquisitionError> {
+    if !reads_large_sources(source) {
+        return Err(AcquisitionError::UnsupportedSourceIdentity);
+    }
+    let mut end = LargeEnd::default();
+    let beside = Beside::Large(sink, &mut end);
+    let batch = acquire_source_impl(source, options, SourceAccess::Large(most), Some(beside))?;
+    Ok(LargeSource {
+        batch,
+        read_in_part: end.cut.is_some(),
+        may_read_more: end.cut == Some(Cut::Interrupted),
+        unlisted_bounded: end.unlisted_bounded,
+    })
+}
+
+/// What the batch of a large source does not say.
+#[derive(Default)]
+struct LargeEnd {
+    cut: Option<Cut>,
+    unlisted_bounded: usize,
+}
+
+/// What one kind of read takes beside the batch.
+enum Beside<'a> {
+    /// The user messages the harness wrote itself, of a transcript read. No
+    /// observation carries that, so detection and identity cannot depend on it.
+    Injected(&'a mut transcript::InjectedTexts),
+    /// The observations of a large source.
+    Large(&'a mut dyn ObservationSink, &'a mut LargeEnd),
+}
+
+/// Counts what the tool table says of observations nobody keeps.
+struct Counted<'s> {
+    client: ClientId,
+    tool_table: ToolTableCounts,
+    sink: &'s mut dyn ObservationSink,
+}
+
+impl ObservationSink for Counted<'_> {
+    fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
+        self.sink.start(scale, latest);
+    }
+
+    fn stops(&mut self) -> bool {
+        self.sink.stops()
+    }
+
+    fn holds_unlisted_text(&mut self) -> bool {
+        self.sink.holds_unlisted_text()
+    }
+
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
+        self.tool_table
+            .add(crate::tool_operation::count(self.client, &observations));
+        self.sink.take(observations);
+    }
+
+    fn discard(&mut self) {
+        self.sink.discard();
+    }
+}
+
 /// The files that the sources of `client` in `directory` may be read along with.
 #[doc(hidden)]
 pub fn files_read_along(
@@ -1342,6 +1511,9 @@ pub(crate) enum SourceAccess<'a> {
     ByName,
     /// Production read of an already-resolved path, walked without links.
     Resolved,
+    /// Production read of an already-resolved path whose source is over the
+    /// limit of the others: as far as it can be read and mapped.
+    Large(LargeSourceBytes),
     /// Bounded investigation read under a discovery root.
     Direct(DirectRead<'a>),
     /// Transcript read (see `transcript::acquire_transcript`).
@@ -1352,7 +1524,7 @@ impl SourceAccess<'_> {
     pub(crate) fn limits(self) -> Option<DirectReadLimits> {
         match self {
             Self::Direct(direct) => Some(direct.limits),
-            Self::ByName | Self::Resolved | Self::Anchored(_) => None,
+            Self::ByName | Self::Resolved | Self::Large(_) | Self::Anchored(_) => None,
         }
     }
 
@@ -1394,14 +1566,11 @@ pub fn acquire_source_bounded(
     )
 }
 
-/// `injected`, which only a transcript read passes, receives the user messages
-/// the harness wrote itself. No observation carries that, so detection and
-/// identity cannot depend on it.
 fn acquire_source_impl(
     source: &Source,
     options: AcquisitionOptions,
     access: SourceAccess<'_>,
-    injected: Option<&mut transcript::InjectedTexts>,
+    beside: Option<Beside<'_>>,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
     let limits = access.limits();
     // The hook-journal identity of a client (`ClientId::hook_journal_source_id`)
@@ -1451,6 +1620,21 @@ fn acquire_source_impl(
         return Err(AcquisitionError::SourceKindMismatch);
     }
 
+    let mut observations = Vec::new();
+    let (sink, large_end, injected) = match beside {
+        Some(Beside::Large(sink, end)) => (Some(sink), Some(end), None),
+        Some(Beside::Injected(injected)) => (None, None, Some(injected)),
+        None => (None, None, None),
+    };
+    let mut counted = sink.map(|sink| Counted {
+        client: source.client,
+        tool_table: ToolTableCounts::default(),
+        sink,
+    });
+    let sink: &mut dyn ObservationSink = match &mut counted {
+        Some(counted) => counted,
+        None => &mut observations,
+    };
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
@@ -1460,6 +1644,8 @@ fn acquire_source_impl(
         access,
         new_accounting: if hook_journal {
             AccountingBuilder::for_hook_journal
+        } else if matches!(access, SourceAccess::Large(_)) {
+            AccountingBuilder::of_large_source
         } else {
             AccountingBuilder::default
         },
@@ -1486,6 +1672,7 @@ fn acquire_source_impl(
                 source,
                 reading,
                 ClaudeReader::new(source, access, hook_journal),
+                sink,
                 |records, room| {
                     canonical.room = room;
                     project_claude_native_records(records, &canonical)
@@ -1498,6 +1685,7 @@ fn acquire_source_impl(
                 source,
                 reading,
                 CodexReader::new(source),
+                sink,
                 |records, room| {
                     canonical.room = room;
                     project_codex_native_records(records, &canonical)
@@ -1515,6 +1703,7 @@ fn acquire_source_impl(
                 source,
                 reading,
                 EnvelopeReader::new(adapter),
+                sink,
                 |records, room| {
                     canonical.room = room;
                     project_envelope_records(records, &canonical)
@@ -1523,7 +1712,7 @@ fn acquire_source_impl(
         }
         ClientId::Pi => {
             let mut canonical = PiCanonicalOptions::new(options.observed_at);
-            acquire_jsonl_records(source, reading, PiReader::new(), |records, room| {
+            acquire_jsonl_records(source, reading, PiReader::new(), sink, |records, room| {
                 canonical.room = room;
                 project_pi_native_records(records, &canonical)
             })?
@@ -1544,6 +1733,7 @@ fn acquire_source_impl(
                 source_scale.apply(MAX_CANONICAL_RETAINED_BYTES),
                 bound,
                 reading.room,
+                sink,
                 |records, room| {
                     canonical.room = room;
                     project_pi_native_records(records, &canonical)
@@ -1556,43 +1746,55 @@ fn acquire_source_impl(
         ClientId::Copilot => {
             let mut events = Vec::new();
             let mut undecoded = std::collections::BTreeSet::new();
-            let bytes = crate::source_read::each_jsonl_value(source, access, false, |event| {
+            let read = crate::source_read::each_jsonl_value(source, access, false, |event| {
                 if event.is_none() {
                     undecoded.insert(events.len());
                 }
                 events.push(event.unwrap_or_default());
+                true
             })
             .map_err(|error| map_source_read(error, access))?;
-            let source_scale = SourceScale::for_source_bytes(bytes);
+            let source_scale = SourceScale::for_source_bytes(read.bytes);
             let room = SourceRoom {
                 room: reading.room,
                 ..source_scale.into()
             };
-            let (observations, (accounting, quarantined)) =
+            let (projected, (accounting, quarantined)) =
                 session_events::project(&events, &undecoded, &options.observed_at, room)?;
             let acquired = AcquiredRecords {
                 injected: (0..)
                     .zip(events.iter().map(session_events::injected))
                     .filter_map(|(sequence, label)| Some((sequence, label?)))
                     .collect(),
-                bounded: bounded_units(&observations),
-                observations,
+                bounded: bounded_units(&projected),
+                unlisted_bounded: 0,
                 accounting,
                 quarantined,
+                cut: read.cut,
             };
+            if !projected.is_empty() {
+                sink.take(projected);
+            }
             (acquired, source_scale)
         }
         _ => unreachable!("exact acquisition identity was validated"),
     };
     let AcquiredRecords {
-        observations,
         mut accounting,
         quarantined,
         bounded,
+        unlisted_bounded,
         injected: labels,
+        cut,
     } = acquired;
     if let Some(injected) = injected {
         injected.extend(labels);
+    }
+    if let Some(end) = large_end {
+        *end = LargeEnd {
+            cut,
+            unlisted_bounded,
+        };
     }
     if limits.is_some_and(|limits| observations.len() > limits.records) {
         return Err(AcquisitionError::BoundedSourceRead(
@@ -1608,7 +1810,10 @@ fn acquire_source_impl(
         } else {
             AccountingCoverage::PartialSource
         });
-    accounting.tool_table = crate::tool_operation::count(source.client, &observations);
+    accounting.tool_table = counted.map_or_else(
+        || crate::tool_operation::count(source.client, &observations),
+        |counted| counted.tool_table,
+    );
     Ok(AcquisitionBatch {
         skipped_contributions,
         // Hook journals are not transcripts.

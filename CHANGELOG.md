@@ -56,6 +56,35 @@
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.
+- Fixed, sources: one line over 8 MiB, or one record that names two sessions, no
+  longer fails its whole session file. It is left out and listed in
+  `source_processing.quarantined_units` as `unreadable_record` or
+  `conflicting_session_ids`, and every other record is scanned. A strict scan
+  still exits with status 3. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Added, sources: Claude, Codex, OpenClaw JSONL, Qwen and Pi session files over
+  128 MiB are now scanned. Until now such a file failed as a whole, so nothing
+  in it was reported. It is evaluated while it is read, with the same rules,
+  scores, chains and selection of evidence as a smaller file. By default at most
+  the first 512 MiB are read, and with `scan.max_source_bytes` up to 1 GiB.
+  Damaged records are handled and reported as in a smaller file. Its actions have
+  no links to session records, and pre-policy match counts are unavailable for a
+  scan that includes one. Two things can differ in what files of up to 128 MiB
+  report: one call that names very many files can now
+  link a saved download to its run where the room for names was used up before, and
+  linking the steps of a chain and commands that repeat what a rule looks for take
+  less evaluation work, so a file that runs out of it can be evaluated further. Set
+  `scan.max_source_bytes` to 134217728 to leave larger files out as before. An
+  embedding host does the same with the new `PipelineBuilder::max_source_bytes`.
+  A scan reads these files after all others are reported and its state is saved. If
+  another process holds the state by then, the scan reports that such a file was not
+  read and exits 0, or 3 with `--fail-on-source-errors`.
+  `watch` scans such a file again only when it has changed or was not read
+  completely, and none, also none that is new, for four times as long as the last
+  scan of one took, so what is new in it is [reported later](docs/install.md#optional-watch-mode)
+  than in a smaller file. While it reads one it sees no other session, for minutes
+  at the default limit. A `canonical_units_quarantined` event names a missing end
+  of such a file as its `reason`. See [large files](docs/embedding.md#large-files).
 - Added, detection: `detections.related_session_scoring`
   (`TELLTALE_RELATED_SESSION_SCORING`), or
   `PipelineBuilder::session_scoring(SessionScoring::Related)`, scores a session by
@@ -407,8 +436,9 @@
 - Fixed, watch: `telltale watch` ended when another Telltale process, such as a
   scheduled scan, held the scanner state, the event log or the durable outbox. It
   now keeps the changes, says so once on stderr and tries again until the other
-  is done, and then how long that took. After an hour without one success it ends
-  with an error and a non-zero exit status, so that a service manager sees it.
+  is done, and then how long that took. After an hour without one success, in which
+  the other did not save the scanner state either, it ends with an error and a
+  non-zero exit status, so that a service manager sees it.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

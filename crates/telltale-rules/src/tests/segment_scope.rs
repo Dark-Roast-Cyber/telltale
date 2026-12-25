@@ -434,6 +434,72 @@ fn exclusion_segment_charges_each_scan_before_it_runs() {
     );
 }
 
+/// Whether a segment is excluded is asked once, however many matches it holds, so
+/// that a text costs no more than in proportion to its length.
+#[test]
+fn an_exclusion_is_decided_once_for_a_segment() {
+    let rules = super::super::load_default_rule_set().unwrap();
+    let mut cache = Default::default();
+    for (rule, first, piece) in [
+        ("exfil.azcopy_upload", "echo ", "azcopy c "),
+        ("exfil.outbound_upload", "", "aws s3 cp s3://a "),
+    ] {
+        let export = rules.compatibility_export();
+        let rule = export.rules().iter().find(|one| one.id == rule).unwrap();
+        let matcher = rule.compile_content_matcher(&mut cache).unwrap();
+        for bytes in [1_000, 5_000, 60_000] {
+            let text = first.to_owned() + &piece.repeat(bytes / piece.len());
+            let json = serde_json::json!({ "cmd": &text }).to_string();
+            for (name, value) in [("command", &text), ("arguments", &json)] {
+                let mut visits = 0;
+                let charge = &mut |bytes| {
+                    visits += bytes;
+                    Ok::<_, ()>(())
+                };
+                let fields = [(name, value.as_str())];
+                let found = matcher.try_matching_fields(&fields, charge);
+                assert_eq!(found, Ok(Vec::new()), "{name} {bytes}");
+                assert!(visits <= 12 * value.len(), "{name} {bytes}: {visits}");
+            }
+        }
+    }
+}
+
+/// The exclusion of a match is that of the segment that holds it, as when it was
+/// asked again for each match.
+#[test]
+fn a_match_is_excluded_as_its_segment_is() {
+    let pieces = [
+        "need", "le", "needle", " ", ";", "\n", "quoted", "\"", "'", "\\", "&", "|", "x",
+    ];
+    let [selection, exclusion] = ["need[ ;]*le", "quoted"];
+    let matcher = content(&command_rule(EXCLUSION_SCOPE, selection, exclusion));
+    let selection = regex::Regex::new(selection).unwrap();
+    let mut seed = 7_u64;
+    let (mut excluded, mut counted) = (0, 0);
+    for _ in 0..20_000 {
+        let mut text = String::new();
+        for _ in 0..12 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            text += pieces[(seed >> 33) as usize % pieces.len()];
+        }
+        let segments = super::super::segment::segments(&text).collect::<Vec<_>>();
+        let expected = selection.find_iter(&text).find(|found| {
+            let holds =
+                |s: &&std::ops::Range<usize>| s.start <= found.start() && found.end() <= s.end;
+            let holding = segments.iter().find(holds);
+            !holding.is_some_and(|segment| text[segment.clone()].contains(exclusion))
+        });
+        let fields = [("command", text.as_str())];
+        let spans = matcher.try_matching_spans(&fields, &mut |_| Ok::<_, ()>(()));
+        let span = spans.unwrap().first().map(|(_, _, span)| span.clone());
+        assert_eq!(span, expected.map(|found| found.range()), "{text:?}");
+        excluded += usize::from(expected.is_none() && selection.is_match(&text));
+        counted += usize::from(expected.is_some());
+    }
+    assert!(excluded > 500 && counted > 500, "{excluded} {counted}");
+}
+
 #[test]
 fn segment_scope_charges_each_scan_before_it_runs() {
     let matcher = content(&command_rule("      scope: segment\n", "needle", "quoted"));

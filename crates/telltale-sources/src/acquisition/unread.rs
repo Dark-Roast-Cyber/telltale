@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read};
 use telltale_schema::clients::SourceKind;
 use telltale_schema::source::Source;
 
+use super::{MAX_LARGE_SOURCE_BYTES, reads_large_sources};
 use crate::source_read::PRODUCTION_SOURCE_BYTES;
 
 /// The lines or rows of `source`; `None` where they cannot be counted. Of an
@@ -36,7 +37,12 @@ fn lines(source: &Source) -> std::io::Result<Option<u64>> {
     if !file.metadata()?.is_file() {
         return Ok(None);
     }
-    let mut reader = BufReader::new(file.take(PRODUCTION_SOURCE_BYTES as u64));
+    let most = if reads_large_sources(source) {
+        MAX_LARGE_SOURCE_BYTES
+    } else {
+        PRODUCTION_SOURCE_BYTES
+    };
+    let mut reader = BufReader::new(file.take(most as u64));
     let (mut lines, mut blank) = (0, true);
     loop {
         let bytes = reader.fill_buf()?;

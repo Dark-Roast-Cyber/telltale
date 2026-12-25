@@ -253,10 +253,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form), `missing_session_id` (neither the
   record nor another one of its source states a session, so no event can report
-  it), `invalid_tool_request` (a call
+  it), `conflicting_session_ids` (the record states two sessions, so it is
+  evaluated under neither), `invalid_tool_request` (a call
   with neither a name nor arguments; the record's other calls are evaluated),
-  `unreadable_record` (a line that is no JSON object, or a record of a shape its
-  harness does not write, of which nothing could be evaluated) or
+  `unreadable_record` (a line that is no JSON object or is over 8 MiB, or a record
+  of a shape its harness does not write, of which nothing could be evaluated),
+  `source_ceiling_exceeded` or `source_read_interrupted` (the rest of a
+  [file over 128 MiB](embedding.md#large-files) from there on was not read) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
   messages it had no evaluation work left for, and for those of the sessions it
   leaves out: of more than 4,096, the ones written last are evaluated.
@@ -279,7 +282,7 @@ otherwise ambiguous zero-detection result without exposing session content:
   those between: lines were deleted or moved. The same goes for a subagent's
   rollout that ends within the history copied from its parent), or
   `unusable_session_metadata` (an agent, model or provider). These records, and those listed as `missing_session_id`,
-  `invalid_tool_request`, `invalid_tool_input` (an OpenCode call whose input is
+  `conflicting_session_ids`, `invalid_tool_request`, `invalid_tool_input` (an OpenCode call whose input is
   no object) or `unreadable_record`, also cause the warning
   `damaged_records_observed`. Two more kinds of record are evaluated in the same
   way but are no damage: one with a tool name, or a call ID in a content block,
@@ -296,10 +299,16 @@ otherwise ambiguous zero-detection result without exposing session content:
   are evaluated. A damaged row of an OpenCode store has a code and an ID of
   [its own](opencode-live-ingestion.md#damaged-rows). An entry with the code
   `older_messages_not_sampled`, `timestamp_messages_not_named`,
-  `orphaned_native_parts_not_named` or `untimed_native_rows_not_named` stands for
-  as many messages, or parts, as its `source_sequence` says. The count adds all of them,
+  `orphaned_native_parts_not_named`, `untimed_native_rows_not_named`,
+  `unread_records_not_named`, `damaged_records_not_named` or `records_not_named`
+  stands for as many messages, parts or records as its `source_sequence` says. The
+  last three are of a file over 128 MiB with more than 65,536 such records. The
+  count adds all of them,
   and these entries come first in the list. These are coordinates only, never
   content. Quarantine makes `selected_source_coverage` `partial`.
+  `waiting_large_source_count` is present when `watch` left files over
+  128 MiB that changed or were not read completely for a [later scan](install.md#optional-watch-mode), which makes the
+  coverage `partial` too.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
   nothing is derived from the replaced one): a value over its own bound, or
@@ -358,7 +367,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   them. A unit that is read again counts once towards the number in all scans,
   which is an estimate when there are many, while the counts of the event are
   those of its scan. In a source with very many such sessions only the first ones
-  are told apart, and only the number of units decides for the others. The health
+  are told apart, and only the number of units decides for the others. In a file
+  over 128 MiB all units not evaluated are counted, but only the first 65,536 and the
+  first of each other session are listed. When the end of such a file was not read,
+  `canonical_units_quarantined` says why with `reason` evidence,
+  `source_ceiling_exceeded` or `source_read_interrupted`, and is reported once for
+  each reason, also when it was reported for other units before. The health
   event's `scanner_error_count`
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
@@ -502,11 +516,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   observations. Failure codes are `project_config_load_failed`,
   `source_discovery_degraded`, `source_parse_error_observed`,
   `damaged_records_observed`, which reports that at least one record states no
-  usable session, or holds a call, ID, name or session value that its harness
-  does not write; the rest of its source is evaluated,
+  usable session or two of them, or holds a call, ID, name or session value that its
+  harness does not write; the rest of its source is evaluated,
   `source_mostly_unread`, which reports that more than half of the records of at
   least one source are such records and could not be read, wholly or in part, as
   after a change of the harness's format,
+  `large_source_incomplete` (a [file over 128 MiB](embedding.md#large-files) was
+  not read to its end),
   `evaluation_capacity_exceeded`, which reports that at least one unit was
   quarantined with that code, and `source_activity_omitted`, which reports that
   the activity and MCP usage events of at least one source could not be built.
@@ -815,7 +831,9 @@ can repeat it, when what it rests on is not known in full:
   next scan then takes no earlier detection as known, of any session, nor any that
   was held back since. It does the same when the outbox was deleted or replaced, or
   cannot be read. If something had been held back, `watch` then reads every session
-  once, even if none changes;
+  once, even if none changes. One over 128 MiB that it has read it reads again only
+  if something of it was held back, and after its
+  [wait](install.md#optional-watch-mode);
 - the state does not know the session. An earlier release reported it, or its entry
   was dropped: scanner state keeps up to 1,024 hashes for a session and 32,768 in
   total, about 1 MiB, and the sessions reported longest ago go first.

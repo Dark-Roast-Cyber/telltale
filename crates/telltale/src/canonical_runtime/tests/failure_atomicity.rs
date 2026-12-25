@@ -30,6 +30,7 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
         },
         SourceContext {
             risk_thresholds: Default::default(),
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &effective,
             pre_policy_rules: Some(&before),
@@ -88,6 +89,7 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
         },
         SourceContext {
             risk_thresholds: Default::default(),
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &effective,
             pre_policy_rules: Some(&before),
@@ -162,6 +164,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
             },
             SourceContext {
                 risk_thresholds: Default::default(),
+                large_source_bytes: Default::default(),
                 mcp_servers,
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
@@ -230,6 +233,7 @@ fn activity_that_cannot_be_built_costs_no_detection() {
         },
         SourceContext {
             risk_thresholds: Default::default(),
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &plan("user_context"),
             pre_policy_rules: None,
@@ -305,6 +309,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             },
             SourceContext {
                 risk_thresholds: Default::default(),
+                large_source_bytes: Default::default(),
                 mcp_servers: &[],
                 rules: &plan,
                 pre_policy_rules: None,
@@ -344,6 +349,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
         },
         SourceContext {
             risk_thresholds: Default::default(),
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &plan,
             pre_policy_rules: None,

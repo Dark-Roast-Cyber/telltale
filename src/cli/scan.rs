@@ -40,12 +40,15 @@ use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::{ResumeDescriptor, ResumePosition, SourceRead};
+use telltale_sources::acquisition::{
+    LargeSourceBytes, ResumeDescriptor, ResumePosition, SourceRead,
+};
 
 mod admission;
 mod canonical;
 mod diagnostics;
 mod discovery;
+mod parts;
 mod processing;
 mod unsupported;
 pub(super) mod watch;
@@ -53,9 +56,11 @@ pub(super) mod watch;
 pub(crate) use diagnostics::{ScanCommand, ScanDiagnosticsOptions};
 use diagnostics::{ScanCounts, ScanPhase, ScanRecorder};
 
+use parts::{ScanReport, ScanTotals, run_scan_with_recorder};
 use processing::{
     SourceProcessingStatus, should_stage_sqlite_ingestion_cursors, sqlite_progress_candidate,
 };
+use watch::LargeAdmission;
 
 use discovery::{
     SourceDiscoveryAccounting, discover_operational_sources, load_project_configuration,
@@ -159,6 +164,8 @@ pub(crate) struct ScanConfig<'a> {
     pub(crate) max_sources: Option<usize>,
     /// Opt-in diagnostics records; `None` when every category is off.
     pub(crate) diagnostics: Option<ScanDiagnosticsOptions<'a>>,
+    /// When `watch` reads which large source again. Without it every scan does.
+    pub(crate) large_sources: Option<&'a std::cell::RefCell<watch::LargeSources>>,
 }
 
 pub(crate) fn run_scan_loop(
@@ -379,12 +386,17 @@ fn run_scan(
     run_scan_with_recorder(config, targets, save_policy, &mut ScanRecorder::disabled())
 }
 
-fn run_scan_with_recorder(
+/// One part of a scan, see [`parts`]: without `so_far` every selected source but
+/// the large ones, which it leaves to later parts, and with it the large source
+/// it is given. A part writes its events and saves its state by itself. What is
+/// said of all sources of a client, or of the scan, the last part concerned says.
+fn run_scan_part(
     config: ScanConfig<'_>,
     targets: ScanTargets,
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
-) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
+    so_far: Option<parts::SoFar<'_>>,
+) -> Result<ScanReport, Box<dyn std::error::Error>> {
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
     recorder.start(scan_started);
@@ -482,9 +494,12 @@ fn run_scan_with_recorder(
     };
     // Every delivery that was given up shows here, whoever gave it up and whether
     // or not that scan went on to save its state. So does an outbox that is gone.
+    // Later parts of a scan do not look: what they would find, the next scan does,
+    // which then has all of them read again.
     let mut held_back_is_new = false;
     if let Some(outbox) = config.execution.sinks.durable_outbox_path()
         && !config.history
+        && so_far.is_none()
     {
         let given_up = crate::sink::outbox::given_up(outbox);
         // One that is only in use lost nothing. Watch tries again, and nothing is
@@ -498,12 +513,18 @@ fn run_scan_with_recorder(
             }
             given_up => held_back_is_new = state.forget_what_was_given_up(given_up),
         }
+        // A dry run saves nothing, so it would find the same each time.
+        held_back_is_new &= !config.execution.dry_run;
+        if held_back_is_new && let Some(large) = config.large_sources {
+            large.borrow_mut().read_held_back_again();
+        }
     }
     let install_inventory_interval_seconds = config.execution.install_inventory_interval_seconds;
     let observed_at_unix_ms = unix_ms_now();
     let mut install_inventory_event = None;
     if config.execution.clients.is_empty()
         && !config.history
+        && so_far.is_none()
         && let Some(interval_seconds) = install_inventory_interval_seconds
         && install_inventory_due(
             state.install_inventory.as_ref(),
@@ -557,10 +578,23 @@ fn run_scan_with_recorder(
     } else {
         Default::default()
     };
+    let mcp_servers = so_far.map_or(&mcp_scan.servers, |so_far| &so_far.report.mcp_servers);
+    let large_source_bytes = LargeSourceBytes::admitted_by(config.execution.max_source_bytes);
+    if let Some(large) = config.large_sources {
+        let allowlist = format!("{allowlist:?}");
+        large
+            .borrow_mut()
+            .evaluate_with(&rules, allowlist, large_source_bytes);
+    }
     recorder.enter(ScanPhase::SourceProcessing);
+    let mut large_sources = Vec::new();
+    // Large sources watch does not read now, and whether it will.
+    let mut large_left_out = Vec::new();
     let mut source_admission =
         admission::AdmissionAccounting::new(config.execution.max_source_bytes);
     let mut deferred_clients = BTreeSet::new();
+    let mut outcomes =
+        so_far.map_or_else(Default::default, |so_far| so_far.report.outcomes.clone());
     // Sources in selection order, less any deferred just before acquisition.
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
@@ -568,12 +602,12 @@ fn run_scan_with_recorder(
     // Whether this scan can speak for every source.
     let mut whole_inventory = !targeted;
     let mut unchanged_errors = 0;
-    let mut read_well_before = Vec::new();
     let mut reads = Vec::with_capacity(sources.len());
     for source in &sources {
         if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
             source_admission.defer(bytes);
             deferred_clients.insert(source.client);
+            outcomes.undecided.insert(source.client);
             reads.push(ReadSource {
                 path: canonical_path(&source.path),
                 errors: 0,
@@ -584,15 +618,40 @@ fn run_scan_with_recorder(
         let left_out = (!unchanged.is_empty())
             .then(|| unchanged.get(&canonical_path(&source.path)))
             .flatten();
+        // One this watch never asked for is left out as a smaller one. Of any other
+        // `LargeSources` knows whether there is more to read, and its errors.
+        if so_far.is_none() && left_out != Some(&None) && parts::is_large(source) {
+            // Not seen by this part, as a deferred one.
+            deferred_clients.insert(source.client);
+            let admission = config.large_sources.map_or(LargeAdmission::Read, |large| {
+                large.borrow_mut().admit(source, scan_started)
+            });
+            match admission {
+                LargeAdmission::Read => large_sources.push(source.clone()),
+                LargeAdmission::Waits => large_left_out.push((source.clone(), true)),
+                LargeAdmission::Unchanged => {
+                    unchanged_source_count += 1;
+                    large_left_out.push((source.clone(), false));
+                }
+            }
+            reads.push(ReadSource {
+                path: canonical_path(&source.path),
+                errors: 0,
+                again: false,
+            });
+            continue;
+        }
         if let Some(errors) = left_out {
             whole_inventory &= errors.is_some();
             unchanged_errors += errors.unwrap_or_default();
             unchanged_source_count += 1;
             // One that failed is never left out, so this one is not seen at all,
             // as a deferred one, or was read well.
-            match errors {
-                Some(_) => read_well_before.push((source.client, false)),
-                None => _ = deferred_clients.insert(source.client),
+            if errors.is_some() {
+                outcomes.read.push((source.client, false));
+            } else {
+                deferred_clients.insert(source.client);
+                outcomes.undecided.insert(source.client);
             }
             continue;
         }
@@ -601,8 +660,9 @@ fn run_scan_with_recorder(
             source,
             &state,
             canonical::CanonicalProcessingOptions {
-                mcp_servers: &mcp_scan.servers,
+                mcp_servers,
                 risk_thresholds: config.execution.risk_thresholds,
+                large_source_bytes,
                 dry_run: config.execution.dry_run,
                 backfill: config.backfill,
                 history: config.history,
@@ -633,6 +693,23 @@ fn run_scan_with_recorder(
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
+    // The scanner errors that large sources gave which are not read again now.
+    let mut known_error_count = 0;
+    if let Some(large) = config.large_sources {
+        let mut large = large.borrow_mut();
+        // While one is read watch sees nothing else, so there is one in a scan.
+        let others = large.keep_next(&mut large_sources).into_iter();
+        for (source, waits) in others.map(|source| (source, true)).chain(large_left_out) {
+            source_processing.waiting_large_source_count += usize::from(waits);
+            let Some(last) = large.last_result(&source) else {
+                outcomes.undecided.insert(source.client);
+                continue;
+            };
+            source_processing.large_source_incomplete |= last.incomplete;
+            outcomes.read.push((source.client, last.failed));
+            known_error_count += last.errors;
+        }
+    }
     source_processing.unchanged_source_count = unchanged_source_count;
     let read = admitted.iter().zip(&processed_sources);
     reads.extend(read.map(|(source, result)| {
@@ -684,18 +761,21 @@ fn run_scan_with_recorder(
     }
     // Targeted scans see only changed sources. Deferral is neither success
     // nor failure, and neither is a retired format; the outage decision also
-    // needs the deferred client set.
-    let parse_outcomes = if targeted {
-        Vec::new()
+    // needs the clients with a source nothing is known of. A client with large
+    // sources is decided once the last of them was read.
+    let full = so_far.map_or(!targeted, |so_far| !so_far.report.targeted);
+    let later = so_far.map_or(large_sources.as_slice(), |so_far| so_far.later);
+    outcomes.read.extend(
+        admitted
+            .iter()
+            .zip(&processed_sources)
+            .filter(|(_, result)| result.unsupported_format.is_none())
+            .map(|(source, result)| (source.client, result.accounting.is_empty())),
+    );
+    let parse_outcomes = if full {
+        outcomes.decided(so_far.map(|_| sources.as_slice()), later)
     } else {
-        client_parse_outcomes(
-            admitted
-                .iter()
-                .zip(&processed_sources)
-                .filter(|(_, result)| result.unsupported_format.is_none())
-                .map(|(source, result)| (source.client, result.accounting.is_empty()))
-                .chain(read_well_before),
-        )
+        Vec::new()
     };
     let policy_accounting = compute_policy_match_accounting(
         policy_active,
@@ -778,8 +858,14 @@ fn run_scan_with_recorder(
                 salt: state.unit_salt(),
                 positions: result.session_positions.as_deref(),
             };
-            unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out, &units);
-            bounded = Unevaluated::bounded(&result.bounded, &units);
+            let large = result.large.unwrap_or_default();
+            unevaluated = Unevaluated::of(
+                &result.quarantined,
+                &result.sessions_left_out,
+                &units,
+                large.unlisted_units,
+            );
+            bounded = Unevaluated::bounded(&result.bounded, &units, large.unlisted_bounded);
         }
         for mut event in result.events {
             if let Some(unread) = unread
@@ -823,6 +909,7 @@ fn run_scan_with_recorder(
     // MCP discovery walks host-wide config directories; targeted scans only
     // re-examine changed session sources, so leave it to full scans.
     activities.extend(mcp_scan.events);
+    let mcp_servers = mcp_scan.servers;
     let mut detection_flow = detection_flow_accounting(&detections);
     let mut suppressed_count = 0_usize;
     for (source, detection) in &mut detections {
@@ -868,21 +955,33 @@ fn run_scan_with_recorder(
         .iter()
         .filter(|(_, event)| counts_as_scanner_error(event))
         .count() as u64
-        + unchanged_errors;
+        + unchanged_errors
+        + if targeted { 0 } else { known_error_count };
+    let scanner_error_total =
+        scanner_error_count + so_far.map_or(0, |so_far| so_far.report.totals.scanner_error_count);
     // Durable full scans alert only on the first crossing and stay quiet while
     // the pre-dedup count remains above, including when it rises. History,
     // dry-run, and backfill do not record that suppression; targeted scans
     // neither alert nor touch the latch. Their count is a slice, not the inventory.
-    let emit_scanner_error_threshold = scanner_error_threshold_should_alert(
-        &mut state,
-        scanner_error_count,
-        op_config.max_scanner_errors,
-        !whole_inventory,
-        !config.history && !config.execution.dry_run && !config.backfill,
-    );
+    // A part before the last alerts too, once its count is above: what follows can
+    // take long and may never end. Only the last one can tell that it stayed below.
+    let told = so_far.is_some_and(|so_far| {
+        so_far.report.totals.scanner_error_count > u64::from(op_config.max_scanner_errors)
+    });
+    // Whether the whole scan can speak for every source, also in a later part.
+    let all_known = so_far.map_or(whole_inventory, |so_far| so_far.report.whole_inventory);
+    let emit_scanner_error_threshold = all_known
+        && !told
+        && scanner_error_threshold_should_alert(
+            &mut state,
+            scanner_error_total,
+            op_config.max_scanner_errors,
+            later.is_empty(),
+            !config.history && !config.execution.dry_run && !config.backfill,
+        );
     let operational_alerts = scanner_health_alerts(
         &op_config,
-        scanner_error_count,
+        scanner_error_total,
         scan_duration_ms,
         emit_scanner_error_threshold,
     );
@@ -939,7 +1038,7 @@ fn run_scan_with_recorder(
     for &(client, selected_sources, all_failed) in &parse_outcomes {
         if !all_failed {
             state.clear_source_outage(client.as_str());
-        } else if !deferred_clients.contains(&client)
+        } else if !outcomes.undecided.contains(&client)
             && (state.enter_source_outage(client.as_str()) || config.backfill)
         {
             outage_alerts.push(source_parse_outage_alert(client, selected_sources));
@@ -982,8 +1081,7 @@ fn run_scan_with_recorder(
     // outage that fires, a duration alert, this threshold alert when it fires,
     // and a due heartbeat. A suppressed threshold repeat is not among those
     // triggers.
-    let health_emitted = config.execution.dry_run
-        || config.backfill
+    let health_emitted = (config.execution.dry_run || config.backfill) && so_far.is_none()
         || inventory_health_change
         || selected.scanner_error_emitted
         || outage_alert_emitted
@@ -996,16 +1094,25 @@ fn run_scan_with_recorder(
         emitted_events.extend(source_processing.unsupported_formats.repeat_alerts());
     }
     let emitted_count = emitted_events.len() as u64;
-    let health = health_event_with_metadata(HealthEventInput {
-        sources: &sources,
-        source_inventory_change: source_inventory_change.as_ref(),
+    // The health of a later part is that of the scan so far.
+    let totals = so_far.map(|so_far| &so_far.report.totals);
+    let totals = ScanTotals {
         scan_duration_ms,
-        rule_count,
-        threshold_config: config.execution.risk_thresholds,
-        active_policy_name: active_policy_name.as_deref(),
         emitted_count,
         suppressed_count: suppressed_count as u64,
         scanner_error_count,
+    }
+    .after(totals);
+    let health = health_event_with_metadata(HealthEventInput {
+        sources: so_far.map_or(&sources, |so_far| &so_far.report.sources),
+        source_inventory_change: source_inventory_change.as_ref(),
+        scan_duration_ms: totals.scan_duration_ms,
+        rule_count,
+        threshold_config: config.execution.risk_thresholds,
+        active_policy_name: active_policy_name.as_deref(),
+        emitted_count: totals.emitted_count,
+        suppressed_count: totals.suppressed_count,
+        scanner_error_count: totals.scanner_error_count,
     });
     if health_emitted {
         emitted_events.insert(0, health.clone());
@@ -1016,22 +1123,22 @@ fn run_scan_with_recorder(
         }
     }
 
-    if targeted {
+    if full && !all_known {
+        // The scan that reports the others as new is still to come.
+        let observed = sources.iter().filter(|source| state.has_observed(source));
+        let observed = observed.cloned().collect::<Vec<_>>();
+        state.observe_sources(&observed, observed_at_unix_ms);
+    } else if targeted {
         // The first scan that is not tells what there is.
         if state.has_inventory() {
             state.observe_sources(&sources, observed_at_unix_ms);
         }
-    } else if !whole_inventory {
-        // The scan that reports the others as new is still to come.
-        sources.retain(|source| state.has_observed(source));
-        state.observe_sources(&sources, observed_at_unix_ms);
     } else {
         state.replace_source_observations(&sources, observed_at_unix_ms);
     }
 
     let mut sink_failures: Vec<SinkFailure> = Vec::new();
     let mut alert_persistence_error = None;
-    let delivery_posture = config.execution.sinks.delivery_posture();
     let should_save = if config.execution.dry_run || config.history {
         false
     } else {
@@ -1203,11 +1310,53 @@ fn run_scan_with_recorder(
     }
 
     recorder.enter(ScanPhase::Report);
-    let mut warnings = diagnostic_warnings(
-        &source_discovery,
-        &source_processing,
-        &detection_flow,
+    let last_health_unix_ms = if health_emitted {
+        Some(observed_at_unix_ms)
+    } else {
+        last_health_heartbeat
+    };
+    Ok(ScanReport {
+        sources,
+        large_sources,
+        outcomes,
+        mcp_servers,
+        totals,
+        health,
+        activity_count,
+        detection_count,
+        session_risk_summary_count,
         rule_count,
+        active_policy_name,
+        sink_failures,
+        alert_persistence_error,
+        source_processing,
+        detection_flow,
+        source_discovery,
+        targeted,
+        effective_configuration,
+        retired_after_current_read,
+        full_scan_discovery,
+        whole_inventory,
+        reads,
+        basis,
+        held_back_is_new,
+        holds_back: selected.holds_back,
+        last_health_unix_ms,
+    })
+}
+
+/// Prints the summary of a whole scan.
+fn report_scan(
+    config: ScanConfig<'_>,
+    recorder: &mut ScanRecorder<'_>,
+    report: ScanReport,
+) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
+    let source_processing = &report.source_processing;
+    let mut warnings = diagnostic_warnings(
+        &report.source_discovery,
+        source_processing,
+        &report.detection_flow,
+        report.rule_count,
     );
     if session_store_environment_ignored(config.execution.root, config.execution.clients, &|name| {
         std::env::var_os(name)
@@ -1224,25 +1373,25 @@ fn run_scan_with_recorder(
         .filter_map(|warning| warning["code"].as_str().map(str::to_string))
         .collect();
     let summary = scan_summary_json(ScanSummaryInput {
-        health_event: &health,
-        emitted_count,
-        activity_count,
-        detection_count,
-        session_risk_summary_count,
-        suppressed_count,
-        rule_count,
-        active_policy_name: active_policy_name.as_deref(),
+        health_event: &report.health,
+        emitted_count: report.totals.emitted_count,
+        activity_count: report.activity_count,
+        detection_count: report.detection_count,
+        session_risk_summary_count: report.session_risk_summary_count,
+        suppressed_count: report.totals.suppressed_count,
+        rule_count: report.rule_count,
+        active_policy_name: report.active_policy_name.as_deref(),
         dry_run: config.execution.dry_run,
         log_path: config.execution.log_path,
-        delivery_posture,
-        sink_failures: &sink_failures,
-        source_processing: &source_processing,
-        detection_flow: &detection_flow,
-        source_discovery: &source_discovery,
+        delivery_posture: config.execution.sinks.delivery_posture(),
+        sink_failures: &report.sink_failures,
+        source_processing,
+        detection_flow: &report.detection_flow,
+        source_discovery: &report.source_discovery,
         diagnostic_warnings: &warnings,
-        targeted,
+        targeted: report.targeted,
         runtime: config.execution.runtime,
-        effective_configuration: &effective_configuration,
+        effective_configuration: &report.effective_configuration,
         durable_health: config.execution.sinks.durable_health_json(),
     });
     let mut summary = summary;
@@ -1271,7 +1420,7 @@ fn run_scan_with_recorder(
     for line in source_processing.unsupported_formats.operator_lines() {
         eprintln!("warning: {line}");
     }
-    for format in &retired_after_current_read {
+    for format in &report.retired_after_current_read {
         if let Some(line) = unsupported::retired_after_current_read_line(format) {
             eprintln!("warning: {line}");
         }
@@ -1280,10 +1429,10 @@ fn run_scan_with_recorder(
         selected_source_count: source_processing.selected_source_count as u64,
         parsed_record_count: source_processing.parsed_record_count,
         evaluated_window_count: source_processing.evaluated_window_count as u64,
-        emitted_count,
+        emitted_count: report.totals.emitted_count,
     });
     println!("{}", serde_json::to_string(&summary)?);
-    if let Some(error) = alert_persistence_error {
+    if let Some(error) = report.alert_persistence_error {
         // The sink-failure alert could not be written where events are
         // written first; its time counts toward remote delivery.
         recorder.fail_in(if config.execution.sinks.has_persistent_replay() {
@@ -1294,17 +1443,12 @@ fn run_scan_with_recorder(
         return Err(crate::sink::after_write(error));
     }
     Ok(ScanRunResult {
-        full_scan_discovery,
+        full_scan_discovery: report.full_scan_discovery,
         source_failures,
-        reads,
-        basis,
-        // A dry run saves nothing, so it would find the same each time.
-        held_back_is_new: held_back_is_new && !config.execution.dry_run,
-        last_health_unix_ms: if health_emitted {
-            Some(observed_at_unix_ms)
-        } else {
-            last_health_heartbeat
-        },
+        reads: report.reads,
+        basis: report.basis,
+        held_back_is_new: report.held_back_is_new,
+        last_health_unix_ms: report.last_health_unix_ms,
     })
 }
 
@@ -1355,22 +1499,20 @@ fn scanner_error_threshold_should_alert(
     state: &mut ScanState,
     scanner_error_count: u64,
     max_scanner_errors: u32,
-    targeted: bool,
+    counts_all: bool,
     persist_latch: bool,
 ) -> bool {
-    if targeted {
-        return false;
-    }
     let above = scanner_error_count > u64::from(max_scanner_errors);
     if !persist_latch {
         return above;
     }
     if above {
-        state.enter_scanner_error_threshold()
-    } else {
-        state.clear_scanner_error_threshold();
-        false
+        return state.enter_scanner_error_threshold();
     }
+    if counts_all {
+        state.clear_scanner_error_threshold();
+    }
+    false
 }
 
 fn scanner_health_alerts(
@@ -1436,6 +1578,8 @@ struct SelectedSourceEvents {
     events: Vec<Event>,
     emitted_detection_count: usize,
     deduplicated_detection_count: usize,
+    /// Whether a detection found is held back.
+    holds_back: bool,
     scanner_error_emitted: bool,
 }
 
@@ -1516,6 +1660,7 @@ fn select_source_events(
         ),
         emitted_detection_count: 0,
         deduplicated_detection_count: 0,
+        holds_back: false,
         scanner_error_emitted: false,
     };
     for (source, activity) in activities {
@@ -1569,6 +1714,11 @@ fn select_source_events(
                 selected.emitted_detection_count += 1;
             } else {
                 selected.deduplicated_detection_count += 1;
+                selected.holds_back |= state.is_held_back(
+                    &source_fingerprints.get(&source),
+                    &detection,
+                    &evidence.routine_rules,
+                );
             }
         }
         if should_emit {
@@ -1940,6 +2090,13 @@ struct SourceProcessingAccounting {
     accounting_complete_source_count: usize,
     accounting_partial_source_count: usize,
     failures: BTreeMap<SourceFailureCategory, usize>,
+    /// Whether a source over 128 MiB was not read completely.
+    large_source_incomplete: bool,
+    /// Whether reading such a source again, unchanged, may give more of it.
+    large_source_may_read_more: bool,
+    /// Sources over 128 MiB that `watch` reads later: they changed, or were not
+    /// read completely.
+    waiting_large_source_count: usize,
     quarantined_unit_count: usize,
     /// Whether some of them were not evaluated for want of capacity.
     evaluation_capacity_exceeded: bool,
@@ -2122,6 +2279,12 @@ fn source_processing_accounting(
         }
         accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
         accounting.process_event_omitted_count += result.process_events_omitted;
+        if let Some(large) = result.large {
+            accounting.large_source_incomplete |= large.incomplete;
+            accounting.large_source_may_read_more |= large.may_read_more;
+            accounting.quarantined_unit_count += large.unlisted_units;
+            accounting.bounded_value_unit_count += large.unlisted_bounded;
+        }
         accounting.activity_omitted |= result.activity_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
@@ -2597,7 +2760,7 @@ struct ScanSummaryInput<'a> {
     activity_count: usize,
     detection_count: usize,
     session_risk_summary_count: usize,
-    suppressed_count: usize,
+    suppressed_count: u64,
     rule_count: usize,
     active_policy_name: Option<&'a str>,
     dry_run: bool,
@@ -2808,7 +2971,10 @@ impl SourceProcessingAccounting {
     }
 
     fn selected_source_coverage(&self) -> &'static str {
-        if self.selected_source_count == 0 {
+        if self.selected_source_count == 0
+            && self.waiting_large_source_count == 0
+            && !self.large_source_incomplete
+        {
             "no_sources"
         } else if self.admission.deferred_source_count > 0
             || self.unsupported_format_source_count > 0
@@ -2818,6 +2984,8 @@ impl SourceProcessingAccounting {
             || self.incomplete_window_source_count > 0
             || self.visibility_limited_source_count > 0
             || self.accounting_partial_source_count > 0
+            || self.waiting_large_source_count > 0
+            || self.large_source_incomplete
         {
             "partial"
         } else {
@@ -2868,6 +3036,9 @@ impl SourceProcessingAccounting {
         });
         if let Some(admission) = self.admission.json() {
             json["admission"] = admission;
+        }
+        if self.waiting_large_source_count > 0 {
+            json["waiting_large_source_count"] = self.waiting_large_source_count.into();
         }
         if self.unchanged_source_count > 0 {
             json["unchanged_source_count"] = self.unchanged_source_count.into();
@@ -2951,6 +3122,13 @@ fn diagnostic_warnings(
             "source_processing",
         ));
     }
+    if source_processing.large_source_incomplete {
+        warnings.push(diagnostic_warning(
+            "large_source_incomplete",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
     if source_processing.evaluation_capacity_exceeded {
         warnings.push(diagnostic_warning(
             "evaluation_capacity_exceeded",
@@ -3001,11 +3179,10 @@ fn diagnostic_warnings(
         ));
     }
 
-    let selected = source_processing.selected_source_count;
     // A deferred source produced no records by policy, not by surprise.
     let admitted = source_processing.admitted_source_count();
     let records = source_processing.parsed_record_count;
-    if selected == 0 {
+    if source_processing.selected_source_coverage() == "no_sources" {
         warnings.push(diagnostic_warning(
             "no_sources_selected",
             "suspicious_zero",

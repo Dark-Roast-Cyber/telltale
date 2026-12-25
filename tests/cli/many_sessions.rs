@@ -56,7 +56,7 @@ impl Home {
             .unwrap()
     }
 
-    fn scan_with_summary(&self, client: &str) -> (Scan, Value) {
+    pub(super) fn scan_with_summary(&self, client: &str) -> (Scan, Value) {
         let log = self.root.join("events.jsonl");
         let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
         let output = self.run(client);

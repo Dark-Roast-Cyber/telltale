@@ -8,5 +8,6 @@ fn change(path: PathBuf) -> NotifyEvent {
 
 mod event_admission;
 mod heartbeat;
+mod large_sources;
 mod rescan_planning;
 mod sqlite_sidecars;

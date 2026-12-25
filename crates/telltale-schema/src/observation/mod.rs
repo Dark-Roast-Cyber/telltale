@@ -64,7 +64,8 @@ pub const SOURCE_SCALE_UNIT_BYTES: usize = 1024 * 1024;
 pub const MAX_SCALED_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
 /// How far one source's bounds scale with the bytes read from it. Each bound
-/// is its floor per MiB read: never below the floor, and at most 64 times it.
+/// is its floor per MiB read: never below the floor, and at most 64 times it,
+/// except for [`Self::apply_to_work`].
 /// Sources without a whole-file read, such as OpenCode windows, use the floor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SourceScale(usize);
@@ -74,7 +75,7 @@ impl SourceScale {
     pub const FLOOR: Self = Self(0);
 
     pub fn for_source_bytes(bytes: usize) -> Self {
-        Self(bytes.min(MAX_SCALED_SOURCE_BYTES))
+        Self(bytes)
     }
 
     /// Whether more than `bytes` were read from the source, for a number below
@@ -86,9 +87,20 @@ impl SourceScale {
 
     /// `floor` times the source's MiB, never below `floor`.
     pub fn apply(self, floor: usize) -> usize {
-        let bytes = self.0.max(SOURCE_SCALE_UNIT_BYTES) as u128;
+        let bytes = self
+            .0
+            .clamp(SOURCE_SCALE_UNIT_BYTES, MAX_SCALED_SOURCE_BYTES) as u128;
         usize::try_from(floor as u128 * bytes / SOURCE_SCALE_UNIT_BYTES as u128)
             .unwrap_or(usize::MAX)
+    }
+
+    /// [`Self::apply`] for the work a source may need, which takes time and no
+    /// memory. From twice [`MAX_SCALED_SOURCE_BYTES`] on it goes on growing, by
+    /// half as much per MiB, so that the last records of a larger source are
+    /// evaluated like its first.
+    pub fn apply_to_work(self, floor: usize) -> usize {
+        let further = (floor / SOURCE_SCALE_UNIT_BYTES / 2).saturating_mul(self.0);
+        self.apply(floor).max(further)
     }
 }
 

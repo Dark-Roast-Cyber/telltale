@@ -257,16 +257,16 @@ fn a_reader_limit_fails_the_source_with_its_class_and_nothing_to_install() {
             .iter()
             .any(|event| event.event_type == "detection")
     );
-    // 100,001 native units in under 1 MiB, then a record of two sessions.
-    for (tail, code) in [
-        (b"{}\n".repeat(100_000), "source_limit_exceeded"),
+    // 100,001 native units in under 1 MiB, then no record but one of two sessions.
+    let two = r#"{"type":"user","sessionId":"s","message":{"sessionId":"t","content":"needle"}}"#;
+    for (text, code) in [
         (
-            br#"{"type":"user","sessionId":"s","message":{"sessionId":"t","content":"x"}}"#
-                .to_vec(),
-            "conflicting_session_ownership",
+            needle.to_owned() + &"{}\n".repeat(100_000),
+            "source_limit_exceeded",
         ),
+        (format!("{two}\n"), "conflicting_session_ownership"),
     ] {
-        std::fs::write(&source.path, [needle.as_bytes(), &tail].concat()).unwrap();
+        std::fs::write(&source.path, text).unwrap();
         let result = process();
         assert_eq!(result.status, SourceProcessingStatus::Failed);
         assert!(result.accounting.is_empty());
@@ -391,6 +391,7 @@ fn missing_activity_is_an_observed_failure_beside_the_detections() {
     std::fs::write(&source.path, row.to_string()).unwrap();
     for omitted in [false, true] {
         let context = SourceContext {
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &plan("user_context"),
             pre_policy_rules: None,
@@ -446,6 +447,7 @@ fn another_error_does_not_hide_replaced_values() {
         let text = rows.iter().map(|row| format!("{row}\n"));
         std::fs::write(&source.path, text.collect::<String>()).unwrap();
         let context = SourceContext {
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &plan("user_context"),
             pre_policy_rules: None,

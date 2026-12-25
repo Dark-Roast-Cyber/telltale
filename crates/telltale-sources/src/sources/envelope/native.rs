@@ -143,6 +143,8 @@ impl RecordReader for EnvelopeReader {
 
     fn read(&mut self, value: &Value) -> Result<EnvelopeRecord, SourceReadError> {
         let adapter = self.adapter;
+        let source_sequence = self.source_sequence;
+        self.source_sequence += 1;
         let selected_envelope = selected_envelope(value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
         let mut containment = Containment::with_sizes_as_damage();
@@ -156,7 +158,7 @@ impl RecordReader for EnvelopeReader {
         if ownerless {
             ownership = Ok(Some(own_session_marker(value)));
         }
-        if self.restored.contains(&self.source_sequence) {
+        if self.restored.contains(&source_sequence) {
             containment.unusable_content();
         }
         let session_id = ownership.as_ref().ok().cloned().flatten();
@@ -227,7 +229,7 @@ impl RecordReader for EnvelopeReader {
         let native = EnvelopeRecord {
             attestation,
             contained: containment.code(),
-            source_sequence: self.source_sequence,
+            source_sequence,
             native_id,
             kind,
             session_id,
@@ -247,7 +249,6 @@ impl RecordReader for EnvelopeReader {
             tool,
             injected: selected_envelope.and_then(|envelope| (adapter.injected)(envelope.value)),
         };
-        self.source_sequence += 1;
         Ok(native)
     }
 

@@ -485,8 +485,9 @@ pub struct SourceScan {
 #[non_exhaustive]
 pub struct ControlledScan {
     /// Scans of the sources processed, in input order. When `stopped` is set,
-    /// the last one may be interrupted ([`SourceScan::interruption`]). Every
-    /// earlier one ran to its end, which may be a failure
+    /// one may be interrupted ([`SourceScan::interruption`]): the last that was
+    /// started, and session files over 128 MiB are started after all others.
+    /// Every other one ran to its end, which may be a failure
     /// ([`SourceScan::failure`]); read each outcome. A later scan of an
     /// interrupted source reads its selection again, so its findings,
     /// quarantined and bounded units can repeat: deduplicate by coordinates.
@@ -926,6 +927,7 @@ pub struct Pipeline {
     skipped_overrides: Vec<SkippedOverride>,
     /// Event 3 severity bands for every event this pipeline projects.
     risk_thresholds: RiskThresholds,
+    max_source_bytes: Option<u64>,
 }
 
 /// Builder for [`Pipeline`]. It includes bundled core rules and the embedded
@@ -946,6 +948,7 @@ pub struct PipelineBuilder {
     without_community: bool,
     skip_unknown_overrides: bool,
     risk_thresholds: RiskThresholds,
+    max_source_bytes: Option<u64>,
     session_scoring: SessionScoring,
 }
 
@@ -1050,9 +1053,12 @@ impl Pipeline {
     /// [`Self::scan_sources_detailed`] under cooperative [`ScanControl`].
     ///
     /// Control is checked before each source, between evaluated sessions and
-    /// during evaluation work. It never preempts: one bounded read (a file,
-    /// or one OpenCode window) and the projection of finished sessions always
-    /// complete, and a blocked OS read can outlast a deadline. A stop is not
+    /// during evaluation work. It never preempts: one bounded read (a file up to
+    /// 128 MiB, or one OpenCode window) and the projection of finished sessions
+    /// always complete, and a blocked OS read can outlast a deadline. A larger
+    /// file is read no further after a stop, and reports nothing if that comes
+    /// before its last record was evaluated. Such files are scanned after all
+    /// others, so that they take none of the others' time. A stop is not
     /// an error. The result holds finished scans, at most one interrupted
     /// scan ([`SourceScan::interruption`]), the stop reason and the sources
     /// not started, even when the stop came before the first source.
@@ -1070,15 +1076,20 @@ impl Pipeline {
             .map_err(|_| PipelineError::InvalidOptions)?;
         let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
+        // A large source takes long, so one that a deadline stops costs none of
+        // the others.
+        let mut order = (0..sources.len()).collect::<Vec<_>>();
+        order.sort_by_cached_key(|index| canonical_runtime::reads_as_it_comes(&sources[*index]));
+        let mut order = order.into_iter();
         let mut scans = Vec::with_capacity(sources.len());
-        for (index, source) in sources.iter().enumerate() {
-            if let Some(stop) = control.stop_reason() {
-                return Ok(ControlledScan {
-                    scans,
-                    stopped: Some(stop),
-                    not_started: sources[index..].to_vec(),
-                });
+        let mut stopped = None;
+        while let Some(&index) = order.as_slice().first() {
+            stopped = stopped.or_else(|| control.stop_reason());
+            if stopped.is_some() {
+                break;
             }
+            order.next();
+            let source = &sources[index];
             let result = self.process_one(
                 source,
                 observed_at.clone(),
@@ -1088,20 +1099,19 @@ impl Pipeline {
                 Some(control),
             );
             let scan = SourceScan::from_result(source.clone(), result, None);
-            let interruption = scan.interruption;
-            scans.push(scan);
-            if let Some(stop) = interruption {
-                return Ok(ControlledScan {
-                    scans,
-                    stopped: Some(stop),
-                    not_started: sources[index + 1..].to_vec(),
-                });
-            }
+            stopped = scan.interruption;
+            scans.push((index, scan));
         }
+        scans.sort_by_key(|(index, _)| *index);
+        let mut not_started = order.collect::<Vec<_>>();
+        not_started.sort_unstable();
         Ok(ControlledScan {
-            scans,
-            stopped: None,
-            not_started: Vec::new(),
+            scans: scans.into_iter().map(|(_, scan)| scan).collect(),
+            stopped,
+            not_started: not_started
+                .into_iter()
+                .map(|index| sources[index].clone())
+                .collect(),
         })
     }
 
@@ -1310,6 +1320,16 @@ impl Pipeline {
         (rules, process_rules): Semantics<'_>,
         control: Option<&ScanControl>,
     ) -> SourceOutcome {
+        if self.is_over_limit(source) {
+            return Err(canonical_runtime::SourceFailure {
+                stage: canonical_runtime::FailureStage::Acquisition,
+                progress: telltale_sources::acquisition::AcquisitionProgress::None,
+                acquisition: Some(AcquisitionError::BoundedSourceRead(
+                    BoundedReadError::LimitExceeded,
+                )),
+                processing: None,
+            });
+        }
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();
         let process_config = telltale_detect::process_chain::ProcessChainConfig::default();
         let context = canonical_runtime::SourceContext {
@@ -1321,6 +1341,9 @@ impl Pipeline {
             baseline_deviation: telltale_detect::baseline::BaselineDeviationConfig::default(),
             tokenization: None,
             risk_thresholds: self.risk_thresholds,
+            large_source_bytes: telltale_sources::acquisition::LargeSourceBytes::admitted_by(
+                self.max_source_bytes,
+            ),
         };
         match (detailed, control) {
             (Some(options), Some(control)) => {
@@ -1342,6 +1365,13 @@ impl Pipeline {
             ),
             (None, _) => canonical_runtime::process_source(source, observed_at, read, context),
         }
+    }
+
+    fn is_over_limit(&self, source: &Source) -> bool {
+        self.max_source_bytes.is_some_and(|most| {
+            source.kind != SourceKind::Sqlite
+                && std::fs::metadata(&source.path).is_ok_and(|file| file.len() > most)
+        })
     }
 
     /// Materialize a deterministic, privacy-safe identity for this pipeline's
@@ -1470,6 +1500,19 @@ impl PipelineBuilder {
         self
     }
 
+    /// The largest JSONL session file the pipeline's scans read. A file over it
+    /// is not read and fails with
+    /// [`BoundedReadError::LimitExceeded`](telltale_sources::acquisition::BoundedReadError::LimitExceeded),
+    /// as every file over 128 MiB did before such files were scanned: set
+    /// 134,217,728 to keep that. Unset, a file of any size is scanned, and of one
+    /// over 512 MiB the first 512 MiB. A file is read up to a higher limit set
+    /// here, at most 1 GiB, which takes more memory. The size is the file's length just before it is
+    /// read. SQLite stores and session record reads are not limited by this.
+    pub fn max_source_bytes(mut self, bytes: u64) -> Self {
+        self.max_source_bytes = Some(bytes);
+        self
+    }
+
     /// How a session event adds up its matches, in place of the default
     /// [`SessionScoring::Additive`]. It changes a session event's score, severity
     /// and contributions only, never its rule IDs or evidence, nor any action.
@@ -1590,6 +1633,7 @@ impl PipelineBuilder {
                     .canonical
                     .with_session_scoring(self.session_scoring),
                 documents: supplied_documents,
+                max_source_bytes: self.max_source_bytes,
                 skipped_overrides: skipped_overrides
                     .into_iter()
                     .map(|entry| entry.into_diagnostic())
@@ -1711,6 +1755,7 @@ impl Pipeline {
             documents: Vec::new(),
             skipped_overrides: Vec::new(),
             risk_thresholds,
+            max_source_bytes: None,
         })
     }
 }

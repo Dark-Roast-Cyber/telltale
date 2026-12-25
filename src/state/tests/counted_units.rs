@@ -208,6 +208,7 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
                 .collect(),
             sessions_left_out: SessionsLeftOut {
                 ids: ["x".to_owned(), "y".to_owned()].into(),
+                unlisted: 0,
                 without_id: 3,
                 latest,
                 read: read.to_vec(),
@@ -323,6 +324,90 @@ fn damage_is_news_by_kind_session_and_power_of_two() {
     assert!(longest.max().unwrap() < 1_300);
 }
 
+/// Of a source over 128 MiB units that are only counted are news as listed ones are,
+/// and that its end is missing is news once whatever else was reported of it, with
+/// no report of its other units again.
+#[test]
+fn units_that_are_not_listed_and_a_missing_end_are_news() {
+    use telltale_sources::acquisition::QuarantinedUnit;
+    let source = Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    };
+    let mut state = ScanState::default();
+    let mut news = |units: &[(&'static str, u64)], unlisted: usize| {
+        let mut event = telltale_core::canonical_runtime::quarantine_event(&source);
+        let mut quarantined = Vec::new();
+        for (code, source_sequence) in units {
+            let unit = QuarantinedUnit {
+                session_id: None,
+                native_id: String::new(),
+                source_sequence: *source_sequence,
+                code,
+                bound: None,
+            };
+            let field = if unit.is_damage() {
+                super::super::DAMAGE_FIELD
+            } else if telltale_sources::acquisition::MISSING_END_CODES.contains(code) {
+                super::super::MISSING_END_FIELD
+            } else {
+                "ignored"
+            };
+            if field != "ignored" {
+                event.evidence.push(Evidence {
+                    field: field.to_owned(),
+                    redacted_value: (*code).to_owned(),
+                    hash: None,
+                    rule_id: None,
+                });
+            }
+            quarantined.push((source.source_id.clone(), unit));
+        }
+        let unevaluated =
+            Unevaluated::of(&quarantined, &Default::default(), &identity(), unlisted).unwrap();
+        assert!(unevaluated.describe(&mut event));
+        let mut shown = event.evidence.iter();
+        let shown = shown.find(|item| item.field == "unevaluated_units");
+        let count = (unevaluated.units > 0).then(|| (1 + unlisted).to_string());
+        assert_eq!(shown.map(|item| item.redacted_value.clone()), count);
+        state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated)
+    };
+    let bad = ("unreadable_record", 7);
+    assert!(news(&[bad], 0));
+    assert!(!news(&[bad], 0));
+    for end in ["source_ceiling_exceeded", "source_read_interrupted"] {
+        assert!(news(&[bad, (end, 900)], 0), "{end}");
+        // The end is at another place each time.
+        assert!(!news(&[bad, (end, 901)], 0), "{end}");
+        assert!(!news(&[(end, 901)], 0), "{end}");
+    }
+    assert!(!news(&[bad], 0));
+    let not_named = "unread_records_not_named";
+    for (records, new) in [
+        (70_000, true),
+        (70_000, false),
+        (70_001, false),
+        (1 << 20, true),
+    ] {
+        let found = news(&[bad, (not_named, records)], 0);
+        assert_eq!(found, new, "{records}");
+    }
+    let left = ("evaluation_capacity_exceeded", 7);
+    for (unlisted, new) in [
+        (0, true),
+        (0, false),
+        (70_000, true),
+        (70_000, false),
+        (70_001, false),
+        (10, false),
+        (1 << 20, true),
+    ] {
+        assert_eq!(news(&[left], unlisted), new, "{unlisted}");
+    }
+}
+
 /// Values left out are news for a new session and when the number of units with
 /// some reaches a power of two, whatever else is reported of the source.
 #[test]
@@ -360,7 +445,7 @@ fn replaced_values_are_news_by_session_and_power_of_two() {
                 listed.push((source.source_id.clone(), unit));
             }
         }
-        let bounded = Unevaluated::bounded(&listed, &identity()).unwrap();
+        let bounded = Unevaluated::bounded(&listed, &identity(), 0).unwrap();
         assert!(!bounded.describe_bounded(&mut quarantine.clone()));
         let mut event = bounded_values_event(&source);
         assert!(!bounded.describe(&mut event) && bounded.describe_bounded(&mut event));
@@ -373,7 +458,7 @@ fn replaced_values_are_news_by_session_and_power_of_two() {
         assert_eq!(shown("bounded_sessions"), sessions.len().to_string());
         state.should_emit_unevaluated("s".to_owned(), &event, &bounded)
     };
-    assert!(Unevaluated::bounded(&[], &identity()).is_none());
+    assert!(Unevaluated::bounded(&[], &identity(), 0).is_none());
     assert!(news(&["a"], 1));
     assert!(!news(&["a"], 1));
     assert!(news(&["a"], 2));

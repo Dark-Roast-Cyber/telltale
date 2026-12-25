@@ -501,7 +501,7 @@ fn scan_max_source_bytes_is_unset_unless_a_file_sets_it_within_the_read_limit() 
     );
 
     let temp = tempdir().expect("tempdir");
-    for value in [1_u64, 134_217_728] {
+    for value in [1_u64, 134_217_728, 1_073_741_824] {
         let file = write(
             temp.path(),
             "settings.yaml",
@@ -533,7 +533,7 @@ fn scan_max_source_bytes_is_unset_unless_a_file_sets_it_within_the_read_limit() 
 #[test]
 fn scan_max_source_bytes_outside_its_range_fails_naming_its_origin() {
     let temp = tempdir().expect("tempdir");
-    for value in ["0", "134217729"] {
+    for value in ["0", "1073741825"] {
         let file = write(
             temp.path(),
             "50-admission.yaml",
@@ -546,7 +546,7 @@ fn scan_max_source_bytes_outside_its_range_fails_naming_its_origin() {
             error,
             format!(
                 "invalid scan.max_source_bytes: {value} (settings file 50-admission.yaml); \
-                 expected 1 to 134217728 bytes, or unset for no admission limit"
+                 expected 1 to 1073741824 bytes, or unset for no admission limit"
             )
         );
     }

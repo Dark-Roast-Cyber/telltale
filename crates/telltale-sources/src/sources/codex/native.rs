@@ -154,13 +154,15 @@ pub(crate) struct CodexReader<'a> {
     source: &'a Source,
     position: u64,
     ordinals: Ordinals,
+    /// The first session metadata names two sessions, and none after it one: it
+    /// is not known whose the records without one are.
+    unowned: bool,
     inherited_session_id: Option<String>,
     inherited_root_id: Option<String>,
     paginated: bool,
     import_turns: BTreeMap<Option<String>, bool>,
     owner: Option<OwnerKey>,
     calls: SameCalls,
-    /// Call ids that cannot be one, of the local shell calls so far.
     completed: CompletedMessages,
     /// Whether `completed` holds the whole rollout: the second pass.
     settled: bool,
@@ -175,6 +177,7 @@ impl<'a> CodexReader<'a> {
             source,
             position: 0,
             ordinals: Ordinals::Unread,
+            unowned: false,
             inherited_session_id: None,
             inherited_root_id: None,
             paginated: false,
@@ -285,6 +288,9 @@ impl CodexReader<'_> {
             }
             Err(_) => self.left_out(place.sequence, UNREADABLE_RECORD),
         };
+        if self.unowned && record.effective_session_id.is_none() {
+            record.attestation = Err(AcquisitionError::ConflictingSessionOwnership);
+        }
         record.place = place.place;
         if place.stated_wrong {
             add_code(&mut record.contained, UNUSABLE_RECORD_ID);
@@ -341,6 +347,7 @@ impl CodexReader<'_> {
         let Self {
             source,
             ordinals,
+            unowned,
             inherited_session_id,
             inherited_root_id,
             paginated,
@@ -471,8 +478,13 @@ impl CodexReader<'_> {
         let session_metadata = !auxiliary
             && (discriminator.as_deref() == Some("session_meta")
                 || (discriminator.is_none() && value.get("session_meta").is_some()));
-        let effective_session_id = session_id.clone().or(inherited_session_id.clone());
-        if value.get("type").and_then(Value::as_str) == Some("event_msg")
+        // A record that states two sessions is of neither, nor of the file's owner.
+        let effective_session_id = ownership
+            .is_ok()
+            .then(|| session_id.clone().or(inherited_session_id.clone()))
+            .flatten();
+        if ownership.is_ok()
+            && value.get("type").and_then(Value::as_str) == Some("event_msg")
             && let Some(payload) = value.get("payload")
             && payload.get("type").and_then(Value::as_str) == Some("task_started")
             && let Some(turn) = payload.get("turn_id").and_then(Value::as_str)
@@ -641,15 +653,15 @@ impl CodexReader<'_> {
                 .flatten(),
         };
 
-        if session_metadata
-            && value.get("type").and_then(Value::as_str) == Some("session_meta")
-            && let Some(session_id) = session_id
-        {
-            *inherited_session_id = Some(session_id);
-            *inherited_root_id = root;
-            *paginated = public_meta.is_some_and(|p| {
-                p.get("history_mode").and_then(Value::as_str) == Some("paginated")
-            });
+        if session_metadata && value.get("type").and_then(Value::as_str) == Some("session_meta") {
+            *unowned = inherited_session_id.is_none() && native.attestation.is_err();
+            if let Some(session_id) = session_id {
+                *inherited_session_id = Some(session_id);
+                *inherited_root_id = root;
+                *paginated = public_meta.is_some_and(|p| {
+                    p.get("history_mode").and_then(Value::as_str) == Some("paginated")
+                });
+            }
         }
         Ok(native)
     }
@@ -844,8 +856,8 @@ enum Ordinals {
     },
 }
 
-/// The ordinals of a large source. A damaged record costs only itself, and that
-/// others are missing is said.
+/// The ordinals of the records. A damaged record costs only itself, and that others
+/// are missing is said.
 #[derive(Clone, Default)]
 struct LooseOrdinals {
     /// Those read so far: each run by its start, with its end.
@@ -856,7 +868,7 @@ struct LooseOrdinals {
     after_gap: bool,
 }
 
-/// How often the ordinals of a large source may break off, which bounds what is
+/// How often the ordinals of a source may break off, which bounds what is
 /// held of them.
 const MAX_ORDINAL_RUNS: usize = 1 << 20;
 

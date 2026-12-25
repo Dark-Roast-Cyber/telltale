@@ -234,7 +234,7 @@ fn codex_auxiliary_preserves_metadata_and_session_validation() {
     // Bookkeeping payloads are opaque: a token usage record's payload names
     // the root session, not this thread. A session or metadata value of their
     // envelope that cannot be one is left out and the record is counted;
-    // two sessions in one record still fail.
+    // a source whose only record names two sessions fails.
     let contained = |value: &serde_json::Value, code: &str| {
         std::fs::write(&source.path, value.to_string()).unwrap();
         let batch = acquire_source(&source, options()).unwrap();

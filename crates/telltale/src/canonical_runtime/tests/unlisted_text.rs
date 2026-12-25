@@ -9,7 +9,7 @@ const MCP: &str = "mcp__synthetic__shell";
 
 /// Rules that each read every command: the first finds `needle`, the others
 /// `routine`.
-pub(super) fn rules(count: usize) -> RuleV1CompatibilityPlan {
+pub(in crate::canonical_runtime) fn rules(count: usize) -> RuleV1CompatibilityPlan {
     let documents = (0..count).map(|index| {
         let word = if index == 0 { "needle" } else { "routine" };
         format!(
@@ -61,6 +61,7 @@ fn context<'a>(
         prior,
         baseline_deviation: Default::default(),
         tokenization: None,
+        large_source_bytes: Default::default(),
     }
 }
 

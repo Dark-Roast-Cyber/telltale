@@ -1805,6 +1805,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 history: history.is_some(),
                 rebuild_baselines,
                 max_sources,
+                large_sources: None,
                 diagnostics: diagnostics_categories
                     .any()
                     .then_some(scan::ScanDiagnosticsOptions {

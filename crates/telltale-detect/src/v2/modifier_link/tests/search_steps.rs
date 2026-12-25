@@ -240,7 +240,6 @@ fn steps_at_one_place_are_not_searched_for_every_end() {
         when_all_rule_ids: Vec::new(),
         ..random_modifier(&mut Numbers(1))
     };
-    let names = |name: &str| BTreeSet::from([name.to_owned()]);
     for order in [ModifierLinkOrder::Declared, ModifierLinkOrder::Any] {
         let steps_of = |count: usize| {
             let link = ModifierLink {
@@ -253,7 +252,7 @@ fn steps_at_one_place_are_not_searched_for_every_end() {
                 // First steps, an hour later last steps, an hour later first ones.
                 let name = ["a", "b", "a"][at / count];
                 let time = start + time::Duration::hours((at / count) as i64);
-                index.insert((0, at), Some(time), &BTreeSet::new(), &names(name));
+                index.insert((0, at), Some(time), &[], &[name]);
             }
             let before = STEPS.get();
             let budget = &mut RetentionBudget::new();
@@ -290,8 +289,7 @@ fn later_results_of_an_earlier_call_are_not_searched_for_every_end() {
             // The results come an hour later.
             let time =
                 time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours((at / count) as i64);
-            let names = BTreeSet::from([name.to_owned()]);
-            index.insert((place, at), Some(time), &BTreeSet::new(), &names);
+            index.insert((place, at), Some(time), &[], &[name]);
         }
         let before = STEPS.get();
         let budget = &mut RetentionBudget::new();
@@ -322,9 +320,9 @@ fn used_starts_are_not_searched_for_every_end() {
             };
             let mut index = super::super::Steps::default();
             for at in 0..2 * count {
-                let names = BTreeSet::from([["a", "b"][at / count].to_owned()]);
+                let names = [["a", "b"][at / count]];
                 let time = Some(time::OffsetDateTime::UNIX_EPOCH);
-                index.insert((0, at), time, &BTreeSet::new(), &names);
+                index.insert((0, at), time, &[], &names);
             }
             let before = STEPS.get();
             let budget = &mut RetentionBudget::new();

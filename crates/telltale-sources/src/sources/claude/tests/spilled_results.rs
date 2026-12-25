@@ -290,7 +290,7 @@ fn spills_are_read_as_they_are_after_the_transcript() {
     }
 }
 
-/// A transcript that fails to be counted opens none of the files it names.
+/// A transcript that fails to be read opens none of the files it names.
 #[test]
 fn a_transcript_that_fails_opens_no_spill() {
     use super::super::native::SPILL_READS;
@@ -302,8 +302,8 @@ fn a_transcript_that_fails_opens_no_spill() {
     );
     let text = std::fs::read_to_string(&source.path).unwrap();
     SPILL_READS.set(0);
-    let last = r#"{"type":"user","sessionId":"a","message":{"sessionId":"b","role":"user","content":"x"}}"#;
-    std::fs::write(&source.path, format!("{text}{last}\n")).unwrap();
+    let more = "{}\n".repeat(crate::source_read::PRODUCTION_NATIVE_UNITS);
+    std::fs::write(&source.path, format!("{text}{more}")).unwrap();
     assert!(acquire_source(&source, options()).is_err());
     assert_eq!(SPILL_READS.get(), 0);
     std::fs::write(&source.path, text).unwrap();

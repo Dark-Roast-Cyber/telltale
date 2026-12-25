@@ -858,7 +858,7 @@ watch:
   debounce_ms: 500                   # watch --debounce-ms
   min_scan_interval_ms: 10000        # watch --min-scan-interval-ms
 # scan:                              # scan and watch; see Source admission below
-  # max_source_bytes: <bytes>        # 1 to 134217728; unset adds no limit
+  # max_source_bytes: <bytes>        # 1 to 1073741824; unset adds no limit
 diagnostics:                         # opt-in scan records; see docs/telemetry-output.md
   scan_phases: false                 # TELLTALE_DIAGNOSTICS_SCAN_PHASES, scan --diagnostics scan-phases
   process_resources: false           # TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES, scan --diagnostics process-resources
@@ -1027,7 +1027,8 @@ The [privacy model](privacy-model.md) still describes what output contains.
 #### Source admission
 
 Set `scan.max_source_bytes` in `settings.d` to defer large JSONL session
-files. Unset, the default, adds no limit. `scan` and `watch` check each file's
+files. Unset, the default, defers none, and reads at most the first 512 MiB of a
+file. `scan` and `watch` check each file's
 size just before acquiring it. A deferred file still counts as discovered,
 but adds no detections or baseline data and does not advance ingestion
 progress. Once the file fits, `scan --once` or `watch --initial-scan` can read
@@ -1041,11 +1042,17 @@ reports `source_admission_deferred` and `partial` coverage there. It does
 not produce a deferral event or trigger `--fail-on-source-errors`. A source
 that stays over the limit stays out of detection.
 
-The range is 1 to 134217728 bytes (128 MiB); remove the key from the settings
-files to remove the limit. It covers whole-file JSONL sessions, including
-archived and headless Codex sessions. SQLite stores keep their existing
-handling. This is a file-size check, not a memory ceiling:
-the file may grow after the check, and [memory use](embedding.md#source-size)
+The range is 1 to 1073741824 bytes (1 GiB); remove the key from the settings
+files to remove the limit. A file within a limit you set is read whole, so
+1073741824 reads sessions of up to 1 GiB, which takes more memory. Session files
+over 128 MiB are scanned after all others and take minutes: about 2 to 15 minutes
+of CPU and up to 2 GiB of memory for 512 MiB of synthetic sessions, and about 30
+minutes for the slowest known, which was made to be slow
+([large files](embedding.md#large-files)); 134217728 leaves them out. The limit
+covers every session source that is a JSONL file: Claude, Codex (archived and
+headless sessions too), Copilot session events, OpenClaw JSONL, Qwen and Pi.
+SQLite stores keep their existing handling. This is a file-size check, not a
+memory ceiling: the file may grow after the check, and [memory use](embedding.md#source-size)
 depends on its content. A file whose size cannot be observed follows normal
 acquisition and error reporting.
 
@@ -1101,13 +1108,60 @@ initial scan is always uncounted, even when it also handles a due heartbeat;
 `--initial-scan --iterations 1` still waits for one later triggered scan.
 Heartbeat scans use normal persistence; with `--dry-run`, neither events nor
 scanner state are persisted.
+
+Watch reads one session file over 128 MiB in a scan, after all other sources, and
+what else changed is scanned before the next. After each it reads no large file for
+four times as long as that one took, also none that is new, and then goes on without
+a further change. Files it has not read yet, which include renamed ones, and known
+ones that changed take turns, and of each the one that waits longest is next.
+However many there are and however steadily they grow, watch uses about a fifth of
+one core for them.
+
+While watch reads a large file it scans nothing else. A small session that changes
+in that time is reported after it: mostly after seconds to minutes, and for the
+slowest file of 512 MiB known, which was made to be slow, after about 30 minutes.
+That is no upper limit. A stop signal is also seen only once the file is read. If
+that delay matters more than large files, set
+[`scan.max_source_bytes`](#source-admission) to 134217728 for watch and scan them
+with a scheduled `telltale scan --once`.
+
+What is written to the only large session is reported after up to about six scan
+times, because a line written just after a scan began waits for the next one.
+Measured with four synthetic sessions of 140 MiB that grew all the time: watch used
+19% of one core, and small sessions were reported 0.1 to 1.7 seconds after they
+were written.
+
+Of a file over the most that is read (512 MiB by default), what is written past
+that is not scanned, so watch does not read the file again for it. It reports once
+that the file has grown past the limit. Such a file counts as unchanged while the
+last part that is read stays the same, so a change made in place before that part
+goes unseen.
+
+A scan that failed, or in which reading the file broke off, is tried again without
+a change, after at least a minute. The wait doubles each time in a row, up to 32
+times its first length. Once the file has changed, the usual wait applies, so a
+file that cannot be read does not delay what is written to it. A scan that left out
+damaged records or reached an [evaluation limit](embedding.md#large-files) is not
+repeated until the file or the rules change, as in a smaller file.
+
+Every other scan of watch follows the same wait. One that looks for new sessions,
+or that reads every session, leaves out a large file that is not due. It counts it
+in `source_processing.waiting_large_source_count` if it changed or was not read
+completely, and otherwise in `source_processing.unchanged_source_count`. After a
+change of rules or of the allowlist, large files are evaluated again as well, each
+once its wait is over. A tool result that Claude Code saves in a project counts as
+a change of every large session of that project. The first time a file waits, watch
+says so on stderr. `telltale scan` never waits.
+
 Once later changes will be seen, watch prints one line to stderr that starts
 with `telltale watch: ready`. It reports the number of watched roots and
 whether the initial scan ran, and it never includes paths. Each scan still
 prints its summary on stdout.
 
 A scan for a change reads the session files and stores that are new or changed,
-and no others, however many old ones there are. Every session is read:
+and no others, however many old ones there are. Every session is read, one over
+128 MiB only if it is new to this watch or changed since it was last read, or if
+the rules or the allowlist did:
 
 - by `--initial-scan` and by a due heartbeat;
 - when it is not known what changed: notifications were lost, or a watched root
@@ -1144,7 +1198,10 @@ changes, says so once on stderr, and tries again after 1 second, later up to
 every 10 seconds. Delivery of what is already in the outbox goes on where it
 can. `telltale status` does not show the wait; watch says on stderr when it is
 over and how long it lasted. Watch repeats the message every 10 minutes while
-this lasts, and ends with exit status 1 after one hour without a success. A
+this lasts, and ends with exit status 1 after one hour without a success in which
+the scanner state was not saved either. A scan saves it after each session file
+over 128 MiB, so one of several such files may take longer than an hour; watch
+reports what changed in that time once it is done. A
 service manager can start it again; the changes that waited are then read with
 `--initial-scan`. This also applies to the initial scan, so the ready line can
 come late. Any other failure to use the state, the log or the outbox ends watch
@@ -1242,14 +1299,15 @@ usual and writes only what it would have written anyway. `--dry-run` writes
 nothing, and `--history` writes events but never reads or writes scan state.
 It then exits with status 3 if any source failed: a parse error, a source with
 [damaged records](telemetry-output.md#scan-diagnostics), degraded
-discovery such as a missing `--root`, a failed project config, activity and MCP
-usage events that could not be built (`source_activity_omitted`, the detections
-are kept), or calls and messages not evaluated because the source exceeded its
-evaluation capacity (quarantined as `evaluation_capacity_exceeded`). That holds
-for every scan that finds such calls or records, also when no new event is
-written because the source was already reported. Other quarantined units and
-replaced over-bound values are coverage limits, not failures, and do not change
-the exit status.
+discovery such as a missing `--root`, a failed project config, a
+[file over 128 MiB](embedding.md#large-files) that was not read to its end,
+activity and MCP usage events that could not be built
+(`source_activity_omitted`, the detections are kept), or calls and messages not
+evaluated because the source exceeded its evaluation capacity (quarantined as
+`evaluation_capacity_exceeded`). That holds for every scan that finds such
+calls or records, also when no new event is written because the source was
+already reported. Other quarantined units and replaced over-bound values are
+coverage limits, not failures, and do not change the exit status.
 Without the flag, exit 0 means only that the scan completed.
 
 ## Managed Service Setup (Advanced)

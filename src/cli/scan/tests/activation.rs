@@ -128,6 +128,7 @@ impl Fixture {
             rebuild_baselines: false,
             max_sources: None,
             diagnostics: None,
+            large_sources: None,
         };
         if targeted {
             // Exactly the production watch dispatch: same targets and save policy.
@@ -296,6 +297,7 @@ impl ThresholdHarness {
             rebuild_baselines: false,
             max_sources: None,
             diagnostics: None,
+            large_sources: None,
         };
         let result = if targeted {
             run_scan(

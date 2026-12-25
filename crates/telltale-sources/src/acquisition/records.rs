@@ -29,16 +29,19 @@ use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
 use super::containment::{
-    MISSING_RECORDS, UNBOUNDED_VALUE, UNUSABLE_RECORD_ID, add_code, reported_code,
+    CONFLICTING_SESSION_IDS, MISSING_RECORDS, UNBOUNDED_VALUE, UNUSABLE_RECORD_ID, add_code,
+    reported_code,
 };
+use super::sessions::{AmbiguousSessions, LatestSessions, SessionOrder, Sessions};
 use super::transcript::{InjectedText, InjectedTexts};
 use super::{
     AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
-    Excluded, NativeUnit, QuarantinedRecord, QuarantinedUnit, RecordProjection, Room,
-    SessionMetadata, SourceAccess, SourceRoom, account_unit, ambiguous_sessions, fair_share,
-    map_canonical_error, map_source_read, retained_bytes, unit_tool_calls,
+    DAMAGED_NOT_NAMED, Excluded, NativeUnit, QuarantinedRecord, QuarantinedUnit, RECORDS_NOT_NAMED,
+    RecordProjection, Room, SessionMetadata, SourceAccess, SourceRoom, UNREAD_NOT_NAMED,
+    account_unit, fair_share, map_canonical_error, map_source_read, retained_bytes,
+    unit_tool_calls,
 };
-use crate::source_read::{HeldValues, SourceReadError, each_jsonl_value};
+use crate::source_read::{Cut, HeldValues, SourceReadError, each_jsonl_value, limit_error};
 use crate::sources::claude::native::ClaudeNativeRecord;
 use crate::sources::codex::native::CodexNativeRecord;
 use crate::sources::envelope::native::EnvelopeRecord;
@@ -82,6 +85,11 @@ pub(crate) trait RecordReader: Clone {
     fn ends_in_a_gap(&self) -> bool {
         false
     }
+
+    /// The bytes the second pass reads beside those of a large source.
+    fn bytes_beside(&self) -> usize {
+        0
+    }
 }
 
 /// What acquisition reads of one native record of a per-record source.
@@ -107,6 +115,12 @@ pub(crate) trait NativeRecord {
 
     /// The record's own coordinate, built only to report the record.
     fn native_id(&self) -> String;
+
+    /// Where the record stands among the others, which its observations report
+    /// as their sequence.
+    fn place(&self) -> u64 {
+        self.facts().source_sequence
+    }
 
     /// Leaves out the id its harness gave the record and its observations are
     /// known by, because another record has it too. Tells whether it had one.
@@ -186,6 +200,10 @@ impl NativeRecord for CodexNativeRecord {
 
     fn native_id(&self) -> String {
         self.quarantine_native_id()
+    }
+
+    fn place(&self) -> u64 {
+        self.place
     }
 
     fn forget_id(&mut self) -> bool {
@@ -290,14 +308,58 @@ impl NativeRecord for EnvelopeRecord {
     }
 }
 
-/// The admitted parts of a per-record source.
+/// Takes the observations of a source as its records are projected.
+///
+/// Nothing comes before the whole source was read, mapped and counted, and
+/// observations come in source order. A failure after that still fails the
+/// source: what was taken before it must then not be used.
+pub trait ObservationSink {
+    /// Comes once, before any observation: how far the source's bounds scale, and
+    /// of which of its sessions it is that observations are evaluated. All are
+    /// handed over, so that the others can be reported.
+    fn start(&mut self, _scale: SourceScale, _latest: &LatestSessions) {}
+
+    /// Whether the source is wanted no longer. A large one is then read no
+    /// further and fails, at any time; what it fails with says nothing of it.
+    fn stops(&mut self) -> bool {
+        false
+    }
+
+    /// Whether there is still room for long text of tools that no table lists.
+    /// Without it such a call has its text replaced, and is listed as bounded.
+    fn holds_unlisted_text(&mut self) -> bool {
+        true
+    }
+
+    /// The admitted observations of one projection, never none.
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>);
+
+    /// The source failed, or will: nothing taken is used any more.
+    fn discard(&mut self);
+}
+
+impl ObservationSink for Vec<CanonicalObservationV2> {
+    fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
+        self.append(&mut observations);
+    }
+
+    fn discard(&mut self) {
+        *self = Vec::new();
+    }
+}
+
+/// The admitted parts of a per-record source beside its observations.
 pub(super) struct AcquiredRecords {
-    pub(super) observations: Vec<CanonicalObservationV2>,
     pub(super) accounting: AccountingBuilder,
     pub(super) quarantined: Vec<QuarantinedUnit>,
     pub(super) bounded: Vec<BoundedUnit>,
-    /// Of every record, also one that is quarantined.
+    /// The units with replaced values that `bounded` does not hold.
+    pub(super) unlisted_bounded: usize,
+    /// Of every record of a source that is held whole, also one that is
+    /// quarantined.
     pub(super) injected: InjectedTexts,
+    /// Why the source was not read to its end.
+    pub(super) cut: Option<Cut>,
 }
 
 /// How a JSONL source is read.
@@ -312,12 +374,73 @@ pub(super) struct SourceReading<'a> {
     pub(super) strict: bool,
 }
 
+/// Records of a large source that are listed for one reason. A source held whole
+/// has no more than a few times as many.
+const MAX_LISTED_RECORDS: usize = 65_536;
+/// Sessions of damaged records that are listed however many records are.
+const MAX_LISTED_SESSIONS: usize = 4_096;
+pub(super) const SOURCE_CEILING: &str = "source_ceiling_exceeded";
+pub(super) const READ_INTERRUPTED: &str = "source_read_interrupted";
+/// What a source fails with that its sink stopped.
+const STOPPED: AcquisitionError = AcquisitionError::SourceRead;
+
+/// Holds what a large source lists to a bound. What is over it is counted, but the
+/// first record of a kind or of a session is always listed.
+#[derive(Default)]
+struct Listing {
+    /// How many units were looked at and are listed.
+    listed: usize,
+    codes: BTreeSet<&'static str>,
+    sessions: HashSet<String>,
+    unlisted: BTreeMap<&'static str, u64>,
+    unlisted_bounded: usize,
+}
+
+impl Listing {
+    /// Looks at the units that came to `units` since the last time.
+    fn limit(&mut self, units: &mut Vec<QuarantinedUnit>) {
+        for unit in units.split_off(self.listed) {
+            let is_first = self.codes.insert(unit.code)
+                | (unit.is_damage()
+                    && self.sessions.len() < MAX_LISTED_SESSIONS
+                    && unit.session_id.as_ref().is_some_and(|id| {
+                        !self.sessions.contains(id) && self.sessions.insert(id.clone())
+                    }));
+            if is_first || units.len() < MAX_LISTED_RECORDS {
+                units.push(unit);
+                continue;
+            }
+            let code = if unit.is_unread() {
+                UNREAD_NOT_NAMED
+            } else if unit.is_damage() {
+                DAMAGED_NOT_NAMED
+            } else {
+                RECORDS_NOT_NAMED
+            };
+            *self.unlisted.entry(code).or_default() += 1;
+        }
+        self.listed = units.len();
+    }
+}
+
+/// A unit that is none of the source's records, by the number that goes with it.
+fn unnamed_unit(source_sequence: u64, code: &'static str) -> QuarantinedUnit {
+    QuarantinedUnit {
+        session_id: None,
+        native_id: String::new(),
+        source_sequence,
+        code,
+        bound: None,
+    }
+}
+
 /// Reads a JSONL source through an adapter's `reader`. `project` maps adjacent
 /// records within the retained bytes it is given.
 pub(super) fn acquire_jsonl_records<T: RecordReader>(
     source: &Source,
     reading: SourceReading<'_>,
     mut reader: T,
+    sink: &mut dyn ObservationSink,
     mut project: impl FnMut(&[T::Record], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
     let SourceReading {
@@ -326,45 +449,76 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         mut room,
         strict,
     } = reading;
+    let large = matches!(access, SourceAccess::Large(_));
     let read_error = |error| map_source_read(error, access);
-    let (values, bytes, no_objects) =
-        read_values(source, access, &mut reader).map_err(read_error)?;
+    let read = read_values(source, access, &mut reader, || !sink.stops()).map_err(read_error)?;
+    if read.cut == Some(Cut::Stopped) {
+        return Err(STOPPED);
+    }
+    let values = read.values;
     let mut accounting = new_accounting();
     let mut counted = Ok(());
     let mut sessions = Sessions::default();
+    let mut order = SessionOrder::default();
     let mut retained = RetainedBound::default();
     for value in values.iter() {
-        retained.add(&value, reader.outside(&value));
+        if sink.stops() {
+            return Err(STOPPED);
+        }
+        if !large {
+            retained.add(&value, reader.outside(&value));
+        }
         let record = reader.read(&value).map_err(read_error)?;
         // A failure to map wins, so the rest is still mapped.
         if counted.is_ok() {
-            counted = count(&mut accounting, &record, &BTreeSet::new());
+            counted = count(
+                &mut accounting,
+                &record,
+                &AmbiguousSessions::default(),
+                strict,
+            );
             if counted.is_err() {
                 accounting = new_accounting();
             }
         }
-        sessions.add(record.facts().session_id);
+        let facts = record.facts();
+        sessions.add(facts.session_id);
+        if large && facts.attestation.is_ok() {
+            order.add(facts.session_id, facts.kind, record.place());
+        }
     }
     let ambiguous = sessions.ambiguous();
-    let recount = reader.rewind(bytes).map_err(read_error)?;
+    let recount = reader.rewind(read.bytes).map_err(read_error)?;
     if recount || !ambiguous.is_empty() {
         // Rare, and known only now: what was counted took a session for the one
         // its ID is reported as, or a record for another kind than it is.
         accounting = new_accounting();
+        order = SessionOrder::default();
         counted = Ok(());
         let mut reader = reader.clone();
         for value in values.iter() {
+            if sink.stops() {
+                return Err(STOPPED);
+            }
             let record = reader.read(&value).map_err(read_error)?;
-            counted = count(&mut accounting, &record, &ambiguous);
+            counted = count(&mut accounting, &record, &ambiguous, strict);
             if counted.is_err() {
                 break;
+            }
+            let facts = record.facts();
+            if large
+                && facts.attestation.is_ok()
+                && facts.session_id.is_none_or(|id| !ambiguous.contains(id))
+            {
+                order.add(facts.session_id, facts.kind, record.place());
             }
         }
     }
     counted?;
-    let scale = SourceScale::for_source_bytes(bytes);
+    let scale = SourceScale::for_source_bytes(read.bytes + reader.bytes_beside());
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
-    if !strict && retained.bytes() > limit {
+    // Nobody holds the observations of a large source.
+    if !large && !strict && retained.bytes() > limit {
         room = room_within(limit, room, &mut project, |run| {
             let mut reader = reader.clone();
             for value in values.iter() {
@@ -373,12 +527,20 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
             Ok(())
         })?;
     }
-    let mut run = RecordRun::new(accounting, ambiguous, limit, room, project);
+    let latest = order.latest();
+    sink.start(scale, &latest);
+    let mut run = RecordRun::new(accounting, ambiguous, limit, room, sink, project);
+    if large {
+        run.large = Some((latest, Listing::default()));
+    }
     let mut records = 0;
     for value in values.into_values() {
         let record = reader.read(&value).map_err(read_error)?;
         // Its record holds what is projected of it.
         drop(value);
+        if run.sink.stops() {
+            return Err(STOPPED);
+        }
         if reader.follows_a_gap() {
             run.after_gap.insert(record.facts().source_sequence);
         }
@@ -387,19 +549,19 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     }
     match run.finish() {
         Ok(mut acquired) => {
-            if reader.ends_in_a_gap() {
-                acquired.quarantined.push(QuarantinedUnit {
-                    session_id: None,
-                    native_id: String::new(),
-                    source_sequence: records,
-                    code: MISSING_RECORDS,
-                    bound: None,
-                });
-            }
+            // The end of one that is cut off is missing anyway.
+            let end = match read.cut {
+                Some(Cut::Ceiling) => Some(SOURCE_CEILING),
+                Some(Cut::Interrupted) => Some(READ_INTERRUPTED),
+                _ => reader.ends_in_a_gap().then_some(MISSING_RECORDS),
+            };
+            let end = end.map(|code| unnamed_unit(records, code));
+            acquired.quarantined.extend(end);
+            acquired.cut = read.cut;
             Ok((acquired, scale))
         }
         // Nothing of the source is read, so what it is not comes first.
-        Err(AcquisitionError::CanonicalMapping { .. }) if no_objects => {
+        Err(AcquisitionError::CanonicalMapping { .. }) if read.no_objects => {
             Err(read_error(no_object(source)))
         }
         Err(error) => Err(error),
@@ -414,28 +576,48 @@ fn no_object(source: &Source) -> SourceReadError {
     }
 }
 
-/// The value of each line, null for one that does not decode, which no reader
-/// takes for a record, the number of bytes read, and whether a line is no
-/// object.
+/// The lines of a source.
+struct ReadValues {
+    /// The value of each, null for one that does not decode, which no reader takes
+    /// for a record.
+    values: HeldValues,
+    bytes: usize,
+    cut: Option<Cut>,
+    /// Whether a line is no object.
+    no_objects: bool,
+}
+
+/// Reads the source as long as `goes_on`.
 fn read_values(
     source: &Source,
     access: SourceAccess<'_>,
     reader: &mut impl RecordReader,
-) -> Result<(HeldValues, usize, bool), SourceReadError> {
+    mut goes_on: impl FnMut() -> bool,
+) -> Result<ReadValues, SourceReadError> {
     let mut values = HeldValues::default();
     let (mut objects, mut others) = (false, false);
-    let bytes = each_jsonl_value(source, access, reader.is_strict(), |value| {
+    let read = each_jsonl_value(source, access, reader.is_strict(), |value| {
         let mut value = value.unwrap_or_default();
         objects |= value.is_object();
         others |= !value.is_object();
         reader.observe(&mut value);
         values.push(&value);
+        goes_on()
     })?;
-    if others && !objects {
+    if others && !objects && read.cut != Some(Cut::Stopped) {
         // Then the source is of another form, not some of its lines damaged.
-        return Err(no_object(source));
+        return Err(if read.too_long {
+            limit_error()
+        } else {
+            no_object(source)
+        });
     }
-    Ok((values, bytes, others))
+    Ok(ReadValues {
+        values,
+        bytes: read.bytes,
+        cut: read.cut,
+        no_objects: others,
+    })
 }
 
 /// How much of its calls' values each record keeps, from `room` down, so that
@@ -452,11 +634,13 @@ where
     P: FnMut(&[R], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 {
     while room != Room::of(0) {
+        let mut nothing = Vec::new();
         let mut run = RecordRun::new(
             AccountingBuilder::default(),
-            BTreeSet::new(),
+            AmbiguousSessions::default(),
             usize::MAX,
             room,
+            &mut nothing,
             &mut *project,
         );
         run.sizes = Some(Vec::new());
@@ -483,6 +667,7 @@ pub(super) fn acquire_native_records<R: NativeRecord + Clone>(
     limit: usize,
     bound: usize,
     mut room: Room,
+    sink: &mut dyn ObservationSink,
     mut project: impl FnMut(&[R], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<AcquiredRecords, AcquisitionError> {
     let mut accounting = AccountingBuilder::default();
@@ -492,7 +677,7 @@ pub(super) fn acquire_native_records<R: NativeRecord + Clone>(
     }
     let ambiguous = sessions.ambiguous();
     for record in &records {
-        count(&mut accounting, record, &ambiguous)?;
+        count(&mut accounting, record, &ambiguous, true)?;
     }
     if bound > limit {
         room = room_within(limit, room, &mut project, |run| {
@@ -500,48 +685,32 @@ pub(super) fn acquire_native_records<R: NativeRecord + Clone>(
             records.try_for_each(|record| run.record(record))
         })?;
     }
-    let mut run = RecordRun::new(accounting, ambiguous, limit, room, project);
+    let mut run = RecordRun::new(accounting, ambiguous, limit, room, sink, project);
     for record in records {
         run.record(record)?;
     }
     run.finish()
 }
 
-/// The distinct session IDs of a source's records.
-#[derive(Default)]
-struct Sessions(BTreeSet<String>, Option<String>);
-
-impl Sessions {
-    fn add(&mut self, id: Option<&str>) {
-        // Records of one session mostly follow each other.
-        if let Some(id) = id
-            && self.1.as_deref() != Some(id)
-        {
-            if !self.0.contains(id) {
-                self.0.insert(id.to_owned());
-            }
-            self.1 = Some(id.to_owned());
-        }
-    }
-
-    fn ambiguous(self) -> BTreeSet<String> {
-        ambiguous_sessions(self.0.iter().map(|id| Some(&**id)))
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-/// Counts a record, outside session scope if its session is `ambiguous`.
+/// Counts a record, outside session scope if its session is `ambiguous`, or if it
+/// states two and the source is not `strict`.
 fn count(
     accounting: &mut AccountingBuilder,
     record: &impl NativeRecord,
-    ambiguous: &BTreeSet<String>,
+    ambiguous: &AmbiguousSessions,
+    strict: bool,
 ) -> Result<(), AcquisitionError> {
     let facts = record.facts();
+    let unstated = Ok(SessionMetadata::default());
+    let is_contained =
+        !strict && *facts.attestation == Err(AcquisitionError::ConflictingSessionOwnership);
     accounting.record(
-        facts.session_id.filter(|id| !ambiguous.contains(*id)),
-        facts.attestation,
+        facts.session_id.filter(|id| !ambiguous.contains(id)),
+        if is_contained {
+            &unstated
+        } else {
+            facts.attestation
+        },
         if facts.returned {
             &[RecordKind::ToolCall, RecordKind::ToolResult]
         } else {
@@ -560,22 +729,27 @@ fn id_hash(observation: &CanonicalObservationV2) -> Option<u128> {
 }
 
 /// Projects and accounts counted records given in source order.
-struct RecordRun<R, P> {
+struct RecordRun<'s, R, P> {
     project: P,
     accounting: AccountingBuilder,
-    ambiguous: BTreeSet<String>,
+    ambiguous: AmbiguousSessions,
     /// The retained bytes that observations may still take.
     remaining: usize,
     /// What each record has room for.
     room: Room,
     /// The retained bytes of each record, of a run that keeps nothing else.
     sizes: Option<Vec<usize>>,
-    observations: Vec<CanonicalObservationV2>,
+    sink: &'s mut dyn ObservationSink,
     quarantined: Vec<QuarantinedUnit>,
     bounded: Vec<BoundedUnit>,
     injected: InjectedTexts,
     /// The open run of adjacent records that are projected together.
     run: Vec<R>,
+    /// Of a large source, whose observations nobody holds, the sessions that are
+    /// evaluated and how much is listed.
+    large: Option<(LatestSessions, Listing)>,
+    /// The first failure to tell whose a record is.
+    unowned: Option<AcquisitionError>,
     /// The first failure to account a projected record. The records after it
     /// are still projected, because a failure to project wins over it.
     unaccounted: Option<AcquisitionError>,
@@ -589,16 +763,17 @@ struct RecordRun<R, P> {
     after_gap: BTreeSet<u64>,
 }
 
-impl<R, P> RecordRun<R, P>
+impl<'s, R, P> RecordRun<'s, R, P>
 where
     R: NativeRecord,
     P: FnMut(&[R], SourceRoom) -> Result<RecordProjection, CanonicalError>,
 {
     fn new(
         accounting: AccountingBuilder,
-        ambiguous: BTreeSet<String>,
+        ambiguous: AmbiguousSessions,
         limit: usize,
         room: Room,
+        sink: &'s mut dyn ObservationSink,
         project: P,
     ) -> Self {
         Self {
@@ -608,11 +783,13 @@ where
             remaining: limit,
             room,
             sizes: None,
-            observations: Vec::new(),
+            sink,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             injected: InjectedTexts::new(),
             run: Vec::new(),
+            large: None,
+            unowned: None,
             unaccounted: None,
             unreadable: None,
             readable: false,
@@ -622,9 +799,15 @@ where
     }
 
     fn record(&mut self, record: R) -> Result<(), AcquisitionError> {
-        if let Some(label) = record.injected() {
+        if let Some(label) = record.injected().filter(|_| self.large.is_none()) {
             let sequence = record.facts().source_sequence;
             self.injected.insert(sequence, label);
+        }
+        let unowned = record.facts().attestation.as_ref().err().copied();
+        if let Some(error) = unowned {
+            self.close_run()?;
+            self.leave_out(record, error);
+            return Ok(());
         }
         if record.joins_run() {
             if self.run.last().is_some_and(|last| last.parts_from(&record)) {
@@ -645,8 +828,34 @@ where
         self.project_records(run)
     }
 
+    /// Lists a record that states two sessions, and evaluates it under neither.
+    fn leave_out(&mut self, record: R, error: AcquisitionError) {
+        self.unowned.get_or_insert(error);
+        if self.sizes.is_some() {
+            return;
+        }
+        let left_out = QuarantinedRecord {
+            source_sequence: record.facts().source_sequence,
+            code: CONFLICTING_SESSION_IDS,
+            bound: None,
+            partial: false,
+        };
+        let projection = RecordProjection {
+            observations: Vec::new(),
+            quarantined: vec![left_out],
+            bounded: Vec::new(),
+            contained: None,
+        };
+        self.account_projected(&[record], projection);
+    }
+
     fn project_records(&mut self, mut records: Vec<R>) -> Result<(), AcquisitionError> {
-        let room = SourceRoom::settled(self.remaining, self.room);
+        let room = if self.large.is_some() && !self.sink.holds_unlisted_text() {
+            Room::first(false)
+        } else {
+            self.room
+        };
+        let room = SourceRoom::settled(self.remaining, room);
         let mut projection = (self.project)(&records, room).map_err(map_canonical_error)?;
         if let Some(sizes) = &mut self.sizes {
             let sequence =
@@ -674,18 +883,24 @@ where
         if self.unreadable.is_none() {
             self.unreadable = projection.contained.take();
         }
-        let retained = retained_bytes(&projection.observations);
         // Projection holds its observations to the limit it is given.
-        self.remaining = self.remaining.saturating_sub(retained);
+        if self.large.is_none() {
+            let retained = retained_bytes(&projection.observations);
+            self.remaining = self.remaining.saturating_sub(retained);
+        }
+        self.account_projected(&records, projection);
+        Ok(())
+    }
+
+    fn account_projected(&mut self, records: &[R], projection: RecordProjection) {
         if self.unaccounted.is_none()
-            && let Err(error) = self.account(&records, projection)
+            && let Err(error) = self.account(records, projection)
         {
             self.unaccounted = Some(error);
-            self.observations = Vec::new();
+            self.sink.discard();
             self.quarantined = Vec::new();
             self.bounded = Vec::new();
         }
-        Ok(())
     }
 
     fn is_new(&self, observation: &CanonicalObservationV2) -> bool {
@@ -723,6 +938,11 @@ where
         }
         for record in records {
             let facts = record.facts();
+            if let (Some((latest, _)), Some(id), Ok(metadata)) =
+                (&self.large, facts.session_id, facts.attestation)
+            {
+                self.accounting.describe(id, metadata, || latest.names(id));
+            }
             if self.after_gap.remove(&facts.source_sequence) {
                 self.quarantined.push(QuarantinedUnit {
                     session_id: facts.session_id.map(str::to_owned),
@@ -754,18 +974,25 @@ where
                 texts: facts.texts,
                 replaced: replaced.is_some() || partial.is_some(),
             };
-            if account_unit(
+            let accounted = account_unit(
                 &mut self.accounting,
                 &mut excluded,
                 &mut self.quarantined,
                 unit,
-            )? {
-                self.bounded
-                    .extend(replaced.into_iter().flatten().map(|replaced| {
-                        let (session_id, native_id) =
-                            record.bounded_coordinates(&projection.observations);
-                        BoundedUnit::new(session_id, native_id, replaced.clone())
-                    }));
+            )?;
+            if accounted {
+                match &mut self.large {
+                    Some((_, listing)) if self.bounded.len() >= MAX_LISTED_RECORDS => {
+                        listing.unlisted_bounded += usize::from(replaced.is_some());
+                    }
+                    _ => self
+                        .bounded
+                        .extend(replaced.into_iter().flatten().map(|replaced| {
+                            let (session_id, native_id) =
+                                record.bounded_coordinates(&projection.observations);
+                            BoundedUnit::new(session_id, native_id, replaced.clone())
+                        })),
+                }
                 self.quarantined
                     .extend(partial.or(contained).map(|(code, bound)| QuarantinedUnit {
                         session_id: facts.session_id.map(str::to_owned),
@@ -776,34 +1003,45 @@ where
                     }));
             }
         }
+        if let Some((_, listing)) = &mut self.large {
+            listing.limit(&mut self.quarantined);
+        }
         // A record that accounting refused leaves its observations out, but
         // they were part of the retained budget.
-        self.observations
-            .extend(projection.observations.into_iter().filter(|observation| {
-                observation
-                    .source()
-                    .source_sequence()
-                    .is_none_or(|sequence| !excluded.contains_key(&sequence))
-            }));
+        let mut observations = projection.observations;
+        observations.retain(|observation| {
+            observation
+                .source()
+                .source_sequence()
+                .is_none_or(|sequence| !excluded.contains_key(&sequence))
+        });
+        if !observations.is_empty() {
+            self.sink.take(observations);
+        }
         Ok(())
     }
 
     fn finish(mut self) -> Result<AcquiredRecords, AcquisitionError> {
         self.close_run()?;
         if !self.readable
-            && let Some(error) = self.unreadable
+            && let Some(error) = self.unreadable.map(map_canonical_error).or(self.unowned)
         {
-            return Err(map_canonical_error(error));
+            return Err(error);
         }
         if let Some(error) = self.unaccounted {
             return Err(error);
         }
+        let listing = self.large.map(|(_, listing)| listing).unwrap_or_default();
+        let unlisted = listing.unlisted.into_iter();
+        self.quarantined
+            .extend(unlisted.map(|(code, count)| unnamed_unit(count, code)));
         Ok(AcquiredRecords {
-            observations: self.observations,
             accounting: self.accounting,
             quarantined: self.quarantined,
             bounded: self.bounded,
+            unlisted_bounded: listing.unlisted_bounded,
             injected: self.injected,
+            cut: None,
         })
     }
 }
@@ -886,10 +1124,11 @@ pub(crate) fn read_native_records<T: RecordReader>(
     source: &Source,
     mut reader: T,
 ) -> Result<Vec<T::Record>, SourceReadError> {
-    let (values, bytes, _) = read_values(source, SourceAccess::ByName, &mut reader)?;
-    for value in values.iter() {
+    let read = read_values(source, SourceAccess::ByName, &mut reader, || true)?;
+    for value in read.values.iter() {
         reader.read(&value)?;
     }
-    reader.rewind(bytes)?;
-    values.iter().map(|value| reader.read(&value)).collect()
+    reader.rewind(read.bytes)?;
+    let values = read.values.iter();
+    values.map(|value| reader.read(&value)).collect()
 }

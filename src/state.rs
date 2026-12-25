@@ -28,7 +28,9 @@ use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::{BoundedUnit, QuarantinedUnit, is_unusable_session};
+use telltale_sources::acquisition::{
+    BoundedUnit, MISSING_END_CODES, QuarantinedUnit, is_unusable_session,
+};
 
 mod reported;
 
@@ -42,14 +44,18 @@ const OLDER_STATE: &str = "scanner state may use an older format or be invalid a
 /// because a store that is read in windows does not show all of them each time.
 pub(crate) const DAMAGE_FIELD: &str = "damage";
 pub(crate) const DAMAGED_UNITS_FIELD: &str = "damaged_units";
+/// The evidence of such an event that says why the end of the source is missing. It
+/// does not identify the event either ([`ScanState::should_emit_unevaluated`]).
+pub(crate) const MISSING_END_FIELD: &str = "reason";
 /// The evidence of a failed source's event that counts what it holds. It does not
 /// identify the event ([`ScanState::should_emit_failure`]).
 pub(crate) const UNREAD_FIELD: &str = "unread_records";
 
 /// What a source's `canonical_units_quarantined` event says about the units it
 /// had no evaluation work left for, and what decides whether that is news. The
-/// same of the units that are damaged, and of its `canonical_values_bounded` event
-/// and the units that were evaluated with values replaced ([`Self::bounded`]).
+/// same of the units that are damaged, of a missing end, and of its
+/// `canonical_values_bounded` event and the units that were evaluated with values
+/// replaced ([`Self::bounded`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unevaluated {
     /// The sessions of those units; `None` for units without one.
@@ -78,27 +84,28 @@ impl Unevaluated {
     /// Damaged units without a name that are told apart by their number.
     const MAX_UNNAMED: u64 = 1 << 20;
 
-    /// `None` when every quarantined unit was left out for itself and none is
-    /// damaged.
+    /// `None` when every quarantined unit was left out for itself, none is damaged
+    /// and the end of the source is not missing. `unlisted` is how many more
+    /// unevaluated units there are.
     pub(crate) fn of(
         quarantined: &[(String, QuarantinedUnit)],
         sessions_left_out: &SessionsLeftOut,
         identity: &UnitIdentity<'_>,
+        unlisted: usize,
     ) -> Option<Self> {
         let mut unevaluated = Self {
             sessions_left_out: sessions_left_out.clone(),
+            units: unlisted,
             ..Self::default()
         };
-        let unnamed = UnitIdentity {
-            salt: identity.salt.clone(),
-            positions: None,
-        };
+        let unlisted = u64::try_from(unlisted).unwrap_or(u64::MAX);
+        let seen = &mut unevaluated.seen;
+        identity.add_unnamed(seen, EVALUATION_CAPACITY_EXCEEDED, unlisted);
+        let mut end_is_missing = false;
         for (_, unit) in quarantined {
+            end_is_missing |= MISSING_END_CODES.contains(&unit.code);
             if let Some(units) = unit.stands_for().filter(|_| unit.is_damage()) {
-                for number in 0..units.min(Self::MAX_UNNAMED) {
-                    let hash = unnamed.of(None, unit.code, number);
-                    unevaluated.damaged.insert(hash);
-                }
+                identity.add_unnamed(&mut unevaluated.damaged, unit.code, units);
             } else if unit.is_damage() {
                 let session = unit.session_id.as_deref();
                 let hash = identity.of(session, &unit.native_id, unit.source_sequence);
@@ -121,14 +128,17 @@ impl Unevaluated {
                 unevaluated.others = true;
             }
         }
-        let any = unevaluated.units > 0 || unevaluated.damaged != DistinctUnits::default();
+        let is_damaged = unevaluated.damaged != DistinctUnits::default();
+        let any = unevaluated.units > 0 || is_damaged || end_is_missing;
         any.then_some(unevaluated)
     }
 
-    /// The units evaluated with values replaced; `None` without any.
+    /// The units evaluated with values replaced; `None` without any. `unlisted` is
+    /// how many more there are.
     pub(crate) fn bounded(
         units: &[(String, BoundedUnit)],
         identity: &UnitIdentity<'_>,
+        unlisted: usize,
     ) -> Option<Self> {
         // A unit is listed for each field and bound.
         let units = units
@@ -139,8 +149,10 @@ impl Unevaluated {
         for (session, native_id, sequence) in &units {
             seen.insert(identity.of(session.as_deref(), native_id, *sequence));
         }
+        let more = u64::try_from(unlisted).unwrap_or(u64::MAX);
+        identity.add_unnamed(&mut seen, VALUES_BOUNDED, more);
         (!units.is_empty()).then(|| Self {
-            units: units.len(),
+            units: units.len() + unlisted,
             seen,
             sessions: units.into_iter().map(|(id, ..)| id.clone()).collect(),
             ..Self::default()
@@ -168,7 +180,8 @@ impl Unevaluated {
         bounded
     }
 
-    /// Adds the counts to `event` when it is the source's quarantine event.
+    /// Adds the counts of unevaluated units, if there are any, to `event` when it is
+    /// the source's quarantine event.
     pub(crate) fn describe(&self, event: &mut Event) -> bool {
         let quarantine = event.event_type == "scanner_error"
             && event.evidence.iter().any(|evidence| {
@@ -222,6 +235,17 @@ impl UnitIdentity<'_> {
         hasher.update(position.unwrap_or(sequence).to_be_bytes());
         let digest = hasher.finalize();
         u64::from_be_bytes(std::array::from_fn(|at| digest[at]))
+    }
+
+    /// Adds `count` units of which only the `kind` is known, told apart by number.
+    fn add_unnamed(&self, units: &mut DistinctUnits, kind: &str, count: u64) {
+        let unnamed = UnitIdentity {
+            salt: self.salt.clone(),
+            positions: None,
+        };
+        for number in 0..count.min(Unevaluated::MAX_UNNAMED) {
+            units.insert(unnamed.of(None, kind, number));
+        }
     }
 }
 
@@ -439,14 +463,8 @@ impl ScanState {
             let said = reported::Said::of(event, &source_fingerprint, matches);
             let known = self.was_reported(&said);
             if known {
-                let posture = detection_emission_fingerprint(
-                    event,
-                    &source_fingerprint,
-                    routine_evidence_rules,
-                );
-                let (_, classified) =
-                    posture_prefixes(&source_fingerprint, event, "detection_emission");
-                self.record_held_back(&format!("{classified}{posture}"));
+                let content = detection_content(event, &source_fingerprint, routine_evidence_rules);
+                self.record_held_back(&content);
             } else {
                 self.record_reported(&said);
             }
@@ -528,6 +546,18 @@ impl ScanState {
             self.seen_detection_fingerprints.remove(&mark);
             self.forget_units(&format!("failure:{}", &mark[prefix.len()..]));
         }
+    }
+
+    /// Whether a detection that is not to be emitted is one that was held back, in
+    /// this scan or before. It is news once a delivery is given up.
+    pub(crate) fn is_held_back(
+        &self,
+        source_fingerprint: &str,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+    ) -> bool {
+        let content = detection_content(event, source_fingerprint, routine_evidence_rules);
+        self.was_held_back(&content)
     }
 
     /// Whether no detection of the same content was seen.
@@ -672,8 +702,9 @@ impl ScanState {
     /// Whether the units a source had no evaluation work left for, or that were
     /// evaluated with values replaced, are news ([`Self::units_are_news`]).
     /// Sessions left out whole are news when no scan before has read all of them.
-    /// Damaged units are news as [`Self::is_new_damage`] says, and others the
-    /// event stands for once, as before.
+    /// Damaged units are news as [`Self::is_new_damage`] says. That the end of the
+    /// source is missing is news once for each reason, and so are, together, other
+    /// units the event stands for.
     pub(crate) fn should_emit_unevaluated(
         &mut self,
         source_fingerprint: String,
@@ -681,13 +712,21 @@ impl ScanState {
         unevaluated: &Unevaluated,
     ) -> bool {
         let mut uncounted = event.clone();
-        uncounted
-            .evidence
-            .retain(|evidence| !Unevaluated::FIELDS.contains(&evidence.field.as_str()));
+        uncounted.evidence.retain(|evidence| {
+            let field = evidence.field.as_str();
+            !Unevaluated::FIELDS.contains(&field) && field != MISSING_END_FIELD
+        });
         let notice = detection_fingerprint(&uncounted, &source_fingerprint);
         let mut news = self.is_new_damage(event, &notice, unevaluated);
         news |= self.units_are_news(&notice, &unevaluated.sessions, &unevaluated.seen);
         let seen = &mut self.seen_detection_fingerprints;
+        for evidence in &event.evidence {
+            if evidence.field == MISSING_END_FIELD {
+                let reason = &evidence.redacted_value;
+                let key = format!("telltale:missing_end_v1\0{notice}\0{reason}");
+                news |= seen.insert(hex::encode(Sha256::digest(key)));
+            }
+        }
         if unevaluated.sessions_left_out.count() > 0 {
             // One key, for how far the source was read by the last such scan.
             let read = format!("telltale:unevaluated_sessions_read_v1:{notice}:");
@@ -1669,7 +1708,7 @@ fn source_instance_id(source: &Source) -> String {
 
 /// Source fingerprints sampled for one scan, so every use of a source in that
 /// scan (baseline accounting and each candidate event) shares one content read
-/// instead of rehashing up to 128 MiB per use.
+/// instead of rehashing up to 1 GiB per use.
 ///
 /// The sample is an independent post-acquisition read, not a digest of the
 /// bytes acquisition parsed. Under a concurrent append or replacement, the
@@ -1737,15 +1776,24 @@ fn sqlite_source_fingerprint(source: &Source) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// The path and complete content digest, or `None` when the source is not a
-/// readable regular file within the bound through end of file.
+/// The path and content digest, or `None` when the source is not a readable
+/// regular file within the bound acquisition reads through end of file. Of a
+/// larger source that is still read in part, the digest covers that part.
 fn content_source_fingerprint(source: &Source) -> Option<String> {
     use std::io::Read;
-    const MAX_FINGERPRINT_BYTES: usize = 128 * 1024 * 1024;
+    use telltale_sources::acquisition::{
+        MAX_LARGE_SOURCE_BYTES, MAX_WHOLE_SOURCE_BYTES, reads_large_sources,
+    };
+    let in_part = reads_large_sources(source);
+    let most = if in_part {
+        MAX_LARGE_SOURCE_BYTES
+    } else {
+        MAX_WHOLE_SOURCE_BYTES
+    };
     // Acquisition owns validity and progress. Fingerprinting must not reread a
     // rejected source into an unbounded allocation (including scanner errors).
     let (mut file, length) = crate::file_lock::open_regular_input(&source.path).ok()?;
-    if length > MAX_FINGERPRINT_BYTES as u64 {
+    if length > most as u64 && !in_part {
         return None;
     }
     let mut hasher = source_path_hasher(source);
@@ -1755,10 +1803,11 @@ fn content_source_fingerprint(source: &Source) -> Option<String> {
         match file.read(&mut buffer) {
             Ok(0) => return Some(hex::encode(hasher.finalize())),
             Ok(count) => {
-                total += count;
-                if total > MAX_FINGERPRINT_BYTES {
-                    return None;
+                let count = count.min(most - total);
+                if count == 0 {
+                    return in_part.then(|| hex::encode(hasher.finalize()));
                 }
+                total += count;
                 hasher.update(&buffer[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -1904,6 +1953,17 @@ fn detection_matches_fingerprint(
         }
     }
     any.then(|| hex::encode(hasher.finalize()))
+}
+
+/// The fingerprint under which a detection's content is known.
+fn detection_content(
+    event: &Event,
+    source_fingerprint: &str,
+    routine_evidence_rules: &BTreeSet<String>,
+) -> String {
+    let posture = detection_emission_fingerprint(event, source_fingerprint, routine_evidence_rules);
+    let (_, classified) = posture_prefixes(source_fingerprint, event, "detection_emission");
+    format!("{classified}{posture}")
 }
 
 /// The key prefix of a posture's emissions, without and with the event's
