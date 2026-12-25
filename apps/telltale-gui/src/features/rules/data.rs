@@ -411,10 +411,7 @@ fn own_settings(
         return Ok(None);
     }
     let failed = |error: std::io::Error| format!("The rules could not be copied: {error}");
-    let stage = tempfile::Builder::new()
-        .prefix("telltale-gui-")
-        .tempdir()
-        .map_err(failed)?;
+    let stage = config::stage().map_err(failed)?;
     let roots = [stage.path().join("system"), stage.path().join("user")];
     for root in &roots {
         fs::create_dir(root).map_err(failed)?;

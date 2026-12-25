@@ -27,6 +27,10 @@ const ALLOWLISTS: &str = "allowlists.d";
 /// for the lock meanwhile.
 const ANSWER: Duration = Duration::from_secs(60);
 
+/// How the name of a copy of the configuration starts.
+const STAGE: &str = "telltale-gui-stage-";
+const STAGE_AGE: Duration = Duration::from_secs(60 * 60);
+
 /// Held by the app while it changes files, so that another one waits.
 const LOCK: &str = ".telltale-gui.lock";
 
@@ -441,6 +445,25 @@ fn validate(
     }
 }
 
+/// A folder for a copy of the configuration, deleted when dropped.
+pub fn stage() -> io::Result<TempDir> {
+    tempfile::Builder::new().prefix(STAGE).tempdir()
+}
+
+/// Deletes the copies that an app which was killed left in `folder`.
+pub fn sweep(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(STAGE)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        // Another running app may be using a recent one.
+        let age = entry.metadata().and_then(|folder| folder.modified());
+        let old = age.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STAGE_AGE));
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// A private copy of the user's configuration, deleted when dropped.
 struct Stage {
     root: TempDir,
@@ -454,10 +477,7 @@ impl Stage {
     /// not have, so they are left out unless one of them changes.
     fn copy(environment: &Environment, changed: Option<(&str, &str)>) -> Result<Self, String> {
         let stage = Self {
-            root: tempfile::Builder::new()
-                .prefix("telltale-gui-")
-                .tempdir()
-                .map_err(describe)?,
+            root: stage().map_err(describe)?,
             outputs: changed.is_none_or(|(folder, _)| folder == OUTPUTS),
             hooks: changed.is_none_or(|(folder, _)| folder != OUTPUTS && folder != ALLOWLISTS),
         };
@@ -971,6 +991,27 @@ mod tests {
         });
         assert!(result.unwrap_err().contains("just changed"));
         assert_eq!(read(&path).unwrap(), "theirs: 1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_old_copies_of_the_configuration_are_swept() {
+        let root = tempfile::tempdir().unwrap();
+        let make = |name: &str, hours: u64| {
+            let path = root.path().join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("a.yaml"), "x").unwrap();
+            let then = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+            fs::File::open(&path).unwrap().set_modified(then).unwrap();
+            path
+        };
+        let old = make("telltale-gui-stage-old", 2);
+        let kept = [make("telltale-gui-stage-new", 0), make("other", 2)];
+        let link = root.path().join("telltale-gui-stage-link");
+        std::os::unix::fs::symlink(&kept[1], &link).unwrap();
+        sweep(root.path());
+        assert!(!old.exists());
+        assert!(link.is_symlink() && kept.iter().all(|path| path.join("a.yaml").exists()));
     }
 
     #[test]

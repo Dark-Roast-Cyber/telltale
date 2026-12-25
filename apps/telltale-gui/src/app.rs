@@ -16,6 +16,7 @@ use rune_kit::shell::{self, PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Switch, Toast, ToastRegion};
 
 use crate::cli::{Cancel, Catalog, Cli, Output};
+use crate::config;
 use crate::environment::Environment;
 use crate::events::{self, Batch, Events};
 use crate::features::{FEATURES, Feature, Group, Pages};
@@ -311,6 +312,7 @@ impl App {
             cancel.clone(),
         );
         self.following = Some(cancel);
+        self.spawn(|| config::sweep(&std::env::temp_dir()), |_, (), _| {});
         self.load_catalog();
         self.jobs.ui().send(|app, tx| app.refresh(tx));
     }
