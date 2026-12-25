@@ -735,6 +735,9 @@ pub fn run() {
             app
         })
         .app_id(APP_ID)
+        // A page that comes back just as it starts to fade out is scaled for a
+        // moment, and Rune stops a debug build that did not announce scaling.
+        .prewarm_effects(rune::PrewarmEffects::AFFINE)
         .color_scheme(scheme)
         .chrome(Chrome {
             full_size_content: true,
