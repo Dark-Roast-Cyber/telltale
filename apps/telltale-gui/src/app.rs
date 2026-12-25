@@ -182,6 +182,8 @@ impl App {
 
     fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
         let until = tx.clock() + NOTICE_SECONDS;
+        // It can quote a file name or another program's message.
+        let text = events::inert_line(&text);
         self.notice = Some(Notice { text, error, until });
         tx.wake_at(until);
     }
@@ -636,13 +638,13 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
         .on_press(|app: &mut App| app.confirm = None)
         .build(k)
         .key("confirm-cancel");
-    Dialog::alert("confirm", confirm.title.clone())
+    Dialog::alert("confirm", events::inert_line(&confirm.title))
         .open(true)
         .width(400.0)
         .fit()
         .body_padded(true)
         .child(
-            text(confirm.body.clone())
+            text(events::inert(&confirm.body, 1000))
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .wrap(),

@@ -220,6 +220,31 @@ pub fn ends_soon(child: &mut Child) -> bool {
     false
 }
 
+/// `text` as one word of a POSIX shell or PowerShell.
+pub fn quote(text: &str, powershell: bool) -> String {
+    let plain = |c: char| {
+        c.is_ascii_alphanumeric()
+            || "-_./:=+".contains(c)
+            || (powershell && c == '\\')
+            || (!powershell && "@%,".contains(c))
+    };
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else if powershell {
+        // PowerShell also ends a string at the curly single quotes.
+        let doubled: String = text
+            .chars()
+            .flat_map(|c| {
+                let twice = matches!(c, '\'' | '‘' | '’' | '‚' | '‛');
+                std::iter::repeat_n(c, if twice { 2 } else { 1 })
+            })
+            .collect();
+        format!("'{doubled}'")
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
 #[cfg(windows)]
 fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
