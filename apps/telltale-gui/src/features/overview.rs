@@ -153,15 +153,22 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
                 .child(counts(k, &tally, window))
                 .child(chart(k, &tally, window)),
         );
+    // What the headline counts, when it counts anything.
+    let urgent = tally.urgent() > 0;
     let recent: Vec<_> = app
         .events
         .findings()
-        .filter(|finding| !finding.suppressed)
+        .filter(|finding| !finding.suppressed && (!urgent || finding.is_urgent()))
         .take(RECENT)
         .map(|finding| recent(app, k, finding))
         .collect();
     if !recent.is_empty() {
-        content = content.child(ui::section(k, "Recent findings", recent));
+        let title = if urgent {
+            "Needs attention"
+        } else {
+            "Recent findings"
+        };
+        content = content.child(ui::section(k, title, recent));
     }
     if let Some(health) = &app.events.health {
         content = content.child(coverage(k, health));
