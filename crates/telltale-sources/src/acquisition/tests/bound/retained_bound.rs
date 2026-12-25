@@ -33,8 +33,13 @@ fn retained_bound(source: &Source, lines: &[Value]) -> usize {
 
 /// The records of every upstream format case that is read record by record,
 /// and of the generic tool calls, with the client and source ID of each source.
-fn format_sources() -> Vec<(ClientId, String, Vec<Value>)> {
+/// `None` in the published crate, which holds no format cases.
+fn format_sources() -> Option<Vec<(ClientId, String, Vec<Value>)>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // In the repository a missing case fails the test.
+    if !root.join("crates/telltale-sources/Cargo.toml").is_file() {
+        return None;
+    }
     let lines_of = |input: &Value| match &input["fixture"] {
         Value::String(fixture) if fixture.ends_with(".jsonl") => {
             let text = std::fs::read_to_string(root.join(fixture)).unwrap();
@@ -95,7 +100,7 @@ fn format_sources() -> Vec<(ClientId, String, Vec<Value>)> {
             (client, source_id.to_owned(), lines.collect())
         }));
     }
-    sources
+    Some(sources)
 }
 
 /// The pointers of every value in `value`.
@@ -162,10 +167,13 @@ fn grown(value: &Value) -> Vec<Value> {
 /// whatever its records hold.
 #[test]
 fn no_format_retains_more_than_the_bound() {
+    let Some(sources) = format_sources() else {
+        return;
+    };
     let directory = tempfile::tempdir().unwrap();
     let mut worst = BTreeMap::<ClientId, (f64, String)>::new();
     let mut read = BTreeMap::<ClientId, usize>::new();
-    for (client, source_id, lines) in format_sources() {
+    for (client, source_id, lines) in sources {
         let source = Source {
             client,
             source_id,
@@ -308,7 +316,9 @@ fn a_source_over_its_budget_loses_values_and_no_record() {
 fn an_openclaw_store_retains_no_more_than_the_bound() {
     use crate::sources::openclaw::sqlite::{extract_openclaw_sqlite_records, fixture};
 
-    let sources = format_sources();
+    let Some(sources) = format_sources() else {
+        return;
+    };
     let entries = sources
         .iter()
         .filter(|(client, ..)| *client == ClientId::Pi);
