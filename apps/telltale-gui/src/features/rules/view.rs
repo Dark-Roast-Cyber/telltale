@@ -440,7 +440,7 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .on_select_tx(tools::check),
         )
         .item(
-            MenuItem::new("Test a file…")
+            MenuItem::new("Test a Codex session…")
                 .key("rules-test")
                 .on_select_tx(|_: &mut App, tx| tools::test_file(tx)),
         )
