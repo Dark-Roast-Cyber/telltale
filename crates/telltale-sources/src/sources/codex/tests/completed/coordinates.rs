@@ -152,10 +152,14 @@ fn completed_items_of_a_wrong_shape_or_owner_cost_no_other_record() {
             };
             assert_eq!(batch.observations.len() - 1, of_item, "{bad}");
         }
-        // It would say whose the records after it are.
+        // Metadata that cannot be used says whose the records after it are only
+        // where no record before it does.
         let mut inherited = meta();
         inherited["payload"]["subagent_history_start_ordinal"] = json!(10);
-        assert!(acquire(source, &[meta(), good.clone(), inherited]).is_err());
+        assert!(acquire(source, &[inherited.clone(), good.clone()]).is_err());
+        let batch = acquire(source, &[meta(), good.clone(), inherited]).unwrap();
+        assert_eq!(damage(&batch), [(2, UNREADABLE_RECORD)]);
+        assert_eq!(batch.observations.len(), 1);
         for bad in damaged_ids {
             let batch = acquire(source, &[meta(), good.clone(), bad]).unwrap();
             assert_eq!(damage(&batch), [(2, UNUSABLE_RECORD_ID)]);

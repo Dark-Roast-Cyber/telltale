@@ -39,11 +39,8 @@ fn forked_thread_ordinals_continue_from_the_parent_history_base() {
                 vec![meta(json!({ "history_base": history_base })), user("x")],
             ));
         }
-        // A base needs native ordinals, and only the first record may carry it.
-        let mut unnumbered = vec![meta(base.clone()), user("x")];
-        invalid.push(unnumbered.clone());
-        unnumbered.insert(0, meta(json!({})));
-        invalid.push(numbered(0, unnumbered));
+        // A base needs native ordinals.
+        invalid.push(vec![meta(base.clone()), user("x")]);
         // Inherited subagent history is still unsupported.
         invalid.push(numbered(
             40,
@@ -244,15 +241,161 @@ fn malformed_or_unsupported_subagent_history_boundaries_fail_the_source() {
         invalid.push(legacy.clone());
         legacy[0]["payload"]["history_mode"] = json!("legacy");
         invalid.push(legacy);
-        // Only the child's first metadata may carry the boundary.
-        let mut own = child_history();
-        own.push(json!({"type":"session_meta","payload":{"id":"thread-child","subagent_history_start_ordinal":1}}));
-        invalid.push(subagent_rollout(json!(start), inherited.clone(), own));
         for values in invalid {
             let error = acquire(source, &values)
                 .err()
                 .unwrap_or_else(|| panic!("must fail: {}", values[0]["payload"]));
             assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+        }
+    });
+}
+
+/// What a rollout gives, read whole and as a large one, which is the same.
+fn read(source: &Source, values: &[Value]) -> Result<AcquisitionBatch, AcquisitionError> {
+    use crate::acquisition::{LargeSourceBytes, acquire_large_source};
+    let whole = acquire(source, values);
+    let mut observations = Vec::new();
+    let options = AcquisitionOptions::new(ObservedAt::new("2026-10-14T12:00:00Z").unwrap());
+    // A large file is opened by its canonical path.
+    let mut resolved = source.clone();
+    resolved.path = source.path.canonicalize().unwrap();
+    let most = LargeSourceBytes::default();
+    let large = acquire_large_source(&resolved, options, most, &mut observations);
+    match (&whole, large) {
+        (Ok(whole), Ok(large)) => {
+            assert_eq!(
+                format!("{:?}", whole.observations),
+                format!("{observations:?}")
+            );
+            assert_eq!(whole.quarantined, large.batch.quarantined);
+            assert_eq!(whole.accounting, large.batch.accounting);
+        }
+        (whole, large) => assert_eq!(whole.as_ref().err().copied(), large.err()),
+    }
+    whole
+}
+
+/// Later metadata that cannot be used, by what is wrong with it.
+fn unusable_metadata(thread: &str) -> Vec<Value> {
+    let base =
+        json!({"thread_id":"thread-parent","end_ordinal_exclusive":40,"end_byte_offset":9000});
+    [
+        json!({ "history_base": base }),
+        json!({"history_base":"PRIVATE"}),
+        json!({"subagent_history_start_ordinal":1}),
+        json!({"subagent_history_start_ordinal":3}),
+        json!({"subagent_history_start_ordinal":"PRIVATE"}),
+        json!({"id":"","session_id":""}),
+    ]
+    .into_iter()
+    .map(|extra| {
+        let mut meta = meta(json!({"id":thread,"session_id":thread}));
+        let extra = extra.as_object().unwrap().clone();
+        meta["payload"].as_object_mut().unwrap().extend(extra);
+        meta
+    })
+    .collect()
+}
+
+/// It takes no record from the thread that the file names, whichever thread it
+/// names itself, and hides nothing after it. Where no thread is known yet it
+/// leaves open whose the others are.
+#[test]
+fn later_metadata_that_cannot_be_used_costs_only_itself() {
+    each(|source| {
+        let call = child_history().remove(2);
+        for unusable in ["thread-a", "thread-b"]
+            .into_iter()
+            .flat_map(unusable_metadata)
+        {
+            let values = vec![
+                meta(json!({})),
+                user("before"),
+                unusable.clone(),
+                call.clone(),
+            ];
+            for values in [numbered(0, values.clone()), values] {
+                let batch = read(source, &values).unwrap();
+                assert_eq!(damage(&batch), [(2, UNREADABLE_RECORD)], "{unusable}");
+                assert_eq!(batch.quarantined.len(), 1);
+                assert_eq!(batch.observations.len(), 2);
+                let known = [values[0].clone(), values[1].clone(), values[3].clone()];
+                let known = read(source, &known).unwrap();
+                for (found, known) in batch.observations.iter().zip(&known.observations) {
+                    assert_eq!(found.body(), known.body());
+                    assert_eq!(found.session_id().unwrap().value(), "thread-a");
+                }
+                assert_eq!(batch.accounting.sessions.len(), 1);
+                assert!(!private(&batch));
+            }
+            for first in [
+                Vec::new(),
+                vec![user("of no thread")],
+                vec![json!({"type":"session_meta","payload":{"id":5}})],
+            ] {
+                let values = [first, vec![unusable.clone(), call.clone()]].concat();
+                assert!(read(source, &values).is_err(), "{}", values[0]);
+            }
+        }
+    });
+}
+
+/// Neither it nor what follows it in the copied prefix is the child's, whatever
+/// ordinal it states, and all of the child's own history is, also after another one.
+#[test]
+fn unusable_metadata_moves_nothing_between_a_parent_and_its_child() {
+    each(|source| {
+        let start = 1 + parent_context().len();
+        let whole = subagent_rollout(json!(start), parent_context(), child_history());
+        let whole = read(source, &whole).unwrap();
+        let content = |batch: &AcquisitionBatch| {
+            let content = batch.observations.iter();
+            content
+                .map(|o| format!("{:?} {:?}", o.session_id(), o.body()))
+                .collect::<Vec<_>>()
+        };
+        for unusable in ["thread-root", "thread-child"]
+            .into_iter()
+            .flat_map(unusable_metadata)
+        {
+            for at in 1..=start {
+                let mut inherited = parent_context();
+                inherited.insert(at - 1, unusable.clone());
+                let values = subagent_rollout(json!(start + 1), inherited, child_history());
+                for ordinal in [
+                    json!(at),
+                    json!(null),
+                    json!("1"),
+                    json!(0),
+                    json!(start),
+                    json!(start + 1),
+                    json!(99),
+                ] {
+                    let mut values = values.clone();
+                    values[at]["ordinal"] = ordinal;
+                    let what = format!("{at} {}", values[at]);
+                    let batch = read(source, &values).expect(&what);
+                    assert_eq!(content(&batch), content(&whole), "{what}");
+                    let foreign = batch.quarantined.iter();
+                    let foreign = foreign.filter(|unit| unit.code == "foreign_thread_item");
+                    assert!(foreign.count() >= start - 1, "{what}");
+                    assert!(!private(&batch), "{what}");
+                }
+            }
+            // In the child's own history it is damage.
+            for at in 0..=child_history().len() {
+                let mut own = child_history();
+                own.insert(at, unusable.clone());
+                let values = subagent_rollout(json!(start), parent_context(), own);
+                let batch = read(source, &values).unwrap();
+                assert_eq!(content(&batch), content(&whole), "{at} {unusable}");
+                let place = (start + at) as u64;
+                let units = batch.quarantined.iter();
+                let units = units.filter(|unit| unit.code != "foreign_thread_item");
+                let units = units.map(|unit| (unit.source_sequence, unit.code));
+                assert_eq!(units.collect::<Vec<_>>(), [(place, UNREADABLE_RECORD)]);
+                assert!(!private(&batch));
+            }
         }
     });
 }

@@ -473,8 +473,10 @@ Codex adapter notes:
   file's final ordinal. A file may end exactly at its last copied record, and
   a boundary of 1 is an empty prefix, valid even when the file holds only its
   `session_meta`. A larger boundary means the copied prefix was not fully
-  written, and the whole source fails, as it does when the boundary appears on
-  any later record or together with `history_base`.
+  written, which is reported as `missing_records` at the end of the file. The
+  whole source fails when the boundary is no such number or stands together with
+  `history_base`. A later `session_meta` of the subagent's own history that states
+  either of the two is left out by itself as `unreadable_record`.
 - Bookkeeping records are skipped: `token_usage_record`, `compacted`,
   `turn_context`, `world_state`, lifecycle and reasoning `event_msg` payloads
   (including `thread_settings_applied` and `turn_aborted`),
@@ -614,10 +616,12 @@ Codex adapter notes:
   A call id, tool name or model value that cannot be one is left out of its
   record and reported the same way. So is an ordinal out of order: the record
   keeps its place in the file. The whole source still fails where nothing
-  certain says whose its records are: a first record or later `session_meta`
-  that cannot be read, a wrong ordinal in a copied prefix, and a first
-  `session_meta` that names two sessions when none after it names one. Any other
-  record that names two sessions is left out by itself
+  certain says whose its records are: a first record that cannot be read, a later
+  `session_meta` that cannot be read when none before it names a session, and a
+  first `session_meta` that names two sessions when none after it names one. Where
+  the session is known, a later `session_meta` that cannot be read is left out by
+  itself (`unreadable_record`), and the records after it stay in that session. Any
+  other record that names two sessions is left out by itself too
   (`conflicting_session_ids`).
 - Compressed rollouts are not read. With Codex's opt-in
   `local_thread_store_compression` feature (off by default), rollouts older

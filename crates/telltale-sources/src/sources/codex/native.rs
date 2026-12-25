@@ -278,17 +278,20 @@ impl CodexReader<'_> {
         let mut record = match self.own_record(value, position, &place) {
             Ok(record) => record,
             // The first record says how the others are read, and session
-            // metadata whose they are, unless it names no owner after one that does.
+            // metadata whose they are, unless a record before it does: then they
+            // stay that one's.
             Err(detail)
                 if position == 0
                     || value.get("type").and_then(Value::as_str) == Some("session_meta")
-                        && !(detail == COORDINATE_REQUIRED && self.has_owner()) =>
+                        && !self.has_owner() =>
             {
                 return Err(self.drift(detail));
             }
             Err(_) => self.left_out(place.sequence, UNREADABLE_RECORD),
         };
-        if self.unowned && record.effective_session_id.is_none() {
+        // One that is left out already keeps its own code.
+        let is_read = record.quarantine.is_none();
+        if self.unowned && is_read && record.effective_session_id.is_none() {
             record.attestation = Err(AcquisitionError::ConflictingSessionOwnership);
         }
         record.place = place.place;
@@ -654,8 +657,10 @@ impl CodexReader<'_> {
         };
 
         if session_metadata && value.get("type").and_then(Value::as_str) == Some("session_meta") {
-            *unowned = inherited_session_id.is_none() && native.attestation.is_err();
+            // Until a record names one session, it is open whose the others are.
+            *unowned |= inherited_session_id.is_none() && native.attestation.is_err();
             if let Some(session_id) = session_id {
+                *unowned = false;
                 *inherited_session_id = Some(session_id);
                 *inherited_root_id = root;
                 *paginated = public_meta.is_some_and(|p| {

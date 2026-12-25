@@ -621,8 +621,9 @@ fn a_session_over_512_mib_is_read_up_to_there() {
         temp.path().join("events.jsonl"),
         temp.path().join("state.json"),
     );
-    // The codes of what was not read, and how many detections, scanner errors and
-    // notices of the limit were written so far.
+    // The codes of what was not read, whether the scan warns that the end was not,
+    // and how many detections, scanner errors and notices of the limit were written
+    // so far.
     let scan = || {
         let output = source_failure_scan(&root, &log, &state)
             .arg("--fail-on-source-errors")
@@ -632,6 +633,9 @@ fn a_session_over_512_mib_is_read_up_to_there() {
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
         let units = summary["source_processing"]["quarantined_units"].as_array();
         let codes = units.unwrap().iter().map(|unit| unit["code"].clone());
+        let warnings = summary["diagnostic_warnings"].as_array().unwrap();
+        let mut warnings = warnings.iter().map(|warning| &warning["code"]);
+        let warned = warnings.any(|code| code == "large_source_incomplete");
         let events = log_events(&log);
         let of = |kind: &str| events.iter().filter(|e| e["event_type"] == kind).count();
         let limits = events.iter().filter(|event| {
@@ -639,12 +643,12 @@ fn a_session_over_512_mib_is_read_up_to_there() {
             evidence.any(|item| item["redacted_value"] == "source_ceiling_exceeded")
         });
         let counts = [of("detection"), of("scanner_error"), limits.count()];
-        (codes.collect::<Vec<_>>(), counts)
+        (codes.collect::<Vec<_>>(), warned, counts)
     };
     let (bad, limit) = ("unreadable_record", "source_ceiling_exceeded");
-    assert_eq!(scan(), (vec![bad.into()], [1, 1, 0]));
+    assert_eq!(scan(), (vec![bad.into()], false, [1, 1, 0]));
     writeln!(file, "{}", ATTACK.replace("i.sh", "unread.sh")).unwrap();
     for _ in 0..2 {
-        assert_eq!(scan(), (vec![bad.into(), limit.into()], [1, 2, 1]));
+        assert_eq!(scan(), (vec![bad.into(), limit.into()], true, [1, 2, 1]));
     }
 }

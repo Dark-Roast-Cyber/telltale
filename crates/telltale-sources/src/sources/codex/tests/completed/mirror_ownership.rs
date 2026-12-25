@@ -98,12 +98,38 @@ fn completed_native_identity_is_owner_turn_item_scoped_not_file_position() {
         let mut poison = meta();
         poison["session_id"] = json!("poison");
         // Metadata of two sessions names no owner, and the item names its own.
-        let batch = acquire(source, &[poison, first]).unwrap();
+        let batch = acquire(source, &[poison.clone(), first.clone()]).unwrap();
         assert_eq!(damage(&batch), [(0, "conflicting_session_ids")]);
         let [item] = &batch.observations[..] else {
             panic!("one item")
         };
         assert_eq!(item.session_id().unwrap().value(), "child");
+        // What cannot be read after it is that, and what can is of no known session.
+        let unreadable = json!([1]);
+        let message = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"of no known session"}]}});
+        let values = [poison.clone(), unreadable, message.clone(), first.clone()];
+        let batch = acquire(source, &values).unwrap();
+        assert_eq!(
+            damage(&batch),
+            [
+                (0, "conflicting_session_ids"),
+                (1, UNREADABLE_RECORD),
+                (2, "conflicting_session_ids")
+            ]
+        );
+        // Metadata without a session does not settle whose it is, one with one does.
+        let empty = json!({"type":"session_meta","payload":{}});
+        let values = [poison, empty, message.clone(), first, meta(), message];
+        let batch = acquire(source, &values).unwrap();
+        assert_eq!(
+            damage(&batch),
+            [0, 1, 2].map(|at| (at, "conflicting_session_ids"))
+        );
+        assert_eq!(batch.observations.len(), 2);
+        for observation in &batch.observations {
+            assert_eq!(observation.session_id().unwrap().value(), "child");
+        }
     });
 }
 
