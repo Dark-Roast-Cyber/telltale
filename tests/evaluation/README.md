@@ -176,6 +176,10 @@ fixtures are pinned in it too, named by their path. They were made to test parsi
 and single rules, so many hold ordinary text or one signal alone. Those that score
 below review are in `attacks/fixtures-below-review.txt`.
 
+Opt-in [related-step scoring](../../docs/detection-model.md#related-step-scoring)
+sends fewer of these cases to review. The test pins how many it loses; which ones is
+kept back, like the known misses.
+
 To accept a reviewed change of scores or contributions, copy the generated report:
 
 ```sh

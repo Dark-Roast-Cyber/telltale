@@ -14,6 +14,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use telltale_detect::v2::SessionScoring;
 use telltale_schema::event::{OperationalAlertConfig, path_hash};
 use telltale_schema::scoring::RiskThresholds;
 
@@ -262,6 +263,9 @@ settings! {
             key rules.community, env "TELLTALE_COMMUNITY_RULES";
         pub(crate) process_chain: bool = true,
             key detections.process_chain, env "TELLTALE_PROCESS_CHAIN_DETECTIONS";
+        related_session_scoring: bool = false,
+            key detections.related_session_scoring,
+            env "TELLTALE_RELATED_SESSION_SCORING";
         risk_low: u32 = thresholds.low,
             key risk_thresholds.low, env "TELLTALE_RISK_THRESHOLD_LOW";
         risk_medium: u32 = thresholds.medium,
@@ -358,6 +362,7 @@ struct RulesSection {
 #[serde(deny_unknown_fields)]
 struct DetectionsSection {
     process_chain: Option<bool>,
+    related_session_scoring: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -649,6 +654,13 @@ impl Settings {
 
     pub(crate) fn files(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    pub(crate) fn session_scoring(&self) -> SessionScoring {
+        match self.related_session_scoring.value {
+            true => SessionScoring::Related,
+            false => SessionScoring::Additive,
+        }
     }
 
     pub(crate) fn risk_thresholds(&self) -> RiskThresholds {

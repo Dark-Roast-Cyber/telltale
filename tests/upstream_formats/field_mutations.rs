@@ -186,7 +186,8 @@ fn damage(
 ) -> Option<String> {
     let found = match found {
         Ok(found) => found,
-        // The first record of a Codex rollout says how to read all others.
+        // The first record of a file that names its session says how to read all
+        // others.
         Err(_) if owner => return None,
         // Of a source of which nothing is left to read, the format is unknown.
         Err(_) if expected.keys().all(|at| *at == index) => return None,
@@ -210,7 +211,9 @@ fn damage(
     // A completed web search is read from the call it completes, when that call
     // names the tool.
     let web_search = record.pointer("/payload/name") == Some(&json!("run"));
-    if changed.len() > 1 + usize::from(web_search) {
+    // So is the tool of a Copilot result, which names none.
+    let copilot_call = record.pointer("/data/toolRequests/0/name").is_some();
+    if changed.len() > 1 + usize::from(web_search || copilot_call) {
         return Some(format!("changes records {changed:?}"));
     }
     // It names the session of all others too: they stay one session.
@@ -246,7 +249,8 @@ fn a_wrong_value_in_a_naming_field_costs_at_most_its_own_record() {
             continue;
         };
         for (index, record) in records.values().iter().enumerate() {
-            let owner = client.id == ClientId::Codex && index == 0;
+            let names_session = matches!(client.id, ClientId::Codex | ClientId::Copilot);
+            let owner = names_session && index == 0;
             let mut pointers = Vec::new();
             field_pointers(record, "", &mut pointers);
             for pointer in pointers {

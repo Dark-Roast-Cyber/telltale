@@ -56,6 +56,13 @@
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.
+- Added, detection: `detections.related_session_scoring`
+  (`TELLTALE_RELATED_SESSION_SCORING`), or
+  `PipelineBuilder::session_scoring(SessionScoring::Related)`, scores a session by
+  its strongest group of related matches instead of the sum of every match, so long
+  sessions of small unrelated steps reach security review less often. It is off by
+  default because it also sends fewer attacks to review. See
+  [Related-step scoring](docs/detection-model.md#related-step-scoring).
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after
@@ -311,9 +318,9 @@
   `evidence_omitted`, the scan summary counts it in
   `source_processing.evidence_match_omitted_count`, and embedding hosts read
   `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
-  Sources that scanned before are unchanged. A detection already reported that
-  starts to show less in the first scan after the upgrade may be reported once
-  more. See
+  Session files that scanned before are unchanged. A detection already reported
+  that starts to show less in the first scan after the upgrade may be reported
+  once more. See
   [busy sources](docs/embedding.md#busy-sources).
 - Fixed, detection: one long word no longer hides a source or a call. Redacting
   a long word was charged for far more work than it takes. A file could lose all
@@ -363,6 +370,15 @@
   --fail-on-source-errors` exit with status 3. An event reports sessions among
   them that no scan evaluated. A session that is evaluated again after it was left
   out is not reported again for what it already reported.
+- Fixed, detection: fewer detections are repeated only because evidence is gone, as
+  when an OpenCode call leaves the ten minutes that are read again. A detection that
+  shows a new match or command, or a higher severity or score, is still reported. See
+  [deduplication](docs/telemetry-output.md#event-families).
+- Changed, detection: a scan of an OpenCode store that had to read messages in small
+  parts, because text that matched was costly to redact, now evaluates more of
+  them together. The score of a session can change, usually upward, and a
+  session can reach review that did not before. A detection already reported may be
+  reported once more after the upgrade with its higher score.
 - Known limit, detection: what is evaluated of one source stays limited, and a
   source can still be lost as a whole. A source that exceeds those limits is
   always reported, by an event, in the scan summary and by exit status 3 of `scan
@@ -386,6 +402,24 @@
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.
   Watch now runs a full scan when Windows reports lost notifications.
+- Fixed, watch: `telltale watch` ended when another Telltale process, such as a
+  scheduled scan, held the scanner state, the event log or the durable outbox. It
+  now keeps the changes, says so once on stderr and tries again until the other
+  is done, and then how long that took. After an hour without one success it ends
+  with an error and a non-zero exit status, so that a service manager sees it.
+- Changed, watch: a new session file no longer makes `telltale watch` read every
+  old session. A scan for a change reads what is new or changed. Every session
+  is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,
+  and when notifications were lost, which watch now says on stderr. Sessions
+  written while watch was not running are no longer picked up by the way: **use
+  `--initial-scan` where watch runs as a service.** A file that is no session, or
+  a deleted one, starts no scan and does not count for `--iterations`. **New
+  sessions alone no longer make a watch without `--initial-scan` or a heartbeat
+  write `health` events, so a monitor that relies on them needs one of the two.**
+  Such a watch reports inventory changes, and evaluates the `max_scanner_errors`
+  alert, only by a scan after every session has been read. The scan summary
+  counts the sources left out in `source_processing.unchanged_source_count`. See
+  [watch mode](docs/install.md#optional-watch-mode).
 - Changed, watch: `telltale watch` keeps running when a session-store root is
   deleted or becomes unreadable after startup. It warns on stderr, retries that
   root every five seconds while the other roots stay watched, and runs a full

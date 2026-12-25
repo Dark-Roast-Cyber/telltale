@@ -100,8 +100,20 @@ impl Harness {
         self.scan_client("opencode", extra)
     }
 
+    /// Uses the bundled rules when the test removed the synthetic ones.
     fn scan_client(&self, client: &str, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_telltale"))
+        self.command(client, extra).output().unwrap()
+    }
+
+    fn command(&self, client: &str, extra: &[&str]) -> Command {
+        let own = [
+            "--no-default-rules".as_ref(),
+            "--rules".as_ref(),
+            self.rules.as_os_str(),
+        ];
+        let rules = if self.rules.exists() { &own[..] } else { &[] };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
             .env_clear()
             .current_dir(self.temp.path())
             .args([
@@ -112,19 +124,16 @@ impl Harness {
                 "--no-local-config",
                 "--emit-activity",
                 "--install-inventory-disabled",
-                "--no-default-rules",
                 "--root",
             ])
             .arg(&self.root)
-            .arg("--rules")
-            .arg(&self.rules)
+            .args(rules)
             .arg("--log-path")
             .arg(&self.log)
             .arg("--state-path")
             .arg(&self.state)
-            .args(extra)
-            .output()
-            .unwrap()
+            .args(extra);
+        command
     }
 
     /// A forensic history pass with the synthetic rules and its own log.
@@ -2169,3 +2178,6 @@ mod opencode_session_parts;
 
 #[path = "opencode_damaged_rows.rs"]
 mod opencode_damaged_rows;
+
+#[path = "repeat_alerts.rs"]
+mod repeat_alerts;

@@ -995,6 +995,45 @@ fn spill_directory(transcript: &Path, session_id: &str) -> Option<PathBuf> {
     Some(session_directory.join("tool-results"))
 }
 
+/// The directories whose transcripts [`resolve_spilled_results`] may read the
+/// file `path` for, if it is a tool result. Records name their session, so any
+/// transcript beside it can be one.
+pub(crate) fn spilled_result_readers(path: &Path) -> Option<[PathBuf; 2]> {
+    let results = path.parent()?;
+    if !results.ends_with("tool-results") || path.is_dir() {
+        return None;
+    }
+    let session = results.parent()?;
+    Some([session.parent()?.to_path_buf(), session.join("subagents")])
+}
+
+/// The files that [`resolve_spilled_results`] may read for the transcripts in
+/// `directory`.
+pub(crate) fn spilled_results(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let list = |directory: &Path| match std::fs::read_dir(directory) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
+    };
+    if directory.ends_with("subagents") {
+        return directory.parent().map_or(Ok(Vec::new()), |session| {
+            list(&session.join("tool-results"))
+        });
+    }
+    let mut results = Vec::new();
+    for session in list(directory)? {
+        results.append(&mut list(&session.join("tool-results"))?);
+    }
+    Ok(results)
+}
+
 fn is_plain_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name

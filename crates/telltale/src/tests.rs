@@ -357,3 +357,4 @@ mod rule_content;
 
 #[cfg(test)]
 mod risk_thresholds;
+mod session_scoring;

@@ -7,6 +7,13 @@ fn configured(database: &Path) -> WatchPathFilter {
     }
 }
 
+fn store(name: &str) -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().canonicalize().unwrap().join(name);
+    std::fs::write(&database, b"synthetic").unwrap();
+    (temp, database)
+}
+
 #[test]
 fn normalize_watch_event_path_handles_sqlite_sidecars() {
     let wal = Path::new("/data/opencode/opencode.db-wal");
@@ -49,21 +56,22 @@ fn normalize_watch_event_path_handles_sqlite_sidecars() {
 
 #[test]
 fn pending_changes_dedupe_sqlite_db_and_wal_to_one_target() {
+    let (_temp, database) = store("opencode.db");
     let db_source = Source {
         client: ClientId::OpenCode,
         kind: SourceKind::Sqlite,
         source_id: "opencode.sqlite".to_string(),
-        path: PathBuf::from("/watch-test/opencode/opencode.db"),
+        path: database.clone(),
     };
-    let index = BTreeMap::from([(db_source.path.clone(), db_source.clone())]);
+    let index = BTreeMap::from([(db_source.path.clone(), vec![db_source.clone()])]);
 
     let mut pending = PendingWatchChanges::default();
     let event = NotifyEvent {
         kind: EventKind::Modify(notify::event::ModifyKind::Any),
         paths: vec![
-            PathBuf::from("/watch-test/opencode/opencode.db"),
-            PathBuf::from("/watch-test/opencode/opencode.db-wal"),
-            PathBuf::from("/watch-test/opencode/opencode.db-shm"),
+            database.clone(),
+            sqlite_sidecar_path(&database, "-wal"),
+            sqlite_sidecar_path(&database, "-shm"),
         ],
         attrs: Default::default(),
     };
@@ -78,16 +86,17 @@ fn pending_changes_dedupe_sqlite_db_and_wal_to_one_target() {
 
 #[test]
 fn pending_changes_target_arbitrarily_named_sqlite_wal() {
+    let (_temp, database) = store("custom-store.sqlite");
     let source = Source {
         client: ClientId::OpenCode,
         kind: SourceKind::Sqlite,
         source_id: "opencode.sqlite".into(),
-        path: "/watch-test/custom-store.sqlite".into(),
+        path: database,
     };
-    let index = BTreeMap::from([(source.path.clone(), source.clone())]);
+    let index = BTreeMap::from([(source.path.clone(), vec![source.clone()])]);
     let mut pending = PendingWatchChanges::default();
     pending.absorb_with_filter(
-        &change("/watch-test/custom-store.sqlite-wal".into()),
+        &change(sqlite_sidecar_path(&source.path, "-wal")),
         &configured(&source.path),
     );
     match pending.scan_action(&index) {
@@ -176,7 +185,7 @@ fn exclusive_parent_admits_only_the_configured_store_and_its_wal() {
     pending.absorb_with_filter(&remove(wal), &filter);
     assert!(matches!(
         pending.scan_action(&BTreeMap::new()),
-        WatchScanAction::Full
+        WatchScanAction::Find
     ));
 }
 

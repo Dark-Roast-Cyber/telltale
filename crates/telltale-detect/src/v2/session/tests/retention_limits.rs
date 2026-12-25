@@ -1,4 +1,5 @@
 use super::*;
+use telltale_schema::event::EVENT3_MAX_INPUT_BYTES as MAX_EVENT;
 
 #[test]
 fn canonical_ingress_retention_cap_is_source_wide_and_exact() {
@@ -223,4 +224,55 @@ fn scaled_work_stays_proportional_for_costly_input() {
     let (short, work) = evaluate_scaled(&observations, bytes / 3);
     assert_eq!(short.err(), Some(ProcessingError::Bounds));
     assert!(work.is_exhausted(), "not a compatibility retention failure");
+}
+
+/// The match that is cut can be the shell rule's, which counts only when shown. The
+/// event then shows less than it rests on all the same.
+#[test]
+fn an_event_that_leaves_out_evidence_does_not_show_all() {
+    let text = "title: synthetic\nid: 2f33e0ea-6afb-4a33-84ae-7fa76ce268c4\nname: synthetic.text\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: message\ndetection:\n    selection:\n        - message.user_text|re: 'needle'\n    condition: selection\nlevel: high\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: 'synthetic'\n";
+    // Eight rules show each text, so that few of them fill an event.
+    let texts = ["c4", "a1", "a2", "a3", "a4", "a5", "a6", "a7"].map(|end| {
+        let rule = text.replace("268c4", &format!("268{end}"));
+        rule.replace("synthetic.text", &format!("synthetic.text_{end}"))
+    });
+    let shell = "title: synthetic\nid: 2f33e0ea-6afb-4a33-84ae-7fa76ce268c5\nname: execution.shell\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection_text:\n        - tool.arguments|re: 'bash'\n    selection_kind:\n        - tool.kind|re: '^shell$'\n    condition: 1 of selection_*\nlevel: low\ntelltale:\n    category: execution\n    score: 1\n    explanation: 'synthetic'\n";
+    let mut documents = texts.each_ref().map(String::as_str).to_vec();
+    documents.push(shell);
+    let rules = telltale_rules::load_rule_set_from_documents(&documents, None).unwrap();
+    let plan = compile_rule_v1(&rules.compatibility_export()).unwrap();
+    // Texts of 300 bytes, some longer by `more` in all, then one shell command.
+    let projected = |count: usize, more: usize| {
+        let mut calls = (0..count)
+            .map(|index| {
+                let more = more.saturating_sub(100 * index).min(100);
+                let text = "needle and thread ".repeat(23);
+                let session = Some("process-session");
+                let supported = CapabilityAvailability::Supported;
+                message(
+                    &format!("m{index:05}"),
+                    session,
+                    &text[..300 + more],
+                    supported,
+                )
+            })
+            .collect::<Vec<_>>();
+        calls.push(command("run", "bash run", None, count as u64));
+        let projected = super::limited_output::project(&calls, &plan, 64 << 20, false).unwrap();
+        let event = &projected.events[0];
+        let bytes = serde_json::to_vec(event).unwrap().len();
+        let shell = event.evidence.iter().filter(|item| {
+            item.rule_id.as_deref() == Some("execution.shell") && item.hash.is_some()
+        });
+        (bytes, shell.count(), projected.detection_matches[0].clone())
+    };
+    let (small, large) = (projected(20, 0).0, projected(40, 0).0);
+    let each = (large - small).div_ceil(20);
+    let count = 40 + (MAX_EVENT - large) / each;
+    let (bytes, items, _) = projected(count, 0);
+    assert_eq!(items, 4, "two fields, each with its observation");
+    // Too long by less than one field takes.
+    let more = (MAX_EVENT - bytes) / 8 + 15;
+    let (_, items, matches) = projected(count, more);
+    assert_eq!((items, matches.shows_all), (2, false));
 }

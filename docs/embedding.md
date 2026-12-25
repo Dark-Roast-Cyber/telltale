@@ -275,8 +275,10 @@ What an embedder inherits:
   shares nor depends on any of it. Event 3 severity bands are per pipeline:
   `RiskThresholds::default()` (20/50/70/90) unless the host sets
   `PipelineBuilder::risk_thresholds`, validated at build time
-  (`PipelineError::InvalidRiskThresholds`). Pipelines with different bands
-  or roots can run concurrently in one process. Regex caches belong to one
+  (`PipelineError::InvalidRiskThresholds`). How a session event adds up its
+  matches is per pipeline too: `PipelineBuilder::session_scoring`
+  ([related-step scoring](detection-model.md#related-step-scoring)). Pipelines
+  with different bands or roots can run concurrently in one process. Regex caches belong to one
   rule build. `ProducerProvenanceOptions::default()` holds compiled defaults.
 - **Explicit roots.** Discovery takes a `DiscoveryRoot`: a directory (any
   `&Path`; `.` is the current directory) or a `ProfileRoots` with the home
@@ -1787,7 +1789,8 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
   clocks. `PartialSource` accounting never installs a whole-source baseline.
 - CLI scan/watch aggregates also describe bounded selected windows, not
   cumulative snapshots or exactly-once actions: bootstrap-to-incremental
-  selection can re-emit changed evidence on an unchanged store. Do not count
+  selection can re-emit changed evidence on an unchanged store, though not for
+  evidence that only [dropped out](telemetry-output.md). Do not count
   fresh aggregate event IDs as new actions.
 - OpenCode investigation is deferred with either feature setting, before
   discovery, source I/O, or process spawn; a read-only provider is
@@ -2030,7 +2033,8 @@ Items behind optional features are classified in
 | Item | Use |
 | --- | --- |
 | `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, `risk_thresholds`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
-| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `risk_thresholds`, `build`. See [replacing rule content](#replacing-rule-content). |
+| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `risk_thresholds`, `session_scoring`, `build`. See [replacing rule content](#replacing-rule-content). |
+| `SessionScoring` | How a session event adds up its matches: `Additive` (default) or `Related`. |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
 | `CompilationError` | Why compilation was rejected: rule content, canonical compilation, bundled content or effective configuration. |
 | `BundledContentError` | Content shipped with the build failed to load. |

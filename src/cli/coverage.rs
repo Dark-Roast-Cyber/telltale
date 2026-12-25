@@ -10,13 +10,20 @@ use telltale_core::canonical_runtime::{SourceContext, SourceResult, process_sour
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext, terminal_identifier};
 use telltale_schema::source::Source;
 
+/// The severity bands and the session scoring that settings select.
+pub(super) type Scoring = (
+    telltale_schema::scoring::RiskThresholds,
+    telltale_detect::v2::SessionScoring,
+);
+
 /// Evaluates a fixture. One with a damaged record fails: what the rules do not
 /// see of it is a mistake in the fixture, not a gap in the rules.
 pub(super) fn fixture_evaluator(
     rule_set: &crate::rules::CompiledRuleSet,
-    risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    (risk_thresholds, scoring): Scoring,
 ) -> Result<impl Fn(&Source) -> Result<SourceResult, String>, Box<dyn std::error::Error>> {
-    let rules = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?;
+    let rules = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?
+        .with_session_scoring(scoring);
     let observed_at = telltale_schema::observation::ObservedAt::new(
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
     )?;
@@ -52,7 +59,7 @@ pub(crate) fn run_rules_coverage(
     root: &Path,
     discovery_root: &crate::discovery::DiscoveryRoot,
     rules: &RuleInputs,
-    risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    scoring: Scoring,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let resolution = rules.resolve()?;
     let rule_set = &resolution.rule_set;
@@ -67,7 +74,7 @@ pub(crate) fn run_rules_coverage(
         return Ok(());
     }
 
-    let evaluate = fixture_evaluator(rule_set, risk_thresholds)?;
+    let evaluate = fixture_evaluator(rule_set, scoring)?;
 
     // Build coverage map: rule_id -> (positive session_ids, clients).
     let mut positive_sessions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

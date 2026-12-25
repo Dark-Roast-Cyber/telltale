@@ -1,8 +1,11 @@
 //! `telltale watch`: filesystem notifications, bounded change coalescing and
 //! scan scheduling on top of the one-shot scan path. Overflowing the pending
-//! set forces a full reconciliation rather than dropping changes. Watch starts
-//! idle unless `--initial-scan` asks for one uncounted full scan after every
-//! watch is registered; either way it reports readiness once on stderr.
+//! set forces a full reconciliation rather than dropping changes. Any other
+//! change is scanned without the sources that are unchanged (`known_sources`).
+//! While another process holds the scanner state, changes are kept (`busy`).
+//! Watch starts idle unless `--initial-scan` asks for one uncounted full scan
+//! after every watch is registered; either way it reports readiness once on
+//! stderr.
 //!
 //! With the opt-in liveness heartbeat, a due heartbeat makes the next scan a
 //! full scan, idle or not. That scan emits health and, except in dry-run, saves
@@ -32,13 +35,18 @@ use super::discovery::{
     load_project_configuration,
 };
 use super::{
-    ScanConfig, ScanExecutionConfig, ScanTargets, StateSavePolicy, health_heartbeat_wait,
-    iteration_budget_exhausted, run_scan, unix_ms_now,
+    ScanBasis, ScanConfig, ScanExecutionConfig, ScanTargets, StateSavePolicy,
+    health_heartbeat_wait, iteration_budget_exhausted, run_scan, unix_ms_now,
 };
 use crate::state::ScanState;
 
+mod busy;
+mod known_sources;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod sqlite_metadata;
+
+use busy::Busy;
+use known_sources::{KnownSources, SourceIndex, stamps};
 
 /// When `watch` decides to run a scan.
 #[derive(Clone, Copy)]
@@ -180,6 +188,28 @@ impl WatchInbox {
         Ok(())
     }
 
+    /// Takes the next notification, if one comes in time; `false` once there are
+    /// no more. With changes still waiting that is an error: they would never be
+    /// scanned, or watch would look for more without a pause.
+    fn receive(
+        &self,
+        pending: &mut PendingWatchChanges,
+        wait: Duration,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        match self.rx.recv_timeout(wait) {
+            Ok(event) => pending.absorb_with_filter(&event, &self.filter),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                self.take_signals(pending)?;
+                if pending.is_empty() {
+                    return Ok(false);
+                }
+                return Err("file system notifications ended while changes were waiting".into());
+            }
+        }
+        Ok(true)
+    }
+
     fn take_signals(
         &self,
         pending: &mut PendingWatchChanges,
@@ -187,7 +217,7 @@ impl WatchInbox {
         self.check_error()?;
         // A concurrent store after this swap remains set for the next pass.
         if self.overflow.swap(false, Ordering::SeqCst) {
-            pending.require_full_scan();
+            pending.lose_track();
         }
         Ok(())
     }
@@ -221,7 +251,15 @@ fn admit_filtered_watch_event(
     if !watch_event_is_relevant(&event, filter) {
         return;
     }
-    event.paths.retain(|path| filter.normalize(path).is_some());
+    // A removal is still one when only such files are gone.
+    if !matches!(event.kind, EventKind::Remove(_))
+        || event
+            .paths
+            .iter()
+            .any(|path| filter.normalize(path).is_some())
+    {
+        event.paths.retain(|path| filter.normalize(path).is_some());
+    }
     if event.paths.len() > WATCH_EVENT_PATH_CAPACITY
         || matches!(tx.try_send(event), Err(TrySendError::Full(_)))
     {
@@ -435,6 +473,33 @@ pub(crate) fn run_watch(
         },
         NotifyConfig::default(),
     )?;
+    let discover = || {
+        let (sources, discovery) = discover_operational_sources(
+            config.execution.discovery_root,
+            config.execution.clients,
+            None,
+            &project_configs,
+            &project_configuration,
+        );
+        watch_index_from_sources(sources, discovery)
+    };
+    // A search that failed in part shows in the summary of a scan, but not every
+    // look at the sources ends in one.
+    let mut told_failure = None;
+    let mut tell_failure = |discovery: &SourceDiscoveryAccounting| {
+        let failure = discovery
+            .best_effort_fallback_used
+            .then_some(discovery.first_error_category.unwrap_or("other"));
+        if let Some(failure) = failure
+            && told_failure != Some(failure)
+        {
+            eprintln!(
+                "warning: telltale watch: could not look everywhere for session files ({failure}); what was found stays watched"
+            );
+        }
+        told_failure = failure;
+    };
+    let before_watching = stamps(&discover().0);
     let mode = |root: &PathBuf| {
         if non_recursive.contains(root) {
             RecursiveMode::NonRecursive
@@ -447,14 +512,9 @@ pub(crate) fn run_watch(
     }
     registered.store(true, Ordering::SeqCst);
 
-    let (sources, discovery) = discover_operational_sources(
-        config.execution.discovery_root,
-        config.execution.clients,
-        None,
-        &project_configs,
-        &project_configuration,
-    );
-    let (mut source_index, mut watch_discovery) = watch_index_from_sources(sources, discovery);
+    let (mut source_index, mut watch_discovery) = discover();
+    tell_failure(&watch_discovery);
+    let mut known = KnownSources::at_start(&before_watching, stamps(&source_index));
     #[cfg(target_os = "macos")]
     let mut sqlite_metadata =
         sqlite_metadata::SqliteMetadataWatch::new(&source_index, Instant::now());
@@ -471,13 +531,29 @@ pub(crate) fn run_watch(
     let mut last_scan_completed: Option<Instant> = None;
     let mut sqlite_rechecks = BTreeMap::new();
     let idle_delivery = !config.execution.dry_run && config.execution.sinks.has_persistent_replay();
+    let mut scan_lock = Busy::new("changes are kept", Duration::ZERO);
+    // Without a change a short wait delays nothing that is new.
+    let mut delivery_lock = Busy::new("delivery waits", Duration::from_secs(60));
+    // What an earlier process left undelivered is taken up first.
+    let mut take_up = idle_delivery;
+    // Whether a delivery failed.
+    let mut deliver = |lock: &mut Busy| -> Result<bool, Box<dyn std::error::Error>> {
+        let sinks = config.execution.sinks;
+        let result = if take_up {
+            sinks.persist_for_durable_replay_with_failures(&[])
+        } else {
+            sinks.deliver_durable()
+        };
+        let Some(failures) = lock.attempt(result, Instant::now())? else {
+            return Ok(false);
+        };
+        take_up = false;
+        let failed = !failures.is_empty();
+        report_idle_delivery_failures(failures);
+        Ok(failed)
+    };
     if idle_delivery {
-        report_idle_delivery_failures(
-            config
-                .execution
-                .sinks
-                .persist_for_durable_replay_with_failures(&[])?,
-        );
+        deliver(&mut delivery_lock)?;
     }
     let mut last_delivery_completed = Instant::now();
     // Read the recorded heartbeat once; later checks use this scan-owned cache.
@@ -485,7 +561,7 @@ pub(crate) fn run_watch(
     let mut heartbeat = match heartbeat_interval {
         Some(interval_seconds) => Some(WatchHeartbeat {
             interval_seconds,
-            last_health_unix_ms: ScanState::load_snapshot(config.execution.state_path)?
+            last_health_unix_ms: load_state(config.execution.state_path)?
                 .last_health_heartbeat_unix_ms(),
             retry_started: None,
         }),
@@ -500,17 +576,36 @@ pub(crate) fn run_watch(
 
     let mut missing_roots = BTreeSet::new();
     let mut next_root_retry = Instant::now();
+    // A failure ends watch at the first scan, which fails in the same way.
+    let mut basis = ScanBasis::now(config.execution).ok();
+    let mut read_all = false;
+    // Whether to look if the outbox gave something up: it did so before watch
+    // started, in a scan, or while watch was idle.
+    let mut look = idle_delivery;
+    // The changes of a scan that another process did not let run.
+    let mut kept = PendingWatchChanges::default();
 
     'watch: loop {
         // Delivery wakeups do not scan sources, save scanner state, or consume iterations.
-        let mut pending = PendingWatchChanges::default();
-        if initial_scan {
+        let mut pending = std::mem::take(&mut kept);
+        if initial_scan || read_all {
             pending.require_full_scan();
         }
-        while pending.is_empty() {
+        // While another process holds what a scan needs, all but scans goes on.
+        let retry = scan_lock.next_wait().map(|wait| Instant::now() + wait);
+        let waits = || retry.is_some_and(|retry| Instant::now() < retry);
+        while pending.is_empty() || waits() {
             inbox.take_signals(&mut pending)?;
             if shutdown.load(Ordering::SeqCst) {
                 break 'watch;
+            }
+            // What waited is gone, but not what it waited for: the time goes on
+            // until that is free.
+            if pending.is_empty() && retry.is_some() && !waits() {
+                let free = crate::file_lock::refuse_if_held(config.execution.state_path)
+                    .and_then(|()| config.execution.sinks.refuse_if_held());
+                scan_lock.attempt(free, Instant::now())?;
+                continue 'watch;
             }
             let newly_lost = std::mem::take(&mut *lock_lost_roots(&lost_roots));
             if !newly_lost.is_empty() {
@@ -534,45 +629,46 @@ pub(crate) fn run_watch(
                     }
                 }
             }
-            if !pending.is_empty() {
+            if !pending.is_empty() && !waits() {
                 break;
             }
             #[cfg(target_os = "macos")]
             {
                 pending.paths.extend(sqlite_metadata.poll(Instant::now()));
-                if !pending.is_empty() {
+                if !pending.is_empty() && !waits() {
                     break;
                 }
             }
-            if heartbeat
-                .as_ref()
-                .is_some_and(|heartbeat| heartbeat.is_due(unix_ms_now(), Instant::now()))
+            if pending.is_empty()
+                && heartbeat
+                    .as_ref()
+                    .is_some_and(|heartbeat| heartbeat.is_due(unix_ms_now(), Instant::now()))
             {
                 pending.require_full_scan();
                 break;
             }
             if idle_delivery && last_delivery_completed.elapsed() >= WATCH_DELIVERY_INTERVAL {
-                report_idle_delivery_failures(config.execution.sinks.deliver_durable()?);
+                look |= deliver(&mut delivery_lock)?;
                 last_delivery_completed = Instant::now();
                 continue;
             }
+            if look && let Some(is_new) = held_back_is_new(config.execution) {
+                look = false;
+                if is_new {
+                    pending.require_full_scan();
+                    continue;
+                }
+            }
             let now = Instant::now();
             take_due_sqlite_rechecks(&mut sqlite_rechecks, &mut pending, now);
-            if !pending.is_empty() {
+            if !pending.is_empty() && !waits() {
                 break;
             }
             let wait = next_sqlite_recheck(&sqlite_rechecks).map_or(WATCH_SHUTDOWN_POLL, |due| {
                 due.saturating_duration_since(now).min(WATCH_SHUTDOWN_POLL)
             });
-            match inbox.rx.recv_timeout(wait) {
-                Ok(event) => pending.absorb_with_filter(&event, &inbox.filter),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    inbox.take_signals(&mut pending)?;
-                    if pending.is_empty() {
-                        break 'watch;
-                    }
-                }
+            if !inbox.receive(&mut pending, wait)? {
+                break 'watch;
             }
         }
 
@@ -600,25 +696,67 @@ pub(crate) fn run_watch(
         let heartbeat_scan = heartbeat
             .as_ref()
             .is_some_and(|heartbeat| heartbeat.is_due(unix_ms_now(), Instant::now()));
-        // Sample before widening clears the changed paths.
-        let samples = sample_sqlite_sources(
-            &pending,
-            heartbeat_scan,
-            &source_index,
-            &mut sqlite_rechecks,
-        );
+        let mut action = pending.scan_action(&source_index);
         if heartbeat_scan {
-            pending.require_full_scan();
+            action = WatchScanAction::Full;
         }
-
-        let targets = match pending.scan_action(&source_index) {
+        // Look for the sources before they are read, never after: a change that
+        // comes meanwhile must remain one.
+        let mut before = None;
+        let mut found_changed = BTreeSet::new();
+        let targets = match action {
             WatchScanAction::Skip => continue,
             WatchScanAction::Targeted(sources) => ScanTargets::Targeted {
                 sources,
                 discovery: watch_discovery.clone(),
             },
-            WatchScanAction::Full => ScanTargets::Full,
+            WatchScanAction::Find | WatchScanAction::Full => {
+                let (index, discovery) = discover();
+                tell_failure(&discovery);
+                let found = stamps(&index);
+                if matches!(action, WatchScanAction::Full) {
+                    // Once, however often the scan is tried.
+                    if std::mem::take(&mut pending.lost_track) {
+                        eprintln!(
+                            "telltale watch: some changes could not be tied to a session store file; scanning every session"
+                        );
+                    }
+                    before = Some(found);
+                    ScanTargets::Full
+                } else {
+                    let mut unchanged = known.unchanged(&found);
+                    pending.take_named(&index, &mut unchanged);
+                    found_changed = index
+                        .keys()
+                        .filter(|path| !unchanged.contains_key(*path))
+                        .cloned()
+                        .collect();
+                    if found_changed.is_empty() {
+                        // Something else changed, or a source is gone.
+                        known.retain(&index);
+                        (source_index, watch_discovery) = (index, discovery);
+                        #[cfg(target_os = "macos")]
+                        sqlite_metadata.reconcile(&source_index);
+                        last_scan_completed = Some(Instant::now());
+                        continue;
+                    }
+                    before = Some(found);
+                    ScanTargets::Changed { unchanged }
+                }
+            }
         };
+        let before = before.unwrap_or_else(|| match &targets {
+            ScanTargets::Targeted { sources, .. } => {
+                stamps(&watch_index_from_sources(sources.clone(), watch_discovery.clone()).0)
+            }
+            _ => BTreeMap::new(),
+        });
+        let samples = sample_sqlite_sources(
+            &pending.paths | &found_changed,
+            matches!(targets, ScanTargets::Full),
+            &source_index,
+            &mut sqlite_rechecks,
+        );
         if inbox.filter.sqlite_override.is_some() {
             telltale_sources::discovery::store_file_override_for_clients(
                 config.execution.discovery_root,
@@ -630,7 +768,13 @@ pub(crate) fn run_watch(
         // remain a change even if it arrives while this scan is finishing.
         #[cfg(target_os = "macos")]
         sqlite_metadata.before_scan(&targets);
-        let result = run_scan(scan_config, targets, StateSavePolicy::OnChange)?;
+        let scanned_all = matches!(targets, ScanTargets::Full);
+        let result = run_scan(scan_config, targets, StateSavePolicy::OnChange);
+        let Some(result) = scan_lock.attempt(result, Instant::now())? else {
+            inbox.check_error()?;
+            kept = pending;
+            continue;
+        };
         let scanned = Instant::now();
         sqlite_rechecks.extend(samples.into_iter().map(|(path, sample)| {
             (
@@ -654,14 +798,18 @@ pub(crate) fn run_watch(
         }
         if let Some((sources, discovery)) = result.full_scan_discovery {
             (source_index, watch_discovery) = watch_index_from_sources(sources, discovery);
-            sqlite_rechecks.retain(|path, _| {
-                source_index
-                    .get(path)
-                    .is_some_and(|source| source.kind == SourceKind::Sqlite)
-            });
+            sqlite_rechecks.retain(|path, _| is_sqlite(&source_index, path) == Some(true));
             #[cfg(target_os = "macos")]
             sqlite_metadata.reconcile(&source_index);
         }
+        known.note(result.reads, &before);
+        known.retain(&source_index);
+        // Rules are read for every scan. Others than before may find something in
+        // the sources this one left out, and what was held back may be in them.
+        let other_rules = basis.as_ref().is_some_and(|basis| !basis.is(&result.basis));
+        read_all = (other_rules || result.held_back_is_new) && !scanned_all;
+        look = idle_delivery;
+        basis = Some(result.basis);
         last_scan_completed = Some(Instant::now());
         if initial_scan {
             initial_scan = false;
@@ -696,6 +844,35 @@ fn report_watch_ready(roots: usize, initial_scan: bool, heartbeat: bool) {
             "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change (use --initial-scan to scan them at startup)"
         );
     }
+}
+
+/// The saved state. Another process can replace it while it is read.
+fn load_state(path: &Path) -> Result<ScanState, Box<dyn std::error::Error>> {
+    for _ in 0..3 {
+        if let Ok(state) = ScanState::load_snapshot(path) {
+            return Ok(state);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ScanState::load_snapshot(path)
+}
+
+/// Whether the next scan will find that the outbox gave something up, and that
+/// what was held back meanwhile is news. Its session files may never change again,
+/// so nothing else would make watch read them. `None` while the outbox is in use.
+fn held_back_is_new(execution: ScanExecutionConfig<'_>) -> Option<bool> {
+    let Some(outbox) = execution.sinks.durable_outbox_path() else {
+        return Some(false);
+    };
+    let given_up = crate::sink::outbox::given_up(outbox);
+    if matches!(&given_up, Err(error) if crate::file_lock::is_lock_busy(&**error)) {
+        return None;
+    }
+    // A state that cannot be read ends watch at the scan.
+    Some(
+        load_state(execution.state_path)
+            .map_or(true, |mut state| state.forget_what_was_given_up(given_up)),
+    )
 }
 
 fn report_idle_delivery_failures(failures: Vec<crate::sink::SinkFailure>) {
@@ -753,31 +930,31 @@ fn sqlite_commit_sample(database: &Path) -> Option<[u8; SQLITE_COMMIT_SAMPLE_LEN
     Some(sample)
 }
 
+/// Whether an indexed file is a SQLite store.
+fn is_sqlite(index: &SourceIndex, path: &Path) -> Option<bool> {
+    let sqlite = |source: &Source| source.kind == SourceKind::Sqlite;
+    index.get(path).map(|sources| sources.iter().any(sqlite))
+}
+
 /// Sample the SQLite stores a scan is about to read, ending their earlier
 /// windows; the scan restarts them. A full scan, including one a heartbeat
 /// widens, samples every indexed store, because rescans and overflow clear
 /// the changed paths. A changed path not yet indexed is sampled when a `-shm`
 /// sits beside it, so a new store's first commit is covered too.
 fn sample_sqlite_sources(
-    pending: &PendingWatchChanges,
+    changed: BTreeSet<PathBuf>,
     full_scan: bool,
-    source_index: &BTreeMap<PathBuf, Source>,
+    source_index: &SourceIndex,
     rechecks: &mut BTreeMap<PathBuf, SqliteCommitRecheck>,
 ) -> Vec<(PathBuf, [u8; SQLITE_COMMIT_SAMPLE_LEN])> {
-    let full_scan = full_scan || pending.saw_rescan || pending.saw_remove;
     let indexed = source_index
-        .iter()
-        .filter(|(_, source)| full_scan && source.kind == SourceKind::Sqlite)
-        .map(|(key, _)| key.clone());
-    let changed = pending
-        .paths
-        .iter()
-        .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
-        .filter(|key| {
-            source_index
-                .get(key)
-                .is_none_or(|source| source.kind == SourceKind::Sqlite)
-        });
+        .keys()
+        .filter(|key| full_scan && is_sqlite(source_index, key) == Some(true))
+        .cloned();
+    let changed = changed
+        .into_iter()
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .filter(|key| is_sqlite(source_index, key) != Some(false));
     let keys = indexed.chain(changed).collect::<BTreeSet<_>>();
     keys.into_iter()
         .filter_map(|key| {
@@ -827,12 +1004,16 @@ fn next_sqlite_recheck(rechecks: &BTreeMap<PathBuf, SqliteCommitRecheck>) -> Opt
         .min()
 }
 
+#[derive(Debug, Eq, PartialEq)]
 enum WatchScanAction {
-    /// No watched source is affected; do not scan.
+    /// Nothing changed; do not scan.
     Skip,
-    /// Every changed path maps to a known source; scan only those sources.
+    /// Every changed path is a known source; scan only those sources.
     Targeted(Vec<Source>),
-    /// A path was removed or does not map to a known source; rediscover and scan everything.
+    /// A path was removed or is not a known source; rediscover, and scan what is
+    /// new or changed.
+    Find,
+    /// Changes went unseen; rediscover and scan everything.
     Full,
 }
 
@@ -841,12 +1022,39 @@ struct PendingWatchChanges {
     paths: BTreeSet<PathBuf>,
     saw_remove: bool,
     saw_rescan: bool,
+    /// Whether that is because it is not known what changed.
+    lost_track: bool,
 }
 
 impl PendingWatchChanges {
     fn require_full_scan(&mut self) {
         self.saw_rescan = true;
         self.paths.clear();
+    }
+
+    fn lose_track(&mut self) {
+        self.lost_track = true;
+        self.require_full_scan();
+    }
+
+    /// Takes the sources that a changed path is, or is read along with, out of
+    /// `unchanged`.
+    fn take_named(&self, index: &SourceIndex, unchanged: &mut BTreeMap<PathBuf, Option<u64>>) {
+        let mut along = BTreeSet::new();
+        for changed in &self.paths {
+            let changed = changed.canonicalize().unwrap_or_else(|_| changed.clone());
+            unchanged.remove(&changed);
+            if !index.contains_key(&changed) {
+                along.extend(telltale_sources::acquisition::read_along_for(&changed));
+            }
+        }
+        if !along.is_empty() {
+            unchanged.retain(|path, _| {
+                let directory = path.parent().unwrap_or(path);
+                let mut clients = index[path].iter().map(|source| source.client);
+                !clients.any(|client| along.contains(&(client, directory.to_path_buf())))
+            });
+        }
     }
 
     #[cfg(test)]
@@ -858,19 +1066,19 @@ impl PendingWatchChanges {
         if !watch_event_is_relevant(event, filter) {
             return;
         }
-        if event.need_rescan() {
-            self.require_full_scan();
+        // A removal without a path does not say what to look for.
+        let removed = matches!(event.kind, EventKind::Remove(_));
+        if event.need_rescan() || removed && event.paths.is_empty() {
+            self.lose_track();
         }
         if self.saw_rescan {
             return;
         }
-        if matches!(event.kind, EventKind::Remove(_)) {
-            self.saw_remove = true;
-        }
+        self.saw_remove |= removed;
         for path in &event.paths {
             if let Some(path) = filter.normalize(path) {
                 if self.paths.len() == WATCH_PENDING_PATH_CAPACITY && !self.paths.contains(&path) {
-                    self.require_full_scan();
+                    self.lose_track();
                     return;
                 }
                 self.paths.insert(path);
@@ -882,19 +1090,23 @@ impl PendingWatchChanges {
         self.paths.is_empty() && !self.saw_remove && !self.saw_rescan
     }
 
-    fn scan_action(&self, source_index: &BTreeMap<PathBuf, Source>) -> WatchScanAction {
-        if self.saw_remove || self.saw_rescan {
+    fn scan_action(&self, source_index: &SourceIndex) -> WatchScanAction {
+        if self.saw_rescan {
             return WatchScanAction::Full;
+        }
+        if self.saw_remove {
+            return WatchScanAction::Find;
         }
         let mut targets = Vec::new();
         let mut seen_paths = BTreeSet::new();
         for path in &self.paths {
-            let lookup = path.canonicalize().unwrap_or_else(|_| path.clone());
-            let Some(source) = source_index.get(&lookup) else {
-                return WatchScanAction::Full;
+            // One that is gone, as after a rename, has nothing to read.
+            let known = path.canonicalize().ok();
+            let Some(sources) = known.as_ref().and_then(|path| source_index.get(path)) else {
+                return WatchScanAction::Find;
             };
-            if seen_paths.insert(source.path.clone()) {
-                targets.push(source.clone());
+            if seen_paths.insert(known) {
+                targets.extend(sources.iter().cloned());
             }
         }
         if targets.is_empty() {
@@ -985,22 +1197,18 @@ fn normalize_watch_event_path(path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
-/// Index already-selected sources by canonical path and account for duplicate paths.
+/// Index already-selected sources by canonical path and count them.
 fn watch_index_from_sources(
     sources: Vec<Source>,
     mut discovery: SourceDiscoveryAccounting,
-) -> (BTreeMap<PathBuf, Source>, SourceDiscoveryAccounting) {
-    let index: BTreeMap<_, _> = sources
-        .into_iter()
-        .map(|source| {
-            let key = source
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| source.path.clone());
-            (key, source)
-        })
-        .collect();
-    discovery.operational_source_count = index.len();
+) -> (SourceIndex, SourceDiscoveryAccounting) {
+    discovery.operational_source_count = sources.len();
+    let mut index = SourceIndex::new();
+    for source in sources {
+        let key = source.path.canonicalize();
+        let key = key.unwrap_or_else(|_| source.path.clone());
+        index.entry(key).or_default().push(source);
+    }
     (index, discovery)
 }
 

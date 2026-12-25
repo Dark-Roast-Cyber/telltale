@@ -331,6 +331,27 @@ fn showing_less_does_not_report_a_detection_again() {
     assert_eq!(store.scan().detections().len(), 1);
 }
 
+/// What a busy session hides was not reported, so it is news when it shows. The
+/// first event shows the uploads at both ends and leaves out 255 to 344.
+#[test]
+fn an_upload_a_busy_session_hid_is_reported_once_it_can_be_shown() {
+    let mut store = Store::new((0..600).map(upload));
+    let install = |index: usize| format!("npm install package-{index}");
+    store.commands.extend((0..1_200).map(install));
+    let hidden = |scanned: &Scanned| {
+        let detections = scanned.detections();
+        assert_eq!(detections.len(), 1);
+        !detections[0]["evidence"].to_string().contains("n300.json")
+    };
+    let first = store.scan();
+    assert!(first.omitted_matches() > 0 && hidden(&first));
+    store.commands.truncate(400);
+    assert!(!hidden(&store.scan()));
+    // All of them were shown now.
+    store.commands.truncate(300);
+    assert!(store.scan().detections().is_empty());
+}
+
 /// Durable storage is not supported on Windows.
 #[cfg(unix)]
 #[test]

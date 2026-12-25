@@ -1252,6 +1252,29 @@ pub fn acquire_resolved_source(
     acquire_source_impl(source, options, SourceAccess::Resolved, None)
 }
 
+/// The files that the sources of `client` in `directory` may be read along with.
+#[doc(hidden)]
+pub fn files_read_along(
+    client: ClientId,
+    directory: &std::path::Path,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    match client {
+        ClientId::Claude => crate::sources::claude::native::spilled_results(directory),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The directories of the sources that the file `path`, which is none, may be read
+/// along with. A directory gives none: [`files_read_along`] tells what is in it.
+#[doc(hidden)]
+pub fn read_along_for(path: &std::path::Path) -> Vec<(ClientId, std::path::PathBuf)> {
+    let claude = crate::sources::claude::native::spilled_result_readers(path);
+    let directories = claude.into_iter().flatten();
+    directories
+        .map(|directory| (ClientId::Claude, directory))
+        .collect()
+}
+
 /// Finite direct JSONL read controls for on-demand investigation. These do not
 /// alter production scanning or enable retired source identities.
 #[derive(Debug, Clone, Copy)]

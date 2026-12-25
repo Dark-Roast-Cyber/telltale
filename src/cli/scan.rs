@@ -35,7 +35,7 @@ use crate::state::{
 };
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
-use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
+use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting, SessionScoring};
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
@@ -102,6 +102,7 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) tokenization: Option<&'a crate::settings::TokenizationRequest>,
     /// Event 3 severity bands from the validated settings.
     pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    pub(crate) session_scoring: SessionScoring,
 }
 
 /// How much of the JSON scan summary a scan prints to stdout.
@@ -196,6 +197,12 @@ pub(super) fn iteration_budget_exhausted(remaining: &mut Option<u32>) -> bool {
 enum ScanTargets {
     /// Discover and scan every source under the configured root.
     Full,
+    /// Discover every source and scan all but these, which watch knows to be
+    /// unchanged. Each comes with the scanner errors it is known to give, or
+    /// `None` if this process never read it.
+    Changed {
+        unchanged: BTreeMap<PathBuf, Option<u64>>,
+    },
     /// Scan only the given pre-discovered sources (watch-mode targeted scan).
     Targeted {
         sources: Vec<Source>,
@@ -236,7 +243,10 @@ pub(super) fn validate_scan_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
     let resolution = execution.rules.resolve()?;
-    let plan = cached_rule_plan(&resolution.rule_set.compatibility_export())?;
+    let plan = cached_rule_plan(
+        &resolution.rule_set.compatibility_export(),
+        execution.session_scoring,
+    )?;
     if let Some(request) = execution.tokenization {
         cached_tokenization(&plan, request)?;
     }
@@ -292,6 +302,7 @@ fn cached_tokenization(
 /// would build. Two entries cover the active rules and their pre-policy peer.
 fn cached_rule_plan(
     export: &telltale_rules::RuleV1CompatibilityExport,
+    scoring: SessionScoring,
 ) -> Result<
     std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
     telltale_detect::v2::RuleCompileError,
@@ -301,14 +312,15 @@ fn cached_rule_plan(
         std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
     );
     static PLANS: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
-    let key = format!("{export:?}");
+    let key = format!("{scoring:?} {export:?}");
     let mut plans = PLANS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, plan)) = plans.iter().find(|(cached, _)| *cached == key) {
         return Ok(plan.clone());
     }
-    let plan = std::sync::Arc::new(telltale_detect::v2::compile_rule_v1(export)?);
+    let plan = telltale_detect::v2::compile_rule_v1(export)?.with_session_scoring(scoring);
+    let plan = std::sync::Arc::new(plan);
     if plans.len() == 2 {
         plans.remove(0);
     }
@@ -376,12 +388,16 @@ fn run_scan_with_recorder(
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
     recorder.start(scan_started);
+    let mut unchanged = BTreeMap::new();
     let (mut sources, targeted, source_discovery, workspace_roots, retired_artifacts) =
         match targets {
             ScanTargets::Targeted { sources, discovery } => {
                 (sources, true, discovery, Vec::new(), Vec::new())
             }
-            ScanTargets::Full => {
+            targets => {
+                if let ScanTargets::Changed { unchanged: known } = targets {
+                    unchanged = known;
+                }
                 let (project_configs, project_configuration) = load_project_configuration(
                     config.execution.root,
                     config.execution.project_config_paths,
@@ -429,6 +445,10 @@ fn run_scan_with_recorder(
     } else {
         Some(StateLock::acquire(config.execution.state_path)?)
     };
+    if state_lock.is_some() && save_policy == StateSavePolicy::OnChange {
+        // Watch tries again, so it finds out before it reads every source.
+        config.execution.sinks.refuse_if_held()?;
+    }
     let resolution = config.execution.rules.resolve()?;
     let diagnostics = super::rule_diagnostics_value(&resolution.diagnostics);
     let policy_active = config.execution.rules.policy.is_some();
@@ -452,10 +472,33 @@ fn run_scan_with_recorder(
     };
     let first_run = saved_state.is_none();
     let mut state = saved_state.unwrap_or_default();
+    // Watch may leave out what it never read only once a scan told what there is.
+    if !state.has_inventory() && unchanged.values().any(Option::is_none) {
+        unchanged.clear();
+    }
     let state_probe = match save_policy {
         StateSavePolicy::Always => None,
         StateSavePolicy::OnChange => Some(StateChangeProbe::capture(&state)),
     };
+    // Every delivery that was given up shows here, whoever gave it up and whether
+    // or not that scan went on to save its state. So does an outbox that is gone.
+    let mut held_back_is_new = false;
+    if let Some(outbox) = config.execution.sinks.durable_outbox_path()
+        && !config.history
+    {
+        let given_up = crate::sink::outbox::given_up(outbox);
+        // One that is only in use lost nothing. Watch tries again, and nothing is
+        // written yet.
+        match given_up {
+            Err(error)
+                if save_policy == StateSavePolicy::OnChange
+                    && crate::file_lock::is_lock_busy(&*error) =>
+            {
+                return Err(error);
+            }
+            given_up => held_back_is_new = state.forget_what_was_given_up(given_up),
+        }
+    }
     let install_inventory_interval_seconds = config.execution.install_inventory_interval_seconds;
     let observed_at_unix_ms = unix_ms_now();
     let mut install_inventory_event = None;
@@ -474,11 +517,18 @@ fn run_scan_with_recorder(
         );
         install_inventory_event = Some((snapshot_to_event(&snapshot)?, snapshot));
     }
-    let rules = cached_rule_plan(&rule_set.compatibility_export())?;
+    let rules = cached_rule_plan(
+        &rule_set.compatibility_export(),
+        config.execution.session_scoring,
+    )?;
+    let basis = ScanBasis::new(&rules, &allowlist);
     let pre_policy_rules = policy_active.then(|| {
         let compiled = content.compile(None)?;
-        cached_rule_plan(&compiled.compatibility_export())
-            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+        cached_rule_plan(
+            &compiled.compatibility_export(),
+            config.execution.session_scoring,
+        )
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
     });
     let tokenization = config
         .execution
@@ -514,10 +564,36 @@ fn run_scan_with_recorder(
     // Sources in selection order, less any deferred just before acquisition.
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
+    let mut unchanged_source_count = 0;
+    // Whether this scan can speak for every source.
+    let mut whole_inventory = !targeted;
+    let mut unchanged_errors = 0;
+    let mut read_well_before = Vec::new();
+    let mut reads = Vec::with_capacity(sources.len());
     for source in &sources {
         if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
             source_admission.defer(bytes);
             deferred_clients.insert(source.client);
+            reads.push(ReadSource {
+                path: canonical_path(&source.path),
+                errors: 0,
+                again: false,
+            });
+            continue;
+        }
+        let left_out = (!unchanged.is_empty())
+            .then(|| unchanged.get(&canonical_path(&source.path)))
+            .flatten();
+        if let Some(errors) = left_out {
+            whole_inventory &= errors.is_some();
+            unchanged_errors += errors.unwrap_or_default();
+            unchanged_source_count += 1;
+            // One that failed is never left out, so this one is not seen at all,
+            // as a deferred one, or was read well.
+            match errors {
+                Some(_) => read_well_before.push((source.client, false)),
+                None => _ = deferred_clients.insert(source.client),
+            }
             continue;
         }
         admitted.push(source);
@@ -557,6 +633,21 @@ fn run_scan_with_recorder(
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
+    source_processing.unchanged_source_count = unchanged_source_count;
+    let read = admitted.iter().zip(&processed_sources);
+    reads.extend(read.map(|(source, result)| {
+        ReadSource {
+            path: canonical_path(&source.path),
+            errors: result
+                .events
+                .iter()
+                .filter(|event| counts_as_scanner_error(event))
+                .count() as u64,
+            again: result.failure.is_some()
+                || result.unsupported_format.is_some()
+                || result.progress.is_cut(),
+        }
+    }));
     for (source, result) in admitted.iter().zip(&processed_sources) {
         if let Some(format) = result.unsupported_format {
             source_processing
@@ -602,7 +693,8 @@ fn run_scan_with_recorder(
                 .iter()
                 .zip(&processed_sources)
                 .filter(|(_, result)| result.unsupported_format.is_none())
-                .map(|(source, result)| (source.client, result.accounting.is_empty())),
+                .map(|(source, result)| (source.client, result.accounting.is_empty()))
+                .chain(read_well_before),
         )
     };
     let policy_accounting = compute_policy_match_accounting(
@@ -761,9 +853,11 @@ fn run_scan_with_recorder(
     recorder.observe_scan_duration(scan_duration_ms);
     // Targeted scans see only a slice of the source inventory; comparing that
     // slice against prior observations would misreport every unscanned source
-    // as removed, so inventory-change tracking is left to full scans. A
-    // history scan has no prior state and would report a baseline every run.
-    let source_inventory_change = if targeted || config.history {
+    // as removed, so inventory-change tracking is left to full scans. One that
+    // left out sources whose errors are unknown leaves it to the next, because
+    // the health event of a change would hide them. A history scan has no prior
+    // state and would report a baseline every run.
+    let source_inventory_change = if !whole_inventory || config.history {
         None
     } else {
         Some(state.source_inventory_change_summary(&sources, first_run))
@@ -773,7 +867,8 @@ fn run_scan_with_recorder(
     let scanner_error_count = detections
         .iter()
         .filter(|(_, event)| counts_as_scanner_error(event))
-        .count() as u64;
+        .count() as u64
+        + unchanged_errors;
     // Durable full scans alert only on the first crossing and stay quiet while
     // the pre-dedup count remains above, including when it rises. History,
     // dry-run, and backfill do not record that suppression; targeted scans
@@ -782,7 +877,7 @@ fn run_scan_with_recorder(
         &mut state,
         scanner_error_count,
         op_config.max_scanner_errors,
-        targeted,
+        !whole_inventory,
         !config.history && !config.execution.dry_run && !config.backfill,
     );
     let operational_alerts = scanner_health_alerts(
@@ -824,6 +919,8 @@ fn run_scan_with_recorder(
         unevaluated: unevaluated_units,
         unread: unread_records,
     };
+    // A sink may not get what is reported here.
+    let reported_before = state.reported_entries();
     let selected = select_source_events(
         &mut state,
         &mut source_fingerprints,
@@ -877,7 +974,7 @@ fn run_scan_with_recorder(
         .filter(|_| !config.history);
     let last_health_heartbeat =
         heartbeat_interval_seconds.and_then(|_| state.last_health_heartbeat_unix_ms());
-    let heartbeat_due = !targeted
+    let heartbeat_due = whole_inventory
         && heartbeat_interval_seconds.is_some_and(|interval| {
             health_heartbeat_wait(last_health_heartbeat, observed_at_unix_ms, interval).is_zero()
         });
@@ -920,6 +1017,13 @@ fn run_scan_with_recorder(
     }
 
     if targeted {
+        // The first scan that is not tells what there is.
+        if state.has_inventory() {
+            state.observe_sources(&sources, observed_at_unix_ms);
+        }
+    } else if !whole_inventory {
+        // The scan that reports the others as new is still to come.
+        sources.retain(|source| state.has_observed(source));
         state.observe_sources(&sources, observed_at_unix_ms);
     } else {
         state.replace_source_observations(&sources, observed_at_unix_ms);
@@ -971,12 +1075,22 @@ fn run_scan_with_recorder(
                 prepared_state.install_replace(config.execution.state_path)?;
             }
             recorder.enter(ScanPhase::RemoteDelivery);
-            sink_failures.extend(config.execution.sinks.deliver_durable()?);
+            match config.execution.sinks.deliver_durable() {
+                Ok(failures) => sink_failures.extend(failures),
+                // The events are stored and the state is saved, so a retry of this
+                // scan would find nothing for the other sinks. Watch delivers what
+                // the outbox holds as soon as it is free.
+                Err(error)
+                    if save_policy == StateSavePolicy::OnChange
+                        && crate::file_lock::is_lock_busy(&*error) => {}
+                Err(error) => return Err(crate::sink::after_write(error)),
+            }
             sink_failures.extend(
                 config
                     .execution
                     .sinks
-                    .deliver_best_effort(&emitted_events)?,
+                    .deliver_best_effort(&emitted_events)
+                    .map_err(crate::sink::after_write)?,
             );
         } else {
             // The same order as `SinkSet::deliver`, timed in two parts.
@@ -989,9 +1103,13 @@ fn run_scan_with_recorder(
                 .execution
                 .sinks
                 .deliver_remote_best_effort(&emitted_events)?;
-            if let Some(prepared_state) = prepared_state {
+            if let Some(mut prepared_state) = prepared_state {
                 recorder.enter(ScanPhase::StateSave);
                 verify_lock()?;
+                if !config.execution.sinks.all_received(&sink_failures) {
+                    state.forget_reported_since(reported_before);
+                    prepared_state = state.prepare_atomic_save(config.execution.state_path)?;
+                }
                 prepared_state.install_replace(config.execution.state_path)?;
                 recorder.enter(ScanPhase::RemoteDelivery);
             }
@@ -1173,11 +1291,15 @@ fn run_scan_with_recorder(
         } else {
             ScanPhase::CanonicalWrite
         });
-        return Err(error);
+        return Err(crate::sink::after_write(error));
     }
     Ok(ScanRunResult {
         full_scan_discovery,
         source_failures,
+        reads,
+        basis,
+        // A dry run saves nothing, so it would find the same each time.
+        held_back_is_new: held_back_is_new && !config.execution.dry_run,
         last_health_unix_ms: if health_emitted {
             Some(observed_at_unix_ms)
         } else {
@@ -1804,6 +1926,9 @@ impl StateChangeProbe {
 
 #[derive(Default)]
 struct SourceProcessingAccounting {
+    /// Sources a watch scan left out because they are unchanged. They are not
+    /// selected.
+    unchanged_source_count: usize,
     selected_source_count: usize,
     parse_success_source_count: usize,
     empty_source_count: usize,
@@ -2489,7 +2614,60 @@ struct ScanSummaryInput<'a> {
     durable_health: serde_json::Value,
 }
 
+/// What a scan read of one source.
+struct ReadSource {
+    /// Its canonical path.
+    path: PathBuf,
+    /// The scanner errors it gave.
+    errors: u64,
+    /// Whether another read can give more though it stays as it is: it failed,
+    /// has more than one scan reads, or its format is reported while it is there.
+    again: bool,
+}
+
+/// What a scan's findings follow from beside the sources.
+struct ScanBasis {
+    rules: std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
+    allowlist: String,
+}
+
+impl ScanBasis {
+    fn new(
+        rules: &std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
+        allowlist: &crate::allowlist::Allowlist,
+    ) -> Self {
+        Self {
+            rules: rules.clone(),
+            allowlist: format!("{allowlist:?}"),
+        }
+    }
+
+    /// As a scan that began now would have it.
+    fn now(execution: ScanExecutionConfig<'_>) -> Result<Self, Box<dyn std::error::Error>> {
+        let rules = execution.rules.resolve()?.rule_set;
+        let rules = cached_rule_plan(&rules.compatibility_export(), execution.session_scoring)?;
+        Ok(Self::new(
+            &rules,
+            &load_allowlist(execution.allowlist_path)?,
+        ))
+    }
+
+    /// Equal rules have the same plan; see [`cached_rule_plan`].
+    fn is(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.rules, &other.rules) && self.allowlist == other.allowlist
+    }
+}
+
+fn canonical_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
 struct ScanRunResult {
+    reads: Vec<ReadSource>,
+    basis: ScanBasis,
+    /// Whether what earlier scans held back is news again, so that all that was
+    /// not read has to be.
+    held_back_is_new: bool,
     full_scan_discovery: Option<(Vec<Source>, SourceDiscoveryAccounting)>,
     source_failures: Vec<String>,
     /// This scan's time when it emitted health, else the recorded heartbeat
@@ -2690,6 +2868,9 @@ impl SourceProcessingAccounting {
         });
         if let Some(admission) = self.admission.json() {
             json["admission"] = admission;
+        }
+        if self.unchanged_source_count > 0 {
+            json["unchanged_source_count"] = self.unchanged_source_count.into();
         }
         json
     }

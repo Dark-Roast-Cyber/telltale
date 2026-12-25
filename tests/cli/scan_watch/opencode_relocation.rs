@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn seed_relocated_opencode(path: &Path) -> rusqlite::Connection {
+pub(super) fn seed_relocated_opencode(path: &Path) -> rusqlite::Connection {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
@@ -17,7 +17,7 @@ fn seed_relocated_opencode(path: &Path) -> rusqlite::Connection {
     connection
 }
 
-fn append_relocated_opencode(connection: &rusqlite::Connection, sequence: i64) {
+pub(super) fn append_relocated_opencode(connection: &rusqlite::Connection, sequence: i64) {
     connection
         .execute(
             "INSERT INTO session_message VALUES (?1, 'synthetic-relocation', 'user', ?2, ?3, ?4)",
@@ -796,11 +796,9 @@ fn opencode_relocation_watch_skips_linked_default_database() {
         stdout.read_to_end(&mut bytes).map(|_| bytes)
     });
     wait_for_watch_ready(child.child_mut(), &data);
-    fs::write(
-        data.join("rediscovery-trigger.txt"),
-        b"synthetic watch trigger",
-    )
-    .unwrap();
+    // A new store makes watch look for every store again.
+    drop(seed_relocated_opencode(&work.join("next.db")));
+    fs::rename(work.join("next.db"), data.join("opencode-next.db")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while child.child_mut().try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
@@ -812,12 +810,13 @@ fn opencode_relocation_watch_skips_linked_default_database() {
     assert!(output.status.success(), "{output:?}");
     let bytes = reader.join().unwrap().unwrap();
     let summary: Value = serde_json::from_slice(&bytes).unwrap();
+    // The first scan of an installation reads every store but the linked one.
     assert_eq!(
-        summary["source_processing"]["selected_source_count"], 1,
+        summary["source_processing"]["selected_source_count"], 2,
         "{summary}"
     );
     assert_eq!(
-        summary["source_processing"]["parsed_record_count"], 1,
+        summary["source_processing"]["parsed_record_count"], 2,
         "{summary}"
     );
     assert_eq!(summary["source_discovery"]["checked_status"], "first_error");
