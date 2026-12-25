@@ -73,6 +73,15 @@ fn scan_text(temp: &Path, client: &str, path: &str, text: &str, strict: bool) ->
         command.arg("--fail-on-source-errors");
     }
     let output = command.output().unwrap();
+    let state = fs::read(root.join("state.json")).unwrap_or_default();
+    for written in [
+        &output.stdout,
+        &output.stderr,
+        &fs::read(&log).unwrap(),
+        &state,
+    ] {
+        assert!(!String::from_utf8_lossy(written).contains("PRIVATE"));
+    }
     let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
     let code = |value: &Value| value["code"].as_str().unwrap().to_owned();
     let warnings = summary["diagnostic_warnings"].as_array().unwrap();
@@ -201,6 +210,29 @@ fn a_strict_scan_tells_damage_from_size() {
     }
 }
 
+/// An id that is left out can hold anything. No output repeats it, as `scan`
+/// checks for every record here.
+#[test]
+fn an_unusable_session_id_is_repeated_nowhere() {
+    for id in [
+        "a\nPRIVATE".to_owned(),
+        format!("PRIVATE {}", "x".repeat(5_000)),
+    ] {
+        let mut header = pi("e0", "call-0".into());
+        header = serde_json::json!({"type":"session", "version":3, "id":id,
+            "timestamp":header["timestamp"], "cwd":"/synthetic"});
+        let path = ".pi/agent/sessions/synthetic/session.jsonl";
+        let pi_scan = scan("pi", path, &[header, pi("e1", "call-1".into())], true);
+        let path = ".claude/projects/synthetic/session.jsonl";
+        let record = claude(id.into(), serde_json::json!({}));
+        let claude_scan = scan("claude", path, &[record], true);
+        for scan in [pi_scan, claude_scan] {
+            assert_eq!((scan.status, scan.sessions.len()), (3, 1));
+            assert!(scan.codes.iter().all(|code| code == "unusable_session_id"));
+        }
+    }
+}
+
 /// A value over a bound in a message failed a whole Qwen or OpenClaw file. It
 /// still fails a strict scan where it is lost, and only there. The same value in
 /// a tool record of its own never did.
@@ -227,6 +259,12 @@ fn a_value_lost_to_a_bound_fails_a_strict_scan_where_it_failed_the_file() {
         let part = serde_json::json!({"functionResponse":{"id":"call-1", "name":"run_shell_command",
             "response":output}});
         qwen("user", serde_json::json!([part]))
+    };
+    // No message repeats the id of a result, so one of any length is kept.
+    let answer_to = |id: &str| {
+        let mut record = answer(10);
+        record["message"]["parts"][0]["functionResponse"]["id"] = id.into();
+        record
     };
     let text = |bytes: usize| qwen("user", serde_json::json!([{"text":"x".repeat(bytes)}]));
     let long = "x".repeat(5_000);
@@ -255,6 +293,7 @@ fn a_value_lost_to_a_bound_fails_a_strict_scan_where_it_failed_the_file() {
         ),
         ("qwen", qwen_path, text(300_000), Some("unusable_content")),
         ("qwen", qwen_path, answer(300_000), None),
+        ("qwen", qwen_path, answer_to(&long), None),
         ("openclaw", openclaw_path, flat("exec", 300_000), None),
         (
             "openclaw",

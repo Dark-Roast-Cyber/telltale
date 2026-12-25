@@ -266,6 +266,7 @@ fn pi_native_record(
             .is_some_and(|(_, usable)| !usable)
         {
             containment.unusable_session();
+            native_id = None;
         }
     } else {
         containment.record_id(&mut native_id);
