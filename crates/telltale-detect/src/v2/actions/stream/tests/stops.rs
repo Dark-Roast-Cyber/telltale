@@ -133,7 +133,9 @@ fn few_rules() -> String {
         "chain.download_then_execute",
         "chain.secret_then_network",
     ];
-    let documents = telltale_rules::bundled_default_rule_yaml().split("\n---\n");
+    // A Windows checkout can end its lines in CRLF.
+    let bundled = telltale_rules::bundled_default_rule_yaml().replace("\r\n", "\n");
+    let documents = bundled.split("\n---\n");
     let named = |document: &&str| {
         let name = document
             .lines()
