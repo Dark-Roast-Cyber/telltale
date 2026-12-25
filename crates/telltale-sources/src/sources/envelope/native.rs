@@ -170,12 +170,16 @@ impl RecordReader for EnvelopeReader {
             .or_else(|| {
                 selected_envelope.and_then(|envelope| (adapter.message_blocks)(envelope.value))
             });
-        // What a tool returned holds no call.
-        if let Some(blocks) = blocks.as_mut().filter(|_| is_result_record(adapter, value)) {
-            let held = blocks.len();
-            blocks.retain(|block| !matches!(block, ContentBlock::ToolUse { .. }));
-            if blocks.len() < held {
-                containment.unusable_content();
+        let is_call = |block: &ContentBlock| matches!(block, ContentBlock::ToolUse { .. });
+        if let Some(blocks) = blocks.as_mut()
+            && blocks.iter().any(is_call)
+            && is_result_record(adapter, value)
+        {
+            containment.unusable_content();
+            // A tool can choose what stands in `content`. The harness itself writes
+            // the blocks of a message, and what a tool returned is inside one.
+            if content_blocks(value).is_some() {
+                blocks.retain(|block| !is_call(block));
             }
         }
         let mut tool_calls = record_tool_calls(adapter, value);

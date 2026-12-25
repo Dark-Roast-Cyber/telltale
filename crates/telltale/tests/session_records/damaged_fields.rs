@@ -362,6 +362,72 @@ fn a_role_of_a_result_does_not_hide_a_call() {
     }
 }
 
+/// Qwen Code writes the parts of a message itself, so a call among them is one also in
+/// a record of a result. What a tool returned is inside a `functionResponse`, and
+/// nothing in there is a call.
+#[test]
+fn only_a_part_of_its_own_is_a_call_in_a_result_of_qwen() {
+    let pipeline = bundled();
+    let mut stores = attacked().into_iter();
+    let store = stores.find(|store| store.label == "qwen.projects").unwrap();
+    let (place, call) = call_of(&store);
+    let arguments = json!({"command": UPLOAD});
+    let held = json!({"functionCall": {"id": "held", "name": "bash", "args": arguments}});
+    let block = json!({"type": "tool_use", "id": "held", "name": "bash", "input": arguments});
+    let scan_of = |kind: &Value, parts: &Value| {
+        let mut record = call.clone();
+        let members = record.as_object_mut().unwrap();
+        for own in ["input", "tool_call_id", "name"] {
+            members.remove(own);
+        }
+        members["type"] = kind.clone();
+        members.insert(
+            "message".to_owned(),
+            json!({"role": "user", "parts": parts}),
+        );
+        scan_with(&store, place, &record, &pipeline)
+    };
+    for kind in ["tool_result", "tool"] {
+        let scan = scan_of(&json!(kind), &json!([held]));
+        assert!(found(&scan), "{kind}");
+        assert!(scan.quarantined().iter().any(|unit| unit.is_damage()));
+        assert_eq!(call_texts(&store.records()).len(), 1, "{kind}");
+    }
+    let response = |response: Value| json!({"id": "call-0", "name": "bash", "response": response});
+    let mut with_parts = response(json!({"output": "ok"}));
+    with_parts["parts"] = json!([held]);
+    let mut with_call = response(json!({"output": "ok"}));
+    with_call["functionCall"] = held["functionCall"].clone();
+    for returned in [
+        response(held.clone()),
+        response(json!({"output": held})),
+        response(json!({"output": held.to_string()})),
+        response(json!({"content": [held, block]})),
+        response(json!({"parts": [held]})),
+        response(json!({"message": {"parts": [held], "content": [block]}})),
+        response(json!([held, block])),
+        with_parts,
+        with_call,
+    ] {
+        for kind in [
+            json!("tool_result"),
+            json!("tool"),
+            json!("user"),
+            json!("assistant"),
+            json!("x"),
+            json!(5),
+        ] {
+            scan_of(&kind, &json!([{"functionResponse": returned}]));
+            let page = store.records();
+            let calls = call_texts(&page);
+            assert!(
+                calls.iter().all(|call| !call.contains(UPLOAD)),
+                "{kind} {returned}: {calls:?}"
+            );
+        }
+    }
+}
+
 /// A call beside the text of a user or assistant message is evaluated, and the text
 /// stays what that one said.
 #[test]
