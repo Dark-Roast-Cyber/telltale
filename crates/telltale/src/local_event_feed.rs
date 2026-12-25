@@ -18,6 +18,7 @@ const DEFAULT_MAX_GENERATIONS: usize = 256;
 const DEFAULT_MAX_RECONCILIATIONS: usize = 16;
 const DEFAULT_MAX_DEDUP_ENTRIES: usize = 256;
 const DEFAULT_MAX_NOTICES: usize = 64;
+const READ_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Startup position for a feed.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -261,7 +262,7 @@ pub struct FeedBatch {
     pub records: Vec<Event3Record>,
     /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
-    /// Journal payload bytes physically read in this poll; not a cursor.
+    /// Journal payload bytes consumed in this poll; not a cursor.
     pub bytes_read: usize,
     /// Whether every currently discoverable eligible record was drained.
     pub caught_up: bool,
@@ -1573,11 +1574,11 @@ fn process_generation(
             context.can_read()
         }
     {
-        let byte = match file.read_at(cursor.offset, 1) {
-            Ok(bytes) => match bytes.first() {
-                Some(byte) => *byte,
-                None => break,
-            },
+        let budget = context.max_bytes - context.bytes_read;
+        let wanted = (snapshot_length - cursor.offset).min(budget.min(READ_CHUNK_BYTES) as u64);
+        let bytes = match file.read_at(cursor.offset, wanted as usize) {
+            Ok(bytes) if bytes.is_empty() => break,
+            Ok(bytes) => bytes,
             Err(_) => {
                 cursor.unresolved = true;
                 context.notices.add(FeedNoticeCode::ReadRace);
@@ -1587,20 +1588,26 @@ fn process_generation(
                 break;
             }
         };
-        context.bytes_read = context.bytes_read.saturating_add(1);
-        let recent_for_byte = options
-            .recent
-            .as_mut()
-            .map(|(records, max_events)| (&mut **records, *max_events));
-        process_byte(
-            cursor,
-            byte,
-            context,
-            dedup,
-            dedup_order,
-            max_dedup_entries,
-            recent_for_byte,
-        );
+        for byte in bytes {
+            // The bytes after the last record a poll may return are read again.
+            if !options.scanning_recent && context.records.len() >= context.max_events {
+                break;
+            }
+            context.bytes_read = context.bytes_read.saturating_add(1);
+            let recent_for_byte = options
+                .recent
+                .as_mut()
+                .map(|(records, max_events)| (&mut **records, *max_events));
+            process_byte(
+                cursor,
+                byte,
+                context,
+                dedup,
+                dedup_order,
+                max_dedup_entries,
+                recent_for_byte,
+            );
+        }
     }
     if cursor.offset < snapshot_length {
         context.budget_exhausted = true;
