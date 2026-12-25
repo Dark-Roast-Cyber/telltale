@@ -411,9 +411,9 @@ fn a_raw_value_token_nesting_is_a_parse_error_not_an_abort() {
 }
 
 /// One source with both a quarantined unit and a call with a replaced value
-/// reports both lists, and only the stronger `scanner_error`: quarantine.
+/// reports both lists, and a `scanner_error` for each: neither hides the other.
 #[test]
-fn quarantined_and_bounded_units_report_both_lists_and_one_quarantine_error() {
+fn quarantined_and_bounded_units_report_both_lists_and_both_errors() {
     let temp = tempdir().unwrap();
     let root = temp.path().join("home");
     let project = root.join(".claude/projects/C--Users-synthetic-repo");
@@ -479,17 +479,13 @@ fn quarantined_and_bounded_units_report_both_lists_and_one_quarantine_error() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|event| event["event_type"] == "scanner_error")
         .collect::<Vec<_>>();
-    assert_eq!(errors.len(), 1);
-    assert!(
-        errors[0]["evidence"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|evidence| evidence["field"] == "error"
-                && evidence["redacted_value"] == "canonical_units_quarantined"),
-        "{}",
-        errors[0]
+    let shown = |field: &str| evidence_values(&errors, "scanner_error", field);
+    assert_eq!(
+        shown("error"),
+        ["canonical_units_quarantined", "canonical_values_bounded"]
     );
+    assert_eq!(shown("bounded_sessions"), ["1"]);
+    assert_eq!(shown("bounded_units"), ["1"]);
 }
 
 #[test]
@@ -1233,7 +1229,7 @@ fn quarantined_units_still_count_as_scanner_errors() {
     assert_eq!(scanned.exit_code, Some(0));
     assert_eq!(
         evidence_values(&scanned.events, "scanner_error", "error"),
-        ["canonical_units_quarantined"]
+        ["canonical_units_quarantined", "canonical_values_bounded"]
     );
     assert_eq!(health_scanner_error_count(&scanned.events), 1);
     assert_eq!(

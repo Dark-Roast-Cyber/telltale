@@ -9,7 +9,7 @@ const MCP: &str = "mcp__synthetic__shell";
 
 /// Rules that each read every command: the first finds `needle`, the others
 /// `routine`.
-fn rules(count: usize) -> RuleV1CompatibilityPlan {
+pub(super) fn rules(count: usize) -> RuleV1CompatibilityPlan {
     let documents = (0..count).map(|index| {
         let word = if index == 0 { "needle" } else { "routine" };
         format!(
@@ -195,4 +195,77 @@ fn a_stop_after_the_first_reading_reports_none_of_it() {
     .unwrap();
     scan_control::disarm_before_reread();
     scan_control::assert_stopped_without_findings(&stopped, ScanStop::Cancelled);
+}
+
+/// The first reading of a source of any size gives the counts of matches that
+/// local policy filtered, or is not kept.
+#[test]
+fn the_first_reading_keeps_the_policy_comparison() {
+    // Half of the allowance: such a source has no more for its first reading.
+    const HALF: usize = 40 * 128 * 1024 * 1024;
+    let dir = tempdir().unwrap();
+    let source = stored(dir.path(), &[call("s", 0, MCP, &long("needle"))]);
+    let (rules, prior) = (rules(8), BaselineSnapshotStore::default());
+    let (resolved, instance) = verified_source(&source).unwrap();
+    let large = telltale_schema::observation::SourceScale::for_source_bytes(40 * 1024 * 1024);
+    let (mut kept, mut dropped) = (0, 0);
+    let mut room = 1024;
+    while room <= 1 << 30 {
+        let work = EvaluationWorkBudget::for_source(large)
+            .limiting_output()
+            .failing_past_allowance();
+        work.charge(HALF - room.min(HALF)).unwrap();
+        let batch = acquire_resolved_source(&resolved, AcquisitionOptions::new(clock())).unwrap();
+        let result = finish_batch_with_work(
+            &source,
+            &instance,
+            batch,
+            context(&rules, &prior),
+            Some(&DetailedEvaluationOptions::default()),
+            &work,
+        );
+        match result {
+            Ok(result) => {
+                let counts = result.policy_accounting;
+                assert!(matches!(counts, Some(Ok(_))), "{room}: the counts are lost");
+                kept += 1;
+            }
+            Err(_) => dropped += 1,
+        }
+        room += room / 4;
+    }
+    assert!(kept > 5 && dropped > 5, "{kept} {dropped}");
+}
+
+/// The same of a source that has its whole allowance for the first reading.
+#[test]
+fn a_comparison_without_room_leads_to_the_second_reading() {
+    const ALLOWANCE: usize = 256 * 1024 * 1024;
+    let dir = tempdir().unwrap();
+    let source = stored(dir.path(), &[call("s", 0, MCP, &long("needle"))]);
+    let (rules, prior) = (rules(8), BaselineSnapshotStore::default());
+    let (resolved, instance) = verified_source(&source).unwrap();
+    let mut outcomes = Vec::new();
+    let mut room = 1024;
+    while room <= ALLOWANCE {
+        let work = EvaluationWorkBudget::for_source(Default::default())
+            .limiting_output()
+            .failing_past_allowance();
+        work.charge(ALLOWANCE - room).unwrap();
+        let batch = acquire_resolved_source(&resolved, AcquisitionOptions::new(clock())).unwrap();
+        let result = finish_batch_with_work(
+            &source,
+            &instance,
+            batch,
+            context(&rules, &prior),
+            Some(&DetailedEvaluationOptions::default()),
+            &work,
+        );
+        if let Ok(result) = &result {
+            assert!(matches!(result.policy_accounting, Some(Ok(_))), "{room}");
+        }
+        outcomes.push(result.is_ok());
+        room += room / 4;
+    }
+    assert!(outcomes.is_sorted() && outcomes[outcomes.len() - 1] && !outcomes[0]);
 }

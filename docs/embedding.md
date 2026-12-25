@@ -626,8 +626,12 @@ from every observation. A source within them is unchanged.
   evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
   action on one links its record by ordinal alone. Every scan of such a source
   takes longer by the reading that is not kept. That one may use the whole
-  allowance, or half of it in a source over 32 MiB. OpenCode windows always have
-  the whole allowance. Telltale Hooks does not read a journal this way.
+  allowance, or half of it in a source over 32 MiB. The same happens when the
+  text leaves no room to count the matches that local policy filtered: those
+  counts are kept and the long text is not. OpenCode windows always have the
+  whole allowance. One that is too dense without such text as well is read in
+  smaller windows, again with it. Telltale Hooks does not read a journal this
+  way.
 - Sessions: 4,096 sessions of a source are evaluated, those written last: in a
   session file by their last record, in the OpenClaw agent store by the time of
   their last row. A record without a session counts as one, because it is

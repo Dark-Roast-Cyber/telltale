@@ -91,8 +91,11 @@ pub fn omitted_process_events_event(source: &Source) -> Event {
 /// Content-free `scanner_error` marking a source that was evaluated with some
 /// over-bound tool values replaced. Coordinates stay in the caller's report.
 pub fn bounded_values_event(source: &Source) -> Event {
-    canonical_scanner_error(source, "canonical_values_bounded")
+    canonical_scanner_error(source, VALUES_BOUNDED)
 }
+
+/// The code of [`bounded_values_event`].
+pub const VALUES_BOUNDED: &str = "canonical_values_bounded";
 
 /// Scanner error for a source reported without its activity and MCP usage events.
 pub fn omitted_activity_event(source: &Source) -> Event {
@@ -313,15 +316,17 @@ fn process_verified(
     let mut previous_window = None;
     // The first read's progress, reported if a stop ends the attempts.
     let mut first_progress = None;
-    // One allowance for every window this scan tries.
-    let transcript_order = TranscriptOrderBudget::default();
+    // One allowance for every window this scan tries. A reading that is repeated
+    // for the sake of long text costs the next one nothing.
+    let mut transcript_order = TranscriptOrderBudget::default();
     // A window that is too dense is first read in smaller parts, which show
     // everything. Only the smallest one, like a source read whole, shows less
     // instead of failing.
     let mut smallest = false;
     // Long text of a tool that no table lists costs no other call its
     // evaluation: where the source has no room for it, nothing of that reading
-    // is kept and the same selection is read without. Each call that loses text
+    // is kept and the same selection is read without. A window that is too dense
+    // all the same is read in smaller parts, again with it. Each call that loses text
     // so is a unit with replaced values, like any over a bound.
     let mut without_text = false;
     loop {
@@ -397,6 +402,7 @@ fn process_verified(
             }
         }
         if over_capacity && holds_text {
+            transcript_order = TranscriptOrderBudget::default();
             without_text = true;
             continue;
         }
@@ -405,11 +411,16 @@ fn process_verified(
         // evaluate a smaller one. Every attempt must shrink the window, so
         // this always ends.
         if let Some((bounds, bytes)) = read.zip(window).filter(|&(_, bytes)| {
-            over_capacity && bytes > 1 && previous_window.is_none_or(|previous| bytes < previous)
+            over_capacity
+                && !smallest
+                && bytes > 1
+                && previous_window.is_none_or(|previous| bytes < previous)
         }) {
+            without_text = false;
             previous_window = Some(bytes);
             read = Some(bounds.with_window_bytes(Some(bytes / 2)));
         } else if over_capacity && !smallest && read.is_some() && window.is_some() {
+            without_text = false;
             smallest = true;
         }
         // The smallest window still exceeds evaluation work or projection
@@ -919,7 +930,10 @@ fn finish_batch_with_work(
                 _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
             }
         });
-    if work.is_exhausted() && !work.shows_what_it_scored() {
+    // A comparison without room costs a source its counts. One that can be read
+    // with less long text is, and then has them.
+    let reads_less = work.fails_past_allowance() || !work.shows_what_it_scored();
+    if diagnostic_work.is_exhausted() && reads_less {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
     let policy_accounting = before.as_ref().map(|before| {

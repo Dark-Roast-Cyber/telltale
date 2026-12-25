@@ -373,3 +373,49 @@ fn a_value_is_withheld_when_its_name_is_left_out() {
     key.extend(vec![image(10); 70]);
     assert_eq!(read(&json!(key)), "kept");
 }
+
+/// Names before many short values, each cut off from its values: the redactor
+/// reads a bounded part of the list to withhold them, however many there are,
+/// and what it was not read for is withheld as well.
+#[test]
+fn withholding_reads_a_bounded_part_of_a_list() {
+    use super::super::block_text::{beside_a_cut, check_allowance, texts_of};
+    let line = |text: String| json!({"type": "text", "text": text});
+    let list = |names: usize, fill: &str, name: &str| {
+        let mut blocks = Vec::new();
+        let mut kept = std::collections::BTreeSet::new();
+        for _ in 0..names {
+            let fill = fill.repeat(2_850 / fill.len());
+            blocks.push(line(format!("{fill}\"{name}\": [")));
+            kept.extend(blocks.len()..blocks.len() + 17);
+            blocks.extend(vec![line("\"a\",".to_owned()); 17]);
+        }
+        (blocks, kept)
+    };
+    for fill in ["synthetic step\n", "x", "\u{1D160}", "password=x "] {
+        let read = |names: usize, name: &str| {
+            let (blocks, kept) = list(names, fill, name);
+            let texts = texts_of(&blocks);
+            let mut left = usize::MAX;
+            let withheld = beside_a_cut(&texts, &kept, &mut left);
+            let all = kept.iter().copied().collect::<Vec<_>>();
+            let hidden = if name == "password" { &all[..] } else { &[] };
+            assert_eq!(withheld, hidden, "{fill:?} {name}");
+            // Less than that only ever withholds more.
+            for allowance in [0, 5_000, 50_000] {
+                let withheld = beside_a_cut(&texts, &kept, &mut allowance.clone());
+                assert!(hidden.iter().all(|index| withheld.contains(index)));
+                assert!(allowance > 0 || withheld == all);
+            }
+            (usize::MAX - left, check_allowance(&blocks))
+        };
+        for name in ["password", "synthetic"] {
+            let (some, _) = read(8, name);
+            let (twice, allowance) = read(16, name);
+            assert!(twice <= some * 5 / 2, "{fill:?} {name}: {some} {twice}");
+            // Text that grows when it is normalized can need more than is given.
+            let grows = !fill.is_ascii();
+            assert!(grows || twice <= allowance, "{fill:?}: {twice}");
+        }
+    }
+}

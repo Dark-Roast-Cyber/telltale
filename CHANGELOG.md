@@ -81,18 +81,32 @@
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage. Its arguments
-  are then on the request and no longer on the result.
+  are then on the request and no longer on the result. The request is a session
+  record of its own, so the [ordinals after it](docs/embedding.md#session-records)
+  move up. A cursor saved past one with its key fails with
+  `session_record_cursor_changed`; one saved without a key gives some records
+  again and does not say so.
 - Fixed, sources: rules now read every argument of a call whose encoded
-  arguments hold text that is not in normalized form. Before, a combining mark
-  in one argument could hide the call's paths, URLs and long command.
+  arguments hold text that is not in normalized form. Before, some of these
+  calls were read only in part.
 - Fixed, sources: a Codex rollout that uses one call id for several calls no
   longer hides any of them. A request under the id with another tool, server
   or arguments is read as well, and results are then linked to none of them. A
   completed search or command that is not the one its call asked for is read
-  and no longer shown as that call's result.
+  and no longer shown as that call's result. Such a rollout has more session
+  records, so later ordinals move up as for code-mode calls.
 - Fixed, sources: rules now see the command of a Codex `local_shell_call`, and
   its output is linked to it. Before, the call was quarantined. One in an
-  unexpected place in the rollout, or of another thread, still is.
+  unexpected place in the rollout, or of another thread, still is. Each call is
+  a session record of its own, so later ordinals move up as for code-mode calls.
+- Changed, telemetry: the `canonical_values_bounded` scanner error, for calls
+  that were evaluated with long values left out, is no longer written once per
+  source for good. It now counts the sessions and units (`bounded_sessions` and
+  `bounded_units`), and is written again when a further session has such units or
+  when their number reaches the next power of two, also beside another scanner
+  error. Sources that had one are reported once more after the upgrade. As
+  before, it does not count as a scanner error for health and alerts. See
+  [scan summaries](docs/telemetry-output.md).
 - Fixed, sources: a session, or one message of an OpenCode session, whose calls
   hold more than Telltale keeps of a source of that size is no longer left out.
   The longest values of its largest records are left out and reported, those of

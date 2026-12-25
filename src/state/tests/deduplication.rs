@@ -493,3 +493,64 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
     assert_eq!(news(&[], 10, &[(10, 1), (20, 7)]), (true, 0));
     assert_eq!(news(&["a"], 10, &[(10, 1), (20, 7)]), (true, 1));
 }
+
+/// Values left out are news for a new session and when the number of units with
+/// some reaches a power of two, whatever else is reported of the source.
+#[test]
+fn replaced_values_are_news_by_session_and_power_of_two() {
+    use telltale_core::canonical_runtime::{bounded_values_event, quarantine_event};
+    use telltale_schema::observation::{BoundedTarget, ObservedAt};
+    use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("synthetic.jsonl"),
+    };
+    let call = serde_json::json!({"type": "assistant", "uuid": "message", "sessionId": "a",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "c",
+            "name": "Bash", "input": {"command": "x".repeat(100_000)}}]}});
+    std::fs::write(&source.path, call.to_string()).unwrap();
+    let observed = ObservedAt::new("2026-01-01T00:00:00Z").unwrap();
+    let batch = acquire_source(&source, AcquisitionOptions::new(observed)).unwrap();
+    let unit = &batch.bounded[0];
+    let quarantine = quarantine_event(&source);
+    let mut state = ScanState::default();
+    assert!(state.should_emit_detection("s".to_owned(), &quarantine, &BTreeSet::new(), None));
+    let mut news = |sessions: &[&str], units: u64| {
+        let mut listed = Vec::new();
+        for sequence in 0..units {
+            let session = sessions[sequence as usize % sessions.len()].to_owned();
+            // One entry for each field of a unit that was replaced.
+            for target in [BoundedTarget::Arguments, BoundedTarget::Result] {
+                let mut unit = unit.clone();
+                unit.session_id = Some(session.clone());
+                unit.source_sequence = sequence;
+                unit.target = target;
+                listed.push((source.source_id.clone(), unit));
+            }
+        }
+        let bounded = Unevaluated::bounded(&listed).unwrap();
+        assert!(!bounded.describe_bounded(&mut quarantine.clone()));
+        let mut event = bounded_values_event(&source);
+        assert!(!bounded.describe(&mut event) && bounded.describe_bounded(&mut event));
+        let shown = |field: &str| {
+            let mut evidence = event.evidence.iter();
+            let item = evidence.find(|item| item.field == field).unwrap();
+            item.redacted_value.clone()
+        };
+        assert_eq!(shown("bounded_units"), units.to_string());
+        assert_eq!(shown("bounded_sessions"), sessions.len().to_string());
+        state.should_emit_unevaluated("s".to_owned(), &event, &bounded)
+    };
+    assert!(Unevaluated::bounded(&[]).is_none());
+    assert!(news(&["a"], 1));
+    assert!(!news(&["a"], 1));
+    assert!(news(&["a"], 2));
+    assert!(!news(&["a"], 3));
+    assert!(news(&["a", "b"], 3));
+    assert!(!news(&["a", "b"], 2));
+    assert!(news(&["b"], 1_000));
+    assert!(!news(&["b"], 1_000));
+}

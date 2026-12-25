@@ -128,6 +128,7 @@ fn grown(value: &Value) -> Vec<Value> {
             vec![
                 json!("x".repeat(1_500)),
                 json!("\"\\\n".repeat(500)),
+                json!("'".repeat(1_500)),
                 json!("\u{1}".repeat(500)),
                 json!("\u{fb2c}".repeat(500)),
                 json!(format!("{text}{}", " a/b".repeat(300))),

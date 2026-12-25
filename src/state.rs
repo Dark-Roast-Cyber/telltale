@@ -22,20 +22,22 @@ use crate::file_lock::{
 };
 use crate::install_inventory::InstallInventorySnapshot;
 use telltale_core::canonical_runtime::{
-    EVALUATION_CAPACITY_EXCEEDED, SessionsLeftOut, UNITS_QUARANTINED,
+    EVALUATION_CAPACITY_EXCEEDED, SessionsLeftOut, UNITS_QUARANTINED, VALUES_BOUNDED,
 };
 use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::QuarantinedUnit;
+use telltale_sources::acquisition::{BoundedUnit, QuarantinedUnit};
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
 const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
 
 /// What a source's `canonical_units_quarantined` event says about the units it
-/// had no evaluation work left for, and what decides whether that is news.
+/// had no evaluation work left for, and what decides whether that is news. The
+/// same of its `canonical_values_bounded` event and the units that were evaluated
+/// with values replaced ([`Self::bounded`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unevaluated {
     /// The sessions of those units; `None` for units without one.
@@ -50,7 +52,12 @@ pub(crate) struct Unevaluated {
 
 impl Unevaluated {
     /// The evidence that counts them. It does not identify the event.
-    const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
+    const FIELDS: [&'static str; 4] = [
+        "unevaluated_sessions",
+        "unevaluated_units",
+        "bounded_sessions",
+        "bounded_units",
+    ];
 
     /// `None` when every quarantined unit was left out for itself.
     pub(crate) fn of(
@@ -76,6 +83,41 @@ impl Unevaluated {
             }
         }
         (unevaluated.units > 0).then_some(unevaluated)
+    }
+
+    /// The units evaluated with values replaced; `None` without any.
+    pub(crate) fn bounded(units: &[(String, BoundedUnit)]) -> Option<Self> {
+        // A unit is listed for each field and bound.
+        let units = units
+            .iter()
+            .map(|(_, unit)| (&unit.session_id, &unit.native_id, unit.source_sequence))
+            .collect::<BTreeSet<_>>();
+        (!units.is_empty()).then(|| Self {
+            units: units.len(),
+            sessions: units.into_iter().map(|(id, ..)| id.clone()).collect(),
+            ..Self::default()
+        })
+    }
+
+    /// Adds the counts of [`Self::bounded`] to `event` when it is the source's
+    /// event for such units.
+    pub(crate) fn describe_bounded(&self, event: &mut Event) -> bool {
+        let bounded = event.event_type == "scanner_error"
+            && event.evidence.iter().any(|evidence| {
+                evidence.field == "error" && evidence.redacted_value == VALUES_BOUNDED
+            });
+        if bounded {
+            let counts = [self.sessions.len(), self.units];
+            for (field, count) in Self::FIELDS.into_iter().skip(2).zip(counts) {
+                event.evidence.push(Evidence {
+                    field: field.to_owned(),
+                    redacted_value: count.to_string(),
+                    hash: None,
+                    rule_id: None,
+                });
+            }
+        }
+        bounded
     }
 
     /// Adds the counts to `event` when it is the source's quarantine event.

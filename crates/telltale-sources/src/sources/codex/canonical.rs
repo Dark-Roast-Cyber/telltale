@@ -785,7 +785,7 @@ fn tool_observation(
                 }
             });
         if let Some(text) = searchable {
-            body = with_searchable_text(body, BoundedTarget::SearchableResult, &text, bounds)?;
+            body = searchable_or_omitted(body, BoundedTarget::SearchableResult, &text, bounds)?;
             if body.searchable_result().is_some() {
                 paths.push(("tool.searchable_result", FactProvenance::Parsed));
             }
@@ -828,11 +828,7 @@ fn tool_observation(
         _ => None,
     };
     if let Some(text) = text {
-        body = if bounds == ValueBounds::Small {
-            body.with_omitted_searchable_arguments(text.len())
-        } else {
-            with_searchable_text(body, BoundedTarget::SearchableArguments, &text, bounds)?
-        };
+        body = searchable_or_omitted(body, BoundedTarget::SearchableArguments, &text, bounds)?;
         if body.searchable_arguments().is_some() {
             paths.push(("tool.searchable_arguments", FactProvenance::Derived));
         }
@@ -905,7 +901,9 @@ fn tool_observation(
     });
     let mut quoted = argv.and_then(shell_quoted_argv);
     let body = match quoted.take_if(|_| view == CommandView::Omitted) {
-        Some(command) => body.with_omitted_searchable_arguments(command.len()),
+        Some(command) => {
+            body.with_omitted_searchable(BoundedTarget::SearchableArguments, command.len())
+        }
         None => body,
     };
     // Facets are never built from an argument that was replaced.
@@ -1060,6 +1058,20 @@ fn web_search_searchable_arguments(action: &JsonValue) -> Option<String> {
         }
     }
     (!text.is_empty()).then(|| text.replace(['\r', '\n'], " "))
+}
+
+/// Searchable text repeats values the call holds, so a call without room for
+/// more goes without.
+fn searchable_or_omitted(
+    body: ToolObservation,
+    target: BoundedTarget,
+    text: &str,
+    bounds: ValueBounds,
+) -> Result<ToolObservation, telltale_schema::observation::ObservationError> {
+    if bounds == ValueBounds::Small {
+        return Ok(body.with_omitted_searchable(target, text.len()));
+    }
+    with_searchable_text(body, target, text, bounds)
 }
 
 /// A standalone search's results are opaque JSON whose members Codex does not

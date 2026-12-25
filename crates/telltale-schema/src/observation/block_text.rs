@@ -2,6 +2,7 @@
 //! and what it withholds beside the part left out: a kept text can hold the
 //! value of a secret whose name went with the text before it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -19,11 +20,26 @@ const CUT_CONTEXT_BYTES: usize = 5_120;
 /// The same where it cannot read that much without leaving text out: both sides
 /// and the newline between them are one of its chunks.
 const MIN_CUT_CONTEXT_BYTES: usize = 2_000;
-/// Texts of one run checked in a row before the rest of it is withheld.
+/// Texts withheld from one end of a run before the rest of it is.
 const MAX_WITHHELD_IN_A_ROW: usize = 16;
+/// What the redactor may read for one result, per byte of its texts and besides.
+/// A cut in ordinary text needs less than twice the text around it.
+const CHECKED_PER_BYTE: usize = 4;
+const CHECKED_BESIDE: usize = 8_192;
+
+/// What the redactor may read to decide what is withheld of these blocks.
+pub(super) fn check_allowance(blocks: &[serde_json::Value]) -> usize {
+    let texts = blocks
+        .iter()
+        .filter_map(JsonValue::source_content_block_text);
+    let bytes = texts.map(str::len).fold(0, usize::saturating_add);
+    bytes
+        .saturating_mul(CHECKED_PER_BYTE)
+        .saturating_add(CHECKED_BESIDE)
+}
 
 /// The texts of a list's content blocks that hold any, by block index.
-fn texts_of(blocks: &[serde_json::Value]) -> BTreeMap<usize, String> {
+pub(super) fn texts_of(blocks: &[serde_json::Value]) -> BTreeMap<usize, String> {
     let texts = blocks.iter().enumerate().filter_map(|(index, block)| {
         let text = JsonValue::source_content_block_text(block)?;
         (!text.is_empty()).then(|| (index, nfc(text)))
@@ -66,7 +82,7 @@ pub(super) fn kept_text(blocks: &[serde_json::Value], room: usize) -> Option<Jso
     // Half is left to the texts from the end.
     keep(&mut texts.iter(), half);
     keep(&mut texts.iter().rev(), (0, 0));
-    for index in beside_a_cut(&texts, &kept) {
+    for index in beside_a_cut(&texts, &kept, &mut check_allowance(blocks)) {
         kept.remove(&index);
     }
     let kept = kept.iter().map(|index| texts[index].as_str());
@@ -90,12 +106,18 @@ pub(super) fn withheld(converted: &[JsonValue], blocks: &[serde_json::Value]) ->
     }
     let texts = texts_of(blocks);
     let kept = texts.keys().copied().filter(holds).collect();
-    beside_a_cut(&texts, &kept)
+    beside_a_cut(&texts, &kept, &mut check_allowance(blocks))
 }
 
 /// The `kept` texts that redaction reads otherwise with the omitted text beside
-/// them than without it. That is decided on the complete list, by the redactor.
-fn beside_a_cut(texts: &BTreeMap<usize, String>, kept: &BTreeSet<usize>) -> Vec<usize> {
+/// them than without it. That is decided on the complete list, by the redactor,
+/// which reads no more for it than `allowance` bytes. Texts it was not read for
+/// are among them.
+pub(super) fn beside_a_cut(
+    texts: &BTreeMap<usize, String>,
+    kept: &BTreeSet<usize>,
+    allowance: &mut usize,
+) -> Vec<usize> {
     if kept.len() == texts.len() {
         return Vec::new();
     }
@@ -122,44 +144,25 @@ fn beside_a_cut(texts: &BTreeMap<usize, String>, kept: &BTreeSet<usize>) -> Vec<
             kept[first..last].fill(false);
         }
     }
-    // A run that loses its first text has a new one beside the cut.
+    let mut runs = Vec::new();
     let mut start = 0;
-    while start < kept.len() {
-        if !kept[start] {
-            start += 1;
-            continue;
+    for part in kept.chunk_by(|one, next| one == next) {
+        if part[0] {
+            runs.push(start..start + part.len());
         }
-        let run_end = |kept: &[bool]| {
-            let rest = kept[start..].iter().position(|kept| !kept);
-            rest.map_or(kept.len(), |length| start + length)
-        };
-        let end = run_end(&kept);
-        let mut run = start..end;
-        let mut checked = 0;
-        while !run.is_empty() && run.start > 0 {
-            if checked == MAX_WITHHELD_IN_A_ROW {
-                run.start = run.end;
-            } else if changed_by_text_before(&complete, &places, &run) {
-                run.start += 1;
-                checked += 1;
-            } else {
-                break;
-            }
-        }
-        checked = 0;
-        while !run.is_empty() && run.end < kept.len() {
-            if checked == MAX_WITHHELD_IN_A_ROW {
-                run.end = run.start;
-            } else if changed_by_text_after(&complete, &places, &run) {
-                run.end -= 1;
-                checked += 1;
-            } else {
-                break;
-            }
-        }
-        kept[start..run.start].fill(false);
-        kept[run.end..end].fill(false);
-        start = end;
+        start += part.len();
+    }
+    // The longest first: they hold the most should the allowance not do for all.
+    runs.sort_by_key(|run| Reverse(places[run.end - 1].end - places[run.start].start));
+    let cut = Cut {
+        complete: &complete,
+        places: &places,
+    };
+    for run in runs {
+        let left = cut.unchanged(run.clone(), allowance);
+        let left = left.unwrap_or(run.end..run.end);
+        kept[run.start..left.start].fill(false);
+        kept[left.end..run.end].fill(false);
     }
     let withheld = shown.iter().zip(&kept).zip(indexes);
     withheld
@@ -167,44 +170,131 @@ fn beside_a_cut(texts: &BTreeMap<usize, String>, kept: &BTreeSet<usize>) -> Vec<
         .collect()
 }
 
-/// Whether the redactor reads the start of a run of texts otherwise after the
-/// text before it.
-fn changed_by_text_before(complete: &str, places: &[Range<usize>], run: &Range<usize>) -> bool {
-    let start = places[run.start].start;
-    let end = places[run.end - 1].end;
-    let (kept, beside) = read_beside_a_cut(|bytes| {
-        let from = floor_char_boundary(complete, start.saturating_sub(bytes));
-        let to = floor_char_boundary(complete, end.min(start + bytes));
-        (&complete[start..to], &complete[from..to])
-    });
-    !beside.ends_with(kept.trim_start())
+/// The texts of a list, `complete` with a newline between them, and the place of
+/// each.
+struct Cut<'a> {
+    complete: &'a str,
+    places: &'a [Range<usize>],
 }
 
-/// Whether the redactor reads the end of a run of texts otherwise before the
-/// text after it.
-fn changed_by_text_after(complete: &str, places: &[Range<usize>], run: &Range<usize>) -> bool {
-    let start = places[run.start].start;
-    let end = places[run.end - 1].end;
-    let (kept, beside) = read_beside_a_cut(|bytes| {
-        let from = floor_char_boundary(complete, start.max(end.saturating_sub(bytes)));
-        let to = floor_char_boundary(complete, complete.len().min(end + bytes));
-        (&complete[from..end], &complete[from..to])
-    });
-    // A name at the end has a marker for its empty value when it is read alone.
-    let kept = kept.trim_end();
-    !beside.starts_with(kept.strip_suffix(REDACTED_SECRET).unwrap_or(kept))
+impl Cut<'_> {
+    /// What is left of a run of kept texts without those that redaction reads
+    /// otherwise beside the texts left out. `None` where nothing is, or where
+    /// `allowance` ends before that is known.
+    ///
+    /// The part that reads otherwise tells how many texts to withhold at once,
+    /// and a run that lost some is read again, as it has a new text beside the
+    /// cut. Each time withholds more than the last.
+    fn unchanged(&self, run: Range<usize>, allowance: &mut usize) -> Option<Range<usize>> {
+        let mut left = run.clone();
+        let mut least = 1;
+        while left.start > 0
+            && let Some(lines) = self.changed_at_the_start(&left, allowance)?
+        {
+            let start = self.places[left.start].start;
+            let hidden = left.clone().take_while(|&text| {
+                let before = &self.complete[start..self.places[text].start];
+                before.matches('\n').count() <= lines
+            });
+            left.start += hidden.take(MAX_WITHHELD_IN_A_ROW + 1).count().max(least);
+            least *= 2;
+            if left.start - run.start > MAX_WITHHELD_IN_A_ROW || left.is_empty() {
+                return None;
+            }
+        }
+        least = 1;
+        while left.end < self.places.len()
+            && let Some(lines) = self.changed_at_the_end(&left, allowance)?
+        {
+            let end = self.places[left.end - 1].end;
+            let hidden = left.clone().rev().take_while(|&text| {
+                let after = &self.complete[self.places[text].end..end];
+                after.matches('\n').count() <= lines
+            });
+            left.end = left
+                .end
+                .saturating_sub(hidden.take(MAX_WITHHELD_IN_A_ROW + 1).count().max(least));
+            least *= 2;
+            if run.end - left.end > MAX_WITHHELD_IN_A_ROW || left.is_empty() {
+                return None;
+            }
+        }
+        Some(left)
+    }
+
+    /// Whether the redactor reads the start of a run of texts otherwise after
+    /// the text before it: the newlines before the last place where it does.
+    fn changed_at_the_start(
+        &self,
+        run: &Range<usize>,
+        allowance: &mut usize,
+    ) -> Option<Option<usize>> {
+        let complete = self.complete;
+        let start = self.places[run.start].start;
+        let end = self.places[run.end - 1].end;
+        let (kept, beside) = read_beside_a_cut(allowance, |bytes| {
+            let from = floor_char_boundary(complete, start.saturating_sub(bytes));
+            let to = floor_char_boundary(complete, end.min(start + bytes));
+            (&complete[start..to], &complete[from..to])
+        })?;
+        if beside.ends_with(kept.trim_start()) {
+            return Some(None);
+        }
+        let same = kept.bytes().rev().zip(beside.bytes().rev());
+        let same = same.take_while(|(kept, beside)| kept == beside).count();
+        let changed = &kept.as_bytes()[..(kept.len() - same).saturating_sub(1)];
+        Some(Some(newlines(changed)))
+    }
+
+    /// The same of the end of a run before the text after it: the newlines after
+    /// the first such place.
+    fn changed_at_the_end(
+        &self,
+        run: &Range<usize>,
+        allowance: &mut usize,
+    ) -> Option<Option<usize>> {
+        let complete = self.complete;
+        let start = self.places[run.start].start;
+        let end = self.places[run.end - 1].end;
+        let (kept, beside) = read_beside_a_cut(allowance, |bytes| {
+            let from = floor_char_boundary(complete, start.max(end.saturating_sub(bytes)));
+            let to = floor_char_boundary(complete, complete.len().min(end + bytes));
+            (&complete[from..end], &complete[from..to])
+        })?;
+        // A name at the end has a marker for its empty value when it is read alone.
+        let read = kept.trim_end();
+        if beside.starts_with(read.strip_suffix(REDACTED_SECRET).unwrap_or(read)) {
+            return Some(None);
+        }
+        let same = kept.bytes().zip(beside.bytes());
+        let same = same.take_while(|(kept, beside)| kept == beside).count();
+        let changed = kept.as_bytes().get(same + 1..).unwrap_or_default();
+        Some(Some(newlines(changed)))
+    }
+}
+
+fn newlines(text: &[u8]) -> usize {
+    text.iter().filter(|byte| **byte == b'\n').count()
 }
 
 /// What redaction leaves of the two texts `sides` gives for a number of bytes on
 /// each side of a cut: the kept side, and both. Of a text it cannot divide, the
-/// redactor leaves out more than it hides, so less is read then.
-fn read_beside_a_cut<'a>(sides: impl Fn(usize) -> (&'a str, &'a str)) -> (String, String) {
+/// redactor leaves out more than it hides, so less is read then. `None` where
+/// `allowance` does not do.
+fn read_beside_a_cut<'a>(
+    allowance: &mut usize,
+    sides: impl Fn(usize) -> (&'a str, &'a str),
+) -> Option<(String, String)> {
+    let mut read = |text: &str| {
+        *allowance = allowance.checked_sub(text.len())?;
+        Some(redact_multiline_full(text))
+    };
     let mut bytes = CUT_CONTEXT_BYTES;
     loop {
         let (kept, both) = sides(bytes);
-        let (both, left_out) = redact_multiline_full(both);
+        let (both, left_out) = read(both)?;
         if !left_out || bytes == MIN_CUT_CONTEXT_BYTES {
-            return (redact_multiline_full(kept).0, both);
+            return Some((read(kept)?.0, both));
         }
         bytes = (bytes - 520).max(MIN_CUT_CONTEXT_BYTES);
     }

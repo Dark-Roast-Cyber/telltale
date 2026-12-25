@@ -120,6 +120,8 @@ pub struct EvaluationWorkBudget {
     /// Whether passing the shared allowance fails, while passing any other
     /// bound still shows less.
     fails_past_allowance: bool,
+    /// Whether half of the shared allowance is kept back.
+    halved: bool,
 }
 
 impl EvaluationWorkBudget {
@@ -150,15 +152,19 @@ impl EvaluationWorkBudget {
     /// Fail a source that needs more than its work allowance, for a caller that
     /// then reads less of it. Its other bounds keep their handling. A source
     /// over [`WHOLE_ALLOWANCE_BYTES`] has half the allowance here, as reading a
-    /// large one twice takes long.
+    /// large one twice takes long. The other half is left to what follows the
+    /// evaluation ([`Self::without_control`]).
     #[doc(hidden)]
     pub fn failing_past_allowance(mut self) -> Self {
-        if self.scale.is_over(WHOLE_ALLOWANCE_BYTES) {
-            self.used
-                .fetch_add(self.bounds().work / 2, Ordering::Relaxed);
-        }
+        self.halved = self.scale.is_over(WHOLE_ALLOWANCE_BYTES);
         self.fails_past_allowance = true;
         self
+    }
+
+    /// Whether [`Self::failing_past_allowance`] was set.
+    #[doc(hidden)]
+    pub fn fails_past_allowance(&self) -> bool {
+        self.fails_past_allowance
     }
 
     /// Whether [`Self::failing_past_allowance`] was set and it is passed.
@@ -187,8 +193,8 @@ impl EvaluationWorkBudget {
 
     /// The same shared allowance without scan control, for a diagnostic pass
     /// whose stop must not mark the authoritative evaluation as interrupted. It
-    /// uses only what is left of the allowance and fails past it, as a partial
-    /// comparison proves nothing.
+    /// uses only what is left of the whole allowance and fails past it, as a
+    /// partial comparison proves nothing.
     pub fn without_control(&self) -> Self {
         Self {
             used: Arc::clone(&self.used),
@@ -199,15 +205,20 @@ impl EvaluationWorkBudget {
             set_bounds: self.set_bounds,
             fails_out_of_work: true,
             fails_past_allowance: true,
+            halved: false,
         }
     }
 
     fn bounds(&self) -> SourceBounds {
+        let mut bounds = SourceBounds::new(self.scale);
         #[cfg(test)]
-        if let Some(bounds) = self.set_bounds {
-            return bounds;
+        if let Some(set) = self.set_bounds {
+            bounds = set;
         }
-        SourceBounds::new(self.scale)
+        if self.halved {
+            bounds.work -= bounds.work / 2;
+        }
+        bounds
     }
 
     /// Whether a source that needs more than its work allowance is reported as

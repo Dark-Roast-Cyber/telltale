@@ -78,3 +78,40 @@ fn a_rollout_over_its_budget_loses_the_largest_values_alone() {
         );
     });
 }
+
+/// Neither a name that stands before many strings of a search nor quotes in a
+/// word list make a rollout hold more than its size allows for.
+#[test]
+fn repeated_names_and_quotes_cost_no_later_call() {
+    let key = "k".repeat(64);
+    let searches = rollout(2_400, |id, last| {
+        if last {
+            return json!({"type":"response_item","payload":{"type":"local_shell_call",
+                "call_id":id,"status":"completed",
+                "action":{"type":"exec","command":["echo","synthetic"]}}});
+        }
+        let mut record = completed("Extension", id);
+        record["payload"]["item"] = json!({"type":"Extension","kind":"web.search","id":id,
+            "query":"synthetic","action":{"type":"other"},
+            "results":[{ &key: vec![""; 60] }]});
+        record
+    });
+    let four = growing(300);
+    let quoted = json!([four, four, four, four, "'".repeat(1_600)]);
+    let quotes = rollout(199, |id, _| {
+        json!({"type":"response_item","payload":{"type":"local_shell_call","call_id":id,
+            "status":"completed","action":{"type":"exec","command":quoted}}})
+    });
+    for (values, calls) in [(searches, 2_401), (quotes, 200)] {
+        each(|source| {
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.quarantined.is_empty(), "{calls}");
+            assert_eq!(batch.observations.len(), calls);
+            let last = batch.observations.last().unwrap();
+            let ObservationBody::Tool(tool) = last.body() else {
+                panic!("tool")
+            };
+            assert_eq!(tool.name(), Some("local_shell"));
+        });
+    }
+}

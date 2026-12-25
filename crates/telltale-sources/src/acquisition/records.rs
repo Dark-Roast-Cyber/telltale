@@ -637,7 +637,7 @@ impl RetainedBound {
     /// Adds a record of `value` and of `outside` bytes, as JSON, not in it.
     pub(crate) fn add(&mut self, value: &Value, outside: usize) {
         self.text = self.text.saturating_add(outside);
-        self.visit(value);
+        self.visit(value, 0, 0);
     }
 
     pub(crate) fn bytes(&self) -> usize {
@@ -645,19 +645,23 @@ impl RetainedBound {
         text.saturating_add(self.objects.saturating_mul(OBSERVATION_BYTES))
     }
 
-    fn visit(&mut self, value: &Value) {
+    /// `name` is the length of the name of the member that holds `value`. The
+    /// text rules search has it again before each string of a list, so `again`
+    /// is that length there.
+    fn visit(&mut self, value: &Value, name: usize, again: usize) {
         let bytes = match value {
-            Value::String(value) => encoded_bound(value),
+            Value::String(value) => encoded_bound(value) + again,
             Value::Array(items) => {
-                items.iter().for_each(|item| self.visit(item));
+                items.iter().for_each(|item| self.visit(item, name, name));
                 items.len() + 2
             }
             Value::Object(members) => {
                 self.objects += 1;
                 let mut keys = 2;
                 for (key, value) in members {
-                    keys += encoded_bound(key) + 2;
-                    self.visit(value);
+                    let name = encoded_bound(key) + 2;
+                    keys += name;
+                    self.visit(value, name, 0);
                 }
                 keys
             }
@@ -673,6 +677,8 @@ const NUMBER_BYTES: usize = 32;
 fn encoded_bound(text: &str) -> usize {
     let bytes = text.bytes().map(|byte| match byte {
         b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
+        // A word list is one command as well, where each is quoted.
+        b'\'' => 3,
         0..0x20 => 6,
         0x20..0x80 => 1,
         // Normalization makes no text more than three times as long.

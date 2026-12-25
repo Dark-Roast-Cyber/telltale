@@ -275,9 +275,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   distinct units listed means the list was cut. These are coordinates only,
   never content, and also make `selected_source_coverage` `partial`. Each
   evaluated window of such a source emits one `scanner_error` with `error`
-  evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
-  a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both. When units were not evaluated for capacity,
+  evidence `canonical_values_bounded`, also when it emits
+  `canonical_units_quarantined` or another error. Its `bounded_sessions` and
+  `bounded_units` evidence count the sessions and units with such values in that
+  window. It is reported again when a further session has some, or when their
+  number reaches the next power of two. When units were not evaluated for capacity,
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that

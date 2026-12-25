@@ -132,7 +132,7 @@ fn apply_summary_form(summary: &mut serde_json::Value, form: SummaryForm) {
 
 /// The `error` code of the `scanner_error` that marks a source evaluated with
 /// over-bound tool values replaced (`canonical_runtime::bounded_values_event`).
-const BOUNDED_VALUES_SCANNER_ERROR: &str = "canonical_values_bounded";
+const BOUNDED_VALUES_SCANNER_ERROR: &str = telltale_core::canonical_runtime::VALUES_BOUNDED;
 
 /// Whether a candidate event counts toward `scanner_error_count`: the health
 /// count that drives status attention and the `max_scanner_errors` alert.
@@ -654,7 +654,13 @@ fn run_scan_with_recorder(
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
         let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
+        let bounded = Unevaluated::bounded(&result.bounded);
         for mut event in result.events {
+            if let Some(bounded) = &bounded
+                && bounded.describe_bounded(&mut event)
+            {
+                unevaluated_units.insert(event.event_id.clone(), bounded.clone());
+            }
             if let Some(unevaluated) = &unevaluated
                 && unevaluated.describe(&mut event)
             {
@@ -1266,7 +1272,8 @@ struct EvidenceIdentity {
     routine_rules: BTreeSet<String>,
     /// Every match behind each detection, by event ID.
     matches: BTreeMap<String, DetectionMatches>,
-    /// The units behind each quarantine event that had no evaluation work left.
+    /// The units behind each quarantine event that had no evaluation work left,
+    /// and those behind each event for replaced values.
     unevaluated: BTreeMap<String, Unevaluated>,
 }
 
