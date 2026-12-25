@@ -2,20 +2,24 @@
 //! read-only feed. Reading runs on its own thread; the app holds a bounded
 //! window of what it saw.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use telltale_core::local_event_feed::{
     FeedLimits, LocalEventFeed, LocalEventFeedConfig, StartupMode,
 };
 use telltale_schema::event::{Event3Family, Event3Record, Event3Severity};
+use telltale_schema::scoring::{RiskContribution, RiskContributionType};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::cli::Cancel;
-use crate::jobs::UiSender;
+use crate::app::App;
+use crate::cli::{Cancel, Output};
+use crate::jobs::{Load, UiSender};
 
 /// Most findings kept in memory; older ones stay in the journal.
 pub const MAX_FINDINGS: usize = 5_000;
@@ -66,10 +70,47 @@ impl From<Event3Severity> for Severity {
     }
 }
 
+/// A stretch of recent time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Window {
+    Day,
+    Week,
+    Month,
+}
+
+impl Window {
+    pub const ALL: [Self; 3] = [Self::Day, Self::Week, Self::Month];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day => "24 hours",
+            Self::Week => "7 days",
+            Self::Month => "30 days",
+        }
+    }
+
+    pub fn duration(self) -> time::Duration {
+        time::Duration::days(match self {
+            Self::Day => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+        })
+    }
+
+    pub fn start(self) -> OffsetDateTime {
+        OffsetDateTime::now_utc() - self.duration()
+    }
+}
+
 /// One detection, process chain or correlation.
 #[derive(Debug)]
 pub struct Finding {
+    /// When the agent acted.
     pub at: OffsetDateTime,
+    /// When a scan reported it.
+    pub observed: OffsetDateTime,
+    /// An allowlist entry matched; Telltale then drops the score.
+    pub suppressed: bool,
     pub severity: Severity,
     pub rule_ids: Vec<String>,
     pub categories: Vec<String>,
@@ -80,6 +121,196 @@ impl Finding {
     pub fn id(&self) -> &str {
         &self.record.common().event_id
     }
+
+    /// High or critical, and not suppressed.
+    pub fn is_urgent(&self) -> bool {
+        !self.suppressed && self.severity >= Severity::High
+    }
+
+    pub fn tool(&self) -> Option<&str> {
+        match self.record.family() {
+            Event3Family::Detection(detection) => detection.tool_name.as_deref(),
+            Event3Family::ProcessChain(chain) => chain.tool_name.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// What raised the score, the most telling first: a chain says more than
+    /// the steps in it.
+    pub fn reasons(&self) -> Vec<&RiskContribution> {
+        let mut reasons: Vec<_> = self.record.common().risk_contributions.iter().collect();
+        reasons.sort_by_key(|reason| {
+            let chain = reason.contribution_type() == RiskContributionType::ChainModifier;
+            std::cmp::Reverse((chain, reason.points()))
+        });
+        reasons
+    }
+
+    /// The rule that says most about the finding.
+    pub fn lead_rule(&self, rules: &Rules) -> Option<&str> {
+        let scored = self.reasons().into_iter().map(RiskContribution::id);
+        scored
+            .into_iter()
+            .find(|id| self.rule_ids.iter().any(|rule| rule == id))
+            .or_else(|| {
+                // A suppressed finding has no scores left.
+                let weight = |id: &&String| {
+                    let rule = rules.0.get(*id);
+                    rule.map(|rule| (rule.kind == "modifier", rule.session_score))
+                };
+                self.rule_ids
+                    .iter()
+                    .rev()
+                    .max_by_key(weight)
+                    .map(String::as_str)
+            })
+    }
+
+    /// One readable line: the leading rule's title, else its id.
+    pub fn title(&self, rules: &Rules) -> String {
+        match self.lead_rule(rules) {
+            Some(id) => inert_line(rules.title(id).unwrap_or(id)),
+            None => "Finding".into(),
+        }
+    }
+
+    /// The line under a title: "Critical · codex · shell".
+    pub fn about(&self) -> String {
+        let standing = if self.suppressed {
+            "Suppressed"
+        } else {
+            self.severity.label()
+        };
+        let client = inert_line(&self.record.common().client);
+        match self.tool() {
+            Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", inert_line(tool)),
+            None => format!("{standing} \u{b7} {client}"),
+        }
+    }
+
+    /// The observations and rules behind the finding. A scan that judges the
+    /// same activity again, after an allowlist edit for example, reports it
+    /// under a new event id with the same subject.
+    fn subject(&self) -> Option<Vec<&str>> {
+        let common = self.record.common();
+        let evidence = || {
+            common
+                .evidence
+                .iter()
+                .filter(|evidence| evidence.field != "allowlist")
+        };
+        if !evidence().any(|evidence| evidence.field == "canonical_observation_id") {
+            return None;
+        }
+        let hashes = evidence().map(|evidence| evidence.hash.as_deref().unwrap_or_default());
+        Some(
+            [common.client.as_str(), common.session_id.as_str()]
+                .into_iter()
+                .chain(self.rule_ids.iter().map(String::as_str))
+                .chain(hashes)
+                .collect(),
+        )
+    }
+}
+
+fn hash(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Rule titles, from `telltale rules catalog`.
+#[derive(Debug, Default)]
+pub struct Rules(BTreeMap<String, Rule>);
+
+#[derive(Debug, Deserialize)]
+struct Rule {
+    id: String,
+    title: String,
+    /// "modifier" for a chain of other rules.
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    session_score: i64,
+}
+
+impl Rules {
+    fn read(output: Output) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Listed {
+            entries: Vec<Rule>,
+        }
+        let listed: Listed = output.json()?;
+        let by_id = listed
+            .entries
+            .into_iter()
+            .map(|rule| (rule.id.clone(), rule));
+        Ok(Self(by_id.collect()))
+    }
+
+    pub fn title(&self, id: &str) -> Option<&str> {
+        self.0.get(id).map(|rule| rule.title.as_str())
+    }
+}
+
+/// Loads the rule titles again. Without them findings show rule ids.
+pub fn load_rules(app: &mut App) {
+    if app.events.rules.is_loading() {
+        return;
+    }
+    let ticket = app.events.rules.begin();
+    app.run(["rules", "catalog"], move |app, output, _| {
+        let rules = output.and_then(Rules::read);
+        app.events.rules.finish(ticket, rules);
+        app.events.revision += 1;
+    });
+}
+
+/// Text from a session, made safe to show: a control, invisible or
+/// direction-changing character becomes its visible code, and a very long
+/// value is cut.
+pub fn inert(value: &str, max_chars: usize) -> String {
+    let mut shown = String::with_capacity(value.len().min(max_chars * 4));
+    let mut chars = value.chars();
+    for character in chars.by_ref().take(max_chars) {
+        if character == '\t' {
+            shown.push_str("    ");
+        } else if character != '\n' && (character.is_control() || is_invisible(character)) {
+            shown.push_str(&format!("\u{27e8}{:04X}\u{27e9}", u32::from(character)));
+        } else {
+            shown.push(character);
+        }
+    }
+    let rest = chars.count();
+    if rest > 0 {
+        shown.push_str(&format!("\u{2026} ({rest} more characters)"));
+    }
+    shown
+}
+
+/// [`inert`] for a label: one line, of moderate length.
+pub fn inert_line(value: &str) -> String {
+    inert(value, 300).replace('\n', " ")
+}
+
+fn is_invisible(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0xAD | 0x34F
+            | 0x61C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 /// Text from a session, made safe to show: a control, invisible or
@@ -144,6 +375,9 @@ pub struct Health {
 pub struct Events {
     findings: VecDeque<Arc<Finding>>,
     ids: HashSet<String>,
+    /// The latest finding about each subject, by the subject's hash.
+    subjects: HashMap<u64, Arc<Finding>>,
+    pub rules: Load<Rules>,
     pub health: Option<Health>,
     /// History has been read; what follows is live.
     pub ready: bool,
@@ -166,6 +400,11 @@ impl Events {
     /// Newest first.
     pub fn findings(&self) -> impl ExactSizeIterator<Item = &Arc<Finding>> {
         self.findings.iter()
+    }
+
+    pub fn rules(&self) -> &Rules {
+        static NONE: Rules = Rules(BTreeMap::new());
+        self.rules.value.as_ref().unwrap_or(&NONE)
     }
 
     pub fn finding(&self, id: &str) -> Option<&Arc<Finding>> {
@@ -235,16 +474,34 @@ impl Events {
         categories: Vec<String>,
         record: Event3Record,
     ) -> Option<Arc<Finding>> {
-        if !self.ids.insert(record.common().event_id.clone()) {
+        let common = record.common();
+        if self.ids.contains(&common.event_id) {
             return None;
         }
         let finding = Arc::new(Finding {
             at,
-            severity: record.common().severity.into(),
+            observed: parse_time(&common.observed_at).unwrap_or(at),
+            suppressed: common.tags.iter().any(|tag| tag == "suppressed"),
+            severity: common.severity.into(),
             rule_ids,
             categories,
             record,
         });
+        // The latest verdict on the same activity replaces the earlier one.
+        if let Some(subject) = finding.subject() {
+            let key = hash(&subject);
+            if let Some(earlier) = self.subjects.get(&key)
+                && earlier.subject().as_ref() == Some(&subject)
+            {
+                if earlier.observed > finding.observed {
+                    return None;
+                }
+                self.ids.remove(earlier.id());
+                self.findings.retain(|other| !Arc::ptr_eq(other, earlier));
+            }
+            self.subjects.insert(key, Arc::clone(&finding));
+        }
+        self.ids.insert(finding.id().to_owned());
         // Mostly in order: search from the newest end.
         let index = self
             .findings
@@ -256,6 +513,14 @@ impl Events {
             && let Some(oldest) = self.findings.pop_back()
         {
             self.ids.remove(oldest.id());
+            if let Some(key) = oldest.subject().map(|subject| hash(&subject))
+                && self
+                    .subjects
+                    .get(&key)
+                    .is_some_and(|latest| Arc::ptr_eq(latest, &oldest))
+            {
+                self.subjects.remove(&key);
+            }
         }
         Some(finding)
     }
@@ -311,4 +576,164 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
             }
         }
     });
+}
+
+/// Synthetic journal records.
+#[cfg(test)]
+pub mod testing {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// The event id of the record made as `name`.
+    pub fn id(name: &str) -> String {
+        format!(
+            "telltale-00000000-0000-4000-8000-{:012x}",
+            hash(&name) >> 16
+        )
+    }
+
+    /// A detection by `execution.shell`, `age` ago. `change` edits the JSON.
+    pub fn detection(
+        name: &str,
+        severity: &str,
+        age: time::Duration,
+        change: impl FnOnce(&mut Value),
+    ) -> Event3Record {
+        let at = (OffsetDateTime::now_utc() - age)
+            .replace_nanosecond(0)
+            .unwrap()
+            .format(&Rfc3339)
+            .unwrap();
+        let mut event = json!({
+            "timestamp": at, "event_time": at, "observed_at": at, "ingested_at": at,
+            "time_source": "source", "time_confidence": "high",
+            "schema_version": "3.0", "event_id": id(name), "telltale_version": "0.8.6",
+            "event_type": "detection", "severity": severity, "risk_score": 15,
+            "risk_contributions": [{"id": "execution.shell", "type": "deterministic_rule",
+                "points": 15, "rationale": "Shell activity was recorded"}],
+            "client": "codex", "session_id": "session-a", "source_path_hash": "0".repeat(64),
+            "tool_name": "shell", "rule_ids": ["execution.shell"], "categories": ["execution"],
+            "detection_classes": ["threat_hunting"], "signal_types": ["atomic"],
+            "analytic_intents": ["hunt"], "tags": ["execution"],
+            "response": {"recommended_action": "monitor", "response_playbook": "telltale-playbook-execution",
+                "investigation_summary": "Review the session.", "escalation": "routine_review"},
+            "evidence": [
+                {"field": "command", "redacted_value": "ls -la", "hash": "a".repeat(64),
+                 "rule_id": "execution.shell"},
+                {"field": "canonical_observation_id", "redacted_value": "obs", "rule_id": "execution.shell",
+                 "hash": format!("{:064x}", hash(&name))}
+            ],
+        });
+        change(&mut event);
+        Event3Record::from_json_str(&event.to_string()).expect("a valid synthetic event")
+    }
+
+    /// Makes a detection what an allowlist entry leaves of it.
+    pub fn suppress(event: &mut Value) {
+        event["severity"] = json!("informational");
+        event["risk_score"] = json!(0);
+        event["risk_contributions"] = json!([]);
+        event["tags"] = json!(["execution", "suppressed"]);
+        event.as_object_mut().unwrap().remove("response");
+        let evidence = event["evidence"].as_array_mut().unwrap();
+        evidence.push(json!({"field": "allowlist", "redacted_value": "entry"}));
+    }
+
+    pub fn batch(records: Vec<Event3Record>) -> Batch {
+        Batch {
+            records,
+            caught_up: true,
+            missing: false,
+            unreadable: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::testing::{batch, detection, id};
+    use super::*;
+
+    const HOUR: time::Duration = time::Duration::hours(1);
+
+    #[test]
+    fn a_later_verdict_replaces_the_earlier_one() {
+        let suppressed = |event: &mut serde_json::Value| {
+            testing::suppress(event);
+            event["event_id"] = json!(id("again"));
+        };
+        let first = || detection("one", "high", HOUR, |_| {});
+        let later = || detection("one", "high", HOUR, suppressed);
+        let mut events = Events::default();
+        events.apply(batch(vec![first(), detection("two", "high", HOUR, |_| {})]));
+        assert_eq!(events.findings().filter(|one| one.is_urgent()).count(), 2);
+        events.apply(batch(vec![later()]));
+        assert!(events.finding(&id("one")).is_none());
+        assert!(events.finding(&id("again")).unwrap().suppressed);
+        assert!(events.finding(&id("two")).unwrap().is_urgent());
+    }
+
+    #[test]
+    fn the_same_rule_on_other_activity_stays() {
+        let mut events = Events::default();
+        let bare = |event: &mut serde_json::Value| event["evidence"] = json!([]);
+        events.apply(batch(vec![
+            detection("one", "low", HOUR, |_| {}),
+            detection("two", "low", HOUR, |_| {}),
+            // Without an observation there is nothing to tell them apart by.
+            detection("three", "low", HOUR, bare),
+            detection("four", "low", HOUR, bare),
+        ]));
+        assert_eq!(events.findings().len(), 4);
+    }
+
+    #[test]
+    fn a_chain_names_the_finding_before_a_heavier_step() {
+        let record = detection("one", "critical", HOUR, |event| {
+            event["rule_ids"] = json!(["chain.upload", "execution.shell"]);
+            event["risk_score"] = json!(20);
+            event["risk_contributions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                "id": "chain.upload", "type": "chain_modifier", "points": 5,
+                "rationale": "A download ran"}));
+        });
+        let mut events = Events::default();
+        events.apply(batch(vec![record]));
+        let finding = events.finding(&id("one")).unwrap();
+        assert_eq!(finding.title(&Rules::default()), "chain.upload");
+        let catalog = Output {
+            stdout: json!({"schema": "x", "entries": [
+                {"id": "chain.upload", "title": "Download, then run", "kind": "modifier",
+                 "session_score": 5},
+                {"id": "execution.shell", "title": "Shell", "kind": "rule", "session_score": 15}]})
+            .to_string(),
+            code: Some(0),
+            ..Output::default()
+        };
+        let rules = Rules::read(catalog).unwrap();
+        assert_eq!(finding.title(&rules), "Download, then run");
+        // Suppressed, it keeps its name though the scores are gone.
+        let record = detection("two", "high", HOUR, |event| {
+            event["rule_ids"] = json!(["chain.upload", "execution.shell"]);
+            testing::suppress(event);
+        });
+        events.apply(batch(vec![record]));
+        let suppressed = events.finding(&id("two")).unwrap();
+        assert_eq!(suppressed.title(&rules), "Download, then run");
+    }
+
+    #[test]
+    fn hidden_characters_become_visible_and_long_values_are_cut() {
+        assert_eq!(
+            inert("a\u{202e}b\u{1b}[0m\u{200b}\nc", 100),
+            "a\u{27e8}202E\u{27e9}b\u{27e8}001B\u{27e9}[0m\u{27e8}200B\u{27e9}\nc"
+        );
+        assert_eq!(inert("abcdef", 4), "abcd\u{2026} (2 more characters)");
+        assert_eq!(inert_line("a\nb"), "a b");
+    }
 }

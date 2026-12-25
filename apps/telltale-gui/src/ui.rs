@@ -6,7 +6,7 @@ use rune_kit::{Button, ButtonVariant, CopyButton, Kit, PaletteSeed, ScrollBar, S
 use time::OffsetDateTime;
 
 use crate::app::App;
-use crate::events::Severity;
+use crate::events::{Finding, Rules, Severity};
 
 /// Space around and between page content.
 pub const GAP: f32 = 16.0;
@@ -180,6 +180,38 @@ pub fn dot(color: Color) -> El {
     el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
 }
 
+/// What a finding looks like in any list. The caller adds the key, the role
+/// and the press.
+pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
+    let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
+    row()
+        .label(format!("{title}, {about}, {when}"))
+        .w_full()
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .child(dot(severity_color(k, finding.severity)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(title)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(about)
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .truncate(),
+                ),
+        )
+        .child(text(when).font(k.ty.small).color(k.c.text_faint))
+}
+
 /// A label over a value that can be selected and copied.
 pub fn field(k: &Kit, label: &str, value: &str) -> El {
     col()
@@ -245,6 +277,15 @@ fn since(at: OffsetDateTime, now: OffsetDateTime) -> String {
         minutes @ 1440..43200 => format!("{}d", minutes / 1440),
         _ => at.date().to_string(),
     }
+}
+
+/// The date and time on the user's own clock: "2026-12-25 08:06".
+pub fn local_time(at: OffsetDateTime) -> String {
+    let at = rune::time::LocalTime::at(at.unix_timestamp() * 1000);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        at.year, at.month, at.day, at.hour, at.minute
+    )
 }
 
 /// "1 rule", "3 rules".
