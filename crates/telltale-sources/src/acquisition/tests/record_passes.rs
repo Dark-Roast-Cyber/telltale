@@ -3,7 +3,9 @@
 
 use super::super::containment::{MISSING_RECORDS, UNUSABLE_RECORD_ID, damage};
 use super::super::records::acquire_native_records;
-use super::super::{CanonicalError, RecordProjection, acquire_source, map_canonical_error};
+use super::super::{
+    CanonicalError, RecordProjection, Room, SourceRoom, acquire_source, map_canonical_error,
+};
 use super::*;
 use crate::source_read::PRODUCTION_RECORD_BYTES;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
@@ -157,9 +159,16 @@ fn codex_call(id: &str) -> Value {
         "arguments":"{}"}})
 }
 
-/// With every retained limit that decides, a run of single records admits and fails exactly
-/// as one projection of the whole rollout, with records that wait for its end
-/// on both sides of the failure.
+fn codex_long_call(id: &str, name: &str, namespace: Option<&str>, bytes: usize) -> Value {
+    let arguments = json!({"command": "x".repeat(bytes), "note": "n".repeat(900)}).to_string();
+    json!({"type":"response_item","payload":{"type":"function_call","name":name,
+        "namespace":namespace,"call_id":id,"arguments":arguments}})
+}
+
+/// With every retained limit that decides, a run of single records keeps, leaves
+/// out and fails exactly what one projection of the whole rollout does, with
+/// records that wait for its end on both sides of the failure and calls whose
+/// values go first.
 #[test]
 fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
     let directory = tempdir().unwrap();
@@ -180,6 +189,8 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         codex_event("four"),
         json!({"type":"response_item","payload":{"type":"unknown_item"}}),
         codex_call("second"),
+        codex_long_call("listed", "shell", None, 3_000),
+        codex_long_call("unlisted", "run", Some("mcp__synthetic"), 6_000),
         codex_event("alone"),
         codex_completed("mirrored", "three"),
         codex_message("last", Some("t"), &["five"]),
@@ -201,7 +212,11 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         let canonical = CodexCanonicalOptions::new(options().observed_at);
         let project = |limit: usize| {
             let mut canonical = canonical.clone();
-            canonical.retained_limit = limit;
+            canonical.room = SourceRoom {
+                limit,
+                room: Room::first(true),
+                settled: false,
+            };
             project_codex_native_records(&records, &canonical).map_err(map_canonical_error)
         };
         if position.is_none() {
@@ -216,6 +231,7 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         }
         for &limit in &limits {
             let mut canonical = canonical.clone();
+            // An ID tells what an observation holds.
             let ids = |observations: &[CanonicalObservationV2]| {
                 observations
                     .iter()
@@ -224,34 +240,52 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
             };
             let expected = project(limit)
                 .map(|whole| {
-                    let units = whole.quarantined.iter();
+                    let left_out = whole.quarantined.iter();
+                    let left_out = left_out.map(|unit| (unit.source_sequence, unit.code));
+                    let shorter = whole.bounded.iter().map(|unit| unit.source_sequence);
                     (
                         ids(&whole.observations),
-                        units.map(|u| (u.source_sequence, u.code)).collect(),
+                        left_out.collect::<Vec<_>>(),
+                        shorter.collect::<Vec<_>>(),
                     )
                 })
                 .map_err(AcquisitionError::code);
-            let actual = acquire_native_records(records.clone(), limit, |records, limit| {
-                canonical.retained_limit = limit;
-                project_codex_native_records(records, &canonical)
-            })
+            let room = Room::first(true);
+            let actual = acquire_native_records(
+                records.clone(),
+                limit,
+                usize::MAX,
+                room,
+                |records, room| {
+                    canonical.room = room;
+                    project_codex_native_records(records, &canonical)
+                },
+            )
             .map(|acquired| {
-                let units = acquired.quarantined.iter();
+                let left_out = acquired.quarantined.iter();
+                let left_out = left_out.map(|unit| (unit.source_sequence, unit.code));
+                let shorter = acquired.bounded.iter().map(|unit| unit.source_sequence);
                 (
                     ids(&acquired.observations),
-                    units
-                        .map(|u| (u.source_sequence, u.code))
-                        .collect::<Vec<_>>(),
+                    left_out.collect::<Vec<_>>(),
+                    shorter.collect::<Vec<_>>(),
                 )
             })
             .map_err(AcquisitionError::code);
             assert_eq!(actual, expected, "fatal at {position:?}, limit {limit}");
-            outcomes.insert(expected.map_or_else(|code| code, |_| "ok"));
+            outcomes.insert(expected.map_or_else(
+                |code| code,
+                |(_, left_out, shorter)| match (left_out.len(), shorter.len()) {
+                    (1, 0) => "whole",
+                    (1, _) => "shorter values",
+                    _ => "records left out",
+                },
+            ));
         }
     }
     assert_eq!(
         outcomes.into_iter().collect::<Vec<_>>(),
-        ["ok", "unbounded_value"]
+        ["records left out", "shorter values", "whole"]
     );
 }
 
@@ -466,7 +500,7 @@ fn projections(
     fails_at: Option<usize>,
 ) -> (Result<(), AcquisitionError>, Vec<usize>) {
     use super::super::SourceAccess::ByName;
-    use super::super::records::{NativeRecord, RecordReader, acquire_jsonl_records};
+    use super::super::records::{NativeRecord, RecordReader, SourceReading, acquire_jsonl_records};
     use crate::sources::{claude, codex, envelope, openclaw, pi, qwen};
     fn run<T: RecordReader>(
         source: &Source,
@@ -477,8 +511,13 @@ fn projections(
         T::Record: NativeRecord,
     {
         let mut runs = Vec::new();
-        let accounting = super::super::AccountingBuilder::default;
-        let result = acquire_jsonl_records(source, ByName, accounting, reader, |records, _| {
+        let reading = SourceReading {
+            access: ByName,
+            new_accounting: super::super::AccountingBuilder::default,
+            room: Room::first(true),
+            strict: false,
+        };
+        let result = acquire_jsonl_records(source, reading, reader, |records, _| {
             runs.push(records.len());
             if fails_at == Some(runs.len()) {
                 return Err(CanonicalError::Mapping {
@@ -628,7 +667,8 @@ fn a_claude_record_is_the_same_without_its_unmapped_tool_result() {
         json!({"type":"user","sessionId":"s","message":{"role":"user","content":[
             {"type":"tool_result","tool_use_id":"c","content":"mapped"}]}}),
         json!({"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[
-            {"type":"tool_use","id":"c","name":"Bash","input":{"command":"ls"}}]}}),
+            {"type":"tool_use","id":"c","name":"Bash",
+             "input":{"command":"curl https://asked.example.test/"}}]}}),
     ];
     let outcome = |lines: &[Value]| {
         let text = lines.iter().map(|line| format!("{line}\n"));
@@ -646,7 +686,11 @@ fn a_claude_record_is_the_same_without_its_unmapped_tool_result() {
         .counts
         .contributions
         .network_hosts;
-    assert_eq!(hosts.len(), 1, "a call contributes all of its strings");
+    assert_eq!(
+        hosts.keys().map(|host| &**host).collect::<Vec<_>>(),
+        ["asked.example.test"],
+        "a call contributes what it asks for, not what a tool returned"
+    );
 }
 
 /// Which sessions share a reported ID is known only once every record is

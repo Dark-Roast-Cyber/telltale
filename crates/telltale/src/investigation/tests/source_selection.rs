@@ -40,7 +40,7 @@ fn investigation_links_a_call_to_each_of_its_results() {
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",",
         "\"thread_id\":\"synthetic-session\",\"turn_id\":\"turn-a\",\"item\":{",
         "\"type\":\"CommandExecution\",\"id\":\"EXPLICIT_CALL_CANARY\",",
-        "\"command\":[\"synthetic-tool\"],\"status\":\"completed\",",
+        "\"command\":[\"ordinary_content_canary\"],\"status\":\"completed\",",
         "\"aggregated_output\":\"OUTPUT_CANARY\",\"exit_code\":0}}}\n"
     );
     let [meta, call, output] = JSONL.split_inclusive('\n').collect::<Vec<_>>()[..] else {

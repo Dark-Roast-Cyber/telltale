@@ -528,6 +528,46 @@ pub(crate) fn collect_string_values(value: &Value) -> Vec<String> {
     output
 }
 
+/// The strings of a record that requests a tool, without what a call
+/// returned: tool output is no activity of the request. Left out are the
+/// output of its result blocks or parts and the harness's own copy of it.
+pub(crate) fn collect_request_strings(record: &Value) -> Vec<String> {
+    const COPIES: [&str; 2] = ["toolUseResult", "toolCallResult"];
+    const BLOCKS: [&str; 4] = ["/message/content", "/content", "/message/parts", "/parts"];
+    let is_result = |block: &Value| {
+        block.get("type").and_then(Value::as_str) == Some("tool_result")
+            || block.get("functionResponse").is_some()
+    };
+    let blocks = |path: &&str| record.pointer(path).and_then(Value::as_array);
+    if !COPIES.iter().any(|copy| record.get(copy).is_some())
+        && !BLOCKS.iter().filter_map(blocks).flatten().any(is_result)
+    {
+        return collect_string_values(record);
+    }
+    let mut request = record.clone();
+    if let Some(members) = request.as_object_mut() {
+        members.retain(|key, _| !COPIES.contains(&key.as_str()));
+    }
+    for path in BLOCKS {
+        let blocks = request.pointer_mut(path).and_then(Value::as_array_mut);
+        for block in blocks
+            .into_iter()
+            .flatten()
+            .filter(|block| is_result(block))
+        {
+            if let Some(response) = block
+                .get_mut("functionResponse")
+                .and_then(Value::as_object_mut)
+            {
+                response.remove("response");
+            } else if let Some(members) = block.as_object_mut() {
+                members.retain(|key, _| !matches!(key.as_str(), "content" | "output" | "result"));
+            }
+        }
+    }
+    collect_string_values(&request)
+}
+
 fn collect_string_values_into(value: &Value, output: &mut Vec<String>) {
     match value {
         Value::String(item) => output.push(item.clone()),

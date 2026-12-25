@@ -32,11 +32,12 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
+use telltale_schema::observation::CorrelationId;
 use telltale_schema::source::Source;
 
 use crate::acquisition::containment::own_session_marker;
 use crate::acquisition::transcript::InjectedText;
-use crate::acquisition::{QuarantinedUnit, stated_session};
+use crate::acquisition::{QuarantinedUnit, RetainedBound, stated_session};
 use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
@@ -86,6 +87,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// Entry bytes read (`event_json` text or decoded `event_zstd` frames),
     /// which scale the source's bounds.
     pub(crate) bytes: usize,
+    /// At most the retained bytes of what `records` are projected to.
+    pub(crate) retained_bound: usize,
     /// Rows that were not read, by coordinates.
     pub(crate) quarantined: Vec<QuarantinedUnit>,
     /// When asked for, each row's stored `seq`, by the store-wide sequence
@@ -135,15 +138,17 @@ pub(crate) fn extract_openclaw_sqlite_records(
     let mut read = OpenClawSqliteRead {
         records: Vec::new(),
         bytes: 0,
+        retained_bound: 0,
         quarantined: Vec::new(),
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
         unfound_sessions,
         created_at: rows.0.iter().map(|row| row.created_at).collect(),
         session_positions: Vec::with_capacity(rows.0.len()),
     };
+    let mut retained = RetainedBound::default();
     let mut sequence = 0u64;
     let mut index = 0;
-    // Two stored IDs can be one session, which then holds the rows of both.
+    // Two stored IDs can be reported as one session, which then holds the rows of both.
     let mut lengths = HashMap::<String, u64>::new();
     while index < rows.0.len() {
         let session_id = rows.0[index].session_id.clone();
@@ -161,9 +166,10 @@ pub(crate) fn extract_openclaw_sqlite_records(
             stored_seqs.extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
         }
         let reported = stated_session(&Value::String(session_id.clone()));
-        let length = lengths
-            .entry(reported.map(|(id, _)| id).unwrap_or_default())
-            .or_default();
+        let reported = reported.map(|(id, _)| id).unwrap_or_default();
+        let reported = CorrelationId::source_reported(&reported)
+            .map_or_else(|_| reported.clone(), |id| id.value().to_owned());
+        let length = lengths.entry(reported).or_default();
         let before = *length;
         *length += session.len() as u64;
         read.session_positions.extend(before..*length);
@@ -171,7 +177,10 @@ pub(crate) fn extract_openclaw_sqlite_records(
         let mut first = sequence;
         for row in session {
             match (&row.event, row.code) {
-                (Some(event), None) => values.push(event.clone()),
+                (Some(event), None) => {
+                    retained.add(event, 0);
+                    values.push(event.clone());
+                }
                 (_, Some(code)) => {
                     // A gap ends one run of entries: the entries around it keep
                     // their own store-wide sequence numbers.
@@ -205,6 +214,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
     }
     mark_repeated_ids(&mut read.records, &read.created_at);
     read.bytes = rows.1;
+    read.retained_bound = retained.bytes();
     Ok(read)
 }
 

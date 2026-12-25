@@ -1,4 +1,4 @@
-use super::super::{DistinctUnits, Unevaluated};
+use super::super::{DistinctUnits, Unevaluated, UnitIdentity, UnitSalt};
 use super::*;
 
 #[test]
@@ -477,11 +477,19 @@ fn a_failed_source_is_news_as_it_grows_and_after_it_was_read() {
     assert_eq!(state.seen_detection_fingerprints.len(), keys);
 }
 
+fn identity() -> UnitIdentity<'static> {
+    let salt = UnitSalt("synthetic".to_owned());
+    UnitIdentity {
+        salt,
+        positions: None,
+    }
+}
+
 /// The first `units` units of a source.
 fn units_seen(units: u64) -> DistinctUnits {
     let mut seen = DistinctUnits::default();
     for sequence in 0..units {
-        seen.insert(Some("a"), "", sequence);
+        seen.insert(identity().of(Some("a"), "", sequence));
     }
     seen
 }
@@ -494,10 +502,10 @@ fn units_of_all_scans_are_counted_once_in_little_room() {
     let mut before = 0;
     for sequence in 0..20_000 {
         for id in ["", "row"] {
-            all.insert(Some("a"), id, sequence);
+            all.insert(identity().of(Some("a"), id, sequence));
         }
         // A window repeats rows of the one before.
-        all.insert(Some("a"), "row", sequence.saturating_sub(9));
+        all.insert(identity().of(Some("a"), "row", sequence.saturating_sub(9)));
         let (count, units) = (all.count(), 2 * (sequence + 1));
         assert!(count >= before);
         if units < 64 {
@@ -534,7 +542,9 @@ fn units_of_later_scans_add_up_and_sessions_are_limited() {
             ..Unevaluated::default()
         };
         for sequence in sequences {
-            unevaluated.seen.insert(Some(session), "", sequence);
+            unevaluated
+                .seen
+                .insert(identity().of(Some(session), "", sequence));
         }
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));
@@ -654,7 +664,8 @@ fn damage_is_news_by_kind_session_and_power_of_two() {
             ..Default::default()
         };
         for sequence in damaged {
-            unevaluated.damaged.insert(Some(session), "id", *sequence);
+            let hash = identity().of(Some(session), "id", *sequence);
+            unevaluated.damaged.insert(hash);
             unevaluated
                 .damaged_sessions
                 .insert(Some(session.to_owned()));
@@ -691,4 +702,140 @@ fn damage_is_news_by_kind_session_and_power_of_two() {
     assert!(state.seen_detection_fingerprints.len() < 24);
     let longest = state.seen_detection_fingerprints.iter().map(String::len);
     assert!(longest.max().unwrap() < 1_300);
+}
+
+/// Values left out are news for a new session and when the number of units with
+/// some reaches a power of two, whatever else is reported of the source.
+#[test]
+fn replaced_values_are_news_by_session_and_power_of_two() {
+    use telltale_core::canonical_runtime::{bounded_values_event, quarantine_event};
+    use telltale_schema::observation::{BoundedTarget, ObservedAt};
+    use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("synthetic.jsonl"),
+    };
+    let call = serde_json::json!({"type": "assistant", "uuid": "message", "sessionId": "a",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "c",
+            "name": "Bash", "input": {"command": "x".repeat(100_000)}}]}});
+    std::fs::write(&source.path, call.to_string()).unwrap();
+    let observed = ObservedAt::new("2026-01-01T00:00:00Z").unwrap();
+    let batch = acquire_source(&source, AcquisitionOptions::new(observed)).unwrap();
+    let unit = &batch.bounded[0];
+    let quarantine = quarantine_event(&source);
+    let mut state = ScanState::default();
+    assert!(state.should_emit_detection("s".to_owned(), &quarantine, &BTreeSet::new(), None));
+    let mut news = |sessions: &[&str], units: u64| {
+        let mut listed = Vec::new();
+        for sequence in 0..units {
+            let session = sessions[sequence as usize % sessions.len()].to_owned();
+            // One entry for each field of a unit that was replaced.
+            for target in [BoundedTarget::Arguments, BoundedTarget::Result] {
+                let mut unit = unit.clone();
+                unit.session_id = Some(session.clone());
+                unit.source_sequence = sequence;
+                unit.target = target;
+                listed.push((source.source_id.clone(), unit));
+            }
+        }
+        let bounded = Unevaluated::bounded(&listed, &identity()).unwrap();
+        assert!(!bounded.describe_bounded(&mut quarantine.clone()));
+        let mut event = bounded_values_event(&source);
+        assert!(!bounded.describe(&mut event) && bounded.describe_bounded(&mut event));
+        let shown = |field: &str| {
+            let mut evidence = event.evidence.iter();
+            let item = evidence.find(|item| item.field == field).unwrap();
+            item.redacted_value.clone()
+        };
+        assert_eq!(shown("bounded_units"), units.to_string());
+        assert_eq!(shown("bounded_sessions"), sessions.len().to_string());
+        state.should_emit_unevaluated("s".to_owned(), &event, &bounded)
+    };
+    assert!(Unevaluated::bounded(&[], &identity()).is_none());
+    assert!(news(&["a"], 1));
+    assert!(!news(&["a"], 1));
+    assert!(news(&["a"], 2));
+    assert!(!news(&["a"], 3));
+    assert!(news(&["a", "b"], 3));
+    assert!(!news(&["a", "b"], 2));
+    assert!(news(&["b"], 1_000));
+    assert!(!news(&["b"], 1_000));
+}
+
+/// Any text can tell what is reported: one that starts another has its own count, and
+/// without units nothing is news.
+#[test]
+fn notices_and_reports_without_units_do_not_mix() {
+    let mut state = ScanState::default();
+    let sessions = [Some("a".to_owned())].into();
+    assert!(!state.units_are_news("notice", &sessions, &DistinctUnits::default()));
+    assert!(state.seen_detection_fingerprints.is_empty());
+    for notice in ["notice", "notice:", "notice:more", "", ":"] {
+        assert!(
+            state.units_are_news(notice, &sessions, &units_seen(9)),
+            "{notice}"
+        );
+    }
+    for notice in ["notice", "notice:", "notice:more", "", ":"] {
+        assert!(
+            !state.units_are_news(notice, &sessions, &units_seen(15)),
+            "{notice}"
+        );
+        assert!(
+            state.units_are_news(notice, &sessions, &units_seen(16)),
+            "{notice}"
+        );
+    }
+    assert_eq!(state.seen_detection_fingerprints.len(), 10);
+
+    // Nor is what is known of one taken for the other's, or dropped with it.
+    let (mut state, none) = (ScanState::default(), BTreeSet::new());
+    for notice in ["notice:more", "notice"] {
+        assert!(
+            state.units_are_news(notice, &none, &units_seen(9)),
+            "{notice}"
+        );
+    }
+    for notice in ["notice:more", "notice"] {
+        assert!(
+            !state.units_are_news(notice, &none, &units_seen(9)),
+            "{notice}"
+        );
+    }
+}
+
+/// Who writes a source chooses its IDs, but does not know the salt: IDs whose hashes
+/// are low without it are not many units.
+#[test]
+fn chosen_ids_do_not_look_like_many_units() {
+    let count = |salt: UnitSalt, ids: &[u64]| {
+        let identity = UnitIdentity {
+            salt,
+            positions: None,
+        };
+        let mut seen = DistinctUnits::default();
+        for id in ids {
+            seen.insert(identity.of(Some("a"), &id.to_string(), 0));
+        }
+        seen.count()
+    };
+    let mut hashes = (0..50_000_u64)
+        .map(|id| (identity().of(Some("a"), &id.to_string(), 0), id))
+        .collect::<Vec<_>>();
+    hashes.sort_unstable();
+    let ids = hashes[..64].iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    assert!(count(identity().salt, &ids) > 25_000);
+
+    let mut state = ScanState::default();
+    let salt = state.unit_salt();
+    assert!(count(salt.clone(), &ids) < 256);
+    // The state keeps it, and another state has another one.
+    let text = serde_json::to_string(&state).unwrap();
+    let mut read = serde_json::from_str::<ScanState>(&text).unwrap();
+    assert_eq!(read.unit_salt().0, salt.0);
+    assert_eq!(read.seen_detection_fingerprints.len(), 1);
+    assert_ne!(ScanState::default().unit_salt().0, salt.0);
 }

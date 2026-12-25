@@ -93,7 +93,7 @@ fn values_over_their_bound_once_normalized_are_replaced_and_reported() {
     let decomposed = "\u{915}\u{93c}";
     for (arguments, result, sequence, target) in [
         (
-            json!({"q": expanding}),
+            json!({"q": [expanding]}),
             json!({"structured":"ok"}),
             0,
             BoundedTarget::Arguments,

@@ -592,7 +592,7 @@ fn standalone_searches() -> String {
         search(
             "call-search",
             serde_json::json!({"type": "search", "queries": null,
-                "query": "synthetic-codex-search-duplicate-marker"}),
+                "query": "synthetic docs"}),
             serde_json::json!([{"type": "search_result",
                 "title": "synthetic-codex-search-duplicate-marker",
                 "url": "https://synthetic.invalid/duplicate"}]),

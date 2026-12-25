@@ -18,7 +18,7 @@ use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt}
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
     QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
-    acquire_resumable,
+    acquire_resumable, holds_unlisted_text,
 };
 
 pub struct SourceResult {
@@ -56,6 +56,8 @@ pub struct SourceResult {
     /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
     /// evaluated; `quarantined` lists them.
     pub sessions_left_out: SessionsLeftOut,
+    /// See [`AcquisitionBatch::session_positions`].
+    pub session_positions: Option<Vec<u64>>,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -91,8 +93,11 @@ pub fn omitted_process_events_event(source: &Source) -> Event {
 /// Content-free `scanner_error` marking a source that was evaluated with some
 /// over-bound tool values replaced. Coordinates stay in the caller's report.
 pub fn bounded_values_event(source: &Source) -> Event {
-    canonical_scanner_error(source, "canonical_values_bounded")
+    canonical_scanner_error(source, VALUES_BOUNDED)
 }
+
+/// The code of [`bounded_values_event`].
+pub const VALUES_BOUNDED: &str = "canonical_values_bounded";
 
 /// Scanner error for a source reported without its activity and MCP usage events.
 pub fn omitted_activity_event(source: &Source) -> Event {
@@ -293,6 +298,66 @@ fn process_source_inner(
     )
 }
 
+/// What one reading of a source selects of it.
+#[derive(Clone, Copy)]
+struct Attempt {
+    read: Option<SourceRead>,
+    /// The bytes of the last window that was too dense.
+    previous_window: Option<usize>,
+    /// A window that is too dense is first read in smaller parts, which show
+    /// everything. Only the smallest one, like a source read whole, shows less
+    /// instead of failing.
+    smallest: bool,
+    /// Long text of a tool that no table lists costs no other call its
+    /// evaluation: where the source has no room for it, nothing of that reading
+    /// is kept and the same selection is read without. A window that is too
+    /// dense all the same is read in smaller parts, again with it. Each call that
+    /// loses text so is a unit with replaced values, like any over a bound.
+    without_text: bool,
+}
+
+impl Attempt {
+    fn new(read: Option<SourceRead>) -> Self {
+        Self {
+            read,
+            previous_window: None,
+            smallest: false,
+            without_text: false,
+        }
+    }
+
+    /// Goes on to the next selection after one that was over capacity, of
+    /// `window` bytes where it is a window, or gives `false` after the last.
+    ///
+    /// Each step goes down in the order of [`Self::rank`]: from a reading with
+    /// long text to one without, from a window to a smaller one, or from there
+    /// to the smallest, and none goes back.
+    fn read_less(&mut self, holds_text: bool, window: Option<usize>) -> bool {
+        if holds_text && !self.without_text {
+            self.without_text = true;
+            return true;
+        }
+        let Some((read, bytes)) = self.read.zip(window).filter(|_| !self.smallest) else {
+            return false;
+        };
+        self.without_text = false;
+        if bytes > 1 && self.previous_window.is_none_or(|previous| bytes < previous) {
+            self.previous_window = Some(bytes);
+            self.read = Some(read.with_window_bytes(Some(bytes / 2)));
+        } else {
+            self.smallest = true;
+        }
+        true
+    }
+
+    /// Goes down with every step of [`Self::read_less`].
+    #[cfg(test)]
+    fn rank(&self) -> (usize, bool, bool) {
+        let window = self.previous_window.unwrap_or(usize::MAX);
+        (window, !self.smallest, !self.without_text)
+    }
+}
+
 /// Everything after `verified_source`, which is a seam for tests that change
 /// the filesystem between resolving a coordinate and reading it.
 #[allow(
@@ -309,18 +374,23 @@ fn process_verified(
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
-    let mut read = read;
-    let mut previous_window = None;
+    let mut attempt = Attempt::new(read);
     // The first read's progress, reported if a stop ends the attempts.
     let mut first_progress = None;
-    // One allowance for every window this scan tries.
-    let transcript_order = TranscriptOrderBudget::default();
-    // A window that is too dense is first read in smaller parts, which show
-    // everything. Only the smallest one, like a source read whole, shows less
-    // instead of failing.
-    let mut smallest = false;
+    // One allowance for every window this scan tries. A reading that is repeated
+    // for the sake of long text costs the next one nothing.
+    let mut transcript_order = TranscriptOrderBudget::default();
     loop {
+        let Attempt {
+            read,
+            smallest,
+            without_text,
+            ..
+        } = attempt;
         let mut options = AcquisitionOptions::new(observed_at.clone());
+        if without_text {
+            options = options.without_unlisted_text();
+        }
         if detailed.is_some() {
             options = options.with_transcript_positions(&transcript_order);
         }
@@ -345,9 +415,13 @@ fn process_verified(
         // It is not read again for that: a second read could select a row
         // that was not evaluated.
         let emptied = window.filter(|_| smallest).map(|_| without_rows(&batch));
+        let holds_text = !without_text && batch.observations.iter().any(holds_unlisted_text);
         let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
         if let Some(control) = control {
             work = work.with_control(control.clone());
+        }
+        if holds_text {
+            work = work.failing_past_allowance();
         }
         if smallest || read.is_none() || window.is_none() {
             work = work.limiting_output();
@@ -362,10 +436,11 @@ fn process_verified(
         }
         let over_capacity = over_capacity(&result, &work);
         // A genuine capacity failure of a window leads to another read: a
-        // smaller window or the quarantine. Once control says stop,
+        // smaller window or the quarantine, and so does one of a source with
+        // long text of unlisted tools. Once control says stop,
         // read nothing more and report the stop; without a stop the failure
         // keeps its handling.
-        if over_capacity && read.is_some() && window.is_some() {
+        if over_capacity && (holds_text || read.is_some() && window.is_some()) {
             #[cfg(test)]
             tests::scan_control::before_reread();
             if let Some(stop) = control.and_then(telltale_detect::v2::ScanControl::stop_reason) {
@@ -377,23 +452,21 @@ fn process_verified(
                 ));
             }
         }
+        if over_capacity && holds_text {
+            transcript_order = TranscriptOrderBudget::default();
+        }
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
-        // evaluate a smaller one. Every attempt must shrink the window, so
-        // this always ends.
-        if let Some((bounds, bytes)) = read.zip(window).filter(|&(_, bytes)| {
-            over_capacity && bytes > 1 && previous_window.is_none_or(|previous| bytes < previous)
-        }) {
-            previous_window = Some(bytes);
-            read = Some(bounds.with_window_bytes(Some(bytes / 2)));
-        } else if over_capacity && !smallest && read.is_some() && window.is_some() {
-            smallest = true;
+        // evaluate a smaller one. Every attempt reads less than the one before,
+        // so this always ends.
+        if over_capacity && attempt.read_less(holds_text, window) {
+            continue;
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
         // size bound, so one row cannot stop a forensic drain. The position
         // passes exactly the rows that are quarantined.
-        else if let (true, Some(batch)) = (over_capacity, emptied) {
+        if let (true, Some(batch)) = (over_capacity, emptied) {
             return finish_batch_with_work(
                 source,
                 instance,
@@ -475,6 +548,7 @@ fn stopped_without_findings(
         omissions: Default::default(),
         detection_matches: Vec::new(),
         sessions_left_out: Default::default(),
+        session_positions: None,
     }
 }
 
@@ -507,6 +581,7 @@ fn without_rows(batch: &AcquisitionBatch) -> AcquisitionBatch {
         bounded: Vec::new(),
         message_overlap_from: batch.message_overlap_from,
         row_times: None,
+        session_positions: batch.session_positions.clone(),
         more_sessions: batch.more_sessions.clone(),
         source_scale: batch.source_scale,
         transcript_positions: Default::default(),
@@ -863,6 +938,9 @@ fn finish_batch_with_work(
     // The diagnostic comparison shares the work allowance but not scan
     // control: a stop there must not mark a finished evaluation, and after a
     // stop there is no complete evaluation to compare.
+    if work.has_failed_past_allowance() {
+        return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
+    }
     let diagnostic_work = work.without_control();
     let before = context
         .pre_policy_rules
@@ -901,7 +979,10 @@ fn finish_batch_with_work(
                 _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
             }
         });
-    if work.is_exhausted() && !work.shows_what_it_scored() {
+    // Only the counts are lost with the comparison, so a finished reading of long
+    // text is kept without them.
+    let keeps = work.fails_past_allowance() || work.shows_what_it_scored();
+    if diagnostic_work.is_exhausted() && !keeps {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
     let policy_accounting = before.as_ref().map(|before| {
@@ -1000,6 +1081,7 @@ fn finish_batch_with_work(
         omissions: projected.omissions,
         detection_matches: projected.detection_matches,
         sessions_left_out,
+        session_positions: batch.session_positions,
     })
 }
 

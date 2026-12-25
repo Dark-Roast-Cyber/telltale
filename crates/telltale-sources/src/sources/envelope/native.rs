@@ -13,7 +13,7 @@ use crate::acquisition::containment::{
     has_block, is_type, lacks_session, own_session_marker, restore_calls, restore_type,
 };
 use crate::acquisition::transcript::InjectedText;
-use crate::source_read::{SourceReadError, collect_string_values};
+use crate::source_read::{SourceReadError, collect_request_strings};
 use telltale_schema::record::RecordKind;
 #[cfg(test)]
 use telltale_schema::source::Source;
@@ -34,6 +34,9 @@ pub(crate) enum ContentBlock {
         name: Option<String>,
         result: Option<Value>,
         result_present: bool,
+        /// Whether the source knows the result as the tool's direct output
+        /// text, which gets that budget.
+        direct_text: bool,
         is_error: Option<bool>,
         is_error_present: bool,
     },
@@ -51,6 +54,7 @@ pub(crate) struct ToolFields {
     pub(crate) call_id: Option<String>,
     pub(crate) result: Option<Value>,
     pub(crate) result_present: bool,
+    pub(crate) direct_text: bool,
     pub(crate) error: Option<Value>,
     pub(crate) error_present: bool,
     pub(crate) is_error: Option<bool>,
@@ -221,7 +225,7 @@ impl RecordReader for EnvelopeReader {
             role,
             message_content: message_content(adapter, value),
             contribution_strings: if kind == RecordKind::ToolCall {
-                collect_string_values(value)
+                collect_request_strings(value)
             } else {
                 Vec::new()
             },
@@ -234,9 +238,9 @@ impl RecordReader for EnvelopeReader {
         Ok(native)
     }
 
-    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+    fn rewind(&mut self, _bytes: usize) -> Result<bool, SourceReadError> {
         self.source_sequence = 0;
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -576,6 +580,7 @@ fn content_block(adapter: &EnvelopeAdapter, value: &Value) -> ContentBlock {
                 name: None,
                 result_present: result.is_some(),
                 result,
+                direct_text: false,
                 is_error: object.get("is_error").and_then(Value::as_bool),
                 is_error_present: object.contains_key("is_error"),
             }
@@ -645,6 +650,7 @@ fn record_tool_fields(adapter: &EnvelopeAdapter, value: &Value) -> ToolFields {
         arguments_present: arguments.is_some(),
         call_id: (adapter.record_call_id)(value, discriminator == "tool_result"),
         result_present: result.is_some(),
+        direct_text: false,
         result: result.cloned(),
         error_present: error.is_some(),
         error: error.cloned(),

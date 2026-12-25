@@ -11,8 +11,7 @@ use telltale_schema::observation::{
     CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
     IngestionMode, JsonValue, LOCAL_MAX_STRING_BYTES, MessageObservation, MessageRole,
     ObservationBody, ObservationBuilder, ObservationError, ObservationStage, ObservedAt,
-    SemanticFacet, Sensitivity, SourceProvenance, SourceScale, SourceTimestamp, ToolObservation,
-    ToolStatus,
+    SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation, ToolStatus,
 };
 use telltale_schema::record::RecordKind;
 
@@ -20,7 +19,7 @@ use crate::acquisition::containment::{UNBOUNDED_VALUE, UNREADABLE_RECORD, report
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, Containment, QuarantinedUnit,
-    SessionMetadata, account_activity, map_observation_error, stated_session,
+    Retention, SessionMetadata, SourceRoom, account_activity, largest_within, stated_session,
 };
 use crate::tool_operation::{
     ResultText, ValueBound, ValueBounds, build_fitted, declare, replaced_arguments,
@@ -40,14 +39,32 @@ pub(crate) fn injected(event: &Value) -> Option<InjectedText> {
     .then_some(InjectedText::Marked)
 }
 
+/// The observations of a session, its accounting and the events left out.
+type Projection = (
+    Vec<CanonicalObservationV2>,
+    (AccountingBuilder, Vec<QuarantinedUnit>),
+);
+
 pub(crate) fn project(
     events: &[Value],
     undecoded: &BTreeSet<usize>,
     observed_at: &ObservedAt,
-    scale: SourceScale,
-    accounting: &mut AccountingBuilder,
-    quarantined: &mut Vec<QuarantinedUnit>,
-) -> Result<Vec<CanonicalObservationV2>, AcquisitionError> {
+    room: impl Into<SourceRoom>,
+) -> Result<Projection, AcquisitionError> {
+    CanonicalCollector::retain_source(room, false, |observations| {
+        project_into(observations, events, undecoded, observed_at)
+    })
+}
+
+fn project_into(
+    observations: &mut CanonicalCollector,
+    events: &[Value],
+    undecoded: &BTreeSet<usize>,
+    observed_at: &ObservedAt,
+) -> Result<(AccountingBuilder, Vec<QuarantinedUnit>), AcquisitionError> {
+    let mut accounting = AccountingBuilder::default();
+    let mut left_out = Vec::new();
+    let quarantined = &mut left_out;
     let header = events
         .first()
         .ok_or(AcquisitionError::UnsupportedSourceSchema)?;
@@ -73,7 +90,6 @@ pub(crate) fn project(
         }
     }
 
-    let mut observations = CanonicalCollector::scaled(scale);
     let mut calls = HashMap::new();
     let mut event_ids = HashSet::new();
     for (index, event) in events.iter().enumerate() {
@@ -187,7 +203,7 @@ pub(crate) fn project(
                 };
                 match text(data, "content") {
                     Some("") if role == MessageRole::Assistant && requests.is_some() => {}
-                    Some(content) => unit.retain(unit.message(role, content), &mut observations)?,
+                    Some(content) => unit.retain(unit.message(role, content), observations),
                     None => unit.quarantine("invalid_copilot_message", None),
                 }
                 if kind == "assistant.message"
@@ -236,8 +252,10 @@ pub(crate) fn project(
                     if let Some(code) = names.code().or(request_code) {
                         unit.quarantine(code, None);
                     }
-                    let projection =
-                        unit.request(call_id, &call, arguments.as_ref(), index as u32 + 1);
+                    let arguments = arguments.as_ref();
+                    let projection = largest(observations, |retention| {
+                        unit.request(call_id, &call, arguments, index as u32 + 1, retention)
+                    });
                     if let Ok(observation) = &projection {
                         let ObservationBody::Tool(tool) = observation.body() else {
                             unreachable!("a tool request has a tool body");
@@ -260,7 +278,7 @@ pub(crate) fn project(
                             .collect();
                         let timestamp = observation.occurred_at().map(SourceTimestamp::as_str);
                         account_activity(
-                            accounting,
+                            &mut accounting,
                             replaced,
                             Some(session.value()),
                             RecordKind::ToolCall,
@@ -272,7 +290,7 @@ pub(crate) fn project(
                             calls.insert((session.value().to_owned(), call_id), Some(call));
                         }
                     }
-                    unit.retain(projection, &mut observations)?;
+                    unit.retain(projection, observations);
                 }
             }
             "tool.execution_start" => {
@@ -305,7 +323,10 @@ pub(crate) fn project(
                             {
                                 unit.quarantine("unsupported_copilot_result_content", None);
                             }
-                            unit.retain(unit.result(id, &call, data, success), &mut observations)?;
+                            let result = largest(observations, |retention| {
+                                unit.result(id, &call, data, success, retention)
+                            });
+                            unit.retain(result, observations);
                         }
                         None => unit.quarantine("invalid_copilot_tool_result", None),
                     },
@@ -315,7 +336,19 @@ pub(crate) fn project(
             _ => unit.quarantine("unknown_discriminator", None),
         }
     }
-    Ok(observations.finish())
+    Ok((accounting, left_out))
+}
+
+/// One observation with as much of its call's values as `observations` has room
+/// for.
+fn largest(
+    observations: &CanonicalCollector,
+    build: impl Fn(Retention) -> Result<CanonicalObservationV2, ObservationError>,
+) -> Result<CanonicalObservationV2, ObservationError> {
+    let mut kept = largest_within(observations.room(), |unit| {
+        unit.push(build(unit.retention())?)
+    })?;
+    Ok(kept.remove(0))
 }
 
 fn record_kind(kind: &str) -> RecordKind {
@@ -484,16 +517,17 @@ impl Unit<'_> {
         call: &Call<'_>,
         arguments: Option<&Value>,
         child: u32,
+        retention: Retention,
     ) -> Result<CanonicalObservationV2, ObservationError> {
         let correlation = id
             .map(CorrelationId::source_reported)
             .transpose()?
             .map(|id| CorrelationIds::new().with_call_id(id));
-        build_fitted(ValueBounds::Replace, ValueBound::of, |bounds| {
+        build_fitted(ValueBounds::Replace, retention, ValueBound::of, |bounds| {
             let mut tool = call.tool()?;
             if let Some(arguments) = arguments {
                 let name = call.name.as_deref();
-                tool = with_source_arguments(TOOLS, name, tool, arguments, bounds)?;
+                tool = with_source_arguments(TOOLS, None, name, tool, arguments, bounds)?;
             }
             let tool = declare(TOOLS, tool);
             let operation = tool.operation();
@@ -541,11 +575,19 @@ impl Unit<'_> {
         call: &Call<'_>,
         data: &Value,
         success: bool,
+        retention: Retention,
     ) -> Result<CanonicalObservationV2, ObservationError> {
         let correlation = CorrelationIds::new().with_call_id(CorrelationId::source_reported(id)?);
+        // A failed call's text is its error's message: `result` holds the text
+        // of a call that succeeded.
         let result = data["result"]
             .get("content")
-            .filter(|content| content.is_string());
+            .filter(|content| content.is_string())
+            .or_else(|| {
+                data["error"]
+                    .get("message")
+                    .filter(|message| !success && message.is_string())
+            });
         let status = if success {
             ToolStatus::Succeeded
         } else if text(&data["error"], "code") == Some("denied") {
@@ -553,7 +595,7 @@ impl Unit<'_> {
         } else {
             ToolStatus::Failed
         };
-        build_fitted(ValueBounds::Replace, ValueBound::of, |bounds| {
+        build_fitted(ValueBounds::Replace, retention, ValueBound::of, |bounds| {
             let mut tool = call
                 .tool()?
                 .with_is_error(!success)
@@ -587,15 +629,9 @@ impl Unit<'_> {
         &mut self,
         projection: Result<CanonicalObservationV2, ObservationError>,
         observations: &mut CanonicalCollector,
-    ) -> Result<(), AcquisitionError> {
-        match projection {
-            Ok(observation) => observations
-                .push(observation)
-                .map_err(map_observation_error),
-            Err(error) => {
-                self.quarantine(error.code(), error.bound_context());
-                Ok(())
-            }
+    ) {
+        if let Err(error) = projection.and_then(|observation| observations.push(observation)) {
+            self.quarantine(error.code(), error.bound_context());
         }
     }
 

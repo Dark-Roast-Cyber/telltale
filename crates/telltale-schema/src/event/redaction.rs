@@ -33,14 +33,14 @@ const MAX_EVIDENCE_TOKENS: usize = 80;
 pub(crate) const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
-const REDACTED_SECRET: &str = "[redacted-secret]";
+pub(crate) const REDACTED_SECRET: &str = "[redacted-secret]";
 const REDACTED_URL: &str = "[redacted-url]";
 const SENSITIVE_PATH: &str = "[sensitive-path]";
 const ENCODED_BLOB: &str = "[encoded-blob]";
 const DIAGNOSTIC_PATH: &str = "<path>";
 /// Every marker the sanitizer writes in place of text. An Event 3 evidence
 /// cut never keeps part of one. None holds `[` or `<` after its first byte.
-const REPLACEMENT_MARKERS: [&str; 13] = [
+pub(crate) const REPLACEMENT_MARKERS: [&str; 13] = [
     REDACTED_SECRET,
     REDACTED_URL,
     SENSITIVE_PATH,
@@ -62,6 +62,18 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("private key block regex")
 });
+
+/// Where redaction finds values in `text` that only a neighbour names, such as
+/// each string of a list that a secret's name holds, however far before it.
+pub(crate) fn named_value_ranges(text: &str) -> Vec<Range<usize>> {
+    neighbour_values::named_values(text)
+}
+
+/// Where redaction finds a private key in `text`: from its first line to its
+/// last, or to the end of a text that lacks it.
+pub(crate) fn private_key_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    PRIVATE_KEY_BLOCK_RE.find_iter(text).map(|key| key.range())
+}
 
 static PRIVATE_KEY_END_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -910,7 +922,7 @@ pub fn redact_sensitive_text(text: &str) -> String {
 
 /// Input processed by [`redact_multiline_bounded`]; longer text is cut with
 /// the fail-closed rule and reported as truncated.
-const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
 /// Newline cuts tried per chunk before the chunk fails closed.
 const MAX_CUT_PROBES: usize = 64;
 /// Bytes the path guard may scan past a cut before treating it as unsafe.
@@ -2375,7 +2387,7 @@ impl EvidenceExcerpt {
     }
 }
 
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+pub(crate) fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index = index.min(text.len());
     while !text.is_char_boundary(index) {
         index -= 1;

@@ -15,7 +15,7 @@ use crate::acquisition::containment::{
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     PRODUCTION_SOURCE_BYTES, SourceReadError, anchored_file_bytes, bounded_file_bytes,
-    collect_string_values, confined_file_bytes, nested_string_field, resolved_file_bytes,
+    collect_request_strings, confined_file_bytes, nested_string_field, resolved_file_bytes,
 };
 use telltale_schema::observation::{
     LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_STRING_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
@@ -248,7 +248,7 @@ impl RecordReader for ClaudeReader<'_> {
                 .then(|| claude_message_content(value))
                 .flatten(),
             contribution_strings: if is_tool_call {
-                collect_string_values(value)
+                collect_request_strings(value)
             } else {
                 Vec::new()
             },
@@ -260,7 +260,7 @@ impl RecordReader for ClaudeReader<'_> {
     }
 
     /// Spilled results share the source's byte budget with the transcript.
-    fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError> {
+    fn rewind(&mut self, bytes: usize) -> Result<bool, SourceReadError> {
         let limit = match self.access {
             SourceAccess::Direct(direct) => direct.limits.bytes,
             SourceAccess::Anchored(anchored) => anchored.max_bytes,
@@ -268,7 +268,19 @@ impl RecordReader for ClaudeReader<'_> {
         };
         self.spill_budget = Some(limit.saturating_sub(bytes));
         self.source_sequence = 0;
-        Ok(())
+        Ok(false)
+    }
+
+    /// The results spilled to files of their own. A longer one is replaced.
+    fn outside(&self, value: &Value) -> usize {
+        let blocks = content_blocks(value).into_iter().flatten();
+        let spilled = blocks.filter(|block| {
+            block
+                .get("content")
+                .and_then(spill_notice_text)
+                .is_some_and(|notice| spill_file_name(notice).is_some())
+        });
+        spilled.count() * TOOL_RESULT_MAX_TEXT_BYTES
     }
 }
 

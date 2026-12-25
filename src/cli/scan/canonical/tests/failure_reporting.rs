@@ -431,3 +431,51 @@ fn missing_activity_is_an_observed_failure_beside_the_detections() {
         assert_eq!(warning_codes(&failed), expected);
     }
 }
+
+/// Values left out are reported whatever else a window reports.
+#[test]
+fn another_error_does_not_hide_replaced_values() {
+    let directory = tempdir().unwrap();
+    let source = source(directory.path().join("synthetic.jsonl"));
+    let call = serde_json::json!({"type": "assistant", "uuid": "message", "sessionId": "synthetic",
+        "timestamp": "2026-09-17T00:00:01Z", "message": {"role": "assistant", "content": [{
+            "type": "tool_use", "id": "c", "name": "Bash",
+            "input": {"command": "x".repeat(100_000)}}]}});
+    let broken = serde_json::json!({"type": "Future", "uuid": "broken", "sessionId": "synthetic"});
+    let errors = |rows: &[&serde_json::Value], omit: fn(&mut SourceResult)| {
+        let text = rows.iter().map(|row| format!("{row}\n"));
+        std::fs::write(&source.path, text.collect::<String>()).unwrap();
+        let context = SourceContext {
+            mcp_servers: &[],
+            rules: &plan("user_context"),
+            pre_policy_rules: None,
+            process: None,
+            prior: &Default::default(),
+            baseline_deviation: Default::default(),
+            tokenization: None,
+            risk_thresholds: Default::default(),
+        };
+        let mut result =
+            telltale_core::canonical_runtime::process_source(&source, clock(), None, context)
+                .unwrap();
+        omit(&mut result);
+        let events = adapt_result(&source, Ok(result)).events.into_iter();
+        let evidence = events.flat_map(|event| event.evidence);
+        let codes = evidence.filter(|item| item.field == "error");
+        codes.map(|item| item.redacted_value).collect::<Vec<_>>()
+    };
+    let bounded = "canonical_values_bounded";
+    assert_eq!(errors(&[&call], |_| {}), [bounded]);
+    assert_eq!(
+        errors(&[&call, &broken], |_| {}),
+        ["canonical_units_quarantined", bounded]
+    );
+    assert_eq!(
+        errors(&[&call], |result| result.omissions.process_events = 1),
+        ["canonical_process_events_omitted", bounded]
+    );
+    assert_eq!(
+        errors(&[&call], |result| result.omissions.activity = true),
+        ["canonical_activity_failed", bounded]
+    );
+}

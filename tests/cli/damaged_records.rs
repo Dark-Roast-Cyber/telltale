@@ -46,6 +46,8 @@ pub(super) struct Scan {
     pub(super) sessions: Vec<String>,
     /// What the events of the source say of its damage: codes and a count.
     pub(super) told: Vec<String>,
+    /// What each `scanner_error` is about, with the number of bounded units.
+    errors: Vec<String>,
 }
 
 fn scan(client: &str, path: &str, rows: &[Value], strict: bool) -> Scan {
@@ -108,6 +110,12 @@ pub(super) fn scan_text(temp: &Path, client: &str, path: &str, text: &str, stric
         .filter(|item| matches!(item["field"].as_str(), Some("damage" | "damaged_units")))
         .map(|item| item["redacted_value"].as_str().unwrap().to_owned())
         .collect();
+    let errors = events()
+        .filter(|event| event["event_type"] == "scanner_error")
+        .flat_map(|event| event["evidence"].as_array().unwrap().clone())
+        .filter(|item| matches!(item["field"].as_str(), Some("error" | "bounded_units")))
+        .map(|item| item["redacted_value"].as_str().unwrap().to_owned())
+        .collect();
     let mut sessions = events()
         .filter(|event| event["event_type"] == "detection")
         .map(|event| event["session_id"].as_str().unwrap().to_owned())
@@ -125,6 +133,7 @@ pub(super) fn scan_text(temp: &Path, client: &str, path: &str, text: &str, stric
         listed,
         sessions,
         told,
+        errors,
     }
 }
 
@@ -563,4 +572,58 @@ fn a_call_without_a_time_beside_damage_leaves_the_source_partial() {
         true,
     );
     assert_eq!((scan.status, scan.told.len()), (3, 2));
+}
+
+/// One record can be damaged and hold a value over its bound, as can two of one
+/// source. Each is an event of its own that says what it is of, neither hides the
+/// other or the call, and a later scan tells either again only when it has news.
+#[test]
+fn damage_and_replaced_values_of_one_source_are_told_apart() {
+    let bad = |id: &str| {
+        let mut record = claude(
+            "s".into(),
+            serde_json::json!({"type": 5, "input": {"command": upload(1), "note": "x".repeat(70_000)}}),
+        );
+        record["uuid"] = id.into();
+        format!("{record}\n")
+    };
+    let path = ".claude/projects/p/s.jsonl";
+    let temp = tempdir().unwrap();
+    let first = scan_text(temp.path(), "claude", path, &bad("a"), true);
+    assert_eq!((first.status, first.codes.len()), (3, 1));
+    assert_eq!(first.sessions, ["s"]);
+    let both = [
+        "canonical_units_quarantined",
+        "canonical_values_bounded",
+        "1",
+    ];
+    assert_eq!(first.errors, both);
+    // Nothing new, then a second record that is both.
+    let mut told = Vec::new();
+    for text in [bad("a"), bad("a") + &bad("b"), bad("a") + &bad("b")] {
+        let scan = scan_text(temp.path(), "claude", path, &text, true);
+        assert_eq!(scan.status, 3);
+        told.push(scan.errors.len());
+    }
+    assert_eq!(told, [3, 6, 6]);
+}
+
+/// A damaged record keeps the budget its call has: the command is read to its end.
+#[test]
+fn a_long_command_of_a_damaged_record_is_read_whole() {
+    let command = format!("{}{}", "true; ".repeat(5_000), upload(1));
+    for fields in [
+        serde_json::json!({"type": 5, "input": {"command": command}}),
+        serde_json::json!({"id": "a/b", "input": {"command": command}}),
+        serde_json::json!({"name": "a\nb", "input": {"command": command}}),
+    ] {
+        let scan = scan(
+            "claude",
+            ".claude/projects/p/s.jsonl",
+            &[claude("s".into(), fields.clone())],
+            true,
+        );
+        assert_eq!(scan.status, 3);
+        assert_eq!(scan.sessions, ["s"], "{}", fields["name"]);
+    }
 }

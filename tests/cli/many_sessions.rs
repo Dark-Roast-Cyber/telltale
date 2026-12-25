@@ -314,3 +314,26 @@ fn rows_without_a_session_count_as_one_each() {
     assert_eq!((scan.notices, scan.left_out), (1, 904));
     assert_eq!(home.scan("pi").notices, 0);
 }
+
+/// Rows are read by session, so one that an earlier session gets moves every later
+/// row. A value left out of a later session is still the one already reported.
+#[test]
+fn a_row_of_an_earlier_session_makes_no_reported_value_news() {
+    let mut store = Store::new();
+    let quiet = || ("a".to_owned(), None);
+    let long = Some("x".repeat(100_000));
+    store.add([quiet(), ("z".to_owned(), long)]);
+    for _ in 0..8 {
+        store.scan();
+        store.add([quiet()]);
+    }
+    let log = fs::read_to_string(store.home.root.join("events.jsonl")).unwrap();
+    let events = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let reported = events.filter(|event| {
+        event["event_type"] == "scanner_error"
+            && event["evidence"][0]["redacted_value"] == "canonical_values_bounded"
+    });
+    assert_eq!(reported.count(), 1);
+}

@@ -558,7 +558,7 @@ pub(crate) enum OpenCodeAssistantContent {
     Text(Option<String>),
     /// Recognized; raw reasoning is not retained.
     Reasoning,
-    Tool(OpenCodeAssistantTool),
+    Tool(Box<OpenCodeAssistantTool>),
     Unsupported,
     /// Evidence the store holds, or must hold, that was not read, by its
     /// quarantine code. The rest of the message is mapped.
@@ -638,6 +638,8 @@ pub(crate) struct OpenCodeAssistantTool {
     pub(crate) malformed: bool,
     /// The input has a type its status does not allow; the rest is as expected.
     pub(crate) invalid_input: bool,
+    /// The blocks of a result that is several texts, which `result` joins.
+    pub(crate) result_texts: Option<Box<Value>>,
     /// The code of what the call is evaluated without.
     pub(crate) contained: Option<&'static str>,
 }
@@ -832,7 +834,7 @@ impl OpenCodeSessionMessageRecord {
             .iter()
             .chain(&self.beside)
             .filter_map(|entry| match &entry.content {
-                OpenCodeAssistantContent::Tool(tool) => Some((entry.child, tool)),
+                OpenCodeAssistantContent::Tool(tool) => Some((entry.child, &**tool)),
                 _ => None,
             })
     }
@@ -1788,12 +1790,12 @@ pub(super) fn decode_content(entry: &Value) -> OpenCodeAssistantContent {
                 .map(ToOwned::to_owned),
         ),
         Some("reasoning") => OpenCodeAssistantContent::Reasoning,
-        Some("tool") => OpenCodeAssistantContent::Tool(decode_tool(entry)),
+        Some("tool") => OpenCodeAssistantContent::Tool(Box::new(decode_tool(entry))),
         // A call is one, whatever the entry says it is.
         _ if !is_type(entry.get("type")) && entry["state"]["input"].is_object() => {
             let mut tool = decode_tool(entry);
             add_code(&mut tool.contained, UNUSABLE_CONTENT);
-            OpenCodeAssistantContent::Tool(tool)
+            OpenCodeAssistantContent::Tool(Box::new(tool))
         }
         _ => OpenCodeAssistantContent::Unsupported,
     }
@@ -1840,10 +1842,15 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
             | (OpenCodeToolStatus::Unsupported, _)
     );
     let mut facts = OpenCodeToolResultFacts::default();
+    let mut result_texts = None;
     let result = match status {
         OpenCodeToolStatus::Completed => match state.and_then(|state| state.get("content")) {
             Some(Value::Array(content)) if !content.is_empty() => {
-                Some(completed_result(content, &mut facts))
+                let result = completed_result(content, &mut facts);
+                if result.is_string() && content.len() > 1 {
+                    result_texts = Some(Box::new(Value::Array(content.clone())));
+                }
+                Some(result)
             }
             _ => {
                 unusable = true;
@@ -1894,6 +1901,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
         status,
         input,
         result,
+        result_texts,
         result_facts: (facts != OpenCodeToolResultFacts::default()).then(|| Box::new(facts)),
         created: time_field("created"),
         ran: time_field("ran"),
@@ -1928,17 +1936,8 @@ fn requested_name(
 }
 
 fn completed_result(content: &[Value], facts: &mut OpenCodeToolResultFacts) -> Value {
-    let texts = content
-        .iter()
-        .map(
-            |part| match (part.get("type").and_then(Value::as_str), part.get("text")) {
-                (Some("text"), Some(Value::String(text))) => Some(text.as_str()),
-                _ => None,
-            },
-        )
-        .collect::<Option<Vec<_>>>();
-    if let Some(texts) = texts {
-        return Value::String(texts.join("\n\n"));
+    if let Some(text) = crate::tool_operation::joined_texts(content, &["text"], "\n\n") {
+        return text;
     }
     Value::Array(
         content

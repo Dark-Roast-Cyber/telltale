@@ -1360,9 +1360,17 @@ mod injected;
 #[path = "session_records/long_arguments.rs"]
 mod long_arguments;
 
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/retained_budget.rs"]
+mod retained_budget;
+
 #[path = "session_records/tool_call_text.rs"]
 mod tool_call_text;
 
 #[cfg(feature = "opencode-sqlite")]
 #[path = "session_records/openclaw.rs"]
 mod openclaw;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/undeclared_tools.rs"]
+mod undeclared_tools;

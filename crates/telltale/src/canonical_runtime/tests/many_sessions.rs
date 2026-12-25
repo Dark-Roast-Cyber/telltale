@@ -10,6 +10,7 @@ fn batch(
         bounded: Vec::new(),
         message_overlap_from: None,
         row_times: None,
+        session_positions: None,
         more_sessions: Vec::new(),
         skipped_contributions: 0,
         transcript_positions: TranscriptPositions::Index,

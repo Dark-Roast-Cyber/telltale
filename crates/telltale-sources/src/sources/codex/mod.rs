@@ -14,6 +14,7 @@ pub(crate) mod canonical;
 mod injected;
 mod install;
 pub(crate) mod native;
+mod same_call;
 pub(crate) mod tools;
 
 pub(crate) use install::{INSTALL, desktop_install_signals};

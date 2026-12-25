@@ -491,12 +491,18 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   values of a converted call's arguments and result until both fit a fixed
   allowance, `with_values_fitted_to` until they fit the room the observation
   leaves them (`ObservationError::tool_value_room`), and `with_replaced_values`
-  replaces both whole; each records its replacements the same way. A member
-  that alone holds more than 16 replacements is replaced by itself. Arguments
-  replaced whole because they hold more than 16 replacements or more than 32
-  members are `null` in `tool.arguments`, as before, but the call keeps the
+  replaces both whole; each records its replacements the same way. Arguments
+  replaced whole because they hold too many replacements or members are `null` in `tool.arguments`, as before, but the call keeps the
   members that name its command, paths and URLs and its declared text
   (`with_operands_of`, `arguments_or_operands`), and rules read those. A
+  result replaced whole that is a list of content blocks is `null` in
+  `tool.result` too, and the call keeps text of its blocks
+  (`with_result_text_of`, `result_or_text`), which rules and session records
+  read. At most 64 KiB of text is kept, less where the observation has less
+  room, each block's text whole or not at all. A rule that finds nothing in it is not evaluated.
+  In any list that lost a text, a text that redaction reads otherwise beside the
+  lost one is left out and recorded too: it can be the value of a secret whose
+  name is gone. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept
@@ -520,6 +526,12 @@ items and 4 MiB of compatibility text. Limits on one value, such as a record's
 8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows keep
 the floors.
 
+A record, an OpenCode message or a source over its canonical retention is read
+again with less of its calls' values, those of the largest records first: the
+long text of tools that no table lists, and then more where that is not enough.
+Each replacement is recorded and reported as a `BoundedUnit`, and only a record that
+still does not fit is quarantined (`unbounded_value`).
+
 - A larger source keeps the 64 MiB bounds. It is evaluated whole when it fits
   them and the reader's limits (128 MiB read, 8 MiB per record), and otherwise
   fails with the same codes as any other source. Windowed evaluation of larger
@@ -532,9 +544,10 @@ the floors.
   source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
   size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
   times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
-  calls). A pipeline evaluates the sources of one call one after another, so
-  these peaks add up only across calls a host runs at once. Peak memory
-  varies with record count and projected text. Measure representative sources
+  calls). A 63 MiB source made of long calls of listed tools peaked at 1.7 GB;
+  long text of other tools took less. A pipeline evaluates the sources of one
+  call one after another, so these peaks add up only across calls a host runs at
+  once. Peak memory varies with record count and projected text. Measure representative sources
   and budget for concurrent scans, or schedule large sources one at a time.
   Standalone `scan` and `watch` can defer JSONL
   sources over a configured file size
@@ -611,6 +624,18 @@ from every observation. A source within them is unchanged.
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance.
+- Long text of tools that no table lists: a source that holds arguments of such
+  tools over 4 KiB and has no room to evaluate them is evaluated without them,
+  and only that second reading is reported, so they cost no other call its
+  evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
+  action on one links its record by ordinal alone. Every scan of such a source
+  takes longer by the reading that is not kept. That one may use the whole
+  allowance, or half of it in a source over 32 MiB. When it leaves no room to
+  count the matches that local policy filtered, it is kept and only those counts
+  are unavailable. OpenCode windows always have the
+  whole allowance. One that is too dense without such text as well is read in
+  smaller windows, again with it. Telltale Hooks does not read a journal this
+  way.
 - Sessions: 4,096 sessions of a source are evaluated, those written last: in a
   session file by their last record, in the OpenClaw agent store by the time of
   their last row. A record without a session counts as one, because it is
@@ -1274,6 +1299,12 @@ also accept text that is not valid JSON. This form is part of the Supported
 session-record contract. `record_key` covers the text, so a change of form
 also changes the keys of those records.
 
+**Tool result text.** The text of a `tool_result` record is the returned
+text. A result that is a list of content blocks is the text of its text blocks
+and embedded text resources in order, each on a new line, then one line of
+canonical JSON for each block that holds anything else, without that text. Any
+other value is canonical JSON.
+
 **Text the harness wrote.** Harnesses put their own text in the user role:
 environment context, project instructions, skill bodies, compaction summaries,
 scheduled prompts, other agents' messages. Such a record keeps its
@@ -1415,7 +1446,9 @@ replaced before redaction. A tool argument string over 4 KiB is kept whole,
 up to 64 KiB for the call, where the client's tool table declares it as
 authored text: shell commands, patches, written and replaced file text,
 notebook and script source, and prompts and messages to other agents. So are the
-words of a completed Codex command. Any
+words of a completed Codex command. A tool no table lists, such as an MCP
+server's, has every string argument kept that way, since its argument names say
+nothing certain about what they hold. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced. Where a call's values fit on their own but not together, other

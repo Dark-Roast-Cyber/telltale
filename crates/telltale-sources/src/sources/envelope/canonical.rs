@@ -11,7 +11,7 @@ use telltale_schema::observation::{
 
 use crate::acquisition::containment::UNUSABLE_CONTENT;
 use crate::acquisition::{
-    CanonicalError, Reading, RecordProjection, RecordProjector, mapping, readable_text,
+    CanonicalError, Reading, RecordProjection, RecordProjector, SourceRoom, mapping, readable_text,
 };
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
@@ -26,8 +26,7 @@ use super::native::{ContentBlock, EnvelopeRecord, ToolFields, is_known_discrimin
 pub(crate) struct EnvelopeCanonicalOptions {
     pub(crate) adapter: &'static EnvelopeAdapter,
     pub(crate) observed_at: ObservedAt,
-    /// The retained bytes one projection may hold.
-    pub(crate) retained_limit: usize,
+    pub(crate) room: SourceRoom,
 }
 
 impl EnvelopeCanonicalOptions {
@@ -48,7 +47,7 @@ impl EnvelopeCanonicalOptions {
         Self {
             adapter,
             observed_at,
-            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
         }
     }
 }
@@ -61,17 +60,18 @@ pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
-    for record in records {
-        projector.record(record.source_sequence, |reading, unit| match reading {
-            Reading::Whole => project_record(record, options, unit),
-            Reading::Parts => project_parts(record, options, unit),
-        })?;
-        if repeats_calls(record.discriminator.as_deref(), record.blocks.as_deref()) {
-            projector.replaced_is_lost(record.source_sequence, UNUSABLE_CONTENT);
+    RecordProjector::project(options.room, quarantine_code, false, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |reading, unit| match reading {
+                Reading::Whole => project_record(record, options, unit),
+                Reading::Parts => project_parts(record, options, unit),
+            })?;
+            if repeats_calls(record.discriminator.as_deref(), record.blocks.as_deref()) {
+                projector.replaced_is_lost(record.source_sequence, UNUSABLE_CONTENT);
+            }
         }
-    }
-    projector.finish()
+        Ok(())
+    })
 }
 
 /// A value over a bound in a message failed the whole source before records were
@@ -360,7 +360,7 @@ fn emit_message(
             ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
         )
     });
-    let observation = build_message_parts(has_tool_parts, |tools| {
+    let observation = build_message_parts(has_tool_parts, observations.retention(), |tools| {
         build_message(record, options, blocks, *child_ordinal, tools)
     })?;
     observations.push(observation)?;
@@ -514,6 +514,7 @@ fn block_tool(
             name,
             result,
             result_present,
+            direct_text,
             is_error,
             is_error_present,
         } => Ok(Some((
@@ -522,6 +523,7 @@ fn block_tool(
                 call_id: call_id.clone(),
                 result: result.clone(),
                 result_present: *result_present,
+                direct_text: *direct_text,
                 is_error: *is_error,
                 is_error_present: *is_error_present,
                 ..ToolFields::default()
@@ -600,6 +602,7 @@ fn emit_tool(
 
     let observation = build_fitted(
         ValueBounds::Replace,
+        observations.retention(),
         CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
@@ -611,6 +614,7 @@ fn emit_tool(
             if let Some(arguments) = &fields.arguments {
                 body = with_source_arguments(
                     options.adapter.tools,
+                    None,
                     fields.name.as_deref(),
                     body,
                     arguments,
@@ -619,7 +623,12 @@ fn emit_tool(
                 metadata.push(("tool.arguments", FactProvenance::Reported));
             }
             if let Some(result) = result {
-                body = with_source_result(body, result, ResultText::Structured, bounds)?;
+                let text = if fields.direct_text {
+                    ResultText::Direct
+                } else {
+                    ResultText::Structured
+                };
+                body = with_source_result(body, result, text, bounds)?;
                 metadata.push(("tool.result", FactProvenance::Reported));
             }
             if let Some(is_error) = fields.is_error {

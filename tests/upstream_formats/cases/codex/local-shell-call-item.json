@@ -1,0 +1,26 @@
+{
+  "description": "A call of the Responses API's own shell tool persists as a response_item local_shell_call, and its output as a function_call_output under the same call id.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L80-L101",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L1082-L1097",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2041-L2062",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/context_manager/normalize.rs#L112-L140"
+  ],
+  "status": "supported",
+  "acquire": {
+    "source_id": "codex.sessions",
+    "jsonl": [
+      {"timestamp": "2026-12-23T00:00:00.000Z", "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000002", "timestamp": "2026-12-23T00:00:00.000Z", "cwd": "/synthetic/work", "originator": "codex_cli_rs", "cli_version": "0.162.1", "source": "cli", "model_provider": "synthetic-provider", "history_mode": "legacy"}},
+      {"timestamp": "2026-12-23T00:00:01.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "List the synthetic workspace."}]}},
+      {"timestamp": "2026-12-23T00:00:02.000Z", "type": "response_item", "payload": {"type": "local_shell_call", "id": "lsh_synthetic", "call_id": "call_synthetic", "status": "completed", "action": {"type": "exec", "command": ["bash", "-lc", "ls"], "timeout_ms": null, "working_directory": "/synthetic/work", "env": null, "user": null}}},
+      {"timestamp": "2026-12-23T00:00:03.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_synthetic", "output": "README.md"}},
+      {"timestamp": "2026-12-23T00:00:04.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 4,
+    "min_families": {"message": 2, "tool": 2}
+  },
+  "note": "The pin keeps the item in its history and rollout policy; none of its registered tools writes it. Synthetic acquisition/conformance coverage only."
+}

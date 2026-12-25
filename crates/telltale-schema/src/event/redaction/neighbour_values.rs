@@ -194,6 +194,23 @@ fn blanks(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The ranges of `text` with the values that only a neighbour names, also where one
+/// is repeated, in order.
+pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
+    let tokens = Tokens::new(text);
+    let mut found = tokens.values(None);
+    let source = Neighbours::new(text);
+    if !source
+        .told
+        .get_or_init(|| Told::of(text, &found))
+        .values
+        .is_empty()
+    {
+        found.extend(tokens.values(Some(&source)));
+    }
+    beside_urls(text, found)
+}
+
 /// `end`, the finished text of every other step for a full transcript, with a marker
 /// over each value that only a neighbour names. `source` is what it was made of.
 pub(super) fn mask_all(mut end: String, source: &Neighbours) -> String {
@@ -1233,16 +1250,20 @@ impl<'a> Tokens<'a> {
         let mut at = start + 1;
         loop {
             let item = self.past_breaks(at);
-            let Some(next) = self.past_value(item) else {
-                break;
-            };
+            let next = self.past_value(item);
             if matches!(self.kind(item), Some(Kind::Quote { .. })) {
                 let covered = self.item(item).and_then(|item| self.covered(&item, source));
                 let is_told = |value: &Range<usize>| {
-                    told.is_none_or(|told| told.holds(&self.text[value.clone()]))
+                    let value = &self.text[value.clone()];
+                    // The last string has no end where the text was cut off in it.
+                    let is_start = |told: &Told| next.is_none() && told.holds_start(value);
+                    told.is_none_or(|told| told.holds(value) || is_start(told))
                 };
                 found.extend(covered.filter(is_told));
             }
+            let Some(next) = next else {
+                break;
+            };
             let comma = self.past_breaks(next);
             if !self.is_mark(comma, b",") {
                 break;

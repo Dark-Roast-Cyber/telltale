@@ -271,6 +271,58 @@ fn completed_tool_bounds_missing_values_and_separate_stages() {
     });
 }
 
+/// A completed command under the id of a call that asked for another one is no
+/// result of that call.
+#[test]
+fn an_item_of_another_command_has_no_call_id() {
+    let encoding = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
+    let setup = "case \":${PATH-}:\" in *:/opt/bin:*) export PATH ;; esac; ";
+    let call = |name: &str, arguments: Value| {
+        json!({"type":"response_item","payload":{"type":"function_call",
+            "call_id":"call-a","name":name,"arguments":arguments.to_string()}})
+    };
+    let text = |command: &str| call("exec_command", json!({"cmd": command}));
+    let shell = |argv: &[&str]| call("shell", json!({"command": argv}));
+    let local = |argv: &[&str]| {
+        json!({"type":"response_item","payload":{"type":"local_shell_call",
+            "call_id":"call-a","status":"completed",
+            "action":{"type":"exec","command":argv}}})
+    };
+    each(|source| {
+        for (call, argv, linked) in [
+            (text("ls -l"), &["/bin/zsh", "-lc", "ls -l"][..], true),
+            (text("ls -l"), &["/bin/sh", "-c", "ls -l", ""], true),
+            (text("ls -l"), &["ls", "-l"], true),
+            (
+                text("ls"),
+                &["pwsh", "-Command", &format!("{encoding}ls")],
+                true,
+            ),
+            (text("ls"), &["bash", "-lc", &format!("{setup}ls")], true),
+            (shell(&["bash", "-lc", "ls"]), &["bash", "-lc", "ls"], true),
+            (local(&["ls"]), &["ls"], true),
+            (text("ls"), &["bash", "-lc", "rm -rf /x"], false),
+            (text("ls"), &["bash", "-lc", "rm -rf /x; ls"], false),
+            (text("ls"), &["bash", "-lc", "rm -rf /x", "ls"], false),
+            (shell(&["bash", "-lc", "ls"]), &["bash", "-lc", "id"], false),
+            (local(&["ls"]), &["id"], false),
+            (call("list_items", json!({})), &["ls"], false),
+        ] {
+            let mut item = completed("CommandExecution", "call-a");
+            item["payload"]["item"]["command"] = json!(argv);
+            item["payload"]["item"]["status"] = json!("completed");
+            let batch = acquire(source, &[meta(), call.clone(), item.clone()]).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(batch.observations.len(), 2, "{call} {argv:?}");
+            let id = batch.observations[1].correlation().call_id();
+            assert_eq!(id.is_some(), linked, "{call} {argv:?}");
+            // Only a call before the item decides.
+            let batch = acquire(source, &[meta(), item, call]).unwrap();
+            assert!(batch.observations[0].correlation().call_id().is_some());
+        }
+    });
+}
+
 #[test]
 fn completed_command_text_is_a_derived_shell_quoted_argv_view() {
     use telltale_schema::observation::FactProvenance;
@@ -337,25 +389,27 @@ fn completed_command_text_is_a_derived_shell_quoted_argv_view() {
             );
         }
 
-        // A rendering past the facet string bound, or one that would push the
-        // observation past its aggregate bound, is omitted; the result stays.
+        // A rendering that would push the observation past its aggregate bound
+        // is omitted and recorded; the result stays.
         let wide = ["printf", long.as_str(), long.as_str()];
         let near_limit = Some("x".repeat(60_000));
-        for (argv, output) in [(&wide[..], None), (&wide[..2], near_limit.clone())] {
-            let batch = acquire(source, &[meta(), command(argv, output.clone())]).unwrap();
-            assert_eq!(batch.observations.len(), 1);
-            assert!(batch.quarantined.is_empty());
-            let o = &batch.observations[0];
-            assert!(!o.facets().contains_key("command.text"));
-            assert!(!o.fact_metadata().contains_key("command.text"));
-            let ObservationBody::Tool(t) = o.body() else {
-                panic!("tool")
-            };
-            assert_eq!(t.arguments().map(|_| ()), Some(()));
-            assert_eq!(t.result(), output.map(JsonValue::string).as_ref());
+        let batch = acquire(source, &[meta(), command(&wide[..2], near_limit.clone())]).unwrap();
+        assert_eq!(batch.observations.len(), 1);
+        assert!(batch.quarantined.is_empty());
+        assert_eq!(batch.bounded.len(), 1);
+        let o = &batch.observations[0];
+        assert!(!o.facets().contains_key("command.text"));
+        assert!(!o.fact_metadata().contains_key("command.text"));
+        let ObservationBody::Tool(t) = o.body() else {
+            panic!("tool")
+        };
+        assert_eq!(t.arguments().map(|_| ()), Some(()));
+        assert_eq!(t.result(), near_limit.map(JsonValue::string).as_ref());
+        for argv in [&wide[..2], &wide[..]] {
+            let fits = acquire(source, &[meta(), command(argv, None)]).unwrap();
+            assert!(fits.bounded.is_empty());
+            assert!(fits.observations[0].facets().contains_key("command.text"));
         }
-        let fits = acquire(source, &[meta(), command(&wide[..2], None)]).unwrap();
-        assert!(fits.observations[0].facets().contains_key("command.text"));
     });
 }
 
@@ -401,325 +455,6 @@ fn completed_command_text_round_trips_through_a_posix_shell() {
                 .collect::<Vec<_>>();
             assert_eq!(words.pop().as_deref(), Some(""));
             assert_eq!(words, argv);
-        }
-    });
-}
-
-/// A completed MCP call as Codex 0.167 persists it in a paginated rollout.
-fn mcp_call(server: &str, tool: &str) -> Value {
-    let mut v = completed("McpToolCall", "call-mcp");
-    v["payload"]["item"] = json!({
-        "type": "McpToolCall",
-        "id": "call-mcp",
-        "server": server,
-        "tool": tool,
-        "arguments": {"query": "synthetic"},
-        "readOnlyHint": true,
-        "status": "completed",
-        "result": {
-            "content": [{"type": "text", "text": "{\"items\":[]}"}],
-            "structuredContent": {"items": []},
-            "isError": false
-        },
-        "duration": {"secs": 0, "nanos": 1}
-    });
-    v
-}
-
-#[test]
-fn completed_mcp_call_is_a_reported_result_under_its_qualified_name() {
-    use telltale_schema::observation::FactProvenance;
-
-    each(|source| {
-        let batch = acquire(source, &[meta(), mcp_call("synthetic-srv", "list_items")]).unwrap();
-        assert!(batch.quarantined.is_empty());
-        assert!(batch.bounded.is_empty());
-        let counts = &batch.accounting.sessions[0].counts.record_counts;
-        assert_eq!((counts.tool_call, counts.tool_result), (0, 1));
-        assert_eq!(batch.observations.len(), 1);
-        let o = &batch.observations[0];
-        assert_eq!(o.stage(), ObservationStage::ToolResultReturned);
-        assert_eq!(o.correlation().call_id().unwrap().value(), "call-mcp");
-        let ObservationBody::Tool(t) = o.body() else {
-            panic!("tool")
-        };
-        assert_eq!(t.name(), Some("mcp__synthetic-srv__list_items"));
-        assert_eq!(
-            o.fact_metadata()["tool.name"].provenance(),
-            FactProvenance::Derived
-        );
-        assert_eq!(
-            t.arguments(),
-            Some(
-                &JsonValue::object([("query".to_owned(), JsonValue::string("synthetic"))]).unwrap()
-            )
-        );
-        // The text content is the direct result; structured content repeats it.
-        assert_eq!(t.result(), Some(&JsonValue::string("{\"items\":[]}")));
-        assert_eq!(t.is_error(), Some(false));
-        assert_eq!(t.reported_status(), Some(ToolStatus::Succeeded));
-        assert!(t.operation().is_none());
-
-        // A server's tool named like a built-in is never declared as one.
-        let batch = acquire(source, &[meta(), mcp_call("srv", "exec_command")]).unwrap();
-        let ObservationBody::Tool(t) = batch.observations[0].body() else {
-            panic!("tool")
-        };
-        assert_eq!(t.name(), Some("mcp__srv__exec_command"));
-        assert!(t.operation().is_none());
-        assert!(!batch.observations[0].facets().contains_key("command.text"));
-    });
-}
-
-#[test]
-fn completed_mcp_call_failures_errors_and_structured_only_results() {
-    each(|source| {
-        let mut failed = mcp_call("srv", "tool");
-        let item = &mut failed["payload"]["item"];
-        item["status"] = json!("failed");
-        item.as_object_mut().unwrap().remove("result");
-        item["error"] = json!({"message": "synthetic failure"});
-        item["arguments"] = Value::Null;
-        let batch = acquire(source, &[meta(), failed]).unwrap();
-        let ObservationBody::Tool(t) = batch.observations[0].body() else {
-            panic!("tool")
-        };
-        assert_eq!(t.reported_status(), Some(ToolStatus::Failed));
-        assert_eq!(t.arguments(), None);
-        assert_eq!(
-            t.result(),
-            Some(
-                &JsonValue::object([(
-                    "message".to_owned(),
-                    JsonValue::string("synthetic failure")
-                )])
-                .unwrap()
-            )
-        );
-
-        let mut structured = mcp_call("srv", "tool");
-        let result = &mut structured["payload"]["item"]["result"];
-        result["content"] = json!([]);
-        result["isError"] = json!(true);
-        let batch = acquire(source, &[meta(), structured]).unwrap();
-        let ObservationBody::Tool(t) = batch.observations[0].body() else {
-            panic!("tool")
-        };
-        assert_eq!(
-            t.result(),
-            Some(&JsonValue::object([("items".to_owned(), JsonValue::array(vec![]))]).unwrap())
-        );
-        assert_eq!(t.is_error(), Some(true));
-    });
-}
-
-/// A direct call's output carries an MCP result's structured content in place
-/// of its content. A script's call has no record but its item, so the item
-/// keeps the structured content, serialized, as a second result with its own
-/// budget. The output of a preceding call of the model carries it, so that
-/// call's item does not.
-#[test]
-fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_call() {
-    let with = |content: Value, structured: Value| {
-        let mut v = mcp_call("srv", "tool");
-        v["payload"]["item"]["result"] =
-            json!({"content": content, "structuredContent": structured});
-        v
-    };
-    let text = |text: &str| json!([{"type": "text", "text": text}]);
-    let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"tool","arguments":"{}"}});
-    let results = |batch: &crate::acquisition::AcquisitionBatch| {
-        let mcp = batch.observations.iter().filter_map(|o| match o.body() {
-            ObservationBody::Tool(t) if t.name() == Some("mcp__srv__tool") => Some(t),
-            _ => None,
-        });
-        mcp.map(|t| (t.result().cloned(), t.arguments().is_some()))
-            .collect::<Vec<_>>()
-    };
-    let item = with(text("1 item"), json!({"items": ["synthetic"]}));
-    let content = (Some(JsonValue::string("1 item")), true);
-    let structured = (
-        Some(JsonValue::string("{\"items\":[\"synthetic\"]}")),
-        false,
-    );
-    // Content that repeats it as JSON text, in any layout, is no second result;
-    // text with `\u` or `\/` escapes is no repeat.
-    let pretty = "{\n  \"items\": [\"synthetic\"]\n}";
-    let escaped = "{\"items\":[\"\\u0073ynthetic\"]}";
-    let escaped_slash = r#"{"path":"a\/b"}"#;
-    // An escaped backslash is no escape of its own; one before `\u` is.
-    let windows = r#"{"path":"C:\\users"}"#;
-    let after_backslash = r#"{"path":"C:\\\u0073ynthetic"}"#;
-    let path = |text: &str| (Some(JsonValue::string(text)), false);
-    // Text that is the serialized value, escapes and all, reads exactly as it.
-    let control = json!({"out": "\u{1b}[31msynthetic"});
-    let serialized = control.to_string();
-    assert!(serialized.contains("\\u001b"));
-    each(|source| {
-        for (values, expected) in [
-            (
-                vec![meta(), item.clone()],
-                vec![content.clone(), structured.clone()],
-            ),
-            (
-                vec![meta(), call("call-other"), item.clone()],
-                vec![content.clone(), structured.clone()],
-            ),
-            (
-                vec![meta(), item.clone(), call("call-mcp")],
-                vec![content.clone(), structured.clone()],
-            ),
-            (
-                vec![meta(), call("call-mcp"), item.clone()],
-                vec![content.clone()],
-            ),
-            (
-                vec![meta(), with(text(pretty), json!({"items": ["synthetic"]}))],
-                vec![(Some(JsonValue::string(pretty)), true)],
-            ),
-            (
-                vec![meta(), with(text(escaped), json!({"items": ["synthetic"]}))],
-                vec![(Some(JsonValue::string(escaped)), true), structured.clone()],
-            ),
-            (
-                vec![meta(), with(text(escaped_slash), json!({"path": "a/b"}))],
-                vec![
-                    (Some(JsonValue::string(escaped_slash)), true),
-                    path(r#"{"path":"a/b"}"#),
-                ],
-            ),
-            (
-                vec![meta(), with(text(windows), json!({"path": "C:\\users"}))],
-                vec![(Some(JsonValue::string(windows)), true)],
-            ),
-            (
-                vec![
-                    meta(),
-                    with(text(after_backslash), json!({"path": "C:\\synthetic"})),
-                ],
-                vec![
-                    (Some(JsonValue::string(after_backslash)), true),
-                    path(r#"{"path":"C:\\synthetic"}"#),
-                ],
-            ),
-            (
-                vec![meta(), with(text(&serialized), control.clone())],
-                vec![(Some(JsonValue::string(&serialized)), true)],
-            ),
-        ] {
-            let batch = acquire(source, &values).unwrap();
-            assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
-            assert_eq!(results(&batch), expected);
-        }
-
-        // Content at its own edge is kept beside structured content past its
-        // budget, which alone is replaced and reported; so is mixed content.
-        let edge = text(&"x".repeat(57_939));
-        let mixed = json!([{"type": "image", "data": "AAAA", "mimeType": "image/png"}, {"type": "text", "text": "1 item"}]);
-        for content in [edge, mixed] {
-            let large = with(content.clone(), json!({"items": ["x".repeat(65_536)]}));
-            let batch = acquire(source, &[meta(), large]).unwrap();
-            assert_eq!(
-                bounded_units(&batch),
-                [(
-                    "call-mcp",
-                    1,
-                    BoundedTarget::Result,
-                    BoundDimension::StringBytes
-                )]
-            );
-            let kept = acquire(source, &[meta(), with(content, Value::Null)]).unwrap();
-            let replaced = (Some(JsonValue::Null), false);
-            assert_eq!(results(&batch), [results(&kept)[0].clone(), replaced]);
-        }
-    });
-}
-
-#[test]
-fn completed_mcp_call_text_keeps_the_result_budget_and_is_replaced_past_it() {
-    each(|source| {
-        let with_text = |bytes: usize| {
-            let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"]["result"]["content"] =
-                json!([{"type": "text", "text": "x".repeat(bytes)}]);
-            v["payload"]["item"]["result"]
-                .as_object_mut()
-                .unwrap()
-                .remove("structuredContent");
-            v
-        };
-        let kept = acquire(source, &[meta(), with_text(57_939)]).unwrap();
-        assert!(kept.quarantined.is_empty() && kept.bounded.is_empty());
-        let ObservationBody::Tool(t) = kept.observations[0].body() else {
-            panic!("tool")
-        };
-        assert_eq!(t.result(), Some(&JsonValue::string("x".repeat(57_939))));
-
-        let replaced = acquire(source, &[meta(), with_text(65_537)]).unwrap();
-        assert!(replaced.quarantined.is_empty());
-        assert_eq!(
-            bounded_units(&replaced),
-            [(
-                "call-mcp",
-                1,
-                BoundedTarget::Result,
-                BoundDimension::StringBytes
-            )]
-        );
-        assert!(!format!("{:?}", replaced.bounded).contains(&"x".repeat(16)));
-    });
-}
-
-#[test]
-fn completed_mcp_call_of_another_shape_keeps_what_is_readable() {
-    each(|source| {
-        let mut invalid = Vec::new();
-        for (key, bad) in [
-            ("server", Value::Null),
-            ("server", json!("")),
-            ("tool", json!(42)),
-            ("status", json!("inProgress")),
-            ("status", json!("PRIVATE")),
-            ("status", Value::Null),
-        ] {
-            let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"][key] = bad;
-            invalid.push(v);
-        }
-        for key in ["server", "tool", "status", "arguments"] {
-            let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"].as_object_mut().unwrap().remove(key);
-            invalid.push(v);
-        }
-        for (key, bad) in [
-            ("content", json!({"text": "PRIVATE"})),
-            ("isError", json!("PRIVATE")),
-        ] {
-            let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"]["result"][key] = bad;
-            invalid.push(v);
-        }
-        for error in [json!({"message": 42}), json!("PRIVATE")] {
-            let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"]["error"] = error;
-            invalid.push(v);
-        }
-        for bad in invalid {
-            let item = &bad["payload"]["item"];
-            let named = item["server"] == "srv" && item["tool"] == "tool";
-            let batch = acquire(source, &[meta(), bad.clone()]).unwrap();
-            let code = if named {
-                UNUSABLE_CONTENT
-            } else {
-                UNUSABLE_TOOL_NAME
-            };
-            assert_eq!(damage(&batch), [(1, code)], "{bad}");
-            let ObservationBody::Tool(tool) = batch.observations[0].body() else {
-                panic!("tool")
-            };
-            assert_eq!(tool.name(), named.then_some("mcp__srv__tool"));
-            assert_eq!(tool.arguments().is_some(), item.get("arguments").is_some());
-            assert!(tool.result().is_some());
         }
     });
 }

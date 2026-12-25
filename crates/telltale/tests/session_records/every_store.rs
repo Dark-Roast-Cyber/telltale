@@ -21,6 +21,22 @@ pub(super) struct Stored {
 }
 
 impl Stored {
+    pub(super) fn new(label: &'static str, source: Source, root: tempfile::TempDir) -> Self {
+        Self {
+            label,
+            source,
+            session: None,
+            _root: root,
+        }
+    }
+
+    pub(super) fn with_session(self, session: &'static str) -> Self {
+        Self {
+            session: Some(session),
+            ..self
+        }
+    }
+
     pub(super) fn records(&self) -> SessionRecordPage {
         let mut options = SessionRecordOptions::full_transcript();
         options.session_id = self.session.map(str::to_owned);
@@ -47,7 +63,7 @@ pub(super) fn stores(prompt: &str, calls: &[Value]) -> Vec<Stored> {
 }
 
 /// [`stores`], with calls that name another tool than the store's shell.
-fn stores_with(prompt: &str, calls: &[(Option<&str>, Value)]) -> Vec<Stored> {
+pub(super) fn stores_with(prompt: &str, calls: &[(Option<&str>, Value)]) -> Vec<Stored> {
     const TIME: &str = "2026-11-20T10:00:01.000Z";
     let id = |index: usize| format!("call-{index}");
     let codex = |arguments: &Value| {
@@ -185,7 +201,7 @@ fn stores_with(prompt: &str, calls: &[(Option<&str>, Value)]) -> Vec<Stored> {
 }
 
 /// An OpenCode store at `path` with one session holding `rows`.
-fn opencode_store(path: &std::path::Path, rows: &[(&str, Value)]) {
+pub(super) fn opencode_store(path: &std::path::Path, rows: &[(&str, Value)]) {
     let connection = Connection::open(path).unwrap();
     connection
         .execute_batch(

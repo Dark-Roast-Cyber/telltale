@@ -116,6 +116,46 @@ fn the_text_bound_takes_only_keys_and_counts_a_call_once() {
     assert_eq!(linked(0), keyed(&[no_arguments]), "no text");
 }
 
+/// The reader shows the long text a scan without room for it left out, so the
+/// key of that call would not be the reader's.
+#[test]
+fn a_call_read_with_less_text_is_linked_by_its_ordinal_alone() {
+    let long = "true; ".repeat(1_000);
+    let row = |id: &str, name: &str, command: &str| {
+        serde_json::json!({"type":"assistant","sessionId":"s","uuid":id,
+            "timestamp":"2026-11-20T10:00:01Z","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":id,"name":name,"input":{"command":command}}]}})
+    };
+    let rows = [
+        row("a1", "mcp__synthetic__Bash", &long),
+        row("a2", "mcp__synthetic__Bash", "true"),
+        row("a3", "Bash", &long),
+    ];
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl");
+    std::fs::write(&path, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path,
+    };
+    let (whole, findings) = scan(source.clone());
+    let options = AcquisitionOptions::new(ObservedAt::new("2026-12-01T00:00:00Z").unwrap())
+        .with_transcript_positions(&TranscriptOrderBudget::default())
+        .without_unlisted_text();
+    let less = acquire_source(&source, options).unwrap();
+    let keyed = |batch: &AcquisitionBatch| {
+        let links = links(batch, &findings, usize::MAX).unwrap();
+        let links = links.iter().map(|link| link.as_ref().unwrap());
+        links
+            .map(|link| (link.ordinal(), link.record_key().is_some()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keyed(&whole), [(1, true), (3, true), (5, true)]);
+    assert_eq!(keyed(&less), [(1, false), (3, true), (5, true)]);
+}
+
 #[test]
 fn positions_not_asked_for_link_nothing() {
     let (mut batch, findings) = scanned();

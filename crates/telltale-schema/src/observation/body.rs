@@ -80,6 +80,10 @@ impl ObservationBody {
                     .operands
                     .map(|operands| operands.canonicalize().map(Box::new))
                     .transpose()?;
+                body.result_text = body
+                    .result_text
+                    .map(|text| text.canonicalize().map(Box::new))
+                    .transpose()?;
                 if let Some(operation) = body.operation.take() {
                     let available = body
                         .arguments_or_operands()
@@ -467,6 +471,7 @@ pub struct ToolObservation {
     argument_text: Box<ArgumentText>,
     bounded_values: Vec<BoundedValue>,
     operands: Option<Box<JsonValue>>,
+    result_text: Option<Box<JsonValue>>,
 }
 
 impl ToolObservation {
@@ -484,6 +489,7 @@ impl ToolObservation {
             argument_text: Box::default(),
             bounded_values: Vec::new(),
             operands: None,
+            result_text: None,
         }
     }
 
@@ -500,11 +506,13 @@ impl ToolObservation {
         mut self,
         value: impl AsRef<str>,
     ) -> Result<Self, ObservationError> {
-        self.searchable_arguments = Some(non_empty(value.as_ref(), ValidationCode::InvalidBody)?);
+        let value = super::value::normalizable_arguments(value.as_ref());
+        self.searchable_arguments = Some(non_empty(&value, ValidationCode::InvalidBody)?);
         Ok(self)
     }
     pub fn with_result(mut self, value: JsonValue) -> Self {
         self.result = Some(value);
+        self.result_text = None;
         self
     }
     pub fn with_searchable_result(
@@ -522,6 +530,17 @@ impl ToolObservation {
         value: impl AsRef<str>,
     ) -> Result<Self, ObservationError> {
         self.with_bounded_searchable(BoundedTarget::SearchableArguments, value.as_ref())
+    }
+    /// No searchable text of the `target` that names it, recorded by one entry:
+    /// for a text of `bytes` that the observation has no room for.
+    #[doc(hidden)]
+    pub fn with_omitted_searchable(mut self, target: BoundedTarget, bytes: usize) -> Self {
+        match target {
+            BoundedTarget::SearchableResult => self.searchable_result = None,
+            _ => self.searchable_arguments = None,
+        }
+        let entry = BoundedValue::new(target, "", super::BoundDimension::EncodedBytes, bytes);
+        self.with_bounded_values([entry])
     }
     /// [`Self::with_searchable_result`], except that a text over the bound of
     /// a semantic string is omitted and recorded by one
@@ -648,6 +667,63 @@ impl ToolObservation {
             );
         }
         self
+    }
+    /// When a bounded conversion of `source` replaced the result whole, keep
+    /// text of its content blocks ([`JsonValue::content_block_text`]), so the
+    /// number of blocks beside it cannot hide it. Each text is kept whole, in
+    /// order, within the direct text bound and the part of `room` encoded bytes
+    /// the values leave. Half of that goes to texts from the start of the
+    /// list and the rest to texts from its end, so neither end can crowd out
+    /// the other; what is then left goes to the ones between. A text
+    /// that redaction reads otherwise beside a text left out is left out too,
+    /// also from a list that is not replaced whole: it can be the value of a
+    /// secret whose name is gone. Set the arguments and the replacements first.
+    pub fn with_result_text_of(
+        mut self,
+        source: &serde_json::Value,
+        room: usize,
+    ) -> Result<Self, ObservationError> {
+        if let (Some(JsonValue::Array(converted)), Some(blocks)) =
+            (&mut self.result, source.as_array())
+        {
+            let withheld = super::block_text::withheld(converted, blocks);
+            let entries = withheld
+                .into_iter()
+                .filter_map(|index| super::value::withhold_block_text(converted, index))
+                .collect::<Vec<_>>();
+            self = self.with_bounded_values(entries);
+        }
+        let whole = self.result == Some(JsonValue::Null)
+            && self
+                .bounded_values
+                .iter()
+                .any(|entry| entry.target() == BoundedTarget::Result);
+        self.result_text = None;
+        if whole {
+            let mut room = room;
+            // The result itself is a `null` that takes room as well.
+            for held in [self.arguments.as_ref(), self.operands(), self.result()]
+                .into_iter()
+                .flatten()
+            {
+                room = room.saturating_sub(held.encoded_byte_len()?);
+            }
+            self.result_text = source
+                .as_array()
+                .and_then(|blocks| super::block_text::kept_text(blocks, room))
+                .map(Box::new);
+        }
+        Ok(self)
+    }
+    /// The text kept of a result that was replaced whole.
+    pub(crate) fn result_text(&self) -> Option<&JsonValue> {
+        self.result_text.as_deref()
+    }
+    /// The result, or, of a list of content blocks replaced whole, the text the
+    /// call keeps of it, one string. Read what a call returned from this;
+    /// [`Self::result`] is the value reported, which is then `null`.
+    pub fn result_or_text(&self) -> Option<&JsonValue> {
+        self.result_text.as_deref().or(self.result.as_ref())
     }
     /// The operands kept of arguments that were replaced whole.
     pub(crate) fn operands(&self) -> Option<&JsonValue> {

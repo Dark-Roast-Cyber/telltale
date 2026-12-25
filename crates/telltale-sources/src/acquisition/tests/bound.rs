@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::acquisition::containment::{UNUSABLE_CONTENT, damage};
 use serde_json::{Value, json};
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalFieldCategory, JsonValue, ObservationBody,
@@ -164,4 +165,6 @@ mod aggregate_bounds;
 mod bound_diagnostics;
 mod message_retention;
 mod replaced_values;
+mod retained_bound;
+mod source_retention;
 mod tool_results;

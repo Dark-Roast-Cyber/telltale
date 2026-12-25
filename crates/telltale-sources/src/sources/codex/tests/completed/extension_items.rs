@@ -348,10 +348,10 @@ fn completed_web_search_of_another_shape_keeps_what_is_readable() {
                 };
                 assert_eq!(damage(&batch), [(place, code)], "{bad}");
                 let calls = if place == 1 { 0 } else { 2 };
-                assert_eq!(
-                    batch.observations.len(),
-                    calls + usize::from(id || place == 1)
-                );
+                // An item of another action is of another search.
+                let action = |item: &Value| item["payload"]["item"]["action"].clone();
+                let own = id || place == 1 || action(&bad) != action(&good());
+                assert_eq!(batch.observations.len(), calls + usize::from(own), "{bad}");
             }
         }
     });
@@ -428,7 +428,7 @@ fn web_run(call: &str, namespace: Option<&str>, name: &str) -> [Value; 2] {
 
 fn item_only() -> Value {
     web_search(
-        json!({"type":"search","query":"ITEM-ONLY query"}),
+        json!({"type":"search","query":"synthetic"}),
         json!([{"title":"ITEM-ONLY title"}]),
     )
 }
@@ -508,7 +508,8 @@ fn a_search_item_whose_web_run_call_is_in_the_source_is_counted_and_not_projecte
         assert_eq!(tool(&batch, 1).name(), Some("other"));
         assert!(!shown(&batch).contains("ITEM-ONLY"));
 
-        // Every item under the call's id repeats it.
+        // The call is of one item: another one under its id is read, though it
+        // reports the same search, and is no result of the call.
         let batch = acquire(
             source,
             &[
@@ -521,8 +522,19 @@ fn a_search_item_whose_web_run_call_is_in_the_source_is_counted_and_not_projecte
         )
         .unwrap();
         assert!(batch.quarantined.is_empty());
-        assert_eq!(batch.observations.len(), 2);
         assert_eq!(batch.accounting.sessions[0].counts.native_units, 5);
+        let ids = batch
+            .observations
+            .iter()
+            .map(|o| (tool_name(o), o.correlation().call_id().is_some()));
+        assert_eq!(
+            ids.collect::<Vec<_>>(),
+            [
+                (Some("run"), true),
+                (Some("web_search"), false),
+                (None, true)
+            ]
+        );
 
         // Only what precedes the item decides, so the decision holds as the
         // file grows: the call, then its item, then its output.
@@ -597,7 +609,7 @@ fn a_search_item_without_its_web_run_call_stays_the_only_record_of_the_search() 
         );
         let t = tool(&batch, 1);
         assert_eq!(t.name(), Some("web_search"));
-        assert_eq!(t.searchable_arguments(), Some("query ITEM-ONLY query "));
+        assert_eq!(t.searchable_arguments(), Some("query synthetic "));
         assert_eq!(t.searchable_result(), Some("title ITEM-ONLY title "));
 
         // Another call's id, or another tool under the same id, is no match.
@@ -651,5 +663,108 @@ fn a_search_item_without_its_web_run_call_stays_the_only_record_of_the_search() 
                 .collect::<Vec<_>>(),
             [("call-search", "unknown_discriminator")]
         );
+    });
+}
+
+/// What Codex reports of each kind of `web.run` call (`command_action` in
+/// `ext/web-search/src/tool.rs` at the pinned commit) repeats that call. A
+/// report of anything else, or of nothing where the call asked for something
+/// to report, is another search under its id: it is read, and is no result of
+/// the call.
+#[test]
+fn a_search_item_repeats_only_the_call_it_reports() {
+    let docs = "https://docs.example.invalid/a";
+    let other = Some(json!({"type":"other"}));
+    let search = |queries: &[&str]| match queries {
+        [query] => Some(json!({"type":"search","query":query})),
+        queries => Some(json!({"type":"search","queries":queries})),
+    };
+    let open = |url: &str| Some(json!({"type":"openPage","url":url}));
+    let find = |url: Option<&str>, pattern: &str| {
+        Some(json!({"type":"findInPage","url":url,"pattern":pattern}))
+    };
+    each(|source| {
+        for (commands, action, repeats) in [
+            (json!({"search_query":[{"q":"a"}]}), search(&["a"]), true),
+            (
+                json!({"search_query":[{"q":"a"},{"q":"b"}]}),
+                search(&["a", "b"]),
+                true,
+            ),
+            (json!({"image_query":[{"q":"a"}]}), search(&["a"]), true),
+            (
+                json!({"search_query":[],"image_query":[{"q":"a"}]}),
+                search(&["a"]),
+                true,
+            ),
+            (json!({"open":[{"ref_id":docs}]}), open(docs), true),
+            (
+                json!({"open":[{"ref_id":"turn0search0"}]}),
+                other.clone(),
+                true,
+            ),
+            (json!({"open":[{"ref_id":"turn0search0"}]}), None, true),
+            (
+                json!({"find":[{"ref_id":docs,"pattern":"p"}]}),
+                find(Some(docs), "p"),
+                true,
+            ),
+            (
+                json!({"find":[{"ref_id":"turn0fetch1","pattern":"p"}]}),
+                find(None, "p"),
+                true,
+            ),
+            (
+                json!({"finance":[{"ticker":"X","type":"equity"}]}),
+                other.clone(),
+                true,
+            ),
+            (json!({}), other.clone(), true),
+            // Another search, whichever part of it differs.
+            (json!({"search_query":[{"q":"a"}]}), search(&["b"]), false),
+            (
+                json!({"search_query":[{"q":"a"}]}),
+                search(&["a", "b"]),
+                false,
+            ),
+            (
+                json!({"search_query":[{"q":"a"},{"q":"b"}]}),
+                search(&["a"]),
+                false,
+            ),
+            (json!({"search_query":[{"q":"a"}]}), open(docs), false),
+            (
+                json!({"open":[{"ref_id":docs}]}),
+                open("https://docs.example.invalid/b"),
+                false,
+            ),
+            (
+                json!({"find":[{"ref_id":docs,"pattern":"p"}]}),
+                find(Some(docs), "q"),
+                false,
+            ),
+            (
+                json!({"open":[{"ref_id":"turn0search0"}]}),
+                open(docs),
+                false,
+            ),
+            // Nothing to compare.
+            (json!({"search_query":[{"q":"a"}]}), other.clone(), false),
+            (json!({"search_query":[{"q":"a"}]}), None, false),
+        ] {
+            let [mut call, output] = web_run("call-search", Some("web"), "run");
+            call["payload"]["arguments"] = json!(commands.to_string());
+            let mut item = web_search(json!({}), json!([{"title":"ITEM-ONLY title"}]));
+            item["payload"]["item"]["action"] = json!(action);
+            let batch = acquire(source, &[meta(), call, item, output]).unwrap();
+            assert!(batch.quarantined.is_empty());
+            let kept = batch
+                .observations
+                .iter()
+                .filter(|o| tool_name(o) == Some("web_search"))
+                .collect::<Vec<_>>();
+            assert_eq!(kept.len(), usize::from(!repeats), "{commands} {action:?}");
+            assert!(kept.iter().all(|o| o.correlation().call_id().is_none()));
+        }
     });
 }

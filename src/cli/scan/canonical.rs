@@ -54,6 +54,9 @@ pub(super) struct CanonicalProcessingResult {
     pub process_events_omitted: usize,
     /// Sessions of which nothing was evaluated, because the source has too many.
     pub sessions_left_out: SessionsLeftOut,
+    /// The position of each row in its session, for a source read whole in which
+    /// `source_sequence` changes.
+    pub session_positions: Option<Vec<u64>>,
     /// Whether the activity and MCP usage events of a window are missing.
     pub activity_omitted: bool,
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
@@ -458,6 +461,7 @@ impl CanonicalProcessingResult {
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
+            session_positions: None,
             detection_matches: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
@@ -512,8 +516,8 @@ fn adapt_result(
                 let mut events = result.events;
                 // One scanner error per evaluated window: quarantine, the
                 // stronger condition, takes precedence over process chains
-                // without an event, those over missing activity, and that over
-                // replaced values.
+                // without an event, and those over missing activity. Replaced
+                // values are reported beside it: another reason hides none.
                 if !result.quarantined.is_empty() {
                     let mut event = telltale_core::canonical_runtime::quarantine_event(source);
                     describe_damage(&mut event, &result.quarantined);
@@ -526,7 +530,8 @@ fn adapt_result(
                     events.push(telltale_core::canonical_runtime::omitted_activity_event(
                         source,
                     ));
-                } else if !result.bounded.is_empty() {
+                }
+                if !result.bounded.is_empty() {
                     events.push(telltale_core::canonical_runtime::bounded_values_event(
                         source,
                     ));
@@ -547,6 +552,7 @@ fn adapt_result(
             process_events_omitted: result.omissions.process_events,
             activity_omitted: result.omissions.activity,
             sessions_left_out: result.sessions_left_out,
+            session_positions: result.session_positions,
             detection_matches: result.detection_matches,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
@@ -575,6 +581,7 @@ fn adapt_result(
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
+            session_positions: None,
             detection_matches: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,

@@ -20,8 +20,8 @@ use telltale_schema::observation::{
 };
 
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_source_arguments,
-    with_source_result,
+    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_joined_result,
+    with_source_arguments, with_source_result,
 };
 
 use super::session_message::{
@@ -32,8 +32,11 @@ use super::session_message::{
 use crate::acquisition::containment::{
     INVALID_TOOL_INPUT, UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_SESSION_METADATA,
 };
-use crate::acquisition::{CanonicalError, INVALID_NATIVE_ROW, mapping};
+use crate::acquisition::{
+    CanonicalError, INVALID_NATIVE_ROW, Retention, Room, largest_within, mapping,
+};
 use crate::sources::tool_correlation;
+use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
@@ -95,6 +98,7 @@ pub(crate) struct SessionMessageProjector<'a> {
     observed_at: &'a ObservedAt,
     /// Nothing the store holds last can be read: what cannot is not left out.
     unknown_format: bool,
+    room: Room,
 }
 
 impl<'a> SessionMessageProjector<'a> {
@@ -103,6 +107,7 @@ impl<'a> SessionMessageProjector<'a> {
             identities: BTreeSet::new(),
             observed_at,
             unknown_format: false,
+            room: Room::of(MAX_CANONICAL_RETAINED_BYTES),
         }
     }
 
@@ -111,6 +116,11 @@ impl<'a> SessionMessageProjector<'a> {
             unknown_format,
             ..self
         }
+    }
+
+    /// What each row has room for.
+    pub(crate) fn within(self, room: Room) -> Self {
+        Self { room, ..self }
     }
 
     pub(crate) fn row(
@@ -124,7 +134,23 @@ impl<'a> SessionMessageProjector<'a> {
                 "OpenCode session message identity is not unique",
             ));
         }
+        let mut left_out = Vec::new();
+        let observations = largest_within::<CanonicalError>(self.room, |unit| {
+            let (observations, left) = self.mapped_row(record, id, unit.retention())?;
+            left_out = left;
+            Ok(unit.extend(observations)?)
+        })?;
+        Ok((observations, left_out))
+    }
+
+    fn mapped_row(
+        &self,
+        record: &'a OpenCodeSessionMessageRecord,
+        id: &'a str,
+        retention: Retention,
+    ) -> Result<(Vec<CanonicalObservationV2>, Vec<LeftOut>), CanonicalError> {
         let context = Context {
+            retention,
             record,
             id,
             session: &record.session_id,
@@ -202,6 +228,7 @@ fn is_value_failure(error: &CanonicalError) -> bool {
 }
 
 struct Context<'a> {
+    retention: Retention,
     record: &'a OpenCodeSessionMessageRecord,
     id: &'a str,
     session: &'a str,
@@ -394,6 +421,7 @@ impl Context<'_> {
             );
             let observation = build_fitted(
                 ValueBounds::Replace,
+                self.retention,
                 CanonicalError::value_bound,
                 |bounds| {
                     let mut body = ToolObservation::new();
@@ -407,7 +435,8 @@ impl Context<'_> {
                         metadata.push(("tool.arguments", FactProvenance::Reported));
                     }
                     if outcome && let Some(result) = &tool.result {
-                        body = with_tool_result(body, result, bounds)?;
+                        let blocks = tool.result_texts.as_deref().unwrap_or(result);
+                        body = with_joined_result(body, Some(result), blocks, bounds)?;
                         metadata.push(("tool.result", FactProvenance::Reported));
                     }
                     let settlement = tool.shell_settlement.as_ref().filter(|_| outcome);
@@ -565,6 +594,7 @@ impl Context<'_> {
             let outcome = stage != ObservationStage::ToolExecutionStarted;
             let observation = build_fitted(
                 ValueBounds::Replace,
+                self.retention,
                 CanonicalError::value_bound,
                 |bounds| {
                     let mut body = arguments(
@@ -579,7 +609,8 @@ impl Context<'_> {
                     ];
                     if outcome {
                         if let Some(output) = &shell.output {
-                            body = with_tool_result(body, &Value::String(output.clone()), bounds)?;
+                            let output = Value::String(output.clone());
+                            body = with_source_result(body, &output, ResultText::Direct, bounds)?;
                             metadata.push(("tool.result", FactProvenance::Reported));
                         }
                         if let Some(exit) = shell.exit {
@@ -677,19 +708,12 @@ fn arguments(
 ) -> Result<ToolObservation, CanonicalError> {
     Ok(with_source_arguments(
         super::tools::TOOLS,
+        None,
         name,
         body,
         value,
         bounds,
     )?)
-}
-
-fn with_tool_result(
-    body: ToolObservation,
-    value: &Value,
-    bounds: ValueBounds,
-) -> Result<ToolObservation, CanonicalError> {
-    Ok(with_source_result(body, value, ResultText::Direct, bounds)?)
 }
 
 /// Clear command and file-path arguments become Parsed facets; they never

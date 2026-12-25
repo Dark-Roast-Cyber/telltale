@@ -154,6 +154,19 @@ fn state_change_probe_detects_durable_changes_only() {
         .insert("fingerprint".to_string());
     assert!(probe.changed(&state));
 
+    // So is one that replaces another, as a total does, and leaves as many.
+    for sequence in 1..=3 {
+        let probe = StateChangeProbe::capture(&state);
+        let mut units = crate::state::DistinctUnits::default();
+        units.insert(sequence);
+        let sessions = [Some("a".to_owned())].into();
+        let keys = state.seen_detection_fingerprints.len();
+        state.units_are_news("synthetic notice", &sessions, &units);
+        let same = state.seen_detection_fingerprints.len() == keys;
+        assert_eq!(same, sequence > 1);
+        assert!(probe.changed(&state), "{sequence}");
+    }
+
     // A new or changed install inventory snapshot is durable.
     let probe = StateChangeProbe::capture(&state);
     state.install_inventory = Some(InstallInventorySnapshot {

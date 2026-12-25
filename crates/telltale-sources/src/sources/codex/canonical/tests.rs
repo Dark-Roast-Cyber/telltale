@@ -66,7 +66,7 @@ fn bound_error_debug_and_display_are_content_free() {
     // A tool call's over-bound argument is replaced: the record is
     // projected and reported by coordinates, with no content.
     let value = format!("{marker}{}", "x".repeat(4097));
-    let input = serde_json::json!({"type":"tool_call", "session_id":marker, "name":marker, "arguments":{marker:value}});
+    let input = serde_json::json!({"type":"tool_call", "session_id":marker, "name":marker, "arguments":{marker:[value]}});
     let (_directory, source) = temp_source("codex.sessions", SourceKind::Jsonl, &input.to_string());
     let records = super::super::native::extract_codex_native_records(&source).unwrap();
     let projection = project_codex_native_records(&records, &options).unwrap();

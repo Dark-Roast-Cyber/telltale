@@ -98,6 +98,10 @@ impl SourceBounds {
     }
 }
 
+/// The largest source that may use its whole allowance on a reading that is
+/// dropped where that does not suffice.
+const WHOLE_ALLOWANCE_BYTES: usize = 32 * 1024 * 1024;
+
 /// A source-scoped work counter shared by authoritative evaluation, optional
 /// policy comparison, and projection. Reusing it never refunds charged work.
 /// Independently bounded supplementary readings do not charge this counter.
@@ -113,6 +117,11 @@ pub struct EvaluationWorkBudget {
     /// Whether a pass that needs more than the shared allowance fails even
     /// when it limits its output.
     fails_out_of_work: bool,
+    /// Whether passing the shared allowance fails, while passing any other
+    /// bound still shows less.
+    fails_past_allowance: bool,
+    /// Whether half of the shared allowance is kept back.
+    halved: bool,
 }
 
 impl EvaluationWorkBudget {
@@ -140,6 +149,30 @@ impl EvaluationWorkBudget {
         self
     }
 
+    /// Fail a source that needs more than its work allowance, for a caller that
+    /// then reads less of it. Its other bounds keep their handling. A source
+    /// over [`WHOLE_ALLOWANCE_BYTES`] has half the allowance here, as reading a
+    /// large one twice takes long. The other half is left to what follows the
+    /// evaluation ([`Self::without_control`]).
+    #[doc(hidden)]
+    pub fn failing_past_allowance(mut self) -> Self {
+        self.halved = self.scale.is_over(WHOLE_ALLOWANCE_BYTES);
+        self.fails_past_allowance = true;
+        self
+    }
+
+    /// Whether [`Self::failing_past_allowance`] was set.
+    #[doc(hidden)]
+    pub fn fails_past_allowance(&self) -> bool {
+        self.fails_past_allowance
+    }
+
+    /// Whether [`Self::failing_past_allowance`] was set and it is passed.
+    #[doc(hidden)]
+    pub fn has_failed_past_allowance(&self) -> bool {
+        self.fails_past_allowance && self.is_exhausted()
+    }
+
     /// Let evaluation under this budget stop cooperatively when `control`
     /// says so. An interrupted evaluation keeps only the sessions it finished
     /// and reports the stop (see [`CanonicalSourceEvaluation::interruption`]).
@@ -160,8 +193,8 @@ impl EvaluationWorkBudget {
 
     /// The same shared allowance without scan control, for a diagnostic pass
     /// whose stop must not mark the authoritative evaluation as interrupted. It
-    /// uses only what is left of the allowance and fails past it, as a partial
-    /// comparison proves nothing.
+    /// uses only what is left of the whole allowance and fails past it, as a
+    /// partial comparison proves nothing.
     pub fn without_control(&self) -> Self {
         Self {
             used: Arc::clone(&self.used),
@@ -171,15 +204,21 @@ impl EvaluationWorkBudget {
             #[cfg(test)]
             set_bounds: self.set_bounds,
             fails_out_of_work: true,
+            fails_past_allowance: true,
+            halved: false,
         }
     }
 
     fn bounds(&self) -> SourceBounds {
+        let mut bounds = SourceBounds::new(self.scale);
         #[cfg(test)]
-        if let Some(bounds) = self.set_bounds {
-            return bounds;
+        if let Some(set) = self.set_bounds {
+            bounds = set;
         }
-        SourceBounds::new(self.scale)
+        if self.halved {
+            bounds.work -= bounds.work / 2;
+        }
+        bounds
     }
 
     /// Whether a source that needs more than its work allowance is reported as
@@ -241,6 +280,8 @@ pub(crate) struct RetentionBudget {
     /// Whether accounts have work of their own once the source used its
     /// allowance, instead of failing.
     pub(crate) accounts: bool,
+    /// Whether they have none all the same ([`EvaluationWorkBudget::failing_past_allowance`]).
+    pub(crate) fails_past_allowance: bool,
     /// Items and bytes of results that are never left out, which keep the item
     /// and byte bounds to themselves.
     whole: (usize, usize),
@@ -294,6 +335,7 @@ impl RetentionBudget {
             limiting: false,
             limited: false,
             accounts: false,
+            fails_past_allowance: false,
             whole: (0, 0),
             counts_whole: false,
             chains_limited: false,
@@ -423,6 +465,7 @@ impl RetentionBudget {
             limiting: false,
             limited: false,
             accounts: false,
+            fails_past_allowance: false,
             whole: (0, 0),
             counts_whole: false,
             chains_limited: false,
@@ -466,6 +509,7 @@ impl RetentionBudget {
                 .store(self.bounds.work.saturating_add(1), Ordering::Relaxed);
             let scoring = self.scoring.saturating_add(bytes);
             let refused = !self.accounts
+                || self.fails_past_allowance
                 || match self.account {
                     Account::Scoring => {
                         self.scoring_spent |= scoring > self.bounds.work;
@@ -520,7 +564,7 @@ impl RetentionBudget {
         self.share = outer.0.saturating_sub(share.saturating_sub(self.share));
         match (result, ran_out) {
             (Ok(value), _) => Ok(Some(value)),
-            (Err(_), true) if self.accounts => Ok(None),
+            (Err(_), true) if self.accounts && !self.fails_past_allowance => Ok(None),
             (Err(error), _) => Err(error),
         }
     }
@@ -1041,6 +1085,7 @@ fn evaluate_source_inner<'a>(
     let mut budget =
         RetentionBudget::within_bounds(work.used.clone(), bounds).limiting(work.limits_output);
     budget.accounts = work.shows_what_it_scored();
+    budget.fails_past_allowance = work.fails_past_allowance;
     budget.tokenized = tokens.is_some();
     budget.retain_text(input.source_id)?;
     if let Some(instance) = input.source_instance {

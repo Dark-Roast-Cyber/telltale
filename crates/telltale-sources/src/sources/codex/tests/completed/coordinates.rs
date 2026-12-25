@@ -145,8 +145,12 @@ fn completed_items_of_a_wrong_shape_or_owner_cost_no_other_record() {
             let [(2, code)] = damage(&batch)[..] else {
                 panic!("{bad}");
             };
-            let kept = batch.observations.len() - 1;
-            assert_eq!(kept, usize::from(code != UNREADABLE_RECORD), "{bad}");
+            // An MCP item is the request of its call as well as its result.
+            let of_item = match bad["payload"]["item"]["type"].as_str() {
+                Some("McpToolCall") => 2,
+                _ => usize::from(code != UNREADABLE_RECORD),
+            };
+            assert_eq!(batch.observations.len() - 1, of_item, "{bad}");
         }
         // It would say whose the records after it are.
         let mut inherited = meta();

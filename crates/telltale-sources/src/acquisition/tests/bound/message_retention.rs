@@ -108,7 +108,7 @@ fn canonical_collector_checks_source_wide_retention_before_each_push() {
 }
 
 #[test]
-fn long_message_source_batch_retention_failure_is_atomic() {
+fn messages_over_the_retained_budget_are_left_out_alone() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("synthetic-retention.jsonl");
     let record =
@@ -128,34 +128,33 @@ fn long_message_source_batch_retention_failure_is_atomic() {
         let batch = acquire_source(&source, options()).expect("scaled retention");
         assert_eq!(batch.observations.len(), 129);
         assert!(batch.quarantined.is_empty());
-        // At the floor, the source-wide failure is the whole projection's,
-        // not a quarantined unit, so no batch/accounting/progress escapes.
-        let error = match client {
+        // At the floor, what does not fit is left out by itself.
+        let projection = match client {
             ClientId::Claude => {
                 let records =
                     crate::sources::claude::native::extract_claude_native_records(&source).unwrap();
-                map_canonical_error(
-                    project_claude_native_records(
-                        &records,
-                        &ClaudeCanonicalOptions::new(options().observed_at),
-                    )
-                    .expect_err("Claude's source-wide retention failure"),
+                project_claude_native_records(
+                    &records,
+                    &ClaudeCanonicalOptions::new(options().observed_at),
                 )
             }
             _ => {
                 let records =
                     crate::sources::codex::native::extract_codex_native_records(&source).unwrap();
-                map_canonical_error(
-                    project_codex_native_records(
-                        &records,
-                        &CodexCanonicalOptions::new(options().observed_at),
-                    )
-                    .expect_err("Codex's source-wide retention failure"),
+                project_codex_native_records(
+                    &records,
+                    &CodexCanonicalOptions::new(options().observed_at),
                 )
             }
-        };
-        assert_eq!(error.code(), "unbounded_value");
-        assert!(!format!("{error:?} {error}").contains("synthetic"));
+        }
+        .unwrap();
+        let retained = crate::acquisition::retained_bytes(&projection.observations);
+        assert!(retained <= telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES);
+        let left_out = projection.quarantined;
+        assert!(left_out.iter().all(|unit| unit.code == "unbounded_value"));
+        assert!((1..5).contains(&left_out.len()), "{}", left_out.len());
+        assert_eq!(projection.observations.len() + left_out.len(), 129);
+        assert!(!format!("{left_out:?}").contains("synthetic"));
     }
 }
 
