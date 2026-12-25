@@ -296,6 +296,11 @@ struct WatchCommandArgs {
     /// watch.min_scan_interval_ms (settings.d; default 10000).
     #[arg(long)]
     min_scan_interval_ms: Option<u64>,
+
+    /// End as on Ctrl+C when standard input closes. A program that starts
+    /// watch and holds its input open then never leaves it running.
+    #[arg(long)]
+    exit_on_stdin_close: bool,
 }
 
 #[derive(ClapArgs)]
@@ -2050,6 +2055,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             initial_scan,
             debounce_ms,
             min_scan_interval_ms,
+            exit_on_stdin_close,
         }) => {
             let runtime = runtime.as_ref().expect("watch runtime was selected");
             let mut prepared = execution.prepare(
@@ -2067,6 +2073,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 trigger: scan::watch::WatchTriggerConfig {
                     iterations,
                     initial_scan,
+                    exit_on_stdin_close,
                     debounce: std::time::Duration::from_millis(
                         prepared.settings.watch_debounce_ms.value,
                     ),

@@ -54,6 +54,7 @@ pub(crate) struct WatchTriggerConfig {
     pub(crate) iterations: Option<u32>,
     /// Run one uncounted full scan once every watch is registered.
     pub(crate) initial_scan: bool,
+    pub(crate) exit_on_stdin_close: bool,
     pub(crate) debounce: Duration,
     pub(crate) min_scan_interval: Duration,
 }
@@ -430,6 +431,14 @@ pub(crate) fn run_watch(
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_handler = Arc::clone(&shutdown);
     ctrlc::set_handler(move || shutdown_handler.store(true, Ordering::SeqCst))?;
+    if config.trigger.exit_on_stdin_close {
+        let closed = Arc::clone(&shutdown);
+        std::thread::spawn(move || {
+            // An unreadable input counts as closed.
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            closed.store(true, Ordering::SeqCst);
+        });
+    }
 
     let (tx, rx) = mpsc::sync_channel(WATCH_NOTIFICATION_CAPACITY);
     let (error_tx, errors) = mpsc::sync_channel(1);
