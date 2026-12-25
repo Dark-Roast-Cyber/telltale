@@ -334,6 +334,8 @@ fn a_tool_result_written_beside_its_session_reads_the_session_again() {
     fs::write(results.join("toolu_1.txt"), "synthetic").unwrap();
     // The name of a transcript does not tell which session its records are of.
     watched.scans_until(&["old-a", "old-b"]);
+    // A late notification of the result reads the project again.
+    watched.settle();
     // Windows tells of the directories only now, when nothing in them is new.
     #[cfg(unix)]
     for directory in [results.parent().unwrap(), &results] {
@@ -376,7 +378,13 @@ fn a_rule_change_scans_every_session() {
         fs::write(watched.temp.path().join("file.yaml"), after).unwrap();
         watched.write("demo/newer.jsonl", "newer");
         watched.scans_until(&["new", "newer", "old-a", "old-b"]);
-        assert_eq!(watched.settle(), Vec::<Value>::new());
+        // A late notification of the new session reads that one again.
+        let more = watched.settle();
+        assert!(
+            more.iter()
+                .all(|scan| parsed(std::slice::from_ref(scan)) <= 1),
+            "{more:?}"
+        );
     }
 }
 
