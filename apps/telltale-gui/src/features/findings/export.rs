@@ -125,11 +125,8 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             )
             .child(select),
     );
-    let about = if page.search.text.trim().is_empty() {
-        scope(&page.filter)
-    } else {
-        format!("{}. The search text is not applied.", scope(&page.filter))
-    };
+    let is_searched = !page.search.text.trim().is_empty();
+    let about = about(&page.filter, is_searched);
     body = body.child(text(about).font(k.ty.small).color(k.c.text_faint).wrap());
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -158,7 +155,19 @@ pub(super) fn footer(buttons: impl IntoIterator<Item = El>) -> El {
     row().w_full().justify_end().gap(8.0).children(buttons)
 }
 
-/// What an export holds, in words: "High and critical, codex, 7 days".
+/// What an export holds, and where that differs from the page.
+fn about(filter: &Filter, is_searched: bool) -> String {
+    let mut about = scope(filter);
+    if !filter.suppressed {
+        about.push_str(". Includes suppressed findings");
+    }
+    if is_searched {
+        about.push_str(". The search text is not applied");
+    }
+    about
+}
+
+/// The filter in words: "High and critical, codex, 7 days".
 fn scope(filter: &Filter) -> String {
     let mut parts = vec![filter.severities.label().to_owned()];
     parts.push(
@@ -332,6 +341,15 @@ mod tests {
         );
         assert!(args[8].starts_with("--since=20") && args.len() == 9);
         assert_eq!(export_args(&Filter::default(), "jsonl").len(), 3);
+    }
+
+    #[test]
+    fn the_dialog_says_where_an_export_differs_from_the_page() {
+        let mut filter = Filter::default();
+        assert!(about(&filter, false).ends_with(". Includes suppressed findings"));
+        filter.suppressed = true;
+        assert_eq!(about(&filter, false), scope(&filter));
+        assert!(about(&filter, true).ends_with("search text is not applied"));
     }
 
     #[test]
