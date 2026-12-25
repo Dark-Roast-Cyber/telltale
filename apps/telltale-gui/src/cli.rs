@@ -255,7 +255,8 @@ pub fn quote(text: &str, powershell: bool) -> String {
             || (powershell && c == '\\')
             || (!powershell && "@%,".contains(c))
     };
-    if !text.is_empty() && text.chars().all(plain) {
+    // zsh replaces `=name` with the path of that program.
+    if !text.is_empty() && !text.starts_with('=') && text.chars().all(plain) {
         text.to_owned()
     } else if powershell {
         // PowerShell also ends a string at the curly single quotes.
