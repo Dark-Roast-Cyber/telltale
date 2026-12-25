@@ -628,8 +628,8 @@ impl CompiledMatcher {
     }
 
     /// Whether the selection matches `text` at all, and its first match that no
-    /// excluded segment holds. Matches and segments both run in text order, so
-    /// the scans stay linear apart from one exclusion scan per match.
+    /// excluded segment holds. Matches and segments both run in text order, and a
+    /// segment is asked for its exclusion once, so the scans stay linear.
     fn first_unexcluded_match<E>(
         &self,
         text: &str,
@@ -639,6 +639,8 @@ impl CompiledMatcher {
         charge(text.len())?;
         let mut selected = false;
         let mut segments = segment::segments(text).peekable();
+        // Whether the segment last asked is excluded, by where it starts.
+        let mut asked = None;
         for found in self.regex.find_iter(text) {
             selected = true;
             while segments
@@ -652,9 +654,17 @@ impl CompiledMatcher {
                 .filter(|segment| segment.start <= found.start() && found.end() <= segment.end);
             let excluded = match (holding, &self.exclusion_regex) {
                 (Some(holding), Some(exclusion)) => {
-                    let holding = segment::without_continuation(&text[holding.clone()]);
-                    charge(holding.len() + 1)?;
-                    exclusion.is_match(holding)
+                    let known = asked.filter(|(start, _)| *start == holding.start);
+                    if let Some((_, excluded)) = known {
+                        excluded
+                    } else {
+                        let start = holding.start;
+                        let holding = segment::without_continuation(&text[holding.clone()]);
+                        charge(holding.len() + 1)?;
+                        let excluded = exclusion.is_match(holding);
+                        asked = Some((start, excluded));
+                        excluded
+                    }
                 }
                 _ => false,
             };

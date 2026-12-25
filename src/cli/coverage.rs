@@ -42,6 +42,7 @@ pub(super) fn fixture_evaluator(
                 baseline_deviation: Default::default(),
                 tokenization: None,
                 risk_thresholds,
+                large_source_bytes: Default::default(),
             },
         )
     })

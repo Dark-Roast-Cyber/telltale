@@ -95,3 +95,27 @@ fn unrelated_findings_add_up_unless_the_host_asks_for_related_scoring() {
     // Actions are scored one by one, under either setting.
     assert_eq!(actions, additive_actions);
 }
+
+/// A session file that grew over 128 MiB is no longer held, and scored the same.
+#[test]
+fn related_scoring_of_a_large_session_file_is_that_of_a_small_one() {
+    use std::io::Write;
+    let (_root, source) = unrelated_steps();
+    let scorings = [Some(SessionScoring::Related), None];
+    let small = scorings.map(|scoring| detection(scoring, &source).0);
+    let mut file = std::fs::File::options()
+        .append(true)
+        .open(&source.path)
+        .unwrap();
+    let spaces = " ".repeat(1 << 20);
+    for _ in 0..128 {
+        writeln!(file, r#"{{"type":"file-history-snapshot"}}{spaces}"#).unwrap();
+    }
+    let large = scorings.map(|scoring| detection(scoring, &source).0);
+    for (small, large) in small.iter().zip(&large) {
+        assert_eq!(small.risk_score, large.risk_score);
+        assert_eq!(small.risk_contributions, large.risk_contributions);
+        assert_eq!(small.rule_ids, large.rule_ids);
+    }
+    assert!(large[0].risk_score < large[1].risk_score);
+}

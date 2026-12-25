@@ -137,10 +137,9 @@ impl RecordReader for PiReader<'_> {
         if !self.objects {
             return Err(not_an_object(self.source));
         }
-        let ownership = self.ownership.clone();
-        let record = pi_native_record(self.source, value, ownership, self.source_sequence)?;
+        let source_sequence = self.source_sequence;
         self.source_sequence += 1;
-        Ok(record)
+        pi_native_record(self.source, value, self.ownership.clone(), source_sequence)
     }
 
     fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {

@@ -2,7 +2,7 @@
 //! reader: no test here hands one to a shell.
 use crate::v2::tests::download_link::{chained_calls, session, session_links, tool, work};
 
-use crate::v2::actions::downloads::Downloads;
+use crate::v2::actions::downloads::{CallFiles, Downloads};
 use crate::v2::actions::view;
 use crate::v2::session::RetentionBudget;
 
@@ -600,17 +600,16 @@ fn a_long_source_with_a_few_pending_downloads_is_evaluated() {
     let saves = (0..8).map(|n| format!("curl -o i{n}.sh https://drop.example.invalid/{n}"));
     for (at, save) in saves.enumerate() {
         let (save, mut budget) = seen(&save);
-        downloads
-            .read(&save, (at, time), true, &mut budget)
-            .unwrap();
+        let files = CallFiles::read(&save, at, true, downloads.wait(time), &mut budget);
+        downloads.save(&files.unwrap(), (at, time));
     }
     let (ordinary, mut budget) = seen("cd src && ls -la && git status | head; echo done");
     for at in 8..100_008 {
         if at % 1_000 == 0 {
             budget = RetentionBudget::new();
         }
-        let runs = downloads.read(&ordinary, (at, time), true, &mut budget);
-        assert!(runs.is_ok(), "call {at}");
+        let files = CallFiles::read(&ordinary, at, true, downloads.wait(time), &mut budget);
+        assert!(files.is_ok(), "call {at}");
     }
 }
 

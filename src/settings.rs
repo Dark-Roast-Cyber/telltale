@@ -23,10 +23,8 @@ use crate::sink::RotationConfig;
 const SUPPORTED_SETTINGS_VERSION: u32 = 1;
 /// Settings files are small; a larger file is rejected before it is parsed.
 const MAX_SETTINGS_FILE_BYTES: u64 = 64 * 1024;
-/// The largest `scan.max_source_bytes`: the production JSONL read limit, which
-/// transcript reads share. A source above it already fails acquisition.
-const MAX_SCAN_SOURCE_BYTES: u64 =
-    telltale_sources::acquisition::MAX_TRANSCRIPT_SOURCE_BYTES as u64;
+/// The largest `scan.max_source_bytes`: what is read at most of a JSONL source.
+const MAX_SCAN_SOURCE_BYTES: u64 = telltale_sources::acquisition::MAX_LARGE_SOURCE_BYTES as u64;
 
 /// An environment value that does not parse. The message names only the
 /// variable, so it is safe wherever errors must stay bounded.
@@ -640,7 +638,7 @@ impl Settings {
     }
 
     /// An admission limit of zero would defer every source, and one above the
-    /// read limit could never defer one that acquisition would accept.
+    /// read limit would only defer sources that are read in part.
     fn check_scan_max_source_bytes(&self) -> Result<(), String> {
         let setting = &self.scan_max_source_bytes;
         match setting.value {

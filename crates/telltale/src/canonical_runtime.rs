@@ -8,18 +8,22 @@ use telltale_detect::process_chain::ProcessChainConfig;
 use telltale_detect::v2::activity::{BaselineReplacement, evaluate_activity};
 use telltale_detect::v2::tokenization::TokenizedObservations;
 use telltale_detect::v2::{
-    CanonicalSourceInput, EvaluationCompletion, EvaluationWorkBudget, Event3CompatibilityContext,
-    Event3SessionMetadata, PolicyMatchAccounting, PolicyMatchAccountingError, ProcessingError,
-    RuleV1CompatibilityPlan, evaluate_source_with_work_budget, project_event3,
+    CanonicalSourceEvaluation, CanonicalSourceInput, EvaluationCompletion, EvaluationWorkBudget,
+    Event3CompatibilityContext, Event3SessionMetadata, PolicyMatchAccounting,
+    PolicyMatchAccountingError, ProcessingError, RuleV1CompatibilityPlan,
+    evaluate_source_with_work_budget, project_event3,
 };
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::event::path_hash;
 use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt};
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
-    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
-    acquire_resumable,
+    MISSING_END_CODES, QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget,
+    acquire_resolved_source, acquire_resumable, reads_large_sources,
 };
+
+mod large;
+pub(crate) use large::reads_as_it_comes;
 
 pub struct SourceResult {
     pub events: Vec<Event>,
@@ -49,11 +53,28 @@ pub struct SourceResult {
     pub interruption: Option<telltale_detect::v2::ScanStop>,
     /// What the source matched but its events and action findings do not show.
     pub omissions: telltale_detect::v2::OutputOmissions,
+    /// What is said of a source over 128 MiB alone.
+    pub large: Option<LargeSourceReport>,
     /// Every match behind each detection event.
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
     /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
     /// evaluated; `quarantined` lists them.
     pub sessions_left_out: SessionsLeftOut,
+}
+
+/// How a source over 128 MiB was read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LargeSourceReport {
+    /// Whether it was read without something that fails a smaller source. What
+    /// was read and not evaluated is quarantined with
+    /// [`EVALUATION_CAPACITY_EXCEEDED`], and activity that was not counted is in
+    /// [`SourceResult::omissions`], as in any source.
+    pub incomplete: bool,
+    /// Whether reading it again, as it is, may give more of it.
+    pub may_read_more: bool,
+    /// How many units were not evaluated beside those in
+    /// [`SourceResult::quarantined`], which has the first 65,536.
+    pub unlisted_units: usize,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -71,9 +92,21 @@ pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
 }
 
 /// Content-free `scanner_error` marking a source that was evaluated without
-/// its quarantined units. Coordinates stay in the caller's local report.
-pub fn quarantine_event(source: &Source) -> Event {
-    canonical_scanner_error(source, UNITS_QUARANTINED)
+/// its `quarantined` units. Coordinates stay in the caller's local report. That
+/// the end of the source is missing, or records in it, is said beside that, so
+/// that a notice of other units does not stand for it.
+pub fn quarantine_event(source: &Source, quarantined: &[QuarantinedUnit]) -> Event {
+    let mut event = canonical_scanner_error(source, UNITS_QUARANTINED);
+    let has = |code: &&str| quarantined.iter().any(|unit| unit.code == *code);
+    for code in MISSING_END_CODES.into_iter().filter(has) {
+        event.evidence.push(telltale_schema::event::Evidence {
+            field: "reason".to_owned(),
+            redacted_value: code.to_owned(),
+            hash: None,
+            rule_id: None,
+        });
+    }
+    event
 }
 
 /// The code of [`quarantine_event`].
@@ -212,6 +245,8 @@ pub struct SourceContext<'a> {
     pub tokenization: Option<SourceTokenization<'a>>,
     /// Severity bands for every Event 3 this source projects.
     pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    /// What is read at most of a source over 128 MiB.
+    pub large_source_bytes: telltale_sources::acquisition::LargeSourceBytes,
 }
 
 /// One tokenization configuration compiled for each plan a source is
@@ -291,6 +326,50 @@ fn process_source_inner(
     )
 }
 
+/// What policy left out of an evaluation that `before` was made without it.
+fn account_policy(
+    before: &CanonicalSourceEvaluation,
+    evaluation: &CanonicalSourceEvaluation,
+) -> Result<PolicyMatchAccounting, PolicyMatchAccountingError> {
+    let mut total = PolicyMatchAccounting {
+        pre_policy_detection_candidate_count: 0,
+        fully_filtered_detection_candidate_count: 0,
+        filtered_rule_id_count: 0,
+    };
+    if before.sessions().len() != evaluation.sessions().len() {
+        return Err(PolicyMatchAccountingError);
+    }
+    for (before, after) in before.sessions().iter().zip(evaluation.sessions()) {
+        if before.session_id() != after.session_id()
+            || after
+                .rule_ids()
+                .iter()
+                .any(|id| !before.rule_ids().contains(id))
+        {
+            return Err(PolicyMatchAccountingError);
+        }
+        if !before.rule_ids().is_empty() {
+            total.pre_policy_detection_candidate_count = total
+                .pre_policy_detection_candidate_count
+                .checked_add(1)
+                .ok_or(PolicyMatchAccountingError)?;
+            if after.rule_ids().is_empty() {
+                total.fully_filtered_detection_candidate_count = total
+                    .fully_filtered_detection_candidate_count
+                    .checked_add(1)
+                    .ok_or(PolicyMatchAccountingError)?;
+            }
+            let filtered = u64::try_from(before.rule_ids().len() - after.rule_ids().len())
+                .map_err(|_| PolicyMatchAccountingError)?;
+            total.filtered_rule_id_count = total
+                .filtered_rule_id_count
+                .checked_add(filtered)
+                .ok_or(PolicyMatchAccountingError)?;
+        }
+    }
+    Ok(total)
+}
+
 /// Everything after `verified_source`, which is a seam for tests that change
 /// the filesystem between resolving a coordinate and reading it.
 #[allow(
@@ -307,6 +386,17 @@ fn process_verified(
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
+    if read.is_none() && reads_as_it_comes(resolved) {
+        return large::process(
+            source,
+            resolved,
+            instance,
+            observed_at,
+            context,
+            detailed,
+            control,
+        );
+    }
     let mut read = read;
     let mut previous_window = None;
     // The first read's progress, reported if a stop ends the attempts.
@@ -489,6 +579,7 @@ fn stopped_without_findings(
         message_overlap_from: None,
         interruption: Some(stop),
         omissions: Default::default(),
+        large: None,
         detection_matches: Vec::new(),
         sessions_left_out: Default::default(),
     }
@@ -509,6 +600,20 @@ fn semantic_provenance(
     }
 }
 
+/// The coordinates of an observation that was not evaluated.
+fn window_unit(
+    observation: &telltale_schema::observation::CanonicalObservationV2,
+) -> QuarantinedUnit {
+    let source = observation.source();
+    QuarantinedUnit {
+        session_id: observation.session_id().map(|id| id.value().to_owned()),
+        native_id: source.native_id().unwrap_or_default().to_owned(),
+        source_sequence: source.source_sequence().unwrap_or_default(),
+        code: EVALUATION_CAPACITY_EXCEEDED,
+        bound: None,
+    }
+}
+
 /// Coordinates of each native unit among `observations`. A native ID can repeat
 /// in another session; a unit without one is known by its place in the source.
 fn window_units<'a>(
@@ -522,26 +627,20 @@ fn window_units<'a>(
             let place = source.source_sequence().filter(|_| native_id.is_empty());
             let session = observation.session_id().map(CorrelationId::value);
             seen.insert((session, native_id, place))
-                .then(|| QuarantinedUnit {
-                    session_id: session.map(str::to_owned),
-                    native_id: native_id.to_owned(),
-                    source_sequence: source.source_sequence().unwrap_or_default(),
-                    code: EVALUATION_CAPACITY_EXCEEDED,
-                    bound: None,
-                })
+                .then(|| window_unit(observation))
         })
         .collect()
 }
 
-/// Sessions of one source that are evaluated. What each one holds until the
-/// source is reported does not depend on its size, so a file of tiny sessions
-/// would need more than a hundred times its own size.
-pub const MAX_EVALUATED_SESSIONS: usize = 4096;
+pub use telltale_sources::acquisition::MAX_EVALUATED_SESSIONS;
 
 /// The sessions of a source past [`MAX_EVALUATED_SESSIONS`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionsLeftOut {
     pub ids: std::collections::BTreeSet<String>,
+    /// How many more there are in a source over 128 MiB, of which no unit is
+    /// listed any more.
+    pub unlisted: usize,
     /// Observations without a session, which count as a session each.
     pub without_id: usize,
     /// The latest place in the source of what was left out: a time, or an index
@@ -553,12 +652,30 @@ pub struct SessionsLeftOut {
 
 impl SessionsLeftOut {
     pub fn count(&self) -> usize {
-        self.ids.len() + self.without_id
+        self.ids.len() + self.unlisted + self.without_id
+    }
+
+    /// Notes the next observation of the source, and whether its session is
+    /// `evaluated`. The caller names the session of one that is not.
+    fn note(
+        &mut self,
+        observation: &telltale_schema::observation::CanonicalObservationV2,
+        place: i64,
+        evaluated: bool,
+    ) {
+        let digest = observation.observation_id().rsplit(':').next();
+        let digest = digest.and_then(|digest| u64::from_str_radix(digest.get(..16)?, 16).ok());
+        self.read.push((place, digest.unwrap_or_default()));
+        if !evaluated {
+            self.latest = self.latest.max(place);
+            self.without_id += usize::from(observation.session_id().is_none());
+        }
     }
 
     /// Adds those of the next window of the source.
     pub fn extend(&mut self, next: Self) {
         self.ids.extend(next.ids);
+        self.unlisted += next.unlisted;
         self.without_id += next.without_id;
         self.latest = self.latest.max(next.latest);
         self.read.extend(next.read);
@@ -648,18 +765,12 @@ fn leave_out(batch: &mut AcquisitionBatch, places: &[i64], evaluated: &[bool]) -
     use telltale_sources::acquisition::TranscriptPositions;
     let mut sessions = SessionsLeftOut::default();
     for ((observation, &place), evaluated) in batch.observations.iter().zip(places).zip(evaluated) {
-        let digest = observation.observation_id().rsplit(':').next();
-        let digest = digest.and_then(|digest| u64::from_str_radix(digest.get(..16)?, 16).ok());
-        sessions.read.push((place, digest.unwrap_or_default()));
-        if !evaluated {
-            sessions.latest = sessions.latest.max(place);
-            match observation.session_id() {
-                None => sessions.without_id += 1,
-                Some(session) if !sessions.ids.contains(session.value()) => {
-                    sessions.ids.insert(session.value().to_owned());
-                }
-                Some(_) => {}
-            }
+        sessions.note(observation, place, *evaluated);
+        if !evaluated
+            && let Some(session) = observation.session_id()
+            && !sessions.ids.contains(session.value())
+        {
+            sessions.ids.insert(session.value().to_owned());
         }
     }
     sessions.read.sort_unstable();
@@ -686,7 +797,6 @@ fn leave_out(batch: &mut AcquisitionBatch, places: &[i64], evaluated: &[bool]) -
         .observations
         .retain(|_| evaluated.next().is_some_and(|evaluated| *evaluated));
     batch.observations.shrink_to_fit();
-    batch.accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
     sessions
 }
 
@@ -738,6 +848,9 @@ fn finish_batch_with_work(
         }
         Some(evaluated) => leave_out(&mut batch, &places, &evaluated),
     };
+    let accounting = std::mem::take(&mut batch.accounting);
+    let quarantined = std::mem::take(&mut batch.quarantined);
+    let bounded = std::mem::take(&mut batch.bounded);
     // Detection reads tokenized copies, made once and charged to the shared
     // work budget; session records, investigation context, accounting and
     // cursors keep reading `batch`'s raw observations.
@@ -787,42 +900,140 @@ fn finish_batch_with_work(
         },
     }
     .map_err(|error| fail(error, FailureStage::Evaluation))?;
+    let left_out = sessions_left_out.count() > 0;
+    let unevaluated = evaluation
+        .unevaluated()
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    let unevaluated = window_units(
+        batch
+            .observations
+            .iter()
+            .filter(|observation| unevaluated.contains(observation.observation_id())),
+    );
+    // Diagnostic-only comparison over the same acquisition. No second source read,
+    // no legacy record conversion. Its failures remain diagnostic-only, except
+    // that work exhaustion leads to a smaller window where one can be read.
+    // The diagnostic comparison shares the work allowance but not scan
+    // control: a stop there must not mark a finished evaluation, and after a
+    // stop there is no complete evaluation to compare.
+    let diagnostic_work = work.without_control();
+    let compare = |evaluation: &CanonicalSourceEvaluation| {
+        let rules = context
+            .pre_policy_rules
+            .filter(|_| evaluation.interruption().is_none())?;
+        // Nothing is left to compare with, or only a part of the source.
+        if work.is_exhausted() || !evaluation.unevaluated().is_empty() || left_out {
+            return Some(Err(PolicyMatchAccountingError));
+        }
+        let input = CanonicalSourceInput {
+            client: source.client,
+            source_id: &source.source_id,
+            source_instance: Some(instance),
+            observations,
+        };
+        let before = match (context.tokenization, tokenized.as_ref()) {
+            (Some(tokenization), Some(tokenized)) => tokenization
+                .pre_policy_rules
+                .ok_or(ProcessingError::Evaluation)
+                .and_then(|compiled| {
+                    telltale_detect::v2::evaluate_source_tokenized(
+                        input,
+                        rules,
+                        None,
+                        None,
+                        &diagnostic_work,
+                        TokenizedObservations {
+                            compiled,
+                            report: &tokenized.report,
+                        },
+                    )
+                }),
+            _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
+        };
+        Some(
+            before
+                .map_err(|_| PolicyMatchAccountingError)
+                .and_then(|before| account_policy(&before, evaluation)),
+        )
+    };
+    let evaluated = Evaluated {
+        evaluation,
+        accounting,
+        quarantined,
+        bounded,
+        unevaluated,
+        sessions_left_out,
+        activity_incomplete: false,
+    };
+    report(source, &batch, context, detailed, work, evaluated, compare)
+}
+
+/// A source's evaluation and accounting, and what of the source they leave out.
+struct Evaluated {
+    evaluation: CanonicalSourceEvaluation,
+    accounting: SourceAccounting,
+    quarantined: Vec<QuarantinedUnit>,
+    bounded: Vec<BoundedUnit>,
+    /// The units some rule did not read.
+    unevaluated: Vec<QuarantinedUnit>,
+    /// The sessions of which nothing was evaluated.
+    sessions_left_out: SessionsLeftOut,
+    /// Whether accounting misses some of the source's activity.
+    activity_incomplete: bool,
+}
+
+/// Reports an evaluated source. `compare` gives what policy left out of it.
+fn report(
+    source: &Source,
+    batch: &AcquisitionBatch,
+    context: SourceContext<'_>,
+    detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+    work: &EvaluationWorkBudget,
+    evaluated: Evaluated,
+    compare: impl FnOnce(
+        &CanonicalSourceEvaluation,
+    ) -> Option<Result<PolicyMatchAccounting, PolicyMatchAccountingError>>,
+) -> Result<SourceResult, SourceFailure> {
+    let Evaluated {
+        evaluation,
+        mut accounting,
+        mut quarantined,
+        bounded,
+        mut unevaluated,
+        sessions_left_out,
+        activity_incomplete,
+    } = evaluated;
+    let progress = batch.progress;
+    let fail = |error: ProcessingError, stage| SourceFailure {
+        stage,
+        progress,
+        acquisition: None,
+        processing: Some(error),
+    };
     let evaluated_sessions = evaluation.sessions_by_id();
     let interruption = evaluation.interruption();
     if interruption.is_some() {
         // Unevaluated sessions leave evidence unevaluated, and an incomplete
         // evaluation must not establish or replace a baseline.
-        batch.accounting.coverage =
-            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
         // Activity and MCP usage report finished sessions only.
-        batch
-            .accounting
+        accounting
             .sessions
             .retain(|attestation| evaluated_sessions.get(&attestation.session_id).is_some());
     }
     if evaluation.omissions().unread_observations > 0 {
         // Their actions can be missing without a record that says so.
-        batch.accounting.coverage =
-            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
     }
-    if !evaluation.unevaluated().is_empty() {
+    if !unevaluated.is_empty() || sessions_left_out.count() > 0 {
         // The rest of the source was evaluated. These units are reported like
         // rows no window holds, and what is left establishes no baseline.
-        batch.accounting.coverage =
-            telltale_sources::acquisition::AccountingCoverage::PartialSource;
-        let unevaluated = evaluation
-            .unevaluated()
-            .iter()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        batch.quarantined.extend(window_units(
-            batch
-                .observations
-                .iter()
-                .filter(|observation| unevaluated.contains(observation.observation_id())),
-        ));
+        accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        quarantined.append(&mut unevaluated);
     }
-    let accounted = batch.accounting.sessions.iter();
+    let accounted = accounting.sessions.iter();
     let accounted = accounted.map(|session| (&session.session_id, &session.metadata));
     let more = batch.more_sessions.iter();
     let sessions = accounted
@@ -847,102 +1058,19 @@ fn finish_batch_with_work(
     .map_err(|error| fail(error, FailureStage::Projection))?;
     let activity = evaluate_activity(
         &evaluation,
-        &batch.accounting,
+        &accounting,
         &hash,
         context.prior,
         context.baseline_deviation,
         context.risk_thresholds,
     );
-    // Diagnostic-only comparison over the same acquisition. No second source read,
-    // no legacy record conversion. Its failures remain diagnostic-only, except
-    // that work exhaustion leads to a smaller window where one can be read.
-    // The diagnostic comparison shares the work allowance but not scan
-    // control: a stop there must not mark a finished evaluation, and after a
-    // stop there is no complete evaluation to compare.
-    let diagnostic_work = work.without_control();
-    let before = context
-        .pre_policy_rules
-        .filter(|_| interruption.is_none())
-        .map(|rules| {
-            // Nothing is left to compare with, or only a part of the source.
-            if work.is_exhausted()
-                || !evaluation.unevaluated().is_empty()
-                || sessions_left_out.count() > 0
-            {
-                return Err(ProcessingError::Bounds);
-            }
-            let input = CanonicalSourceInput {
-                client: source.client,
-                source_id: &source.source_id,
-                source_instance: Some(instance),
-                observations,
-            };
-            match (context.tokenization, tokenized.as_ref()) {
-                (Some(tokenization), Some(tokenized)) => {
-                    let compiled = tokenization
-                        .pre_policy_rules
-                        .ok_or(ProcessingError::Evaluation)?;
-                    telltale_detect::v2::evaluate_source_tokenized(
-                        input,
-                        rules,
-                        None,
-                        None,
-                        &diagnostic_work,
-                        TokenizedObservations {
-                            compiled,
-                            report: &tokenized.report,
-                        },
-                    )
-                }
-                _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
-            }
-        });
+    let policy_accounting = compare(&evaluation);
     if work.is_exhausted() && !work.shows_what_it_scored() {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
-    let policy_accounting = before.as_ref().map(|before| {
-        let before = before.as_ref().map_err(|_| PolicyMatchAccountingError)?;
-        let mut total = PolicyMatchAccounting {
-            pre_policy_detection_candidate_count: 0,
-            fully_filtered_detection_candidate_count: 0,
-            filtered_rule_id_count: 0,
-        };
-        if before.sessions().len() != evaluation.sessions().len() {
-            return Err(PolicyMatchAccountingError);
-        }
-        for (before, after) in before.sessions().iter().zip(evaluation.sessions()) {
-            if before.session_id() != after.session_id()
-                || after
-                    .rule_ids()
-                    .iter()
-                    .any(|id| !before.rule_ids().contains(id))
-            {
-                return Err(PolicyMatchAccountingError);
-            }
-            if !before.rule_ids().is_empty() {
-                total.pre_policy_detection_candidate_count = total
-                    .pre_policy_detection_candidate_count
-                    .checked_add(1)
-                    .ok_or(PolicyMatchAccountingError)?;
-                if after.rule_ids().is_empty() {
-                    total.fully_filtered_detection_candidate_count = total
-                        .fully_filtered_detection_candidate_count
-                        .checked_add(1)
-                        .ok_or(PolicyMatchAccountingError)?;
-                }
-                let filtered = u64::try_from(before.rule_ids().len() - after.rule_ids().len())
-                    .map_err(|_| PolicyMatchAccountingError)?;
-                total.filtered_rule_id_count = total
-                    .filtered_rule_id_count
-                    .checked_add(filtered)
-                    .ok_or(PolicyMatchAccountingError)?;
-            }
-        }
-        Ok(total)
-    });
     let mcp = telltale_detect::mcp::project_mcp_usage(
         source,
-        &batch.accounting,
+        &accounting,
         context.mcp_servers,
         context.risk_thresholds,
     );
@@ -958,12 +1086,12 @@ fn finish_batch_with_work(
             BaselineReplacement::NoReplacement
         }
     };
+    projected.omissions.activity |= activity_incomplete;
     if projected.omissions.activity {
-        batch.accounting.coverage =
-            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
     }
     if detailed.is_some()
-        && crate::session_records::link_actions(&batch, &mut projected.action_findings).is_err()
+        && crate::session_records::link_actions(batch, &mut projected.action_findings).is_err()
     {
         projected.omissions.unlinked_action_records = projected.action_findings.len();
     }
@@ -983,16 +1111,17 @@ fn finish_batch_with_work(
         occurrences: projected.occurrences,
         completion,
         visibility_limits: visibility_limits.into_iter().collect(),
-        progress: batch.progress,
-        accounting: batch.accounting,
+        progress,
+        accounting,
         baseline_replacement,
         policy_accounting,
-        quarantined: batch.quarantined,
-        bounded: batch.bounded,
+        quarantined,
+        bounded,
         window_bytes: None,
         message_overlap_from: batch.message_overlap_from,
         interruption,
         omissions: projected.omissions,
+        large: None,
         detection_matches: projected.detection_matches,
         sessions_left_out,
     })

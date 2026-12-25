@@ -1,12 +1,15 @@
 //! Waiting for another Telltale process, such as a scheduled scan, that holds the
 //! scanner state, an event log or the durable outbox. It holds them for as long as
 //! its scan takes, so watch goes on, keeps what changed, and tries again. What
-//! waits is not seen by anyone, so watch gives up after [`LIMIT`].
+//! waits is not seen by anyone, so watch gives up after [`LIMIT`]. A scan of large
+//! sources can take longer. It saves the state after each, and gives up the lock for
+//! a moment that this one can miss, so the time counts from there.
 use super::*;
+use std::time::SystemTime;
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
-/// How long to go without one success.
+/// How long to go without one success, or a sign that the other process goes on.
 const LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How often a wait that goes on is reported.
 const REPORT_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -18,6 +21,8 @@ pub(super) struct Busy {
     /// How long it is busy before that is reported.
     quiet: Duration,
     since: Option<Instant>,
+    /// The time of the state file at the last try, and when it became that.
+    saved: Option<(Option<SystemTime>, Instant)>,
     limit: Duration,
     next_report: Option<Instant>,
     wait: Duration,
@@ -29,6 +34,7 @@ impl Busy {
             what,
             quiet,
             since: None,
+            saved: None,
             limit: LIMIT,
             next_report: None,
             wait: FIRST_WAIT,
@@ -44,7 +50,9 @@ impl Busy {
     ) -> Result<Option<T>, Box<dyn std::error::Error>> {
         match result {
             Err(error) if crate::file_lock::is_lock_busy(&*error) => {
-                if now.duration_since(*self.since.get_or_insert(now)) >= self.limit {
+                let since = *self.since.get_or_insert(now);
+                let since = self.saved.map_or(since, |(_, saved)| since.max(saved));
+                if now.duration_since(since) >= self.limit {
                     return Err(format!(
                         "another Telltale process has kept the scanner state, log or outbox busy for an hour, so nothing new was reported; watch ends: {error}"
                     )
@@ -61,6 +69,15 @@ impl Busy {
                 }
                 result.map(Some)
             }
+        }
+    }
+
+    /// Notes when the state was last saved, as the state file says it.
+    pub(super) fn note_saved(&mut self, state: &Path, now: Instant) {
+        let time = std::fs::metadata(state).and_then(|file| file.modified());
+        let time = time.ok();
+        if self.saved.is_none_or(|(before, _)| before != time) {
+            self.saved = Some((time, now));
         }
     }
 

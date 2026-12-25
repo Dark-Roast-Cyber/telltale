@@ -25,6 +25,7 @@ fn codex_instruction_roles_are_isolated_in_shared_runtime_event3() {
                     None,
                     SourceContext {
                         risk_thresholds: Default::default(),
+                        large_source_bytes: Default::default(),
                         mcp_servers: &[],
                         rules: &rules,
                         pre_policy_rules: None,
@@ -231,6 +232,7 @@ telltale:
         },
         SourceContext {
             risk_thresholds: Default::default(),
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &effective,
             pre_policy_rules: Some(&before),

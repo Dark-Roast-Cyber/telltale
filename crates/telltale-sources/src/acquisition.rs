@@ -45,19 +45,25 @@ use crate::sources::envelope::native::extract_envelope_records;
 mod accounting;
 mod contributions;
 mod records;
+mod sessions;
 pub(crate) mod transcript;
+use accounting::AMBIGUOUS_SESSION_IDENTITY;
 pub(crate) use accounting::AccountingBuilder;
+#[cfg(any(test, feature = "opencode-sqlite"))]
+use accounting::ambiguous_sessions;
 pub(crate) use accounting::session_identity;
-use accounting::{AMBIGUOUS_SESSION_IDENTITY, ambiguous_sessions};
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
+#[doc(hidden)]
+pub use records::ObservationSink;
 pub(crate) use records::RecordReader;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
-use records::{AcquiredRecords, acquire_jsonl_records, acquire_native_records};
+use records::{AcquiredRecords, Missed, acquire_jsonl_records, acquire_native_records};
+pub use sessions::{LatestSessions, MAX_EVALUATED_SESSIONS};
 pub use transcript::{
     MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
     TranscriptPositions, TranscriptReadOptions, acquire_transcript,
@@ -717,7 +723,7 @@ pub fn acquire_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::ByName)
+    acquire_source_impl(source, options, SourceAccess::ByName, None)
 }
 
 /// Acquire a source whose path is already resolved: a canonical path, as from
@@ -734,7 +740,137 @@ pub fn acquire_resolved_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::Resolved)
+    acquire_source_impl(source, options, SourceAccess::Resolved, None)
+}
+
+/// The bytes a source may hold to be read whole or not at all. A JSONL source over
+/// it is read by [`acquire_large_source`].
+#[doc(hidden)]
+pub const MAX_WHOLE_SOURCE_BYTES: usize = crate::source_read::PRODUCTION_SOURCE_BYTES;
+
+/// The bytes [`acquire_large_source`] can read at most of a source.
+#[doc(hidden)]
+pub const MAX_LARGE_SOURCE_BYTES: usize = crate::source_read::LARGE_SOURCE_BYTES;
+
+/// How much [`acquire_large_source`] reads at most of a source.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct LargeSourceBytes(pub(crate) usize);
+
+impl Default for LargeSourceBytes {
+    fn default() -> Self {
+        Self(512 * 1024 * 1024)
+    }
+}
+
+impl LargeSourceBytes {
+    /// All of a source an operator's or host's own size limit admits, up to
+    /// [`MAX_LARGE_SOURCE_BYTES`].
+    pub fn admitted_by(limit: Option<u64>) -> Self {
+        limit.map_or_else(Self::default, |bytes| {
+            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            Self(bytes.min(MAX_LARGE_SOURCE_BYTES))
+        })
+    }
+
+    pub fn bytes(self) -> usize {
+        self.0
+    }
+}
+
+/// Whether [`acquire_large_source`] reads sources of this identity.
+#[doc(hidden)]
+pub fn reads_large_sources(source: &Source) -> bool {
+    source.kind != SourceKind::Sqlite
+        && matches!(
+            source.client,
+            ClientId::Claude | ClientId::Codex | ClientId::OpenClaw | ClientId::Qwen | ClientId::Pi
+        )
+        && !source.client.owns_hook_journal(&source.source_id)
+}
+
+/// The rest of a source whose observations went to a sink.
+#[doc(hidden)]
+pub struct LargeSource {
+    /// Holds no observations.
+    pub batch: AcquisitionBatch,
+    /// Whether accounting held no more activity, so that some is missing.
+    pub activity_incomplete: bool,
+    /// Whether something was passed over that fails a smaller source. Units that
+    /// are quarantined in a source of any size are not.
+    pub read_in_part: bool,
+    /// Whether reading the source again, as it is, may give more of it. What is
+    /// over the size limit stays there.
+    pub may_read_more: bool,
+}
+
+/// Codes of why the end of a large source is missing, each that of its last
+/// [`QuarantinedUnit`], and that records are missing in it.
+#[doc(hidden)]
+pub const MISSING_END_CODES: [&str; 4] = [
+    records::SOURCE_CEILING,
+    records::READ_INTERRUPTED,
+    records::UNFINISHED_RECORD,
+    records::MISSING_RECORDS,
+];
+
+/// [`acquire_resolved_source`] for a source over [`MAX_WHOLE_SOURCE_BYTES`], whose
+/// observations are handed to `sink` as they are made.
+///
+/// At most the first `most` bytes are read. A source that cannot be read further, and
+/// records that cannot be read, mapped or accounted, leave the rest valid: they
+/// are listed as quarantined, and accounting covers a part of the source. A
+/// source of which no record is left fails like any other.
+#[doc(hidden)]
+pub fn acquire_large_source(
+    source: &Source,
+    options: AcquisitionOptions,
+    most: LargeSourceBytes,
+    sink: &mut dyn ObservationSink,
+) -> Result<LargeSource, AcquisitionError> {
+    if !reads_large_sources(source) {
+        return Err(AcquisitionError::UnsupportedSourceIdentity);
+    }
+    let mut missed = Missed::default();
+    let batch = acquire_source_impl(
+        source,
+        options,
+        SourceAccess::Large(most),
+        Some((sink, &mut missed)),
+    )?;
+    Ok(LargeSource {
+        batch,
+        activity_incomplete: missed.activity,
+        read_in_part: missed.records || missed.end,
+        may_read_more: missed.records || missed.may_come,
+    })
+}
+
+/// Counts what the tool table says of observations nobody keeps.
+struct Counted<'s> {
+    client: ClientId,
+    tool_table: ToolTableCounts,
+    sink: &'s mut dyn ObservationSink,
+}
+
+impl ObservationSink for Counted<'_> {
+    fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
+        self.sink.start(scale, latest);
+    }
+
+    fn stops(&mut self) -> bool {
+        self.sink.stops()
+    }
+
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
+        self.tool_table
+            .add(crate::tool_operation::count(self.client, &observations));
+        self.sink.take(observations);
+    }
+
+    fn discard(&mut self) {
+        self.sink.discard();
+    }
 }
 
 /// The files that the sources of `client` in `directory` may be read along with.
@@ -815,6 +951,9 @@ pub(crate) enum SourceAccess<'a> {
     ByName,
     /// Production read of an already-resolved path, walked without links.
     Resolved,
+    /// Production read of an already-resolved path whose source is over the
+    /// limit of the others: as far as it can be read and mapped.
+    Large(LargeSourceBytes),
     /// Bounded investigation read under a discovery root.
     Direct(DirectRead<'a>),
     /// Transcript read (see `transcript::acquire_transcript`).
@@ -825,7 +964,7 @@ impl SourceAccess<'_> {
     pub(crate) fn limits(self) -> Option<DirectReadLimits> {
         match self {
             Self::Direct(direct) => Some(direct.limits),
-            Self::ByName | Self::Resolved | Self::Anchored(_) => None,
+            Self::ByName | Self::Resolved | Self::Large(_) | Self::Anchored(_) => None,
         }
     }
 
@@ -863,6 +1002,7 @@ pub fn acquire_source_bounded(
         source,
         options,
         SourceAccess::Direct(DirectRead { root, limits }),
+        None,
     )
 }
 
@@ -870,6 +1010,7 @@ fn acquire_source_impl(
     source: &Source,
     options: AcquisitionOptions,
     access: SourceAccess<'_>,
+    large: Option<(&mut dyn ObservationSink, &mut Missed)>,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
     let limits = access.limits();
     // The hook-journal identity of a client (`ClientId::hook_journal_source_id`)
@@ -919,6 +1060,17 @@ fn acquire_source_impl(
         return Err(AcquisitionError::SourceKindMismatch);
     }
 
+    let mut observations = Vec::new();
+    let (sink, large_missed) = large.unzip();
+    let mut counted = sink.map(|sink| Counted {
+        client: source.client,
+        tool_table: ToolTableCounts::default(),
+        sink,
+    });
+    let sink: &mut dyn ObservationSink = match &mut counted {
+        Some(counted) => counted,
+        None => &mut observations,
+    };
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
@@ -943,6 +1095,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 ClaudeReader::new(source, access),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_claude_native_records(records, &canonical)
@@ -954,7 +1107,8 @@ fn acquire_source_impl(
             acquire_jsonl_records(
                 source,
                 access,
-                CodexReader::new(source),
+                CodexReader::new(source, access),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_codex_native_records(records, &canonical)
@@ -972,6 +1126,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 EnvelopeReader::new(adapter, source),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     let observations = project_envelope_records(records, &canonical)?;
@@ -997,6 +1152,7 @@ fn acquire_source_impl(
                 source,
                 access,
                 PiReader::new(source),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_pi_native_records(records, &canonical)
@@ -1017,6 +1173,7 @@ fn acquire_source_impl(
             let mut acquired = acquire_native_records(
                 records,
                 source_scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES),
+                sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_pi_native_records(records, &canonical)
@@ -1032,29 +1189,37 @@ fn acquire_source_impl(
             let source_scale = SourceScale::for_source_bytes(bytes);
             let mut accounting = AccountingBuilder::default();
             let mut quarantined = Vec::new();
-            let observations = session_events::project(
+            let projected = session_events::project(
                 &events,
                 &options.observed_at,
                 source_scale,
                 &mut accounting,
                 &mut quarantined,
             )?;
+            let bounded = bounded_units(&projected);
+            sink.start(source_scale, &LatestSessions::default());
+            if !projected.is_empty() {
+                sink.take(projected);
+            }
             let acquired = AcquiredRecords {
-                bounded: bounded_units(&observations),
-                observations,
+                bounded,
                 accounting,
                 quarantined,
+                missed: Missed::default(),
             };
             (acquired, source_scale)
         }
         _ => unreachable!("exact acquisition identity was validated"),
     };
     let AcquiredRecords {
-        observations,
         mut accounting,
         quarantined,
         bounded,
+        missed,
     } = acquired;
+    if let Some(large_missed) = large_missed {
+        *large_missed = missed;
+    }
     if limits.is_some_and(|limits| observations.len() > limits.records) {
         return Err(AcquisitionError::BoundedSourceRead(
             BoundedReadError::LimitExceeded,
@@ -1062,13 +1227,17 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
+    let whole = quarantined.is_empty() && bounded.is_empty() && !missed.activity;
     let more_sessions = accounting.take_more_sessions();
-    let mut accounting = accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
+    let mut accounting = accounting.finish(if whole {
         AccountingCoverage::CompleteSource
     } else {
         AccountingCoverage::PartialSource
     });
-    accounting.tool_table = crate::tool_operation::count(source.client, &observations);
+    accounting.tool_table = counted.map_or_else(
+        || crate::tool_operation::count(source.client, &observations),
+        |counted| counted.tool_table,
+    );
     Ok(AcquisitionBatch {
         // Hook journals are not transcripts.
         transcript_positions: if options.transcript_positions.is_none() || hook_journal {

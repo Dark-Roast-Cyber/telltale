@@ -317,6 +317,7 @@ fn context<'a>(
 ) -> SourceContext<'a> {
     SourceContext {
         risk_thresholds: Default::default(),
+        large_source_bytes: Default::default(),
         mcp_servers: &[],
         rules: &engine.plan,
         pre_policy_rules: None,

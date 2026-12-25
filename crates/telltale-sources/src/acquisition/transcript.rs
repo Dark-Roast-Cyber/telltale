@@ -264,6 +264,7 @@ pub fn acquire_transcript(
             root: read.root,
             max_bytes: read.max_source_bytes,
         }),
+        None,
     )?;
     let positions = batch.transcript_positions;
     let entries = batch

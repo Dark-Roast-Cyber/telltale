@@ -47,6 +47,7 @@ fn evaluate_target(
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: Default::default(),
             tokenization: None,
+            large_source_bytes: Default::default(),
         },
         None,
         work,

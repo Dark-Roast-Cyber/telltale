@@ -6,29 +6,103 @@ use std::collections::{BTreeMap, BTreeSet};
 use time::{Duration, OffsetDateTime};
 
 /// A download, by its place in [`Downloads::saved`], under each of its names.
-type ByName = BTreeMap<String, BTreeSet<usize>>;
+type ByName<F> = BTreeMap<F, BTreeSet<usize>>;
+
+/// What tells files apart: the names themselves, or a digest of each.
+pub(super) trait Name: Ord + Clone + AsRef<[u8]> {}
+
+impl<F: Ord + Clone + AsRef<[u8]>> Name for F {}
+
+/// What the commands of one observation do with files.
+#[derive(Default)]
+pub(super) struct CallFiles<F> {
+    /// The files they save a download to, in stage order.
+    pub(super) saves: Vec<Save<F>>,
+    pub(super) runs: Runs<F>,
+}
+
+/// The file a stage saves a download to.
+#[derive(Clone)]
+pub(super) struct Save<F> {
+    pub(super) stage: usize,
+    /// Its name where one plain option gives it.
+    pub(super) plain: Option<F>,
+    /// Whether that option names no file. Nothing is kept of it, but the save
+    /// before it is not repeated after it.
+    pub(super) nowhere: bool,
+    pub(super) keys: Vec<F>,
+}
+
+impl CallFiles<String> {
+    /// See [`super::links::Commands::files`].
+    pub(super) fn read(
+        view: &ActionView,
+        call: usize,
+        fetches: bool,
+        waits: bool,
+        budget: &mut RetentionBudget,
+    ) -> Result<Self, ProcessingError> {
+        let saved = match fetches {
+            true => saved_files(view, budget)?,
+            false => BTreeMap::new(),
+        };
+        if saved.is_empty() && !waits {
+            return Ok(Self::default());
+        }
+        let command = view.text("command");
+        let mut names = Names::read(&view.commands, command, &view.stage_spans, call, budget)?;
+        let mut saves = Vec::new();
+        names.apart(|names| {
+            for (stage, save) in saved {
+                let nowhere = save.plain.as_deref() == Some(NO_FILE);
+                saves.push(Save {
+                    stage,
+                    plain: save.plain.filter(|_| !nowhere),
+                    nowhere,
+                    keys: names.saved(stage, &save.names, save.below.as_deref(), budget)?,
+                });
+            }
+            Ok(())
+        })?;
+        let runs = names.runs(&fed_files(view, budget)?, budget)?;
+        Ok(Self { saves, runs })
+    }
+}
 
 /// The downloads of one session, added and looked up in session order.
-#[derive(Default)]
-pub(super) struct Downloads {
-    saved: Vec<Download>,
+pub(super) struct Downloads<F> {
+    saved: Vec<Download<F>>,
     /// The last one with a plain name, unless a save to no file came after it.
     last_plain: Option<usize>,
     /// By the name one plain option gives.
-    plain: ByName,
+    plain: ByName<F>,
     /// By what else a file is found by, see [`Names::saved`].
-    keys: ByName,
+    keys: ByName<F>,
     latest: Option<OffsetDateTime>,
     /// `plain` as it would be if every plain run took its download, where runs may
     /// leave one, and the places of the downloads some run linked to. See
     /// [`Self::first_time`].
-    once: Option<ByName>,
+    once: Option<ByName<F>>,
     ran: BTreeSet<usize>,
 }
 
-struct Download {
-    plain: Option<String>,
-    keys: Vec<String>,
+impl<F> Default for Downloads<F> {
+    fn default() -> Self {
+        Self {
+            saved: Vec::new(),
+            last_plain: None,
+            plain: ByName::new(),
+            keys: ByName::new(),
+            latest: None,
+            once: None,
+            ran: BTreeSet::new(),
+        }
+    }
+}
+
+struct Download<F> {
+    plain: Option<F>,
+    keys: Vec<F>,
     time: OffsetDateTime,
     observation: usize,
     stage: usize,
@@ -43,7 +117,7 @@ pub(super) struct ExecutedDownload {
     pub(super) stage: usize,
 }
 
-impl Downloads {
+impl<F: Name> Downloads<F> {
     /// Downloads that count which runs repeat one, if some runs do not take theirs.
     pub(super) fn counting(repeats: bool) -> Self {
         Self {
@@ -52,38 +126,23 @@ impl Downloads {
         }
     }
 
-    /// Notes what the observation `at` saves, if it `fetches`, and returns what it
-    /// runs: nothing where no download is within the chain window.
-    pub(super) fn read(
-        &mut self,
-        view: &ActionView,
-        at: (usize, OffsetDateTime),
-        fetches: bool,
-        budget: &mut RetentionBudget,
-    ) -> Result<Runs, ProcessingError> {
+    /// Whether a download is within the chain window of `time`.
+    pub(super) fn wait(&self, time: OffsetDateTime) -> bool {
+        self.latest.is_some_and(|latest| !expired(latest, time))
+    }
+
+    /// Notes what the observation `at` saves.
+    pub(super) fn save(&mut self, files: &CallFiles<F>, at: (usize, OffsetDateTime)) {
         let (observation, time) = at;
-        let saves = match fetches {
-            true => saved_files(view, budget)?,
-            false => BTreeMap::new(),
-        };
-        if saves.is_empty() && self.latest.is_none_or(|latest| expired(latest, time)) {
-            return Ok(Runs::default());
-        }
-        let command = view.text("command");
-        let spans = &view.stage_spans;
-        let mut names = Names::read(&view.commands, command, spans, observation, budget)?;
-        for (stage, mut save) in saves {
-            // Nothing is kept of it, but the save before it is not repeated after it.
-            if save.plain.as_deref() == Some(NO_FILE) {
+        for save in &files.saves {
+            if save.nowhere {
                 self.last_plain = None;
-                save.plain = None;
             }
-            let keys = names.saved(stage, &save.names, save.below.as_deref(), budget)?;
-            if save.plain.is_some() || !keys.is_empty() {
-                self.add(save.plain, keys, (observation, stage), time);
+            if save.plain.is_some() || !save.keys.is_empty() {
+                let (plain, keys) = (save.plain.clone(), save.keys.clone());
+                self.add(plain, keys, (observation, save.stage), time);
             }
         }
-        names.runs(&fed_files(view, budget)?, budget)
     }
 
     /// Adds a file the download stage `at` of an observation writes. Two readings of
@@ -91,8 +150,8 @@ impl Downloads {
     /// name is found from that stage on.
     fn add(
         &mut self,
-        plain: Option<String>,
-        mut keys: Vec<String>,
+        plain: Option<F>,
+        mut keys: Vec<F>,
         at: (usize, usize),
         time: OffsetDateTime,
     ) {
@@ -140,7 +199,7 @@ impl Downloads {
     /// download.
     pub(super) fn executed(
         &mut self,
-        runs: &Runs,
+        runs: &Runs<F>,
         at: (usize, OffsetDateTime),
         budget: &mut RetentionBudget,
     ) -> Result<Option<ExecutedDownload>, ProcessingError> {
@@ -163,7 +222,7 @@ impl Downloads {
     pub(super) fn first_time(
         &mut self,
         executed: &ExecutedDownload,
-        runs: &Runs,
+        runs: &Runs<F>,
         at: (usize, OffsetDateTime),
         budget: &mut RetentionBudget,
     ) -> Result<bool, ProcessingError> {
@@ -204,17 +263,17 @@ fn expired(saved: OffsetDateTime, time: OffsetDateTime) -> bool {
 
 /// The place in `saved` of the earliest download that one of `runs` runs by its
 /// name, with the first stage that does.
-fn first_run(
-    saved: &[Download],
-    names: &mut ByName,
-    runs: &BTreeSet<(String, usize)>,
+fn first_run<F: Name>(
+    saved: &[Download<F>],
+    names: &mut ByName<F>,
+    runs: &BTreeSet<(F, usize)>,
     at: (usize, OffsetDateTime),
     budget: &mut RetentionBudget,
 ) -> Result<Option<(usize, usize)>, ProcessingError> {
     let (observation, time) = at;
     let mut earliest: Option<(usize, usize)> = None;
     for (name, stage) in runs {
-        budget.charge(name.len())?;
+        budget.charge(name.as_ref().len())?;
         let Some(places) = names.get_mut(name) else {
             continue;
         };

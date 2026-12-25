@@ -170,6 +170,17 @@ impl<'a> Names<'a> {
         Ok(())
     }
 
+    /// Reads names with room of their own, so that what they take changes no other.
+    pub(super) fn apart(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<(), ProcessingError>,
+    ) -> Result<(), ProcessingError> {
+        let room = self.room;
+        read(self)?;
+        self.room = room;
+        Ok(())
+    }
+
     /// The keys of the file the stage at `stage` saves as each of `written`, below
     /// `below` if it names a directory for it. None for names that say nothing.
     pub(super) fn saved(
@@ -304,7 +315,7 @@ impl<'a> Names<'a> {
         &mut self,
         fed: &[(usize, usize)],
         budget: &mut RetentionBudget,
-    ) -> Result<Runs, ProcessingError> {
+    ) -> Result<Runs<String>, ProcessingError> {
         let commands = self.commands;
         let own = commands.iter().enumerate();
         let own = own.map(|(stage, tokens)| (stage, stage, run_files(tokens)));
@@ -336,11 +347,11 @@ impl<'a> Names<'a> {
 
 /// The files one call runs, each with the stage that does.
 #[derive(Default)]
-pub(super) struct Runs {
+pub(super) struct Runs<F> {
     /// By name as written.
-    pub(super) plain: BTreeSet<(String, usize)>,
+    pub(super) plain: BTreeSet<(F, usize)>,
     /// By key.
-    pub(super) files: BTreeSet<(String, usize)>,
+    pub(super) files: BTreeSet<(F, usize)>,
 }
 
 /// The files a stage runs in a plain way: as its first word when that is a path, as

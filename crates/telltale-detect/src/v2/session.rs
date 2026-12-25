@@ -18,10 +18,13 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::DetectionError;
 use super::RuleV1CompatibilityPlan;
 use super::control::{ControlProbe, ScanControl, ScanStop};
-use super::process_chain::{ProcessChainSessionEvaluation, evaluate_tool_process_chain_views};
+use super::process_chain::{
+    ProcessChainSessionEvaluation, ShownMatch, evaluate_tool_process_chain_views, shown_matches,
+};
 use super::retention::Level;
 use super::rule_v1::{
-    RuleV1DetectorSessionEvaluation, RuleV1SessionEvaluation, evaluate_rule_v1_session_with_tokens,
+    HeldObservations, ReadSession, RuleV1DetectorSessionEvaluation, RuleV1SessionEvaluation,
+    evaluate_rule_v1_session_with_tokens,
 };
 use crate::process_chain::ProcessChainConfig;
 use crate::process_chain_session::ProcessChainSessionConfig;
@@ -79,7 +82,7 @@ impl SourceBounds {
     pub(crate) fn new(scale: SourceScale) -> Self {
         let compatibility_bytes = scale.apply(MAX_COMPATIBILITY_RETAINED_BYTES);
         Self {
-            work: scale.apply(MAX_EVALUATION_BYTE_VISITS),
+            work: scale.apply_to_work(MAX_EVALUATION_BYTE_VISITS),
             observation_work: MAX_EVALUATION_BYTE_VISITS / 32,
             observations: scale.apply(MAX_SOURCE_OBSERVATIONS),
             canonical_retained: scale.apply(MAX_CANONICAL_RETAINED_BYTES),
@@ -200,6 +203,33 @@ impl EvaluationWorkBudget {
         RetentionBudget::within_bounds(self.used.clone(), self.bounds()).charge(bytes)
     }
 
+    /// The same allowance, scan control included.
+    pub(super) fn share(&self) -> Self {
+        Self {
+            probe: self.probe.clone(),
+            fails_out_of_work: self.fails_out_of_work,
+            ..self.without_control()
+        }
+    }
+
+    /// What evaluating the source of this name and instance may retain.
+    pub(super) fn retention(
+        &self,
+        tokenized: bool,
+        source_id: &str,
+        instance: Option<&CorrelationId>,
+    ) -> Result<RetentionBudget, ProcessingError> {
+        let mut budget = RetentionBudget::within_bounds(self.used.clone(), self.bounds())
+            .limiting(self.limits_output);
+        budget.accounts = self.shows_what_it_scored();
+        budget.tokenized = tokenized;
+        budget.retain_text(source_id)?;
+        if let Some(instance) = instance {
+            budget.retain_text(instance.value())?;
+        }
+        Ok(budget)
+    }
+
     #[cfg(test)]
     pub(crate) fn with_used_bytes(bytes: usize) -> Self {
         Self {
@@ -315,6 +345,16 @@ impl RetentionBudget {
         self
     }
 
+    /// Lets scan control stop what is charged from here on, or no more of it.
+    pub(super) fn control(&mut self, work: Option<&EvaluationWorkBudget>) {
+        self.probe = work.map(|work| work.probe.clone()).unwrap_or_default();
+    }
+
+    /// The stop scan control asks for now, or one it asked for before.
+    pub(super) fn check_stop(&self) -> Option<ScanStop> {
+        self.probe.check()
+    }
+
     pub(crate) fn limits_output(&self) -> bool {
         self.limiting
     }
@@ -382,6 +422,18 @@ impl RetentionBudget {
             bytes: self.bytes,
             whole: self.whole,
         }
+    }
+
+    /// The work charged so far to both allowances of scoring.
+    pub(crate) fn scoring_work(&self) -> usize {
+        let shared = self.work_bytes.load(Ordering::Relaxed);
+        shared.min(self.bounds.work).saturating_add(self.scoring)
+    }
+
+    /// Whether process chains that took `work` are to leave the rest to the rules:
+    /// once the source ran out of work, when it was half of its allowance.
+    pub(crate) fn chains_took_enough(&self, work: usize) -> bool {
+        self.is_exhausted() && work > self.bounds.work / 2
     }
 
     /// Goes back to what `retained` counted. The work done since stays spent.
@@ -991,6 +1043,173 @@ struct SessionOutcome<'a> {
     unevaluated: Vec<&'a CanonicalObservationV2>,
 }
 
+/// The adapter every observation of the source names.
+pub(super) fn adapter_type(
+    client: ClientId,
+    source_id: &str,
+) -> Result<&'static str, ProcessingError> {
+    match NativeSource::lookup(client, source_id) {
+        Some(source) => Ok(source.adapter_type()),
+        // A client's hook journal: host-fed, never discovered.
+        #[cfg(feature = "hook-journal")]
+        None if client.owns_hook_journal(source_id) => Ok(ClientId::HOOK_JOURNAL_ADAPTER_TYPE),
+        None => Err(ProcessingError::InvalidSource),
+    }
+}
+
+/// How a session was read, as far as its limits depend on it.
+pub(super) struct SessionRead {
+    pub(super) verified: bool,
+    /// Whether some of its observations were not scored, or not completely.
+    pub(super) unevaluated: bool,
+    /// Whether its process chains were read.
+    pub(super) process: bool,
+}
+
+/// What a session says of itself beside its findings. `K` orders its
+/// observations, which may be added in any order.
+pub(super) struct SessionSummary<K> {
+    session_id: Option<CorrelationId>,
+    counts: BTreeMap<String, u64>,
+    tools: BTreeSet<String>,
+    /// The last time an observation names, and the first tool.
+    last_time: Option<(K, String)>,
+    first_tool: Option<(K, String)>,
+    process_unavailable: bool,
+}
+
+impl<K> Default for SessionSummary<K> {
+    fn default() -> Self {
+        Self {
+            session_id: None,
+            counts: BTreeMap::new(),
+            tools: BTreeSet::new(),
+            last_time: None,
+            first_tool: None,
+            process_unavailable: false,
+        }
+    }
+}
+
+impl<K: Copy + Ord> SessionSummary<K> {
+    pub(super) fn add(
+        &mut self,
+        key: K,
+        observation: &CanonicalObservationV2,
+    ) -> Result<(), ProcessingError> {
+        if self.session_id.is_none() {
+            self.session_id = observation.session_id().cloned();
+        }
+        *self
+            .counts
+            .entry(format!(
+                "{}.{}",
+                observation.kind().as_str(),
+                observation.stage().as_str()
+            ))
+            .or_default() += 1;
+        let time = observation.occurred_at();
+        if let Some(time) = time
+            && self.last_time.as_ref().is_none_or(|(last, _)| key > *last)
+        {
+            self.last_time = Some((key, time.as_str().to_owned()));
+        }
+        let ObservationBody::Tool(tool) = observation.body() else {
+            return Ok(());
+        };
+        self.process_unavailable |= time.is_none()
+            || observation
+                .capability_context()
+                .map(|c| c.resolve(CapabilityId::ToolCall))
+                != Some(CapabilityAvailability::Supported);
+        if let Some(name) = tool.name() {
+            RetentionBudget::validate_text(name)?;
+            if !self.tools.contains(name) {
+                self.tools.insert(name.to_owned());
+            }
+            if self
+                .first_tool
+                .as_ref()
+                .is_none_or(|(first, _)| key < *first)
+            {
+                self.first_tool = Some((key, name.to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The limits that apply to the session, some of whose observations a rule may
+    /// not have evaluated.
+    pub(super) fn limits(&self, read: SessionRead, not_evaluated: bool) -> Vec<VisibilityLimit> {
+        [
+            (!read.verified, VisibilityLimit::UnverifiedSourceInstance),
+            (
+                self.session_id.is_none(),
+                VisibilityLimit::MissingSessionIdentity,
+            ),
+            (
+                read.unevaluated || not_evaluated,
+                VisibilityLimit::DetectorNotEvaluated,
+            ),
+            (
+                read.process && self.process_unavailable,
+                VisibilityLimit::ProcessCapabilityUnavailable,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(applies, limit)| applies.then_some(limit))
+        .collect()
+    }
+
+    /// The session's evaluation, with the limits that apply to it.
+    pub(super) fn finish(
+        self,
+        read: SessionRead,
+        rules: RuleV1SessionEvaluation,
+        processes: Option<ProcessChainSessionEvaluation>,
+        action_findings: Vec<super::ActionFinding>,
+        budget: &mut RetentionBudget,
+    ) -> Result<(CanonicalSessionEvaluation, Vec<VisibilityLimit>), ProcessingError> {
+        let not_evaluated = rules
+            .detectors()
+            .iter()
+            .any(|d| d.not_evaluated_count() != 0);
+        let limits = self.limits(read, not_evaluated);
+        for name in &self.tools {
+            budget.retain_text(name)?;
+        }
+        if let Some(session_id) = &self.session_id {
+            budget.retain_text(session_id.value())?;
+        }
+        let event_time = self.last_time.map(|(_, time)| time);
+        if let Some(value) = &event_time {
+            budget.retain_text(value)?;
+        }
+        let tool_name = self.first_tool.map(|(_, name)| name);
+        if let Some(value) = &tool_name {
+            budget.retain_text(value)?;
+        }
+        let session = CanonicalSessionEvaluation {
+            session_id: self.session_id,
+            event_time,
+            tool_name,
+            activity: CanonicalActivity {
+                observation_counts: self.counts,
+                tool_names: self.tools.into_iter().collect(),
+            },
+            rules,
+            processes,
+            completion: if limits.is_empty() {
+                EvaluationCompletion::Complete
+            } else {
+                EvaluationCompletion::VisibilityLimited
+            },
+            action_findings,
+        };
+        Ok((session, limits))
+    }
+}
+
 fn evaluate_source_inner<'a>(
     input: CanonicalSourceInput<'a>,
     rules: &'a RuleV1CompatibilityPlan,
@@ -1003,15 +1222,7 @@ fn evaluate_source_inner<'a>(
     if input.observations.len() > bounds.observations {
         return Err(ProcessingError::Bounds);
     }
-    let adapter_type = match NativeSource::lookup(input.client, input.source_id) {
-        Some(source) => source.adapter_type(),
-        // A client's hook journal: host-fed, never discovered.
-        #[cfg(feature = "hook-journal")]
-        None if input.client.owns_hook_journal(input.source_id) => {
-            ClientId::HOOK_JOURNAL_ADAPTER_TYPE
-        }
-        None => return Err(ProcessingError::InvalidSource),
-    };
+    let adapter_type = adapter_type(input.client, input.source_id)?;
     if let Some(instance) = input.source_instance {
         RetentionBudget::validate_text(instance.value())?;
     }
@@ -1034,29 +1245,20 @@ fn evaluate_source_inner<'a>(
             RetentionBudget::validate_text(session_id.value())?;
         }
     }
-    let mut sessions = Vec::new();
     let tokens = tokens
         .map(|tokens| super::tokenization::SourceTokens::new(tokens, input.observations))
         .transpose()?;
-    let mut budget =
-        RetentionBudget::within_bounds(work.used.clone(), bounds).limiting(work.limits_output);
-    budget.accounts = work.shows_what_it_scored();
-    budget.tokenized = tokens.is_some();
-    budget.retain_text(input.source_id)?;
-    if let Some(instance) = input.source_instance {
-        budget.retain_text(instance.value())?;
-    }
+    let mut budget = work.retention(tokens.is_some(), input.source_id, input.source_instance)?;
     let actions = detailed
         .map(|options| {
             super::actions::ActionEvaluator::new(
                 rules.action_export(),
                 &rules.action_rules,
                 options,
-                tokens.as_ref(),
+                tokens.as_ref().map(|tokens| tokens.identity()),
             )
         })
         .transpose()?;
-    let mut omissions = OutputOmissions::default();
     // Evaluates one session as a unit; the caller keeps it only when scan
     // control did not stop during it.
     let evaluate_session = |observations: &[&'a CanonicalObservationV2],
@@ -1100,10 +1302,7 @@ fn evaluate_source_inner<'a>(
                 })
             })
             .transpose()
-            .map_err(|error| match error {
-                DetectionError::InvalidBounds => ProcessingError::Bounds,
-                _ => ProcessingError::Evaluation,
-            })?;
+            .map_err(processing_error)?;
         let unevaluated = rule_result
             .unevaluated()
             .iter()
@@ -1124,94 +1323,17 @@ fn evaluate_source_inner<'a>(
                 Err(error) => return Err(error),
             }
         }
-        let session_limits = [
-            (
-                input.source_instance.is_none(),
-                VisibilityLimit::UnverifiedSourceInstance,
-            ),
-            (
-                observations[0].session_id().is_none(),
-                VisibilityLimit::MissingSessionIdentity,
-            ),
-            (
-                !unevaluated.is_empty()
-                    || rule_result
-                        .detectors()
-                        .iter()
-                        .any(|d| d.not_evaluated_count() != 0),
-                VisibilityLimit::DetectorNotEvaluated,
-            ),
-            (
-                process.is_some()
-                    && observations.iter().any(|o| {
-                        matches!(o.body(), ObservationBody::Tool(_))
-                            && (o.occurred_at().is_none()
-                                || o.capability_context()
-                                    .map(|c| c.resolve(CapabilityId::ToolCall))
-                                    != Some(CapabilityAvailability::Supported))
-                    }),
-                VisibilityLimit::ProcessCapabilityUnavailable,
-            ),
-        ];
-        let session_limits = session_limits
-            .into_iter()
-            .filter_map(|(applies, limit)| applies.then_some(limit))
-            .collect::<Vec<_>>();
-        let session_completion = if session_limits.is_empty() {
-            EvaluationCompletion::Complete
-        } else {
-            EvaluationCompletion::VisibilityLimited
+        let mut summary = SessionSummary::default();
+        for (index, observation) in observations.iter().enumerate() {
+            summary.add(index, observation)?;
+        }
+        let read = SessionRead {
+            verified: input.source_instance.is_some(),
+            unevaluated: !unevaluated.is_empty(),
+            process: process.is_some(),
         };
-        let mut activity = CanonicalActivity::default();
-        let mut tools = BTreeSet::new();
-        for observation in observations {
-            *activity
-                .observation_counts
-                .entry(format!(
-                    "{}.{}",
-                    observation.kind().as_str(),
-                    observation.stage().as_str()
-                ))
-                .or_default() += 1;
-            if let ObservationBody::Tool(tool) = observation.body()
-                && let Some(name) = tool.name()
-            {
-                RetentionBudget::validate_text(name)?;
-                tools.insert(name);
-            }
-        }
-        for name in tools {
-            budget.retain_text(name)?;
-            activity.tool_names.push(name.to_owned());
-        }
-        if let Some(session_id) = observations[0].session_id() {
-            budget.retain_text(session_id.value())?;
-        }
-        let event_time = observations
-            .iter()
-            .filter_map(|o| o.occurred_at())
-            .next_back()
-            .map(|t| t.as_str());
-        if let Some(value) = event_time {
-            budget.retain_text(value)?;
-        }
-        let tool_name = observations.iter().find_map(|o| match o.body() {
-            ObservationBody::Tool(tool) => tool.name(),
-            _ => None,
-        });
-        if let Some(value) = tool_name {
-            budget.retain_text(value)?;
-        }
-        let session = CanonicalSessionEvaluation {
-            session_id: observations[0].session_id().cloned(),
-            event_time: event_time.map(str::to_owned),
-            tool_name: tool_name.map(str::to_owned),
-            activity,
-            rules: rule_result,
-            processes,
-            completion: session_completion,
-            action_findings,
-        };
+        let (session, session_limits) =
+            summary.finish(read, rule_result, processes, action_findings, budget)?;
         Ok(SessionOutcome {
             session,
             actions: session_actions,
@@ -1220,17 +1342,16 @@ fn evaluate_source_inner<'a>(
             unevaluated,
         })
     };
-    let mut completion = EvaluationCompletion::Complete;
-    let mut visibility_limits = BTreeSet::new();
+    let mut outcome = SourceOutcome::default();
     let mut replay_counts = BTreeMap::new();
     let mut interruption = None;
     // Control applies from here, so a stop never fails the source-wide charges above.
-    budget.probe = work.probe.clone();
+    budget.control(Some(work));
     let groups = group_sessions(input.observations, input.source_instance.is_some());
     let mut evaluated_actions = Vec::new();
     let mut unevaluated = Vec::new();
     for observations in &groups {
-        if let Some(stop) = budget.probe.check() {
+        if let Some(stop) = budget.check_stop() {
             interruption = Some(stop);
             break;
         }
@@ -1249,119 +1370,57 @@ fn evaluate_source_inner<'a>(
             unevaluated: not_scored,
         } = evaluated?;
         unevaluated.extend(not_scored.iter().map(|o| o.observation_id().to_owned()));
-        omissions.shortened_action_records += shortened;
+        outcome.omissions.shortened_action_records += shortened;
         if let Some(mut actions) = actions {
             for (identity, count) in std::mem::take(&mut actions.replay_counts) {
                 *replay_counts.entry(identity).or_insert(0usize) += count;
             }
             evaluated_actions.push((observations.as_slice(), actions));
         }
-        if !limits.is_empty() {
-            completion = EvaluationCompletion::VisibilityLimited;
-            visibility_limits.extend(limits);
-        }
-        sessions.push(session);
+        outcome.add(session, limits);
     }
     // Finishing the evaluated sessions always completes, stopped or not.
-    budget.probe = ControlProbe::default();
+    budget.control(None);
+    let views = groups
+        .iter()
+        .map(|observations| HeldObservations(observations))
+        .collect::<Vec<_>>();
     if budget.is_limited() {
-        for (session, observations) in sessions.iter_mut().zip(&groups) {
-            // Where the work is spent, the first link of each chain is known.
-            budget.on(Account::Detail, |budget| {
-                budget.within(usize::MAX, |budget| {
-                    session.rules.find_links(rules, observations, budget)
-                })
-            })?;
-        }
+        outcome.find_links(rules, &views, &mut budget)?;
     }
     let unread = match &actions {
         Some(evaluator) => read_rest(
             evaluator,
-            &sessions,
+            &outcome.sessions,
             &mut evaluated_actions,
             &mut budget,
             tokens.as_ref(),
         )?,
         None => None,
     };
-    let mut unread_chains = (0, 0);
-    if let Some((rules, config)) = process.filter(|_| budget.chains_limited()) {
-        let chains = || sessions.iter().filter_map(|s| s.processes.as_ref());
-        let levels = [
-            budget.chain_level(chains().flat_map(|chains| chains.levels())),
-            budget.chain_level(chains().flat_map(|chains| chains.detailed_levels())),
-        ];
-        let mut left = chains().map(|chains| chains.selected(levels)).sum();
-        // The actions of sessions read before the bounds were passed are built again.
-        omissions.shortened_action_records = 0;
-        for (session, observations) in sessions.iter_mut().zip(&groups) {
-            let Some(processes) = &mut session.processes else {
-                continue;
-            };
-            processes
-                .select(
-                    rules,
-                    observations,
-                    &config.context,
-                    levels,
-                    &mut left,
-                    &mut budget,
-                )
-                .map_err(|error| match error {
-                    DetectionError::InvalidBounds => ProcessingError::Bounds,
-                    _ => ProcessingError::Evaluation,
-                })?;
-            unread_chains.0 += processes.levels().count() - processes.results().len();
-            if let Some(options) = detailed {
-                let results = processes.detailed_results();
-                unread_chains.1 += processes.detailed_levels().count() - results.len();
-                let (findings, shortened) =
-                    super::actions::process_findings(results, observations, options, &mut budget)?;
-                session.action_findings = findings;
-                omissions.shortened_action_records += shortened;
-            }
-        }
-        omissions.process_events = unread_chains.0;
-        if omissions.process_events > 0 {
-            completion = EvaluationCompletion::VisibilityLimited;
-            visibility_limits.insert(VisibilityLimit::ProcessEventsOmitted);
-        }
+    let mut unread_chains = 0;
+    if let Some(process) = process.filter(|_| budget.chains_limited()) {
+        unread_chains = outcome.select_chains(process, detailed, &views, &mut budget)?;
     }
     if budget.is_limited() {
-        let matches = sessions
-            .iter()
-            .flat_map(|session| session.rules.groups())
-            .collect::<Vec<_>>();
-        let level = super::retention::fit(&matches, budget.kept_matches());
-        let mut left = matches.iter().map(|group| group.kept(level)).sum();
-        for (session, observations) in sessions.iter_mut().zip(&groups) {
-            session
-                .rules
-                .retain(level, observations, &mut left, &mut budget)?;
-        }
+        outcome.retain_matches(&views, &mut budget)?;
     }
     if let Some(evaluator) = &actions {
-        let retained = evaluator.finish(evaluated_actions, &mut budget)?;
-        for (session, mut findings) in sessions.iter_mut().zip(retained.sessions) {
-            findings.append(&mut session.action_findings);
-            session.action_findings = findings;
-        }
-        let (unread_records, unread_observations) = unread.unwrap_or_default();
-        omissions.unread_observations = unread_observations;
-        omissions.action_records = retained.omitted + unread_records + unread_chains.1;
-        omissions.shortened_action_records += retained.shortened;
-        if omissions.action_records > 0 || unread.is_some() {
-            completion = EvaluationCompletion::VisibilityLimited;
-            visibility_limits.insert(VisibilityLimit::ActionRecordsOmitted);
-        }
+        let mut retained = evaluator.finish(evaluated_actions, &mut budget)?;
+        let unread_records = unread.map_or(0, |(records, _)| records);
+        retained.omitted += unread_records + unread_chains;
+        outcome.keep_actions(retained, unread.map(|(_, observations)| observations));
     }
     if let Some(stop) = interruption {
-        completion = EvaluationCompletion::VisibilityLimited;
-        visibility_limits.insert(stop.visibility_limit());
+        outcome.limit(stop.visibility_limit());
     }
     // These clones are safe because their byte capacity was consumed above.
     if detailed.is_some() {
-        for finding in sessions.iter_mut().flat_map(|s| &mut s.action_findings) {
+        for finding in outcome
+            .sessions
+            .iter_mut()
+            .flat_map(|s| &mut s.action_findings)
+        {
             // An unevaluated session could repeat any candidate, so no replay
             // identity of an interrupted source is proven unique.
             if interruption.is_some()
@@ -1374,23 +1433,262 @@ fn evaluate_source_inner<'a>(
             }
         }
     }
-    Ok(CanonicalSourceEvaluation {
-        work_bytes: budget.work_bytes.clone(),
-        bounds,
-        client: input.client,
-        source_id: input.source_id.to_owned(),
-        source_instance: input.source_instance.cloned(),
-        sessions,
-        completion,
-        visibility_limits,
-        tokenized: budget.tokenized,
+    Ok(outcome.evaluation(
+        &SourceIdentity {
+            client: input.client,
+            source_id: input.source_id,
+            instance: input.source_instance,
+        },
+        work,
+        &budget,
         interruption,
-        limits_output: work.limits_output,
-        chains_limited: budget.chains_limited(),
-        shows_what_it_scored: work.shows_what_it_scored(),
-        omissions,
         unevaluated,
-    })
+    ))
+}
+
+/// The process-chain rules of a scan and how they are read.
+pub(super) type ProcessRules<'r> = (&'r CompiledProcessChainRules, &'r ProcessChainConfig);
+
+/// One session as the end of its source reads it, when it is known what the
+/// source shows.
+pub(super) trait SourceSession: ReadSession {
+    fn session_id(&self) -> Option<&CorrelationId>;
+
+    /// See [`shown_matches`].
+    fn shown_matches(
+        &self,
+        process: ProcessRules<'_>,
+        index: usize,
+        wanted: &BTreeSet<usize>,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<(usize, ShownMatch)>, ProcessingError>;
+
+    /// See [`super::actions::process_findings`].
+    fn process_findings(
+        &self,
+        results: &[super::DetectorResult],
+        options: &super::DetailedEvaluationOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<(Vec<super::ActionFinding>, usize), ProcessingError>;
+}
+
+impl SourceSession for HeldObservations<'_> {
+    fn session_id(&self) -> Option<&CorrelationId> {
+        self.0.first()?.session_id()
+    }
+
+    fn shown_matches(
+        &self,
+        process: ProcessRules<'_>,
+        index: usize,
+        wanted: &BTreeSet<usize>,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<(usize, ShownMatch)>, ProcessingError> {
+        let (rules, config) = process;
+        let observation = self.0[index];
+        shown_matches(rules, observation, &config.context, index, wanted, budget)
+    }
+
+    fn process_findings(
+        &self,
+        results: &[super::DetectorResult],
+        options: &super::DetailedEvaluationOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<(Vec<super::ActionFinding>, usize), ProcessingError> {
+        super::actions::process_findings(results, self.0, options, budget)
+    }
+}
+
+pub(super) struct SourceIdentity<'s> {
+    pub(super) client: ClientId,
+    pub(super) source_id: &'s str,
+    pub(super) instance: Option<&'s CorrelationId>,
+}
+
+/// The sessions of a source and what is left out of them. What a source past
+/// its bounds shows is chosen here, once all of its sessions are decided; a
+/// `views` slice holds them in the same order.
+pub(super) struct SourceOutcome {
+    pub(super) sessions: Vec<CanonicalSessionEvaluation>,
+    completion: EvaluationCompletion,
+    visibility_limits: BTreeSet<VisibilityLimit>,
+    pub(super) omissions: OutputOmissions,
+}
+
+impl Default for SourceOutcome {
+    fn default() -> Self {
+        Self {
+            sessions: Vec::new(),
+            completion: EvaluationCompletion::Complete,
+            visibility_limits: BTreeSet::new(),
+            omissions: OutputOmissions::default(),
+        }
+    }
+}
+
+impl SourceOutcome {
+    pub(super) fn add(
+        &mut self,
+        session: CanonicalSessionEvaluation,
+        limits: Vec<VisibilityLimit>,
+    ) {
+        limits.into_iter().for_each(|limit| self.limit(limit));
+        self.sessions.push(session);
+    }
+
+    pub(super) fn limit(&mut self, limit: VisibilityLimit) {
+        self.completion = EvaluationCompletion::VisibilityLimited;
+        self.visibility_limits.insert(limit);
+    }
+
+    /// How many matches there are to show evidence of.
+    pub(super) fn matches(&self) -> usize {
+        let groups = self
+            .sessions
+            .iter()
+            .flat_map(|session| session.rules.groups());
+        groups.map(|group| group.matches).sum()
+    }
+
+    /// Finds the later links of every session's chains.
+    pub(super) fn find_links(
+        &mut self,
+        rules: &RuleV1CompatibilityPlan,
+        views: &[impl SourceSession],
+        budget: &mut RetentionBudget,
+    ) -> Result<(), ProcessingError> {
+        for (session, view) in self.sessions.iter_mut().zip(views) {
+            // Where the work is spent, the first link of each chain is known.
+            budget.on(Account::Detail, |budget| {
+                budget.within(usize::MAX, |budget| {
+                    session.rules.find_links(rules, view, budget)
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Chooses the process chains the source shows, and gives how many of the
+    /// actions they are reported as are left out.
+    pub(super) fn select_chains(
+        &mut self,
+        process: ProcessRules<'_>,
+        detailed: Option<&super::DetailedEvaluationOptions>,
+        views: &[impl SourceSession],
+        budget: &mut RetentionBudget,
+    ) -> Result<usize, ProcessingError> {
+        let chains = || self.sessions.iter().filter_map(|s| s.processes.as_ref());
+        let levels = [
+            budget.chain_level(chains().flat_map(|chains| chains.levels())),
+            budget.chain_level(chains().flat_map(|chains| chains.detailed_levels())),
+        ];
+        let mut left = chains().map(|chains| chains.selected(levels)).sum();
+        // The actions of sessions read before the bounds were passed are built again.
+        self.omissions.shortened_action_records = 0;
+        let mut unread = (0, 0);
+        for (session, view) in self.sessions.iter_mut().zip(views) {
+            let Some(processes) = &mut session.processes else {
+                continue;
+            };
+            let mut read =
+                |index: usize, wanted: &BTreeSet<usize>, budget: &mut RetentionBudget| {
+                    view.shown_matches(process, index, wanted, budget)
+                };
+            let session_id = view.session_id().map(CorrelationId::value);
+            processes
+                .select(process.0, session_id, &mut read, levels, &mut left, budget)
+                .map_err(processing_error)?;
+            unread.0 += processes.levels().count() - processes.results().len();
+            if let Some(options) = detailed {
+                let results = processes.detailed_results();
+                unread.1 += processes.detailed_levels().count() - results.len();
+                let (findings, shortened) = view.process_findings(results, options, budget)?;
+                session.action_findings = findings;
+                self.omissions.shortened_action_records += shortened;
+            }
+        }
+        self.omissions.process_events = unread.0;
+        if unread.0 > 0 {
+            self.limit(VisibilityLimit::ProcessEventsOmitted);
+        }
+        Ok(unread.1)
+    }
+
+    /// Chooses the matches that keep their evidence.
+    pub(super) fn retain_matches(
+        &mut self,
+        views: &[impl SourceSession],
+        budget: &mut RetentionBudget,
+    ) -> Result<(), ProcessingError> {
+        let matches = self
+            .sessions
+            .iter()
+            .flat_map(|session| session.rules.groups())
+            .collect::<Vec<_>>();
+        let level = if budget.is_limited() {
+            super::retention::fit(&matches, budget.kept_matches())
+        } else {
+            super::retention::whole(&matches)
+        };
+        let mut left = matches.iter().map(|group| group.kept(level)).sum();
+        for (session, view) in self.sessions.iter_mut().zip(views) {
+            session.rules.retain(level, view, &mut left, budget)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the action records, with the number of observations that were not
+    /// read for them when the source ran out of work before all were.
+    pub(super) fn keep_actions(
+        &mut self,
+        retained: super::actions::RetainedActions,
+        unread: Option<usize>,
+    ) {
+        for (session, mut findings) in self.sessions.iter_mut().zip(retained.sessions) {
+            findings.append(&mut session.action_findings);
+            session.action_findings = findings;
+        }
+        self.omissions.action_records = retained.omitted;
+        self.omissions.unread_observations = unread.unwrap_or_default();
+        self.omissions.shortened_action_records += retained.shortened;
+        if retained.omitted > 0 || unread.is_some() {
+            self.limit(VisibilityLimit::ActionRecordsOmitted);
+        }
+    }
+
+    pub(super) fn evaluation(
+        self,
+        source: &SourceIdentity<'_>,
+        work: &EvaluationWorkBudget,
+        budget: &RetentionBudget,
+        interruption: Option<ScanStop>,
+        unevaluated: Vec<String>,
+    ) -> CanonicalSourceEvaluation {
+        CanonicalSourceEvaluation {
+            work_bytes: budget.work_bytes.clone(),
+            bounds: budget.bounds,
+            client: source.client,
+            source_id: source.source_id.to_owned(),
+            source_instance: source.instance.cloned(),
+            sessions: self.sessions,
+            completion: self.completion,
+            visibility_limits: self.visibility_limits,
+            tokenized: budget.tokenized,
+            interruption,
+            limits_output: work.limits_output,
+            chains_limited: budget.chains_limited(),
+            shows_what_it_scored: work.shows_what_it_scored(),
+            omissions: self.omissions,
+            unevaluated,
+        }
+    }
+}
+
+pub(super) fn processing_error(error: DetectionError) -> ProcessingError {
+    match error {
+        DetectionError::InvalidBounds => ProcessingError::Bounds,
+        _ => ProcessingError::Evaluation,
+    }
 }
 
 /// Reads the actions a source ran out of work for, of the calls whose matches

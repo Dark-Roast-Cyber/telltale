@@ -102,6 +102,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
         rebuild_baselines: false,
         max_sources: None,
         diagnostics: None,
+        large_sources: None,
     };
 
     let error = match run_scan(config, ScanTargets::Full, StateSavePolicy::Always) {

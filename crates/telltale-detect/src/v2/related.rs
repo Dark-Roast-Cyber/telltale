@@ -78,30 +78,58 @@ fn is_consequence(category: &str, id: &str) -> bool {
     ) || (category == "execution" && id != "execution.shell")
 }
 
-/// The batch each observation's call belongs to, and the batch open when the
-/// record arrived. A request joins the open batch until something has returned
-/// since it opened. A call ID used again after its call returned is a new call.
-fn batches(
+/// A tool record as [`batches`] reads it.
+pub(super) struct CallRecord<K> {
+    /// The ID of its call.
+    pub(super) id: Option<K>,
+    /// Whether the call is over.
+    pub(super) done: bool,
+}
+
+/// Whether a tool record of this stage says that its call is over.
+pub(super) fn ends_call(stage: ObservationStage) -> bool {
+    matches!(
+        stage,
+        ObservationStage::ToolResultReturned | ObservationStage::ToolExecutionCompleted
+    )
+}
+
+/// [`batches`] of these observations of one session.
+pub(super) fn observed_batches(
     observations: &[&CanonicalObservationV2],
     budget: &mut RetentionBudget,
 ) -> Result<Vec<(usize, usize)>, ProcessingError> {
-    let mut calls = BTreeMap::<&str, (usize, bool)>::new();
+    let records = observations.iter().map(|observation| {
+        let id = observation.correlation().call_id().map(|id| id.value());
+        let tool = matches!(observation.body(), ObservationBody::Tool(_));
+        budget.charge(1 + id.filter(|_| tool).map_or(0, str::len))?;
+        Ok(tool.then(|| CallRecord {
+            id,
+            done: ends_call(observation.stage()),
+        }))
+    });
+    batches(records)
+}
+
+/// The batch each observation's call belongs to, and the batch open when the
+/// record arrived. A request joins the open batch until something has returned
+/// since it opened. A call ID used again after its call returned is a new call.
+/// `records` holds `None` for a message.
+pub(super) fn batches<K: Ord>(
+    records: impl Iterator<Item = Result<Option<CallRecord<K>>, ProcessingError>>,
+) -> Result<Vec<(usize, usize)>, ProcessingError> {
+    let mut calls = BTreeMap::<K, (usize, bool)>::new();
     let (mut open, mut returned) = (0usize, false);
-    let mut out = Vec::with_capacity(observations.len());
-    for observation in observations {
-        budget.charge(1)?;
-        if !matches!(observation.body(), ObservationBody::Tool(_)) {
+    let mut out = Vec::with_capacity(records.size_hint().0);
+    for record in records {
+        let Some(CallRecord { id, done }) = record? else {
             // A message leads to the next call.
             let next = open + usize::from(returned);
             out.push((next, next));
             continue;
-        }
-        let done = matches!(
-            observation.stage(),
-            ObservationStage::ToolResultReturned | ObservationStage::ToolExecutionCompleted
-        );
-        let id = observation.correlation().call_id().map(|id| id.value());
+        };
         let known = id
+            .as_ref()
             .and_then(|id| calls.get(id))
             .copied()
             .filter(|(_, over)| done || !over);
@@ -115,7 +143,6 @@ fn batches(
             }
         };
         if let Some(id) = id {
-            budget.charge(id.len())?;
             calls.insert(id, (batch, done || known.is_some_and(|(_, over)| over)));
         }
         returned |= done;
@@ -136,16 +163,14 @@ pub(super) type Link<'a> = (&'a RuleV1CompatibilityModifier, Vec<usize>);
 
 /// The rule and modifier IDs whose points a session's score adds up: those of its
 /// strongest group. `steps` are the session's matches, `links` every place where a
-/// triggered modifier holds; `work` bounds the search.
+/// triggered modifier holds, `places` the [`batches`]; `work` bounds the search.
 pub(super) fn strongest(
     export: &RuleV1CompatibilityExport,
     steps: &Steps,
     links: &[Link<'_>],
-    observations: &[&CanonicalObservationV2],
+    places: &[(usize, usize)],
     mut work: usize,
-    budget: &mut RetentionBudget,
 ) -> Result<BTreeSet<String>, ProcessingError> {
-    let places = batches(observations, budget)?;
     let mut spend = |cost: usize| {
         work = work.checked_sub(cost).ok_or(ProcessingError::Bounds)?;
         Ok::<_, ProcessingError>(())
