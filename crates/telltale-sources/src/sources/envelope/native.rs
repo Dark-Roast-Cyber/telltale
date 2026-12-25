@@ -7,6 +7,7 @@ use crate::acquisition::{
 use serde_json::Value;
 
 use super::EnvelopeAdapter;
+use super::canonical::repeats_calls;
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
@@ -135,8 +136,10 @@ impl RecordReader for EnvelopeReader {
             discriminator.as_deref(),
             Some("tool_call" | "tool_result" | "tool")
         ) && blocks.is_none();
+        let in_a_message = repeats_calls(discriminator.as_deref(), blocks.as_deref());
         contain_tools(
             &mut containment,
+            in_a_message,
             &mut blocks,
             &mut tool_calls,
             own.then_some(&mut tool),
@@ -198,9 +201,11 @@ impl RecordReader for EnvelopeReader {
 }
 
 /// Leaves out the call ids and tool names projection would emit that no harness
-/// writes. A call or result may lack either.
+/// writes. A call or result may lack either. Only a message that repeats a call's
+/// id bounds its length.
 fn contain_tools(
     containment: &mut Containment,
+    in_a_message: bool,
     blocks: &mut Option<Vec<ContentBlock>>,
     tool_calls: &mut [ToolFields],
     tool: Option<&mut ToolFields>,
@@ -219,7 +224,11 @@ fn contain_tools(
             ..
         } = block
         {
-            containment.block_call_id(call_id);
+            if in_a_message {
+                containment.block_call_id(call_id);
+            } else {
+                containment.optional_call_id(call_id);
+            }
             containment.optional_tool_name(name);
             containment.names(value);
         }

@@ -67,7 +67,7 @@ pub(crate) fn project_envelope_records(
             Reading::Whole => project_record(record, options, unit),
             Reading::Parts => project_parts(record, options, unit),
         })?;
-        if repeats_calls(record) {
+        if repeats_calls(record.discriminator.as_deref(), record.blocks.as_deref()) {
             projector.replaced_is_lost(record.source_sequence, UNUSABLE_CONTENT);
         }
     }
@@ -232,13 +232,10 @@ fn has_message_content(blocks: &[ContentBlock]) -> bool {
     })
 }
 
-/// Whether the record is a message that holds the values of its calls itself.
-fn repeats_calls(record: &EnvelopeRecord) -> bool {
-    record
-        .discriminator
-        .as_deref()
-        .is_some_and(is_message_discriminator)
-        && record.blocks.as_deref().is_some_and(has_message_content)
+/// Whether a record is a message that holds the ids and values of its calls
+/// itself.
+pub(super) fn repeats_calls(discriminator: Option<&str>, blocks: Option<&[ContentBlock]>) -> bool {
+    discriminator.is_some_and(is_message_discriminator) && blocks.is_some_and(has_message_content)
 }
 
 /// The calls and results of a record that map by themselves, and its readable
