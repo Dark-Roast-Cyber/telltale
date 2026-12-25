@@ -537,6 +537,48 @@ fn a_call_under_a_message_that_is_no_assistant_is_evaluated() {
     }
 }
 
+/// A message whose type is damaged is still known as an assistant's by a call in
+/// its row, and then its text is evaluated. Without one the text is listed, also
+/// when it was evaluated before the damage.
+#[test]
+fn text_of_a_message_of_a_damaged_type_is_evaluated_or_listed() {
+    let texts = |batch: &AcquisitionBatch| {
+        let messages = batch.observations.iter();
+        let texts = messages.filter_map(|item| match item.body() {
+            ObservationBody::Message(message) => message.content().cloned(),
+            _ => None,
+        });
+        let healthy = JsonValue::string("healthy");
+        texts.filter(|text| *text != healthy).collect::<Vec<_>>()
+    };
+    let text = [JsonValue::string("beside")];
+    for (inline, evaluated, codes) in [
+        (
+            json!([call("inline")]),
+            &text[..],
+            &["invalid_native_row"][..],
+        ),
+        (
+            json!([]),
+            &[][..],
+            &["invalid_native_row", "misplaced_native_part"][..],
+        ),
+    ] {
+        let store = store();
+        store.message("msg", 1, T0 + 9, assistant(inline.clone(), T0));
+        store.part("msg", 0, T0, json!({"type": "text", "text": "beside"}));
+        store.message("msg_2", 2, T0 + 9, user("healthy", T0));
+        assert_eq!(texts(&store.acquire_default()), text, "{inline}");
+        let damage = "update session_message set type = x'00' where id = 'msg'";
+        store.connection.execute_batch(damage).unwrap();
+        let batch = store.acquire_default();
+        assert_eq!(texts(&batch), evaluated, "{inline}");
+        let mut found = quarantine_codes(&batch);
+        found.sort_unstable();
+        assert_eq!(found, codes, "{inline}");
+    }
+}
+
 #[test]
 fn a_row_too_large_to_read_does_not_hide_its_parts() {
     let store = store();
