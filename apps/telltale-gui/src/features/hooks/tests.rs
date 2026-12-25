@@ -126,3 +126,17 @@ fn an_error_is_told_without_where_it_came_from() {
         "hooks.grants.enabled needs more"
     );
 }
+
+#[test]
+fn a_page_opened_during_a_save_is_read_again_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, tx| {
+        app.open(FEATURE.id, tx);
+        set(app, MODE, "enforce".into());
+        app.open("settings", tx);
+    });
+    // Only the settings page asks for the version, each time it loads.
+    let loads = || calls(root.path()).matches("--version").count();
+    testing::settle(&mut runtime, |_| loads() == 2);
+}

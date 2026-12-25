@@ -153,10 +153,15 @@ impl App {
         done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
     ) {
         self.saving.update(|jobs| jobs + 1);
-        self.spawn(work, |app, result, tx| {
+        let page = self.current;
+        self.spawn(work, move |app, result, tx| {
             // First, so that a save it starts is counted before this ends.
             done(app, result, tx);
             app.saving.update(|jobs| jobs - 1);
+            // A page opened meanwhile may have read the old configuration.
+            if app.current != page {
+                app.refresh(tx);
+            }
         });
     }
 
