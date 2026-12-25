@@ -40,7 +40,7 @@ const ENCODED_BLOB: &str = "[encoded-blob]";
 const DIAGNOSTIC_PATH: &str = "<path>";
 /// Every marker the sanitizer writes in place of text. An Event 3 evidence
 /// cut never keeps part of one. None holds `[` or `<` after its first byte.
-const REPLACEMENT_MARKERS: [&str; 13] = [
+pub(crate) const REPLACEMENT_MARKERS: [&str; 13] = [
     REDACTED_SECRET,
     REDACTED_URL,
     SENSITIVE_PATH,
@@ -62,6 +62,15 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("private key block regex")
 });
+
+/// Where redaction finds values in `text` that only a neighbour names, such as
+/// each string of a list that a secret's name holds, however far before it.
+pub(crate) fn named_value_ranges(text: &str) -> Vec<Range<usize>> {
+    neighbour_values::named_values(text)
+}
+
+/// How far from its value a name is sought in a text longer than one reading.
+pub(crate) const NAME_DISTANCE_BYTES: usize = neighbour_values::MAX_NAME_DISTANCE_BYTES;
 
 /// Where redaction finds a private key in `text`: from its first line to its
 /// last, or to the end of a text that lacks it.

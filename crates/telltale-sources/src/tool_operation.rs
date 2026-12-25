@@ -324,7 +324,7 @@ pub(crate) fn declare_in(
 /// bound: what makes the arguments invalid is `table`'s own to say. For no
 /// name, one no table lists, and one MCP servers give their tools, no key is
 /// known to be a control, so every string is text, but under
-/// [`ValueBounds::Listed`].
+/// [`ValueBounds::Listed`] and [`ValueBounds::Small`].
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
 /// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
@@ -389,7 +389,7 @@ pub(crate) fn argument_text(
 /// The declaration of a tool that no table lists: every string is text.
 fn unlisted(declared: ArgumentText, bounds: ValueBounds) -> ArgumentText {
     match bounds {
-        ValueBounds::Listed(_) => declared.with_less_text(),
+        ValueBounds::Listed(_) | ValueBounds::Small => declared.with_less_text(),
         _ => declared.with_every_key().with_whole(),
     }
 }

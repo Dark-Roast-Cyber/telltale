@@ -61,8 +61,9 @@ pub use redaction::{
     redact_multiline_bounded, redact_multiline_full, redact_sensitive_text,
 };
 pub(crate) use redaction::{
-    REDACTED_SECRET, contains_credential_material, contains_high_confidence_credential_marker,
-    floor_char_boundary, private_key_ranges,
+    NAME_DISTANCE_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS, contains_credential_material,
+    contains_high_confidence_credential_marker, floor_char_boundary, named_value_ranges,
+    private_key_ranges,
 };
 pub use time::{format_timestamp, parse_event_timestamp};
 

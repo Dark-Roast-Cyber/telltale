@@ -419,3 +419,80 @@ fn withholding_reads_a_bounded_part_of_a_list() {
         }
     }
 }
+
+/// A list of strings under one name that ends its first text, one string to a text.
+fn named_list(fill: usize, count: usize, width: usize) -> Vec<String> {
+    let mut texts = vec!["synthetic step\n".repeat(fill) + "\"password\": ["];
+    texts.extend((0..count).map(|i| format!("{:.<width$}\",", format!("\"Synth.val-{i:03}"))));
+    texts
+}
+
+/// Every string of a list belongs to the name before it, however many bytes are
+/// between them. Where the name is left out, so is each of its strings.
+#[test]
+fn a_string_of_a_list_is_withheld_when_its_far_name_is_left_out() {
+    // A short list between texts that are kept, and one that goes on for longer
+    // than redaction reads at once.
+    let mut between = vec!["synthetic text".to_owned(); 40];
+    between.extend(named_list(2_200, 500, 90));
+    between.push("]\nsynthetic text".to_owned());
+    between.extend(vec!["synthetic text".to_owned(); 40]);
+    let lists = [
+        named_list(2_200, 900, 97),
+        named_list(4_400, 40, 316),
+        between,
+        named_list(2_200, 9_000, 97),
+    ];
+    for (list, texts) in lists.into_iter().enumerate() {
+        let blocks = texts
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}));
+        let blocks = Value::Array(blocks.collect());
+        for room in [SEMANTIC_MAX_TOTAL_BYTES, 60_000, 12_288, 4_000] {
+            let (result, replaced) =
+                JsonValue::try_from_source_tool_result_bounded(&blocks).unwrap();
+            let tool = ToolObservation::new()
+                .with_result(result)
+                .with_bounded_values(replaced)
+                .with_result_text_of(&blocks, room)
+                .unwrap();
+            let kept = match tool.result_or_text() {
+                Some(JsonValue::String(text)) => text.clone(),
+                Some(JsonValue::Array(blocks)) => {
+                    let texts = blocks.iter().filter_map(JsonValue::content_block_text);
+                    texts.collect::<Vec<_>>().join("\n")
+                }
+                _ => String::new(),
+            };
+            let shown = crate::event::redact_multiline_full(&kept).0;
+            assert!(!shown.contains("Synth.val-"), "{list} {room}");
+            assert!(list != 2 || kept.contains("synthetic text"), "{room}");
+        }
+        let whole = crate::event::redact_multiline_full(&texts.join("\n")).0;
+        assert!(!whole.contains("Synth.val-"), "{list}");
+    }
+}
+
+/// Two texts that only come to stand side by side because those between them are
+/// left out: the name that ends the first is not a value's beside the other name.
+#[test]
+fn a_name_does_not_hide_the_name_of_the_next_value() {
+    for name in ["--password", "{\"token\":", "api_key:"] {
+        let mut texts = vec!["synthetic step".to_owned(), name.to_owned()];
+        texts.push("x".repeat(70_000));
+        texts.push("password: Synth.val-9x7Kq2".to_owned());
+        texts.extend(vec!["synthetic end".to_owned(); 3]);
+        let blocks = texts
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}));
+        let blocks = blocks.collect::<Vec<_>>();
+        let text =
+            crate::observation::block_text::kept_text(&blocks, SEMANTIC_MAX_TOTAL_BYTES).unwrap();
+        let JsonValue::String(text) = text else {
+            panic!("text")
+        };
+        assert!(text.contains("synthetic step") && text.ends_with("synthetic end"));
+        let shown = crate::event::redact_multiline_full(&text).0;
+        assert!(!shown.contains("Synth.val-"), "{name}: {shown}");
+    }
+}

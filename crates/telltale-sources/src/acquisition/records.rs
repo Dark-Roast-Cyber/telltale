@@ -674,11 +674,11 @@ impl RetainedBound {
 const NUMBER_BYTES: usize = 32;
 
 /// At most the length of `text` as JSON, however it is normalized.
-fn encoded_bound(text: &str) -> usize {
+pub(crate) fn encoded_bound(text: &str) -> usize {
     let bytes = text.bytes().map(|byte| match byte {
-        b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
-        // A word list is one command as well, where each is quoted.
-        b'\'' => 3,
+        b'\n' | b'\r' | b'\t' => 2,
+        // A word list is one command as well, where each word is quoted.
+        b'"' | b'\\' | b'\'' => 3,
         0..0x20 => 6,
         0x20..0x80 => 1,
         // Normalization makes no text more than three times as long.

@@ -278,24 +278,27 @@ otherwise ambiguous zero-detection result without exposing session content:
   evidence `canonical_values_bounded`, also when it emits
   `canonical_units_quarantined` or another error. Its `bounded_sessions` and
   `bounded_units` evidence count the sessions and units with such values in that
-  window. It is reported again when a further session has some, or when their
-  number reaches the next power of two. When units were not evaluated for capacity,
-  `canonical_units_quarantined` also has `unevaluated_sessions` and
-  `unevaluated_units` evidence, which count their sessions and them. The event
-  tells that these sessions are partly or wholly unscored, not each unit that
-  is. The event is reported again only when a further session has such units, when
-  their number in the source reaches the next power of two, or when sessions that
-  are left out because the source has more than 4,096 were written to since the
-  last such scan, so that no scan evaluated them. Growth from 17 to 18 units in a
-  session already reported writes no event; the next one comes at 32. Every scan
-  that reads such units shows them in its summary (`quarantined_unit_count`,
-  `quarantined_units` and the `evaluation_capacity_exceeded` warning), and `scan
-  --once --fail-on-source-errors` exits with status 3 each time. Session files
-  are read whole, so that is every scan. An OpenCode store is resumed ten minutes
-  before the last row read, so older rows are shown only by the scan that first
-  read them. The number is that of one scan: a store that gains one such unit
-  per scan in a session already reported stays at 1 and writes only the first
-  event, while the summary and status 3 show each of those scans. The health event's `scanner_error_count`
+  scan. It is reported again when a further session has some, or when their number
+  in all scans of the source reaches the next power of two. When units were not
+  evaluated for capacity, `canonical_units_quarantined` also has
+  `unevaluated_sessions` and `unevaluated_units` evidence, which count their
+  sessions and them. The event tells that these sessions are partly or wholly
+  unscored, not each unit that is. The event is reported again only when a further
+  session has such units, when their number in all scans of the source reaches the
+  next power of two, or when sessions that are left out because the source has
+  more than 4,096 were written to since the last such scan, so that no scan
+  evaluated them. Growth from 17 to 18 units in a session already reported writes
+  no event; the next one comes at 32. Every scan that reads such units shows them
+  in its summary (`quarantined_unit_count`, `quarantined_units` and the
+  `evaluation_capacity_exceeded` warning), and `scan --once
+  --fail-on-source-errors` exits with status 3 each time. Session files are read
+  whole, so that is every scan. An OpenCode store is resumed ten minutes before
+  the last row read, so older rows are shown only by the scan that first read
+  them. A unit that is read again counts once towards the number in all scans,
+  which is an estimate when there are many, while the counts of the event are
+  those of its scan. In a source with very many such sessions only the first ones
+  are told apart, and only the number of units decides for the others. The health
+  event's `scanner_error_count`
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.

@@ -626,9 +626,9 @@ from every observation. A source within them is unchanged.
   evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
   action on one links its record by ordinal alone. Every scan of such a source
   takes longer by the reading that is not kept. That one may use the whole
-  allowance, or half of it in a source over 32 MiB. The same happens when the
-  text leaves no room to count the matches that local policy filtered: those
-  counts are kept and the long text is not. OpenCode windows always have the
+  allowance, or half of it in a source over 32 MiB. When it leaves no room to
+  count the matches that local policy filtered, it is kept and only those counts
+  are unavailable. OpenCode windows always have the
   whole allowance. One that is too dense without such text as well is read in
   smaller windows, again with it. Telltale Hooks does not read a journal this
   way.

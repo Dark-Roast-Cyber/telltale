@@ -3,7 +3,9 @@
 //! parser.
 
 use super::same_call::{SameCalls, argument_contributions};
-use crate::acquisition::{AcquisitionError, RecordReader, SessionMetadata, session_identity};
+use crate::acquisition::{
+    AcquisitionError, RecordReader, SessionMetadata, encoded_bound, session_identity,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,6 +207,13 @@ impl RecordReader for CodexReader<'_> {
         }
         self.calls.resolve(self.position, owner, &mut record);
         Ok(record)
+    }
+
+    /// Every item names the root session, which the start of a rollout tells.
+    fn outside(&self, value: &Value) -> usize {
+        let root = self.inherited_root_id.as_deref();
+        let root = root.filter(|_| codex_discriminator(value) == Some("item_completed"));
+        root.map_or(0, encoded_bound)
     }
 
     /// Only the end of a rollout tells which completed MCP items are the one

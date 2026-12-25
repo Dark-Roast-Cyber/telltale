@@ -296,6 +296,66 @@ fn process_source_inner(
     )
 }
 
+/// What one reading of a source selects of it.
+#[derive(Clone, Copy)]
+struct Attempt {
+    read: Option<SourceRead>,
+    /// The bytes of the last window that was too dense.
+    previous_window: Option<usize>,
+    /// A window that is too dense is first read in smaller parts, which show
+    /// everything. Only the smallest one, like a source read whole, shows less
+    /// instead of failing.
+    smallest: bool,
+    /// Long text of a tool that no table lists costs no other call its
+    /// evaluation: where the source has no room for it, nothing of that reading
+    /// is kept and the same selection is read without. A window that is too
+    /// dense all the same is read in smaller parts, again with it. Each call that
+    /// loses text so is a unit with replaced values, like any over a bound.
+    without_text: bool,
+}
+
+impl Attempt {
+    fn new(read: Option<SourceRead>) -> Self {
+        Self {
+            read,
+            previous_window: None,
+            smallest: false,
+            without_text: false,
+        }
+    }
+
+    /// Goes on to the next selection after one that was over capacity, of
+    /// `window` bytes where it is a window, or gives `false` after the last.
+    ///
+    /// Each step goes down in the order of [`Self::rank`]: from a reading with
+    /// long text to one without, from a window to a smaller one, or from there
+    /// to the smallest, and none goes back.
+    fn read_less(&mut self, holds_text: bool, window: Option<usize>) -> bool {
+        if holds_text && !self.without_text {
+            self.without_text = true;
+            return true;
+        }
+        let Some((read, bytes)) = self.read.zip(window).filter(|_| !self.smallest) else {
+            return false;
+        };
+        self.without_text = false;
+        if bytes > 1 && self.previous_window.is_none_or(|previous| bytes < previous) {
+            self.previous_window = Some(bytes);
+            self.read = Some(read.with_window_bytes(Some(bytes / 2)));
+        } else {
+            self.smallest = true;
+        }
+        true
+    }
+
+    /// Goes down with every step of [`Self::read_less`].
+    #[cfg(test)]
+    fn rank(&self) -> (usize, bool, bool) {
+        let window = self.previous_window.unwrap_or(usize::MAX);
+        (window, !self.smallest, !self.without_text)
+    }
+}
+
 /// Everything after `verified_source`, which is a seam for tests that change
 /// the filesystem between resolving a coordinate and reading it.
 #[allow(
@@ -312,24 +372,19 @@ fn process_verified(
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
-    let mut read = read;
-    let mut previous_window = None;
+    let mut attempt = Attempt::new(read);
     // The first read's progress, reported if a stop ends the attempts.
     let mut first_progress = None;
     // One allowance for every window this scan tries. A reading that is repeated
     // for the sake of long text costs the next one nothing.
     let mut transcript_order = TranscriptOrderBudget::default();
-    // A window that is too dense is first read in smaller parts, which show
-    // everything. Only the smallest one, like a source read whole, shows less
-    // instead of failing.
-    let mut smallest = false;
-    // Long text of a tool that no table lists costs no other call its
-    // evaluation: where the source has no room for it, nothing of that reading
-    // is kept and the same selection is read without. A window that is too dense
-    // all the same is read in smaller parts, again with it. Each call that loses text
-    // so is a unit with replaced values, like any over a bound.
-    let mut without_text = false;
     loop {
+        let Attempt {
+            read,
+            smallest,
+            without_text,
+            ..
+        } = attempt;
         let mut options = AcquisitionOptions::new(observed_at.clone());
         if without_text {
             options = options.without_unlisted_text();
@@ -364,7 +419,7 @@ fn process_verified(
                     .filter(|observation| observation.source().native_id().is_some()),
             )
         });
-        let holds_text = batch.observations.iter().any(holds_unlisted_text);
+        let holds_text = !without_text && batch.observations.iter().any(holds_unlisted_text);
         let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
         if let Some(control) = control {
             work = work.with_control(control.clone());
@@ -403,31 +458,19 @@ fn process_verified(
         }
         if over_capacity && holds_text {
             transcript_order = TranscriptOrderBudget::default();
-            without_text = true;
-            continue;
         }
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
-        // evaluate a smaller one. Every attempt must shrink the window, so
-        // this always ends.
-        if let Some((bounds, bytes)) = read.zip(window).filter(|&(_, bytes)| {
-            over_capacity
-                && !smallest
-                && bytes > 1
-                && previous_window.is_none_or(|previous| bytes < previous)
-        }) {
-            without_text = false;
-            previous_window = Some(bytes);
-            read = Some(bounds.with_window_bytes(Some(bytes / 2)));
-        } else if over_capacity && !smallest && read.is_some() && window.is_some() {
-            without_text = false;
-            smallest = true;
+        // evaluate a smaller one. Every attempt reads less than the one before,
+        // so this always ends.
+        if over_capacity && attempt.read_less(holds_text, window) {
+            continue;
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
         // size bound, so one row cannot stop a forensic drain. The same
         // selection is re-read and evaluated without them.
-        else if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
+        if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
             let mut batch =
                 acquire_resumable(resolved, reread, bounds).map_err(|error| SourceFailure {
                     stage: FailureStage::Acquisition,
@@ -930,10 +973,10 @@ fn finish_batch_with_work(
                 _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
             }
         });
-    // A comparison without room costs a source its counts. One that can be read
-    // with less long text is, and then has them.
-    let reads_less = work.fails_past_allowance() || !work.shows_what_it_scored();
-    if diagnostic_work.is_exhausted() && reads_less {
+    // Only the counts are lost with the comparison, so a finished reading of long
+    // text is kept without them.
+    let keeps = work.fails_past_allowance() || work.shows_what_it_scored();
+    if diagnostic_work.is_exhausted() && !keeps {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
     let policy_accounting = before.as_ref().map(|before| {

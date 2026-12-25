@@ -102,11 +102,11 @@
 - Changed, telemetry: the `canonical_values_bounded` scanner error, for calls
   that were evaluated with long values left out, is no longer written once per
   source for good. It now counts the sessions and units (`bounded_sessions` and
-  `bounded_units`), and is written again when a further session has such units or
-  when their number reaches the next power of two, also beside another scanner
-  error. Sources that had one are reported once more after the upgrade. As
-  before, it does not count as a scanner error for health and alerts. See
-  [scan summaries](docs/telemetry-output.md).
+  `bounded_units`), and is written again when a further session has such units
+  or when their number in all scans of the source reaches the next power of two,
+  also beside another scanner error. Sources that had one are reported once more
+  after the upgrade. As before, it does not count as a scanner error for health
+  and alerts. See [scan summaries](docs/telemetry-output.md).
 - Fixed, sources: a session, or one message of an OpenCode session, whose calls
   hold more than Telltale keeps of a source of that size is no longer left out.
   The longest values of its largest records are left out and reported, those of

@@ -237,15 +237,17 @@ fn the_first_reading_keeps_the_policy_comparison() {
     assert!(kept > 5 && dropped > 5, "{kept} {dropped}");
 }
 
-/// The same of a source that has its whole allowance for the first reading.
+/// Only the counts of the policy depend on the comparison: a finished reading
+/// without room for it is kept as it is, and its counts are unavailable.
 #[test]
-fn a_comparison_without_room_leads_to_the_second_reading() {
+fn a_comparison_without_room_costs_the_counts_alone() {
     const ALLOWANCE: usize = 256 * 1024 * 1024;
     let dir = tempdir().unwrap();
     let source = stored(dir.path(), &[call("s", 0, MCP, &long("needle"))]);
     let (rules, prior) = (rules(8), BaselineSnapshotStore::default());
     let (resolved, instance) = verified_source(&source).unwrap();
     let mut outcomes = Vec::new();
+    let mut results = Vec::new();
     let mut room = 1024;
     while room <= ALLOWANCE {
         let work = EvaluationWorkBudget::for_source(Default::default())
@@ -261,11 +263,17 @@ fn a_comparison_without_room_leads_to_the_second_reading() {
             Some(&DetailedEvaluationOptions::default()),
             &work,
         );
-        if let Ok(result) = &result {
-            assert!(matches!(result.policy_accounting, Some(Ok(_))), "{room}");
+        let mut counted = false;
+        if let Ok(mut result) = result {
+            counted = matches!(result.policy_accounting.take(), Some(Ok(_)));
+            results.push(kept(&result));
         }
-        outcomes.push(result.is_ok());
+        outcomes.push((!results.is_empty(), counted));
         room += room / 4;
     }
-    assert!(outcomes.is_sorted() && outcomes[outcomes.len() - 1] && !outcomes[0]);
+    assert!(outcomes.is_sorted());
+    outcomes.dedup();
+    assert_eq!(outcomes, [(false, false), (true, false), (true, true)]);
+    results.dedup();
+    assert_eq!(results.len(), 1);
 }

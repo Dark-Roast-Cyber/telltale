@@ -97,12 +97,16 @@ fn repeated_names_and_quotes_cost_no_later_call() {
         record
     });
     let four = growing(300);
-    let quoted = json!([four, four, four, four, "'".repeat(1_600)]);
-    let quotes = rollout(199, |id, _| {
-        json!({"type":"response_item","payload":{"type":"local_shell_call","call_id":id,
-            "status":"completed","action":{"type":"exec","command":quoted}}})
-    });
-    for (values, calls) in [(searches, 2_401), (quotes, 200)] {
+    let quotes = |quote: &str| {
+        let quoted = json!([four, four, four, four, quote.repeat(1_600)]);
+        let values = rollout(199, |id, _| {
+            json!({"type":"response_item","payload":{"type":"local_shell_call","call_id":id,
+                "status":"completed","action":{"type":"exec","command":quoted}}})
+        });
+        (values, 200)
+    };
+    let quotes = ["'", "\"", "\\"].map(quotes);
+    for (values, calls) in [(searches, 2_401)].into_iter().chain(quotes) {
         each(|source| {
             let batch = acquire(source, &values).unwrap();
             assert!(batch.quarantined.is_empty(), "{calls}");
@@ -114,4 +118,37 @@ fn repeated_names_and_quotes_cost_no_later_call() {
             assert_eq!(tool.name(), Some("local_shell"));
         });
     }
+}
+
+/// The root session that every completed item names is held with each, and is
+/// left out before any item is.
+#[test]
+fn a_long_session_id_costs_no_item() {
+    let script = "true; ".repeat(300) + "synthetic-command";
+    let mut head = meta();
+    head["payload"]["session_id"] = json!("s".repeat(4_000));
+    let mut values = vec![head];
+    values.extend((0..2_200).map(|index| {
+        let mut record = completed("AgentMessage", &format!("item-{index}"));
+        record["payload"]["item"]["content"] = json!([{"type": "Text", "text": "ok"}]);
+        record
+    }));
+    values.push(
+        json!({"type":"response_item","payload":{"type":"local_shell_call",
+        "call_id":"call-last","status":"completed",
+        "action":{"type":"exec","command":["bash","-lc",script]}}}),
+    );
+    each(|source| {
+        let batch = acquire(source, &values).unwrap();
+        assert!(batch.quarantined.is_empty(), "{}", batch.quarantined.len());
+        assert_eq!(batch.observations.len(), 2_201);
+        let last = batch.observations.last().unwrap();
+        let ObservationBody::Tool(tool) = last.body() else {
+            panic!("tool")
+        };
+        assert_eq!(
+            tool.operation().unwrap().commands(),
+            [format!("bash -lc {script}")]
+        );
+    });
 }

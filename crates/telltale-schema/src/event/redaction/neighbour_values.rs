@@ -51,7 +51,7 @@ const FIRST_UNREAD_DEPTH: usize = 2;
 /// a value: those they decode as a quote.
 const SPLIT_QUOTE_SLASHES: usize = (1 << FIRST_UNREAD_DEPTH) - 1;
 /// How far outside a text cut out of another the name of its value is sought.
-const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
+pub(super) const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
 /// The most read of a string that no quote closes.
 const MAX_OPEN_BYTES: usize = 4096;
 /// The longest text that can be a name.
@@ -192,6 +192,23 @@ fn marker_at(text: &str, at: usize) -> Option<usize> {
 
 fn blanks(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The ranges of `text` with the values that only a neighbour names, also where one
+/// is repeated, in order.
+pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
+    let tokens = Tokens::new(text);
+    let mut found = tokens.values(None);
+    let source = Neighbours::new(text);
+    if !source
+        .told
+        .get_or_init(|| Told::of(text, &found))
+        .values
+        .is_empty()
+    {
+        found.extend(tokens.values(Some(&source)));
+    }
+    beside_urls(text, found)
 }
 
 /// `end`, the finished text of every other step for a full transcript, with a marker

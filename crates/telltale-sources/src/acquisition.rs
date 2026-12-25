@@ -55,12 +55,12 @@ pub use accounting::{
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
-pub(crate) use records::RecordReader;
 #[cfg(any(test, feature = "opencode-sqlite"))]
 pub(crate) use records::RetainedBound;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
 use records::{AcquiredRecords, Reading, acquire_jsonl_records, acquire_native_records};
+pub(crate) use records::{RecordReader, encoded_bound};
 pub use transcript::{
     InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
     TranscriptOrderBudget, TranscriptPositions, TranscriptReadOptions, acquire_transcript,

@@ -2073,3 +2073,47 @@ fn scanner_errors(events: &[Value]) -> Vec<String> {
         })
         .collect()
 }
+
+/// A store that is read on from where the last scan stopped shows each value left
+/// out in one scan only. They add up over the scans, and a scan that reads a row
+/// again does not count it again.
+#[test]
+fn replaced_values_of_later_scans_add_up() {
+    let harness = Harness::new();
+    let writer = Connection::open(&harness.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let mut reported = Vec::new();
+    for call in 0..6_i64 {
+        message(
+            &writer,
+            &format!("msg_{call}"),
+            "ses",
+            call,
+            T0 + call * 700_000,
+            assistant(bash(
+                &format!("call_{call}"),
+                &"x".repeat(100_000),
+                serde_json::json!({"status": "completed", "content": [{"type": "text", "text": "ok"}]}),
+            )),
+        );
+        for again in [false, true] {
+            let written = harness.log.exists();
+            let before = if written {
+                scanner_errors(&harness.events()).len()
+            } else {
+                0
+            };
+            let summary = harness.successful();
+            let units = &summary["source_processing"]["bounded_value_unit_count"];
+            // The row before the new one is read again, as the last one of a store
+            // always is.
+            let shown = if call > 0 && !again { 2 } else { 1 };
+            assert_eq!(*units, shown, "{call} {again}");
+            if scanner_errors(&harness.events()).len() > before {
+                reported.push((call + 1, again));
+            }
+        }
+    }
+    assert_eq!(reported, [(1, false), (2, false), (4, false)]);
+}

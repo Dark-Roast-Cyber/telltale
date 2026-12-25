@@ -9,7 +9,8 @@ use std::ops::Range;
 use super::JsonValue;
 use super::value::{TOOL_RESULT_MAX_TEXT_BYTES, escaped_string_bytes, nfc};
 use crate::event::{
-    REDACTED_SECRET, floor_char_boundary, private_key_ranges, redact_multiline_full,
+    NAME_DISTANCE_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS, floor_char_boundary,
+    named_value_ranges, private_key_ranges, redact_multiline_full,
 };
 
 /// Texts that do not fit one end of a list passes over before it stops there.
@@ -20,6 +21,8 @@ const CUT_CONTEXT_BYTES: usize = 5_120;
 /// The same where it cannot read that much without leaving text out: both sides
 /// and the newline between them are one of its chunks.
 const MIN_CUT_CONTEXT_BYTES: usize = 2_000;
+/// How much of the end of a text is read for a name without a value.
+const NAME_CONTEXT_BYTES: usize = 512;
 /// Texts withheld from one end of a run before the rest of it is.
 const MAX_WITHHELD_IN_A_ROW: usize = 16;
 /// What the redactor may read for one result, per byte of its texts and besides.
@@ -37,6 +40,11 @@ pub(super) fn check_allowance(blocks: &[serde_json::Value]) -> usize {
         .saturating_mul(CHECKED_PER_BYTE)
         .saturating_add(CHECKED_BESIDE)
 }
+
+/// How often what is kept is read again after some of it was withheld.
+const MAX_ROUNDS: usize = 4;
+/// The part of a list read at once for the names of its values.
+const NAMED_BYTES: usize = 256 * 1024;
 
 /// The texts of a list's content blocks that hold any, by block index.
 pub(super) fn texts_of(blocks: &[serde_json::Value]) -> BTreeMap<usize, String> {
@@ -144,25 +152,42 @@ pub(super) fn beside_a_cut(
             kept[first..last].fill(false);
         }
     }
-    let mut runs = Vec::new();
-    let mut start = 0;
-    for part in kept.chunk_by(|one, next| one == next) {
-        if part[0] {
-            runs.push(start..start + part.len());
-        }
-        start += part.len();
-    }
-    // The longest first: they hold the most should the allowance not do for all.
-    runs.sort_by_key(|run| Reverse(places[run.end - 1].end - places[run.start].start));
     let cut = Cut {
         complete: &complete,
         places: &places,
     };
-    for run in runs {
-        let left = cut.unchanged(run.clone(), allowance);
-        let left = left.unwrap_or(run.end..run.end);
-        kept[run.start..left.start].fill(false);
-        kept[left.end..run.end].fill(false);
+    let named = cut.named(&kept);
+    let mut read = BTreeSet::new();
+    let mut joined = BTreeSet::new();
+    // What is withheld in one round can be the name of what is read next.
+    for round in 0.. {
+        let before = kept.clone();
+        if round == MAX_ROUNDS {
+            kept.fill(false);
+        }
+        cut.withhold_nameless(&named, &mut kept);
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for part in kept.chunk_by(|one, next| one == next) {
+            let run = start..start + part.len();
+            start = run.end;
+            if part[0] && !read.contains(&(run.start, run.end)) {
+                runs.push(run);
+            }
+        }
+        // The longest first: they hold the most should the allowance not do for all.
+        runs.sort_by_key(|run| Reverse(places[run.end - 1].end - places[run.start].start));
+        for run in runs {
+            let left = cut.unchanged(run.clone(), allowance);
+            let left = left.unwrap_or(run.end..run.end);
+            kept[run.start..left.start].fill(false);
+            kept[left.end..run.end].fill(false);
+            read.insert((left.start, left.end));
+        }
+        cut.withhold_misnamed(&mut joined, &mut kept, allowance);
+        if kept == before {
+            break;
+        }
     }
     let withheld = shown.iter().zip(&kept).zip(indexes);
     withheld
@@ -178,6 +203,166 @@ struct Cut<'a> {
 }
 
 impl Cut<'_> {
+    /// The values of the `kept` texts that only a neighbour names in the complete
+    /// list, by text. Of a list longer than one reading, a name is sought as far
+    /// as redaction seeks it, and strings of a list that starts before that are
+    /// taken to have a secret's name.
+    fn named(&self, kept: &[bool]) -> BTreeMap<usize, Vec<Range<usize>>> {
+        const UNKNOWN: &str = "\"password\": [";
+        let mut named = BTreeMap::new();
+        let mut start = 0;
+        while start < self.complete.len() {
+            let end = floor_char_boundary(self.complete, start + NAMED_BYTES);
+            let first = self.places.partition_point(|place| place.end <= start);
+            let last = self.places.partition_point(|place| place.start < end);
+            if kept[first..last].iter().any(|kept| *kept) {
+                let mut from = start.saturating_sub(NAME_DISTANCE_BYTES);
+                let text = self.places.partition_point(|place| place.end < from);
+                // From the start of a text, unless it is that long itself.
+                from = match self.places[text].start {
+                    at if from == 0 || at + NAME_DISTANCE_BYTES >= from => at.min(from),
+                    _ => floor_char_boundary(self.complete, from),
+                };
+                let to = floor_char_boundary(self.complete, end + NAME_DISTANCE_BYTES);
+                let before = if from == 0 { "" } else { UNKNOWN };
+                let text = format!("{before}{}", &self.complete[from..to]);
+                let found = named_value_ranges(&text).into_iter().filter_map(|value| {
+                    let value_start = (value.start + from).checked_sub(before.len())?;
+                    let value = value_start..value.end + from - before.len();
+                    (start..end).contains(&value.start).then_some(value)
+                });
+                split(&found.collect::<Vec<_>>(), self.places, &mut named);
+            }
+            start = end;
+        }
+        named.retain(|text, _| kept[*text]);
+        named
+    }
+
+    /// Withholds each text with a value of `named` that the kept texts, read alone,
+    /// do not name.
+    fn withhold_nameless(&self, named: &BTreeMap<usize, Vec<Range<usize>>>, kept: &mut [bool]) {
+        if !named.keys().any(|text| kept[*text]) {
+            return;
+        }
+        let mut alone = String::new();
+        let mut places = Vec::new();
+        let mut texts = Vec::new();
+        for text in (0..kept.len()).filter(|text| kept[*text]) {
+            if !texts.is_empty() {
+                alone.push('\n');
+            }
+            let start = alone.len();
+            alone.push_str(&self.complete[self.places[text].clone()]);
+            places.push(start..alone.len());
+            texts.push(text);
+        }
+        let mut found = BTreeMap::new();
+        split(&named_value_ranges(&alone), &places, &mut found);
+        for (at, text) in texts.into_iter().enumerate() {
+            let found = found.get(&at).map_or(&[][..], Vec::as_slice);
+            let is_found = |value: &Range<usize>| {
+                let holds =
+                    |found: &Range<usize>| found.start <= value.start && value.end <= found.end;
+                found.iter().any(holds)
+            };
+            if let Some(values) = named.get(&text)
+                && !values.iter().all(is_found)
+            {
+                kept[text] = false;
+            }
+        }
+    }
+
+    /// Withholds the texts at the start of a run of which redaction can show more
+    /// after the run before it, where that one ends in a name: with the texts between
+    /// them gone, the name can take another name for its value, which then hides
+    /// nothing. `joined` are the places that were read.
+    fn withhold_misnamed(
+        &self,
+        joined: &mut BTreeSet<(usize, usize)>,
+        kept: &mut [bool],
+        allowance: &mut usize,
+    ) {
+        let mut before: Option<Range<usize>> = None;
+        let mut start = 0;
+        while start < kept.len() {
+            let len = kept[start..].iter().take_while(|one| **one == kept[start]);
+            let mut run = start..start + len.count();
+            start = run.end;
+            if !kept[run.start] {
+                continue;
+            }
+            let mut least = 1;
+            while let Some(before) = &before
+                && !run.is_empty()
+                && joined.insert((before.end, run.start))
+                && self.names_next(before, allowance) != Some(false)
+                && self.changed_after(before, &run, allowance) != Some(false)
+            {
+                let end = run.end.min(run.start + least);
+                kept[run.start..end].fill(false);
+                run.start = end;
+                least *= 2;
+            }
+            if !run.is_empty() {
+                before = Some(run);
+            }
+        }
+    }
+
+    /// Whether what follows the end of `run` is taken for a secret's value. `None`
+    /// where `allowance` does not do.
+    fn names_next(&self, run: &Range<usize>, allowance: &mut usize) -> Option<bool> {
+        const VALUE: &str = "Synth.val-9x7Kq2";
+        let end = self.places[run.end - 1].end;
+        let start = self.places[run.start].start;
+        let start = start.max(end.saturating_sub(NAME_CONTEXT_BYTES));
+        let start = floor_char_boundary(self.complete, start);
+        let text = format!("{}\n{VALUE}", &self.complete[start..end]);
+        *allowance = allowance.checked_sub(text.len())?;
+        Some(!redact_multiline_full(&text).0.ends_with(VALUE))
+    }
+
+    /// Whether the redactor can show something of the start of a run right after the
+    /// end of the run `before` that it hides without that. `None` where `allowance` does not do.
+    fn changed_after(
+        &self,
+        before: &Range<usize>,
+        run: &Range<usize>,
+        allowance: &mut usize,
+    ) -> Option<bool> {
+        let before = self.places[before.start].start..self.places[before.end - 1].end;
+        let run = self.places[run.start].start..self.places[run.end - 1].end;
+        let from = before
+            .start
+            .max(before.end.saturating_sub(CUT_CONTEXT_BYTES));
+        let before = &self.complete[floor_char_boundary(self.complete, from)..before.end];
+        let to = floor_char_boundary(self.complete, run.end.min(run.start + CUT_CONTEXT_BYTES));
+        let joined = format!("{before}\n{}", &self.complete[run.start..to]);
+        let cut = before.len() + 1;
+        let (kept, beside) = read_beside_a_cut(allowance, |bytes| {
+            let from = floor_char_boundary(&joined, cut.saturating_sub(bytes));
+            let to = floor_char_boundary(&joined, joined.len().min(cut + bytes));
+            (&joined[cut..to], &joined[from..to])
+        })?;
+        if beside.ends_with(kept.trim_start()) {
+            return Some(false);
+        }
+        let same = kept.bytes().rev().zip(beside.bytes().rev());
+        let same = same.take_while(|(kept, beside)| kept == beside).count();
+        // Where nothing was hidden, nothing more can show. The part that is the
+        // same can start within a marker.
+        let marker = REPLACEMENT_MARKERS.iter().map(|marker| marker.len()).max();
+        let changed = kept.len() - same + marker.unwrap_or(0);
+        let changed = &kept[..floor_char_boundary(&kept, changed)];
+        Some(
+            REPLACEMENT_MARKERS
+                .iter()
+                .any(|marker| changed.contains(marker)),
+        )
+    }
+
     /// What is left of a run of kept texts without those that redaction reads
     /// otherwise beside the texts left out. `None` where nothing is, or where
     /// `allowance` ends before that is known.
@@ -196,9 +381,9 @@ impl Cut<'_> {
                 let before = &self.complete[start..self.places[text].start];
                 before.matches('\n').count() <= lines
             });
-            left.start += hidden.take(MAX_WITHHELD_IN_A_ROW + 1).count().max(least);
+            left.start += hidden.take(MAX_WITHHELD_IN_A_ROW).count().max(least);
             least *= 2;
-            if left.start - run.start > MAX_WITHHELD_IN_A_ROW || left.is_empty() {
+            if left.start - run.start >= MAX_WITHHELD_IN_A_ROW || left.is_empty() {
                 return None;
             }
         }
@@ -213,9 +398,9 @@ impl Cut<'_> {
             });
             left.end = left
                 .end
-                .saturating_sub(hidden.take(MAX_WITHHELD_IN_A_ROW + 1).count().max(least));
+                .saturating_sub(hidden.take(MAX_WITHHELD_IN_A_ROW).count().max(least));
             least *= 2;
-            if run.end - left.end > MAX_WITHHELD_IN_A_ROW || left.is_empty() {
+            if run.end - left.end >= MAX_WITHHELD_IN_A_ROW || left.is_empty() {
                 return None;
             }
         }
@@ -270,6 +455,26 @@ impl Cut<'_> {
         let same = same.take_while(|(kept, beside)| kept == beside).count();
         let changed = kept.as_bytes().get(same + 1..).unwrap_or_default();
         Some(Some(newlines(changed)))
+    }
+}
+
+/// The parts of `ranges`, which are in order, that are in each of `places`, by its
+/// index and from its start.
+fn split(
+    ranges: &[Range<usize>],
+    places: &[Range<usize>],
+    parts: &mut BTreeMap<usize, Vec<Range<usize>>>,
+) {
+    for range in ranges {
+        let first = places.partition_point(|place| place.end <= range.start);
+        let held = places.iter().enumerate().skip(first);
+        for (text, place) in held.take_while(|(_, place)| place.start < range.end) {
+            let part = range.start.max(place.start)..range.end.min(place.end);
+            if !part.is_empty() {
+                let part = part.start - place.start..part.end - place.start;
+                parts.entry(text).or_default().push(part);
+            }
+        }
     }
 }
 

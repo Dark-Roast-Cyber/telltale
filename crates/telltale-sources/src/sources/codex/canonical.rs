@@ -143,6 +143,16 @@ fn project_record(
     if record.auxiliary || record.mirrored {
         return Ok(());
     }
+    // Every item repeats the root session, so one without room goes without.
+    let without_root;
+    let mut record = record;
+    if observations.retention() == Retention::Small && record.root_session_id.is_some() {
+        without_root = CodexNativeRecord {
+            root_session_id: None,
+            ..record.clone()
+        };
+        record = &without_root;
+    }
     if let Some(code) = record.quarantine {
         return Err(mapping(
             code,

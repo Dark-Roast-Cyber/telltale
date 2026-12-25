@@ -46,6 +46,8 @@ pub(crate) struct Unevaluated {
     /// so they are not told apart.
     pub(crate) sessions_left_out: SessionsLeftOut,
     pub(crate) units: usize,
+    /// Which units those are.
+    pub(crate) seen: DistinctUnits,
     /// Whether the event stands for other quarantined units as well.
     pub(crate) others: bool,
 }
@@ -78,6 +80,9 @@ impl Unevaluated {
                     unevaluated.sessions.insert(unit.session_id.clone());
                 }
                 unevaluated.units += 1;
+                let sequence = unit.source_sequence;
+                let seen = &mut unevaluated.seen;
+                seen.insert(unit.session_id.as_deref(), &unit.native_id, sequence);
             } else {
                 unevaluated.others = true;
             }
@@ -92,8 +97,13 @@ impl Unevaluated {
             .iter()
             .map(|(_, unit)| (&unit.session_id, &unit.native_id, unit.source_sequence))
             .collect::<BTreeSet<_>>();
+        let mut seen = DistinctUnits::default();
+        for (session, native_id, sequence) in &units {
+            seen.insert(session.as_deref(), native_id, *sequence);
+        }
         (!units.is_empty()).then(|| Self {
             units: units.len(),
+            seen,
             sessions: units.into_iter().map(|(id, ..)| id.clone()).collect(),
             ..Self::default()
         })
@@ -140,6 +150,71 @@ impl Unevaluated {
         }
         quarantine
     }
+}
+
+/// How many units of one kind a source had over all scans, in little room: the lowest
+/// hashes of them. A unit that is read again, in the overlap of two windows or in a full scan,
+/// counts once. Up to [`Self::KEPT`] the count is exact, and above an estimate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DistinctUnits(BTreeSet<u64>);
+
+impl DistinctUnits {
+    const KEPT: usize = 64;
+
+    pub(crate) fn insert(&mut self, session: Option<&str>, native_id: &str, sequence: u64) {
+        let mut hasher = Sha256::new();
+        for part in [session, Some(native_id)] {
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(part.is_some())]);
+            hasher.update((part.unwrap_or_default().len() as u64).to_be_bytes());
+            hasher.update(part.unwrap_or_default());
+        }
+        hasher.update(sequence.to_be_bytes());
+        let digest = hasher.finalize();
+        self.keep(u64::from_be_bytes(std::array::from_fn(|at| digest[at])));
+    }
+
+    fn keep(&mut self, hash: u64) {
+        self.0.insert(hash);
+        if self.0.len() > Self::KEPT {
+            self.0.pop_last();
+        }
+    }
+
+    /// It never falls as units are added.
+    fn count(&self) -> u64 {
+        match self.0.last() {
+            // As many as leave so little room below the highest.
+            Some(highest) if self.0.len() == Self::KEPT => {
+                let others = (Self::KEPT as u128 - 1) << u64::BITS;
+                let count = others / (u128::from(*highest) + 1);
+                u64::try_from(count)
+                    .unwrap_or(u64::MAX)
+                    .max(Self::KEPT as u64)
+            }
+            _ => self.0.len() as u64,
+        }
+    }
+
+    fn written(&self) -> String {
+        self.0.iter().map(|hash| format!("{hash:016x}")).collect()
+    }
+
+    /// Those of `written` as well.
+    fn add_written(&mut self, written: &str) {
+        for hash in written.as_bytes().chunks(16) {
+            let hash = std::str::from_utf8(hash).ok();
+            if let Some(hash) = hash.and_then(|hash| u64::from_str_radix(hash, 16).ok()) {
+                self.keep(hash);
+            }
+        }
+    }
+}
+
+/// The first of the keys that start with `prefix`.
+fn key_from(seen: &BTreeSet<String>, prefix: &str) -> Option<String> {
+    let key = seen.range(prefix.to_owned()..).next();
+    key.filter(|key| key.starts_with(prefix)).cloned()
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -364,9 +439,61 @@ impl ScanState {
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
     }
 
-    /// Whether the units a source had no evaluation work left for are news: in a
-    /// session that had none so far, or in all as many as the next power of two.
-    /// A source that goes on growing is then reported again, but not each time.
+    /// The sessions of one notice that [`Self::units_are_news`] tells apart.
+    const MAX_REPORTED_SESSIONS: usize = 256;
+
+    /// Whether units that a scan reports in one event are news: in a session that had
+    /// none so far, or with those of the scans before as many as the next power of
+    /// two. A source that goes on growing is then reported again, but not each time.
+    /// Of very many sessions only the first are told apart, and for the others the
+    /// number of units decides.
+    ///
+    /// `notice` tells what is reported, and of which source. It may not contain a
+    /// count. The state holds one entry for its units and a limited number for its
+    /// sessions, however many scans there are.
+    pub(crate) fn units_are_news(
+        &mut self,
+        notice: &str,
+        sessions: &BTreeSet<Option<String>>,
+        units: &DistinctUnits,
+    ) -> bool {
+        let seen = &mut self.seen_detection_fingerprints;
+        let mut news = false;
+        let prefix = format!("telltale:reported_session_v1:{notice}:");
+        let known = seen.range(prefix.clone()..);
+        let mut known = known.take_while(|key| key.starts_with(&prefix)).count();
+        for session in sessions {
+            if known >= Self::MAX_REPORTED_SESSIONS {
+                break;
+            }
+            let mut hasher = Sha256::new();
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(session.is_some())]);
+            hasher.update(session.as_deref().unwrap_or_default());
+            if seen.insert(format!("{prefix}{}", hex::encode(hasher.finalize()))) {
+                known += 1;
+                news = true;
+            }
+        }
+        // One key, for the units of all scans.
+        let prefix = format!("telltale:reported_units_v1:{notice}:");
+        let known = key_from(seen, &prefix);
+        let mut before = DistinctUnits::default();
+        if let Some(known) = &known {
+            before.add_written(&known[prefix.len()..]);
+        }
+        let mut all = units.clone();
+        all.add_written(&before.written());
+        news |= known.is_none() || all.count().max(1).ilog2() > before.count().max(1).ilog2();
+        if all != before || known.is_none() {
+            known.inspect(|known| _ = seen.remove(known));
+            seen.insert(format!("{prefix}{}", all.written()));
+        }
+        news
+    }
+
+    /// Whether the units a source had no evaluation work left for, or that were
+    /// evaluated with values replaced, are news ([`Self::units_are_news`]).
     /// Sessions left out whole are news when no scan before has read all of them.
     /// Other units the event stands for are news once, as before.
     pub(crate) fn should_emit_unevaluated(
@@ -380,42 +507,18 @@ impl ScanState {
             .evidence
             .retain(|evidence| !Unevaluated::FIELDS.contains(&evidence.field.as_str()));
         let notice = detection_fingerprint(&uncounted, &source_fingerprint);
+        let mut news = self.units_are_news(&notice, &unevaluated.sessions, &unevaluated.seen);
         let seen = &mut self.seen_detection_fingerprints;
-        let mut news = false;
-        for session in &unevaluated.sessions {
-            let mut hasher = Sha256::new();
-            hasher.update(b"telltale:unevaluated_session\0");
-            hasher.update(&notice);
-            // One byte tells units without a session from an empty ID.
-            hasher.update([u8::from(session.is_some())]);
-            hasher.update(session.as_deref().unwrap_or_default());
-            news |= seen.insert(hex::encode(hasher.finalize()));
-        }
-        let key = |seen: &BTreeSet<String>, prefix: &str| {
-            let key = seen.range(prefix.to_owned()..).next();
-            key.filter(|key| key.starts_with(prefix)).cloned()
-        };
         if unevaluated.sessions_left_out.count() > 0 {
             // One key, for how far the source was read by the last such scan.
             let read = format!("telltale:unevaluated_sessions_read_v1:{notice}:");
-            let known = key(seen, &read);
+            let known = key_from(seen, &read);
             news |= known.as_ref().is_none_or(|known| {
                 let mark = &known[read.len()..];
                 unevaluated.sessions_left_out.has_unread_since(mark)
             });
             known.inspect(|known| _ = seen.remove(known));
             seen.insert(format!("{read}{}", unevaluated.sessions_left_out.mark()));
-        }
-        // One key, for the highest power reached: two digits keep them in order.
-        let units = format!("telltale:unevaluated_units_v1:{notice}:");
-        let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
-        let known = key(seen, &units);
-        if known.as_ref().is_none_or(|known| *known < reached) {
-            if let Some(known) = known {
-                seen.remove(&known);
-            }
-            seen.insert(reached);
-            news = true;
         }
         if unevaluated.others {
             news |= seen.insert(notice);

@@ -1,4 +1,4 @@
-use super::super::Unevaluated;
+use super::super::{DistinctUnits, Unevaluated};
 use super::*;
 
 #[test]
@@ -400,6 +400,7 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
             sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
             sessions_left_out: Default::default(),
             units,
+            seen: units_seen(units as u64),
             others,
         };
         let mut event = event.clone();
@@ -435,6 +436,87 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     assert!(!news(&mut fresh, &[Some("a")], 1, true));
 }
 
+/// The first `units` units of a source.
+fn units_seen(units: u64) -> DistinctUnits {
+    let mut seen = DistinctUnits::default();
+    for sequence in 0..units {
+        seen.insert(Some("a"), "", sequence);
+    }
+    seen
+}
+
+/// A unit counts once however often it is read, a count never falls, and it is not
+/// far from the right one.
+#[test]
+fn units_of_all_scans_are_counted_once_in_little_room() {
+    let mut all = DistinctUnits::default();
+    let mut before = 0;
+    for sequence in 0..20_000 {
+        for id in ["", "row"] {
+            all.insert(Some("a"), id, sequence);
+        }
+        // A window repeats rows of the one before.
+        all.insert(Some("a"), "row", sequence.saturating_sub(9));
+        let (count, units) = (all.count(), 2 * (sequence + 1));
+        assert!(count >= before);
+        if units < 64 {
+            assert_eq!(count, units);
+        } else {
+            assert!((units / 2..units * 2).contains(&count), "{count} {units}");
+        }
+        before = count;
+    }
+    let mut read = DistinctUnits::default();
+    read.add_written(&all.written());
+    assert_eq!(read, all);
+    assert_eq!(all.written().len(), 16 * 64);
+    // What is no count of ours is none.
+    read = DistinctUnits::default();
+    read.add_written("not a hash \u{e9} at all, but text");
+    assert_eq!(read.count(), 0);
+}
+
+/// Units that each scan reads once are news as those of one scan would be, and many
+/// sessions do not let the state grow.
+#[test]
+fn units_of_later_scans_add_up_and_sessions_are_limited() {
+    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    });
+    let news = |state: &mut ScanState, session: &str, sequences: std::ops::Range<u64>| {
+        let mut unevaluated = Unevaluated {
+            sessions: [Some(session.to_owned())].into(),
+            units: sequences.clone().count(),
+            ..Unevaluated::default()
+        };
+        for sequence in sequences {
+            unevaluated.seen.insert(Some(session), "", sequence);
+        }
+        let mut event = event.clone();
+        assert!(unevaluated.describe(&mut event));
+        state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated)
+    };
+    let mut state = ScanState::default();
+    // Each scan reads two units, one of them again.
+    let reported = (1..10).filter(|&scan| news(&mut state, "a", scan - 1..scan + 1));
+    assert_eq!(reported.collect::<Vec<_>>(), [1, 3, 7]);
+
+    let mut state = ScanState::default();
+    let mut reported = 0;
+    for session in 0..20_000 {
+        let session = format!("session-{session}");
+        reported += usize::from(news(&mut state, &session, 0..1));
+        assert!(!news(&mut state, &session, 0..1));
+    }
+    // One for each of the first sessions, and then for powers of two.
+    let limit = ScanState::MAX_REPORTED_SESSIONS;
+    assert!((limit + 6..limit + 9).contains(&reported), "{reported}");
+    assert_eq!(state.seen_detection_fingerprints.len(), limit + 1);
+}
+
 /// Sessions left out whole are news when some came after the last scan, or when
 /// the source is another one. A scan that saw the same is none.
 #[test]
@@ -461,6 +543,7 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
                 read: read.to_vec(),
             },
             units: 9,
+            seen: units_seen(9),
             others: false,
         };
         let mut event = event.clone();

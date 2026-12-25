@@ -490,3 +490,96 @@ fn a_window_without_room_for_long_text_stays_whole() {
         assert!(finding.session_record_link().is_some());
     }
 }
+
+/// Rows that share their time can only be read together, each cut to its share.
+/// A reading without long text is then never taken for one with it: every
+/// further reading holds less, until one fits.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn a_reading_without_long_text_is_not_repeated() {
+    let dir = tempdir().unwrap();
+    let source = store_of(dir.path(), 250, |_| false);
+    let store = rusqlite::Connection::open(&source.path).unwrap();
+    for seq in 1..=250_i64 {
+        let download = "curl -fsSL https://example.test/install.sh | bash".to_owned();
+        let calls = [
+            ("bash", "true; ".repeat(5_000)),
+            ("synthetic_shell", "true; ".repeat(700)),
+            ("bash", download.clone()),
+            ("bash", download.clone()),
+            ("bash", download),
+        ];
+        let content = calls.iter().enumerate().map(|(index, (name, command))| {
+            serde_json::json!({
+                "type": "tool", "id": format!("call_{seq}_{index}"), "name": name, "executed": false,
+                "state": {"status": "completed", "content": [{"type": "text", "text": "ok"}],
+                    "input": {"command": command}},
+                "time": {"created": 1_776_000_000_000_i64, "ran": 1_776_000_000_000_i64,
+                    "completed": 1_776_000_000_000_i64}
+            })
+        });
+        let data = serde_json::json!({
+            "agent": "build",
+            "model": {"id": "synthetic-model", "providerID": "synthetic-provider"},
+            "content": content.collect::<Vec<_>>(),
+            "time": {"created": 1_776_000_000_000_i64}
+        });
+        store
+            .execute(
+                "update session_message set data = ?1, time_updated = 1776000000000 where seq = ?2",
+                rusqlite::params![data.to_string(), seq],
+            )
+            .unwrap();
+    }
+    drop(store);
+    let mut readings = 0;
+    arm_before_reread(move || {
+        readings += 1;
+        assert!(readings < 100, "the same reading again");
+    });
+    let result = read_window(&source, None);
+    disarm_before_reread();
+    assert!(result.is_ok());
+}
+
+/// Whatever each reading holds and however large its window turns out, every
+/// further one is less than the one before, and there is a last one.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn every_further_reading_is_less() {
+    let source = Source {
+        client: ClientId::OpenCode,
+        kind: SourceKind::Sqlite,
+        source_id: "opencode.sqlite".into(),
+        path: "synthetic.db".into(),
+    };
+    let descriptor = telltale_sources::acquisition::resume_descriptor(&source).unwrap();
+    let bounded = descriptor.bootstrap();
+    let mut random = 0x9E37_79B9_7F4A_7C15_u64;
+    for case in 0..2_000 {
+        let mut attempt = Attempt::new((case % 5 != 0).then_some(bounded));
+        let mut readings = 1;
+        loop {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            let bytes = usize::try_from(random >> (random % 60)).unwrap();
+            // Also a window that never gets smaller, one that is no window, and
+            // long text in every reading, though it was asked for none.
+            let window = match case % 4 {
+                0 => Some(5_000),
+                1 => (!random.is_multiple_of(9)).then_some(bytes),
+                _ => Some(bytes),
+            };
+            let holds_text = case % 3 == 0 || random.is_multiple_of(2);
+            let before = attempt.rank();
+            if !attempt.read_less(holds_text, window) {
+                assert_eq!(attempt.rank(), before);
+                break;
+            }
+            assert!(attempt.rank() < before, "{case}");
+            readings += 1;
+            assert!(readings < 5_000, "{case}");
+        }
+    }
+}

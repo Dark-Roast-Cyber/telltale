@@ -129,6 +129,8 @@ fn grown(value: &Value) -> Vec<Value> {
                 json!("x".repeat(1_500)),
                 json!("\"\\\n".repeat(500)),
                 json!("'".repeat(1_500)),
+                json!("\"".repeat(1_500)),
+                json!("\\".repeat(1_500)),
                 json!("\u{1}".repeat(500)),
                 json!("\u{fb2c}".repeat(500)),
                 json!(format!("{text}{}", " a/b".repeat(300))),
@@ -142,7 +144,9 @@ fn grown(value: &Value) -> Vec<Value> {
             ]
         }
         Value::Array(items) if !items.is_empty() => {
-            vec![json!(items.iter().cycle().take(50).collect::<Vec<_>>())]
+            let quotes = ["'", "\"", "\\"].map(|quote| json!([quote.repeat(1_500)]));
+            let many = json!(items.iter().cycle().take(50).collect::<Vec<_>>());
+            quotes.into_iter().chain([many]).collect()
         }
         Value::Object(members) => {
             let mut members = members.clone();
