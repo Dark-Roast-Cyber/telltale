@@ -258,7 +258,7 @@ fn steps_at_one_place_are_not_searched_for_every_end() {
             let before = STEPS.get();
             let budget = &mut RetentionBudget::new();
             let links =
-                super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+                super::super::links_in_session(&modifier, &link, &index, usize::MAX, true, budget);
             assert!(links.unwrap().is_empty());
             STEPS.get() - before
         };
@@ -295,7 +295,8 @@ fn later_results_of_an_earlier_call_are_not_searched_for_every_end() {
         }
         let before = STEPS.get();
         let budget = &mut RetentionBudget::new();
-        let links = super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+        let links =
+            super::super::links_in_session(&modifier, &link, &index, usize::MAX, true, budget);
         assert!(links.unwrap().is_empty());
         STEPS.get() - before
     };
@@ -328,7 +329,7 @@ fn used_starts_are_not_searched_for_every_end() {
             let before = STEPS.get();
             let budget = &mut RetentionBudget::new();
             let links =
-                super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+                super::super::links_in_session(&modifier, &link, &index, usize::MAX, true, budget);
             assert_eq!(links.unwrap().len(), count);
             STEPS.get() - before
         };

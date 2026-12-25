@@ -536,6 +536,11 @@ impl SinkSet {
             .any(|entry| entry.persistence_role == PersistenceRole::CanonicalFirstWrite)
     }
 
+    /// Whether there is a sink, and each got a batch delivered with these failures.
+    pub(crate) fn all_received(&self, failures: &[SinkFailure]) -> bool {
+        failures.is_empty() && !self.is_empty()
+    }
+
     pub(crate) fn delivery_posture(&self) -> DeliveryPosture {
         if self.entries.is_empty() {
             DeliveryPosture::NoEnabledSinks

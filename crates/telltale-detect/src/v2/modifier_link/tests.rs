@@ -582,7 +582,8 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
             }
         }
         for most in [1, 2, usize::MAX] {
-            let links = super::links_in_session(&modifier, &link, &index, most, budget).unwrap();
+            let links =
+                super::links_in_session(&modifier, &link, &index, most, true, budget).unwrap();
             assert_eq!(links, expected[..expected.len().min(most)]);
         }
     }
@@ -664,7 +665,7 @@ fn a_download_links_once() {
     let observations = observations.iter().collect::<Vec<_>>();
     let budget = &mut RetentionBudget::new();
     let mut runs =
-        |most| super::super::actions::download_runs(&observations, most, budget).unwrap();
+        |most| super::super::actions::download_runs(&observations, most, true, budget).unwrap();
     assert_eq!(runs(usize::MAX), [[0, 1], [3, 4]]);
     assert_eq!(runs(1), [[0, 1]]);
 }

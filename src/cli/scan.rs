@@ -35,7 +35,7 @@ use crate::state::{
 };
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
-use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
+use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting, SessionScoring};
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
@@ -102,6 +102,7 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) tokenization: Option<&'a crate::settings::TokenizationRequest>,
     /// Event 3 severity bands from the validated settings.
     pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    pub(crate) session_scoring: SessionScoring,
 }
 
 /// How much of the JSON scan summary a scan prints to stdout.
@@ -242,7 +243,10 @@ pub(super) fn validate_scan_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
     let resolution = execution.rules.resolve()?;
-    let plan = cached_rule_plan(&resolution.rule_set.compatibility_export())?;
+    let plan = cached_rule_plan(
+        &resolution.rule_set.compatibility_export(),
+        execution.session_scoring,
+    )?;
     if let Some(request) = execution.tokenization {
         cached_tokenization(&plan, request)?;
     }
@@ -298,6 +302,7 @@ fn cached_tokenization(
 /// would build. Two entries cover the active rules and their pre-policy peer.
 fn cached_rule_plan(
     export: &telltale_rules::RuleV1CompatibilityExport,
+    scoring: SessionScoring,
 ) -> Result<
     std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
     telltale_detect::v2::RuleCompileError,
@@ -307,14 +312,15 @@ fn cached_rule_plan(
         std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
     );
     static PLANS: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
-    let key = format!("{export:?}");
+    let key = format!("{scoring:?} {export:?}");
     let mut plans = PLANS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, plan)) = plans.iter().find(|(cached, _)| *cached == key) {
         return Ok(plan.clone());
     }
-    let plan = std::sync::Arc::new(telltale_detect::v2::compile_rule_v1(export)?);
+    let plan = telltale_detect::v2::compile_rule_v1(export)?.with_session_scoring(scoring);
+    let plan = std::sync::Arc::new(plan);
     if plans.len() == 2 {
         plans.remove(0);
     }
@@ -474,6 +480,25 @@ fn run_scan_with_recorder(
         StateSavePolicy::Always => None,
         StateSavePolicy::OnChange => Some(StateChangeProbe::capture(&state)),
     };
+    // Every delivery that was given up shows here, whoever gave it up and whether
+    // or not that scan went on to save its state. So does an outbox that is gone.
+    let mut held_back_is_new = false;
+    if let Some(outbox) = config.execution.sinks.durable_outbox_path()
+        && !config.history
+    {
+        let given_up = crate::sink::outbox::given_up(outbox);
+        // One that is only in use lost nothing. Watch tries again, and nothing is
+        // written yet.
+        match given_up {
+            Err(error)
+                if save_policy == StateSavePolicy::OnChange
+                    && crate::file_lock::is_lock_busy(&*error) =>
+            {
+                return Err(error);
+            }
+            given_up => held_back_is_new = state.forget_what_was_given_up(given_up),
+        }
+    }
     let install_inventory_interval_seconds = config.execution.install_inventory_interval_seconds;
     let observed_at_unix_ms = unix_ms_now();
     let mut install_inventory_event = None;
@@ -492,12 +517,18 @@ fn run_scan_with_recorder(
         );
         install_inventory_event = Some((snapshot_to_event(&snapshot)?, snapshot));
     }
-    let rules = cached_rule_plan(&rule_set.compatibility_export())?;
+    let rules = cached_rule_plan(
+        &rule_set.compatibility_export(),
+        config.execution.session_scoring,
+    )?;
     let basis = ScanBasis::new(&rules, &allowlist);
     let pre_policy_rules = policy_active.then(|| {
         let compiled = content.compile(None)?;
-        cached_rule_plan(&compiled.compatibility_export())
-            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+        cached_rule_plan(
+            &compiled.compatibility_export(),
+            config.execution.session_scoring,
+        )
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
     });
     let tokenization = config
         .execution
@@ -834,6 +865,8 @@ fn run_scan_with_recorder(
         matches: detection_matches,
         unevaluated: unevaluated_units,
     };
+    // A sink may not get what is reported here.
+    let reported_before = state.reported_entries();
     let selected = select_source_events(
         &mut state,
         &mut source_fingerprints,
@@ -1016,9 +1049,13 @@ fn run_scan_with_recorder(
                 .execution
                 .sinks
                 .deliver_remote_best_effort(&emitted_events)?;
-            if let Some(prepared_state) = prepared_state {
+            if let Some(mut prepared_state) = prepared_state {
                 recorder.enter(ScanPhase::StateSave);
                 verify_lock()?;
+                if !config.execution.sinks.all_received(&sink_failures) {
+                    state.forget_reported_since(reported_before);
+                    prepared_state = state.prepare_atomic_save(config.execution.state_path)?;
+                }
                 prepared_state.install_replace(config.execution.state_path)?;
                 recorder.enter(ScanPhase::RemoteDelivery);
             }
@@ -1189,6 +1226,8 @@ fn run_scan_with_recorder(
         source_failures,
         reads,
         basis,
+        // A dry run saves nothing, so it would find the same each time.
+        held_back_is_new: held_back_is_new && !config.execution.dry_run,
         last_health_unix_ms: if health_emitted {
             Some(observed_at_unix_ms)
         } else {
@@ -2412,7 +2451,7 @@ impl ScanBasis {
     /// As a scan that began now would have it.
     fn now(execution: ScanExecutionConfig<'_>) -> Result<Self, Box<dyn std::error::Error>> {
         let rules = execution.rules.resolve()?.rule_set;
-        let rules = cached_rule_plan(&rules.compatibility_export())?;
+        let rules = cached_rule_plan(&rules.compatibility_export(), execution.session_scoring)?;
         Ok(Self::new(
             &rules,
             &load_allowlist(execution.allowlist_path)?,
@@ -2432,6 +2471,9 @@ fn canonical_path(path: &Path) -> PathBuf {
 struct ScanRunResult {
     reads: Vec<ReadSource>,
     basis: ScanBasis,
+    /// Whether what earlier scans held back is news again, so that all that was
+    /// not read has to be.
+    held_back_is_new: bool,
     full_scan_discovery: Option<(Vec<Source>, SourceDiscoveryAccounting)>,
     source_failures: Vec<String>,
     /// This scan's time when it emitted health, else the recorded heartbeat
