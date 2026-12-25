@@ -238,10 +238,28 @@ fn validate(
         args.push("--config-dir".into());
         args.push(root.as_os_str().to_owned());
     }
+    if folder == "settings.d" {
+        check_hooks(cli, &args[2..])?;
+    }
     cli.run(args, &Cancel::default())
         .map_err(describe)?
         .text()
         .map(drop)
+}
+
+/// `config validate` reads the `hooks:` settings but does not check them
+/// against each other, and hooks that enforce deny every call while their
+/// settings are invalid. `hooks check` ends with status 1 for such settings; a
+/// `telltale` without hooks ends with another.
+fn check_hooks(cli: &Cli, roots: &[std::ffi::OsString]) -> Result<(), String> {
+    let args = ["hooks".into(), "check".into()]
+        .into_iter()
+        .chain(roots.iter().cloned());
+    let output = cli.run(args, &Cancel::default()).map_err(describe)?;
+    if output.code == Some(1) {
+        return output.text().map(drop);
+    }
+    Ok(())
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {
@@ -368,6 +386,28 @@ mod tests {
         assert_eq!(read(&path).unwrap(), "version: 1\n");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_that_only_the_hooks_refuse_are_not_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        let program = root.path().join("program");
+        let save_with = |hooks_status: u8| {
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = hooks ] && {{ echo 'config: no' >&2; exit {hooks_status}; }}\nexit 0\n"
+            );
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            let (cli, text) = (Cli::new(&program), Some("version: 1\n"));
+            save(&cli, &environment, "settings.d", "a.yaml", text)
+        };
+        assert_eq!(save_with(1), Err("config: no".into()));
+        assert!(!environment.user_config.join("settings.d/a.yaml").exists());
+        // Status 2: this telltale has no hooks.
+        assert_eq!(save_with(2), Ok(()));
     }
 
     #[test]
