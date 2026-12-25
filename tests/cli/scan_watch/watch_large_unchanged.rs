@@ -114,9 +114,14 @@ fn a_tool_result_written_beside_a_large_session_reads_it_again() {
     fs::create_dir_all(&results).unwrap();
     fs::write(results.join("toolu_1.txt"), "synthetic").unwrap();
     until_read(&mut watched);
-    // That was all.
+    // That was all: the next scan finds it unchanged. A path that is written in
+    // another way than that of the session makes no difference.
     watched.write("other/new.jsonl", "new");
-    assert!(!watched.settle().iter().any(reads_large));
+    let scans = watched.scans_until(&["new", "old-a", "old-b"]);
+    let last = scans.last().unwrap();
+    assert!(!scans.iter().any(reads_large));
+    assert_eq!(count(last, "waiting_large_source_count"), 0);
+    assert_eq!(count(last, "unchanged_source_count"), 4);
 }
 
 /// A large session that comes due while another process holds the state is read
@@ -127,8 +132,8 @@ fn a_large_session_that_comes_due_waits_for_another_process() {
     let state = watched.temp.path().join("state.json");
     append(&watched, &attack_from("one"));
     until_read(&mut watched);
-    append(&watched, &attack_from("two"));
     let lock = hold(&state);
+    append(&watched, &attack_from("two"));
     until_busy(&mut watched, 1);
     thread::sleep(Duration::from_secs(4));
     assert_eq!(watched.reported(), ["big"]);
@@ -139,8 +144,8 @@ fn a_large_session_that_comes_due_waits_for_another_process() {
 
     #[cfg(unix)]
     {
-        append(&watched, &attack_from("three"));
         let _lock = hold(&state);
+        append(&watched, &attack_from("three"));
         until_busy(&mut watched, 2);
         let watch = &mut watched.watch.child;
         // SAFETY: the child was not waited for, so its ID is its own.
@@ -171,20 +176,20 @@ fn heartbeats_read_a_large_session_once() {
         assert_eq!(count(&scan, "unchanged_source_count"), 1);
     }
     assert!(health(&watched) > before);
-    append(&watched, HARMLESS);
+    // One that was read in part waits for at least a minute, however fast it was read.
+    append(&watched, "{no json\n");
     until_read(&mut watched);
-    // It waits four times as long as the read before took, which can be too short
-    // for a heartbeat.
-    let waits = |scan: &Value| count(scan, "waiting_large_source_count") == 1;
-    let heartbeat_meanwhile = (0..10).any(|attempt| {
-        append(&watched, &attack_from(&format!("n{attempt}")));
-        let (waited, _) = until_read(&mut watched);
-        let reported = watched.reported();
-        let found = reported.iter().filter(|session| *session == "big");
-        assert_eq!(found.count(), attempt + 1);
-        waited.iter().any(waits)
-    });
-    assert!(heartbeat_meanwhile);
+    let before = health(&watched);
+    for _ in 0..3 {
+        let scan = watched.watch.next_summary(LONG);
+        assert!(!reads_large(&scan));
+        assert_eq!(count(&scan, "waiting_large_source_count"), 1);
+    }
+    assert!(health(&watched) > before);
+    // What is written then is read sooner.
+    append(&watched, &attack_from("one"));
+    until_read(&mut watched);
+    assert!(watched.reported().contains(&"big".to_owned()));
 }
 
 /// Rules that change while a large session waits are applied to it when it is read,
@@ -209,9 +214,12 @@ fn rules_that_change_while_a_large_session_waits_reach_every_session() {
     append(&watched, &said("big"));
     until_read(&mut watched);
     assert_eq!(watched.reported(), Vec::<String>::new());
+    // Held, so that it waits until the rules are written.
+    let lock = hold(&watched.temp.path().join("state.json"));
     append(&watched, HARMLESS);
     let rules = watched.temp.path().join("rule.yaml");
     fs::write(rules, rule("synthetic-needle")).unwrap();
+    drop(lock);
     let scans = watched.scans_until(&["big", "old-a", "old-b", "quiet"]);
     assert_eq!(scans.iter().filter(|scan| reads_large(scan)).count(), 1);
     assert_eq!(watched.settle(), Vec::<Value>::new());

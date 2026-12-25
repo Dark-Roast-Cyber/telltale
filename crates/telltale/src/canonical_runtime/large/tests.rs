@@ -184,6 +184,10 @@ fn same_reports(
 fn every_recorded_format_reads_the_same() {
     let cases =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/upstream_formats/cases");
+    if !cases.is_dir() {
+        // Repository fixtures are absent from the published crate.
+        return;
+    }
     let mut read = 0;
     for (client, source_id) in IDENTITIES {
         for case in std::fs::read_dir(cases.join(client.as_str())).unwrap() {

@@ -257,11 +257,62 @@ fn a_replaced_large_source_has_changed_whatever_its_size_and_time() {
         assert_eq!(sources.admit(&large, ended), Admission::Waits, "{case}");
         assert_queued_at(&mut sources, &large, ended + 4 * SECOND);
     }
-    // A change right after this one could leave the same time.
-    set_modified(&large.path, SystemTime::now());
+}
+
+/// A session is mostly read right after it was written. It is not read once more for
+/// that: where a change right after could leave the same time, the read waits for as
+/// long as the file system counts in one step.
+#[test]
+fn a_large_source_written_just_before_it_is_read_is_read_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let large = session(root.join("large.jsonl"));
+    let seconds = |time: SystemTime| time.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let whole = |time| SystemTime::UNIX_EPOCH + SECOND * seconds(time).as_secs() as u32;
+    // The second is of a file system that counts in seconds, the last by another clock.
+    let now = SystemTime::now;
+    for (time, step) in [
+        (now(), Duration::from_millis(50)),
+        (whole(now()), 2 * SECOND),
+        (now() + 3_600 * SECOND, Duration::ZERO),
+    ] {
+        set_modified(&large.path, time);
+        let mut sources = LargeSources::of_sizes(0, u64::MAX);
+        let ended = read(&mut sources, &large, Instant::now(), SECOND, true);
+        assert!(step.is_zero() || now() >= time + step, "{time:?}");
+        assert_eq!(
+            sources.admit(&large, ended),
+            Admission::Unchanged,
+            "{time:?}"
+        );
+    }
+}
+
+/// A session can be found by another path than the one it has: through a link, and
+/// on Windows always. A tool result saved beside it changes it once.
+#[test]
+fn a_large_source_found_by_another_path_is_read_once_for_a_tool_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    let results = root.join("large/tool-results");
+    std::fs::create_dir_all(&results).unwrap();
+    #[cfg(unix)]
+    let found = {
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let found = root.clone();
+    let large = session(found.join("large.jsonl"));
+    assert_ne!(large.path, large.path.canonicalize().unwrap());
     let mut sources = LargeSources::of_sizes(0, u64::MAX);
     let ended = read(&mut sources, &large, Instant::now(), SECOND, true);
+    assert_eq!(sources.admit(&large, ended), Admission::Unchanged);
+    std::fs::write(results.join("toolu_1.txt"), "synthetic").unwrap();
     assert_eq!(sources.admit(&large, ended), Admission::Waits);
+    let ended = read(&mut sources, &large, ended + 4 * SECOND, SECOND, true);
+    assert_eq!(sources.admit(&large, ended), Admission::Unchanged);
 }
 
 /// Rules are read again for each scan. New ones evaluate a source again.

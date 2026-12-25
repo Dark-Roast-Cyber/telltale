@@ -235,7 +235,7 @@ fn a_large_session_is_read_after_the_others_are_saved() {
 
 /// `watch` scans a large session at once when it first sees it, and again only
 /// after a wait, without another change of it. Other scans leave it out until then,
-/// and once nothing is new in it.
+/// and once nothing is new in it, however short before it was written.
 #[test]
 fn watch_reads_a_large_session_again_after_a_wait() {
     use std::io::Write;
@@ -281,21 +281,28 @@ fn watch_reads_a_large_session_again_after_a_wait() {
     assert!(!before.iter().any(waited), "{before:?}");
     assert_eq!(detections(), 1);
 
-    let mut file = fs::File::options().append(true).open(&path).unwrap();
+    let append = |line: &str| {
+        let mut file = fs::File::options().append(true).open(&path).unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
     let next = ATTACK.replace("i.sh", "other.sh").replace("u1", "u2");
-    writeln!(file, "{next}").unwrap();
-    drop(file);
-    small("second");
-    let (before, waiting) = until(&waited);
-    assert!(!before.iter().any(reads_large), "{before:?}");
+    let mut found = 1;
+    // Its wait is four times as long as it took to read, which can be too short for
+    // the other session to be scanned meanwhile.
+    let waiting = (0..10).find_map(|attempt| {
+        append(&next.replace("other", &format!("other{attempt}")));
+        small(&format!("second{attempt}"));
+        let (before, _) = until(&reads_large);
+        found += 1;
+        assert_eq!(detections(), found);
+        before.into_iter().find(waited)
+    });
+    let waiting = waiting.expect("no scan while the large session waited");
     assert_eq!(count(&waiting, "waiting_large_source_count"), Some(1));
     assert_eq!(
         waiting["source_processing"]["selected_source_coverage"],
         "partial"
     );
-    assert_eq!(detections(), 1);
-    until(&reads_large);
-    assert_eq!(detections(), 2);
 
     // Nothing is new in it, so no other scan reads or awaits it.
     small("third");
@@ -308,17 +315,15 @@ fn watch_reads_a_large_session_again_after_a_wait() {
     assert!(!scans.iter().any(|s| reads_large(s) || waited(s)));
 
     // A line that can never be read delays nothing that is written after it.
-    for (line, found) in [
-        (&next[..next.len() / 2], 2),
-        (next.as_str(), 3),
-        (next.as_str(), 4),
+    for (line, more) in [
+        (&next[..next.len() / 2], 0),
+        (next.as_str(), 1),
+        (next.as_str(), 2),
     ] {
-        let mut file = fs::File::options().append(true).open(&path).unwrap();
-        writeln!(file, "{}", line.replace("other", &format!("new{found}"))).unwrap();
-        drop(file);
+        append(&line.replace("other", &format!("new{more}")));
         let (_, partial) = until(&reads_large);
         assert_eq!(count(&partial, "quarantined_unit_count"), Some(1));
-        assert_eq!(detections(), found);
+        assert_eq!(detections(), found + more);
     }
     watch.child.kill().unwrap();
     watch.child.wait().unwrap();

@@ -86,14 +86,22 @@ impl Stamp {
         }
     }
 
-    /// Whether no change right after it could leave the same one: a file system
-    /// may count time in seconds.
-    fn is_settled(&self) -> bool {
-        self.along.is_some()
-            && self.modified.is_none_or(|modified| {
-                let age = SystemTime::now().duration_since(modified);
-                age.is_ok_and(|age| age > Duration::from_secs(2))
-            })
+    /// How long until no change could leave the same one, zero once none can. A
+    /// file system counts time in steps: in seconds if that is all it tells, and
+    /// else in those of the clock, of up to 16 milliseconds.
+    fn unsettled(&self) -> Duration {
+        let Some(modified) = self.modified else {
+            return Duration::ZERO;
+        };
+        let since = modified.duration_since(SystemTime::UNIX_EPOCH);
+        let step = if since.map_or(0, |since| since.subsec_nanos()) == 0 {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(50)
+        };
+        // One of a later time was set by hand or another clock, and is as far away.
+        let age = SystemTime::now().duration_since(modified);
+        step.saturating_sub(age.unwrap_or_else(|ahead| ahead.duration()))
     }
 }
 
@@ -277,9 +285,20 @@ impl LargeSources {
     }
 
     /// The stamp of a source about to be read, or `None` if a change right after
-    /// it could leave the same one.
+    /// it could leave the same one. A session is mostly read right after it was
+    /// written, and would be read once more for want of a stamp, so this waits
+    /// until it is settled. One that is written meanwhile is read again anyway.
     pub(in crate::cli::scan) fn before_read(&self, source: &Source) -> Option<Stamp> {
-        Some(Stamp::at(&source.path, source.client, self.most)).filter(Stamp::is_settled)
+        // By the path it is compared by: that of the files read along follows it.
+        let path = canonical(&source.path);
+        let stamp = || Stamp::at(&path, source.client, self.most);
+        let mut before = stamp();
+        let unsettled = before.unsettled();
+        if !unsettled.is_zero() {
+            std::thread::sleep(unsettled);
+            before = stamp();
+        }
+        Some(before).filter(|stamp| stamp.along.is_some() && stamp.unsettled().is_zero())
     }
 
     /// Notes a read of the source, which `stamp` describes as it was before.

@@ -47,10 +47,10 @@ pub(super) fn run_parts(
             report.source_processing.waiting_large_source_count += large.len() - at;
             break;
         }
-        let began = Instant::now();
         let stamp = config
             .large_sources
             .and_then(|large| large.borrow().before_read(source));
+        let began = Instant::now();
         let targets = ScanTargets::Targeted {
             sources: vec![source.clone()],
             discovery: report.source_discovery.clone(),
