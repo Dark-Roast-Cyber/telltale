@@ -89,10 +89,11 @@ fn checked(result: Result<Checked, String>) -> Report {
     }
 }
 
+/// `telltale rules test` reads every file as a Codex session.
 pub fn test_file(tx: &mut Tx) {
     let options = FileDialogOptions {
-        title: "Test the rules on a session file".into(),
-        filters: vec![("Session files".into(), vec!["jsonl".into()])],
+        title: "Test the rules on a Codex session".into(),
+        filters: vec![("Codex sessions".into(), vec!["jsonl".into()])],
         ..FileDialogOptions::default()
     };
     tx.open_file(options, |app: &mut App, answer, tx| match answer {

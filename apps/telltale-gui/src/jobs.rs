@@ -102,6 +102,11 @@ impl<T> Load<T> {
         }
     }
 
+    /// The value, unless the last answer was an error and it may be outdated.
+    pub fn current(&self) -> Option<&T> {
+        self.value.as_ref().filter(|_| self.error.is_none())
+    }
+
     pub fn is_loading(&self) -> bool {
         self.pending
     }
@@ -128,7 +133,9 @@ mod tests {
         let ticket = load.begin();
         load.finish(ticket, Ok(1));
         let ticket = load.begin();
+        assert_eq!(load.current(), Some(&1));
         load.finish(ticket, Err("offline".into()));
+        assert_eq!(load.current(), None);
         assert_eq!(
             (load.value, load.error.as_deref()),
             (Some(1), Some("offline"))

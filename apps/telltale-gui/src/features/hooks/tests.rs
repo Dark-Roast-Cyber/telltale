@@ -16,6 +16,7 @@ fn program(root: &Path) -> String {
     let script = format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> '{root}/calls'
+grep -qsxF "$*" '{root}/broken' && {{ echo 'it broke' >&2; exit 1; }}
 case "$*" in
   "hooks status --json") echo '{STATUS}' ;;
   "hooks harnesses") echo 'claude-code   Claude Code' ;;
@@ -70,6 +71,56 @@ fn enforcing_is_saved_only_after_a_yes() {
     assert_eq!(page.value(MODE).and_then(Value::as_str), Some("enforce"));
     // The hook's own check ran on the staged copy, before the file changed.
     assert!(calls(root.path()).contains("hooks check --config-dir"));
+}
+
+/// Reads everything again while the commands in `broken` fail.
+fn reread(runtime: &mut rune::Runtime<App>, root: &Path, broken: &str) {
+    std::fs::write(root.join("broken"), broken).unwrap();
+    runtime.update(|app, tx| app.refresh(tx));
+    testing::settle(runtime, |app| {
+        let page = app.page::<Page>();
+        !page.status.is_loading() && !page.settings.is_loading() && !page.grants.is_loading()
+    });
+    // Past the fade of what left the page.
+    for step in 1..=10 {
+        runtime.frame(1.0 + f64::from(step) * 0.2);
+    }
+}
+
+#[test]
+fn a_failed_refresh_takes_back_what_the_page_said_and_offered() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.frame(0.5);
+    assert!(runtime.find(SELF_PROTECTION).is_some() && runtime.find("hooks-retry").is_none());
+
+    reread(&mut runtime, root.path(), "config show\n");
+    assert!(runtime.state.page::<Page>().value(MODE).is_none());
+    assert!(runtime.find("hooks-retry").is_some());
+    assert!(runtime.find(SELF_PROTECTION).is_none() && runtime.find("revoke-g-1").is_none());
+    assert!(runtime.find("mode-enforce").is_none());
+
+    reread(&mut runtime, root.path(), "hooks status --json\n");
+    assert!(runtime.find("retry").is_some() && runtime.find("mode-enforce").is_none());
+
+    reread(&mut runtime, root.path(), "");
+    for key in [SELF_PROTECTION, "revoke-g-1", "mode-enforce"] {
+        assert!(runtime.find(key).is_some(), "{key} is back");
+    }
+}
+
+#[test]
+fn the_mode_claims_nothing_without_working_hooks() {
+    let status = |json: &str| serde_json::from_str::<Status>(json).unwrap();
+    assert!(effect(&status(STATUS), Some(true)).contains("stopped"));
+    for state in ["absent", "altered", "unavailable"] {
+        let without = status(&STATUS.replace("present", state));
+        for enforce in [true, false] {
+            assert!(effect(&without, Some(enforce)).starts_with("Takes effect once"));
+        }
+    }
+    let invalid = status(&STATUS.replace(r#""valid":true"#, r#""valid":false"#));
+    assert_eq!(effect(&invalid, Some(true)), "");
 }
 
 #[test]

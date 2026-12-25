@@ -208,7 +208,7 @@ fn listed(app: &App) -> Option<Vec<Agent>> {
     let mut agents = agents(
         page.inventory.value.as_ref()?,
         sessions.unwrap_or(&none),
-        page.hooks.value.as_ref(),
+        page.hooks.current(),
     );
     // Newest first, so the first finding of a client is its last.
     let mut last: BTreeMap<&str, OffsetDateTime> = BTreeMap::new();

@@ -3,6 +3,8 @@
 //! copies, saves where the user says, and shows the folder. It never edits a
 //! harness file.
 
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
@@ -112,13 +114,12 @@ fn save(app: &mut App, tx: &mut Tx) {
         return;
     };
     let own_file = harness::guide(&setup.harness).is_some_and(|guide| guide.own_file);
-    // A file with other settings in it is to be merged with, not replaced.
-    let keep = printed
-        .target
-        .as_ref()
-        .filter(|target| target.exists && !own_file)
-        .map(|target| target.path.clone());
-    let place = printed.target.as_ref().filter(|_| keep.is_none());
+    // A file with other settings in it is to be merged with, not replaced,
+    // also when the agent makes it while this dialog is open.
+    let shared = printed.target.as_ref().filter(|_| !own_file);
+    let shared = shared.map(|target| target.path.clone());
+    let place = printed.target.as_ref();
+    let place = place.filter(|target| own_file || !target.exists);
     let options = FileDialogOptions {
         title: "Save hooks".into(),
         // Only a folder that is there: `reveal` is then the file or its folder.
@@ -146,7 +147,7 @@ fn save(app: &mut App, tx: &mut Tx) {
         Ok(None) => {}
         Err(error) => app.fail(error.to_string(), tx),
         Ok(Some(path)) => app.spawn(
-            move || write(&path, &document, keep.as_deref()),
+            move || write(&path, &document, shared.as_deref()),
             |app, result, tx| match result {
                 Ok(()) => app.notify("Hooks saved.", tx),
                 Err(error) => app.fail(error, tx),
@@ -155,19 +156,31 @@ fn save(app: &mut App, tx: &mut Tx) {
     });
 }
 
-/// Writes the document where the user said, but never over `keep`.
-fn write(path: &Path, document: &str, keep: Option<&Path>) -> Result<(), String> {
-    if keep.is_some_and(|keep| is_same_file(path, keep)) {
-        return Err("That file has other settings. Merge the hooks into it instead.".into());
-    }
-    std::fs::write(path, document).map_err(|error| format!("The hooks were not saved: {error}"))
+/// Writes the document where the user said. `shared` holds more than hooks, so
+/// it is only ever created.
+fn write(path: &Path, document: &str, shared: Option<&Path>) -> Result<(), String> {
+    let result = if shared.is_some_and(|shared| is_same_file(path, shared)) {
+        File::create_new(path).and_then(|mut file| file.write_all(document.as_bytes()))
+    } else {
+        std::fs::write(path, document)
+    };
+    result.map_err(|error| match error.kind() {
+        ErrorKind::AlreadyExists => {
+            "That file has other settings. Merge the hooks into it instead.".into()
+        }
+        _ => format!("The hooks were not saved: {error}"),
+    })
 }
 
+/// Whether both name one file, which need not exist yet.
 fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
+    let resolved = |path: &Path| {
+        path.canonicalize().ok().or_else(|| {
+            let folder = path.parent()?.canonicalize().ok()?;
+            Some(folder.join(path.file_name()?))
+        })
+    };
+    a == b || resolved(a).is_some_and(|a| resolved(b) == Some(a))
 }
 
 pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -258,8 +271,8 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
     }
     let harnesses = page
         .status
-        .value
-        .iter()
+        .current()
+        .into_iter()
         .flat_map(|status| &status.harnesses);
     let installed = harnesses
         .filter(|harness| harness.name == setup.harness)
@@ -423,5 +436,23 @@ mod tests {
         let other = root.path().join("telltale-claude-code.json");
         write(&other, "{}", Some(&settings)).unwrap();
         assert_eq!(std::fs::read_to_string(other).unwrap(), "{}");
+    }
+
+    #[test]
+    fn shared_settings_are_created_once_and_never_over_a_newer_file() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("settings.json");
+        // It is not there when the dialog opens.
+        let spelled = root.path().join(".").join("settings.json");
+        assert!(super::is_same_file(&spelled, &settings));
+        write(&spelled, "{}", Some(&settings)).unwrap();
+        // The agent has written it since.
+        std::fs::write(&settings, "{\"model\":\"x\"}").unwrap();
+        let refused = write(&spelled, "{}", Some(&settings)).unwrap_err();
+        assert!(refused.contains("Merge"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(&settings).unwrap(),
+            "{\"model\":\"x\"}"
+        );
     }
 }

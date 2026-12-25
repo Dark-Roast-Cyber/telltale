@@ -129,3 +129,53 @@ fn new_findings_come_into_view_at_the_top_of_the_list() {
     );
     assert!(newest > 0.0);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_suppression_being_saved_stays_open_and_answers_only_its_own_dialog() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, mut app) = with_findings();
+    // Refuses the entry, but only once the test says so.
+    let program = root.path().join("telltale");
+    let go = root.path().join("go");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = rules ] && exit 1\nwhile [ ! -e '{}' ]; do sleep 0.02; done\necho no >&2; exit 1\n",
+        go.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    app.cli = Some(crate::cli::Cli::new(&program));
+    app.page_mut::<Page>().selected = Some(id("claude"));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| {
+        app.open("findings", tx);
+        suppress::open(app, tx);
+    });
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    for step in 1..=5 {
+        runtime.frame(f64::from(step) * 0.2);
+    }
+    runtime.click("suppress-go");
+    runtime.frame(1.2);
+    runtime.click("suppress-cancel");
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.4);
+    let first = runtime.state.page_mut::<Page>().suppress.take();
+    assert!(first.is_some(), "it closed while it was being saved");
+
+    // Another dialog, should one be there anyway, is left alone.
+    runtime.update(suppress::open);
+    std::fs::write(go, "").unwrap();
+    // The refusal is shown as a notice instead.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while runtime.find("notice").is_none() {
+        assert!(std::time::Instant::now() < deadline, "the save never ended");
+        let polled = std::cell::Cell::new(false);
+        settle(&mut runtime, |_| polled.replace(true));
+    }
+    let second = runtime.state.page::<Page>().suppress.as_ref();
+    assert!(second.is_some_and(|draft| draft.is_untouched()));
+}

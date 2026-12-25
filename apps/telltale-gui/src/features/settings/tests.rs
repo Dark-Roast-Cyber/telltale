@@ -310,6 +310,30 @@ fn a_path_must_be_complete() {
     runtime.update(|app, _| change(app, "hooks.state_dir", json!("~/hooks")));
     let page = runtime.state.page::<Page>();
     assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+
+    runtime.update(|app, _| retry(app, "hooks.state_dir"));
+    let page = runtime.state.page::<Page>();
+    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+
+    // It also replaces a complete path that still waits for its turn.
+    runtime.update(|app, _| {
+        change(app, "log_rotation.keep", json!(9));
+        change(app, "hooks.state_dir", json!("/full"));
+        change(app, "hooks.state_dir", json!("relative"));
+    });
+    settle(&mut runtime);
+    let written = managed(root.path());
+    assert!(written.contains("keep: 9") && !written.contains("state_dir"));
+
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        page.tab = Tab::Telltale;
+        page.search = TextEdit::new("hooks.state_dir");
+    });
+    runtime.frame(1.0);
+    runtime.frame(2.0);
+    assert!(runtime.find("undo-hooks.state_dir").is_some());
+    assert!(runtime.find("again-hooks.state_dir").is_none());
 }
 
 #[cfg(unix)]
