@@ -989,10 +989,11 @@ mod tests {
         let hooks = "version: 1\nhooks:\n  thresholds:\n    action_ask: 90\n    action_deny: 10\n";
         let reason = save("settings.d", "a.yaml", hooks).unwrap_err();
         assert!(reason.contains("action_ask"), "{reason}");
-        let shown = |file: &str| file.replace('/', std::path::MAIN_SEPARATOR_STR);
+        // On Windows some reasons have the system's separator.
+        let names = |reason: &str, file| reason.replace('\\', "/").contains(file);
         let reason = save("settings.d", "a.yaml", "version: 1\nnope: 1\n").unwrap_err();
         assert!(
-            reason.contains(&shown("settings.d/a.yaml")) && reason.contains("nope"),
+            names(&reason, "settings.d/a.yaml") && reason.contains("nope"),
             "{reason}"
         );
         // The variable is the scanner's to have.
@@ -1008,6 +1009,6 @@ mod tests {
         put(&environment, "outputs.d/a.yaml", "version: 1\nsinks: []\n");
         put(&environment, "outputs.d/b.yaml", "version: 1\nsinks: no\n");
         let reason = check(&cli, &environment).unwrap_err();
-        assert!(reason.contains(&shown("outputs.d/b.yaml")), "{reason}");
+        assert!(names(&reason, "outputs.d/b.yaml"), "{reason}");
     }
 }
