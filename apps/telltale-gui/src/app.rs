@@ -26,10 +26,11 @@ use crate::ui;
 
 const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
-/// How long quitting lets a change to the configuration finish.
-const SAVE_WAIT: Duration = Duration::from_secs(3);
+/// How long quitting lets changes to the configuration finish. Each can take
+/// over a second, and several can wait; the window is already gone.
+const SAVE_WAIT: Duration = Duration::from_secs(10);
 /// A `telltale` that ignores being stopped is ended after two more seconds.
-const QUIT_WAIT: Duration = Duration::from_secs(7);
+const QUIT_WAIT: Duration = Duration::from_secs(14);
 
 /// What a confirmed question does.
 pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
@@ -121,7 +122,7 @@ impl App {
     }
 
     /// Sends results from a thread of its own.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn ui(&self) -> crate::jobs::UiSender {
         self.jobs.ui()
     }
@@ -334,6 +335,10 @@ impl App {
     }
 
     pub fn start_monitor(&mut self) {
+        // An answer that arrives while quitting must not start a new child.
+        if self.quitting.is_some() {
+            return;
+        }
         // The catalog says how to start watch; its answer starts monitoring.
         if self.catalog.value.is_none() && self.catalog.is_loading() {
             return;
@@ -845,6 +850,15 @@ pub mod testing {
             on_quit(app, QuitCleanup { inner: None }, &mut Tx::default());
         });
         settle(&mut runtime, |app| app.working.get() == 0);
+    }
+
+    #[test]
+    fn monitoring_does_not_start_while_quitting() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), Some("/no/such/telltale"));
+        app.quitting = Some(QuitCleanup { inner: None });
+        app.start_monitor();
+        assert_eq!(app.monitor.state, MonitorState::Off);
     }
 
     #[cfg(unix)]
