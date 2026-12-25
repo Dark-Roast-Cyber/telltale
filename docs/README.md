@@ -20,6 +20,7 @@ this repository owns versioned product contracts.
 | Rule quality and categories? | [Detection content standard](detection-content-standard.md), [threat taxonomy](threat-taxonomy.md) |
 | Write, validate, or package a rule? | [Rule format](rule-format.md) (Rule v2, a Sigma profile) |
 | Rule v2 keys, fields, modifiers, and accepted values as data? | [Rule vocabulary](catalog/rule-vocabulary.json), generated from the reader |
+| CLI commands and flags as data, for a program that offers them? | [Command catalog](catalog/README.md#command-catalog), printed by `telltale commands` |
 | Community rules, rule packages, or opting out? | [Install: community rules and rule packages](install.md#community-rules-and-rule-packages) |
 | Which rules stay active? | [Policy modes](policy-modes.md), [policy authoring](agent-policy-authoring.md) |
 | Event 3.0 schema, local output, and sinks? | [Telemetry output](telemetry-output.md) |

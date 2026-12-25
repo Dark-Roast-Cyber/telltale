@@ -218,6 +218,10 @@
   is kept, unrefreshed, in the baseline snapshots until `scan
   --rebuild-baselines` drops it. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- Added, CLI: `telltale commands` prints every command and flag as JSON
+  (`telltale.command_catalog.v1`), with whether a command reads, writes or discards
+  state, for a program that offers the CLI's commands. See
+  [Command catalog](docs/catalog/README.md#command-catalog).
 - The `procchain.persistence.cmd_schtasks` and
   `procchain.persistence.powershell_schtasks` process-chain rules now score 23
   with high rule confidence instead of 20 with low, like other rules that
