@@ -18,6 +18,8 @@ const DEFAULT_MAX_GENERATIONS: usize = 256;
 const DEFAULT_MAX_RECONCILIATIONS: usize = 16;
 const DEFAULT_MAX_DEDUP_ENTRIES: usize = 256;
 const DEFAULT_MAX_NOTICES: usize = 64;
+/// Journal bytes read at a time.
+const READ_CHUNK_BYTES: u64 = 64 * 1024;
 
 /// Startup position for a feed.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1566,6 +1568,8 @@ fn process_generation(
         }
     }
     let snapshot_length = stop_offset.map_or(length, |stop| length.min(stop));
+    // Bytes from `cursor.offset` on. What a budget leaves over is read again.
+    let mut chunk = Vec::new().into_iter();
     while cursor.offset < snapshot_length
         && if options.scanning_recent {
             context.can_read_bytes()
@@ -1573,20 +1577,21 @@ fn process_generation(
             context.can_read()
         }
     {
-        let byte = match file.read_at(cursor.offset, 1) {
-            Ok(bytes) => match bytes.first() {
-                Some(byte) => *byte,
-                None => break,
-            },
-            Err(_) => {
-                cursor.unresolved = true;
-                context.notices.add(FeedNoticeCode::ReadRace);
-                if !context.reconcile() {
-                    return;
+        if chunk.as_slice().is_empty() {
+            let wanted = (snapshot_length - cursor.offset).min(READ_CHUNK_BYTES);
+            chunk = match file.read_at(cursor.offset, wanted as usize) {
+                Ok(bytes) => bytes.into_iter(),
+                Err(_) => {
+                    cursor.unresolved = true;
+                    context.notices.add(FeedNoticeCode::ReadRace);
+                    if !context.reconcile() {
+                        return;
+                    }
+                    break;
                 }
-                break;
-            }
-        };
+            };
+        }
+        let Some(byte) = chunk.next() else { break };
         context.bytes_read = context.bytes_read.saturating_add(1);
         let recent_for_byte = options
             .recent
