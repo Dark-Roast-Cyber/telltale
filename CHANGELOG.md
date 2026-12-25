@@ -9,6 +9,8 @@
 - Added, experimental: an optional [desktop app](docs/gui.md), `telltale-gui`
   0.1.0-alpha.1. It has its own version, lock file and dependency policy, and is not
   part of the CLI, the published crates or the release archives.
+- Improved: the public event feed reads the journal in chunks. A 25 MB journal loads in
+  about a second instead of a minute; limits, order and notices are unchanged.
 - Added: `telltale watch --exit-on-stdin-close` ends when the program that
   started it closes its input or dies.
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
