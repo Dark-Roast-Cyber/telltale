@@ -496,7 +496,7 @@ impl App {
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
-    let k = &ui::kit(cx.system_dark());
+    let k = &ui::kit(cx.system_dark()).with_text_scale(cx.system_text_scale());
     let mut layer = Vec::new();
     let feature = app.feature();
     let mut toolbar = Toolbar::new().label(feature.title).leading(
