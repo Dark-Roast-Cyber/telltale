@@ -596,7 +596,10 @@ What differs from a smaller file:
   its preview are evaluated instead of such a file, which is not reported.
 - Its evaluation work grows on with its size, by 128 MiB of
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
-  like its first. The other bounds stay at those of 64 MiB.
+  like its first. The other bounds stay at those of 64 MiB. Actions take from this
+  work while the file is read, so if it runs out, the rules read fewer calls than in
+  a smaller file with the same records. The calls not read are
+  reported.
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
   read) or `source_read_interrupted` (reading failed at this position). A CLI scan
@@ -612,7 +615,7 @@ What differs from a smaller file:
   it is read: once half of its evaluation work is used, of every later such call. A
   smaller file is read again without that text when it leaves no room to evaluate
   every call. Both list each such call in `bounded_units()`. Commands, patches and
-  other text of listed tools are always read.
+  other text of listed tools are never left out for that.
 - Of more than 4,096 sessions the ones written last are evaluated, as in a
   [smaller source](#busy-sources). At most 65,536 calls and messages of the
   others are listed. The sessions are all counted.
@@ -640,9 +643,9 @@ What differs from a smaller file:
   | --- | --- | --- | --- |
   | Claude, calls, results and text | 1,009,068 / 1,009,068 | 93 s | 0.7 GiB |
   | Claude, short calls | 2,114,825 / 2,114,825 | 339 s | 1.1 GiB |
-  | OpenClaw, every call matches | 3,152,591 / 3,152,591 | 433 s | 1.1 GiB |
-  | OpenClaw, calls that form chains | 2,991,329 / 2,991,329 | 915 s | 1.8 GiB |
-  | Made to be slow: many process chains in every call | 35,544 / 467,063 | 998 s | 1.8 GiB |
+  | OpenClaw, every call matches | 3,152,591 / 3,152,591 | 433 s | 1.2 GiB |
+  | OpenClaw, calls that form chains | 2,991,329 / 2,991,329 | 915 s | 1.9 GiB |
+  | Made to be slow: many process chains in every call | 35,544 / 467,063 | 526 s | 1.9 GiB |
   | Made to be slow: calls with long pipelines | 8,600 / 31,613 | 1,354 s | 0.5 GiB |
   | Made to be slow: very many file names | 10,293 / 31,605 | 1,765 s | 0.5 GiB |
 

@@ -59,8 +59,9 @@
 - Fixed, sources: one line over 8 MiB, or one record that names two sessions, no
   longer fails its whole session file. It is left out and listed in
   `source_processing.quarantined_units` as `unreadable_record` or
-  `conflicting_session_ids`, and every other record is scanned. A strict scan
-  still exits with status 3. See the
+  `conflicting_session_ids`, and every other record is scanned. So is a Codex
+  rollout with a later `session_meta` that cannot be used, which is listed as
+  `unreadable_record`. A strict scan still exits with status 3. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
 - Added, sources: Claude, Codex, OpenClaw JSONL, Qwen and Pi session files over
   128 MiB are now scanned. Until now such a file failed as a whole, so nothing
