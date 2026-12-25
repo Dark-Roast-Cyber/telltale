@@ -382,16 +382,22 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   finished sessions always complete, and a blocked OS read can outlast a
   deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
 - A batch scans files over 128 MiB last, so a deadline costs the other sources
-  nothing. `scans` and `not_started` keep the order of the input.
-- A stop is not an error. `ControlledScan` holds `scans` (finished sources,
-  then at most one interrupted source), `stopped` (`Some(ScanStop)` when the
-  batch stopped early, even before its first source) and `not_started`
+  nothing. `scans` and `not_started` keep the order of the input. Large files are
+  read in that order too, so one that never finishes in time leaves those after it
+  in `not_started` each time. Change their order from call to call, or give such a
+  file a call of its own.
+- A stop is not an error. `ControlledScan` holds `scans` (finished sources and
+  at most one interrupted source, which need not be the last), `stopped`
+  (`Some(ScanStop)` when the batch stopped early, even before its first source) and
+  `not_started`
   (sources nothing was read from, in input order). Option, clock and
   discovery errors are returned before control is checked, and genuine source
   failures are reported as usual.
 - `SourceScan::interruption()` marks an interrupted source. It reports only
   finalized work: sessions evaluated before the stop keep their findings and
-  events, unfinished sessions report nothing, `coverage()` is `Partial`,
+  events, and unfinished sessions report nothing. A [large file](#large-files)
+  stopped while it is read reports nothing, because its sessions are finished only
+  at its end. `coverage()` is `Partial`,
   `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
   (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
   action finding keeps a replay identity, since its uniqueness across the
@@ -559,6 +565,8 @@ What differs from a smaller file:
 - By default at most the first 512 MiB are read. A larger file is then reported
   as read in part, so set the limit to more, up to 1 GiB, if a session grows
   past it. At most 8,388,608 records and as many observations are read.
+- Results Claude Code saved in files of their own count toward that limit and
+  toward the work below.
 - Its evaluation work grows on with its size, by 128 MiB of
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
   like its first. The other bounds stay at those of 64 MiB.
@@ -568,8 +576,10 @@ What differs from a smaller file:
   accepts, or is over 8 MiB), `source_ceiling_exceeded` (everything from this
   position on was not read), `source_read_interrupted` (reading failed at this
   position), `source_ends_unfinished` (the last line is not whole and the file
-  has not changed for 10 minutes) and those that fail a smaller file. The first 65,536 are listed. A
-  file with no valid record at all fails. A CLI scan reports the
+  has not changed for 10 minutes) and those that fail a smaller file. The first
+  65,536 are listed. In a Codex rollout that numbers its records, those after a
+  damaged one are read by the numbers they have. A file with no valid record at
+  all fails. A CLI scan reports the
   `large_source_incomplete` warning for such a file, and
   `--fail-on-source-errors` exits 3.
 - A last line that is still being written, without a line feed and not yet a
@@ -589,12 +599,15 @@ What differs from a smaller file:
   the process for want of memory, only the large files not yet read are lost. A
   host decides the order itself: scan the large files in calls of their own,
   after the others, or in a process of their own.
-- The names of the files that commands save and run are held in 640 MiB, and
-  process-chain matches up to 2,097,152. Past the first, a name that nothing saved
-  before is not held; past the second, further matches are not. The calls this
-  concerns are listed with `evaluation_capacity_exceeded`. The rules still read
-  them: process chains have room of their own, and are not read any more once that
-  is full, or once the file used up its work and they took half an allowance of it.
+- The names of the files that commands save and run are held in 640 MiB, with an
+  eighth more for runs of a file saved before, and process-chain matches up to
+  2,097,152. What comes past that is not held, and its calls are listed with
+  `evaluation_capacity_exceeded`. The rules still read them: process chains have
+  room of their own, and are not read any more once that is full, or once the file
+  used up its work and they took half an allowance of it.
+- A file that is held whole keeps up to 4,194,304 process-chain matches and has no
+  such stop. So a session that grows past 128 MiB can lose process chains it had
+  before. The calls they are missing for are listed like the others.
 - Memory and time follow the content more than the size. Measured with the
   release CLI on Linux on synthetic files, of which 500 to 512 MiB were read:
 
@@ -612,8 +625,9 @@ What differs from a smaller file:
   1,496 s and 3.5 GiB, and were evaluated whole. In each file made to be
   slow the rules still found an attack in the last record. What was not evaluated
   there are calls that were not read for process chains. The last file is the
-  slowest known, not an upper limit. Allow 2 GiB for the default limit. Nothing
-  checks how much memory is free.
+  slowest known, not an upper limit. On a busy machine the same file took up to 1.7
+  times as long. Allow 2 GiB for the default limit. Nothing checks how much memory
+  is free.
 - Evidence and context are kept while the file is read only where they may be
   shown. Once more than 65,536 calls or messages match, a match in the middle of
   the file can turn out to be a step of a chain only after its text was let go.

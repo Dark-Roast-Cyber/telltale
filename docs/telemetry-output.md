@@ -288,13 +288,14 @@ otherwise ambiguous zero-detection result without exposing session content:
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that
   is. In a file over 128 MiB all of them are counted, but only the first 65,536
-  are listed. When the end of such a file was not read, the event says so with
-  `reason` evidence, `source_ceiling_exceeded`, `source_read_interrupted` or
+  and the first of each other session are listed. Of those listed for another reason
+  at most 65,536 are counted. When the end of such a file was not read, the event
+  says so with `reason` evidence, `source_ceiling_exceeded`, `source_read_interrupted` or
   `source_ends_unfinished`, and it is reported once for each reason also when an
   event for other units came before. For such a file the event is reported again
-  whenever the number of units not evaluated has grown. For others it is reported
-  again only when a further
-  session has such units, when their number in the source reaches the next power
+  whenever the number of units not evaluated, or of those listed for another
+  reason, has grown. For others it is reported again only when a further session
+  has such units, when their number in the source reaches the next power
   of two, or when sessions that are left out because the source has more than
   4,096 were written to since the last such scan, so that no scan evaluated
   them. Growth from 17 to 18 units in a session already reported writes no event;

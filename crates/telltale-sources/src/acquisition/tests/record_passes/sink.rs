@@ -1,8 +1,6 @@
 //! Observations handed over while a source is acquired.
 
-use super::super::super::{
-    AccountingCoverage, LargeSource, ObservationSink, QuarantinedUnit, acquire_large_source,
-};
+use super::super::super::{AccountingCoverage, LargeSource, ObservationSink, acquire_large_source};
 use super::*;
 use crate::acquisition::{LargeSourceBytes, LatestSessions};
 use telltale_schema::observation::SourceScale;
@@ -187,41 +185,143 @@ fn large(client: ClientId, source_id: &str, lines: &[String]) -> (Told, LargeSou
     (told, large)
 }
 
-/// An unreadable line of a rollout with ordinals had the ordinal of its place.
+/// A rollout that numbers its records goes on after one that is damaged, or whose
+/// number is not the next: each is known by the number it has. One that repeats
+/// a number is not read, because two records would be the same one.
 #[test]
-fn an_unreadable_line_keeps_its_ordinal() {
-    let line = |ordinal: u64, text: &str| {
-        let mut message = codex_message(text, Some("t"), &[text]);
+fn a_large_rollout_goes_on_after_a_wrong_ordinal() {
+    let line = |ordinal: u64| {
+        let text = format!("text {ordinal}");
+        let mut message = codex_message(&text, Some("t"), &[&text]);
         message["ordinal"] = json!(ordinal);
         message.to_string()
     };
     let header = json!({"type":"session_meta","ordinal":0,
         "payload":{"id":"s","history_mode":"paginated"}});
-    let lines = [
-        header.to_string(),
-        line(1, "a"),
-        "{".to_owned(),
-        line(3, "b"),
-        line(9, "out of order"),
-        line(4, "c"),
-    ];
-    let (told, large) = large(ClientId::Codex, "codex.sessions", &lines);
-    let places = |unit: &QuarantinedUnit| (unit.source_sequence, unit.code);
-    assert_eq!(
-        large
-            .batch
-            .quarantined
-            .iter()
-            .map(places)
-            .collect::<Vec<_>>(),
-        [(2, "unreadable_record"), (4, "unreadable_record")]
-    );
-    assert!(large.read_in_part);
-    let sequences = told
-        .observations
-        .iter()
-        .map(|o| o.source().source_sequence());
-    assert_eq!(sequences.collect::<Vec<_>>(), [Some(1), Some(3), Some(4)]);
+    let bad = |text: &str| text.to_owned();
+    for (rest, unread, read) in [
+        // In place of a record, and between two.
+        (
+            vec![line(1), bad("{"), line(3), line(4)],
+            vec![2],
+            vec![1, 3, 4],
+        ),
+        (
+            vec![line(1), bad("{"), line(2), line(3)],
+            vec![2],
+            vec![1, 2, 3],
+        ),
+        (
+            vec![line(1), bad("{}"), line(3), line(4)],
+            vec![2],
+            vec![1, 3, 4],
+        ),
+        (
+            vec![line(1), bad("{}"), line(2), line(3)],
+            vec![2],
+            vec![1, 2, 3],
+        ),
+        (
+            vec![line(1), line(9), line(2), line(3)],
+            vec![],
+            vec![1, 9, 2, 3],
+        ),
+        (
+            vec![line(1), line(2), line(1), line(3)],
+            vec![3],
+            vec![1, 2, 3],
+        ),
+        (
+            vec![line(5), line(6), line(5), line(7)],
+            vec![3],
+            vec![5, 6, 7],
+        ),
+        (
+            vec![line(u64::MAX), line(1), line(2)],
+            vec![],
+            vec![u64::MAX, 1, 2],
+        ),
+    ] {
+        let lines = [vec![header.to_string()], rest].concat();
+        let (told, large) = large(ClientId::Codex, "codex.sessions", &lines);
+        let quarantined = large.batch.quarantined.iter().map(|unit| {
+            assert_eq!(unit.code, "unreadable_record");
+            unit.source_sequence
+        });
+        assert_eq!(quarantined.collect::<Vec<_>>(), unread, "{lines:?}");
+        assert_eq!(large.read_in_part, !unread.is_empty());
+        let sequences = told.observations.iter();
+        let sequences = sequences.map(|o| o.source().source_sequence().unwrap());
+        assert_eq!(sequences.collect::<Vec<_>>(), read, "{lines:?}");
+    }
+}
+
+/// The results a session keeps in files of their own are read with it: what is read
+/// of both is at most the limit, and both count for the work it is allowed.
+#[test]
+fn a_large_session_and_its_saved_results_share_the_limit() {
+    let directory = tempdir().unwrap();
+    let project = directory.path().canonicalize().unwrap();
+    let results = project.join("s/tool-results");
+    std::fs::create_dir_all(&results).unwrap();
+    let saved = "x".repeat(60_000);
+    std::fs::write(results.join("one.txt"), &saved).unwrap();
+    let notice = "<persisted-output>\nOutput too large (1MB). Full output saved to: /s/tool-results/one.txt\n</persisted-output>";
+    let lines = (0..3).map(|at| {
+        json!({"type":"user","sessionId":"s","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":format!("c{at}"),"content":notice}]}})
+        .to_string()
+    });
+    let path = project.join("s.jsonl");
+    let mut text = lines.collect::<Vec<_>>().join("\n") + "\n";
+    // Nothing is read of what this is.
+    let filler = json!({"type":"file-history-snapshot"}).to_string();
+    text += &format!("{filler}{}\n", " ".repeat(1 << 20)).repeat(127);
+    std::fs::write(&path, &text).unwrap();
+    let source = jsonl_source(ClientId::Claude, "claude.projects", path);
+    let read = |most: usize| {
+        let mut told = Told::default();
+        let most = LargeSourceBytes::admitted_by(Some(most as u64));
+        acquire_large_source(&source, options(), most, &mut told).unwrap();
+        let results = told.observations.iter().filter(|o| match o.body() {
+            ObservationBody::Tool(tool) => tool.result() == Some(&JsonValue::string(&saved)),
+            _ => false,
+        });
+        (results.count(), told.scale.unwrap())
+    };
+    let scale = |saved: usize| SourceScale::for_source_bytes(text.len() + saved);
+    assert_eq!(read(200 << 20), (3, scale(3 * saved.len())));
+    assert_eq!(read(text.len() + 150_000), (2, scale(150_000)));
+}
+
+/// A last line that nothing finishes is reported once nothing wrote to the file for
+/// some time. A file whose time is still to come tells no such time, so it is not
+/// waited for.
+#[test]
+fn an_unfinished_line_is_reported_whatever_the_time_of_the_file() {
+    use std::time::{Duration, SystemTime};
+    let directory = tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("s.jsonl");
+    let record = json!({"type":"user","sessionId":"s","message":{"role":"user","content":"a"}});
+    std::fs::write(&path, format!("{record}\n{{\"type\":")).unwrap();
+    let source = jsonl_source(ClientId::Claude, "claude.projects", path.clone());
+    let now = SystemTime::now();
+    let hour = Duration::from_secs(3_600);
+    for (time, reported) in [(now, false), (now - hour, true), (now + hour, true)] {
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        let mut told = Told::default();
+        let large =
+            acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told);
+        let units = large.unwrap().batch.quarantined;
+        let codes = units.iter().map(|unit| unit.code).collect::<Vec<_>>();
+        let expected: &[&str] = if reported {
+            &["source_ends_unfinished"]
+        } else {
+            &[]
+        };
+        assert_eq!(codes, expected);
+    }
 }
 
 /// A record whose session or metadata is refused is withheld by itself, and one

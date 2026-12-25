@@ -106,6 +106,7 @@ mod activation;
 
 mod durable_state;
 mod event_selection;
+mod large_parts;
 mod operational_health;
 mod processing_accounting;
 mod session_summary;

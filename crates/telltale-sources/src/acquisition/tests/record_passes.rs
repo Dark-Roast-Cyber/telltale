@@ -520,7 +520,11 @@ fn projections(
             claude::native::ClaudeReader::new(&source, ByName),
             fails_at,
         ),
-        ClientId::Codex => run(&source, codex::native::CodexReader::new(&source), fails_at),
+        ClientId::Codex => run(
+            &source,
+            codex::native::CodexReader::new(&source, ByName),
+            fails_at,
+        ),
         ClientId::Pi => run(&source, pi::native::PiReader::new(&source), fails_at),
         ClientId::Qwen => run(
             &source,

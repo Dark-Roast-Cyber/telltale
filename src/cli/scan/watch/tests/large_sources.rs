@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::SystemTime;
+use telltale_sources::acquisition::LargeSourceBytes;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -54,6 +55,12 @@ fn changed(paths: &[&Path]) -> PendingWatchChanges {
     pending
 }
 
+fn plan() -> Arc<telltale_detect::v2::RuleV1CompatibilityPlan> {
+    let rules = telltale_rules::load_default_rule_set().unwrap();
+    let export = rules.compatibility_export();
+    Arc::new(telltale_detect::v2::compile_rule_v1(&export).unwrap())
+}
+
 /// What is queued when the wait of a source ends at `due`, without any change
 /// after it.
 #[track_caller]
@@ -71,8 +78,8 @@ fn assert_queued_at(sources: &mut LargeSources, source: &Source, due: Instant) {
 }
 
 /// A session that changed is scanned again after four times as long as its last
-/// scan took, however long that was, once and without another notification.
-/// Others, and one never read, are not held back.
+/// scan took, however long that was, once and without another notification. One
+/// never read waits as long, and a path no scan asked about is not held back.
 #[test]
 fn a_changed_large_source_waits_in_proportion_to_its_last_scan() {
     let directory = tempfile::tempdir().unwrap();
@@ -88,12 +95,53 @@ fn a_changed_large_source_waits_in_proportion_to_its_last_scan() {
         let mut pending = changed(&[&large.path, &new.path]);
         sources.hold(&mut pending, ended);
         assert_eq!(pending.paths, BTreeSet::from([new.path.clone()]));
-        assert_eq!(sources.admit(&new, ended), Admission::Read);
         assert_queued_at(&mut sources, &large, ended + 4 * took);
         // It stopped growing.
         read(&mut sources, &large, ended + 4 * took, took, true);
         assert_eq!(sources.next_due(), None);
+        let ended = ended + 5 * took;
+        assert_eq!(sources.admit(&new, ended), Admission::Waits);
+        let mut pending = changed(&[&new.path]);
+        sources.hold(&mut pending, ended);
+        assert!(pending.is_empty());
+        assert_queued_at(&mut sources, &new, ended + 4 * took);
     }
+}
+
+/// A large source that gets another name after each read is a new one each time.
+/// It neither keeps watch busy nor another one, which changed, from being read.
+#[test]
+fn a_source_renamed_after_each_read_leaves_the_others_their_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let known = session(root.join("known.jsonl"));
+    let mut renamed = session(root.join("0.jsonl"));
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
+    let began = Instant::now();
+    let mut now = read(&mut sources, &known, began, SECOND, true);
+    let (rules, mut order) = (plan(), Vec::new());
+    for round in 1..=8 {
+        grow(&known);
+        // A scan finds both, whatever is due.
+        let both = [&known, &renamed];
+        assert!(both.map(|s| sources.admit(s, now)) == [Admission::Waits; 2]);
+        now = sources.next_due().unwrap();
+        let mut due = both.map(Source::clone).to_vec();
+        due.retain(|source| sources.admit(source, now) == Admission::Read);
+        assert_eq!(due.len(), 2);
+        assert_eq!(sources.keep_next(&mut due).len(), 1);
+        now = read(&mut sources, &due[0], now, SECOND, true);
+        order.push(due[0].path == known.path);
+        if due[0].path == renamed.path {
+            let name = root.join(format!("{round}.jsonl"));
+            std::fs::rename(&renamed.path, &name).unwrap();
+            renamed.path = name;
+        }
+        sources.evaluate_with(&rules, String::new(), LargeSourceBytes::default());
+    }
+    // The first read of the known one was that of a new one.
+    assert_eq!(order, [true, false, true, false, true, false, true, false]);
+    assert_eq!(now - began, 41 * SECOND);
 }
 
 /// A full scan, which every new session makes, reads a large source no sooner,
@@ -222,11 +270,6 @@ fn other_rules_or_suppressions_read_an_unchanged_large_source_again() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let large = session(root.join("large.jsonl"));
-    let plan = || {
-        let rules = telltale_rules::load_default_rule_set().unwrap();
-        let export = rules.compatibility_export();
-        Arc::new(telltale_detect::v2::compile_rule_v1(&export).unwrap())
-    };
     let (rules, others) = (plan(), plan());
     let mut sources = LargeSources::of_sizes(0, u64::MAX);
     sources.evaluate_with(&rules, "a".to_owned(), Default::default());
@@ -262,6 +305,7 @@ fn growing_large_sources_take_turns_and_share_one_wait() {
         assert!(pending.paths.contains(&small.path), "{round}");
         let due = large.iter().filter(|s| pending.paths.contains(&s.path));
         let mut due = due.cloned().collect::<Vec<_>>();
+        due.retain(|source| sources.admit(source, now) == Admission::Read);
         let others = sources.keep_next(&mut due);
         assert!(due.len() <= 1);
         let Some(source) = due.pop() else {
@@ -275,12 +319,14 @@ fn growing_large_sources_take_turns_and_share_one_wait() {
         busy += took;
         reads[at] += 1;
     }
-    // The first read of each waits for none.
     assert!(reads.iter().all(|reads| *reads >= 4), "{reads:?}");
-    assert!(reads.iter().max().unwrap() - reads.iter().min().unwrap() <= 1);
-    let first = 10 * SECOND;
-    let share = (busy - first).as_secs_f64() / (now - began - first).as_secs_f64();
-    assert!(share < 0.21, "{share}");
+    // Between the first reads of all, those read already are read again.
+    assert!(
+        reads.iter().max().unwrap() - reads.iter().min().unwrap() <= 3,
+        "{reads:?}"
+    );
+    let share = busy.as_secs_f64() / (now - began).as_secs_f64();
+    assert!(share < 0.22, "{share}");
 }
 
 /// A file that is no longer large takes no time, so nothing holds it back.

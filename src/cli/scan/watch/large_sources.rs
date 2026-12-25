@@ -1,9 +1,10 @@
 //! When watch reads a source over 128 MiB again. Reading one takes up to minutes,
 //! an active session changes all the time, and every new session makes a full
 //! scan. While one is read, watch sees nothing else. So it reads one of them in a
-//! scan, after all others, and then none again before several times what that took:
-//! however many there are and however steadily they grow, together they keep a
-//! fraction of one core busy, and what else changed is scanned in between.
+//! scan, after all others, and then none before several times what that took, also
+//! none that is new: however many there are, however steadily they grow and whatever
+//! names they get, together they keep a fraction of one core busy, and what else
+//! changed is scanned in between.
 //!
 //! One that was not read completely is tried again without a change. What made it
 //! fail may last, such as a line that is no JSON, so each time in a row it waits
@@ -98,6 +99,10 @@ fn hash_before(path: &Path, end: u64) -> std::io::Result<[u8; 32]> {
 /// The large sources this watch has read, by canonical path.
 pub(crate) struct LargeSources {
     read: BTreeMap<PathBuf, LastRead>,
+    /// Those it has not read yet, and when a scan first saw each.
+    unread: BTreeMap<PathBuf, Instant>,
+    /// Whether the last one read was one of these.
+    read_new: bool,
     /// When those are due that are to be read. They are scanned without another
     /// notification.
     waiting: BTreeMap<PathBuf, Instant>,
@@ -136,9 +141,11 @@ pub(in crate::cli::scan) struct ReadResult {
 }
 
 impl LargeSources {
-    pub(super) fn new(stop: Arc<AtomicBool>) -> Self {
+    pub(in crate::cli::scan) fn new(stop: Arc<AtomicBool>) -> Self {
         Self {
             read: BTreeMap::new(),
+            unread: BTreeMap::new(),
+            read_new: false,
             waiting: BTreeMap::new(),
             rests: None,
             basis: None,
@@ -175,6 +182,8 @@ impl LargeSources {
         most: LargeSourceBytes,
     ) {
         self.most = most.bytes() as u64;
+        self.read.retain(|path, _| path.exists());
+        self.unread.retain(|path, _| path.exists());
         let same = self.basis.as_ref().is_some_and(|(known, suppressed)| {
             Arc::ptr_eq(known, rules) && *suppressed == allowlist
         });
@@ -189,14 +198,15 @@ impl LargeSources {
     }
 
     fn judge(&mut self, path: PathBuf, now: Instant) -> Admission {
-        if !self.read.contains_key(&path) {
-            return Admission::Read;
-        }
         // One that is no longer large takes no time.
         if std::fs::metadata(&path).map_or(0, |file| file.len()) <= self.border {
             self.read.remove(&path);
+            self.unread.remove(&path);
             self.waiting.remove(&path);
             return Admission::Read;
+        }
+        if !self.read.contains_key(&path) {
+            self.unread.entry(path.clone()).or_insert(now);
         }
         match self.due(&path) {
             Some(due) if due > now => {
@@ -210,11 +220,12 @@ impl LargeSources {
         }
     }
 
-    /// When the source at `path` is due, at once if it was never read; `None` for
-    /// one with nothing new to read.
+    /// When the source at `path` is due, `None` for one with nothing new to read.
+    /// One that was never read may be another one by a new name, so it waits as
+    /// well.
     fn due(&self, path: &Path) -> Option<Instant> {
         let Some(last) = self.read.get(path) else {
-            return Some(Instant::now());
+            return self.unread.get(path).copied().max(self.rests);
         };
         let rested = self.rests.unwrap_or(last.ended);
         if last.stamp != Some(Stamp::at(path, self.most)) {
@@ -225,13 +236,16 @@ impl LargeSources {
         Some(rested.max(last.ended + wait.saturating_mul(1 << doublings)))
     }
 
-    /// Keeps the one of `sources` whose last read is longest ago in this scan, one
-    /// never read before all others, and gives the rest, which wait.
+    /// Keeps one of `sources` in this scan, and gives the rest, which wait. Those
+    /// never read and the others take turns, so that neither keeps the other from
+    /// being read, and of each the one that was read or came longest ago is next.
     pub(in crate::cli::scan) fn keep_next(&mut self, sources: &mut Vec<Source>) -> Vec<Source> {
         sources.sort_by_cached_key(|source| {
-            let last = self.read.get(&canonical(&source.path));
+            let path = canonical(&source.path);
+            let last = self.read.get(&path).map(|last| last.ended);
             let bytes = std::fs::metadata(&source.path).map_or(0, |file| file.len());
-            (last.map(|last| last.ended), bytes)
+            let since = last.or(self.unread.get(&path).copied());
+            (last.is_none() == self.read_new, since, bytes)
         });
         let rest = sources.split_off(sources.len().min(1));
         for source in &rest {
@@ -277,7 +291,8 @@ impl LargeSources {
             took,
             result,
         };
-        self.read.insert(path.clone(), last);
+        self.unread.remove(&path);
+        self.read_new = self.read.insert(path.clone(), last).is_none();
         let rested = ended + took.saturating_mul(WAIT_FACTOR);
         self.rests = Some(self.rests.map_or(rested, |rests| rests.max(rested)));
         if result.again
@@ -293,22 +308,23 @@ impl LargeSources {
     }
 
     /// Takes the paths out of `pending` that are not due, so that they alone make
-    /// no scan. A full scan asks [`Self::admit`].
+    /// no scan. What a path no scan asked about is, [`Self::admit`] is told.
     pub(super) fn hold(&mut self, pending: &mut PendingWatchChanges, now: Instant) {
         let paths = std::mem::take(&mut pending.paths);
-        pending.paths = paths
-            .into_iter()
-            .filter(|path| self.judge(canonical(path), now) == Admission::Read)
-            .collect();
+        let due = |path: &PathBuf| {
+            let path = canonical(path);
+            let known = self.read.contains_key(&path) || self.unread.contains_key(&path);
+            !known || self.judge(path, now) == Admission::Read
+        };
+        pending.paths = paths.into_iter().filter(due).collect();
     }
 
     fn wait(&mut self, path: PathBuf, due: Instant) {
-        let again = self.read.contains_key(&path);
         self.waiting.insert(path, due);
-        if again && !self.reported {
+        if !self.reported {
             self.reported = true;
             eprintln!(
-                "telltale watch: a session over 128 MiB is scanned again, once it changed, after {WAIT_FACTOR} times as long as the last scan of such a session took"
+                "telltale watch: sessions over 128 MiB are scanned one at a time, each after {WAIT_FACTOR} times as long as the last of these scans took"
             );
         }
     }
@@ -317,7 +333,8 @@ impl LargeSources {
     pub(super) fn take_due(&mut self, pending: &mut PendingWatchChanges, now: Instant) {
         self.waiting.retain(|path, due| {
             let waits = *due > now;
-            if !waits {
+            // One that is gone would be looked for everywhere.
+            if !waits && path.exists() {
                 pending.paths.insert(path.clone());
             }
             waits

@@ -53,6 +53,11 @@ pub(crate) trait RecordReader: Clone {
     /// Ends the first pass over a source of `bytes` bytes with the checks only
     /// the whole source allows, and prepares the second.
     fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError>;
+
+    /// The bytes the second pass reads beside those of a large source.
+    fn bytes_beside(&self) -> usize {
+        0
+    }
 }
 
 /// What acquisition reads of one native record of a per-record source.
@@ -268,10 +273,11 @@ const STOPPED: AcquisitionError = AcquisitionError::SourceRead;
 /// How long after a source last changed its last line may still be written.
 const WRITING: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Whether nothing wrote to the source for so long that nothing will.
+/// Whether nothing wrote to the source for so long that nothing will. A time that
+/// is still to come tells nothing, and could keep its end unreported for ever.
 fn is_settled(source: &Source) -> bool {
     let changed = std::fs::metadata(&source.path).and_then(|file| file.modified());
-    changed.is_ok_and(|changed| changed.elapsed().is_ok_and(|age| age > WRITING))
+    changed.is_ok_and(|changed| changed.elapsed().map_or(true, |age| age > WRITING))
 }
 
 impl PassedOver {
@@ -429,7 +435,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         Some(Cut::Unfinished) => is_settled(source).then_some(UNFINISHED_RECORD),
         Some(Cut::Stopped) | None => None,
     };
-    let scale = SourceScale::for_source_bytes(bytes);
+    let scale = SourceScale::for_source_bytes(bytes + reader.bytes_beside());
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
     let latest = order.latest();
     sink.start(scale, &latest);

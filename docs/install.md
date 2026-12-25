@@ -1108,12 +1108,13 @@ initial scan is always uncounted, even when it also handles a due heartbeat;
 Heartbeat scans use normal persistence; with `--dry-run`, neither events nor
 scanner state are persisted.
 
-Watch scans a session file over 128 MiB when it first sees it. After that it
-scans the file again only when it has changed, and then without a further change.
-It reads one such file in a scan, after all other sources, and what else changed
-is scanned before the next. After each it reads no large file again for four times
-as long as that one took, and then the one read longest ago. However many there
-are and however steadily they grow, watch uses about a fifth of one core for them.
+Watch reads one session file over 128 MiB in a scan, after all other sources, and
+what else changed is scanned before the next. After each it reads no large file for
+four times as long as that one took, also none that is new, and then goes on without
+a further change. Files it has not read yet, which include renamed ones, and known
+ones that changed take turns, and of each the one that waits longest is next.
+However many there are and however steadily they grow, watch uses about a fifth of
+one core for them.
 
 While watch reads a large file it scans nothing else. A small session that changes
 in that time is reported after it: mostly after seconds to minutes, and for the
@@ -1131,7 +1132,9 @@ were written.
 
 Of a file over the most that is read (512 MiB by default), what is written past
 that is not scanned, so watch does not read the file again for it. It reports once
-that the file has grown past the limit.
+that the file has grown past the limit. Such a file counts as unchanged while the
+last part that is read stays the same, so a change made in place before that part
+goes unseen.
 
 A scan that failed or read the file in part is tried again without a change,
 after at least a minute. The wait doubles each time in a row, up to 32 times its

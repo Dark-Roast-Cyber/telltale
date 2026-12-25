@@ -284,17 +284,21 @@ impl Setup {
         Report::of(&evaluation, unevaluated)
     }
 
-    fn streamed(&self, observations: &[CanonicalObservationV2], limits: HeldLimits) -> Report {
-        let source = StreamedSource {
+    fn source<'a>(&'a self, instance: &'a CorrelationId) -> StreamedSource<'a> {
+        StreamedSource {
             client: ClientId::Claude,
             source_id: "claude.projects",
-            source_instance: &instance(),
+            source_instance: instance,
             rules: crate::v2::bundled_plan(),
             process: Some((process_rules(), &self.config)),
             detailed: self.detailed.as_ref(),
             tokenization: self.tokenization.as_ref(),
-        };
-        let mut stream = SourceStream::new(source, &self.work())
+        }
+    }
+
+    fn streamed(&self, observations: &[CanonicalObservationV2], limits: HeldLimits) -> Report {
+        let instance = instance();
+        let mut stream = SourceStream::new(self.source(&instance), &self.work())
             .unwrap()
             .holding(limits);
         for observations in observations.chunks(7) {

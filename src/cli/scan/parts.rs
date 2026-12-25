@@ -25,6 +25,16 @@ pub(super) fn run_scan_with_recorder(
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
 ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
+    let report = run_parts(config, targets, save_policy, recorder)?;
+    report_scan(config, recorder, report)
+}
+
+pub(super) fn run_parts(
+    config: ScanConfig<'_>,
+    targets: ScanTargets,
+    save_policy: StateSavePolicy,
+    recorder: &mut ScanRecorder<'_>,
+) -> Result<ScanReport, Box<dyn std::error::Error>> {
     let mut report = run_scan_part(config, targets, save_policy, recorder, None)?;
     let mut large = std::mem::take(&mut report.large_sources);
     large.sort_by_cached_key(size);
@@ -34,6 +44,7 @@ pub(super) fn run_scan_with_recorder(
             .is_some_and(|large| large.borrow().stops());
         // An alert that could not be written fails the scan.
         if report.alert_persistence_error.is_some() || stops {
+            report.source_processing.waiting_large_source_count += large.len() - at;
             break;
         }
         let began = Instant::now();
@@ -85,7 +96,7 @@ pub(super) fn run_scan_with_recorder(
         }
         report.add(part)?;
     }
-    report_scan(config, recorder, report)
+    Ok(report)
 }
 
 /// The parts of a scan around one that reads a large source.

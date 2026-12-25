@@ -980,7 +980,7 @@ impl<'a> SourceStream<'a> {
             interruption,
             Vec::new(),
         );
-        let (unevaluated, unlisted_records) = self.store.unevaluated_places();
+        let (unevaluated, unlisted_records) = self.store.unevaluated_places(self.limits.places);
         Ok(StreamedEvaluation {
             evaluation,
             unevaluated_observations: self.store.unevaluated.len() + self.store.passed_over,

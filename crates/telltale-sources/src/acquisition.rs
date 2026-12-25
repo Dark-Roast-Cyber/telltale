@@ -1083,7 +1083,7 @@ fn acquire_source_impl(
             acquire_jsonl_records(
                 source,
                 access,
-                CodexReader::new(source),
+                CodexReader::new(source, access),
                 sink,
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;

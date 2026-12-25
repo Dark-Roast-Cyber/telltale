@@ -441,8 +441,10 @@ fn a_large_source_reports_each_growth_and_a_missing_end() {
         match Unevaluated::of(&units, &Default::default(), Some(unlisted)) {
             Some(unevaluated) => {
                 assert!(unevaluated.describe(&mut event));
-                let shown = event.evidence.last().unwrap();
-                assert_eq!(shown.redacted_value, (1 + unlisted).to_string());
+                let mut shown = event.evidence.iter();
+                let shown = shown.find(|item| item.field == "unevaluated_units");
+                let count = (unevaluated.units > 0).then(|| (1 + unlisted).to_string());
+                assert_eq!(shown.map(|item| item.redacted_value.clone()), count);
                 state.should_emit_unevaluated(source, &event, &unevaluated)
             }
             None => state.should_emit_detection(source, &event, &BTreeSet::new(), None),
@@ -450,15 +452,20 @@ fn a_large_source_reports_each_growth_and_a_missing_end() {
     };
     let bad = "unreadable_record";
     assert!(news(&[bad], 0));
-    assert!(!news(&[bad, bad], 0));
+    assert!(!news(&[bad], 0));
     for end in [
         "source_ceiling_exceeded",
         "source_read_interrupted",
         "source_ends_unfinished",
     ] {
         assert!(news(&[bad, end], 0), "{end}");
-        assert!(!news(&[bad, bad, end], 0), "{end}");
+        assert!(!news(&[bad, end], 0), "{end}");
     }
+    // More of them than before are new, however many there were.
+    for (units, new) in [(2, true), (2, false), (3, true), (40, true), (41, true)] {
+        assert_eq!(news(&vec![bad; units], 0), new, "{units}");
+    }
+    assert!(!news(&[bad; 41], 0) && !news(&[bad; 5], 0) && news(&[bad; 6], 0));
     let left = "evaluation_capacity_exceeded";
     for (unlisted, new) in [
         (70_000, true),
@@ -483,7 +490,7 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
             sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
             sessions_left_out: Default::default(),
             units,
-            others,
+            others: usize::from(others),
             each: false,
         };
         let mut event = event.clone();
@@ -541,7 +548,7 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
                 read: read.to_vec(),
             },
             units: 9,
-            others: false,
+            others: 0,
             each: false,
         };
         let mut event = event.clone();

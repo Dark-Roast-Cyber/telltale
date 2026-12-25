@@ -551,7 +551,7 @@ fn run_scan_part(
             // Not seen by this part, as a deferred one.
             deferred_clients.insert(source.client);
             let admission = config.large_sources.map_or(LargeAdmission::Read, |large| {
-                large.borrow_mut().admit(source, Instant::now())
+                large.borrow_mut().admit(source, scan_started)
             });
             match admission {
                 LargeAdmission::Read => large_sources.push(source.clone()),
@@ -794,15 +794,21 @@ fn run_scan_part(
     // Durable full scans alert only on the first crossing and stay quiet while
     // the pre-dedup count remains above, including when it rises. History,
     // dry-run, and backfill do not record that suppression; targeted scans
-    // neither alert nor touch the latch. Their count is a slice, not the inventory,
-    // as is that of a part before the last.
-    let emit_scanner_error_threshold = scanner_error_threshold_should_alert(
-        &mut state,
-        scanner_error_total,
-        op_config.max_scanner_errors,
-        !full || !later.is_empty(),
-        !config.history && !config.execution.dry_run && !config.backfill,
-    );
+    // neither alert nor touch the latch. Their count is a slice, not the inventory.
+    // A part before the last alerts too, once its count is above: what follows can
+    // take long and may never end. Only the last one can tell that it stayed below.
+    let told = so_far.is_some_and(|so_far| {
+        so_far.report.totals.scanner_error_count > u64::from(op_config.max_scanner_errors)
+    });
+    let emit_scanner_error_threshold = full
+        && !told
+        && scanner_error_threshold_should_alert(
+            &mut state,
+            scanner_error_total,
+            op_config.max_scanner_errors,
+            later.is_empty(),
+            !config.history && !config.execution.dry_run && !config.backfill,
+        );
     let operational_alerts = scanner_health_alerts(
         &op_config,
         scanner_error_total,
@@ -1272,22 +1278,20 @@ fn scanner_error_threshold_should_alert(
     state: &mut ScanState,
     scanner_error_count: u64,
     max_scanner_errors: u32,
-    targeted: bool,
+    counts_all: bool,
     persist_latch: bool,
 ) -> bool {
-    if targeted {
-        return false;
-    }
     let above = scanner_error_count > u64::from(max_scanner_errors);
     if !persist_latch {
         return above;
     }
     if above {
-        state.enter_scanner_error_threshold()
-    } else {
-        state.clear_scanner_error_threshold();
-        false
+        return state.enter_scanner_error_threshold();
     }
+    if counts_all {
+        state.clear_scanner_error_threshold();
+    }
+    false
 }
 
 fn scanner_health_alerts(

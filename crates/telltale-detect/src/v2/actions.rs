@@ -3542,11 +3542,17 @@ impl<'a> ActionEvaluator<'a> {
                     )
                 })
                 .collect::<Vec<_>>();
-            let matched = matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
-                budget.charge(bytes)
-            })?;
             let mut candidate = None;
-            for (name, value, hit) in matched {
+            // One field after the other: only the first that counts is used, and a
+            // command can give one from each of its stages to its end.
+            for field in mapped.chunks(1) {
+                let matched =
+                    matcher.try_matching_spans_reading(field, &readings, &mut |bytes| {
+                        budget.charge(bytes)
+                    })?;
+                let Some((name, value, hit)) = matched.into_iter().next() else {
+                    continue;
+                };
                 let mut found = None;
                 for (field, text, offset, counted) in &fields {
                     budget.charge(field.len() + name.len())?;

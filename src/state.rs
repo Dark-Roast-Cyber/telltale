@@ -35,7 +35,8 @@ const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
 
 /// What a source's `canonical_units_quarantined` event says about the units it
-/// had no evaluation work left for, and what decides whether that is news.
+/// had no evaluation work left for, and what decides whether that is news. Of a
+/// source over 128 MiB it also decides that for the units that were not read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unevaluated {
     /// The sessions of those units; `None` for units without one.
@@ -44,8 +45,8 @@ pub(crate) struct Unevaluated {
     /// so they are not told apart.
     pub(crate) sessions_left_out: SessionsLeftOut,
     pub(crate) units: usize,
-    /// Whether the event stands for other quarantined units as well.
-    pub(crate) others: bool,
+    /// How many other quarantined units the event stands for as well.
+    pub(crate) others: usize,
     /// Whether each further unit is news. The source is over 128 MiB, and `watch`
     /// reads it seldom.
     pub(crate) each: bool,
@@ -55,8 +56,8 @@ impl Unevaluated {
     /// The evidence that counts them. It does not identify the event.
     const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
 
-    /// `None` when every quarantined unit was left out for itself. `unlisted` is
-    /// how many more units a source over 128 MiB has.
+    /// `None` when no unit was quarantined, or each for itself in a smaller source.
+    /// `unlisted` is how many more unevaluated units one over 128 MiB has.
     pub(crate) fn of(
         quarantined: &[(String, QuarantinedUnit)],
         sessions_left_out: &SessionsLeftOut,
@@ -79,19 +80,21 @@ impl Unevaluated {
                 }
                 unevaluated.units += 1;
             } else {
-                unevaluated.others = true;
+                unevaluated.others += 1;
             }
         }
-        (unevaluated.units > 0).then_some(unevaluated)
+        let counts = unevaluated.units > 0 || unevaluated.each && unevaluated.others > 0;
+        counts.then_some(unevaluated)
     }
 
-    /// Adds the counts to `event` when it is the source's quarantine event.
+    /// Adds the counts of unevaluated units, if there are any, to `event` when it is
+    /// the source's quarantine event.
     pub(crate) fn describe(&self, event: &mut Event) -> bool {
         let quarantine = event.event_type == "scanner_error"
             && event.evidence.iter().any(|evidence| {
                 evidence.field == "error" && evidence.redacted_value == UNITS_QUARANTINED
             });
-        if quarantine {
+        if quarantine && self.units > 0 {
             let sessions = self.sessions.len() + self.sessions_left_out.count();
             let counts = [sessions, self.units];
             for (field, count) in Self::FIELDS.into_iter().zip(counts) {
@@ -334,7 +337,8 @@ impl ScanState {
     /// A source that goes on growing is then reported again, but not each time,
     /// unless `unevaluated` says so: then more of them than last time are news.
     /// Sessions left out whole are news when no scan before has read all of them.
-    /// Other units the event stands for are news once, as before.
+    /// Other units the event stands for are news once, as before, and with `each`
+    /// also when there are more of them than last time.
     pub(crate) fn should_emit_unevaluated(
         &mut self,
         source_fingerprint: String,
@@ -372,28 +376,37 @@ impl ScanState {
             known.inspect(|known| _ = seen.remove(known));
             seen.insert(format!("{read}{}", unevaluated.sessions_left_out.mark()));
         }
-        // One key, for the highest power reached: two digits keep them in order.
-        let units = format!("telltale:unevaluated_units_v1:{notice}:");
-        let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
-        let known = key(seen, &units);
-        if unevaluated.each {
-            // One key, for how many there were last. A source that was smaller when
-            // it was reported has none yet.
-            let counts = format!("telltale:unevaluated_count_v1:{notice}:");
-            let count = format!("{counts}{:020}", unevaluated.units);
+        // One key, for how many there were last. A source that was smaller when it
+        // was reported has none yet.
+        let has_grown = |seen: &mut BTreeSet<String>, kind: &str, count: usize| {
+            let counts = format!("telltale:{kind}_count_v1:{notice}:");
+            let count = format!("{counts}{count:020}");
             let last = key(seen, &counts);
-            news |= last.as_ref().is_some_and(|last| *last < count);
-            last.inspect(|last| _ = seen.remove(last));
+            last.iter().for_each(|last| _ = seen.remove(last));
+            let grown = last.is_some_and(|last| last < count);
             seen.insert(count);
-        }
-        if known.as_ref().is_none_or(|known| *known < reached) {
-            if let Some(known) = known {
-                seen.remove(&known);
+            grown
+        };
+        if unevaluated.units > 0 {
+            // One key, for the highest power reached: two digits keep them in order.
+            let units = format!("telltale:unevaluated_units_v1:{notice}:");
+            let reached = format!("{units}{:02}", unevaluated.units.ilog2());
+            let known = key(seen, &units);
+            if unevaluated.each {
+                news |= has_grown(seen, "unevaluated", unevaluated.units);
             }
-            seen.insert(reached);
-            news = true;
+            if known.as_ref().is_none_or(|known| *known < reached) {
+                if let Some(known) = known {
+                    seen.remove(&known);
+                }
+                seen.insert(reached);
+                news = true;
+            }
         }
-        if unevaluated.others {
+        if unevaluated.others > 0 {
+            if unevaluated.each {
+                news |= has_grown(seen, "unread", unevaluated.others);
+            }
             news |= seen.insert(notice);
         }
         news

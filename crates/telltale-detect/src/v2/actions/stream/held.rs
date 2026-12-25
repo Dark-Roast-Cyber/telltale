@@ -16,9 +16,8 @@ pub(super) struct HeldLimits {
     /// Text of the last observations, for the context of findings among them.
     pub(super) text: usize,
     /// What is held of the files commands save and run: enough for a gibibyte of
-    /// short calls of which each second one saves or runs another file. A name an
-    /// observation runs is held then only if something before it in the source
-    /// saved it.
+    /// short calls of which each second one saves or runs another file. What runs a
+    /// file saved before is held up to an eighth more.
     pub(super) files: usize,
     /// Process-chain matches held to decide the sessions: some 600 bytes each
     /// while that is done.
@@ -27,6 +26,9 @@ pub(super) struct HeldLimits {
     /// Observations a fact is held of. A source of a gibibyte has fewer, unless
     /// its records are shorter than any known client writes.
     pub(super) observations: usize,
+    /// Places of unevaluated observations it reports, beside the first of each
+    /// session.
+    pub(super) places: usize,
 }
 
 impl Default for HeldLimits {
@@ -41,6 +43,7 @@ impl Default for HeldLimits {
             chains: 2 * 1024 * 1024,
             sessions: 16_384,
             observations: 8 * 1024 * 1024,
+            places: MAX_UNEVALUATED_PLACES,
         }
     }
 }
@@ -267,11 +270,12 @@ impl<'a> Store<'a> {
         }
     }
 
-    /// The first native records with an unevaluated observation, and how many
-    /// more there are.
-    pub(super) fn unevaluated_places(&self) -> (Vec<UnevaluatedPlace>, usize) {
+    /// The first native records with an unevaluated observation, the first of each
+    /// session after them, and how many more there are.
+    pub(super) fn unevaluated_places(&self, most: usize) -> (Vec<UnevaluatedPlace>, usize) {
         let (mut places, mut records) = (Vec::new(), self.passed_records);
         let mut last = None;
+        let mut told = HashSet::new();
         for at in &self.unevaluated {
             let fact = self.facts.get(*at as usize);
             let session = self.sessions.get(fact.session as usize);
@@ -280,14 +284,15 @@ impl<'a> Store<'a> {
                 continue;
             }
             records += 1;
-            if places.len() < MAX_UNEVALUATED_PLACES {
+            let first = told.insert(session.map(|_| fact.session));
+            if first || places.len() < most {
                 places.push(UnevaluatedPlace {
                     session_id: session.map(|id| id.value().to_owned()),
                     source_sequence: fact.sequence(),
                 });
             }
         }
-        let room = MAX_UNEVALUATED_PLACES - places.len();
+        let room = most.saturating_sub(places.len());
         places.extend(self.passed_places.iter().take(room).cloned());
         let unlisted = records - places.len();
         (places, unlisted)
@@ -349,8 +354,11 @@ impl<'a> Store<'a> {
                 if after.is_some_and(|after| !saves.iter().any(|s| (after..stage).contains(s))) {
                     continue;
                 }
-                let saved = || self.downloaded.contains(&name);
-                if self.files.bytes + size_of::<NamedFile>() > limits.files && !saved() {
+                // A download that came before links with a little more room.
+                let known = self.files.bytes > limits.files - size_of::<NamedFile>()
+                    && self.downloaded.contains(&name);
+                let room = limits.files + if known { limits.files / 8 } else { 0 };
+                if self.files.bytes + size_of::<NamedFile>() > room {
                     whole = false;
                     continue;
                 }
