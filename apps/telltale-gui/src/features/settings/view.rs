@@ -11,7 +11,7 @@ use super::data::{Outputs, Queue, Setting, Settings, Sink, SinkQueue};
 use super::{Control, Page, Tab, catalog, control};
 use crate::app::{self, App};
 use crate::features::FEATURES;
-use crate::ui::{self, GAP, READABLE};
+use crate::ui::{self, GAP};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// Pages that always show in the sidebar.
@@ -28,12 +28,7 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 fn scroll(k: &Kit, key: &str, sections: Vec<El>) -> El {
-    let column = col()
-        .w_full()
-        .max_w(READABLE)
-        .gap(GAP + 8.0)
-        .children(sections);
-    ui::page(k, key, col().w_full().items_center().child(column))
+    ui::page(k, key, col().gap(GAP + 8.0).children(sections))
 }
 
 fn header(page: &Page, k: &Kit) -> El {
@@ -48,8 +43,6 @@ fn header(page: &Page, k: &Kit) -> El {
         })
         .build(k);
     let mut bar = row()
-        .w_full()
-        .max_w(READABLE)
         .min_h(28.0)
         .gap(12.0)
         .center_y()
@@ -70,45 +63,12 @@ fn header(page: &Page, k: &Kit) -> El {
         let search = search.build(k).key("settings-search");
         bar = bar.child(col().grow(1.0).min_w(0.0).max_w(260.0).child(search));
     }
-    col()
-        .w_full()
-        .px(GAP + 4.0)
-        .py(12.0)
-        .items_center()
-        .child(bar)
-}
-
-fn edit_files(k: &Kit, key: &str, label: &str) -> El {
-    Button::new(label)
-        .variant(ButtonVariant::Neutral)
-        .on_press(|app: &mut App, tx: &mut Tx| app.open("files", tx))
-        .build(k)
-        .key(key.to_owned())
-}
-
-/// Telltale refuses its configuration: say why, and where to fix it.
-fn unreadable(k: &Kit, reason: &str) -> El {
-    let retry = Button::new("Try again")
-        .variant(ButtonVariant::Ghost)
-        .on_press(|app: &mut App, tx: &mut Tx| app.refresh(tx))
-        .build(k)
-        .key("retry");
-    let actions = row()
-        .gap(8.0)
-        .child(edit_files(k, "settings-fix", "Open config files"))
-        .child(retry);
-    let reason = super::data::plain(reason);
-    ui::empty(
-        k,
-        "Telltale cannot read its settings",
-        &reason,
-        Some(actions),
-    )
+    col().w_full().px(GAP + 4.0).py(12.0).child(ui::column(bar))
 }
 
 fn telltale(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
     let settings = match (&page.settings.value, &page.settings.error) {
-        (_, Some(error)) if !page.settings.is_loading() => return unreadable(k, error),
+        (_, Some(error)) if !page.settings.is_loading() => return ui::failed(k, error),
         (Some(settings), _) => settings,
         _ => return ui::loading(k),
     };
@@ -218,7 +178,9 @@ fn setting_row(page: &Page, key: &str, setting: &Setting, k: &Kit, layer: &mut V
     let about = match (&setting.lock, &setting.from) {
         (Some(lock), _) => lock.clone(),
         (None, Some(file)) if !setting.own && help.is_empty() => format!("Set in {file}"),
-        (None, Some(file)) if !setting.own => format!("{help} Set in {file}."),
+        (None, Some(file)) if !setting.own => {
+            format!("{}. Set in {file}", help.trim_end_matches('.'))
+        }
         _ => help.to_owned(),
     };
     let mut side = row().gap(8.0).center_y();
@@ -312,7 +274,7 @@ fn editor(
                 .collect();
             // A value from a later Telltale is shown as it is.
             if !choices.iter().any(|(id, _)| *id == current) {
-                options.push(SelectOption::new(current, catalog::words(current)));
+                options.push(SelectOption::new(current, ui::words(current)));
             }
             let access = target.clone();
             let closed = Default::default();
@@ -392,7 +354,7 @@ fn editor(
                     .color(k.c.text_muted)
                     .help(details(value)),
             )
-            .child(edit_files(k, &id, "Edit").label(format!("Edit {label} in config files"))),
+            .child(ui::open_files(k, &id).label(format!("Edit {label} in config files"))),
     }
 }
 
@@ -441,7 +403,7 @@ fn details(value: &Value) -> String {
 
 fn outputs(app: &App, page: &Page, k: &Kit) -> El {
     let outputs = match (&page.outputs.value, &page.outputs.error) {
-        (_, Some(error)) if !page.outputs.is_loading() => return unreadable(k, error),
+        (_, Some(error)) if !page.outputs.is_loading() => return ui::failed(k, error),
         (Some(outputs), _) => outputs,
         _ => return ui::loading(k),
     };
@@ -462,12 +424,12 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
             k,
             "Delivery",
             &posture(outputs),
-            edit_files(k, "outputs-edit", "Edit"),
+            ui::open_files(k, "outputs-edit"),
         )],
     ));
     if !outputs.warnings.is_empty() {
         let warnings = outputs.warnings.iter().map(|warning| {
-            text(super::data::plain(warning))
+            text(ui::plain(warning))
                 .font(k.ty.ui)
                 .color(k.c.text_base)
                 .px(14.0)
@@ -488,7 +450,7 @@ fn sink_row(sink: &Sink, queue: Option<&Queue>, k: &Kit) -> El {
         "jsonl" => "File on this computer".to_owned(),
         "splunk_hec" => "Splunk".to_owned(),
         "elastic_bulk" => "Elasticsearch".to_owned(),
-        other => catalog::words(other),
+        other => ui::words(other),
     };
     let mut side = row().gap(12.0).center_y();
     if let Some(health) = queue.and_then(|queue| queue.sinks.get(&sink.name)) {
@@ -528,12 +490,12 @@ pub fn queue_words(health: &SinkQueue) -> String {
 fn posture(outputs: &Outputs) -> String {
     match outputs.delivery.posture.as_str() {
         "durable_first_write" if outputs.queue.is_some() => {
-            "Saved here first, then sent until each server has it.".into()
+            "Saved here first, then sent until each server has it".into()
         }
-        "durable_first_write" => "Saved on this computer first.".into(),
+        "durable_first_write" => "Saved on this computer first".into(),
         "best_effort_no_replay" => "Not saved here. Events are lost if a server is down.".into(),
         "no_enabled_sinks" => "Nothing is on. Events are not kept.".into(),
-        other => catalog::words(other),
+        other => ui::words(other),
     }
 }
 
@@ -596,7 +558,7 @@ fn general(app: &App, k: &Kit) -> El {
             ui::setting(
                 k,
                 "Monitor when the app opens",
-                "Follows the Live monitoring switch.",
+                "Follows the Live monitoring switch",
                 monitor,
             ),
             ui::setting(

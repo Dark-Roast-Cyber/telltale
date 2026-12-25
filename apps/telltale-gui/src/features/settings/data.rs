@@ -10,6 +10,7 @@ use telltale_schema::event::path_hash;
 use crate::cli::{Cancel, Cli, Output};
 use crate::config::{self, MANAGED};
 use crate::environment::Environment;
+use crate::ui;
 
 const FOLDER: &str = "settings.d";
 const CLEAR_ERROR: &str =
@@ -206,37 +207,7 @@ pub fn save(
     config::update_managed(cli, environment, FOLDER, |document| {
         config::set_path(document, key, value);
     })
-    .map_err(|error| plain(&error))
-}
-
-/// Telltale's own message without the parts that only name the staged file.
-pub fn plain(error: &str) -> String {
-    let mut text = error.replace(&format!(" (settings file {MANAGED})"), "");
-    for prefix in ["config: ", "invalid config: ", "invalid settings file "] {
-        if let Some(rest) = text.strip_prefix(prefix) {
-            text = rest.to_owned();
-        }
-    }
-    if let Some(rest) = text.strip_prefix("<path>: ") {
-        text = rest.to_owned();
-    }
-    if let Some((message, place)) = text.rsplit_once(" at line ")
-        && place
-            .chars()
-            .all(|c| c.is_ascii_digit() || " column".contains(c))
-    {
-        text = message.to_owned();
-    }
-    // A setting's key keeps its spelling.
-    let first_word = text.split_whitespace().next().unwrap_or_default();
-    if first_word.contains(['.', '_']) {
-        return text;
-    }
-    let mut letters = text.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+    .map_err(|error| ui::plain(&error))
 }
 
 /// The `outputs` part of `telltale config validate`.

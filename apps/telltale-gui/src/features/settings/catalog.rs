@@ -1,6 +1,8 @@
 //! Words for the settings this app knows. A setting that is not listed still
 //! appears, with a label made from its key.
 
+use crate::ui;
+
 /// How a setting that has no value yet is entered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Empty {
@@ -68,66 +70,66 @@ const FAILURE: &[(&str, &str)] = &[("allow", "Allow"), ("ask", "Ask"), ("deny", 
 /// In page order within a group.
 #[rustfmt::skip]
 pub static KNOWN: &[Known] = &[
-    common("rules.community", "Community rules", "Also use the community rules that come with Telltale."),
-    common("detections.process_chain", "Process chains", "Detect risky programs started one from another."),
+    common("rules.community", "Community rules", "Also use the community rules that come with Telltale"),
+    common("detections.process_chain", "Process chains", "Detect risky programs started one from another"),
 
-    common("risk_thresholds.low", "Low", "The score at which each level starts."),
+    common("risk_thresholds.low", "Low", "The score at which each level starts"),
     common("risk_thresholds.medium", "Medium", ""),
     common("risk_thresholds.high", "High", ""),
     common("risk_thresholds.critical", "Critical", ""),
 
-    common("events.emit_activity", "Activity", "Also record what agents do, not only findings."),
-    common("events.emit_session_risk_summary", "Session summaries", "Record the total risk of each session."),
+    common("events.emit_activity", "Activity", "Also record what agents do, not only findings"),
+    common("events.emit_session_risk_summary", "Session summaries", "Record the total risk of each session"),
     common("events.health_heartbeat_interval_seconds", "Heartbeat", "Report health this often, even without changes. 0 is off."),
-    common("install_inventory.enabled", "Installed agents", "Record which agents are installed."),
-    advanced("install_inventory.interval_seconds", "Installed agents, every", "0 records them with every scan."),
+    common("install_inventory.enabled", "Installed agents", "Record which agents are installed"),
+    advanced("install_inventory.interval_seconds", "Installed agents, every", "0 records them with every scan"),
     advanced("events.baseline_deviation_scoring", "Unusual activity", "Score what differs from earlier sessions. Needs Activity."),
 
-    common("watch.min_scan_interval_ms", "Time between scans", "Live monitoring waits at least this long."),
-    advanced("watch.debounce_ms", "Settle time", "Wait this long after a change before scanning."),
+    common("watch.min_scan_interval_ms", "Time between scans", "Live monitoring waits at least this long"),
+    advanced("watch.debounce_ms", "Settle time", "Wait this long after a change before scanning"),
     advanced("scan.max_source_bytes", "Largest session file", "Larger files are not scanned. Empty is no limit.").empty(Empty::Number),
-    advanced("diagnostics.scan_phases", "Record scan timings", "Not written by live monitoring."),
-    advanced("diagnostics.process_resources", "Record resource use", "Not written by live monitoring."),
+    advanced("diagnostics.scan_phases", "Record scan timings", "Not written by live monitoring"),
+    advanced("diagnostics.process_resources", "Record resource use", "Not written by live monitoring"),
     advanced("diagnostics.path", "Diagnostics file", "").empty(Empty::Path),
 
-    common("log_rotation.max_size_bytes", "Start a new file at", "0 keeps one file."),
+    common("log_rotation.max_size_bytes", "Start a new file at", "0 keeps one file"),
     common("log_rotation.keep", "Older files kept", ""),
 
-    common("operational_alerts.max_scanner_errors", "Scan errors", "Alert when one scan has more."),
-    common("operational_alerts.max_scan_duration_ms", "Scan time", "Alert when one scan takes longer."),
+    common("operational_alerts.max_scanner_errors", "Scan errors", "Alert when one scan has more"),
+    common("operational_alerts.max_scan_duration_ms", "Scan time", "Alert when one scan takes longer"),
 
     common("hooks.mode", "Mode", "Observe records risky calls. Enforce asks or denies.").choices(&[("observe", "Observe"), ("enforce", "Enforce")]),
     common("hooks.thresholds.action_ask", "Ask at score", ""),
     common("hooks.thresholds.action_deny", "Deny at score", ""),
-    common("hooks.ask", "Ask through", "").choices(&[("human", "The agent’s prompt"), ("model", "The model")]),
-    common("hooks.grants.enabled", "Grants", "You can allow a stopped call from the agent."),
-    common("hooks.self_protection_rules", "Self protection", "Detect tampering with hooks and their settings."),
-    advanced("hooks.tamper_prevention.enabled", "Tamper prevention", "Rules and policies cannot turn self protection off."),
+    common("hooks.ask", "Ask through", "Who asks you about a call").choices(&[("human", "The agent's prompt"), ("model", "The model")]),
+    common("hooks.grants.enabled", "Grants", "You can allow a stopped call from the agent"),
+    common("hooks.self_protection_rules", "Self protection", "Notice changes to hooks and to Telltale's own files"),
+    advanced("hooks.tamper_prevention.enabled", "Tamper prevention", "Policies and overrides cannot weaken self protection"),
     advanced("hooks.grants.covers", "Calls you can allow", "").choices(&[("ask_and_deny", "Asked and denied"), ("ask", "Asked only")]),
-    advanced("hooks.on_error", "Hook fails", "").choices(FAILURE),
-    advanced("hooks.on_unevaluable", "Unreadable call", "").choices(FAILURE),
+    advanced("hooks.on_error", "Hook fails", "When Telltale itself has an error").choices(FAILURE),
+    advanced("hooks.on_unevaluable", "Unreadable call", "Too large or damaged to check").choices(FAILURE),
     advanced("hooks.reason_detail", "Reasons given", "").choices(&[("full", "Rules and scores"), ("minimal", "Verdict only")]),
     advanced("hooks.thresholds.repeated_denials", "Denials before a lockout", "After these, every risky call is denied. 0 is off."),
-    advanced("hooks.thresholds.session_ask", "Ask at session score", "Empty is off.").empty(Empty::Number),
-    advanced("hooks.thresholds.session_deny", "Deny at session score", "Empty is off.").empty(Empty::Number),
+    advanced("hooks.thresholds.session_ask", "Ask at session score", "Empty is off").empty(Empty::Number),
+    advanced("hooks.thresholds.session_deny", "Deny at session score", "Empty is off").empty(Empty::Number),
     advanced("hooks.thresholds.time_windows", "Risk over time", ""),
     advanced("hooks.thresholds.command_windows", "Risk over recent calls", ""),
-    advanced("hooks.window.max_records", "History records", "How much of a session is judged with a call."),
+    advanced("hooks.window.max_records", "History records", "How much of a session is judged with a call"),
     advanced("hooks.window.max_bytes", "History size", ""),
-    advanced("hooks.window.max_result_bytes", "Largest stored text", "Longer prompts and results are cut."),
-    advanced("hooks.telemetry.max_size_bytes", "New records file at", "0 keeps one file."),
+    advanced("hooks.window.max_result_bytes", "Largest stored text", "Longer prompts and results are cut"),
+    advanced("hooks.telemetry.max_size_bytes", "New records file at", "0 keeps one file"),
     advanced("hooks.telemetry.keep", "Older records files kept", ""),
     advanced("hooks.telemetry_path", "Records file", "").empty(Empty::Path),
     advanced("hooks.state_dir", "State folder", "").empty(Empty::Path),
-    advanced("hooks.evaluator.enabled", "Background evaluator", "Answers hooks faster."),
+    advanced("hooks.evaluator.enabled", "Background evaluator", "Answers hooks faster"),
     advanced("hooks.evaluator.autostart", "Start evaluator when needed", ""),
     advanced("hooks.evaluator.idle_timeout_secs", "Stop idle evaluator after", ""),
-    advanced("hooks.evaluator.request_timeout_ms", "Wait for evaluator", "Then the hook decides on its own."),
+    advanced("hooks.evaluator.request_timeout_ms", "Wait for evaluator", "Then the hook decides on its own"),
     advanced("hooks.evaluator.socket", "Evaluator socket", "").empty(Empty::Path),
-    advanced("hooks.test_signatures.enabled", "Test rules", "Two harmless commands that trigger ask and deny."),
+    advanced("hooks.test_signatures.enabled", "Test rules", "Two harmless commands that trigger ask and deny"),
 
     common("tokenization.enabled", "Tokenization", "Experimental. Can expose secrets that are otherwise hidden."),
-    advanced("tokenization.credential_api_key", "API keys", "Replace recognized keys before detection."),
+    advanced("tokenization.credential_api_key", "API keys", "Replace recognized keys before detection"),
     advanced("tokenization.on_incomplete", "Values too short to replace", "").choices(&[("withhold", "Leave out"), ("pass_raw", "Use as they are")]),
     advanced("tokenization.fields", "Text covered", ""),
     advanced("tokenization.patterns", "Own patterns", ""),
@@ -153,7 +155,7 @@ pub fn group(key: &str) -> String {
     GROUPS
         .iter()
         .find(|(_, segments)| segments.contains(&segment))
-        .map_or_else(|| words(segment), |(title, _)| (*title).to_owned())
+        .map_or_else(|| ui::words(segment), |(title, _)| (*title).to_owned())
 }
 
 pub fn label(key: &str) -> String {
@@ -169,21 +171,11 @@ pub fn label(key: &str) -> String {
                 .unwrap_or(rest)
         }),
     };
-    words(rest)
+    ui::words(rest)
 }
 
 fn segment(key: &str) -> &str {
     key.split('.').next().unwrap_or(key)
-}
-
-/// "idle_timeout" as "Idle timeout".
-pub fn words(name: &str) -> String {
-    let name = name.replace(['_', '.'], " ");
-    let mut letters = name.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
 }
 
 /// What a number counts, from the end of its key.

@@ -8,7 +8,7 @@ use rune::{El, col, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Deserialize;
 
-use super::{GRANTS, Page, plain_reason};
+use super::{GRANTS, Page};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
 use crate::events::inert_line;
@@ -137,7 +137,7 @@ fn revoke(app: &mut App, id: &str) {
     app.run(["hooks", "revoke", id], |app, output, tx| {
         match output.and_then(Output::text) {
             Ok(_) => app.notify("Grant revoked.", tx),
-            Err(reason) => app.fail(plain_reason(&reason), tx),
+            Err(reason) => app.fail(ui::plain(&reason), tx),
         }
         load(app);
     });
