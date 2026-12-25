@@ -834,6 +834,7 @@ rules:
   community: true                    # TELLTALE_COMMUNITY_RULES, --no-community-rules
 detections:
   process_chain: true                # TELLTALE_PROCESS_CHAIN_DETECTIONS
+  related_session_scoring: false     # TELLTALE_RELATED_SESSION_SCORING
 risk_thresholds:                     # TELLTALE_RISK_THRESHOLD_LOW, _MEDIUM, _HIGH, _CRITICAL
   low: 20
   medium: 50
@@ -1112,7 +1113,10 @@ and no others, however many old ones there are. Every session is read:
 - when it is not known what changed: notifications were lost, or a watched root
   was gone for a while. Watch says so on stderr;
 - after a scan that found other rules or another allowlist than before. An edit
-  alone starts no scan; the next change does.
+  alone starts no scan; the next change does;
+- once durable delivery gave an event up, was deleted or replaced, and a detection
+  had been held back meanwhile. That detection is then
+  [sent after all](telemetry-output.md#event-families).
 
 Sessions written while watch was not running are therefore read only once they
 change again, or by one of these scans. Until 0.8.6 the next new session file

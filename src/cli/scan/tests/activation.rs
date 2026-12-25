@@ -99,6 +99,7 @@ impl Fixture {
             history: false,
             execution: ScanExecutionConfig {
                 risk_thresholds: Default::default(),
+                session_scoring: Default::default(),
                 root: self.dir.path(),
                 discovery_root: &discovery_root,
                 log_path: &self.log,
@@ -263,6 +264,7 @@ impl ThresholdHarness {
             history: false,
             execution: ScanExecutionConfig {
                 risk_thresholds: Default::default(),
+                session_scoring: Default::default(),
                 root: self.dir.path(),
                 discovery_root: &discovery_root,
                 log_path: &self.log,

@@ -263,7 +263,15 @@ pub(super) struct WatchProcess {
 }
 
 impl WatchProcess {
-    pub(super) fn spawn(mut command: Command) -> Self {
+    pub(super) fn spawn(command: Command) -> Self {
+        Self::spawn_telling(command, |_| {})
+    }
+
+    /// Tells `on_message` each line on stderr, also before watch is ready.
+    pub(super) fn spawn_telling(
+        mut command: Command,
+        mut on_message: impl FnMut(&str) + Send + 'static,
+    ) -> Self {
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -293,6 +301,7 @@ impl WatchProcess {
                     let _ = ready_tx.send(line.clone());
                 }
                 seen.lock().unwrap().push(line.clone());
+                on_message(&line);
                 lines.push(line);
             }
             lines

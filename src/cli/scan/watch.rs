@@ -536,18 +536,21 @@ pub(crate) fn run_watch(
     let mut delivery_lock = Busy::new("delivery waits", Duration::from_secs(60));
     // What an earlier process left undelivered is taken up first.
     let mut take_up = idle_delivery;
-    let mut deliver = |lock: &mut Busy| -> Result<(), Box<dyn std::error::Error>> {
+    // Whether a delivery failed.
+    let mut deliver = |lock: &mut Busy| -> Result<bool, Box<dyn std::error::Error>> {
         let sinks = config.execution.sinks;
         let result = if take_up {
             sinks.persist_for_durable_replay_with_failures(&[])
         } else {
             sinks.deliver_durable()
         };
-        if let Some(failures) = lock.attempt(result, Instant::now())? {
-            take_up = false;
-            report_idle_delivery_failures(failures);
-        }
-        Ok(())
+        let Some(failures) = lock.attempt(result, Instant::now())? else {
+            return Ok(false);
+        };
+        take_up = false;
+        let failed = !failures.is_empty();
+        report_idle_delivery_failures(failures);
+        Ok(failed)
     };
     if idle_delivery {
         deliver(&mut delivery_lock)?;
@@ -575,14 +578,17 @@ pub(crate) fn run_watch(
     let mut next_root_retry = Instant::now();
     // A failure ends watch at the first scan, which fails in the same way.
     let mut basis = ScanBasis::now(config.execution).ok();
-    let mut rules_changed = false;
+    let mut read_all = false;
+    // Whether to look if the outbox gave something up: it did so before watch
+    // started, in a scan, or while watch was idle.
+    let mut look = idle_delivery;
     // The changes of a scan that another process did not let run.
     let mut kept = PendingWatchChanges::default();
 
     'watch: loop {
         // Delivery wakeups do not scan sources, save scanner state, or consume iterations.
         let mut pending = std::mem::take(&mut kept);
-        if initial_scan || rules_changed {
+        if initial_scan || read_all {
             pending.require_full_scan();
         }
         // While another process holds what a scan needs, all but scans goes on.
@@ -642,9 +648,16 @@ pub(crate) fn run_watch(
                 break;
             }
             if idle_delivery && last_delivery_completed.elapsed() >= WATCH_DELIVERY_INTERVAL {
-                deliver(&mut delivery_lock)?;
+                look |= deliver(&mut delivery_lock)?;
                 last_delivery_completed = Instant::now();
                 continue;
+            }
+            if look && let Some(is_new) = held_back_is_new(config.execution) {
+                look = false;
+                if is_new {
+                    pending.require_full_scan();
+                    continue;
+                }
             }
             let now = Instant::now();
             take_due_sqlite_rechecks(&mut sqlite_rechecks, &mut pending, now);
@@ -792,9 +805,10 @@ pub(crate) fn run_watch(
         known.note(result.reads, &before);
         known.retain(&source_index);
         // Rules are read for every scan. Others than before may find something in
-        // the sources this one left out.
-        rules_changed =
-            basis.as_ref().is_some_and(|basis| !basis.is(&result.basis)) && !scanned_all;
+        // the sources this one left out, and what was held back may be in them.
+        let other_rules = basis.as_ref().is_some_and(|basis| !basis.is(&result.basis));
+        read_all = (other_rules || result.held_back_is_new) && !scanned_all;
+        look = idle_delivery;
         basis = Some(result.basis);
         last_scan_completed = Some(Instant::now());
         if initial_scan {
@@ -841,6 +855,24 @@ fn load_state(path: &Path) -> Result<ScanState, Box<dyn std::error::Error>> {
         std::thread::sleep(Duration::from_millis(50));
     }
     ScanState::load_snapshot(path)
+}
+
+/// Whether the next scan will find that the outbox gave something up, and that
+/// what was held back meanwhile is news. Its session files may never change again,
+/// so nothing else would make watch read them. `None` while the outbox is in use.
+fn held_back_is_new(execution: ScanExecutionConfig<'_>) -> Option<bool> {
+    let Some(outbox) = execution.sinks.durable_outbox_path() else {
+        return Some(false);
+    };
+    let given_up = crate::sink::outbox::given_up(outbox);
+    if matches!(&given_up, Err(error) if crate::file_lock::is_lock_busy(&**error)) {
+        return None;
+    }
+    // A state that cannot be read ends watch at the scan.
+    Some(
+        load_state(execution.state_path)
+            .map_or(true, |mut state| state.forget_what_was_given_up(given_up)),
+    )
 }
 
 fn report_idle_delivery_failures(failures: Vec<crate::sink::SinkFailure>) {

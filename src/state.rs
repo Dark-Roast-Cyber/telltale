@@ -30,6 +30,8 @@ use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::QuarantinedUnit;
 
+mod reported;
+
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
 const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
@@ -244,52 +246,30 @@ impl ScanState {
             return self.should_emit_session_risk_summary(source_fingerprint, event);
         }
         if event.event_type == "detection" {
-            // What it shows identifies a detection. One that lost evidence which
-            // is not routine is identified by all of its matches instead: a new
-            // match emits it again whether shown or not, and showing others does
-            // not. Both kinds record their matches, so that a detection which
-            // starts or stops showing all of them is not a new one. An event cut
-            // to its size records nothing about the matches it does not show.
-            let every_match = matches.and_then(|matches| {
-                detection_matches_fingerprint(
+            let new = self.is_new_detection(
+                source_fingerprint.clone(),
+                event,
+                routine_evidence_rules,
+                matches,
+            );
+            let Some(matches) = matches.filter(|_| new) else {
+                return new;
+            };
+            let said = reported::Said::of(event, &source_fingerprint, matches);
+            let known = self.was_reported(&said);
+            if known {
+                let posture = detection_emission_fingerprint(
                     event,
                     &source_fingerprint,
                     routine_evidence_rules,
-                    matches,
-                )
-            });
-            let hides = event.evidence.iter().any(|evidence| {
-                evidence.field == EVIDENCE_OMITTED_FIELD
-                    && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
-            });
-            let (hidden, shown) = ("detection_matches_limited", "detection_matches_shown");
-            if let Some(every_match) = &every_match
-                && hides
-                && matches.is_some_and(|matches| matches.limited)
-            {
-                let known = self.has_posture(&source_fingerprint, event, shown, every_match);
-                return self.should_emit_posture(source_fingerprint, event, hidden, every_match)
-                    && !known;
+                );
+                let (_, classified) =
+                    posture_prefixes(&source_fingerprint, event, "detection_emission");
+                self.record_held_back(&format!("{classified}{posture}"));
+            } else {
+                self.record_reported(&said);
             }
-            let posture =
-                detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
-            let known = every_match.is_some_and(|every_match| {
-                if !hides {
-                    self.should_emit_posture(
-                        source_fingerprint.clone(),
-                        event,
-                        shown,
-                        &every_match,
-                    );
-                }
-                self.has_posture(&source_fingerprint, event, hidden, &every_match)
-            });
-            return self.should_emit_posture(
-                source_fingerprint,
-                event,
-                "detection_emission",
-                &posture,
-            ) && !known;
+            return !known;
         }
         if let Some(posture) = process_correlation_emission_fingerprint(event, &source_fingerprint)
         {
@@ -307,6 +287,53 @@ impl ScanState {
         self.seen_source_fingerprints.insert(source_fingerprint);
         self.seen_detection_fingerprints.insert(fingerprint);
         true
+    }
+
+    /// Whether no detection of the same content was seen.
+    fn is_new_detection(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        matches: Option<&DetectionMatches>,
+    ) -> bool {
+        // What it shows identifies a detection. One that lost evidence which
+        // is not routine is identified by all of its matches instead: a new
+        // match emits it again whether shown or not, and showing others does
+        // not. Both kinds record their matches, so that a detection which
+        // starts or stops showing all of them is not a new one. An event cut
+        // to its size records nothing about the matches it does not show.
+        let every_match = matches.and_then(|matches| {
+            detection_matches_fingerprint(
+                event,
+                &source_fingerprint,
+                routine_evidence_rules,
+                matches,
+            )
+        });
+        let hides = event.evidence.iter().any(|evidence| {
+            evidence.field == EVIDENCE_OMITTED_FIELD
+                && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
+        });
+        let (hidden, shown) = ("detection_matches_limited", "detection_matches_shown");
+        if let Some(every_match) = &every_match
+            && hides
+            && matches.is_some_and(|matches| matches.limited)
+        {
+            let known = self.has_posture(&source_fingerprint, event, shown, every_match);
+            return self.should_emit_posture(source_fingerprint, event, hidden, every_match)
+                && !known;
+        }
+        let posture =
+            detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
+        let known = every_match.is_some_and(|every_match| {
+            if !hides {
+                self.should_emit_posture(source_fingerprint.clone(), event, shown, &every_match);
+            }
+            self.has_posture(&source_fingerprint, event, hidden, &every_match)
+        });
+        self.should_emit_posture(source_fingerprint, event, "detection_emission", &posture)
+            && !known
     }
 
     /// Records a `session_risk_summary` fingerprint that ignores evidence and

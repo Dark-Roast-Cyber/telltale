@@ -693,6 +693,46 @@ last emission, re-emit once on the first scan. A downgrade can re-emit events
 whose newer fingerprints the older scanner does not recognize. Receiver-side
 deduplication remains necessary.
 
+A detection is held back when all that changed is that evidence is gone, as when
+an OpenCode call leaves the
+[window that is read again](opencode-live-ingestion.md) or a session file is
+rewritten. It then shows nothing that no earlier detection of the session showed:
+each match, its rules, tags, agent and model have to be known, and its severity and
+score may not be higher than the highest reported. The same command run again is a
+new match. A match is known by a hash of its rule, observation, time and text before
+redaction, so another redaction alone repeats nothing. A match of `execution.shell`,
+which matches every command, counts when it shows the text of a command that no other
+match shows. When it only says that a shell ran, as for `make test`, it is not news.
+
+Such a detection is still decided by its content, so lost evidence, or another score,
+can repeat it, when what it rests on is not known in full:
+
+- the event left out evidence, or a match has no time;
+- a chain declares no link, or the event does not show all steps of one. A download
+  that is run often is such a chain: the event names it but shows the download alone;
+- a rule has more than 1,024 matches in the session;
+- a sink failed to take an earlier detection, and nothing delivers it again. The
+  detection then stays unknown for all sinks, so that this one still gets what it
+  missed. With durable delivery the outbox repeats a failed delivery to every
+  remote sink, also one given on the command line, so nothing is lost until it
+  gives a delivery up, after the last attempt or because the sink rejected it. The
+  next scan then takes no earlier detection as known, of any session, nor any that
+  was held back since. It does the same when the outbox was deleted or replaced, or
+  cannot be read. If something had been held back, `watch` then reads every session
+  once, even if none changes;
+- the state does not know the session. An earlier release reported it, or its entry
+  was dropped: scanner state keeps up to 1,024 hashes for a session and 32,768 in
+  total, about 1 MiB, and the sessions reported longest ago go first.
+
+Turning on [related-step scoring](detection-model.md#related-step-scoring) lowers
+scores. It repeats no detection that the state knows in full. It can repeat, once,
+those listed above, so any session when the setting is turned on together with an
+upgrade. Turning it off can repeat a detection once, with its higher score.
+
+Events other than detections are not held back in this way. A session-risk summary is
+known by its score, so another score reports it again, also a lower one, and a process
+chain is reported again when earlier calls of its session are no longer read.
+
 The terminal Event boundary preserves established lowercase-hex
 `source_path_hash` values and canonical ATT&CK IDs (`T1234` or `T1234.001`).
 Native output always carries the trusted compile-time Telltale package version;
