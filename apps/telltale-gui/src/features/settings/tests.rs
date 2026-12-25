@@ -59,23 +59,23 @@ fn every_known_setting_is_a_real_one() {
     }
 }
 
-/// Run with `TELLTALE_BIN=/path/to/telltale cargo test -- --ignored`, in
-/// a home without settings, when Telltale's settings change.
+/// A new setting needs nothing here, but one that is gone must leave the
+/// catalog. Run by `scripts/gui-contract`.
 #[test]
 #[ignore = "needs a telltale executable in TELLTALE_BIN"]
-fn the_sample_matches_the_installed_telltale() {
+fn the_installed_telltale_has_every_setting_the_catalog_describes() {
     let program = std::env::var("TELLTALE_BIN").unwrap();
     let output = std::process::Command::new(program)
         .args(["config", "show"])
         .output()
         .unwrap();
     let live: Shown = serde_json::from_slice(&output.stdout).unwrap();
-    let keys = |shown: Shown| -> BTreeSet<String> {
-        let keys = shown.settings.into_keys();
-        keys.filter(|key| !key.starts_with("tokenization."))
-            .collect()
-    };
-    assert_eq!(keys(live), keys(sample()));
+    // Left out of `config show` until a file mentions them.
+    let keys = catalog::KNOWN.iter().map(|known| known.key);
+    let gone: Vec<_> = keys
+        .filter(|key| !key.starts_with("tokenization.") && !live.settings.contains_key(*key))
+        .collect();
+    assert!(gone.is_empty(), "{gone:?}");
 }
 
 #[test]

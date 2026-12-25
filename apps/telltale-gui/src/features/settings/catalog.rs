@@ -72,6 +72,7 @@ const FAILURE: &[(&str, &str)] = &[("allow", "Allow"), ("ask", "Ask"), ("deny", 
 pub static KNOWN: &[Known] = &[
     common("rules.community", "Community rules", "Also use the community rules that come with Telltale"),
     common("detections.process_chain", "Process chains", "Detect risky programs started one from another"),
+    common("detections.related_session_scoring", "Related-step scoring", "Score a session by its strongest group of related steps. Fewer reviews, and a few attacks are missed"),
 
     common("risk_thresholds.low", "Low", "The score at which each level starts"),
     common("risk_thresholds.medium", "Medium", ""),

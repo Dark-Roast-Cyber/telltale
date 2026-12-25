@@ -2,6 +2,7 @@
   "files": [{"path": "[sensitive-path]", "path_hash": "0000000000000000000000000000000000000000000000000000000000000000"}],
   "settings": {
     "detections.process_chain": {"default": true, "origin": "default", "source": null, "value": true},
+    "detections.related_session_scoring": {"default": false, "origin": "default", "source": null, "value": false},
     "diagnostics.path": {"default": null, "origin": "default", "source": null, "value": null},
     "diagnostics.process_resources": {"default": false, "origin": "default", "source": null, "value": false},
     "diagnostics.scan_phases": {"default": false, "origin": "default", "source": null, "value": false},
