@@ -779,7 +779,7 @@ mod tests {
     fn a_telltale_that_cannot_answer_approves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
-        for program in ["/bin/false", "/no/such/telltale"] {
+        for program in ["/usr/bin/false", "/no/such/telltale"] {
             let cli = Cli::new(program);
             assert!(save(&cli, &environment, "settings.d", "a.yaml", Some("a: 1")).is_err());
         }

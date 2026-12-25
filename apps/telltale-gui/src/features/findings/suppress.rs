@@ -472,7 +472,7 @@ mod tests {
             system_config: Some(root.path().join("system")),
             user_config: root.path().join("user"),
         };
-        let cli = Cli::new("/bin/true");
+        let cli = Cli::new("/usr/bin/true");
         let user = environment.user_config.join(FOLDER);
         assert_eq!(add(&cli, &environment, &entry()), Ok(Added::NewFile));
         assert_eq!(add(&cli, &environment, &entry()), Ok(Added::Already));
