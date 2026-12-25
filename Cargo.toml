@@ -8,6 +8,8 @@ members = [
     "crates/telltale-detect",
     "crates/telltale",
 ]
+# The desktop app is a workspace of its own; see its Cargo.toml.
+exclude = ["apps/telltale-gui"]
 default-members = [
     ".",
     "crates/telltale-schema",
