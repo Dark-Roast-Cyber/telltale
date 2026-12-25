@@ -1579,14 +1579,19 @@ dependencies = [
 name = "telltale-core"
 version = "0.8.6"
 dependencies = [
+ "getrandom 0.4.4",
  "hex",
+ "libc",
+ "regex",
  "serde",
+ "serde_json",
  "sha2",
  "telltale-detect",
  "telltale-rules",
  "telltale-schema",
  "telltale-sources",
  "time",
+ "unicode-normalization",
  "windows-sys 0.61.2",
  "yaml_serde",
 ]

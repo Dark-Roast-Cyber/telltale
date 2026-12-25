@@ -1,0 +1,122 @@
+use super::*;
+use crate::app::testing;
+
+fn request(place: Place, session: Option<&str>) -> Request {
+    Request {
+        client: "codex".into(),
+        place,
+        session: session.map(str::to_owned),
+        results: false,
+    }
+}
+
+fn page(records: &[&str], more: bool) -> Document {
+    let records: Vec<_> = records
+        .iter()
+        .map(|text| {
+            serde_json::json!({"ordinal": 0, "session_id": "s", "occurred_at": "2026-04-27T12:00:00Z",
+                "kind": "tool_call", "tool_name": "Bash", "text": text, "truncated": false,
+                "imported": false, "record_key": "rec:v1:sha256:ab"})
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "client": "codex", "source_id": "codex.sessions", "has_more": more,
+        "next_after_ordinal": 7, "next_after_record_key": "rec:v1:sha256:ab",
+        "quarantined_units": 1, "total_bytes": 1, "records": records,
+    }))
+    .unwrap()
+}
+
+fn session(request: Request) -> Session {
+    Session {
+        title: "s".into(),
+        request,
+        records: Vec::new(),
+        next: None,
+        unread: 0,
+        state: State::Ready,
+    }
+}
+
+#[test]
+fn the_next_page_continues_after_the_last_record() {
+    let file = Place::File {
+        path: "/s.jsonl".into(),
+        source: "codex.sessions".into(),
+    };
+    let mut session = session(request(file, None));
+    assert_eq!(
+        session.request.args(None),
+        [
+            "investigate",
+            "transcript",
+            "--json",
+            "--client",
+            "codex",
+            "--source",
+            "/s.jsonl",
+            "--source-id",
+            "codex.sessions"
+        ]
+    );
+    session.add(Ok(page(&["one"], true)));
+    let args = session.request.args(session.next.as_ref());
+    assert_eq!(
+        args[args.len() - 2..],
+        ["--after-ordinal=7", "--after-key=rec:v1:sha256:ab"]
+    );
+    session.add(Ok(page(&["two"], false)));
+    assert!(session.next.is_none());
+    assert_eq!((session.records.len(), session.unread), (2, 2));
+}
+
+#[test]
+fn a_session_id_is_never_read_as_an_option() {
+    let args = request(Place::Below(None), Some("--source=/etc")).args(None);
+    assert!(args.contains(&"--session=--source=/etc".into()));
+    assert!(args.windows(2).any(|pair| pair == ["--root", "."]));
+}
+
+#[test]
+fn a_database_needs_a_session_id() {
+    let mut form = Form {
+        client: "opencode".into(),
+        source: "opencode.sqlite".into(),
+        path: Some("/opencode.db".into()),
+        ..Form::default()
+    };
+    assert!(form.request().is_none());
+    form.session = TextEdit::new(" ses_1 ");
+    assert_eq!(form.request().unwrap().session.as_deref(), Some("ses_1"));
+}
+
+#[test]
+fn a_failed_page_keeps_what_was_read() {
+    let mut session = session(request(Place::Below(None), Some("s")));
+    session.add(Ok(page(&["one"], true)));
+    session.add(Err(
+        "investigate transcript failed: session_record_cursor_changed".into(),
+    ));
+    assert_eq!(session.records.len(), 1);
+    assert!(matches!(&session.state, State::Failed(reason) if reason.contains("changed")));
+}
+
+#[test]
+fn records_are_shown_and_an_answer_to_a_closed_session_is_dropped() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    runtime.update(|app, tx| {
+        app.open("agents", tx);
+        let mut open = session(request(Place::Below(None), Some("s")));
+        open.add(Ok(page(&["\u{202e}gnp.exe", "two"], true)));
+        app.page_mut::<Page>().reader.session = Some(open);
+    });
+    runtime.frame(0.2);
+    runtime.frame(0.4);
+    assert!(runtime.find("session-more").is_some());
+    let shown = inert("\u{202e}gnp.exe", MAX_TEXT);
+    assert!(!shown.contains('\u{202e}') && shown.contains("202E"));
+    runtime.click("session-back");
+    runtime.frame(0.6);
+    assert!(!runtime.state.page::<Page>().reader.is_open());
+}

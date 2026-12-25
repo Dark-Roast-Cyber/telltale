@@ -1,0 +1,125 @@
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::*;
+use crate::app::testing;
+
+const STATUS: &str = r#"{"schema":"telltale_hooks.status.v1","configuration":{"origin":null,"valid":true,"error_code":null,"mode":"observe"},"harnesses":[{"name":"claude-code","installed_scopes":["user"],"settings":[{"scope":"user","path_sha256":"a","state":"present"}]},{"name":"new-agent","installed_scopes":[],"settings":[]}],"evaluator":"not_running","telemetry":{"state":"active","complete":true,"last_decision_at":"2026-11-26T12:35:00Z","error_counts":{"payload_invalid_json":2},"rejected_counts":{}}}"#;
+const GRANTS_LIST: &str = r#"{"grants_enabled":true,"root":"/r","grants":[{"id":"g-1","scope":"user","project":null,"harness":"claude-code","tool":"Bash","rule_ids":["a.b"],"created_at":"","from_record":"tth:1"}],"left_out":[]}"#;
+
+/// A stand-in for `telltale` that logs its arguments and reads the mode back
+/// from the file the app writes.
+fn program(root: &Path) -> String {
+    let path = root.join("telltale");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> '{root}/calls'
+case "$*" in
+  "hooks status --json") echo '{STATUS}' ;;
+  "hooks harnesses") echo 'claude-code   Claude Code' ;;
+  "hooks grants --json") echo '{GRANTS_LIST}' ;;
+  "config show")
+    mode=observe
+    grep -qs 'mode: enforce' '{root}/config/telltale/settings.d/90-telltale-gui.yaml' && mode=enforce
+    printf '{{"settings":{{"hooks.mode":{{"value":"%s"}},"hooks.grants.enabled":{{"value":true}}}}}}' "$mode" ;;
+esac
+"#,
+        root = root.display()
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn opened(root: &Path) -> rune::Runtime<App> {
+    let program = program(root);
+    let mut runtime = testing::runtime(testing::app(root, Some(&program)));
+    runtime.update(|app, tx| app.open("hooks", tx));
+    testing::settle(&mut runtime, |app| {
+        let page = app.page::<Page>();
+        page.status.value.is_some() && page.settings.value.is_some() && page.grants.value.is_some()
+    });
+    runtime
+}
+
+fn calls(root: &Path) -> String {
+    std::fs::read_to_string(root.join("calls")).unwrap()
+}
+
+#[test]
+fn enforcing_is_saved_only_after_a_yes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    let file = root
+        .path()
+        .join("config/telltale/settings.d/90-telltale-gui.yaml");
+    runtime.update(|app, _| choose_mode(app, true));
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    assert!(!file.exists() && runtime.state.page::<Page>().saving.is_none());
+    runtime.click("confirm-go");
+    testing::settle(&mut runtime, |app| app.page::<Page>().saving.is_none());
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(saved.contains("hooks:\n  mode: enforce\n"), "{saved}");
+    let page = runtime.state.page::<Page>();
+    assert_eq!(page.value(MODE).and_then(Value::as_str), Some("enforce"));
+    // The hook's own check ran on the staged copy, before the file changed.
+    assert!(calls(root.path()).contains("hooks check --config-dir"));
+}
+
+#[test]
+fn a_harness_without_a_name_or_a_guide_is_still_listed() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = opened(root.path());
+    assert!(runtime.find("setup-new-agent").is_some());
+    let page = runtime.state.page::<Page>();
+    assert_eq!(page.name("new-agent"), "new-agent");
+    assert_eq!(page.name("claude-code"), "Claude Code");
+}
+
+#[test]
+fn a_grant_is_revoked_by_its_id_after_a_yes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, _| ask_revoke_for_test(app));
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    assert!(!calls(root.path()).contains("hooks revoke"));
+    runtime.click("confirm-go");
+    let log = root.path().join("calls");
+    testing::settle(&mut runtime, move |_| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("hooks revoke g-1")
+    });
+}
+
+fn ask_revoke_for_test(app: &mut App) {
+    grants::ask_revoke(app, "g-1".into(), "Bash in Claude Code");
+}
+
+#[test]
+fn set_up_passes_the_absolute_program_to_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, _| setup::open(app, "claude-code"));
+    let log = root.path().join("calls");
+    let program = root.path().join("telltale");
+    let expected = format!(
+        "hooks claude-code settings {} hooks claude-code hook",
+        program.display()
+    );
+    testing::settle(&mut runtime, move |_| {
+        std::fs::read_to_string(&log).unwrap().contains(&expected)
+    });
+}
+
+#[test]
+fn an_error_is_told_without_where_it_came_from() {
+    assert_eq!(
+        plain_reason("config: invalid config: hooks.grants.enabled needs more"),
+        "hooks.grants.enabled needs more"
+    );
+}

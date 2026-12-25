@@ -1,34 +1,511 @@
-//! Agents.
+//! Agents: which AI agents are on this machine, and does Telltale see them.
 
-use rune::{El, Tx};
-use rune_kit::Kit;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-use super::{Feature, Group, Pages};
+use rune::{El, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Collapsible, IconButton, IconButtonVariant, Kit, glyphs};
+use serde::Deserialize;
+use telltale_schema::clients::ClientId;
+use telltale_sources::clients::{ClientSourceDef, PathRoot, supported_clients};
+use time::OffsetDateTime;
+
+use super::{FEATURES, Feature, Group, Pages};
 use crate::app::App;
+use crate::cli::Output;
+use crate::events::inert_line;
+use crate::harness::{self, Install, Status};
+use crate::jobs::Load;
 use crate::ui::{self, icons};
+
+mod transcript;
 
 pub static FEATURE: Feature = Feature {
     id: "agents",
     title: "Agents",
     icon: &icons::AGENTS,
     group: Group::Monitor,
-    requires: &[],
+    requires: &[&["discover"]],
     init,
     open,
     view,
-    actions: None,
+    actions: Some(actions),
     badge: None,
 };
 
+/// `telltale discover`: every tool it knows and what it found of each.
+#[derive(Debug, Default, Deserialize)]
+struct Inventory {
+    entries: Vec<Entry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Entry {
+    id: String,
+    display_name: String,
+    candidates: Vec<Candidate>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Candidate {
+    outcome: String,
+}
+
 #[derive(Default)]
-pub struct Page {}
+pub struct Page {
+    inventory: Load<Inventory>,
+    hooks: Load<Status>,
+    /// The open agent, by id.
+    selected: Option<String>,
+    others_open: bool,
+    reader: transcript::Reader,
+}
 
 fn init(pages: &mut Pages) {
     pages.insert(Page::default());
 }
 
-fn open(_: &mut App, _: &mut Tx) {}
-
-fn view(_: &App, k: &Kit, _: &mut Vec<El>) -> El {
-    ui::empty(k, "Agents", "Not built yet.", None)
+fn open(app: &mut App, _: &mut Tx) {
+    let ticket = app.page_mut::<Page>().inventory.begin();
+    app.run(["discover"], move |app, output, _| {
+        let inventory = output.and_then(Output::json);
+        app.page_mut::<Page>().inventory.finish(ticket, inventory);
+    });
+    // Without hooks in this telltale the page only lacks their state.
+    let ticket = app.page_mut::<Page>().hooks.begin();
+    app.run(["hooks", "status", "--json"], move |app, output, _| {
+        let status = output.and_then(Output::json);
+        app.page_mut::<Page>().hooks.finish(ticket, status);
+    });
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    Found,
+    NotFound,
+    /// Something is there that could not be looked at.
+    Unclear,
+}
+
+#[derive(Debug)]
+struct Agent {
+    id: String,
+    name: String,
+    presence: Presence,
+    /// Telltale can read this agent's sessions.
+    supported: bool,
+    /// Session files in the last scan.
+    sessions: u32,
+    hooks: Option<Install>,
+    last_finding: Option<OffsetDateTime>,
+}
+
+/// Joins what was discovered with what the scanner read and which hooks are
+/// installed. The inventory's ids and Telltale's client names are the same
+/// words; one that only a single side knows still gets a row.
+fn agents(
+    inventory: &Inventory,
+    sessions: &BTreeMap<String, u32>,
+    hooks: Option<&Status>,
+) -> Vec<Agent> {
+    let mut agents: Vec<Agent> = inventory
+        .entries
+        .iter()
+        .map(|entry| {
+            let any = |outcome: &str| {
+                entry
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.outcome == outcome)
+            };
+            let presence = if any("indicator_present") {
+                Presence::Found
+            } else if [
+                "permission_denied",
+                "symlink_refused",
+                "metadata_unavailable",
+            ]
+            .into_iter()
+            .any(any)
+            {
+                Presence::Unclear
+            } else {
+                Presence::NotFound
+            };
+            Agent::new(&entry.id, inert_line(&entry.display_name), presence)
+        })
+        .collect();
+    for (client, count) in sessions {
+        let agent = find_or_add(&mut agents, client);
+        agent.supported = true;
+        agent.sessions = *count;
+        if *count > 0 {
+            agent.presence = Presence::Found;
+        }
+    }
+    for harness in hooks.iter().flat_map(|status| &status.harnesses) {
+        let id = harness::guide(&harness.name)
+            .map_or(harness.name.as_str(), |guide| guide.client.as_str());
+        let agent = find_or_add(&mut agents, id);
+        agent.hooks = Some(harness.install());
+        // Hooks in its settings: the agent has been used here.
+        if matches!(harness.install(), Install::Installed) {
+            agent.presence = Presence::Found;
+        }
+    }
+    agents.sort_by(|a, b| {
+        (b.sessions, a.name.to_lowercase()).cmp(&(a.sessions, b.name.to_lowercase()))
+    });
+    agents
+}
+
+fn find_or_add<'a>(agents: &'a mut Vec<Agent>, id: &str) -> &'a mut Agent {
+    let index = agents
+        .iter()
+        .position(|agent| agent.id == id)
+        .unwrap_or_else(|| {
+            let known = supported_clients()
+                .iter()
+                .find(|client| client.id.as_str() == id);
+            let name = known.map_or_else(|| inert_line(id), |def| def.display_name.to_owned());
+            agents.push(Agent::new(id, name, Presence::NotFound));
+            agents.len() - 1
+        });
+    &mut agents[index]
+}
+
+impl Agent {
+    fn new(id: &str, name: String, presence: Presence) -> Self {
+        Self {
+            id: id.to_owned(),
+            name,
+            presence,
+            supported: ClientId::from_name(id).is_some(),
+            sessions: 0,
+            hooks: None,
+            last_finding: None,
+        }
+    }
+
+    fn about(&self, scanned: bool) -> String {
+        if !self.supported {
+            return "Telltale cannot read its sessions".into();
+        }
+        let mut about = match (self.sessions, scanned) {
+            (0, true) => "No sessions in the last scan".to_owned(),
+            (0, false) => "Not scanned yet".to_owned(),
+            (count, _) => ui::count(count as usize, "session file"),
+        };
+        if let Some(at) = self.last_finding {
+            about.push_str(&format!("  ·  Last finding {}", ui::ago_words(at)));
+        }
+        about
+    }
+}
+
+/// The joined list, or `None` until the inventory is there.
+fn listed(app: &App) -> Option<Vec<Agent>> {
+    let page = app.page::<Page>();
+    let none = BTreeMap::new();
+    let sessions = app.events.health.as_ref().map(|health| &health.sources);
+    let mut agents = agents(
+        page.inventory.value.as_ref()?,
+        sessions.unwrap_or(&none),
+        page.hooks.value.as_ref(),
+    );
+    // Newest first, so the first finding of a client is its last.
+    let mut last: BTreeMap<&str, OffsetDateTime> = BTreeMap::new();
+    for finding in app.events.findings() {
+        last.entry(finding.record.common().client.as_str())
+            .or_insert(finding.at);
+    }
+    for agent in &mut agents {
+        agent.last_finding = last.get(agent.id.as_str()).copied();
+    }
+    Some(agents)
+}
+
+fn select(app: &mut App, id: Option<String>) {
+    app.page_mut::<Page>().selected = id;
+}
+
+fn is_offered(app: &App, id: &str) -> bool {
+    FEATURES
+        .iter()
+        .any(|feature| feature.id == id && app.available(feature))
+}
+
+fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
+    if app.page::<Page>().reader.is_open() || !is_offered(app, "hooks") {
+        return row();
+    }
+    Button::new("Hooks")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|app: &mut App, tx: &mut Tx| app.open("hooks", tx))
+        .build(k)
+        .key("agents-hooks")
+}
+
+fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let page = app.page::<Page>();
+    if page.reader.is_open() {
+        return transcript::view(app, k);
+    }
+    let Some(agents) = listed(app) else {
+        return match &page.inventory.error {
+            Some(error) => ui::failed(k, error),
+            None => ui::loading(k),
+        };
+    };
+    let selected = page
+        .selected
+        .as_ref()
+        .and_then(|id| agents.iter().find(|agent| agent.id == *id));
+    match selected {
+        Some(agent) => {
+            transcript::form(app, k, layer);
+            detail(app, agent, k)
+        }
+        None => list(app, &agents, k),
+    }
+}
+
+fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
+    let (found, others): (Vec<&Agent>, Vec<&Agent>) = agents
+        .iter()
+        .partition(|agent| agent.presence == Presence::Found);
+    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
+    content = if found.is_empty() {
+        content.child(
+            text("No agents found on this machine.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .px(4.0),
+        )
+    } else {
+        let scanned = app.events.health.is_some();
+        content.child(ui::section(
+            k,
+            "On this machine",
+            found.into_iter().map(|agent| agent_row(agent, scanned, k)),
+        ))
+    };
+    if !others.is_empty() {
+        content = content.child(not_found(app, &others, k));
+    }
+    ui::page(k, "agents-page", content)
+}
+
+fn agent_row(agent: &Agent, scanned: bool, k: &Kit) -> El {
+    let about = agent.about(scanned);
+    let hooks = agent.hooks.map(hooks_label);
+    let id = agent.id.clone();
+    let mut control = row().gap(8.0).center_y();
+    if let (Some(label), Some(install)) = (hooks, agent.hooks) {
+        control = control
+            .child(ui::dot(install_color(k, install)))
+            .child(text(label).font(k.ty.small_medium).color(k.c.text_muted));
+    }
+    control = control.child(rune::icon(&glyphs::CHEVRON_RIGHT, 14.0).color(k.c.icon_muted));
+    let mut label = format!("{}, {about}", agent.name);
+    if let Some(hooks) = hooks {
+        label.push_str(&format!(", {hooks}"));
+    }
+    ui::setting(k, &agent.name, &about, control)
+        .key(format!("agent-{}", agent.id))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .hover(k.c.hover)
+        .on_press(move |app: &mut App| select(app, Some(id.clone())))
+}
+
+fn hooks_label(install: Install) -> &'static str {
+    match install {
+        Install::Installed => "Hooks installed",
+        Install::Altered => "Hooks altered",
+        Install::Missing => "No hooks",
+        Install::Unknown => "Hooks unknown",
+    }
+}
+
+fn install_color(k: &Kit, install: Install) -> rune::Color {
+    match install {
+        Install::Installed => k.c.success.fg,
+        Install::Altered | Install::Unknown => k.c.warning.fg,
+        Install::Missing => k.c.icon_muted,
+    }
+}
+
+fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
+    let open = app.page::<Page>().others_open;
+    let mut section = Collapsible::new(
+        format!("Not found on this machine ({})", others.len()),
+        open,
+    )
+    .key("agents-not-found")
+    .ghost()
+    .arrow_always()
+    .on_toggle(|app: &mut App| {
+        let page = app.page_mut::<Page>();
+        page.others_open = !page.others_open;
+    });
+    if open {
+        let rows = others.iter().map(|agent| {
+            let mut line = row()
+                .w_full()
+                .min_h(32.0)
+                .px(14.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(agent.name.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .truncate(),
+                );
+            let remark = match (agent.presence, agent.supported) {
+                (Presence::Unclear, _) => Some("Could not be checked"),
+                (_, false) => None,
+                (_, true) => Some("Supported"),
+            };
+            if let Some(remark) = remark {
+                line = line.child(text(remark).font(k.ty.small).color(k.c.text_faint));
+            }
+            line.key(format!("other-{}", agent.id))
+        });
+        section = section.child(rune::el().w_full().pt(8.0).child(ui::section(k, "", rows)));
+    }
+    section.build(k)
+}
+
+/// A page of its own under a heading that leads back.
+fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App)) -> El {
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            IconButton::new(&glyphs::CHEVRON_LEFT)
+                .variant(IconButtonVariant::Ghost)
+                .label("Back")
+                .help("Back")
+                .on_press(back)
+                .build(k)
+                .key(key.to_owned()),
+        )
+        .child(
+            text(title.to_owned())
+                .role("heading")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate(),
+        )
+}
+
+fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
+    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
+    content = content.child(head(k, "agent-back", &agent.name, |app| select(app, None)));
+    let sources = sources(&agent.id);
+    let read = if !sources.is_empty() && transcript::is_supported(app) {
+        Button::new("Read a session…")
+            .variant(ButtonVariant::Neutral)
+            .on_press(transcript::start)
+            .build(k)
+            .key("agent-read")
+    } else {
+        rune::el()
+    };
+    let about = agent.about(app.events.health.is_some());
+    let mut facts = vec![ui::setting(k, "Sessions", &about, read)];
+    if let Some(install) = agent.hooks {
+        let mut control = row()
+            .gap(8.0)
+            .center_y()
+            .child(ui::dot(install_color(k, install)))
+            .child(
+                text(install.label())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            );
+        if is_offered(app, "hooks") {
+            control = control.child(rune::el().w(4.0)).child(
+                Button::new("Open hooks")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|app: &mut App, tx: &mut Tx| app.open("hooks", tx))
+                    .build(k)
+                    .key("agent-hooks"),
+            );
+        }
+        facts.push(ui::setting(k, "Hooks", "", control));
+    }
+    content = content.child(ui::section(k, "", facts));
+    if !sources.is_empty() {
+        let rows = sources.iter().map(|source| {
+            col()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(2.0)
+                .child(
+                    text(location(source))
+                        .font(k.ty.mono)
+                        .color(k.c.text_base)
+                        .wrap_anywhere()
+                        .selectable(true),
+                )
+                .child(text(source.id).font(k.ty.small).color(k.c.text_faint))
+        });
+        content = content.child(ui::section(k, "Where Telltale looks", rows));
+    }
+    ui::page(k, &format!("agent-page-{}", agent.id), content)
+}
+
+/// The session stores of a client that Telltale reads.
+fn sources(client: &str) -> &'static [ClientSourceDef] {
+    supported_clients()
+        .iter()
+        .find(|def| def.id.as_str() == client)
+        .map_or(&[], |def| def.sources)
+}
+
+/// Where a source's sessions are for this user, to start a file dialog in.
+fn folder(source: &ClientSourceDef, variable: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let home = || variable("HOME").or_else(|| variable("USERPROFILE"));
+    let root = match source.root {
+        PathRoot::CodexHome => variable("CODEX_HOME").or_else(|| Some(home()?.join(".codex")))?,
+        PathRoot::DataHome if cfg!(windows) => variable("LOCALAPPDATA")?,
+        PathRoot::DataHome if cfg!(target_os = "macos") => {
+            home()?.join("Library/Application Support")
+        }
+        PathRoot::DataHome => {
+            variable("XDG_DATA_HOME").or_else(|| Some(home()?.join(".local/share")))?
+        }
+        _ => home()?,
+    };
+    Some(root.join(source.relative_path))
+}
+
+/// The default place of a source, as a person would write it.
+fn location(source: &ClientSourceDef) -> String {
+    let root = match source.root {
+        PathRoot::Home => "~/",
+        PathRoot::CodexHome => "~/.codex/",
+        PathRoot::DataHome if cfg!(windows) => "%LOCALAPPDATA%/",
+        PathRoot::DataHome if cfg!(target_os = "macos") => "~/Library/Application Support/",
+        PathRoot::DataHome => "~/.local/share/",
+        PathRoot::ProjectLocal => "<project>/",
+        _ => "",
+    };
+    let path = format!("{root}{}", source.relative_path);
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path
+    }
+}
+
+#[cfg(test)]
+mod tests;

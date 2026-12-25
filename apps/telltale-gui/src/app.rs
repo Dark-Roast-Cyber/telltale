@@ -533,6 +533,7 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .width(400.0)
         .fit()
+        .body_padded(true)
         .child(
             text(confirm.body.clone())
                 .font(k.ty.ui)

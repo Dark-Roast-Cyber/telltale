@@ -82,6 +82,53 @@ impl Finding {
     }
 }
 
+/// Text from a session, made safe to show: a control, invisible or
+/// direction-changing character becomes its visible code, and a very long
+/// value is cut.
+pub fn inert(value: &str, max_chars: usize) -> String {
+    let mut shown = String::with_capacity(value.len().min(max_chars * 4));
+    let mut chars = value.chars();
+    for character in chars.by_ref().take(max_chars) {
+        if character == '\t' {
+            shown.push_str("    ");
+        } else if character != '\n' && (character.is_control() || is_invisible(character)) {
+            shown.push_str(&format!("\u{27e8}{:04X}\u{27e9}", u32::from(character)));
+        } else {
+            shown.push(character);
+        }
+    }
+    let rest = chars.count();
+    if rest > 0 {
+        shown.push_str(&format!("\u{2026} ({rest} more characters)"));
+    }
+    shown
+}
+
+/// [`inert`] for a label: one line, of moderate length.
+pub fn inert_line(value: &str) -> String {
+    inert(value, 300).replace('\n', " ")
+}
+
+fn is_invisible(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0xAD | 0x34F
+            | 0x61C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0xE0000..=0xE0FFF
+    )
+}
+
 /// The scanner's last report about itself.
 #[derive(Clone, Debug)]
 pub struct Health {

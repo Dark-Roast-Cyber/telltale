@@ -1,6 +1,7 @@
 //! Operator configuration files. A change is validated by `telltale` in a
 //! private copy first, so an invalid file never reaches a running scanner.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -229,7 +230,7 @@ fn validate(
         Some(contents) => fs::write(&changed, contents).map_err(describe)?,
         None => fs::remove_file(&changed).map_err(describe)?,
     }
-    let mut args = vec!["config".into(), "validate".into()];
+    let mut args: Vec<OsString> = vec!["config".into(), "validate".into()];
     let system = environment
         .system_config
         .as_deref()
@@ -238,10 +239,35 @@ fn validate(
         args.push("--config-dir".into());
         args.push(root.as_os_str().to_owned());
     }
-    cli.run(args, &Cancel::default())
+    cli.run(&args, &Cancel::default())
         .map_err(describe)?
-        .text()
-        .map(drop)
+        .text()?;
+    let is_hooks = folder == "settings.d"
+        && contents
+            .and_then(|contents| serde_yaml::from_str::<Mapping>(contents).ok())
+            .is_some_and(|document| document.contains_key("hooks"));
+    if is_hooks {
+        check_hooks(cli, &args[2..])?;
+    }
+    Ok(())
+}
+
+/// `telltale config validate` passes combinations of hook settings that the
+/// hook itself refuses, and an enforcing hook then denies every call. A
+/// `telltale` without hooks has nothing to check.
+fn check_hooks(cli: &Cli, roots: &[OsString]) -> Result<(), String> {
+    let args = ["hooks".into(), "check".into()]
+        .into_iter()
+        .chain(roots.iter().cloned());
+    let output = cli.run(args, &Cancel::default()).map_err(describe)?;
+    if output.code != Some(1) {
+        return Ok(());
+    }
+    output.text().map(drop).map_err(|reason| {
+        let reason = reason.strip_prefix("config: ").unwrap_or(&reason);
+        let reason = reason.strip_prefix("invalid config: ").unwrap_or(reason);
+        reason.to_owned()
+    })
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {
