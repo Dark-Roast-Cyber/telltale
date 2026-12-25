@@ -179,27 +179,32 @@ fn a_file_that_grows_large_repeats_nothing_and_hides_nothing() {
         [
             damaged("a", "1"),
             damaged("a", "2"),
-            claude("a".into(), "3", json!("c-3"), &upload(1)),
+            damaged("a", "3"),
+            damaged("a", "4"),
+            claude("a".into(), "5", json!("c-5"), &upload(1)),
         ],
         false,
     );
     let scan = home.scan("claude");
     assert_eq!(scan.detections, ["a"]);
-    assert_eq!((scan.notices, scan.left_out), (1, 2));
+    assert_eq!((scan.notices, scan.left_out), (1, 4));
     append(&path, snapshots(), true);
+    let mut unnamed = harmless("a", "9", json!("c-9"));
+    unnamed["message"]["content"][0]["name"] = json!(5);
+    // Only the eighth would be news by its number.
     for (record, detections, notices, left_out) in [
         // Nothing but the size changed.
-        (None, vec![], 0, 2),
-        // The third record of a kind that was reported, and another kind.
-        (Some(damaged("a", "4")), vec![], 0, 3),
-        (Some(json!("damaged")), vec![], 1, 4),
+        (None, vec![], 0, 4),
+        // The fifth record of a kind that was reported, and another kind.
+        (Some(damaged("a", "6")), vec![], 0, 5),
+        (Some(unnamed), vec![], 1, 6),
         // A session that had none so far.
-        (Some(damaged("b", "5")), vec![], 1, 5),
+        (Some(damaged("b", "7")), vec![], 1, 7),
         (
-            Some(claude("c".into(), "6", json!("c-6"), &upload(1))),
+            Some(claude("c".into(), "8", json!("c-8"), &upload(1))),
             vec!["c"],
             0,
-            5,
+            7,
         ),
     ] {
         let what = format!("{record:?}");
