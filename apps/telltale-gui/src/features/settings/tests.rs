@@ -198,7 +198,6 @@ fn the_queue_is_known_only_from_the_delivery_that_applies() {
 /// nothing itself.
 #[cfg(unix)]
 fn fake(root: &std::path::Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let shown = root.join("shown.json");
     std::fs::write(&shown, SAMPLE).unwrap();
     let program = root.join("telltale");
@@ -215,8 +214,7 @@ fn fake(root: &std::path::Path) -> String {
         root.join("watches").display(),
         shown.display()
     );
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::app::testing::script(&program, &script);
     program.to_string_lossy().into_owned()
 }
 

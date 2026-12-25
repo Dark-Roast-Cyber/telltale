@@ -1,6 +1,4 @@
 #![cfg(unix)]
-
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::*;
@@ -29,8 +27,7 @@ esac
 "#,
         root = root.display()
     );
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    crate::app::testing::script(&path, &script);
     path.to_string_lossy().into_owned()
 }
 

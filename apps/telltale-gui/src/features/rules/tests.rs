@@ -124,8 +124,6 @@ fn opening_a_rule_from_another_page_clears_a_filter_that_hides_it() {
 #[cfg(unix)]
 #[test]
 fn saving_validates_writes_and_reads_the_rules_again() {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = tempfile::tempdir().unwrap();
     let program = root.path().join("telltale");
     let script = r#"#!/bin/sh
@@ -137,8 +135,7 @@ case "$1 $2" in
 "config show") echo '{"settings": {"rules.community": {"value": true, "origin": "default"}}}' ;;
 esac
 "#;
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::app::testing::script(&program, script);
     let mut runtime = page(root.path());
     testing::settle(&mut runtime, is_idle);
     runtime.update(|app, _| {
