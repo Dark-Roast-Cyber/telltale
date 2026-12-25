@@ -4,16 +4,14 @@
 use std::collections::HashSet;
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Collapsible, CopyButton, DescriptionList, IconButton, IconButtonVariant,
-    Kit, glyphs,
-};
+use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, DescriptionList, Kit};
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
 use super::super::rules;
 use super::{Page, export, select, suppress};
 use crate::app::App;
 use crate::events::{Finding, inert, inert_line};
+use crate::harness::agent_name;
 use crate::ui;
 
 /// Longest evidence value shown; `telltale export` has the rest.
@@ -28,17 +26,7 @@ const BOOKKEEPING: [&str; 3] = ["canonical_observation_id", "allowlist", "tool_k
 
 /// The open finding. `beside` is false when it replaces the list.
 pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
-    let close = if beside {
-        IconButton::new(&glyphs::CLOSE).label("Close").help("Close")
-    } else {
-        IconButton::new(&glyphs::CHEVRON_LEFT)
-            .label("Back to the list")
-            .help("Back")
-    }
-    .variant(IconButtonVariant::Ghost)
-    .on_press(|app: &mut App| select(app, None))
-    .build(k)
-    .key("finding-close");
+    let close = ui::close_detail(k, beside, |app| select(app, None)).key("finding-close");
     let mut head = row().w_full().gap(8.0).center_y();
     let state = if finding.suppressed {
         text("Suppressed")
@@ -89,7 +77,7 @@ pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
         .min_w(0.0)
         .h_full()
         // A new finding starts at its top.
-        .child(ui::page(k, &format!("finding-{}", finding.id()), content))
+        .child(ui::pane(k, &format!("finding-{}", finding.id()), content))
 }
 
 /// Why, in a sentence.
@@ -155,7 +143,7 @@ fn shown_evidence(k: &Kit, key: &str, evidence: &[&Event3Evidence], max_chars: u
             .w_full()
             .gap(4.0)
             .child(
-                text(words(&evidence.field))
+                text(ui::words(&evidence.field))
                     .font(k.ty.small)
                     .color(k.c.text_faint),
             )
@@ -168,23 +156,13 @@ fn shown_evidence(k: &Kit, key: &str, evidence: &[&Event3Evidence], max_chars: u
     col().w_full().gap(10.0).children(blocks)
 }
 
-/// "tool_result" as "Tool result".
-fn words(name: &str) -> String {
-    let words = inert_line(name).replace('_', " ");
-    let mut characters = words.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().chain(characters).collect(),
-        None => words,
-    }
-}
-
 fn facts(k: &Kit, finding: &Finding) -> El {
     let common = finding.record.common();
     let mut facts = DescriptionList::new()
         .key("finding-facts")
         .label_width(96.0)
         .selectable(true)
-        .item_el("Agent", value(k, inert_line(&common.client)));
+        .item_el("Agent", value(k, agent_name(&common.client)));
     if let Some(tool) = finding.tool() {
         facts = facts.item_el("Tool", value(k, inert_line(tool)));
     }
@@ -254,7 +232,7 @@ fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
         }
         actions = actions.child(button.build(k).key("finding-suppress"));
     }
-    let rule = finding.rule_ids.first().cloned();
+    let rule = finding.lead_rule(app.events.rules()).map(str::to_owned);
     actions.children(rule.map(|rule| {
         Button::new("Open rule")
             .variant(ButtonVariant::Ghost)
@@ -333,7 +311,11 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
         .label_width(96.0)
         .selectable(true);
     let (attack, atlas) = techniques(finding);
-    let categories: Vec<_> = finding.categories.iter().map(|name| words(name)).collect();
+    let categories: Vec<_> = finding
+        .categories
+        .iter()
+        .map(|name| ui::words(name))
+        .collect();
     for (label, values) in [
         ("Categories", categories),
         ("ATT&CK", attack),

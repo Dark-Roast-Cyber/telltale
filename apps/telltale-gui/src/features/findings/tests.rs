@@ -2,7 +2,7 @@ use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
 
 use super::*;
-use crate::app::testing::{app, runtime};
+use crate::app::testing::{app, runtime, settle};
 use crate::events::testing::{batch, detection, id, suppress};
 
 const HOUR: time::Duration = time::Duration::hours(1);
@@ -72,6 +72,7 @@ fn a_finding_opens_beside_the_list_and_escape_closes_it() {
     let (_root, app) = with_findings();
     let mut runtime = runtime(app);
     runtime.update(|app, tx| show(app, Target::Filter(Severities::Any, None), tx));
+    settle(&mut runtime, |app| app.events.is_shown_whole());
     for step in 1..5 {
         runtime.frame(f64::from(step) * 0.1);
     }

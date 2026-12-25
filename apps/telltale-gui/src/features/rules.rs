@@ -46,7 +46,6 @@ pub struct Page {
     definition: Load<(String, String)>,
     definition_open: bool,
     /// The list's share of the width beside the details.
-    split: f32,
     changes: Changes,
     tools: MenuState,
     report: Option<tools::Report>,
@@ -150,7 +149,6 @@ fn init(pages: &mut Pages) {
         score: NumberFieldState::empty(),
         definition: Load::default(),
         definition_open: false,
-        split: 0.5,
         changes: Changes::default(),
         tools: MenuState::new(),
         report: None,

@@ -18,6 +18,7 @@ use time::format_description::well_known::Rfc3339;
 use super::{Feature, Group, Pages};
 use crate::app::App;
 use crate::events::{self, Events, Finding, Rules, Severity, Window};
+use crate::harness::agent_name;
 use crate::ui::{self, icons};
 
 mod detail;
@@ -39,10 +40,6 @@ pub static FEATURE: Feature = Feature {
 
 /// The preference that holds when the user last looked at the findings.
 const SEEN: &str = "findings_seen";
-/// Below this width the open finding replaces the list.
-const SPLIT_WIDTH: f32 = 720.0;
-const LIST_WIDTH: f32 = 340.0;
-const ROW_HEIGHT: f32 = 52.0;
 
 /// Which severities the list shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -196,6 +193,7 @@ fn matches(finding: &Finding, rules: &Rules, search: &str) -> bool {
     let evidence = common.evidence.iter();
     [common.client.as_str(), &common.session_id, &common.event_id]
         .into_iter()
+        .chain([agent_name(&common.client).as_str()])
         .chain(finding.tool())
         .chain(common.model.as_deref())
         .chain(titles)
@@ -250,7 +248,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(draft) = &page.suppress {
         suppress::dialog(draft, k, layer);
     }
-    if !app.events.ready {
+    if !app.events.is_shown_whole() {
         return ui::loading(k);
     }
     if app.events.findings().len() == 0 {
@@ -265,38 +263,10 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .selected
         .as_deref()
         .and_then(|id| app.events.finding(id));
-    let wide =
-        rune::memo::layout_with("findings-body", |rect| rect[2] >= SPLIT_WIDTH).unwrap_or(true);
-    let mut body = row().key("findings-body").w_full().grow(1.0).min_h(0.0);
-    if selected.is_some() {
-        body = body.on_escape(|app: &mut App, _| select(app, None));
-    }
-    if wide || selected.is_none() {
-        let list = col()
-            .key("findings-list-pane")
-            .h_full()
-            .min_w(0.0)
-            .child(filters(app, k, layer))
-            .child(list(app, k));
-        body = body.child(if selected.is_some() {
-            list.w(LIST_WIDTH)
-        } else {
-            list.grow(1.0)
-        });
-    }
-    if let Some(finding) = selected {
-        if wide {
-            body = body.child(
-                rune::el()
-                    .w(1.0)
-                    .h_full()
-                    .fill(k.c.border_weak)
-                    .a11y_hidden(),
-            );
-        }
-        body = body.child(detail::pane(app, k, finding, wide));
-    }
-    body
+    let list = col().child(filters(app, k, layer)).child(list(app, k));
+    let detail =
+        selected.map(|finding| detail::pane(app, k, finding, ui::is_wide("findings-body")));
+    ui::split(k, "findings-body", list, detail, |app| select(app, None))
 }
 
 fn scan_button(app: &App, k: &Kit) -> El {
@@ -354,7 +324,7 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let client = std::iter::once(SelectOption::new("", "Any agent")).chain(
         clients
             .into_iter()
-            .map(|client| SelectOption::new(client, events::inert_line(client))),
+            .map(|client| SelectOption::new(client, agent_name(client))),
     );
     let client = Select::options("findings-client", client)
         .label("Agent")
@@ -381,9 +351,15 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .build(k, layer);
 
-    let mut choices = row()
+    let mut filters = row()
+        .key("findings-filters")
+        .w_full()
+        .flex_wrap()
+        .px(12.0)
+        .py(8.0)
         .gap(4.0)
         .center_y()
+        .child(rune::el().grow(1.0).min_w(200.0).child(search))
         .child(severity)
         .child(client)
         .child(window);
@@ -393,7 +369,7 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         } else {
             (&glyphs::EYE_OFF, "Show suppressed")
         };
-        choices = choices.child(
+        filters = filters.child(
             IconButton::new(icon)
                 .variant(IconButtonVariant::Ghost)
                 .label(label)
@@ -406,16 +382,7 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("findings-suppressed"),
         );
     }
-    row()
-        .key("findings-filters")
-        .w_full()
-        .flex_wrap()
-        .px(12.0)
-        .py(8.0)
-        .gap(8.0)
-        .center_y()
-        .child(rune::el().grow(1.0).min_w(160.0).child(search))
-        .child(choices)
+    filters
 }
 
 fn list(app: &App, k: &Kit) -> El {
@@ -433,7 +400,7 @@ fn list(app: &App, k: &Kit) -> El {
                 .build(k)
                 .key("findings-clear")
         });
-        return ui::empty(k, "No matches", "No finding fits these filters.", clear);
+        return ui::empty(k, "No findings match", "Try another word or filter.", clear);
     }
     let (keys, rows, kit) = (Rc::clone(&shown), Rc::clone(&shown), k.clone());
     let rows = col()
@@ -448,7 +415,7 @@ fn list(app: &App, k: &Kit) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
             shown.len(),
-            ROW_HEIGHT,
+            ui::ROW_HEIGHT,
             move |_: &App, index, key| key(keys[index].id()),
             move |app: &App, index| finding_row(app, &kit, &rows[index]),
         )
@@ -466,20 +433,10 @@ fn list(app: &App, k: &Kit) -> El {
 fn finding_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let selected = app.page::<Page>().selected.as_deref() == Some(finding.id());
     let id = finding.id().to_owned();
-    ui::finding(k, finding, app.events.rules())
+    let row = ui::finding(k, finding, app.events.rules());
+    ui::selectable(k, row, selected)
         .key(finding.id().to_owned())
         .role("option")
-        .focusable(true)
-        .focus_selected(selected)
-        .min_h(ROW_HEIGHT)
-        .px(10.0)
-        .radius(k.radius.md)
-        .fill(if selected {
-            k.c.layer_02
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .hover(k.c.hover)
         .on_press(move |app: &mut App| select(app, Some(id.clone())))
 }
 
