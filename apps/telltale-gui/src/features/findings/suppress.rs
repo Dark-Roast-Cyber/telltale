@@ -196,7 +196,7 @@ fn submit(app: &mut App, _: &mut Tx) {
         session: draft.session_only.then(|| draft.session.clone()),
         rule: draft.rule.clone(),
     };
-    app.spawn(
+    app.save(
         move || add(&cli, &environment, &entry),
         |app, result, tx| match result {
             Ok(added) => {

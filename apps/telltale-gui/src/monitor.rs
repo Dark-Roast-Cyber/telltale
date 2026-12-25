@@ -1,6 +1,6 @@
 //! Live monitoring: one `telltale watch` child that lives as long as the app.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -10,6 +10,8 @@ use crate::jobs::UiSender;
 
 const TICK: Duration = Duration::from_millis(100);
 const MAX_LINE: usize = 400;
+/// A longer line is read in parts.
+const MAX_LINE_BYTES: u64 = 8 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MonitorState {
@@ -107,11 +109,16 @@ fn watch(
     let stderr = child.stderr.take();
     let errors = std::thread::spawn(move || {
         let mut last = String::new();
-        for line in stderr
-            .into_iter()
-            .flat_map(|pipe| BufReader::new(pipe).lines())
+        let Some(mut stderr) = stderr.map(BufReader::new) else {
+            return last;
+        };
+        let mut bytes = Vec::new();
+        while let Ok(1..) = (&mut stderr)
+            .take(MAX_LINE_BYTES)
+            .read_until(b'\n', &mut bytes)
         {
-            let Ok(line) = line else { break };
+            let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+            bytes.clear();
             if line.starts_with("telltale watch: ready") {
                 on_ready();
             } else if !line.trim().is_empty() {

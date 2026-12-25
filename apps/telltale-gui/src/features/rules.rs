@@ -361,7 +361,7 @@ fn save(app: &mut App) {
     let edits = std::mem::take(&mut page.changes.waiting);
     let own = data::own_of(snapshot, &edits);
     page.changes.saving = Some(edits.clone());
-    app.spawn(
+    app.save(
         move || data::save(&cli, &environment, &edits, &own),
         |app, result, tx| {
             let changes = &mut app.page_mut::<Page>().changes;

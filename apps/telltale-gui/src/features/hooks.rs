@@ -175,7 +175,7 @@ fn set(app: &mut App, key: &'static str, value: Value) {
         written: false,
     });
     let environment = app.environment.clone();
-    app.spawn(
+    app.save(
         move || {
             config::update_managed(&cli, &environment, "settings.d", |document| {
                 config::set_path(document, key, Some(value));

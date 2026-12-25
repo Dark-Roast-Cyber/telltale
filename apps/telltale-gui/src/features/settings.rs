@@ -339,7 +339,7 @@ fn save_next(app: &mut App) {
     let base = setting.base.clone();
     page.saving = Some(key.clone());
     let saved = value.clone();
-    app.spawn(
+    app.save(
         move || data::save(&cli, &environment, &key, &value, &base).map_err(|error| (key, error)),
         move |app, result, _| {
             let page = app.page_mut::<Page>();

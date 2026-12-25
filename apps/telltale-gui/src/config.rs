@@ -6,11 +6,12 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_yaml::{Mapping, Value};
 use tempfile::TempDir;
 
-use crate::cli::Cli;
+use crate::cli::{Cancel, Cli};
 use crate::environment::Environment;
 
 /// The file the app writes in `settings.d` and `overrides.d`. It sorts late,
@@ -21,6 +22,10 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 const OUTPUTS: &str = "outputs.d";
 const ALLOWLISTS: &str = "allowlists.d";
+
+/// Longest that `telltale` may take to check a configuration. Others wait
+/// for the lock meanwhile.
+const ANSWER: Duration = Duration::from_secs(60);
 
 /// Held by the app while it changes files, so that another one waits.
 const LOCK: &str = ".telltale-gui.lock";
@@ -536,17 +541,18 @@ impl Stage {
                 );
             }
         }
-        let output = command.output().map_err(describe)?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let output = cli
+            .finish(command, &Cancel::default(), Some(ANSWER))
+            .map_err(describe)?;
         let here = format!(
             "{}{}",
             self.root.path().display(),
             std::path::MAIN_SEPARATOR
         );
-        let Some(code) = output.status.code() else {
+        let Some(code) = output.code else {
             return Err("telltale was stopped".into());
         };
-        let reason = reason(&stderr).replace(&here, "");
+        let reason = reason(&output.stderr).replace(&here, "");
         if code != 0 && reason.is_empty() {
             return Err(format!("telltale stopped with status {code}"));
         }
@@ -921,6 +927,18 @@ mod tests {
             text.ends_with("version: 1\nhooks:\n  mode: observe\n"),
             "{text}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_telltale_that_never_stops_printing_ends_the_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("program");
+        fs::write(&program, "#!/bin/sh\nexec yes 'more and more'\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let reason = check(&Cli::new(program), &environment(root.path())).unwrap_err();
+        assert!(reason.contains("too much output"), "{reason}");
     }
 
     #[test]
