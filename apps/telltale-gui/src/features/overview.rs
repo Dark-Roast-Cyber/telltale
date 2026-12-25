@@ -327,7 +327,7 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
     let line = |tiles: Vec<El>| {
         let count = tiles.len() as f32;
         row()
-            .w(count * k.text_size(76.0) + (count - 1.0) * 8.0)
+            .min_w(count * k.text_size(84.0) + (count - 1.0) * 8.0)
             .grow(count)
             .gap(8.0)
             .children(tiles)
