@@ -234,6 +234,41 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
     assert_eq!(counts.tool_usage["view"].count, 2);
 }
 
+/// Copilot's schema has more events than the result of a tool that name a call and
+/// say how it ended. None of them is damage.
+#[test]
+fn an_event_with_the_fields_of_a_result_is_damage_only_without_a_type() {
+    let approved = json!({"requestId":"r","toolCallId":"c","result":{"kind":"approved"}});
+    let program = json!({"toolCallId":"c","success":true,"result":{"content":"ok"}});
+    let codes = |kind: Value, data: &Value| {
+        let mut asked = event("asked", "", data.clone());
+        asked["type"] = kind;
+        let batch = read(&[header(), asked]).unwrap();
+        assert!(batch.observations.is_empty());
+        let units = batch.quarantined.iter();
+        units
+            .map(|unit| (unit.code, unit.is_damage()))
+            .collect::<Vec<_>>()
+    };
+    for (kind, data) in [
+        ("permission.completed", &approved),
+        ("program.tool_execution_complete", &program),
+    ] {
+        assert_eq!(
+            codes(json!(kind), data),
+            [("unknown_discriminator", false)],
+            "{kind}"
+        );
+        for damaged in [json!(5), json!("x"), json!(" "), Value::Null] {
+            assert_eq!(
+                codes(damaged.clone(), data),
+                [("unusable_content", true)],
+                "{damaged}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_call_name_accounting_cannot_hold_leaves_every_call_of_its_event() {
     let batch = read(&[

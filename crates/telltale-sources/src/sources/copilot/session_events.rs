@@ -107,13 +107,13 @@ fn project_into(
                 .as_array()
                 .is_some_and(|requests| requests.iter().any(Value::is_object));
         let holds_calls = has_requests && !is_result;
-        // A result whose event says that it is something else, or nothing known, is
-        // listed.
-        let is_known = stated_kind
-            .is_some_and(|kind| record_kind(kind) != RecordKind::Other || is_bookkeeping(kind));
+        // A result that holds calls, or whose event has no type of Copilot's form, is
+        // listed. Copilot writes other events with these fields, and their types have
+        // a dot.
+        let has_type = stated_kind.is_some_and(|kind| kind.contains('.'));
         let unnamed_result = returned
             && stated_kind != Some("tool.execution_complete")
-            && (has_requests || !is_known && data["toolCallId"].is_string());
+            && (has_requests || !has_type && data["toolCallId"].is_string());
         // The user's own text stays one.
         let is_message =
             holds_calls && !(stated_kind == Some("user.message") && data["content"].is_string());
