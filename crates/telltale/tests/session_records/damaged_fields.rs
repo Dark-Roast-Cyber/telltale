@@ -261,7 +261,13 @@ fn a_result_never_becomes_a_call() {
     let pipeline = bundled();
     let arguments = json!({"command": UPLOAD});
     let mut damaged = 0;
-    for kind in [json!("text"), json!("toolCall"), json!("x"), json!(5)] {
+    for kind in [
+        json!("text"),
+        json!("toolCall"),
+        json!("tool_use"),
+        json!("x"),
+        json!(5),
+    ] {
         let held = json!({"type": kind, "text": "synthetic result", "id": "framed",
             "name": "bash", "input": arguments, "arguments": arguments,
             "state": {"status": "running", "input": arguments}});
@@ -283,7 +289,22 @@ fn a_result_never_becomes_a_call() {
                     damaged += 1;
                 }
                 let label = format!("{} {kind} {wrong:?}", store.label);
-                scan_with(&store, place, &result, &pipeline);
+                let scan = scan_with(&store, place, &result, &pipeline);
+                // These clients list a result that no longer says so.
+                let lists = matches!(
+                    store.label,
+                    "copilot.session_events"
+                        | "openclaw.agents"
+                        | "openclaw.sqlite"
+                        | "pi.sessions"
+                        | "qwen.projects"
+                );
+                assert!(
+                    wrong.is_none()
+                        || !lists
+                        || scan.quarantined().iter().any(|unit| unit.is_damage()),
+                    "{label}"
+                );
                 let page = store.records();
                 let calls = call_texts(&page);
                 assert!(
@@ -293,7 +314,52 @@ fn a_result_never_becomes_a_call() {
             }
         }
     }
-    assert_eq!(damaged, 64);
+    assert_eq!(damaged, 80);
+}
+
+/// The type of a record says whether it is a result. A damaged role in its message
+/// does not hide the call it holds.
+#[test]
+fn a_role_of_a_result_does_not_hide_a_call() {
+    let pipeline = bundled();
+    let arguments = json!({"command": UPLOAD});
+    for store in attacked() {
+        if !matches!(store.label, "openclaw.agents" | "qwen.projects") {
+            continue;
+        }
+        let (place, call) = call_of(&store);
+        for (role, block) in [
+            ("tool", json!({"type": "tool_use"})),
+            ("shell_output", json!({"type": "tool_use"})),
+            ("tool", json!({"type": 5})),
+        ] {
+            let mut block = block;
+            block["id"] = json!("held");
+            block["name"] = json!("bash");
+            block["input"] = arguments.clone();
+            let mut record = call.clone();
+            let members = record.as_object_mut().unwrap();
+            for own in ["input", "tool_call_id", "name"] {
+                members.remove(own);
+            }
+            members["type"] = json!("assistant");
+            members.insert(
+                "message".to_owned(),
+                json!({"role": role, "content": [block]}),
+            );
+            let mut forms = vec![record.clone()];
+            if store.label == "qwen.projects" {
+                record["message"] = json!({"role": role, "parts": [
+                    {"functionCall": {"id": "held", "name": "bash", "args": arguments}}]});
+                forms.push(record);
+            }
+            for record in forms {
+                let scan = scan_with(&store, place, &record, &pipeline);
+                assert!(found(&scan), "{} {role}", store.label);
+                assert!(scan.quarantined().iter().any(|unit| unit.is_damage()));
+            }
+        }
+    }
 }
 
 /// A call beside the text of a user or assistant message is evaluated, and the text

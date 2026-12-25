@@ -265,7 +265,7 @@ otherwise ambiguous zero-detection result without exposing session content:
   A record with a value its harness never writes is listed here too, but it is
   evaluated without that value. Its `code` names the first one:
   `unusable_content` (a content part, text or state that cannot be read, or a
-  type or role that is not that of the tool call it holds),
+  type or role that is not that of the tool call or result it holds),
   `unusable_session_id` (in a Codex or Copilot file that names its session it is
   evaluated in that one; elsewhere its session is named `unusable-session-` and a
   hash of the stated id, apart from every other session; events show that name as

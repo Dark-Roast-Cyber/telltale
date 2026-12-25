@@ -242,11 +242,29 @@ fn assistant_text_with(call: &Value) -> Value {
     entry
 }
 
+fn transcript(store: &Store) -> crate::acquisition::TranscriptBatch {
+    use crate::acquisition::{TranscriptReadOptions, acquire_transcript};
+    let resolved = Source {
+        path: store.source.path.canonicalize().unwrap(),
+        ..store.source.clone()
+    };
+    acquire_transcript(
+        &resolved,
+        AcquisitionOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
+        TranscriptReadOptions {
+            root: None,
+            max_source_bytes: crate::source_read::PRODUCTION_SOURCE_BYTES,
+            session_id: Some("ses_synthetic"),
+            from_position: None,
+        },
+    )
+    .unwrap()
+}
+
 /// A call without a usable place has one that a transcript can show, so it does not
 /// cost the session its transcript.
 #[test]
 fn a_transcript_shows_calls_without_a_place_of_their_own() {
-    use crate::acquisition::{TranscriptReadOptions, acquire_transcript};
     let store = loose_store();
     let held = call("held");
     add_part(
@@ -265,23 +283,39 @@ fn a_transcript_shows_calls_without_a_place_of_their_own() {
         "text",
         &assistant_text_with(&held),
     );
-    let resolved = Source {
-        path: store.source.path.canonicalize().unwrap(),
-        ..store.source.clone()
-    };
-    let read = acquire_transcript(
-        &resolved,
-        AcquisitionOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-        TranscriptReadOptions {
-            root: None,
-            max_source_bytes: crate::source_read::PRODUCTION_SOURCE_BYTES,
-            session_id: Some("ses_synthetic"),
-            from_position: None,
-        },
-    )
-    .unwrap();
+    let read = transcript(&store);
     let shown = read.entries.iter().map(|entry| entry.position);
     let shown = shown.collect::<Vec<_>>();
     assert_eq!(shown.len(), 7);
     assert!(shown.windows(2).all(|pair| pair[0] < pair[1]), "{shown:?}");
+}
+
+/// Nor does a call beside the text of a part with a high ordinal, or beside one of
+/// many inline entries.
+#[test]
+fn a_transcript_shows_calls_beside_texts_wherever_they_are() {
+    let ordered = |store: &Store, calls: usize| {
+        let read = transcript(store);
+        let shown = read.entries.iter().map(|entry| entry.position);
+        let shown = shown.collect::<Vec<_>>();
+        assert!(shown.windows(2).all(|pair| pair[0] < pair[1]), "{shown:?}");
+        let batch = store.acquire_default();
+        assert_eq!(super::containment::calls(&batch).len(), calls);
+        let ids = batch.observations.iter().map(|item| item.observation_id());
+        let ids = ids.collect::<BTreeSet<_>>();
+        assert_eq!(ids.len(), batch.observations.len());
+    };
+    let store = store();
+    store.message("msg", 1, T0, assistant(json!([]), T0));
+    for ordinal in [0, 16_383, 16_384, 32_767] {
+        let held = call(&format!("held-{ordinal}"));
+        store.part("msg", ordinal, T0, assistant_text_with(&held));
+    }
+    ordered(&store, 4);
+    let store = self::store();
+    let mut content = vec![json!({"type": "text", "text": "."}); 16_390];
+    content[16_384] = assistant_text_with(&call("held"));
+    content[16_389] = assistant_text_with(&call("last"));
+    store.message("msg", 1, T0, assistant(json!(content), T0));
+    ordered(&store, 2);
 }

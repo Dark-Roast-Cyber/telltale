@@ -100,14 +100,20 @@ fn project_into(
             .filter(|kind| !kind.trim().is_empty() && kind.len() <= LOCAL_MAX_STRING_BYTES);
         // What a tool returned holds no call. Any other call is one, whatever the
         // event says it is.
-        let is_result = stated_kind == Some("tool.execution_complete")
-            || data["success"].is_boolean()
-            || data.get("result").is_some();
-        let holds_calls = !is_result
-            && stated_kind != Some("assistant.message")
+        let returned = data["success"].is_boolean() || data.get("result").is_some();
+        let is_result = stated_kind == Some("tool.execution_complete") || returned;
+        let has_requests = stated_kind != Some("assistant.message")
             && data["toolRequests"]
                 .as_array()
                 .is_some_and(|requests| requests.iter().any(Value::is_object));
+        let holds_calls = has_requests && !is_result;
+        // A result whose event says that it is something else, or nothing known, is
+        // listed.
+        let is_known = stated_kind
+            .is_some_and(|kind| record_kind(kind) != RecordKind::Other || is_bookkeeping(kind));
+        let unnamed_result = returned
+            && stated_kind != Some("tool.execution_complete")
+            && (has_requests || !is_known && data["toolCallId"].is_string());
         // The user's own text stays one.
         let is_message =
             holds_calls && !(stated_kind == Some("user.message") && data["content"].is_string());
@@ -118,7 +124,7 @@ fn project_into(
         };
         // An agent that cannot be one names no other than this session's.
         let child_agent = stated_session(&event["agentId"]).is_some_and(|(_, usable)| usable);
-        if holds_calls || !child_agent && !event["agentId"].is_null() {
+        if holds_calls || unnamed_result || !child_agent && !event["agentId"].is_null() {
             containment.unusable_content();
         }
         // A kickoff by another agent (including a session without an

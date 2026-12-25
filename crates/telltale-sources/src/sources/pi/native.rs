@@ -200,7 +200,8 @@ pub(crate) fn pi_native_records(
 }
 
 /// Restores the type of an entry or content block, and the role of a message,
-/// that holds a call. What the harness writes for something else stays that.
+/// that holds a call. What the harness writes for something else stays that. Returns
+/// whether the entry is damaged.
 fn restore_types(value: &mut Value) -> bool {
     let Some(message) = value.get_mut("message").filter(|value| value.is_object()) else {
         return false;
@@ -208,7 +209,11 @@ fn restore_types(value: &mut Value) -> bool {
     // A result names its call, also where its role is damaged.
     let is_told = matches!(message["role"].as_str(), Some("user" | "assistant"));
     if is_result(message, "role") || !is_told && message["toolCallId"].is_string() {
-        return false;
+        // It is listed where its role does not say so.
+        let role = message["role"].as_str().unwrap_or_default();
+        let is_known = role == "toolResult" || METADATA_MESSAGE_ROLES.contains(&role);
+        let kind = value["type"].as_str().unwrap_or_default();
+        return !is_known && !METADATA_ENTRY_TYPES.contains(&kind);
     }
     let mut restored = restore_calls(message.get_mut("content"), "arguments", "toolCall");
     let shape = if has_block(message.get("content"), "toolCall") {

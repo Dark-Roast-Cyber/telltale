@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use super::EnvelopeAdapter;
 use super::canonical::repeats_calls;
 use crate::acquisition::containment::{
-    has_block, is_arguments, is_result, lacks_session, own_session_marker, restore_calls,
-    restore_type,
+    has_block, is_arguments, is_result, is_result_kind, lacks_session, own_session_marker,
+    restore_calls, restore_type,
 };
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{SourceReadError, collect_request_strings};
@@ -170,6 +170,14 @@ impl RecordReader for EnvelopeReader {
             .or_else(|| {
                 selected_envelope.and_then(|envelope| (adapter.message_blocks)(envelope.value))
             });
+        // What a tool returned holds no call.
+        if let Some(blocks) = blocks.as_mut().filter(|_| is_result_record(adapter, value)) {
+            let held = blocks.len();
+            blocks.retain(|block| !matches!(block, ContentBlock::ToolUse { .. }));
+            if blocks.len() < held {
+                containment.unusable_content();
+            }
+        }
         let mut tool_calls = record_tool_calls(adapter, value);
         let mut tool = record_tool_fields(adapter, value);
         // The record's own tool is projected only for a tool record.
@@ -372,17 +380,32 @@ fn accounting_kind(
     }
 }
 
+/// The fields that name the call of a record.
+const CALL_IDS: [&str; 3] = ["tool_call_id", "tool_use_id", "call_id"];
+
+/// Whether a record holds the arguments of a call of its own.
+fn holds_arguments(value: &Value) -> bool {
+    let arguments = ["input", "arguments"];
+    arguments.iter().any(|key| is_arguments(&value[*key]))
+}
+
+/// Whether a record is what a tool returned. Its type decides, or its role where it
+/// has no type. Where that is unknown, any sign of a result does.
+fn is_result_record(adapter: &EnvelopeAdapter, value: &Value) -> bool {
+    let told = selected_envelope(value).map(|selected| selected.discriminator);
+    if let Some(kind) = told.filter(|kind| is_known_discriminator(adapter, kind)) {
+        return is_result_kind(kind);
+    }
+    // A record that names a call and has no arguments is its result.
+    let returned = CALL_IDS.iter().any(|key| value[*key].is_string()) && !holds_arguments(value);
+    let says_so = |object: &Value| is_result(object, "type") || is_result(object, "role");
+    returned || says_so(value) || says_so(&value["message"])
+}
+
 /// Restores the type of a record or content block that holds a call. A record
 /// without a type is told by its own role.
 fn restore_types(adapter: &EnvelopeAdapter, value: &mut Value) -> bool {
-    let ids = ["tool_call_id", "tool_use_id", "call_id"];
-    let holds_arguments = ["input", "arguments"]
-        .iter()
-        .any(|key| is_arguments(&value[*key]));
-    // A record that names a call and has no arguments is its result.
-    let returned = ids.iter().any(|key| value[*key].is_string()) && !holds_arguments;
-    let says_so = |object: &Value| is_result(object, "type") || is_result(object, "role");
-    if returned || says_so(value) || says_so(&value["message"]) {
+    if is_result_record(adapter, value) {
         return false;
     }
     let restored = restore_calls(value.get_mut("content"), "input", "tool_use");
@@ -403,8 +426,11 @@ fn restore_types(adapter: &EnvelopeAdapter, value: &mut Value) -> bool {
         || has_block(message.get("content"), "tool_use")
         || has_block(value.get("content"), "tool_use");
     let names = ["name", "tool_name", "tool"];
-    let named = names.iter().chain(&ids).any(|key| value[*key].is_string());
-    let of_its_own = named && holds_arguments;
+    let named = names
+        .iter()
+        .chain(&CALL_IDS)
+        .any(|key| value[*key].is_string());
+    let of_its_own = named && holds_arguments(value);
     let shape = match (in_a_message, of_its_own) {
         (true, _) => Some("assistant"),
         (false, true) => Some("tool_call"),

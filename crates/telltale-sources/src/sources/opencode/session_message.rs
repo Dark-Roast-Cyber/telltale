@@ -1660,8 +1660,8 @@ fn decode_row(
             OpenCodeSessionMessageBody::Damaged(record_kind)
         };
         record.beside = match record_kind {
-            RecordKind::AssistantMessage => merge_calls(parts),
-            _ => misplaced(parts),
+            RecordKind::AssistantMessage => with_calls(merge_calls(parts), Vec::new()),
+            _ => misplaced(with_calls(parts, Vec::new())),
         };
         if unusable.is_some() || is_damaged(&record) {
             record.place = Some(row_place(rowid, &row));
@@ -1743,7 +1743,8 @@ fn calls_beside(told: Option<&str>, data: &Map<String, Value>) -> Vec<OpenCodeAs
     calls
 }
 
-/// `content`, and `calls` after all that has a place in it.
+/// `content`, and `calls` after all that has a place in it. Every entry gets a place
+/// of its own.
 fn with_calls(
     mut content: Vec<OpenCodeAssistantEntry>,
     calls: Vec<OpenCodeAssistantContent>,
@@ -1798,7 +1799,8 @@ pub(super) fn text_beside_call(entry: &Value) -> Option<String> {
 }
 
 /// Adds what an entry was read as. The `text` it holds beside a call keeps its
-/// place, and the call has one that further entries do not move.
+/// place, and the call comes after all that has one: [`with_calls`] tells several
+/// apart.
 pub(super) fn push_content(
     entries: &mut Vec<OpenCodeAssistantEntry>,
     mut child: u32,
@@ -1810,7 +1812,7 @@ pub(super) fn push_content(
             child,
             content: OpenCodeAssistantContent::Text(text),
         });
-        child = child.saturating_add(session_part::BESIDE);
+        child = session_part::BESIDE;
     }
     entries.push(OpenCodeAssistantEntry { child, content });
 }
