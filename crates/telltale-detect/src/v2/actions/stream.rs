@@ -839,6 +839,11 @@ impl<'a> SourceStream<'a> {
         if let Some(error) = self.failed {
             return Err(error);
         }
+        if self.stopped.is_some() {
+            // A stop in the middle of a batch leaves matches of observations that
+            // were never placed. No session is finished, so none of it is reported.
+            self.store = Store::new(self.store.rules, &self.limits);
+        }
         let timeline = Timeline::of(&self.store);
         self.store.compare_identities()?;
         let mut tallies = self
