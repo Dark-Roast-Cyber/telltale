@@ -270,6 +270,7 @@ pub mod icons {
         SETTINGS "telltale-settings" r#"<path d="M3 5H8M11.5 5H13M3 11H4.5M8 11H13"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/>"#;
         FILES "telltale-files" r#"<path d="M4 2.5H9L12 5.5V13.5H4Z"/><path d="M9 2.5V5.5H12M6 8.5H10M6 11H10"/>"#;
         COMMANDS "telltale-commands" r#"<path d="M3 4.5L6.5 8L3 11.5M8.5 11.5H13"/>"#;
+        DELETE "telltale-delete" r#"<path d="M3 4.5H13M6 4.5V3H10V4.5M4.5 4.5L5 13H11L11.5 4.5M7 7V10.5M9 7V10.5"/>"#;
         REFRESH "telltale-refresh" r#"<path d="M13 8A5 5 0 1 1 11.3 4.25M11.5 2.25V4.5H9.25"/>"#;
     }
 }
