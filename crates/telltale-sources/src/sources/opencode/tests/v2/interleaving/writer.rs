@@ -86,6 +86,11 @@ const DAMAGE: &str = "case when typeof(m.time_updated) != 'integer' then 'time' 
     when typeof(m.type) != 'text' then 'type' when json_type(m.data) = 'array' then 'data' \
     when m.seq < 0 or m.session_id like '%/%' or m.id like '%/%' then 'name' else '' end";
 
+/// A row whose type is damaged is still known as an assistant's by a call in it,
+/// and then all its text is evaluated. Without one, the text in its parts is listed.
+const HOLDS_CALL: &str = "exists (select 1 from json_each(m.data, '$.content') \
+    where json_extract(value, '$.type') = 'tool')";
+
 /// The markers in `text`.
 pub(crate) fn markers(text: &str) -> impl Iterator<Item = String> + '_ {
     text.match_indices("needle_")
@@ -588,7 +593,7 @@ impl Writer {
                       when p.session_id is not m.session_id then 'conflicting_session_ownership' || \
                         case when typeof(p.time_updated) != 'integer' then '|invalid_native_part' else '' end \
                       when typeof(p.time_updated) != 'integer' then 'invalid_native_part' \
-                      when p.type = 'text' and {DAMAGE} = 'type' then 'misplaced_native_part' \
+                      when p.type = 'text' and {DAMAGE} = 'type' and not {HOLDS_CALL} then 'misplaced_native_part' \
                       else '' end, \
                  m.rowid from session_part p left join session_message m on m.id = p.message_id"
             );

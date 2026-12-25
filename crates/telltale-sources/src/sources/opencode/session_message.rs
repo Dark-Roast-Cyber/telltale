@@ -2367,8 +2367,8 @@ const SESSION_SCAN: &str = "select case when octet_length(id) > ?1 then null els
 /// `seq >= from_seq` in `seq` order, in one read snapshot. Rows are read while
 /// their stored data fits `read_bytes`, and after the first row also
 /// `window_bytes`; a first row over `read_bytes` is not read (no records, and
-/// `more`). The store is opened read-only by name, refusing a link at the
-/// final component.
+/// `more`). `path` must be resolved: the store is opened read-only by name,
+/// refusing a link in any component.
 pub(crate) fn read_session_transcript(
     path: &std::path::Path,
     session: &str,

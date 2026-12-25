@@ -711,8 +711,10 @@ fn a_message_left_out_for_room_is_not_named_by_what_its_id_holds() {
 fn a_transcript_leaves_out_only_the_damaged_row() {
     let store = store();
     damage(&store, "session_id = 'ses_synthetic', data = 'not json'");
+    // A transcript refuses a link anywhere in the path; a temporary directory can
+    // have one above it.
     let transcript = read_session_transcript(
-        &store.source.path,
+        &store.source.path.canonicalize().unwrap(),
         "ses_synthetic",
         0,
         10,

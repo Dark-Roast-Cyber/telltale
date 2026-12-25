@@ -144,8 +144,11 @@ fn a_transcript_window_counts_its_part_entries() {
     for seq in 0..7 {
         reasoning_message(&store, &format!("msg_{seq}"), seq, T0 + seq, 9_000);
     }
+    // It refuses a link anywhere in the path; a temporary directory can have one
+    // above it.
+    let path = store.source.path.canonicalize().unwrap();
     let read = |from| match read_session_transcript(
-        &store.source.path,
+        &path,
         "ses_synthetic",
         from,
         1_000,
