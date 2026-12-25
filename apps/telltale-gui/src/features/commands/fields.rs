@@ -22,7 +22,7 @@ pub fn view(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -> El {
     let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP);
     if form.spec.args.is_empty() {
         let none = text("No options").font(k.ty.ui).color(k.c.text_faint);
-        return ui::page(k, "command-form", content.child(none));
+        return ui::pane(k, "command-form", content.child(none));
     }
     for &arg in &first {
         content = content.child(field(k, layer, command, form, arg));
@@ -42,7 +42,7 @@ pub fn view(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -> El {
             content = content.child(none);
         }
     }
-    ui::page(k, "command-form", content)
+    ui::pane(k, "command-form", content)
 }
 
 /// Folds the other options, filters them, and clears the form.

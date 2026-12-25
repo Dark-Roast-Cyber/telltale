@@ -6,7 +6,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use rune::time::LocalTime;
 use rune::{El, FileDialogOptions, GrowthSpec, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, Dialog, Field, Kit, ScrollBar, SegmentedControl, Select,
@@ -293,7 +292,7 @@ fn explain(reason: &str) -> String {
         "session_record_cursor_changed" => {
             "The session changed while you were reading it. Open it again.".into()
         }
-        other => inert_line(other),
+        other => ui::plain(other),
     }
 }
 
@@ -618,12 +617,7 @@ fn record_row(record: &Record, k: &Kit) -> El {
 
 /// The date and time on the user's own clock.
 fn clock(at: &str) -> Option<String> {
-    let at = OffsetDateTime::parse(at, &Rfc3339).ok()?;
-    let at = LocalTime::at(at.unix_timestamp() * 1000);
-    Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        at.year, at.month, at.day, at.hour, at.minute
-    ))
+    OffsetDateTime::parse(at, &Rfc3339).ok().map(ui::local_time)
 }
 
 fn end(session: &Session, k: &Kit) -> El {

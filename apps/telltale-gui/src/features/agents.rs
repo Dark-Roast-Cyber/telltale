@@ -1,4 +1,4 @@
-//! Agents: which AI agents are on this machine, and does Telltale see them.
+//! Agents: which AI agents are on this computer, and does Telltale see them.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -164,10 +164,7 @@ fn find_or_add<'a>(agents: &'a mut Vec<Agent>, id: &str) -> &'a mut Agent {
         .iter()
         .position(|agent| agent.id == id)
         .unwrap_or_else(|| {
-            let known = supported_clients()
-                .iter()
-                .find(|client| client.id.as_str() == id);
-            let name = known.map_or_else(|| inert_line(id), |def| def.display_name.to_owned());
+            let name = harness::agent_name(id);
             agents.push(Agent::new(id, name, Presence::NotFound));
             agents.len() - 1
         });
@@ -274,10 +271,10 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
     let (found, others): (Vec<&Agent>, Vec<&Agent>) = agents
         .iter()
         .partition(|agent| agent.presence == Presence::Found);
-    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::GAP + 8.0);
     content = if found.is_empty() {
         content.child(
-            text("No agents found on this machine.")
+            text("No agents found on this computer.")
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .px(4.0),
@@ -286,7 +283,7 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
         let scanned = app.events.health.is_some();
         content.child(ui::section(
             k,
-            "On this machine",
+            "On this computer",
             found.into_iter().map(|agent| agent_row(agent, scanned, k)),
         ))
     };
@@ -340,7 +337,7 @@ fn install_color(k: &Kit, install: Install) -> rune::Color {
 fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
     let open = app.page::<Page>().others_open;
     let mut section = Collapsible::new(
-        format!("Not found on this machine ({})", others.len()),
+        format!("Not found on this computer ({})", others.len()),
         open,
     )
     .key("agents-not-found")
@@ -406,7 +403,7 @@ fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App)) -> El {
 }
 
 fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
-    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::GAP + 8.0);
     content = content.child(head(k, "agent-back", &agent.name, |app| select(app, None)));
     let sources = sources(&agent.id);
     let read = if !sources.is_empty() && transcript::is_supported(app) {

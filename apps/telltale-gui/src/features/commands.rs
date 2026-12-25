@@ -351,7 +351,9 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
         .px(8.0)
         .pb(12.0);
     if groups.is_empty() {
-        let none = text("No match").font(k.ty.ui).color(k.c.text_faint);
+        let none = text("No commands match")
+            .font(k.ty.ui)
+            .color(k.c.text_faint);
         rows = rows.child(none.px(8.0).py(4.0));
     }
     for (title, commands) in groups {
@@ -373,10 +375,11 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
             if page.runs.get(&command).is_some_and(Run::is_running) {
                 row = row.trailing(Spinner::new().size(12.0).color(k.c.icon_muted).build(k));
             }
-            let key = format!("command {command}");
+            let (key, full) = (format!("command {command}"), command.clone());
             rows = rows.child(
                 row.on_select(move |app: &mut App, _| select(app, &command))
                     .build(k)
+                    .label(full)
                     .key(key),
             );
         }

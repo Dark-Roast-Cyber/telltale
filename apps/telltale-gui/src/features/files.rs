@@ -453,7 +453,9 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
                 });
             })
             .build(k)
-            .key(format!("add-{}", folder.name));
+            .key(format!("add-{}", folder.name))
+            // Arrow keys go through the files; they open what they reach.
+            .focus_group_item(false);
         let rows = files
             .iter()
             .filter(|file| file.folder == folder.name)
@@ -487,7 +489,7 @@ fn file_pane(app: &App, page: &Page, k: &Kit) -> El {
     let check = page.check.error.as_ref().map(|reason| {
         Callout::warning()
             .banner()
-            .title("Telltale refuses this configuration")
+            .title(ui::CONFIG_PROBLEM)
             .description(reason.clone())
             .wrap_anywhere()
             .role("alert")
@@ -842,6 +844,19 @@ mod tests {
         runtime.click("confirm-go");
         assert_eq!(name(&runtime).as_deref(), Some("b.yaml"));
         assert_eq!(runtime.state.unsaved, None);
+    }
+
+    #[test]
+    fn arrow_keys_stop_at_the_last_file() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = opened(root.path(), "mine");
+        runtime.click(&row_key(root.path(), "b.yaml"));
+        for step in 1..4 {
+            runtime.key(Key::Down.into());
+            runtime.frame(f64::from(step));
+        }
+        // Past it is a button that asks for a new file.
+        assert!(runtime.state.page::<Page>().new.is_none());
     }
 
     #[test]
