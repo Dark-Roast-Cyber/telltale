@@ -762,6 +762,29 @@ pub mod testing {
         settle(&mut runtime, |app| !app.is_running());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn restarting_the_monitor_stops_it_and_starts_it_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let script = "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\n\
+             echo 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        let watching = |app: &App| app.monitor.state == MonitorState::Watching;
+        // Off stays off.
+        runtime.update(|app, _| app.restart_monitor());
+        assert!(!runtime.state.restarting);
+        runtime.update(|app, _| app.start_monitor());
+        settle(&mut runtime, watching);
+        runtime.update(|app, _| app.restart_monitor());
+        settle(&mut runtime, watching);
+        let starts = std::fs::read_to_string(root.path().join("starts")).unwrap();
+        assert_eq!(starts, "start\nstart\n");
+    }
+
     #[test]
     fn hiding_a_page_is_remembered_and_undone() {
         let root = tempfile::tempdir().unwrap();
