@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 
+#[cfg(unix)]
 use rune::Runtime;
 use serde_json::json;
 
 use super::data::{SettingsFile, Shown, join, outbox_path, plain};
 use super::*;
+#[cfg(unix)]
 use crate::app::testing::{app, runtime};
 use crate::config::MANAGED;
 

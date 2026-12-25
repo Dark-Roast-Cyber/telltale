@@ -43,8 +43,10 @@ fn exclusive(environment: &Environment) -> Result<(fs::File, MutexGuard<'static,
     }
     let here = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
     create_private_dir(&environment.user_config).map_err(describe)?;
+    // Windows locks only a file that is open for reading or writing.
     let file = fs::File::options()
         .create(true)
+        .read(true)
         .append(true)
         .open(environment.user_config.join(LOCK))
         .map_err(describe)?;
@@ -768,7 +770,6 @@ mod tests {
         Cli::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-telltale"))
     }
 
-    #[cfg(unix)]
     fn put(environment: &Environment, path: &str, contents: &str) -> PathBuf {
         let path = environment.user_config.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -815,7 +816,7 @@ mod tests {
     fn a_telltale_that_cannot_answer_approves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
-        for program in ["/bin/false", "/no/such/telltale"] {
+        for program in ["/usr/bin/false", "/no/such/telltale"] {
             let cli = Cli::new(program);
             assert!(save(&cli, &environment, "settings.d", "a.yaml", Some("a: 1")).is_err());
         }
@@ -1058,7 +1059,6 @@ mod tests {
     }
 
     /// Run with `TELLTALE_BIN=/path/to/telltale cargo test -- --ignored`.
-    #[cfg(unix)]
     #[test]
     #[ignore = "needs a telltale executable"]
     fn the_real_telltale_agrees() {
@@ -1082,9 +1082,11 @@ mod tests {
         let hooks = "version: 1\nhooks:\n  thresholds:\n    action_ask: 90\n    action_deny: 10\n";
         let reason = save("settings.d", "a.yaml", hooks).unwrap_err();
         assert!(reason.contains("action_ask"), "{reason}");
+        // On Windows some reasons have the system's separator.
+        let names = |reason: &str, file| reason.replace('\\', "/").contains(file);
         let reason = save("settings.d", "a.yaml", "version: 1\nnope: 1\n").unwrap_err();
         assert!(
-            reason.contains("settings.d/a.yaml") && reason.contains("nope"),
+            names(&reason, "settings.d/a.yaml") && reason.contains("nope"),
             "{reason}"
         );
         // The variable is the scanner's to have.
@@ -1100,6 +1102,6 @@ mod tests {
         put(&environment, "outputs.d/a.yaml", "version: 1\nsinks: []\n");
         put(&environment, "outputs.d/b.yaml", "version: 1\nsinks: no\n");
         let reason = check(&cli, &environment).unwrap_err();
-        assert!(reason.contains("outputs.d/b.yaml"), "{reason}");
+        assert!(names(&reason, "outputs.d/b.yaml"), "{reason}");
     }
 }

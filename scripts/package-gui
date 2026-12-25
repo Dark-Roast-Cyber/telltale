@@ -49,10 +49,15 @@ def metadata(manifest: Path, target: str) -> dict:
 
 
 def build(manifest: Path, binary: str, target: str, graph: dict) -> Path:
-    env = dict(os.environ)
+    # Panic messages name source files; the builder's folders are left out.
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    flags = [f"--remap-path-prefix={path}={name}"
+             for path, name in ((Path.home(), "/home"), (ROOT, "/telltale"), (cargo_home, "/cargo"))]
     if target.endswith("-windows-msvc"):
         # As in the release workflow: no Visual C++ runtime to install.
-        env["RUSTFLAGS"] = "-C target-feature=+crt-static"
+        flags += ["-C", "target-feature=+crt-static"]
+    env = {name: value for name, value in os.environ.items() if name != "RUSTFLAGS"}
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     subprocess.run(["cargo", "build", "--locked", "--release", "--target", target,
                     "--manifest-path", str(manifest), "--bin", binary],
                    cwd=ROOT, env=env, check=True)
@@ -213,6 +218,10 @@ def main() -> None:
     cli = build(cli_manifest, "telltale", target, cli_graph)
     texts = {"LICENSE": (ROOT / "LICENSE").read_bytes(),
              "THIRD-PARTY-NOTICES.txt": third_party_notices([gui_graph, cli_graph]).encode()}
+
+    for binary in (gui, cli):
+        if str(Path.home()).encode() in binary.read_bytes():
+            raise SystemExit(f"{binary.name} contains the path of this user's home folder")
 
     name = f"telltale-gui-{version}-{target}"
     archive = out / (name + (".tar.gz" if "linux" in target else ".zip"))

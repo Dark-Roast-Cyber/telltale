@@ -171,7 +171,6 @@ mod tests {
 
     /// Starts monitoring with `program`, waits until it watches, stops it and
     /// waits until it is off.
-    #[cfg(unix)]
     fn watch_then_stop(program: &str) {
         use crate::app::testing::{app, runtime, settle};
         let root = tempfile::tempdir().unwrap();
@@ -201,7 +200,6 @@ mod tests {
     }
 
     /// Run in a throwaway home: `TELLTALE_BIN=... cargo test -- --ignored`.
-    #[cfg(unix)]
     #[test]
     #[ignore = "scans the current user's sessions with a real telltale"]
     fn monitoring_runs_the_real_telltale() {

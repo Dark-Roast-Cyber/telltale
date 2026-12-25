@@ -39,10 +39,10 @@ fn opened(root: &Path) -> rune::Runtime<App> {
     runtime.update(|app, tx| app.open("hooks", tx));
     testing::settle(&mut runtime, |app| {
         let page = app.page::<Page>();
-        page.status.value.is_some()
+        page.names.value.is_some()
+            && page.status.value.is_some()
             && page.settings.value.is_some()
             && page.grants.value.is_some()
-            && page.names.value.is_some()
     });
     runtime
 }

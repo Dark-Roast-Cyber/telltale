@@ -445,6 +445,8 @@ fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
     QuitResponse::Defer
 }
 
+/// Stops every child; [`poll`] ends the quit once they have ended and the
+/// changes under way are saved.
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     app.restarting = false;
     let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;

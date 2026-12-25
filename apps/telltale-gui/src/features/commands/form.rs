@@ -338,6 +338,7 @@ mod tests {
         set(&mut scan, "summary", &["counts"]);
         set(&mut scan, "rule_paths", &["~/a b.yaml", "", "c.yaml"]);
         set(&mut scan, "diagnostics", &["scan-phases"]);
+        let below_home = Path::new("/home/me").join("a b.yaml");
         assert_eq!(
             arguments(&scan),
             [
@@ -345,7 +346,7 @@ mod tests {
                 "--summary",
                 "counts",
                 "--rules",
-                "/home/me/a b.yaml",
+                below_home.to_str().unwrap(),
                 "--rules",
                 "c.yaml",
                 "--once",
