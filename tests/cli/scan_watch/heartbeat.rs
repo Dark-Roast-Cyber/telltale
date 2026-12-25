@@ -410,22 +410,22 @@ fn scan_without_sources_writes_the_heartbeat_only_when_due() {
 #[test]
 fn watch_without_sources_writes_health_only_for_its_first_full_scan() {
     let store = HeartbeatStore::without_sources(false);
-    let watch = WatchProcess::spawn(store.command(&[
-        "watch",
-        "--initial-scan",
-        "--iterations",
-        "1",
-        "--debounce-ms",
-        "100",
-        "--min-scan-interval-ms",
-        "0",
-    ]));
-    // Not a session file: it forces a full scan and leaves the inventory empty.
-    fs::write(store.sessions.join("unindexed.txt"), b"synthetic").expect("unindexed file");
-    let summaries = watch.wait_for_exit(Duration::from_secs(60));
-    assert_eq!(summaries.len(), 2, "{summaries:?}");
-    for summary in &summaries {
+    for _ in 0..2 {
+        let mut watch = WatchProcess::spawn(store.command(&[
+            "watch",
+            "--initial-scan",
+            "--debounce-ms",
+            "100",
+            "--min-scan-interval-ms",
+            "0",
+        ]));
+        let summary = watch.next_summary(Duration::from_secs(60));
         assert_eq!(summary["source_discovery"]["basis"], "current_full_scan");
+        // Not a session file, so there is nothing to scan.
+        fs::write(store.sessions.join("unindexed.txt"), b"synthetic").expect("unindexed file");
+        let further = watch.summaries.recv_timeout(Duration::from_secs(1));
+        assert!(further.is_err(), "{further:?}");
+        watch.kill();
     }
     assert_eq!(health_inventory_changes(&store.events()), [EMPTY_BASELINE]);
 }
@@ -702,10 +702,9 @@ fn watch_initial_scan_with_due_heartbeat_stays_uncounted_until_a_later_trigger()
     assert_single_heartbeat(&store.events()[before..], "no second heartbeat before due");
 }
 
-/// The heartbeat belongs to its due time, not to the next full scan: a change
-/// outside the source index forces a full scan, which must leave it alone.
+/// The heartbeat belongs to its due time, not to the next scan, full or not.
 #[test]
-fn watch_full_scan_for_a_change_before_the_heartbeat_is_due_writes_nothing() {
+fn watch_scans_before_the_heartbeat_is_due_write_nothing() {
     let store = HeartbeatStore::new(false);
     let interval = ["--health-heartbeat-interval-seconds", "3600"];
     store.scan(&interval);
@@ -716,6 +715,7 @@ fn watch_full_scan_for_a_change_before_the_heartbeat_is_due_writes_nothing() {
             &[
                 &[
                     "watch",
+                    "--initial-scan",
                     "--iterations",
                     "1",
                     "--debounce-ms",
@@ -728,10 +728,11 @@ fn watch_full_scan_for_a_change_before_the_heartbeat_is_due_writes_nothing() {
             .concat(),
         ),
     );
-    // Not a session file, so the source inventory stays the same.
-    fs::write(store.sessions.join("unindexed.txt"), b"synthetic").expect("unindexed file");
+    // Written anew with the same content, so there is nothing to report.
+    let session = store.sessions.join("uc001-positive.jsonl");
+    fs::write(&session, fs::read(&session).expect("session")).expect("rewrite session");
     let summaries = watch.wait_for_exit(Duration::from_secs(60));
-    assert_eq!(summaries.len(), 1, "{summaries:?}");
+    assert_eq!(summaries.len(), 2, "{summaries:?}");
     assert_eq!(
         summaries[0]["source_discovery"]["basis"],
         "current_full_scan"

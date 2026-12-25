@@ -1089,7 +1089,7 @@ The watch command accepts the same repeated `--client <id>` filters as
 selected supported clients:
 
 ```sh
-cargo run --bin telltale -- watch --client codex --client opencode --root "$HOME"
+cargo run --bin telltale -- watch --initial-scan --client codex --client opencode --root "$HOME"
 ```
 
 Keep scanner state, JSONL, and the durable outbox outside watched session-store
@@ -1143,17 +1143,66 @@ can never be read does not delay what is written after it. A scan that only
 reached an [evaluation limit](embedding.md#large-files) is not repeated until
 the file or the rules change.
 
-Full scans, which every new session file triggers, follow the same wait. They
-leave out a large file that is not due, and count it in
-`source_processing.waiting_large_source_count` if it changed or was not read
-completely. After a change of rules or of the allowlist, the next full scan
-evaluates unchanged files again, large ones once their wait is over. The first
-time a file waits, watch says so on stderr. `telltale scan` never waits.
+Every other scan of watch follows the same wait. One that looks for new sessions,
+or that reads every session, leaves out a large file that is not due. It counts it
+in `source_processing.waiting_large_source_count` if it changed or was not read
+completely, and otherwise in `source_processing.unchanged_source_count`. After a
+change of rules or of the allowlist, large files are evaluated again as well, each
+once its wait is over. A tool result that Claude Code saves in a project counts as
+a change of every large session of that project. The first time a file waits, watch
+says so on stderr. `telltale scan` never waits.
 
 Once later changes will be seen, watch prints one line to stderr that starts
 with `telltale watch: ready`. It reports the number of watched roots and
 whether the initial scan ran, and it never includes paths. Each scan still
 prints its summary on stdout.
+
+A scan for a change reads the session files and stores that are new or changed,
+and no others, however many old ones there are. Every session is read, one over
+128 MiB only if it is new to this watch or changed since it was last read, or if
+the rules or the allowlist did:
+
+- by `--initial-scan` and by a due heartbeat;
+- when it is not known what changed: notifications were lost, or a watched root
+  was gone for a while. Watch says so on stderr;
+- after a scan that found other rules or another allowlist than before. An edit
+  alone starts no scan; the next change does.
+
+Sessions written while watch was not running are therefore read only once they
+change again, or by one of these scans. Until 0.8.6 the next new session file
+made watch read all of them. **If watch runs as a service, or is restarted, use
+`--initial-scan`** to read what it missed; scanner state keeps findings already
+reported from being reported again. For a deleted session file nothing is
+scanned; the inventory change is reported with a later scan.
+
+Watch tells a changed file by its size, times and identity. For a SQLite store it
+also compares the write-ahead log, for Claude Code the stored tool results beside
+the session. A file with more than one hard link, and any that cannot be
+examined, is read with every scan for a new session. A change that leaves size,
+times and identity as they were is read only by a scan of every session, as in
+the list above. A heartbeat makes such scans regular.
+
+What spans more than one session file is worked out from the files a scan reads.
+With `--emit-session-risk-summary`, the summary of a session kept in several
+files covers those read. A changed MCP configuration, with `--emit-activity`, and
+a changed baseline, with `--baseline-deviation-scoring`, apply to an old session
+when that is next read.
+
+Another Telltale process, such as a scheduled `scan --once`, can hold the
+scanner state, the event log or the durable outbox. Watch then keeps the
+changes, says so once on stderr, and tries again after 1 second, later up to
+every 10 seconds. Delivery of what is already in the outbox goes on where it
+can. `telltale status` does not show the wait; watch says on stderr when it is
+over and how long it lasted. Watch repeats the message every 10 minutes while
+this lasts, and ends with exit status 1 after one hour without a success in which
+the scanner state was not saved either. A scan saves it after each session file
+over 128 MiB, so one of several such files may take longer than an hour; watch
+reports what changed in that time once it is done. A
+service manager can start it again; the changes that waited are then read with
+`--initial-scan`. This also applies to the initial scan, so the ready line can
+come late. Any other failure to use the state, the log or the outbox ends watch
+at once. So does a delivery whose outcome cannot be recorded, because waiting
+would send it again.
 
 Watch reads settings, environment variables and the set of discovered config
 files once, when it starts. Restart it to apply an edit to `settings.d`; a new
@@ -1219,6 +1268,9 @@ enabled-mode health event, no marker timestamp can be parsed from otherwise
 readable state, or the selected timestamp lies in the future (the
 [liveness heartbeat](telemetry-output.md#liveness-heartbeat)). Health events
 written while the heartbeat is off do not create or update the marker.
+A `watch` scan of single changed sources does not report inventory changes. One
+that looked for new sources does, once watch has read every existing session
+since it started; before that, only the first scan of an installation does.
 Targeted scans do not add a heartbeat, `--history` never adds one, and
 `--dry-run` persists neither events nor state.
 A heartbeat is an ordinary health event: alerts recorded before it no longer

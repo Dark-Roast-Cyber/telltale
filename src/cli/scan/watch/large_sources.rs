@@ -1,20 +1,24 @@
-//! When watch reads a source over 128 MiB again. Reading one takes up to minutes,
-//! an active session changes all the time, and every new session makes a full
-//! scan. While one is read, watch sees nothing else. So it reads one of them in a
-//! scan, after all others, and then none before several times what that took, also
-//! none that is new: however many there are, however steadily they grow and whatever
-//! names they get, together they keep a fraction of one core busy, and what else
-//! changed is scanned in between.
+//! When watch reads a source over 128 MiB again. Reading one takes minutes, and an
+//! active session changes all the time. While one is read, watch sees nothing else.
+//! So it reads one of them in a scan, after all others, and then none before several
+//! times what that took, also none that is new: however many there are, however
+//! steadily they grow and whatever names they get, together they keep a fraction of
+//! one core busy, and what else changed is scanned in between.
 //!
 //! One that was not read completely is tried again without a change. What made it
 //! fail may last, such as a line that is no JSON, so each time in a row it waits
 //! twice as long as before, up to a limit. What lies past the most that is read of
 //! a source is not read by trying again, so a change there is none.
+//!
+//! `known_sources` tells which of all sources a scan looks at. Of a large one that
+//! it was told to look at once, what is known here decides.
+use super::known_sources::{FileStamp, stamps_along};
 use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::SystemTime;
 use telltale_detect::v2::RuleV1CompatibilityPlan;
+use telltale_schema::clients::ClientId;
 use telltale_sources::acquisition::{LargeSourceBytes, MAX_WHOLE_SOURCE_BYTES};
 
 /// How many times what the last read of any took the wait after it is.
@@ -48,21 +52,26 @@ pub(in crate::cli::scan) struct Stamp {
     /// a hash of the last that are. A session file only grows, and one that is
     /// written anew has others there.
     end: Option<[u8; 32]>,
+    /// The files read along with it; `None` if they cannot be told, and then it is
+    /// not known to be unchanged.
+    along: Option<Vec<FileStamp>>,
 }
 
 impl Stamp {
-    fn at(path: &Path, most: u64) -> Self {
+    fn at(path: &Path, client: ClientId, most: u64) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let Ok(file) = std::fs::metadata(path) else {
             return Self::default();
         };
         let identity = crate::file_lock::stable_file_identity(path).ok();
+        let along = stamps_along(client, path.parent().unwrap_or(path));
         if file.len() > most {
             return Self {
                 bytes: most,
                 identity,
                 end: hash_before(path, most).ok(),
+                along,
                 ..Self::default()
             };
         }
@@ -73,16 +82,18 @@ impl Stamp {
             #[cfg(unix)]
             changed: (file.ctime(), file.ctime_nsec()),
             end: None,
+            along,
         }
     }
 
     /// Whether no change right after it could leave the same one: a file system
     /// may count time in seconds.
     fn is_settled(&self) -> bool {
-        self.modified.is_none_or(|modified| {
-            let age = SystemTime::now().duration_since(modified);
-            age.is_ok_and(|age| age > Duration::from_secs(2))
-        })
+        self.along.is_some()
+            && self.modified.is_none_or(|modified| {
+                let age = SystemTime::now().duration_since(modified);
+                age.is_ok_and(|age| age > Duration::from_secs(2))
+            })
     }
 }
 
@@ -119,6 +130,7 @@ pub(crate) struct LargeSources {
 }
 
 struct LastRead {
+    client: ClientId,
     stamp: Option<Stamp>,
     /// How many times in a row another read could give more, unchanged.
     failures: u32,
@@ -228,7 +240,7 @@ impl LargeSources {
             return self.unread.get(path).copied().max(self.rests);
         };
         let rested = self.rests.unwrap_or(last.ended);
-        if last.stamp != Some(Stamp::at(path, self.most)) {
+        if last.stamp != Some(Stamp::at(path, last.client, self.most)) {
             return Some(rested);
         }
         let doublings = last.failures.checked_sub(1)?.min(MAX_DOUBLINGS);
@@ -267,7 +279,7 @@ impl LargeSources {
     /// The stamp of a source about to be read, or `None` if a change right after
     /// it could leave the same one.
     pub(in crate::cli::scan) fn before_read(&self, source: &Source) -> Option<Stamp> {
-        Some(Stamp::at(&source.path, self.most)).filter(Stamp::is_settled)
+        Some(Stamp::at(&source.path, source.client, self.most)).filter(Stamp::is_settled)
     }
 
     /// Notes a read of the source, which `stamp` describes as it was before.
@@ -285,6 +297,7 @@ impl LargeSources {
         let failures = 1 + earlier.map_or(0, |last| last.failures);
         let took = ended.saturating_duration_since(began);
         let last = LastRead {
+            client: source.client,
             stamp,
             failures: if result.again { failures } else { 0 },
             ended,
@@ -307,16 +320,14 @@ impl LargeSources {
         self.wait(canonical(&source.path), now + MIN_RETRY_WAIT);
     }
 
-    /// Takes the paths out of `pending` that are not due, so that they alone make
+    /// Takes the paths out of `changed` that are not due, so that they alone make
     /// no scan. What a path no scan asked about is, [`Self::admit`] is told.
-    pub(super) fn hold(&mut self, pending: &mut PendingWatchChanges, now: Instant) {
-        let paths = std::mem::take(&mut pending.paths);
-        let due = |path: &PathBuf| {
+    pub(super) fn hold(&mut self, changed: &mut BTreeSet<PathBuf>, now: Instant) {
+        changed.retain(|path| {
             let path = canonical(path);
             let known = self.read.contains_key(&path) || self.unread.contains_key(&path);
             !known || self.judge(path, now) == Admission::Read
-        };
-        pending.paths = paths.into_iter().filter(due).collect();
+        });
     }
 
     fn wait(&mut self, path: PathBuf, due: Instant) {
@@ -341,7 +352,7 @@ impl LargeSources {
         });
     }
 
-    pub(super) fn next_due(&self) -> Option<Instant> {
+    pub(in crate::cli::scan) fn next_due(&self) -> Option<Instant> {
         self.waiting.values().min().copied()
     }
 }

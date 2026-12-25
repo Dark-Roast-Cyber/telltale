@@ -72,7 +72,7 @@ fn assert_queued_at(sources: &mut LargeSources, source: &Source, due: Instant) {
     sources.take_due(&mut pending, due);
     assert_eq!(pending.paths, BTreeSet::from([source.path.clone()]));
     assert_eq!(sources.next_due(), None);
-    sources.hold(&mut pending, due);
+    sources.hold(&mut pending.paths, due);
     assert!(!pending.is_empty());
     assert_eq!(sources.admit(source, due), Admission::Read);
 }
@@ -93,7 +93,7 @@ fn a_changed_large_source_waits_in_proportion_to_its_last_scan() {
         let ended = read(&mut sources, &large, Instant::now(), took, true);
         grow(&large);
         let mut pending = changed(&[&large.path, &new.path]);
-        sources.hold(&mut pending, ended);
+        sources.hold(&mut pending.paths, ended);
         assert_eq!(pending.paths, BTreeSet::from([new.path.clone()]));
         assert_queued_at(&mut sources, &large, ended + 4 * took);
         // It stopped growing.
@@ -102,7 +102,7 @@ fn a_changed_large_source_waits_in_proportion_to_its_last_scan() {
         let ended = ended + 5 * took;
         assert_eq!(sources.admit(&new, ended), Admission::Waits);
         let mut pending = changed(&[&new.path]);
-        sources.hold(&mut pending, ended);
+        sources.hold(&mut pending.paths, ended);
         assert!(pending.is_empty());
         assert_queued_at(&mut sources, &new, ended + 4 * took);
     }
@@ -144,7 +144,7 @@ fn a_source_renamed_after_each_read_leaves_the_others_their_turn() {
     assert_eq!(now - began, 41 * SECOND);
 }
 
-/// A full scan, which every new session makes, reads a large source no sooner,
+/// A scan that finds every session reads a large source no sooner,
 /// and an unchanged one not at all.
 #[test]
 fn a_full_scan_reads_a_large_source_only_when_it_is_due() {
@@ -216,7 +216,7 @@ fn a_growing_large_source_that_always_fails_waits_no_longer_than_others() {
         let ended = read(&mut sources, &large, now, SECOND, false);
         grow(&large);
         let mut pending = changed(&[&large.path]);
-        sources.hold(&mut pending, ended);
+        sources.hold(&mut pending.paths, ended);
         assert!(pending.is_empty());
         now = ended + 4 * SECOND;
         assert_queued_at(&mut sources, &large, now);
@@ -301,7 +301,7 @@ fn growing_large_sources_take_turns_and_share_one_wait() {
         large.iter().for_each(grow);
         let mut pending = changed(&large.iter().map(|s| s.path.as_path()).collect::<Vec<_>>());
         pending.absorb(&change(small.path.clone()));
-        sources.hold(&mut pending, now);
+        sources.hold(&mut pending.paths, now);
         assert!(pending.paths.contains(&small.path), "{round}");
         let due = large.iter().filter(|s| pending.paths.contains(&s.path));
         let mut due = due.cloned().collect::<Vec<_>>();
@@ -341,7 +341,7 @@ fn a_source_that_became_small_does_not_wait() {
     assert_eq!(sources.admit(&large, ended), Admission::Waits);
     std::fs::write(&large.path, "new").unwrap();
     let mut pending = changed(&[&large.path]);
-    sources.hold(&mut pending, ended);
+    sources.hold(&mut pending.paths, ended);
     assert_eq!(pending.paths, BTreeSet::from([large.path.clone()]));
     assert_eq!(sources.next_due(), None);
 }
@@ -362,7 +362,7 @@ fn a_change_past_the_limit_is_not_read_again() {
     for _ in 0..3 {
         grow(&large);
         let mut pending = changed(&[&large.path]);
-        sources.hold(&mut pending, now + 9 * SECOND);
+        sources.hold(&mut pending.paths, now + 9 * SECOND);
         assert!(pending.is_empty());
         assert_eq!(sources.next_due(), None);
     }

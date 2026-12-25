@@ -517,18 +517,71 @@ fn watch_admission_limit_defers_then_readmits_a_changed_source() {
         changed["source_processing"]["admission"]["deferred_source_count"],
         0
     );
-    let expected_parses = match changed["source_discovery"]["basis"].as_str() {
-        Some("watch_source_index_snapshot") => 1,
-        Some("current_full_scan") if cfg!(windows) => 2,
+    let parsed = changed["source_processing"]["parse_success_source_count"].as_u64();
+    let expected = match changed["source_discovery"]["basis"].as_str() {
+        Some("watch_source_index_snapshot") => 1..=1,
+        // A notification that comes late can name the other session too.
+        Some("current_full_scan") if cfg!(windows) => 1..=2,
         other => panic!("unexpected watch discovery basis: {other:?}"),
     };
-    assert_eq!(
-        changed["source_processing"]["parse_success_source_count"],
-        expected_parses
+    assert!(
+        parsed.is_some_and(|parsed| expected.contains(&parsed)),
+        "{changed}"
     );
     assert_eq!(
         changed["source_processing"]["selected_source_coverage"],
         "complete"
     );
     assert_eq!(changed["detection_flow"]["emitted_detection_count"], 1);
+}
+
+/// A deferred source is known once it was looked at: it neither withholds the
+/// health event for a new session nor makes other files start a scan, also after
+/// it grew. Every scan that looks at all sources still counts it as deferred.
+#[test]
+fn watch_counts_a_deferred_source_without_scanning_for_it() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("stores");
+    let (large, small_bytes, _) = admission_store(&root, "sessions/2026/04");
+    let config_root = temp.path().join("config");
+    admission_settings(&config_root, Some(small_bytes));
+    let log_path = temp.path().join("events.jsonl");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
+        .args(["watch", "--initial-scan", "--allow-fixtures"])
+        .args(["--install-inventory-disabled", "--client", "codex"])
+        .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+        .arg("--config-dir")
+        .arg(&config_root)
+        .arg("--root")
+        .arg(&root)
+        .arg("--log-path")
+        .arg(&log_path)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"));
+    let mut watch = WatchProcess::spawn(command);
+    let deferred =
+        |scan: &Value| scan["source_processing"]["admission"]["deferred_source_count"].as_u64();
+    let health = || {
+        let events = log_events(&log_path);
+        let health = events.iter().filter(|e| e["event_type"] == "health");
+        health.count()
+    };
+    let scan = watch.next_summary(Duration::from_secs(60));
+    assert_eq!(deferred(&scan), Some(1), "{scan}");
+    let before = health();
+    let sessions = root.join("codex/sessions/2026/04");
+    let new = UC001_POSITIVE.replace("uc001", "uc003");
+    fs::write(sessions.join("c-new.jsonl"), new).unwrap();
+    let scan = watch.next_summary(Duration::from_secs(60));
+    assert_eq!(deferred(&scan), Some(1), "{scan}");
+    assert_eq!(health(), before + 1, "the inventory changed");
+
+    let mut file = fs::OpenOptions::new().append(true).open(&large).unwrap();
+    file.write_all(b"\n\n").unwrap();
+    drop(file);
+    while watch.summaries.recv_timeout(Duration::from_secs(2)).is_ok() {}
+    fs::write(sessions.join("notes.txt"), "synthetic").unwrap();
+    let further = watch.summaries.recv_timeout(Duration::from_secs(2));
+    assert!(further.is_err(), "{further:?}");
 }

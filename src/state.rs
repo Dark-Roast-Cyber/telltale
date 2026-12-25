@@ -665,6 +665,16 @@ impl ScanState {
         }
     }
 
+    /// Whether a scan of every source told which there are, and found any.
+    pub(crate) fn has_inventory(&self) -> bool {
+        !self.source_observations.is_empty()
+    }
+
+    pub(crate) fn has_observed(&self, source: &Source) -> bool {
+        self.source_observations
+            .contains_key(&source_observation_key(source))
+    }
+
     pub(crate) fn replace_source_observations(
         &mut self,
         sources: &[Source],

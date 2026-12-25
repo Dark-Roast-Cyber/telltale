@@ -1,15 +1,16 @@
 use super::*;
 use std::fs;
 use telltale_schema::clients::{ClientId, SourceKind};
+use telltale_schema::source::Source;
 
-fn index(path: PathBuf) -> BTreeMap<PathBuf, Source> {
+fn index(path: PathBuf) -> SourceIndex {
     let source = Source {
         path: path.clone(),
         client: ClientId::OpenCode,
         source_id: "opencode.sqlite".into(),
         kind: SourceKind::Sqlite,
     };
-    BTreeMap::from([(path, source)])
+    BTreeMap::from([(path, vec![source])])
 }
 
 #[test]
@@ -126,12 +127,12 @@ fn sampling_is_round_robin_work_bounded_and_exactly_owned() {
         fs::write(&path, b"a").unwrap();
         sources.insert(
             path.clone(),
-            Source {
+            vec![Source {
                 path,
                 client,
                 source_id: source_id.into(),
                 kind,
-            },
+            }],
         );
     }
     let now = Instant::now();

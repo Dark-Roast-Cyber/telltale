@@ -71,7 +71,7 @@ pub(super) fn run_parts(
                     None => {
                         report.source_processing.note_refused_source();
                         eprintln!(
-                            "warning: a session over 128 MiB was not scanned, because another Telltale process is using the scanner state or log"
+                            "warning: a session over 128 MiB was not scanned, because another Telltale process is using the scanner state, log or outbox"
                         );
                     }
                 }
@@ -180,6 +180,13 @@ pub(super) struct ScanReport {
     pub(super) effective_configuration: serde_json::Value,
     pub(super) retired_after_current_read: BTreeSet<&'static str>,
     pub(super) full_scan_discovery: Option<(Vec<Source>, SourceDiscoveryAccounting)>,
+    /// Whether the first part could speak for every source.
+    pub(super) whole_inventory: bool,
+    /// What the first part read, or left to later ones and to `LargeSources`.
+    pub(super) reads: Vec<ReadSource>,
+    /// The rules of the first part. Later parts can have others, and then the next
+    /// scan finds that these are no longer the same.
+    pub(super) basis: ScanBasis,
     pub(super) last_health_unix_ms: Option<u64>,
 }
 
@@ -234,6 +241,7 @@ impl SourceProcessingAccounting {
             large_source_incomplete,
             large_source_may_read_more,
             waiting_large_source_count,
+            unchanged_source_count,
             quarantined_unit_count,
             evaluation_capacity_exceeded,
             activity_omitted,
@@ -268,6 +276,7 @@ impl SourceProcessingAccounting {
         }
         self.admission.add(admission);
         self.waiting_large_source_count += waiting_large_source_count;
+        self.unchanged_source_count += unchanged_source_count;
         self.large_source_incomplete |= large_source_incomplete;
         self.large_source_may_read_more |= large_source_may_read_more;
         self.evaluation_capacity_exceeded |= evaluation_capacity_exceeded;

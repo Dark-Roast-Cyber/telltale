@@ -650,6 +650,7 @@ fn assert_poison_delivery_progress(dispatch_step_millis: u64, deferred: bool) {
 }
 
 mod admission_backlog;
+mod busy_locks;
 mod delivery_alerts;
 mod dispatch_ownership;
 mod persistent_replay;
