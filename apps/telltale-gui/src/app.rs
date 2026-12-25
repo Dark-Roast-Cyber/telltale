@@ -26,10 +26,11 @@ use crate::ui;
 
 const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
-/// How long quitting lets a change to the configuration finish.
-const SAVE_WAIT: Duration = Duration::from_secs(3);
+/// How long quitting lets changes to the configuration finish. Each can take
+/// over a second, and several can wait; the window is already gone.
+const SAVE_WAIT: Duration = Duration::from_secs(10);
 /// A `telltale` that ignores being stopped is ended after two more seconds.
-const QUIT_WAIT: Duration = Duration::from_secs(7);
+const QUIT_WAIT: Duration = Duration::from_secs(14);
 
 /// What a confirmed question does.
 pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
