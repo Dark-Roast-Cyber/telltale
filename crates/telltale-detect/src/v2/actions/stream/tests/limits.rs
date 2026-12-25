@@ -125,7 +125,13 @@ fn a_streamed_source_out_of_work_scores_as_one_held_whole() {
             let streamed = setup.streamed(&observations, HeldLimits::default());
             let scored = whole.unevaluated + streamed.unevaluated == 0;
             if scored && whole.omissions != Default::default() {
-                assert_eq!(whole.sessions, streamed.sessions, "round {round} {work}");
+                // Of an observation without a session there can be an action alone,
+                // which either of them may leave out.
+                let [whole, streamed] = [whole, streamed].map(|mut report| {
+                    report.sessions.retain(|s| !s.starts_with("None [] [] "));
+                    report.sessions
+                });
+                assert_eq!(whole, streamed, "round {round} {work}");
                 compared += 1;
             }
         }

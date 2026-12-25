@@ -774,6 +774,7 @@ impl PreparedScanExecution {
             effective_configuration: &self.effective_configuration,
             tokenization: self.settings.tokenization.request(),
             risk_thresholds: self.settings.risk_thresholds(),
+            session_scoring: self.settings.session_scoring(),
         }
     }
 }
@@ -1386,20 +1387,22 @@ impl RuleConfigCliArgs {
     /// The rule inputs of a `rules` command, which reads no allowlists or
     /// outputs.
     fn rule_inputs(&self) -> Result<RuleInputs, Box<dyn std::error::Error>> {
-        Ok(self.rule_inputs_with_thresholds()?.0)
+        Ok(self.rule_inputs_with_scoring()?.0)
     }
 
     /// The rule inputs and the settings' Event 3 severity bands, for a
     /// command that projects events.
-    fn rule_inputs_with_thresholds(
+    fn rule_inputs_with_scoring(
         &self,
-    ) -> Result<(RuleInputs, telltale_schema::scoring::RiskThresholds), Box<dyn std::error::Error>>
-    {
+    ) -> Result<(RuleInputs, coverage::Scoring), Box<dyn std::error::Error>> {
         let settings = self.load_settings(Default::default())?;
         let community = community_rules(settings.community_rules.value);
         let (_, rules) =
             self.discover(crate::config::LocalConfigDiscoveryKind::Rules, community)?;
-        Ok((rules, settings.risk_thresholds()))
+        Ok((
+            rules,
+            (settings.risk_thresholds(), settings.session_scoring()),
+        ))
     }
 
     fn resolve_rule_set(&self) -> Result<crate::rules::RuleResolution, Box<dyn std::error::Error>> {
@@ -1942,10 +1945,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             RulesCommand::Catalog { config } => {
-                let (inputs, risk_thresholds) = config.rule_inputs_with_thresholds()?;
+                let (inputs, scoring) = config.rule_inputs_with_scoring()?;
                 let document = inputs
                     .resolve()?
-                    .into_pipeline(risk_thresholds)
+                    .into_pipeline(scoring.0)
                     .and_then(|pipeline| {
                         pipeline.rule_catalog_document(
                             &telltale_core::DetailedEvaluationOptions::default(),
@@ -1959,7 +1962,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 print!("{}", show_rule(&resolution, &name)?);
             }
             RulesCommand::Test { fixture, config } => {
-                let (inputs, risk_thresholds) = config.rule_inputs_with_thresholds()?;
+                let (inputs, scoring) = config.rule_inputs_with_scoring()?;
                 let resolution = inputs.resolve()?;
                 let source = Source {
                     client: ClientId::Codex,
@@ -1967,7 +1970,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                     source_id: "codex.sessions".to_string(),
                     path: fixture,
                 };
-                let evaluate = coverage::fixture_evaluator(&resolution.rule_set, risk_thresholds)?;
+                let evaluate = coverage::fixture_evaluator(&resolution.rule_set, scoring)?;
                 let result =
                     evaluate(&source).map_err(|error| format!("rules test failed: {error}"))?;
                 let matches = result.events
@@ -1992,12 +1995,12 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             RulesCommand::Coverage { root, config } => {
-                let (inputs, risk_thresholds) = config.rule_inputs_with_thresholds()?;
+                let (inputs, scoring) = config.rule_inputs_with_scoring()?;
                 coverage::run_rules_coverage(
                     &root,
                     &crate::host_environment::discovery_root(&root),
                     &inputs,
-                    risk_thresholds,
+                    scoring,
                 )?;
             }
             RulesCommand::ExportDefault { output, force } => {

@@ -288,6 +288,32 @@ fn a_large_source_written_just_before_it_is_read_is_read_once() {
     }
 }
 
+/// A delivery that is given up makes what was held back news. Of the large sources
+/// only those with something held back are read again for it, each after its wait.
+#[test]
+fn a_large_source_with_something_held_back_waits_and_is_read_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
+    let mut ended = Instant::now();
+    let [held_back, other] = ["held-back.jsonl", "other.jsonl"].map(|name| {
+        let source = session(root.join(name));
+        let stamp = sources.before_read(&source);
+        let result = ReadResult {
+            holds_back: name == "held-back.jsonl",
+            ..ReadResult::default()
+        };
+        sources.note_read(&source, stamp, ended, ended + SECOND, result);
+        ended += SECOND;
+        source
+    });
+    assert_eq!(sources.admit(&held_back, ended), Admission::Unchanged);
+    sources.read_held_back_again();
+    assert_eq!(sources.admit(&other, ended), Admission::Unchanged);
+    assert_eq!(sources.admit(&held_back, ended), Admission::Waits);
+    assert_queued_at(&mut sources, &held_back, ended + 4 * SECOND);
+}
+
 /// A session can be found by another path than the one it has: through a link, and
 /// on Windows always. A tool result saved beside it changes it once.
 #[test]

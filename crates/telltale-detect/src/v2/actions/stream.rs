@@ -23,7 +23,9 @@ use crate::v2::control::ScanStop;
 use crate::v2::process_chain::{
     ChainMatch, MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch, shown_matches,
 };
-use crate::v2::rule_v1::{RuleTallies, RuleV1SessionEvaluation, Unheld, evidence_material};
+use crate::v2::rule_v1::{
+    RuleTallies, RuleV1SessionEvaluation, ShortHash, Unheld, evidence_material, step_text,
+};
 use crate::v2::session::{
     CanonicalSourceEvaluation, EvaluationWorkBudget, SessionRead, SessionSummary, SourceIdentity,
     SourceOutcome, VisibilityLimit, adapter_type, processing_error,
@@ -505,6 +507,21 @@ impl<'a> SourceStream<'a> {
     /// Keeps the matches of the session rules, the hashes that identify what
     /// they are about, and what may be shown of it.
     fn keep_fields(&mut self, one: &mut Begun<'_>) -> Result<(), ProcessingError> {
+        let shell = |rule: usize| {
+            let rule = &self.rules.action_export().rules()[rule];
+            rule.id == crate::v2::rule_v1::SHELL_RULE
+        };
+        let mut matched = one.matched.iter().map(|(rule, _)| *rule);
+        if matched.any(|rule| self.reads.shell_links || !shell(rule))
+            || one.fact.has(Fact::PIPED)
+            || self.store.saves_files(one.at)
+            || self.store.runs_files(one.at)
+        {
+            // A step whose text cannot be told is one of an unknown link.
+            if let Ok(text) = step_text(one.o, &mut self.budget.detached()) {
+                self.store.steps.push((one.at, text));
+            }
+        }
         if one.matched.is_empty() {
             return Ok(());
         }
@@ -518,10 +535,6 @@ impl<'a> SourceStream<'a> {
             ..
         } = one;
         let (o, at) = (*o, *at);
-        let shell = |rule: usize| {
-            let rule = &self.rules.action_export().rules()[rule];
-            rule.id == crate::v2::rule_v1::SHELL_RULE
-        };
         let order = fact.order(at);
         // Of the shell rule a session shows its first match, and those that are
         // steps of its links.
@@ -625,7 +638,8 @@ impl<'a> SourceStream<'a> {
             let views = self.views(&timeline);
             for (view, input) in views.iter().zip(&mut input) {
                 let tallies = self.store.sessions[view.number].tallies.clone();
-                let mut session = self.decide(view, tallies, std::mem::take(input), &mut budget)?;
+                let input = std::mem::take(input);
+                let mut session = self.decide(view, tallies, input, false, &mut budget)?;
                 session.rules.find_links(self.rules, view, &mut budget)?;
                 decided.push(session);
             }
@@ -682,15 +696,18 @@ impl<'a> SourceStream<'a> {
             .collect()
     }
 
-    /// Decides one session from what stayed of its observations.
+    /// Decides one session from what stayed of its observations. It is `reported`
+    /// once the last was read.
     fn decide(
         &self,
         view: &View<'_, 'a>,
         tallies: RuleTallies,
         input: SessionInput,
+        reported: bool,
         budget: &mut RetentionBudget,
     ) -> Result<Decided<'a>, ProcessingError> {
-        let rules = tallies.decide(self.rules, input.matched, input.unevaluated, view, budget)?;
+        let matched = (input.matched, input.unevaluated);
+        let rules = tallies.decide(self.rules, matched, view, reported, budget)?;
         let mut acts = Vec::new();
         let mut followed = view.ordered.len();
         if let Some(evaluator) = &self.evaluator {
@@ -858,14 +875,14 @@ impl<'a> SourceStream<'a> {
             let tallies = tallies[view.number]
                 .take()
                 .ok_or(ProcessingError::Evaluation)?;
-            let decided = self.decide(view, tallies, input, &mut budget);
+            let decided = self.decide(view, tallies, input, true, &mut budget);
             interruption = budget.check_stop();
             if interruption.is_some() {
                 break;
             }
             let mut decided = decided?;
             decided.rules.identify_matches(
-                |index| view.fact(index).observation_id(),
+                |index| (view.fact(index).observation_id(), view.fact(index).time()),
                 |index, selector| view.hash(index, selector),
             );
             let read = |index: usize| !view.fact(index).has(Fact::UNREAD);

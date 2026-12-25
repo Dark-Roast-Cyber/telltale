@@ -31,6 +31,13 @@
   at the default limit. A `canonical_units_quarantined` event names a missing end
   of such a file as its `reason`, and missing records of a Codex rollout that
   numbers them. See [large files](docs/embedding.md#large-files).
+- Added, detection: `detections.related_session_scoring`
+  (`TELLTALE_RELATED_SESSION_SCORING`), or
+  `PipelineBuilder::session_scoring(SessionScoring::Related)`, scores a session by
+  its strongest group of related matches instead of the sum of every match, so long
+  sessions of small unrelated steps reach security review less often. It is off by
+  default because it also sends fewer attacks to review. See
+  [Related-step scoring](docs/detection-model.md#related-step-scoring).
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after
@@ -127,9 +134,9 @@
   `evidence_omitted`, the scan summary counts it in
   `source_processing.evidence_match_omitted_count`, and embedding hosts read
   `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
-  Sources that scanned before are unchanged. A detection already reported that
-  starts to show less in the first scan after the upgrade may be reported once
-  more. See
+  Session files that scanned before are unchanged. A detection already reported
+  that starts to show less in the first scan after the upgrade may be reported
+  once more. See
   [busy sources](docs/embedding.md#busy-sources).
 - Fixed, detection: one long word no longer hides a source or a call. Redacting
   a long word was charged for far more work than it takes. A file could lose all
@@ -179,6 +186,15 @@
   --fail-on-source-errors` exit with status 3. An event reports sessions among
   them that no scan evaluated. A session that is evaluated again after it was left
   out is not reported again for what it already reported.
+- Fixed, detection: fewer detections are repeated only because evidence is gone, as
+  when an OpenCode call leaves the ten minutes that are read again. A detection that
+  shows a new match or command, or a higher severity or score, is still reported. See
+  [deduplication](docs/telemetry-output.md#event-families).
+- Changed, detection: a scan of an OpenCode store that had to read messages in small
+  parts, because text that matched was costly to redact, now evaluates more of
+  them together. The score of a session can change, usually upward, and a
+  session can reach review that did not before. A detection already reported may be
+  reported once more after the upgrade with its higher score.
 - Known limit, detection: what is evaluated of one source stays limited, and a
   source can still be lost as a whole. A source that exceeds those limits is
   always reported, by an event, in the scan summary and by exit status 3 of `scan

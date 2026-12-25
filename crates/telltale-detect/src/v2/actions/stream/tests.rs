@@ -1,5 +1,6 @@
 //! A streamed source reports what the same source held whole reports.
 use super::*;
+use crate::v2::SessionScoring;
 use crate::v2::event3::{Event3CompatibilityContext, project_event3};
 use crate::v2::session::{
     CanonicalSessionEvaluation, CanonicalSourceInput, SourceBounds, evaluate_source_tokenized,
@@ -94,6 +95,8 @@ struct Shape {
     timeless: usize,
     /// One in this many has no session.
     unscoped: usize,
+    /// One in this many says something a rule may match.
+    said: usize,
 }
 
 fn source(numbers: &mut Numbers, shape: Shape) -> Vec<CanonicalObservationV2> {
@@ -121,7 +124,11 @@ fn source(numbers: &mut Numbers, shape: Shape) -> Vec<CanonicalObservationV2> {
                 format!("call-{at}")
             };
             calls.push(call.clone());
-            let (command, text) = (numbers.pick(COMMANDS), numbers.pick(TEXTS));
+            let (command, text) = if shape.said > 1 && numbers.below(shape.said) != 0 {
+                (COMMANDS[0], TEXTS[0])
+            } else {
+                (numbers.pick(COMMANDS), numbers.pick(TEXTS))
+            };
             let (body, stage) = match numbers.below(6) {
                 0 => {
                     let role = numbers.pick(&[MessageRole::User, MessageRole::Assistant]);
@@ -211,6 +218,7 @@ struct Setup {
     tokenization: Option<CompiledTokenization>,
     config: ProcessChainConfig,
     bounds: SourceBounds,
+    scoring: SessionScoring,
 }
 
 impl Setup {
@@ -231,6 +239,19 @@ impl Setup {
                 ..Default::default()
             },
             bounds: SourceBounds::new(SourceScale::for_source_bytes(4 << 20)),
+            scoring: SessionScoring::Additive,
+        }
+    }
+
+    fn plan(&self) -> &'static RuleV1CompatibilityPlan {
+        static RELATED: std::sync::LazyLock<RuleV1CompatibilityPlan> =
+            std::sync::LazyLock::new(|| {
+                let plan = crate::v2::bundled_plan().clone();
+                plan.with_session_scoring(SessionScoring::Related)
+            });
+        match self.scoring {
+            SessionScoring::Related => &RELATED,
+            _ => crate::v2::bundled_plan(),
         }
     }
 
@@ -250,7 +271,7 @@ impl Setup {
             source_instance: Some(&instance),
             observations,
         };
-        let (plan, work) = (crate::v2::bundled_plan(), self.work());
+        let (plan, work) = (self.plan(), self.work());
         let evaluation = match (&self.tokenization, &self.detailed) {
             (Some(compiled), options) => {
                 let charge = &mut |_| Ok::<_, ProcessingError>(());
@@ -289,7 +310,7 @@ impl Setup {
             client: ClientId::Claude,
             source_id: "claude.projects",
             source_instance: instance,
-            rules: crate::v2::bundled_plan(),
+            rules: self.plan(),
             process: Some((process_rules(), &self.config)),
             detailed: self.detailed.as_ref(),
             tokenization: self.tokenization.as_ref(),
@@ -327,6 +348,8 @@ struct Report {
     events: Vec<String>,
     actions: Vec<ActionFinding>,
     digests: Vec<String>,
+    /// Of each detection what it shows, and whether that is all it rests on.
+    shown: Vec<(Vec<[u8; 16]>, bool)>,
     limits: String,
     omissions: crate::v2::session::OutputOmissions,
     unevaluated: usize,
@@ -367,6 +390,7 @@ impl Report {
             events: Vec::new(),
             actions: actions.flat_map(|s| s.action_findings().to_vec()).collect(),
             digests: Vec::new(),
+            shown: Vec::new(),
             limits: format!("{:?}", evaluation.visibility_limits()),
             omissions: evaluation.omissions(),
             unevaluated,
@@ -399,6 +423,8 @@ impl Report {
         let digests = digests.map(|m| format!("{} {:?}", m.limited, m.rule_digests));
         report.events = projected.events.iter().map(event).collect();
         report.digests = digests.collect();
+        let shown = projected.detection_matches.into_iter();
+        report.shown = shown.map(|m| (m.shown, m.shows_all)).collect();
         report.actions = projected.action_findings;
         report.omissions = projected.omissions;
         report
@@ -418,6 +444,7 @@ impl Report {
             &format!("{what} session"),
         );
         same(&self.digests, &streamed.digests, &format!("{what} digest"));
+        same(&self.shown, &streamed.shown, &format!("{what} shown"));
         same(&self.actions, &streamed.actions, &format!("{what} action"));
         same(&self.events, &streamed.events, &format!("{what} event"));
         assert_eq!(self, streamed, "{what}");
@@ -432,6 +459,7 @@ fn random_shape(numbers: &mut Numbers, count: usize) -> Shape {
         ordered: numbers.below(4) != 0,
         timeless: numbers.pick(&[5, 40, 1_000_000]),
         unscoped: numbers.pick(&[8, 100, 1_000_000]),
+        said: 1,
     }
 }
 
@@ -484,6 +512,26 @@ fn a_streamed_source_repeats_the_same_chains() {
     let mut setup = Setup::new(true);
     setup.detailed.as_mut().unwrap().chains_need_results = true;
     compare(&setup, 5, rounds(12));
+}
+
+/// The score is that of the strongest group of related matches, which leaves some
+/// of them out.
+#[test]
+fn a_streamed_source_relates_the_same_matches() {
+    let additive = Setup::new(false);
+    let mut related = Setup::new(false);
+    related.scoring = SessionScoring::Related;
+    let (mut numbers, mut lower) = (Numbers(8), 0);
+    for round in 0..rounds(12) {
+        let mut shape = random_shape(&mut numbers, 160);
+        (shape.count, shape.said) = (shape.count + 80, numbers.pick(&[4, 12, 30]));
+        let observations = source(&mut numbers, shape);
+        let whole = related.whole(&observations);
+        let streamed = related.streamed(&observations, HeldLimits::default());
+        whole.assert_same(&streamed, &format!("round {round} {shape:?}"));
+        lower += usize::from(whole.sessions != additive.whole(&observations).sessions);
+    }
+    assert!(lower > rounds(12) / 10, "{lower}");
 }
 
 #[test]
@@ -554,6 +602,12 @@ fn what_a_streamed_source_lets_go_is_counted() {
         assert_eq!(whole.limits, streamed.limits, "{what}");
         assert_eq!(whole.failure, streamed.failure, "{what}");
         assert_eq!(whole.events.len(), streamed.events.len(), "{what}");
+        // What an event does not show is not claimed to be shown.
+        for ((whole, all), (streamed, streamed_all)) in whole.shown.iter().zip(&streamed.shown) {
+            assert!(streamed.iter().all(|id| whole.contains(id)), "{what}");
+            let same = whole.len() == streamed.len();
+            assert_eq!(*streamed_all, *all && same, "{what}");
+        }
         // Every record is one the whole source has, or lacks context and says so.
         let mut rest = whole.actions.iter();
         let mut shortened = 0;
@@ -595,6 +649,7 @@ fn a_source_past_its_limits_reports_what_is_within_them() {
         ordered: true,
         timeless: 1_000_000,
         unscoped: 1_000_000,
+        said: 1,
     };
     for _ in 0..4 {
         let observations = source(&mut numbers, shape);

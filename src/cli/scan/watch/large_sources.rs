@@ -156,6 +156,8 @@ pub(in crate::cli::scan) struct ReadResult {
     pub(in crate::cli::scan) incomplete: bool,
     /// Whether another read of it, unchanged, may give more.
     pub(in crate::cli::scan) again: bool,
+    /// Whether it has a detection that is held back.
+    pub(in crate::cli::scan) holds_back: bool,
     /// The scanner errors it gave.
     pub(in crate::cli::scan) errors: u64,
 }
@@ -211,6 +213,14 @@ impl LargeSources {
             self.read.values_mut().for_each(|last| last.stamp = None);
             self.basis = Some((Arc::clone(rules), allowlist));
         }
+    }
+
+    /// Has the sources read again of which a detection is held back, each after its
+    /// wait: it is news now.
+    pub(in crate::cli::scan) fn read_held_back_again(&mut self) {
+        let last = self.read.values_mut();
+        last.filter(|last| last.result.holds_back)
+            .for_each(|last| last.stamp = None);
     }
 
     pub(in crate::cli::scan) fn admit(&mut self, source: &Source, now: Instant) -> Admission {

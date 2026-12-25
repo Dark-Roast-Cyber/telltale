@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use telltale_detect::v2::SessionScoring;
 use telltale_schema::event::path_hash;
 use tempfile::tempdir;
 
@@ -47,6 +48,7 @@ fn defaults_match_the_owning_components() {
     );
     assert_eq!(settings.health_heartbeat_interval_seconds(), None);
     assert!(settings.community_rules.value && settings.process_chain.value);
+    assert_eq!(settings.session_scoring(), SessionScoring::Additive);
     let json = settings.to_json();
     for (key, entry) in json.as_object().expect("object") {
         assert_eq!(entry["origin"], "default", "{key}");
@@ -89,7 +91,7 @@ fn files_then_environment_then_cli_win_per_key() {
     let first = write(
         temp.path(),
         "10-vendor.yaml",
-        "version: 1\nrisk_thresholds: {low: 10, high: 60}\nlog_rotation: {keep: 2}\ndetections: {process_chain: false}\n",
+        "version: 1\nrisk_thresholds: {low: 10, high: 60}\nlog_rotation: {keep: 2}\ndetections: {process_chain: false, related_session_scoring: true}\n",
     );
     let second = write(
         temp.path(),
@@ -118,6 +120,7 @@ fn files_then_environment_then_cli_win_per_key() {
     assert_eq!(settings.rotation().keep, 4);
     assert_eq!(settings.rotation().max_size_bytes, 2048);
     assert!(!settings.process_chain.value);
+    assert_eq!(settings.session_scoring(), SessionScoring::Related);
     assert!(settings.emit_activity.value && settings.emit_session_risk_summary.value);
     assert!(!settings.baseline_deviation_scoring.value);
     assert_eq!(settings.watch_debounce_ms.value, 50);

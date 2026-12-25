@@ -3,6 +3,7 @@ use super::super::report_processes;
 use super::*;
 use crate::v2::SelectorId;
 use crate::v2::modifier_link::Calls;
+use crate::v2::related::batches;
 use crate::v2::rule_v1::{Material, ReadSession, RuleV1MatchEvidence, evidence_from};
 use crate::v2::session::{ProcessRules, SourceSession};
 use std::cell::Cell;
@@ -121,9 +122,27 @@ impl ReadSession for View<'_, '_> {
         Ok(self.fact(occurrence).time())
     }
 
+    fn call_batches(
+        &self,
+        _: &mut RetentionBudget,
+    ) -> Result<Vec<(usize, usize)>, ProcessingError> {
+        batches((0..self.length()).map(|index| Ok(self.fact(index).call_record())))
+    }
+
+    fn step(
+        &self,
+        occurrence: usize,
+        _: &mut RetentionBudget,
+    ) -> Result<(String, ShortHash), ProcessingError> {
+        let mut steps = self.store.steps.of(self.ordered[occurrence], |step| step.0);
+        let (_, text) = steps.next().ok_or(ProcessingError::Evaluation)?;
+        Ok((self.fact(occurrence).observation_id(), *text))
+    }
+
     fn download_runs(
         &self,
         most: usize,
+        uses_up: bool,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<Vec<usize>>, ProcessingError> {
         let read = |index: usize, _: &mut RetentionBudget| {
@@ -135,7 +154,7 @@ impl ReadSession for View<'_, '_> {
             };
             Ok(fact.runs_commands().then(|| (commands, fact.time())))
         };
-        runs_of_downloads(self.length(), read, most, budget)
+        runs_of_downloads(self.length(), read, most, uses_up, budget)
     }
 
     fn evidence(

@@ -2714,6 +2714,7 @@ pub(super) fn linked_modifier(modifier: &RuleV1CompatibilityModifier) -> bool {
 pub(super) fn download_runs(
     observations: &[&CanonicalObservationV2],
     most: usize,
+    uses_up: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let read = |index: usize, budget: &mut RetentionBudget| {
@@ -2728,7 +2729,7 @@ pub(super) fn download_runs(
         let time = time.and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok());
         Ok(Some((view, time)))
     };
-    runs_of_downloads(observations.len(), read, most, budget)
+    runs_of_downloads(observations.len(), read, most, uses_up, budget)
 }
 
 /// [`download_runs`] of a session of `length` observations, of which `read`
@@ -2740,6 +2741,7 @@ fn runs_of_downloads<C: Commands>(
         &mut RetentionBudget,
     ) -> Result<Option<(C, Option<OffsetDateTime>)>, ProcessingError>,
     most: usize,
+    uses_up: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
     let mut downloads = Downloads::default();
@@ -2768,7 +2770,9 @@ fn runs_of_downloads<C: Commands>(
         let files = commands.files(index, true, downloads.wait(time), budget)?;
         downloads.save(&files, (index, time));
         if let Some(executed) = downloads.executed(&files.runs, (index, time), budget)? {
-            downloads.take(&executed);
+            if uses_up {
+                downloads.take(&executed);
+            }
             if !piped {
                 runs.push(vec![executed.observation, index]);
             }

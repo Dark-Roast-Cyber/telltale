@@ -144,7 +144,10 @@ fn report(result: &Result<SourceResult, SourceFailure>) -> Vec<String> {
         format!("{before}{after}")
     }));
     let digests = result.detection_matches.iter();
-    lines.extend(digests.map(|m| format!("{} {:?}", m.limited, m.rule_digests)));
+    lines.extend(digests.map(|m| {
+        let (digests, shown) = (&m.rule_digests, &m.shown);
+        format!("{} {digests:?} {} {shown:?}", m.limited, m.shows_all)
+    }));
     lines.push(format!(
         "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         result.completion,

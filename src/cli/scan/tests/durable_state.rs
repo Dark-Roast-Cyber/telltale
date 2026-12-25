@@ -73,6 +73,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
         history: false,
         execution: ScanExecutionConfig {
             risk_thresholds: Default::default(),
+            session_scoring: Default::default(),
             root: &root,
             discovery_root: &discovery_root,
             log_path: &log_path,

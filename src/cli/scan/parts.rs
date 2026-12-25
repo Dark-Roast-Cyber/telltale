@@ -89,6 +89,7 @@ pub(super) fn run_parts(
                 failed,
                 incomplete: failed || processing.large_source_incomplete,
                 again: failed || processing.large_source_may_read_more,
+                holds_back: part.holds_back,
                 errors,
             };
             let mut large = large.borrow_mut();
@@ -187,6 +188,10 @@ pub(super) struct ScanReport {
     /// The rules of the first part. Later parts can have others, and then the next
     /// scan finds that these are no longer the same.
     pub(super) basis: ScanBasis,
+    /// Whether the first part found that what was held back is news.
+    pub(super) held_back_is_new: bool,
+    /// Whether this part found a detection that is held back.
+    pub(super) holds_back: bool,
     pub(super) last_health_unix_ms: Option<u64>,
 }
 

@@ -3,7 +3,7 @@
 //! serialization.
 
 use super::retention::{self, Level};
-use super::rule_v1::{RuleV1MatchEvidence, RuleV1SessionEvaluation};
+use super::rule_v1::{RuleV1MatchEvidence, RuleV1SessionEvaluation, SHELL_RULE};
 use super::session::{
     CanonicalSessionEvaluation, CanonicalSourceEvaluation, EvaluationCompletion, OutputOmissions,
     ProcessingError,
@@ -71,6 +71,16 @@ pub struct DetectionMatches {
     pub limited: bool,
     /// A digest over every match of each rule, by rule ID.
     pub rule_digests: BTreeMap<String, String>,
+    /// What the event shows: a hash for each match, of its rule, its observation,
+    /// the time and the matched fields before redaction, and one for each link of
+    /// a chain of which it shows every step. A match of the shell rule is left out
+    /// unless it alone shows a command's text. Without `shows_all` these are the
+    /// ones that are known.
+    pub shown: Vec<[u8; 16]>,
+    /// Whether the detection rests on nothing else. An event that leaves out
+    /// evidence or a step of a link does, and so does one with matches past the
+    /// first thousand of a rule, without a time, or in a chain that needs no link.
+    pub shows_all: bool,
 }
 
 /// Projection input for the core embedding facade, not a detector or host API.
@@ -779,6 +789,7 @@ pub fn project_event3(
                 .map(|group| group.matches)
                 .sum::<usize>()
                 .saturating_sub(shown_matches(&event, &session.rules));
+            let (shown, shows_all) = shown_ids(&event, &session.rules);
             detection_matches.push(DetectionMatches {
                 event_id: event.event_id.clone(),
                 limited,
@@ -789,6 +800,8 @@ pub fn project_event3(
                     .filter(|rule| rule.group().matches > 0)
                     .map(|rule| (rule.detector_id().to_owned(), rule.digest().to_owned()))
                     .collect(),
+                shown,
+                shows_all,
             });
             ordinary_detection = Some(event);
         }
@@ -1245,6 +1258,8 @@ fn evidence_id_bytes(id: &str, rule_id: &str) -> Result<usize, ProcessingError> 
 }
 
 const OBSERVATION_ID_FIELD: &str = "canonical_observation_id";
+/// What the shell rule matches of every command, whatever it runs.
+const TOOL_KIND_FIELD: &str = "tool_kind";
 
 /// Each match's evidence followed by its observation.
 fn evidence_items(
@@ -1288,6 +1303,81 @@ fn shown_matches(event: &Event, rules: &RuleV1SessionEvaluation) -> usize {
         .map(|item| (&item.rule_id, &item.hash))
         .collect::<BTreeSet<_>>()
         .len()
+}
+
+/// What an event shows of the matches and links behind it, in session order, and
+/// whether that is all of them. It shows a match with all of its evidence, and a
+/// link with a match of each step. A match of the shell rule counts when it shows
+/// a text that no other match shows: of most commands it only says that a shell
+/// ran.
+fn shown_ids(event: &Event, rules: &RuleV1SessionEvaluation) -> (Vec<[u8; 16]>, bool) {
+    // How many of a match's items the event has, by its rule and observation.
+    let mut items = BTreeMap::<_, usize>::new();
+    for item in &event.evidence {
+        if item.field == OBSERVATION_ID_FIELD {
+            *items.entry((&item.rule_id, item.hash.clone())).or_default() += 1;
+        }
+    }
+    // The fields of each match that the event shows whole.
+    let mut fields = BTreeMap::<_, Vec<&str>>::new();
+    let evidence = rules.detectors().iter().flat_map(|rule| rule.evidence());
+    for item in evidence.chain(rules.run_steps(None)) {
+        let found = (
+            item.occurrence,
+            &item.evidence.rule_id,
+            &item.observation_id,
+        );
+        fields.entry(found).or_default().push(&item.evidence.field);
+    }
+    fields.retain(|(_, rule, id), fields| {
+        items.get(&(*rule, Some(evidence_hash(id)))) == Some(&fields.len())
+    });
+    // The rules that show a text of each observation.
+    let mut texts = BTreeMap::<_, BTreeSet<_>>::new();
+    for ((at, rule, _), fields) in &fields {
+        for field in fields.iter().filter(|field| **field != TOOL_KIND_FIELD) {
+            texts.entry((*at, *field)).or_default().insert(*rule);
+        }
+    }
+    let says = |at: usize, rule: &Option<String>, fields: &[&str]| {
+        rule.as_deref() != Some(SHELL_RULE)
+            || fields.iter().any(|field| {
+                let by = texts.get(&(at, *field));
+                by.is_some_and(|rules| rules.len() == 1)
+            })
+    };
+    let places = fields
+        .iter()
+        .filter(|((at, rule, _), fields)| says(*at, rule, fields))
+        .map(|((at, rule, _), _)| (*at, rule.as_deref()))
+        .collect::<BTreeSet<_>>();
+    let steps = places.iter().map(|(at, _)| *at).collect::<BTreeSet<_>>();
+    let links = rules.link_ids();
+    let omits = |item: &Evidence| item.field == EVIDENCE_OMITTED_FIELD;
+    let mut all = links.all && !event.evidence.iter().any(omits);
+    let mut shown = Vec::new();
+    for rule in rules.detectors() {
+        let ids = rule.match_ids();
+        let counts = rule.detector_id() != SHELL_RULE;
+        all &= !counts || ids.len() == rule.group().matches;
+        for id in ids {
+            if places.contains(&(id.occurrence, Some(rule.detector_id()))) {
+                all &= id.hash.is_some();
+                shown.extend(id.hash.map(|hash| (id.occurrence, hash)));
+            } else {
+                all &= !counts;
+            }
+        }
+    }
+    for (link, hash) in &links.links {
+        if link.iter().all(|step| steps.contains(step)) {
+            shown.extend(link.last().map(|step| (*step, *hash)));
+        } else {
+            all = false;
+        }
+    }
+    shown.sort_unstable();
+    (shown.into_iter().map(|(_, hash)| hash).collect(), all)
 }
 
 /// Adds one anchor per shown observation and returns its occurrences.

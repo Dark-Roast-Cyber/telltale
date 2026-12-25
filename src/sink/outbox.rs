@@ -262,6 +262,29 @@ pub(crate) struct Outbox {
     capacity_scan_limit: u64,
 }
 
+/// Names an outbox and the deliveries it gave up: how many, when the newest, and
+/// since when it holds events. `None` when there is no outbox or it never held any.
+/// Rows closed because their event was not to be sent have no error and do not count.
+pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let outbox = Outbox::open_read_only(path)?;
+    let read = |sql: &str| {
+        let row = |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+        let found = outbox.connection.query_row(sql, [], row).optional();
+        found.map_err(|error| storage_error("read given-up deliveries", error))
+    };
+    let Some((since, _)) = read("SELECT created_at, 0 FROM events ORDER BY rowid LIMIT 1")? else {
+        return Ok(None);
+    };
+    let dead = read(
+        "SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM deliveries
+         WHERE state = 'dead' AND last_error_class IS NOT NULL",
+    )?;
+    Ok(dead.map(|(count, newest)| format!("{count}@{newest}/{since}")))
+}
+
 impl Outbox {
     /// Return bounded metadata-only health for the configured sinks. Pending
     /// means Pending or Blocked, including retry-delayed rows; Acked and Dead

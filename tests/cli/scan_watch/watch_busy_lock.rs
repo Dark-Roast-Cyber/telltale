@@ -122,15 +122,16 @@ fn a_watch_started_during_another_scan_waits_for_it() {
         // A heartbeat makes watch read the state before anything else.
         let mut options = vec!["--health-heartbeat-interval-seconds", "3600"];
         options.extend(initial.then_some("--initial-scan"));
-        let lock = hold(&store.state());
-        let release = thread::spawn(move || {
-            thread::sleep(Duration::from_secs(4));
-            drop(lock);
+        // However long watch takes to start, it meets the lock. It is ready only
+        // after its initial scan, so the lock is not kept until then.
+        let mut lock = Some(hold(&store.state()));
+        let mut watch = WatchProcess::spawn_telling(store.command(&options), move |line| {
+            if line.contains(BUSY) {
+                lock.take();
+            }
         });
-        let mut watch = WatchProcess::spawn(store.command(&options));
         assert_eq!(watch.ready.contains("initial scan complete"), initial);
         wait_until(&mut watch, |_| store.detections() == 1);
-        release.join().unwrap();
         assert_eq!(busy_messages(&watch), 1);
         store.write("later");
         wait_until(&mut watch, |_| store.detections() == 2);
@@ -209,9 +210,10 @@ fn a_wait_is_said_once_and_ends_with_the_lock() {
     assert_eq!(store.detections(), 0);
 
     let lock = hold(&store.state());
-    let started = Instant::now();
     store.write("gone");
     wait_until(&mut watch, |watch| busy_messages(watch) == 2);
+    // Watch met the lock before this, however long that took.
+    let started = Instant::now();
     fs::remove_file(&gone).unwrap();
     // Longer than until the next tries, which find nothing to read.
     thread::sleep(Duration::from_secs(8));
@@ -221,6 +223,8 @@ fn a_wait_is_said_once_and_ends_with_the_lock() {
     let many = store.sessions().join("many");
     fs::create_dir(&many).unwrap();
     thread::sleep(Duration::from_secs(1));
+    #[cfg(target_os = "linux")]
+    wait_for_watch_ready(&mut watch.child, &many);
     for number in 0..6_000 {
         fs::write(many.join(format!("{number}.txt")), "").unwrap();
     }
@@ -241,7 +245,7 @@ fn a_wait_is_said_once_and_ends_with_the_lock() {
     assert_eq!(store.detections(), 2);
     // One wait, from the session that is gone to the scan of the new one.
     let waited = seconds_waited(&watch)[1];
-    assert!(waited + 2 >= held, "{waited} {held}");
+    assert!(waited >= held, "{waited} {held}");
 }
 
 /// The locks of the event log and the outbox are looked at before the sessions

@@ -6,6 +6,7 @@ use super::super::links::Commands;
 use super::super::run_forms::Runs;
 use super::super::{ActionContextKind, ContextOptions, OffsetDateTime, Rfc3339, context_text};
 use crate::v2::modifier_link::Call;
+use crate::v2::related::{CallRecord, ends_call};
 use crate::v2::session::{ProcessingError, RetentionBudget};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -138,6 +139,8 @@ impl Fact {
     pub(super) const UNREAD: u16 = 1 << 12;
     /// It is a result that reports no error.
     const SUCCEEDED: u16 = 1 << 13;
+    /// Its call is over.
+    const DONE: u16 = 1 << 14;
 
     pub(super) fn of(
         observation: &CanonicalObservationV2,
@@ -181,6 +184,9 @@ impl Fact {
         }
         if returned {
             fact.flags |= Self::RESULT;
+        }
+        if ends_call(observation.stage()) {
+            fact.flags |= Self::DONE;
         }
         if observation.source().ingestion_mode() == IngestionMode::Import {
             fact.flags |= Self::IMPORT;
@@ -238,6 +244,14 @@ impl Fact {
             (true, false) => Call::Tool,
             _ => Call::Other,
         }
+    }
+
+    /// What it says of its call, if it is a tool record.
+    pub(super) fn call_record(&self) -> Option<CallRecord<NameDigest>> {
+        self.has(Self::TOOL).then(|| CallRecord {
+            id: self.call_id(),
+            done: self.has(Self::DONE),
+        })
     }
 
     pub(super) fn set_replay(&mut self, identity: &str) -> Result<(), ProcessingError> {

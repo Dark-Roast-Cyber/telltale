@@ -200,6 +200,8 @@ pub(super) struct Store<'a> {
     pub(super) matches: Blocks<RuleMatch>,
     /// What identifies the text of each matched field: (observation, field, hash).
     pub(super) hashes: Blocks<(u32, u8, [u8; 32])>,
+    /// The [`step_text`] of each observation that can be a step of a link.
+    pub(super) steps: Blocks<(u32, ShortHash)>,
     /// (observation, its number in `shapes`)
     pub(super) acts: Blocks<(u32, u32)>,
     pub(super) shapes: Vec<Rc<Shape<'a>>>,
@@ -236,6 +238,7 @@ impl<'a> Store<'a> {
             downloaded: HashSet::new(),
             matches: Blocks::default(),
             hashes: Blocks::default(),
+            steps: Blocks::default(),
             acts: Blocks::default(),
             shapes: Vec::new(),
             shape_numbers: HashMap::new(),
@@ -379,6 +382,10 @@ impl<'a> Store<'a> {
 
     pub(super) fn runs_files(&self, at: u32) -> bool {
         self.files.run_by(at).next().is_some()
+    }
+
+    pub(super) fn saves_files(&self, at: u32) -> bool {
+        self.files.saves.of(at, |(at, _)| *at).next().is_some()
     }
 
     /// The command, if it may be shown to run a download. A download that comes
