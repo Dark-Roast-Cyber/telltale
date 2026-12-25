@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use crate::paths::{self, PathProfile};
 use crate::rules::{CommunityRules, RuleInputs, RuleLoadMode, RuleResolutionDiagnostics};
 use crate::sink::config as sink_config;
-use clap::{Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap::{
+    Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum, ValueHint,
+};
 use sha2::Digest;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::event::{
@@ -22,6 +24,7 @@ use telltale_schema::event::{
 use telltale_schema::source::Source;
 use telltale_sources::clients::supported_clients;
 
+mod commands;
 mod coverage;
 mod cursor;
 mod discover;
@@ -74,6 +77,9 @@ enum Command {
         command: ConfigCommand,
     },
 
+    /// Print the command catalog (telltale.command_catalog.v1 JSON).
+    Commands,
+
     /// Inspect or explicitly discard one stored OpenCode ingestion cursor.
     Cursor {
         #[command(subcommand)]
@@ -103,15 +109,15 @@ enum Command {
         path_profile: CliPathProfile,
 
         /// Append-only JSONL event path. Defaults to TELLTALE_LOG_PATH or the selected path profile.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         log_path: Option<PathBuf>,
 
         /// JSON state path for duplicate suppression. Defaults to TELLTALE_STATE_PATH or the selected path profile.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         state_path: Option<PathBuf>,
 
         /// Optional SQLite outbox path for payload-independent durable queue health.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         outbox_path: Option<PathBuf>,
     },
 
@@ -122,7 +128,7 @@ enum Command {
         path_profile: CliPathProfile,
 
         /// Append-only JSONL event path. Defaults to TELLTALE_LOG_PATH or the selected path profile.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         log_path: Option<PathBuf>,
 
         /// Include only events with this severity. Repeat for multiple severities.
@@ -238,7 +244,7 @@ struct ScanCommandArgs {
     /// Diagnostics file. Overrides diagnostics.path (settings.d,
     /// TELLTALE_DIAGNOSTICS_PATH; default
     /// diagnostics/telltale-scan-diagnostics.jsonl beside the state file).
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     diagnostics_path: Option<PathBuf>,
 }
 
@@ -299,7 +305,7 @@ struct ScanExecutionArgs {
     /// (such as CODEX_HOME and COPILOT_HOME), XDG_DATA_HOME and OPENCODE_DB.
     /// Any other root is searched as a home directory and ignores those
     /// variables.
-    #[arg(long, default_value = ".")]
+    #[arg(long, default_value = ".", value_hint = ValueHint::DirPath)]
     root: PathBuf,
 
     /// Default path profile used when --log-path or --state-path is not set.
@@ -307,11 +313,11 @@ struct ScanExecutionArgs {
     path_profile: CliPathProfile,
 
     /// Append-only JSONL event path. Defaults to TELLTALE_LOG_PATH or the selected path profile.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     log_path: Option<PathBuf>,
 
     /// JSON state path for duplicate suppression. Defaults to TELLTALE_STATE_PATH or the selected path profile.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     state_path: Option<PathBuf>,
 
     /// Print event summaries without writing JSONL.
@@ -356,7 +362,7 @@ struct ScanExecutionArgs {
     clients: Vec<ClientId>,
 
     /// Project config YAML file listing project roots. Repeat for multiple files.
-    #[arg(long = "project-config")]
+    #[arg(long = "project-config", value_hint = ValueHint::FilePath)]
     project_config_paths: Vec<PathBuf>,
 
     /// Maximum size in bytes before the active JSONL file is rotated.
@@ -398,7 +404,7 @@ enum DeliveryCommand {
     /// Make all blocked deliveries for a sink immediately retryable.
     RetryBlocked {
         /// SQLite durable outbox path.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         outbox_path: PathBuf,
 
         /// Stable configured sink identity to release.
@@ -525,6 +531,7 @@ enum RulesCommand {
     /// Evaluate one Codex-shaped JSONL fixture with the loaded rules.
     Test {
         /// Fixture file to evaluate.
+        #[arg(value_hint = ValueHint::FilePath)]
         fixture: PathBuf,
 
         #[command(flatten)]
@@ -534,7 +541,7 @@ enum RulesCommand {
     /// Report rule fixture coverage, client coverage, and false-positive notes.
     Coverage {
         /// Root containing session store fixtures for coverage analysis.
-        #[arg(long, default_value = "tests/fixtures/session_stores")]
+        #[arg(long, default_value = "tests/fixtures/session_stores", value_hint = ValueHint::DirPath)]
         root: PathBuf,
 
         #[command(flatten)]
@@ -544,7 +551,7 @@ enum RulesCommand {
     /// Export the bundled default rule YAML for inspection or local forking.
     ExportDefault {
         /// Write the bundled default rule YAML to this path instead of stdout.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
 
         /// Overwrite --output if it already exists.
@@ -556,7 +563,7 @@ enum RulesCommand {
 #[derive(Debug, ClapArgs)]
 struct RuleConfigCliArgs {
     /// YAML rule file to add. Repeat to load multiple files in addition to bundled rules.
-    #[arg(long = "rules")]
+    #[arg(long = "rules", value_hint = ValueHint::FilePath)]
     rule_paths: Vec<PathBuf>,
 
     #[command(flatten)]
@@ -573,21 +580,21 @@ struct RuleConfigCliArgs {
     no_community_rules: bool,
 
     /// YAML policy file that selects active rule categories and rule ids.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     policy: Option<PathBuf>,
 }
 
 #[derive(Debug, ClapArgs)]
 struct AllowlistCliArgs {
     /// YAML allowlist file that marks matching detections as suppressed.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     allowlist: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, ClapArgs)]
 struct LocalConfigCliArgs {
     /// Local Telltale config root. Repeat to load multiple roots instead of default local roots.
-    #[arg(long = "config-dir")]
+    #[arg(long = "config-dir", value_hint = ValueHint::DirPath)]
     config_dirs: Vec<PathBuf>,
 
     /// Disable local config discovery from organization-rules.d, rules.d, ui-rules.d,
@@ -1830,6 +1837,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 )?;
             }
         }
+        Command::Commands => commands::run()?,
         Command::Discover(args) => discover::run(args)?,
         Command::Investigate(args) => investigate::run(args)?,
         #[cfg(feature = "hooks")]

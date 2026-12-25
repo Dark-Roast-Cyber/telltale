@@ -5,7 +5,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueHint};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -30,13 +30,13 @@ pub(super) enum CursorCommand {
     /// Inspect stored OpenCode cursors without reading session stores. Pause scan/watch first.
     List {
         /// Existing native scan state file. No environment or profile default is used.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         state_path: PathBuf,
     },
     /// Discard one OpenCode cursor, not history or baseline state. Pause scan/watch first.
     Reset {
         /// Existing native scan state file. No environment or profile default is used.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::FilePath)]
         state_path: PathBuf,
         /// Exact opaque source instance from cursor list; paths are not accepted.
         #[arg(long)]
