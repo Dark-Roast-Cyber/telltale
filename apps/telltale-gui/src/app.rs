@@ -334,6 +334,10 @@ impl App {
     }
 
     pub fn start_monitor(&mut self) {
+        // An answer that arrives while quitting must not start a new child.
+        if self.quitting.is_some() {
+            return;
+        }
         // The catalog says how to start watch; its answer starts monitoring.
         if self.catalog.value.is_none() && self.catalog.is_loading() {
             return;
@@ -845,6 +849,15 @@ pub mod testing {
             on_quit(app, QuitCleanup { inner: None }, &mut Tx::default());
         });
         settle(&mut runtime, |app| app.working.get() == 0);
+    }
+
+    #[test]
+    fn monitoring_does_not_start_while_quitting() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), Some("/no/such/telltale"));
+        app.quitting = Some(QuitCleanup { inner: None });
+        app.start_monitor();
+        assert_eq!(app.monitor.state, MonitorState::Off);
     }
 
     #[cfg(unix)]
