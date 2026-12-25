@@ -30,7 +30,7 @@ PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-source
 .PHONY: session-investigation-check
 .PHONY: hooks-plugin-check
 .PHONY: hooks-progress-update hooks-load-bench hooks-tui-test
-.PHONY: gui-check gui-security gui-package
+.PHONY: gui-check gui-contract gui-security gui-package
 .PHONY: embedding-contract-check embedding-msrv-check embedding-lock-update
 .PHONY: semver-tools semver-check semver-self-test package-publish-dry-run
 
@@ -220,6 +220,11 @@ gui-check:
 	cargo fmt --manifest-path $(GUI_MANIFEST) --check
 	cargo clippy --locked --manifest-path $(GUI_MANIFEST) --all-targets -- -D warnings
 	cargo test --locked --manifest-path $(GUI_MANIFEST)
+
+## Desktop app: its tests against the telltale CLI built here, in a throwaway home
+gui-contract:
+	cargo build --locked --bin telltale
+	python3 scripts/gui-contract
 
 ## Desktop app: advisory, license, source and duplicate gates with its own deny.toml
 gui-security: security-tool-versions

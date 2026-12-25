@@ -57,12 +57,12 @@ fn every_known_setting_is_a_real_one() {
     }
 }
 
-/// Run with `TELLTALE_PROGRAM=/path/to/telltale cargo test -- --ignored`, in
+/// Run with `TELLTALE_BIN=/path/to/telltale cargo test -- --ignored`, in
 /// a home without settings, when Telltale's settings change.
 #[test]
-#[ignore = "needs a telltale executable in TELLTALE_PROGRAM"]
+#[ignore = "needs a telltale executable in TELLTALE_BIN"]
 fn the_sample_matches_the_installed_telltale() {
-    let program = std::env::var("TELLTALE_PROGRAM").unwrap();
+    let program = std::env::var("TELLTALE_BIN").unwrap();
     let output = std::process::Command::new(program)
         .args(["config", "show"])
         .output()

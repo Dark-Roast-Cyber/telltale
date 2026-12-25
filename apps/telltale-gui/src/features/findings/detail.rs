@@ -10,6 +10,7 @@ use rune_kit::{
 };
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
+use super::super::rules;
 use super::{Page, export, select, suppress};
 use crate::app::App;
 use crate::events::{Finding, inert, inert_line};
@@ -253,13 +254,14 @@ fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
         }
         actions = actions.child(button.build(k).key("finding-suppress"));
     }
-    actions.child(
-        Button::new("Open rules")
+    let rule = finding.rule_ids.first().cloned();
+    actions.children(rule.map(|rule| {
+        Button::new("Open rule")
             .variant(ButtonVariant::Ghost)
-            .on_press(|app: &mut App, tx: &mut Tx| app.open("rules", tx))
+            .on_press(move |app: &mut App, tx: &mut Tx| rules::show(app, &rule, tx))
             .build(k)
-            .key("finding-rules"),
-    )
+            .key("finding-rule")
+    }))
 }
 
 fn details(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) -> El {

@@ -201,18 +201,16 @@ fn submit(app: &mut App, _: &mut Tx) {
         |app, result, tx| match result {
             Ok(added) => {
                 close(app);
-                let watching = app.monitor.is_on();
-                app.notify(
-                    match added {
-                        Added::Already => "This is suppressed already.",
-                        // `telltale watch` looks for new files when it starts.
-                        Added::NewFile if watching => {
-                            "Suppressed once live monitoring is turned off and on again."
-                        }
-                        Added::NewFile | Added::Entry => "Suppressed from the next scan on.",
-                    },
-                    tx,
-                );
+                if added == Added::NewFile {
+                    // `telltale watch` looks for new files when it starts.
+                    app.restart_monitor();
+                }
+                let done = if added == Added::Already {
+                    "This is suppressed already."
+                } else {
+                    "Suppressed from the next scan on."
+                };
+                app.notify(done, tx);
             }
             Err(problem) => match &mut app.page_mut::<Page>().suppress {
                 Some(draft) => {
@@ -470,7 +468,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let environment = Environment {
             log_path: root.path().join("events.jsonl"),
-            state_path: root.path().join("state.json"),
             system_config: Some(root.path().join("system")),
             user_config: root.path().join("user"),
         };

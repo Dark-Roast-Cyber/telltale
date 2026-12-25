@@ -647,7 +647,7 @@ fn about(app: &App, k: &Kit) -> El {
         [
             fact("App", env!("CARGO_PKG_VERSION")),
             fact("Telltale", telltale),
-            fact("Licence", env!("CARGO_PKG_LICENSE")),
+            fact("License", env!("CARGO_PKG_LICENSE")),
             ui::setting(k, "Source", "", link),
         ],
     )

@@ -9,7 +9,9 @@ on:
       - .github/workflows/gui.yml
       - apps/telltale-gui/**
       - crates/**
+      - scripts/gui-contract
       - scripts/package-gui
+      - src/**
       - Cargo.toml
       - Makefile
       - rust-toolchain.toml
@@ -72,6 +74,9 @@ jobs:
         run: |
           cargo clippy --locked --manifest-path apps/telltale-gui/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --manifest-path apps/telltale-gui/Cargo.toml
+      - name: Tests against the CLI from this commit
+        if: runner.os != 'Windows'
+        run: make --silent gui-contract
       - name: Draw a frame without a display or GPU
         if: runner.os == 'Linux'
         run: |

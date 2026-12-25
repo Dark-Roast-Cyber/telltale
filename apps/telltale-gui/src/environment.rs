@@ -2,14 +2,11 @@
 
 use std::path::PathBuf;
 
-use telltale_sources::paths::{
-    LOG_PATH_ENV, PathDefaults, PathProfile, STATE_PATH_ENV, resolve_log_path, resolve_state_path,
-};
+use telltale_sources::paths::{LOG_PATH_ENV, PathDefaults, PathProfile, resolve_log_path};
 
 #[derive(Clone, Debug)]
 pub struct Environment {
     pub log_path: PathBuf,
-    pub state_path: PathBuf,
     /// The machine-wide configuration root. Read, never written.
     pub system_config: Option<PathBuf>,
     /// The user's configuration root, where the app writes.
@@ -34,10 +31,8 @@ impl Environment {
         defaults.app_data = path("APPDATA");
         defaults.program_data = path("ProgramData");
         defaults.log_path = path(LOG_PATH_ENV);
-        defaults.state_path = path(STATE_PATH_ENV);
         Self {
             log_path: resolve_log_path(PathProfile::User, None, &defaults),
-            state_path: resolve_state_path(PathProfile::User, None, &defaults),
             system_config: if cfg!(windows) {
                 path("ProgramData").map(|root| root.join("telltale"))
             } else {

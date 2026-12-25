@@ -233,7 +233,6 @@ fn hide_console(_: &mut Command) {}
 /// `telltale commands`: every command and flag the installed version has.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Catalog {
-    pub telltale_version: String,
     pub commands: Vec<CommandSpec>,
 }
 

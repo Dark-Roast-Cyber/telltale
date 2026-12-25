@@ -631,7 +631,6 @@ pub mod tests {
     fn environment(root: &Path) -> Environment {
         Environment {
             log_path: root.join("events.jsonl"),
-            state_path: root.join("state.json"),
             system_config: None,
             user_config: root.to_owned(),
         }

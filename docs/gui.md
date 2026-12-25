@@ -50,6 +50,7 @@ Use the Rust toolchain in `rust-toolchain.toml`. The first build downloads the
 ```sh
 cargo run --locked --release --manifest-path apps/telltale-gui/Cargo.toml
 make gui-check      # format, Clippy, tests
+make gui-contract   # tests against the CLI built here
 make gui-security   # dependency policy
 make gui-package    # archive in target/gui-package
 ```

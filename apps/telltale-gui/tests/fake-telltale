@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stands in for `telltale` in tests. It refuses a configuration with REFUSED
+# in it, and its hooks refuse one with NO_HOOK in it.
+for root; do :; done
+find_word() { grep -rl "$1" "$root" 2>/dev/null | sort | head -n 1; }
+case "$1" in
+config)
+    file=$(find_word REFUSED)
+    [ -z "$file" ] || { echo "error: invalid file <path>: $(cat "$file")" >&2; exit 1; }
+    ;;
+hooks)
+    file=$(find_word REFUSED)
+    [ -n "$file" ] || file=$(find_word NO_HOOK)
+    [ -z "$file" ] || { echo "config: invalid file $file: no" >&2; exit 1; }
+    ;;
+esac
