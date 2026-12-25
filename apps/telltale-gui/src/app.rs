@@ -48,6 +48,11 @@ struct Notice {
 
 type Running = Arc<Mutex<Vec<(u64, Cancel)>>>;
 
+fn is_running(running: &Running) -> bool {
+    let running = running.lock().unwrap_or_else(PoisonError::into_inner);
+    !running.is_empty()
+}
+
 pub struct App {
     pub environment: Environment,
     pub prefs: Prefs,
@@ -71,7 +76,6 @@ pub struct App {
     following: Option<Cancel>,
     /// The `telltale` commands running now. Quitting stops them.
     running: Running,
-    quitting: Option<QuitCleanup>,
 }
 
 impl App {
@@ -98,7 +102,6 @@ impl App {
             notice: None,
             following: None,
             running: Running::default(),
-            quitting: None,
         }
     }
 
@@ -162,11 +165,6 @@ impl App {
     fn stop_running(&self) -> bool {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         running.iter().for_each(|(_, cancel)| cancel.cancel());
-        !running.is_empty()
-    }
-
-    fn is_running(&self) -> bool {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         !running.is_empty()
     }
 
@@ -397,14 +395,6 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         app.notice = None;
         changed = true;
     }
-    if !matches!(
-        app.monitor.state,
-        MonitorState::Starting | MonitorState::Watching | MonitorState::Stopping
-    ) && !app.is_running()
-        && let Some(quitting) = app.quitting.take()
-    {
-        quitting.finish();
-    }
     changed
 }
 
@@ -424,13 +414,18 @@ fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
     QuitResponse::Defer
 }
 
+/// Stops every child and quits once they have ended. The window is gone by now
+/// and `poll` may not run again, so nothing here waits for the UI thread.
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     app.restarting = false;
-    let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
-    app.monitor.stop();
-    if app.stop_running() || watching {
-        app.quitting = Some(cleanup);
-    }
+    app.stop_running();
+    let running = Arc::clone(&app.running);
+    app.monitor.stop_then(move || {
+        while is_running(&running) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cleanup.finish();
+    });
 }
 
 fn on_key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -803,7 +798,7 @@ pub mod testing {
             app.run(["31"], |_, _, _| {});
             assert!(app.stop_running());
         });
-        settle(&mut runtime, |app| !app.is_running());
+        settle(&mut runtime, |app| !is_running(&app.running));
     }
 
     #[cfg(unix)]

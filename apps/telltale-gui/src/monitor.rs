@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::cli::{Cancel, Cli, ends_soon, stop};
@@ -26,6 +27,7 @@ pub struct Monitor {
     pub state: MonitorState,
     run: u64,
     cancel: Option<Cancel>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Monitor {
@@ -44,13 +46,13 @@ impl Monitor {
         let cancel = Cancel::default();
         self.cancel = Some(cancel.clone());
         let run = self.run;
-        std::thread::spawn(move || {
+        self.thread = Some(std::thread::spawn(move || {
             let ready = ui.clone();
             let end = watch(&cli, linked, &cancel, move || {
                 ready.send(move |app, _| app.monitor.advance(run, MonitorState::Watching));
             });
             ui.send(move |app, _| app.monitor.advance(run, end));
-        });
+        }));
     }
 
     pub fn stop(&mut self) {
@@ -58,6 +60,18 @@ impl Monitor {
             cancel.cancel();
             self.state = MonitorState::Stopping;
         }
+    }
+
+    /// Stops, and runs `then` on another thread once the child has ended.
+    pub fn stop_then(&mut self, then: impl FnOnce() + Send + 'static) {
+        self.stop();
+        let thread = self.thread.take();
+        std::thread::spawn(move || {
+            if let Some(thread) = thread {
+                let _ = thread.join();
+            }
+            then();
+        });
     }
 
     /// Applies a report from run `run`; one from an earlier run is dropped,
@@ -153,6 +167,7 @@ mod tests {
             state: MonitorState::Stopping,
             run: 2,
             cancel: None,
+            thread: None,
         };
         monitor.advance(2, MonitorState::Watching);
         assert_eq!(monitor.state, MonitorState::Stopping);
@@ -164,7 +179,6 @@ mod tests {
 
     /// Starts monitoring with `program`, waits until it watches, stops it and
     /// waits until it is off.
-    #[cfg(unix)]
     fn watch_then_stop(program: &str) {
         use crate::app::testing::{app, runtime, settle};
         let root = tempfile::tempdir().unwrap();
@@ -194,7 +208,6 @@ mod tests {
     }
 
     /// Run in a throwaway home: `TELLTALE_BIN=... cargo test -- --ignored`.
-    #[cfg(unix)]
     #[test]
     #[ignore = "scans the current user's sessions with a real telltale"]
     fn monitoring_runs_the_real_telltale() {
