@@ -428,11 +428,10 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Closing the window quits. Without a window nothing would call [`poll`],
+/// which ends the wait for running work.
 fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
-    if app.unsaved.is_none() {
-        return CloseResponse::Close;
-    }
-    app.leave(tx, |_, tx| tx.close_window());
+    app.leave(tx, |_, tx| tx.quit());
     CloseResponse::Defer
 }
 
@@ -893,7 +892,8 @@ pub mod testing {
         let root = tempfile::tempdir().unwrap();
         let mut app = app(root.path(), None);
         let tx = &mut Tx::default();
-        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Close);
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert!(app.confirm.is_none());
         app.unsaved = Some("a.yaml".into());
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);
