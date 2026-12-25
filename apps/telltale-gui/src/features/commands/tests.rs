@@ -3,6 +3,7 @@ use rune::Runtime;
 use super::testing::{catalog, command};
 use super::*;
 use crate::app::testing;
+#[cfg(unix)]
 use crate::features::commands::form::Value;
 
 /// The page over the synthetic catalog, with `program` as `telltale`.

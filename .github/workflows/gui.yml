@@ -75,8 +75,10 @@ jobs:
           cargo clippy --locked --manifest-path apps/telltale-gui/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --manifest-path apps/telltale-gui/Cargo.toml
       - name: Tests against the CLI from this commit
-        if: runner.os != 'Windows'
-        run: make --silent gui-contract
+        shell: bash
+        run: |
+          cargo build --locked --bin telltale
+          python3 scripts/gui-contract
       - name: Draw a frame without a display or GPU
         if: runner.os == 'Linux'
         run: |

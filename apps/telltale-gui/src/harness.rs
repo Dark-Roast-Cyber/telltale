@@ -262,7 +262,8 @@ impl Guide {
                 let home = absolute("HOME").or_else(|| absolute("USERPROFILE"))?;
                 Some(home.join(self.home))
             })?;
-        Some(folder.join(self.file))
+        // Collected again for one kind of separator on Windows.
+        Some(folder.join(self.file).components().collect())
     }
 }
 
