@@ -5,6 +5,8 @@
 //! user's other entries and comments stay as they are; a file where that
 //! cannot be shown to hold is not touched.
 
+use std::sync::Arc;
+
 use rune::{El, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, Dialog, Kit, RadioGroup, RadioItem, Select, SelectOption, SelectState,
@@ -25,6 +27,8 @@ const FOLDER: &str = "allowlists.d";
 
 /// An entry the user is about to add.
 pub(super) struct Draft {
+    /// Tells this draft from a later one when a job ends.
+    id: Arc<()>,
     client: String,
     session: String,
     /// The finding's rules with their titles, the leading one first.
@@ -38,9 +42,19 @@ pub(super) struct Draft {
     problem: Option<String>,
 }
 
+#[cfg(test)]
+impl Draft {
+    pub(super) fn is_untouched(&self) -> bool {
+        !self.saving && self.problem.is_none()
+    }
+}
+
 /// Opens the dialog for the open finding.
 pub(super) fn open(app: &mut App, _: &mut Tx) {
     let page = app.page::<Page>();
+    if page.suppress.as_ref().is_some_and(|draft| draft.saving) {
+        return;
+    }
     let finding = page
         .selected
         .as_deref()
@@ -57,7 +71,9 @@ pub(super) fn open(app: &mut App, _: &mut Tx) {
         .collect();
     rules.sort_by_key(|(id, _)| *id != lead);
     let common = finding.record.common();
+    let id = Arc::new(());
     let draft = Draft {
+        id: Arc::clone(&id),
         client: common.client.clone(),
         session: common.session_id.clone(),
         rules,
@@ -71,20 +87,30 @@ pub(super) fn open(app: &mut App, _: &mut Tx) {
     let environment = app.environment.clone();
     app.spawn(
         move || target(&environment).err(),
-        |app, problem, _| {
-            if let Some(draft) = &mut app.page_mut::<Page>().suppress {
-                draft.problem = problem;
+        move |app, problem, _| {
+            if let (Some(draft), Some(problem)) = (own(app, &id), problem) {
+                draft.problem = Some(problem);
             }
         },
     );
 }
 
+/// The open draft, if it is the one a job was started for.
+fn own<'a>(app: &'a mut App, id: &Arc<()>) -> Option<&'a mut Draft> {
+    let draft = app.page_mut::<Page>().suppress.as_mut();
+    draft.filter(|draft| Arc::ptr_eq(&draft.id, id))
+}
+
+/// Closes the dialog, but not while its entry is being written.
 fn close(app: &mut App) {
-    app.page_mut::<Page>().suppress = None;
+    let suppress = &mut app.page_mut::<Page>().suppress;
+    suppress.take_if(|draft| !draft.saving);
 }
 
 fn edit(app: &mut App, change: impl FnOnce(&mut Draft)) {
-    if let Some(draft) = &mut app.page_mut::<Page>().suppress {
+    if let Some(draft) = &mut app.page_mut::<Page>().suppress
+        && !draft.saving
+    {
         change(draft);
     }
 }
@@ -100,6 +126,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
     let mut body = col().w_full().gap(ui::GAP);
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
+        .disabled(draft.saving)
         .on_press(close)
         .build(k)
         .key("suppress-cancel");
@@ -120,6 +147,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
                 .key("suppress-scope")
                 .label("Where")
                 .hide_label()
+                .disabled(draft.saving)
                 .item(
                     RadioItem::new("In this session", draft.session_only)
                         .key("suppress-session")
@@ -173,6 +201,7 @@ fn rule_choice(draft: &Draft, k: &Kit, layer: &mut Vec<El>) -> El {
     let select = Select::options("suppress-rule", options)
         .label("Rule")
         .current(Some(&draft.rule))
+        .disabled(draft.saving)
         .appearance(rune_kit::SelectAppearance::Field)
         .fill()
         .open_state(&draft.rule_select, |app: &mut App| {
@@ -191,7 +220,11 @@ fn submit(app: &mut App, _: &mut Tx) {
     let Some(draft) = &mut app.page_mut::<Page>().suppress else {
         return;
     };
+    if draft.saving {
+        return;
+    }
     draft.saving = true;
+    let id = Arc::clone(&draft.id);
     let entry = Entry {
         client: draft.client.clone(),
         session: draft.session_only.then(|| draft.session.clone()),
@@ -199,9 +232,11 @@ fn submit(app: &mut App, _: &mut Tx) {
     };
     app.save(
         move || add(&cli, &environment, &entry),
-        |app, result, tx| match result {
+        move |app, result, tx| match result {
             Ok(added) => {
-                close(app);
+                if own(app, &id).is_some() {
+                    app.page_mut::<Page>().suppress = None;
+                }
                 if added == Added::NewFile {
                     // `telltale watch` looks for new files when it starts.
                     app.restart_monitor();
@@ -213,7 +248,7 @@ fn submit(app: &mut App, _: &mut Tx) {
                 };
                 app.notify(done, tx);
             }
-            Err(problem) => match &mut app.page_mut::<Page>().suppress {
+            Err(problem) => match own(app, &id) {
                 Some(draft) => {
                     draft.saving = false;
                     draft.problem = Some(problem);
