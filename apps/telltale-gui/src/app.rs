@@ -121,7 +121,7 @@ impl App {
     }
 
     /// Sends results from a thread of its own.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn ui(&self) -> crate::jobs::UiSender {
         self.jobs.ui()
     }
