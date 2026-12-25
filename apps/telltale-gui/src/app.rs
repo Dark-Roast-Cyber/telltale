@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rune::prefs::Prefs;
-use rune::{AppSpec, Chrome, ColorScheme, Cx, El, KeyEvent, QuitCleanup, Tx, col, row, text};
+use rune::{
+    AppSpec, Chrome, CloseResponse, ColorScheme, Cx, El, KeyEvent, QuitCleanup, QuitResponse, Tx,
+    col, row, text,
+};
 use rune_kit::shell::{self, PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Switch, Toast, ToastRegion};
 
@@ -49,6 +52,9 @@ pub struct App {
     pub events: Events,
     pub monitor: Monitor,
     pub scanning: bool,
+    /// What has changes that leaving would lose, by name. A page sets and
+    /// clears it; see [`App::leave`].
+    pub unsaved: Option<String>,
     pages: Pages,
     current: &'static str,
     jobs: Jobs,
@@ -73,6 +79,7 @@ impl App {
             events: Events::default(),
             monitor: Monitor::default(),
             scanning: false,
+            unsaved: None,
             pages,
             current: FEATURES[0].id,
             jobs: Jobs::new(),
@@ -152,6 +159,24 @@ impl App {
         self.confirm = Some(confirm);
     }
 
+    /// Does `then`, which drops unsaved changes; asks first when there are
+    /// some.
+    pub fn leave(&mut self, tx: &mut Tx, then: impl Fn(&mut App, &mut Tx) + 'static) {
+        let Some(name) = &self.unsaved else {
+            return then(self, tx);
+        };
+        self.ask(Confirm {
+            title: "Discard changes?".into(),
+            body: format!("{name} has changes that are not saved."),
+            action: "Discard".into(),
+            danger: true,
+            run: Rc::new(move |app, tx| {
+                app.unsaved = None;
+                then(app, tx);
+            }),
+        });
+    }
+
     /// Whether the page is offered: the installed `telltale` has what it
     /// needs. Until that is known every page is.
     pub fn available(&self, feature: &Feature) -> bool {
@@ -189,9 +214,13 @@ impl App {
         let found = FEATURES
             .iter()
             .find(|feature| feature.id == id && self.available(feature));
-        if let Some(feature) = found {
-            self.current = feature.id;
-            (feature.open)(self, tx);
+        match found {
+            Some(feature) if feature.id != self.current => self.leave(tx, |app, tx| {
+                app.current = feature.id;
+                (feature.open)(app, tx);
+            }),
+            Some(_) => self.refresh(tx),
+            None => {}
         }
     }
 
@@ -315,6 +344,22 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         quitting.finish();
     }
     changed
+}
+
+fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
+    if app.unsaved.is_none() {
+        return CloseResponse::Close;
+    }
+    app.leave(tx, |_, tx| tx.close_window());
+    CloseResponse::Defer
+}
+
+fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
+    if app.unsaved.is_none() {
+        return QuitResponse::Quit;
+    }
+    app.leave(tx, |_, tx| tx.quit());
+    QuitResponse::Defer
 }
 
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
@@ -527,6 +572,7 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .width(400.0)
         .fit()
+        .body_padded(true)
         .child(
             text(confirm.body.clone())
                 .font(k.ty.ui)
@@ -584,6 +630,8 @@ pub fn run() {
             traffic_lights: Some((16.0, 18.0)),
             drag_regions: true,
         })
+        .on_close_request(on_close_request)
+        .on_quit_request(on_quit_request)
         .on_quit_cleanup(QUIT_WAIT, on_quit)
         .run();
 }
@@ -670,6 +718,35 @@ pub mod testing {
         assert!(app.is_hidden("rules") && !shown(&app).any(|feature| feature.id == "rules"));
         app.set_hidden("rules", false);
         assert!(!app.is_hidden("rules"));
+    }
+
+    #[test]
+    fn unsaved_changes_are_left_only_when_the_user_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            app.unsaved = Some("a.yaml".into());
+            app.open("rules", tx);
+        });
+        assert_eq!(runtime.state.current, "overview");
+        runtime.click("confirm-cancel");
+        assert!(runtime.state.unsaved.is_some());
+        runtime.update(|app, tx| app.open("rules", tx));
+        runtime.click("confirm-go");
+        assert_eq!(runtime.state.current, "rules");
+        assert!(runtime.state.unsaved.is_none());
+    }
+
+    #[test]
+    fn closing_waits_for_an_answer_about_unsaved_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), None);
+        let tx = &mut Tx::default();
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Close);
+        app.unsaved = Some("a.yaml".into());
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);
+        assert!(app.confirm.is_some());
     }
 
     fn copy(feature: &Feature) -> Feature {
