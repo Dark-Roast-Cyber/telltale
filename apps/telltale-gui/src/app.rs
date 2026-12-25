@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::prefs::Prefs;
@@ -40,6 +40,8 @@ struct Notice {
     until: f64,
 }
 
+type Running = Arc<Mutex<Vec<(u64, Cancel)>>>;
+
 pub struct App {
     pub environment: Environment,
     pub prefs: Prefs,
@@ -56,6 +58,8 @@ pub struct App {
     confirm: Option<Confirm>,
     notice: Option<Notice>,
     following: Option<Cancel>,
+    /// The `telltale` commands running now. Quitting stops them.
+    running: Running,
     quitting: Option<QuitCleanup>,
 }
 
@@ -80,6 +84,7 @@ impl App {
             confirm: None,
             notice: None,
             following: None,
+            running: Running::default(),
             quitting: None,
         }
     }
@@ -118,14 +123,38 @@ impl App {
         let cancel = Cancel::default();
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
         let (cli, stop) = (self.cli.clone(), cancel.clone());
+        let running = Arc::clone(&self.running);
+        let id = {
+            let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+            let id = running.last().map_or(0, |(id, _)| id + 1);
+            running.push((id, cancel.clone()));
+            id
+        };
         self.spawn(
-            move || match cli {
-                None => Err("Telltale is not installed.".to_owned()),
-                Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
+            move || {
+                let result = match cli {
+                    None => Err("Telltale is not installed.".to_owned()),
+                    Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
+                };
+                let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+                running.retain(|(other, _)| *other != id);
+                result
             },
             done,
         );
         cancel
+    }
+
+    /// Asks every running command to stop; false when there is none.
+    fn stop_running(&self) -> bool {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.iter().for_each(|(_, cancel)| cancel.cancel());
+        !running.is_empty()
+    }
+
+    fn is_running(&self) -> bool {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        !running.is_empty()
     }
 
     pub fn ui(&self) -> UiSender {
@@ -310,7 +339,8 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if !matches!(
         app.monitor.state,
         MonitorState::Starting | MonitorState::Watching | MonitorState::Stopping
-    ) && let Some(quitting) = app.quitting.take()
+    ) && !app.is_running()
+        && let Some(quitting) = app.quitting.take()
     {
         quitting.finish();
     }
@@ -318,8 +348,9 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
-    if app.monitor.is_on() || app.monitor.state == MonitorState::Stopping {
-        app.monitor.stop();
+    let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
+    app.monitor.stop();
+    if app.stop_running() || watching {
         app.quitting = Some(cleanup);
     }
 }
@@ -659,6 +690,21 @@ pub mod testing {
         let ticket = app.catalog.begin();
         app.catalog.finish(ticket, Ok(Catalog::default()));
         assert!(!app.available(&feature));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_stops_every_running_command() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path(), Some("/bin/sleep"));
+        assert!(!app.stop_running());
+        let mut runtime = runtime(app);
+        runtime.update(|app, _| {
+            app.run(["30"], |_, _, _| {});
+            app.run(["31"], |_, _, _| {});
+            assert!(app.stop_running());
+        });
+        settle(&mut runtime, |app| !app.is_running());
     }
 
     #[test]
