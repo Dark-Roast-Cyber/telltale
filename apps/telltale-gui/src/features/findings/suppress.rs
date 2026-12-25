@@ -369,13 +369,20 @@ fn insert(contents: &str, entry: &[String]) -> String {
     } else {
         "\n"
     };
-    let mut lines: Vec<String> = contents.lines().map(str::to_owned).collect();
+    // Each line keeps its own end; only a last line without one gets it.
+    let mut lines: Vec<String> = contents
+        .split_inclusive('\n')
+        .map(|line| match line.ends_with('\n') {
+            true => line.to_owned(),
+            false => format!("{line}{end}"),
+        })
+        .collect();
     let start = lines
         .iter()
         .position(|line| line.starts_with("suppressions:"));
     let (at, indent) = match start {
         None => {
-            lines.push("suppressions:".into());
+            lines.push(format!("suppressions:{end}"));
             (lines.len(), "  ".to_owned())
         }
         Some(start) => {
@@ -388,7 +395,7 @@ fn insert(contents: &str, entry: &[String]) -> String {
             }
             let block = lines[start + 1..]
                 .iter()
-                .take_while(|line| line.is_empty() || line.starts_with([' ', '\t', '#', '-', '\r']))
+                .take_while(|line| line.starts_with([' ', '\t', '#', '-', '\r', '\n']))
                 .count();
             let block = start + 1..start + 1 + block;
             let is_content = |line: &String| {
@@ -404,9 +411,9 @@ fn insert(contents: &str, entry: &[String]) -> String {
             (last.unwrap_or(start) + 1, indent)
         }
     };
-    let entry = entry.iter().map(|line| format!("{indent}{line}"));
+    let entry = entry.iter().map(|line| format!("{indent}{line}{end}"));
     lines.splice(at..at, entry);
-    lines.join(end) + end
+    lines.concat()
 }
 
 #[cfg(test)]
@@ -434,13 +441,14 @@ mod tests {
             "suppressions:\n- name: a\n  rule_ids: [x]\n",
             "version: 1\r\nsuppressions:\r\n  - name: a\r\n    rule_ids: [x]\r\n",
             "suppressions:\n  - name: a\n    rule_ids: [x]",
+            "version: 1\r\nsuppressions:\n  - name: a\r\n    rule_ids: [x]\n",
         ];
         for file in files {
             let written = append(file, &entry()).unwrap().unwrap();
             let entries = entries(&written);
             assert_eq!(entries.len(), 2, "{written}");
             assert_eq!(entries[1]["session_ids"][0], "[session:ab]\": x");
-            for line in file.lines() {
+            for line in file.split_inclusive('\n') {
                 assert!(written.contains(line), "lost {line:?} in {written}");
             }
             assert_eq!(append(&written, &entry()), Ok(None), "added twice");
