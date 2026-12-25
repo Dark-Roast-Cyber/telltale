@@ -210,6 +210,13 @@
   is done, and then how long that took. After an hour without one success, in which
   the other did not save the scanner state either, it ends with an error and a
   non-zero exit status, so that a service manager sees it.
+- Fixed, watch: on macOS, `telltale watch` noticed lines appended to a JSONL
+  session file only once the harness closed the file, which can be at the end of
+  the session. It now also compares the metadata of known session files once per
+  second: always for the 64 that changed last, and for up to 256 others in turn.
+  Files that did not change are not read. A new OpenCode store no longer gets a
+  second scan on macOS, unless it appears during a scan. See
+  [session files kept open](docs/install.md#session-files-kept-open-on-macos).
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

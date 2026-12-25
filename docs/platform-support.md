@@ -98,10 +98,13 @@ models, on development builds.
   Codex, Claude Code, Pi and OpenCode discovery have bounded live runs. The
   OpenClaw stores have no Windows or macOS host validation
   ([boundary](source-validation-matrix.md#openclaw-compatibility-boundary)).
-- **macOS watch:** FSEvents can miss commits to an open SQLite WAL. Watch
-  samples metadata for indexed `opencode.sqlite` stores instead; this passed
-  a native synthetic run, not a live host
-  ([host root rules](session-sources.md#host-root-rules)).
+- **macOS watch:** FSEvents can miss commits to an open SQLite WAL, and lines
+  appended to a JSONL session file that its harness keeps open. Watch samples
+  the metadata of indexed `opencode.sqlite` stores and JSONL session files
+  instead. For stores this passed a native synthetic run, not a live host
+  ([host root rules](session-sources.md#host-root-rules)); for session files it
+  has not run on macOS yet
+  ([files kept open](install.md#session-files-kept-open-on-macos)).
 - **macOS output paths:** output filenames that differ only in non-ASCII
   characters are refused before writes.
 - **Desktop app inventory:** desktop app bundles are probed on Windows only.

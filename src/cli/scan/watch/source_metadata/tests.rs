@@ -1,7 +1,12 @@
 use super::*;
 use std::fs;
-use telltale_schema::clients::{ClientId, SourceKind};
-use telltale_schema::source::Source;
+use telltale_schema::clients::ClientId;
+
+mod sessions;
+
+fn stamp(path: &Path) -> Stamp {
+    Stamper::default().stamp(path)
+}
 
 fn index(path: PathBuf) -> SourceIndex {
     let source = Source {
@@ -21,7 +26,7 @@ fn observes_open_writer_wal_without_notifications_or_reader_sidecars() {
     let writer = rusqlite::Connection::open(&database).unwrap();
     writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE synthetic (value INTEGER);").unwrap();
     let now = Instant::now();
-    let mut watch = SqliteMetadataWatch::new(&index(database.clone()), now);
+    let mut watch = SourceMetadataWatch::new(&index(database.clone()), now);
     writer
         .execute("INSERT INTO synthetic VALUES (1)", [])
         .unwrap();
@@ -64,7 +69,7 @@ fn pre_scan_baseline_keeps_same_length_late_writes_and_replacements_visible() {
     let database = root.join("synthetic.db");
     fs::write(&database, b"first").unwrap();
     let now = Instant::now();
-    let mut watch = SqliteMetadataWatch::new(&index(database.clone()), now);
+    let mut watch = SourceMetadataWatch::new(&index(database.clone()), now);
     // A notification is about to run a scan. A subsequent write must not be
     // absorbed into a post-scan baseline, even if the file length is unchanged.
     watch.before_scan(&ScanTargets::Full);
@@ -98,7 +103,7 @@ fn sampling_is_round_robin_work_bounded_and_exactly_owned() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let mut sources = BTreeMap::new();
-    for i in 0..BATCH + 1 {
+    for i in 0..STORE_BATCH + 1 {
         let path = root.join(format!("db-{i:03}"));
         fs::write(&path, b"a").unwrap();
         sources.extend(index(path));
@@ -120,7 +125,7 @@ fn sampling_is_round_robin_work_bounded_and_exactly_owned() {
             "wrong-kind",
             ClientId::OpenCode,
             "opencode.sqlite",
-            SourceKind::Jsonl,
+            SourceKind::Json,
         ),
     ] {
         let path = root.join(name);
@@ -136,12 +141,12 @@ fn sampling_is_round_robin_work_bounded_and_exactly_owned() {
         );
     }
     let now = Instant::now();
-    let mut watch = SqliteMetadataWatch::new(&sources, now);
-    assert_eq!(watch.targets.len(), BATCH + 1);
+    let mut watch = SourceMetadataWatch::new(&sources, now);
+    assert_eq!(watch.stores.samples.len(), STORE_BATCH + 1);
     for path in sources.keys() {
         fs::write(path, b"changed").unwrap();
     }
-    assert_eq!(watch.poll(now + INTERVAL).len(), BATCH);
+    assert_eq!(watch.poll(now + INTERVAL).len(), STORE_BATCH);
     assert!(watch.poll(now + INTERVAL).is_empty());
     assert_eq!(watch.poll(now + INTERVAL * 2).len(), 1);
     assert!(watch.poll(now + INTERVAL * 3).is_empty());
@@ -169,7 +174,7 @@ fn linked_files_and_ancestors_are_unsafe_not_sampled_through() {
     assert_eq!(stamp(&linked_file), Stamp::Unsafe);
     assert_eq!(stamp(&linked_dir.join("source.db")), Stamp::Unsafe);
     let now = Instant::now();
-    let mut watch = SqliteMetadataWatch::new(&index(file.clone()), now);
+    let mut watch = SourceMetadataWatch::new(&index(file.clone()), now);
     fs::remove_file(&file).unwrap();
     assert_eq!(watch.poll(now + INTERVAL), [file]);
 }

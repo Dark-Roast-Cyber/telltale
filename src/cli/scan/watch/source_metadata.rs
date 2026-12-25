@@ -1,0 +1,291 @@
+//! Polls metadata of files that a harness keeps open while it writes them,
+//! because filesystem notifications can miss those writes: macOS FSEvents tells
+//! of changed content when the writer closes the file. These are JSONL session
+//! files, and admitted store-file databases (exact native sources with a
+//! store-file layout, today OpenCode's) with their WAL.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::ops::Bound::{Excluded, Unbounded};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use telltale_schema::clients::SourceKind;
+use telltale_schema::source::Source;
+
+use super::{ScanTargets, SourceIndex, sqlite_sidecar_path};
+
+const INTERVAL: Duration = Duration::from_secs(1);
+/// Database/WAL pairs looked at per interval, in turn.
+const STORE_BATCH: usize = 64;
+/// Session files looked at in every interval: those that changed last.
+const RECENT_SESSIONS: usize = 64;
+/// Further session files looked at per interval, in turn. This finds an old
+/// session that is taken up again.
+const SESSION_BATCH: usize = 256;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Stamp {
+    Unavailable(std::io::ErrorKind),
+    Unsafe,
+    File {
+        device: u64,
+        inode: u64,
+        length: u64,
+        seconds: i64,
+        nanoseconds: i64,
+    },
+}
+
+/// Takes the stamps of one pass. Sources of one directory follow each other, so
+/// its path is checked once for all of them, and again in the next pass.
+#[derive(Default)]
+struct Stamper {
+    checked: Option<PathBuf>,
+}
+
+impl Stamper {
+    fn stamp(&mut self, path: &Path) -> Stamp {
+        // Linked ancestors are refused, never followed. Like discovery, these
+        // metadata guards are not an atomic filesystem snapshot.
+        let Some(parent) = path.parent() else {
+            return Stamp::Unsafe;
+        };
+        if self.checked.as_deref() != Some(parent) {
+            self.checked = None;
+            let mut ancestor = PathBuf::new();
+            for component in parent.components() {
+                ancestor.push(component.as_os_str());
+                match fs::symlink_metadata(&ancestor) {
+                    Ok(metadata) if metadata.is_dir() => {}
+                    Ok(_) => return Stamp::Unsafe,
+                    Err(error) => return Stamp::Unavailable(error.kind()),
+                }
+            }
+            self.checked = Some(parent.to_path_buf());
+        }
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => Stamp::File {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                length: metadata.len(),
+                seconds: metadata.mtime(),
+                nanoseconds: metadata.mtime_nsec(),
+            },
+            Ok(_) => Stamp::Unsafe,
+            Err(error) => Stamp::Unavailable(error.kind()),
+        }
+    }
+}
+
+/// A file as it was last seen, with the WAL of a store; `None` for a new one.
+type Sample = Option<(Stamp, Option<Stamp>)>;
+
+#[derive(Default)]
+struct Targets {
+    samples: BTreeMap<PathBuf, Sample>,
+    /// Where the next batch goes on.
+    cursor: Option<PathBuf>,
+    with_wal: bool,
+}
+
+impl Targets {
+    /// Keeps what is known of the targets that remain. A new one is told once as
+    /// changed unless a scan takes its sample first: sampling after its scan
+    /// could swallow a write that came after that scan's snapshot.
+    fn reconcile(&mut self, paths: impl Iterator<Item = PathBuf>) {
+        let mut previous = std::mem::take(&mut self.samples);
+        self.samples = paths
+            .map(|path| {
+                let sample = previous.remove(&path).unwrap_or(None);
+                (path, sample)
+            })
+            .collect();
+    }
+
+    /// Takes a new sample of a target, and tells whether it differs.
+    fn renew(&mut self, path: &Path, stamper: &mut Stamper) -> bool {
+        let Some(sample) = self.samples.get_mut(path) else {
+            return false;
+        };
+        let wal = self
+            .with_wal
+            .then(|| stamper.stamp(&sqlite_sidecar_path(path, "-wal")));
+        let current = Some((stamper.stamp(path), wal));
+        let changed = *sample != current;
+        *sample = current;
+        changed
+    }
+
+    /// The next targets in turn; from the first again after the last.
+    fn next_batch(&mut self, size: usize) -> Vec<PathBuf> {
+        let mut paths = match self.cursor.as_ref() {
+            Some(cursor) => self
+                .samples
+                .range::<PathBuf, _>((Excluded(cursor), Unbounded))
+                .map(|(path, _)| path.clone())
+                .take(size)
+                .collect::<Vec<_>>(),
+            None => Vec::new(),
+        };
+        if paths.is_empty() {
+            paths = self.samples.keys().take(size).cloned().collect();
+        }
+        self.cursor = paths.last().cloned();
+        paths
+    }
+}
+
+/// Samples only indexed sources, a bounded number per second however many there
+/// are, and never enumerates directories or reads content.
+pub(super) struct SourceMetadataWatch {
+    /// By the path that discovery gave.
+    stores: Targets,
+    /// By canonical path: discovery finds sessions through links too. The path
+    /// it led to is held to the same checks.
+    sessions: Targets,
+    /// The session files that changed last, newest first.
+    recent: VecDeque<PathBuf>,
+    last_sample: Instant,
+}
+
+fn is_store(source: &Source) -> bool {
+    source.kind == SourceKind::Sqlite && telltale_sources::discovery::is_store_file_source(source)
+}
+
+fn is_session(source: &Source) -> bool {
+    matches!(source.kind, SourceKind::Jsonl | SourceKind::HeadlessJsonl)
+}
+
+impl SourceMetadataWatch {
+    pub(super) fn new(sources: &SourceIndex, now: Instant) -> Self {
+        let mut watch = Self {
+            stores: Targets {
+                with_wal: true,
+                ..Targets::default()
+            },
+            sessions: Targets::default(),
+            recent: VecDeque::new(),
+            last_sample: now,
+        };
+        watch.reconcile(sources);
+        watch.before_scan(&ScanTargets::Full);
+        // Until something changes, the modification times tell which are in use.
+        let mut newest = watch
+            .sessions
+            .samples
+            .iter()
+            .filter_map(|(path, sample)| match sample {
+                Some((
+                    Stamp::File {
+                        seconds,
+                        nanoseconds,
+                        ..
+                    },
+                    _,
+                )) => Some((*seconds, *nanoseconds, path)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        newest.sort_unstable_by(|one, other| other.cmp(one));
+        watch.recent = newest
+            .into_iter()
+            .take(RECENT_SESSIONS)
+            .map(|(_, _, path)| path.clone())
+            .collect();
+        watch
+    }
+
+    pub(super) fn reconcile(&mut self, sources: &SourceIndex) {
+        let stores = sources.values().flatten().filter(|source| is_store(source));
+        self.stores
+            .reconcile(stores.map(|source| source.path.clone()));
+        let sessions = sources
+            .iter()
+            .filter(|(_, sources)| sources.iter().any(is_session));
+        self.sessions
+            .reconcile(sessions.map(|(path, _)| path.clone()));
+        let samples = &self.sessions.samples;
+        self.recent.retain(|path| samples.contains_key(path));
+    }
+
+    /// Samples what a scan is about to read, so that it is not told as changed
+    /// for that, but is for a write that comes while the scan runs.
+    pub(super) fn before_scan(&mut self, targets: &ScanTargets) {
+        let (stores, sessions) = match targets {
+            ScanTargets::Full => (
+                self.stores.samples.keys().cloned().collect::<Vec<_>>(),
+                self.sessions.samples.keys().cloned().collect::<Vec<_>>(),
+            ),
+            ScanTargets::Changed { unchanged } => {
+                let stores = self.stores.samples.keys().filter(|path| {
+                    path.canonicalize()
+                        .is_ok_and(|path| !unchanged.contains_key(&path))
+                });
+                let sessions = self.sessions.samples.keys();
+                (
+                    stores.cloned().collect(),
+                    sessions
+                        .filter(|path| !unchanged.contains_key(*path))
+                        .cloned()
+                        .collect(),
+                )
+            }
+            ScanTargets::Targeted { sources, .. } => (
+                sources.iter().map(|source| source.path.clone()).collect(),
+                sources
+                    .iter()
+                    .filter_map(|source| source.path.canonicalize().ok())
+                    .collect(),
+            ),
+        };
+        let mut stamper = Stamper::default();
+        for path in stores {
+            self.stores.renew(&path, &mut stamper);
+        }
+        for path in sessions {
+            if self.sessions.renew(&path, &mut stamper) {
+                self.used(path);
+            }
+        }
+    }
+
+    /// The sources that changed since their last sample, of those whose turn it
+    /// is; none before the interval has passed.
+    pub(super) fn poll(&mut self, now: Instant) -> Vec<PathBuf> {
+        if now.duration_since(self.last_sample) < INTERVAL {
+            return Vec::new();
+        }
+        self.last_sample = now;
+        let mut stamper = Stamper::default();
+        let mut changed = self.stores.next_batch(STORE_BATCH);
+        changed.retain(|path| self.stores.renew(path, &mut stamper));
+        let mut sessions = Vec::from(self.recent.clone());
+        let others = self.sessions.next_batch(SESSION_BATCH);
+        sessions.extend(
+            others
+                .into_iter()
+                .filter(|path| !self.recent.contains(path)),
+        );
+        // Those of one directory follow each other, for the stamper.
+        sessions.sort_unstable();
+        for path in sessions {
+            if self.sessions.renew(&path, &mut stamper) {
+                self.used(path.clone());
+                changed.push(path);
+            }
+        }
+        changed
+    }
+
+    /// Puts a session file before the others that changed last.
+    fn used(&mut self, path: PathBuf) {
+        self.recent.retain(|other| *other != path);
+        self.recent.push_front(path);
+        self.recent.truncate(RECENT_SESSIONS);
+    }
+}
+
+#[cfg(test)]
+mod tests;
