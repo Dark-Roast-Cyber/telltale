@@ -23,6 +23,9 @@ const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
 const QUIT_WAIT: Duration = Duration::from_secs(4);
 
+/// What a confirmed question does.
+pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
+
 /// A question before an action that is hard to undo.
 #[derive(Clone)]
 pub struct Confirm {
@@ -31,7 +34,7 @@ pub struct Confirm {
     /// The button that goes ahead, a verb: "Delete".
     pub action: String,
     pub danger: bool,
-    pub run: Rc<dyn Fn(&mut App, &mut Tx)>,
+    pub run: Action,
 }
 
 struct Notice {
@@ -251,6 +254,10 @@ impl App {
     }
 
     pub fn start_monitor(&mut self) {
+        // The catalog says how to start watch; its answer starts monitoring.
+        if self.catalog.value.is_none() && self.catalog.is_loading() {
+            return;
+        }
         if let Some(cli) = self.cli.clone() {
             let linked = self
                 .catalog

@@ -201,6 +201,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .width(560.0)
         .fit()
         .body_padded(true)
+        .body_scrollable(true)
         .child(body)
         .footer(
             row()
