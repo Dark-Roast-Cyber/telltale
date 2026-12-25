@@ -144,8 +144,12 @@ fn watch(
                 });
             }
             Ok(None) if cancel.is_cancelled() => {
-                if input.take().is_none() || !ends_soon(&mut child) {
+                if input.take().is_none() {
                     stop(&mut child);
+                } else if !ends_soon(&mut child) {
+                    // It is in a scan, where a signal would not end it sooner.
+                    // Its writes are atomic, and the next scan reads the rest.
+                    let _ = child.kill();
                 }
                 let _ = child.wait();
                 return MonitorState::Off;

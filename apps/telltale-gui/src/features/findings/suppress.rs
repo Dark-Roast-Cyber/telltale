@@ -420,6 +420,8 @@ fn insert(contents: &str, entry: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::app::testing;
 
     fn entry() -> Entry {
         Entry {
@@ -491,7 +493,7 @@ mod tests {
             system_config: Some(root.path().join("system")),
             user_config: root.path().join("user"),
         };
-        let cli = Cli::new("/usr/bin/true");
+        let cli = Cli::new(testing::ACCEPTS);
         let user = environment.user_config.join(FOLDER);
         assert_eq!(add(&cli, &environment, &entry()), Ok(Added::NewFile));
         assert_eq!(add(&cli, &environment, &entry()), Ok(Added::Already));
@@ -528,7 +530,7 @@ mod tests {
                 scope.spawn(move || {
                     let session = Some(format!("session-{index}"));
                     let entry = Entry { session, ..entry() };
-                    add(&Cli::new("/usr/bin/true"), environment, &entry).unwrap();
+                    add(&Cli::new(testing::ACCEPTS), environment, &entry).unwrap();
                 });
             }
         });

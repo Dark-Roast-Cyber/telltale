@@ -769,6 +769,10 @@ pub mod testing {
 
     use super::*;
 
+    /// Stands in for a telltale that accepts everything. macOS has it only here.
+    #[cfg(unix)]
+    pub const ACCEPTS: &str = "/usr/bin/true";
+
     /// An app over `root` as the user's home, running `program`.
     pub fn app(root: &std::path::Path, program: Option<&str>) -> App {
         let environment = Environment {
