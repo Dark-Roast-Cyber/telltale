@@ -42,7 +42,7 @@ pub(super) struct Draft {
     problem: Option<String>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Draft {
     pub(super) fn is_untouched(&self) -> bool {
         !self.saving && self.problem.is_none()
