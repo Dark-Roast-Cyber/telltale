@@ -193,10 +193,8 @@ fn project_parts(
             };
             let _ = emit_message(&message, options, role, &mut child_ordinal, observations);
         }
-        if role == MessageRole::Assistant {
-            for call in blocks.iter().filter_map(tool_call) {
-                let _ = emit_tool_call(record, options, call, &mut child_ordinal, observations);
-            }
+        for call in blocks.iter().filter_map(tool_call) {
+            let _ = emit_tool_call(record, options, call, &mut child_ordinal, observations);
         }
     }
     if let Some(result) = &record.tool_result {

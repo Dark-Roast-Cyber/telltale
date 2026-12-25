@@ -29,17 +29,17 @@ use super::native::{
     sqlite_table_exists, stream_sqlite_rows,
 };
 use super::session_part::{
-    self, EffectiveKeys, Late, LateMessage, PartOutline, PartReader, UNPLACED,
+    self, EffectiveKeys, Late, LateMessage, OrphanedCall, PartOutline, PartReader, UNPLACED,
 };
 use crate::acquisition::containment::{
     INVALID_TOOL_INPUT, SESSION_MARKER_PREFIX, UNBOUNDED_VALUE, UNUSABLE_CONTENT,
-    UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, add_code, is_session_id,
-    stated_session,
+    UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, add_code, is_arguments,
+    is_session_id, stated_session,
 };
 use crate::acquisition::{
-    Containment, INVALID_NATIVE_ROW, NOT_SAMPLED, QuarantinedUnit, SessionMetadata, SourceRead,
-    TIMESTAMP_NOT_NAMED, TranscriptOrderBudget, UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED,
-    UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
+    Containment, INVALID_NATIVE_ROW, NOT_SAMPLED, ORPHANED_PART, ORPHANED_PART_NOT_READ,
+    QuarantinedUnit, SessionMetadata, SourceRead, TIMESTAMP_NOT_NAMED, TranscriptOrderBudget,
+    UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
 };
 use crate::source_read::{SourceReadError, collect_string_values};
 use crate::sources::sqlite_session::{
@@ -491,6 +491,9 @@ pub(crate) const TIMESTAMP_CAPACITY_EXCEEDED: &str = "timestamp_capacity_exceede
 pub(crate) struct OpenCodeSessionMessageRecord {
     /// The message id, or what stands for one that cannot be used.
     pub(crate) source_id: String,
+    /// The store holds only parts of the message, of which each session that names
+    /// it has some.
+    pub(crate) orphaned: bool,
     /// The session id, or one of the message's own if it states none that can
     /// be used: it is then evaluated alone and joins no other session.
     pub(crate) session_id: String,
@@ -976,7 +979,7 @@ pub(super) fn extract_session_messages(
     let mut untimed = untimed_records(conn, parts, &untimed, &mut left, &records, &mut notices)?;
     if parts && !read.continues {
         let all = from.is_none_or(|from| from == i64::MIN);
-        untimed.extend(orphaned_records(conn, all, left)?);
+        untimed.extend(orphaned_records(conn, all, left, &mut notices)?);
     }
     let all = || records.iter().chain(&untimed);
     Ok(OpenCodeSessionMessageExtraction {
@@ -1155,28 +1158,45 @@ fn untimed_rows(conn: &Connection, notices: &mut Vec<Notice>) -> Result<Vec<i64>
     Ok(rowids)
 }
 
-/// The calls among the parts whose message is gone, by the message they name. Each
-/// part is listed whether it is evaluated or not (see [`session_part::strays`]).
+/// The calls among the parts whose message is gone, by the message and the session
+/// they name. Each part is listed whether it is evaluated or not (see
+/// [`session_part::strays`]), and as not read if it is not. The table holds a
+/// message and an ordinal once, so two parts are one call only where either cannot
+/// be used: each of those is known by its row.
 fn orphaned_records(
     conn: &Connection,
     all: bool,
     left: usize,
+    notices: &mut [Notice],
 ) -> Result<Vec<OpenCodeSessionMessageRecord>, SourceReadError> {
     let mut records = BTreeMap::<_, OpenCodeSessionMessageRecord>::new();
-    for call in session_part::orphaned_calls(conn, all, left)? {
-        let session = stated_session(&call.session);
-        let usable = is_identifier(&call.message) && !call.message.starts_with(ID_SUBSTITUTE);
-        let basis = || {
-            format!(
-                "part\0{}\0{}\0{}",
-                call.message, call.session, call.entry.child
-            )
-        };
-        let source_id = if usable {
-            call.message.clone()
-        } else {
-            format!("{ID_SUBSTITUTE}{}", evidence_hash(&basis()))
-        };
+    let (calls, not_read) = session_part::orphaned_calls(conn, all, left)?;
+    let place = |part: &Notice| (part.message.clone(), part.session.clone(), part.seq);
+    let not_read = not_read.iter().map(place).collect::<BTreeSet<_>>();
+    for notice in notices {
+        if notice.code == ORPHANED_PART && not_read.contains(&place(notice)) {
+            notice.code = ORPHANED_PART_NOT_READ;
+        }
+    }
+    for call in calls {
+        let session = row_session(&call.session);
+        // Text that is not ASCII can be one id in two forms.
+        let usable = call.message.as_deref().filter(|id| {
+            call.placed && id.is_ascii() && is_identifier(id) && !id.starts_with(ID_SUBSTITUTE)
+        });
+        let source_id = usable.map_or_else(
+            || {
+                // A rowid is given again after a deletion, a call's own id is not.
+                let OrphanedCall { rowid, message, .. } = &call;
+                let call_id = match &call.entry.content {
+                    OpenCodeAssistantContent::Tool(tool) => tool.id.as_deref(),
+                    _ => None,
+                };
+                let basis = format!("part\0{rowid}\0{message:?}\0{}\0{call_id:?}", call.session);
+                format!("{ID_SUBSTITUTE}{}", evidence_hash(&basis))
+            },
+            ToOwned::to_owned,
+        );
         let session_id = session.map_or_else(
             || format!("{SESSION_MARKER_PREFIX}{}", evidence_hash(&source_id)),
             |(id, _)| id,
@@ -1185,6 +1205,7 @@ fn orphaned_records(
             .entry((session_id.clone(), source_id.clone()))
             .or_insert_with(|| OpenCodeSessionMessageRecord {
                 source_id,
+                orphaned: true,
                 session_id,
                 seq: None,
                 time_updated: i64::MIN,
@@ -1547,12 +1568,7 @@ fn decode_row(
 ) -> OpenCodeSessionMessageRecord {
     let stated_id = row["id"].as_str();
     let id = usable_id(&row);
-    // What stands for bytes that are no text can be the same for two.
-    let session = stated_session(&row["session_id"]).filter(|_| {
-        !row["session_id"]
-            .as_str()
-            .is_some_and(|id| id.contains('\u{fffd}'))
-    });
+    let session = row_session(&row["session_id"]);
     let has_session = matches!(session, Some((_, true)));
     let seq = row["seq"].as_i64().and_then(|seq| u64::try_from(seq).ok());
     let mut data = row["data"]
@@ -1566,8 +1582,15 @@ fn decode_row(
             .fold(false, |found, key| data.remove(key).is_some() | found)
     });
     let kind = row["type"].as_str().filter(|kind| !kind.trim().is_empty());
-    // A call is one, whatever the row says it is.
-    let told = data.as_ref().and_then(call_kind).or(kind);
+    // A call is one, whatever the row says it is. What the row can tell by its own
+    // type stays that, and the call follows it.
+    let own = data
+        .as_ref()
+        .is_some_and(|data| holds_own(kind, data, !parts.is_empty()));
+    let told = data.as_ref().filter(|_| !own).and_then(call_kind).or(kind);
+    let beside = data
+        .as_ref()
+        .map_or_else(Vec::new, |data| calls_beside(told, data));
     let occurrence_time = data
         .as_ref()
         .and_then(|data| data.get("time"))
@@ -1602,9 +1625,12 @@ fn decode_row(
     } else {
         seq.is_none().then_some(UNUSABLE_SEQUENCE)
     };
-    let unusable = (told != kind).then_some(INVALID_NATIVE_ROW).or(unusable);
+    let unusable = (told != kind || !beside.is_empty())
+        .then_some(INVALID_NATIVE_ROW)
+        .or(unusable);
     let mut record = OpenCodeSessionMessageRecord {
         source_id,
+        orphaned: false,
         session_id,
         seq,
         time_updated: 0,
@@ -1649,6 +1675,7 @@ fn decode_row(
     record.unusable_metadata =
         !observe_metadata(&mut record.attestation, stated("agent"), stated("model"));
     let mut parts = Some(parts);
+    let mut beside = Some(beside);
     record.body = match kind {
         "user" => OpenCodeSessionMessageBody::User {
             text: data
@@ -1657,7 +1684,8 @@ fn decode_row(
                 .map(ToOwned::to_owned),
         },
         "assistant" => OpenCodeSessionMessageBody::Assistant {
-            content: assistant_content(&data, parts.take().unwrap_or_default()),
+            content: assistant_content(&data, parts.take().unwrap_or_default())
+                .map(|content| with_calls(content, beside.take().unwrap_or_default())),
         },
         "shell" => {
             let shell = decode_shell(&data);
@@ -1672,8 +1700,73 @@ fn decode_row(
         }
         _ => OpenCodeSessionMessageBody::Unsupported,
     };
-    record.beside = misplaced(parts.unwrap_or_default());
+    let parts = with_calls(parts.unwrap_or_default(), beside.unwrap_or_default());
+    record.beside = misplaced(parts);
     record
+}
+
+/// Whether a row holds what its type says, beside any call.
+fn holds_own(kind: Option<&str>, data: &Map<String, Value>, has_parts: bool) -> bool {
+    match kind {
+        Some("user") => data.get("text").is_some_and(Value::is_string),
+        Some("assistant") => has_parts || data.get("content").is_some_and(Value::is_array),
+        Some("shell") => data.get("command").is_some_and(Value::is_string),
+        _ => false,
+    }
+}
+
+/// The calls that a row holds and its type does not account for.
+fn calls_beside(told: Option<&str>, data: &Map<String, Value>) -> Vec<OpenCodeAssistantContent> {
+    let mut calls = Vec::new();
+    if told != Some("assistant")
+        && let Some(Value::Array(content)) = data.get("content")
+    {
+        let held = content
+            .iter()
+            .filter(|entry| entry["type"] == "tool" || is_call(entry));
+        calls.extend(held.map(decode_content));
+    }
+    if told != Some("shell")
+        && let Some(command @ Value::String(_)) = data.get("command")
+    {
+        let call = serde_json::json!({
+            "type": "tool", "name": SHELL_TOOL_NAME,
+            "state": {"status": "running", "input": {"command": command}},
+        });
+        let mut call = decode_content(&call);
+        // The row is listed already.
+        if let OpenCodeAssistantContent::Tool(tool) = &mut call {
+            tool.contained = None;
+        }
+        calls.push(call);
+    }
+    calls
+}
+
+/// `content`, and `calls` after all that has a place in it.
+fn with_calls(
+    mut content: Vec<OpenCodeAssistantEntry>,
+    calls: Vec<OpenCodeAssistantContent>,
+) -> Vec<OpenCodeAssistantEntry> {
+    content.extend(
+        (session_part::BESIDE..)
+            .zip(calls)
+            .map(|(child, content)| OpenCodeAssistantEntry { child, content }),
+    );
+    // A message of more entries than have a place of their own reaches these.
+    if content.iter().any(|entry| entry.child >= UNPLACED) {
+        let mut taken = BTreeSet::new();
+        let last = content.iter().map(|entry| entry.child);
+        let mut free = last.filter(|child| *child != u32::MAX).max().unwrap_or(0);
+        for entry in &mut content {
+            if entry.child != u32::MAX && !taken.insert(entry.child) {
+                free = free.saturating_add(1);
+                entry.child = free;
+            }
+        }
+        content.sort_by_key(|entry| entry.child);
+    }
+    content
 }
 
 /// What a row is by what it holds, if that is a call.
@@ -1692,14 +1785,46 @@ fn call_kind(data: &Map<String, Value>) -> Option<&'static str> {
     }
 }
 
-/// Whether an entry has the shape of a call.
+/// Whether an entry has the shape of a call. One that still streams has its input
+/// as text.
 pub(super) fn is_call(entry: &Value) -> bool {
-    entry["state"]["input"].is_object()
+    is_arguments(&entry["state"]["input"])
+}
+
+/// The text of an entry that holds a call as well.
+pub(super) fn text_beside_call(entry: &Value) -> Option<String> {
+    let text = entry["text"].as_str().filter(|_| entry["type"] == "text");
+    text.filter(|_| is_call(entry)).map(ToOwned::to_owned)
+}
+
+/// Adds what an entry was read as. The `text` it holds beside a call keeps its
+/// place, and the call has one that further entries do not move.
+pub(super) fn push_content(
+    entries: &mut Vec<OpenCodeAssistantEntry>,
+    mut child: u32,
+    text: Option<String>,
+    content: OpenCodeAssistantContent,
+) {
+    if text.is_some() {
+        entries.push(OpenCodeAssistantEntry {
+            child,
+            content: OpenCodeAssistantContent::Text(text),
+        });
+        child = child.saturating_add(session_part::BESIDE);
+    }
+    entries.push(OpenCodeAssistantEntry { child, content });
 }
 
 /// Whether an observation can carry the id, whatever its length.
 fn is_identifier(id: &str) -> bool {
     CorrelationId::source_reported(id).is_ok()
+}
+
+/// The session a row states, and whether it is usable. What stands for bytes that
+/// are no text can be the same for two, and is none.
+fn row_session(row: &Value) -> Option<(String, bool)> {
+    let is_text = |id: &str| !id.contains('\u{fffd}');
+    stated_session(row).filter(|_| row.as_str().is_none_or(is_text))
 }
 
 /// The parts of a message that is not from the assistant. Its own observation
@@ -1733,15 +1858,14 @@ fn assistant_content(
         .max()
         .unwrap_or(0);
     let mut content = parts;
-    content.extend(
-        inline
-            .iter()
-            .zip(first..)
-            .map(|(entry, child)| OpenCodeAssistantEntry {
-                child,
-                content: decode_content(entry),
-            }),
-    );
+    for (entry, child) in inline.iter().zip(first..) {
+        push_content(
+            &mut content,
+            child,
+            text_beside_call(entry),
+            decode_content(entry),
+        );
+    }
     if split {
         content = merge_calls(content);
     }

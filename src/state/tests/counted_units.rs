@@ -382,6 +382,10 @@ fn replaced_values_are_news_by_session_and_power_of_two() {
     assert!(!news(&["a", "b"], 2));
     assert!(news(&["b"], 1_000));
     assert!(!news(&["b"], 1_000));
+    // Calls that state no session each have one of their own, and are one here.
+    let own = |digit: &str| format!("unusable-session-{}", digit.repeat(64));
+    assert!(news(&[&own("1")], 1));
+    assert!(!news(&[&own("2"), &own("3")], 2));
 }
 
 /// Any text can tell what is reported: one that starts another has its own count, and

@@ -4,8 +4,8 @@
 
 use super::same_call::{SameCalls, argument_contributions};
 use crate::acquisition::containment::{
-    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, add_code, is_session_marker, is_type,
-    restore_calls, restore_type,
+    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, add_code, is_result,
+    is_session_marker, is_type, restore_calls, restore_type,
 };
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionMetadata, encoded_bound, first_stated_text,
@@ -1912,9 +1912,23 @@ pub(crate) fn legacy_message_group(
     Some((raw, if raw == start { event_end } else { raw + 1 }))
 }
 
+/// Whether an item that says it is a message has a text of its own.
+fn is_message_text(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("message" | "agent_message" | "user_message" | "AgentMessage" | "UserMessage")
+    ) && ["content", "message", "text"]
+        .iter()
+        .any(|key| item[*key].is_string() || item[*key].is_array())
+}
+
 /// The type of a response item that holds a call, by its other members. One that
-/// Codex writes for an item with such members stays.
-fn call_type(item: &Value) -> Option<&str> {
+/// Codex writes for an item with such members stays. `objects` says whether
+/// arguments can be one, and not only their text.
+fn call_type(item: &Value, objects: bool) -> Option<&str> {
+    if is_result(item, "type") || !is_type(item.get("type")) && item.get("output").is_some() {
+        return None;
+    }
     let stated = item["type"].as_str().filter(|kind| {
         is_known_codex_discriminator(kind)
             || matches!(
@@ -1923,9 +1937,10 @@ fn call_type(item: &Value) -> Option<&str> {
             )
     });
     let named = ["name", "call_id"].iter().any(|key| item[*key].is_string());
-    let shape = if named && item["arguments"].is_string() {
+    let holds = |key: &str| item[key].is_string() || objects && item[key].is_object();
+    let shape = if named && holds("arguments") {
         "function_call"
-    } else if named && item["input"].is_string() {
+    } else if named && holds("input") {
         "custom_tool_call"
     } else if matches!(
         item["action"]["command"],
@@ -1940,11 +1955,18 @@ fn call_type(item: &Value) -> Option<&str> {
 
 /// Restores the types of a record that holds a call.
 fn restore_types(value: &mut Value) -> bool {
+    // Arguments that are an object are those of a response item of no other known
+    // type. Other records can hold some that are no request.
+    let objects = (value["type"] == "response_item"
+        || !is_type(value.get("type"))
+        || value["type"] == "event_msg" && !is_type(value["payload"].get("type")))
+        && is_codex_auxiliary(value) != Ok(true);
     let Some(payload) = value.get_mut("payload").filter(|value| value.is_object()) else {
-        let kind = call_type(value).map(str::to_owned);
+        let kind = call_type(value, objects).map(str::to_owned);
         return restore_type(value, "type", kind.as_deref(), &[]);
     };
-    let mut restored = restore_calls(payload.get_mut("content"), "input", "tool_use");
+    let mut restored = !is_result(payload, "type")
+        && restore_calls(payload.get_mut("content"), "input", "tool_use");
     let mut none = Value::Null;
     let item = payload.get_mut("item").unwrap_or(&mut none);
     let command = matches!(item["command"], Value::Array(_) | Value::String(_));
@@ -1954,7 +1976,12 @@ fn restore_types(value: &mut Value) -> bool {
     let shape = command
         .then_some("CommandExecution")
         .or(mcp.then_some("McpToolCall"));
-    restored |= restore_type(item, "type", shape, &[]);
+    // A text is kept, and the call beside it is only listed.
+    if is_message_text(item) {
+        restored |= shape.is_some();
+    } else {
+        restored |= restore_type(item, "type", shape, &[]);
+    }
     // An item that is a message or a marker is no reason to read another record.
     let is_other = matches!(
         item["type"].as_str(),
@@ -1975,7 +2002,8 @@ fn restore_types(value: &mut Value) -> bool {
     let kind = if completed {
         restored |= restore_type(payload, "type", Some("item_completed"), UNFINISHED_ITEMS);
         "event_msg"
-    } else if let Some(kind) = call_type(payload).map(str::to_owned) {
+    } else if let Some(kind) = call_type(payload, objects).map(str::to_owned) {
+        restored |= is_message_text(payload);
         restored |= restore_type(payload, "type", Some(&kind), &[]);
         "response_item"
     } else {

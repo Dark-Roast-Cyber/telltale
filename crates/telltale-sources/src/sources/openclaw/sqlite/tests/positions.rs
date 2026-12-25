@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{entry, fixture, header, options, rows};
+use super::{ROW, SESSION, entry, fixture, header, options, rows, transcript_read};
 use crate::acquisition::acquire_source;
 use crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records;
 
@@ -74,4 +74,39 @@ fn ids_reported_as_one_session_share_its_positions() {
     assert_eq!(read(3, &[("b", 2)]), [0, 1, 2, 0, 1, 2]);
     let one = [("cafe\u{301}", 1), ("caf\u{e9}", 1)];
     assert_eq!(read(1, &one), [0, 0, 1, 2, 3]);
+}
+
+/// Bytes that are no text cost the transcript that entry, as they do a scan.
+#[test]
+fn a_transcript_leaves_out_only_an_entry_that_is_no_text() {
+    let said = |id: &str| entry(id, json!({"role":"user","content":id,"timestamp":1}));
+    for value in ["cast(x'ff' as text)", "x'ff'", "5"] {
+        let (_directory, source) = fixture(&[
+            (SESSION, 0, header(SESSION)),
+            (SESSION, 1, said("before")),
+            (SESSION, 2, said("damaged")),
+            (SESSION, 3, said("after")),
+        ]);
+        let connection = rusqlite::Connection::open(&source.path).unwrap();
+        // The store declares its columns strictly; one that does not takes any value.
+        connection
+            .execute_batch(
+                "CREATE TABLE loose AS SELECT * FROM transcript_events; \
+                 DROP TABLE transcript_events; ALTER TABLE loose RENAME TO transcript_events;",
+            )
+            .unwrap();
+        let damage = format!("UPDATE transcript_events SET event_json = {value} WHERE seq = 2");
+        assert_eq!(connection.execute(&damage, []).unwrap(), 1);
+        let batch =
+            transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).unwrap();
+        let rows = batch.entries.iter().map(|entry| entry.position >> ROW);
+        assert_eq!(rows.collect::<Vec<_>>(), [1, 3], "{value}");
+        let [unit] = batch.quarantined.as_slice() else {
+            panic!("{value}: {:?}", batch.quarantined)
+        };
+        assert!(
+            unit.is_damage() && unit.source_sequence == 2,
+            "{value}: {unit:?}"
+        );
+    }
 }

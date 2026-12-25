@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::acquisition::containment::{
-    has_block, is_session_marker, lacks_session, own_session_marker, restore_calls, restore_type,
+    has_block, is_result, is_session_marker, lacks_session, own_session_marker, restore_calls,
+    restore_type,
 };
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
@@ -355,6 +356,9 @@ fn claude_attestation(
 /// Restores the type of a record or content block that holds a call. What Claude
 /// Code writes for something else stays that.
 fn restore_types(value: &mut Value) -> bool {
+    if is_result(value, "type") || is_result(&value["message"], "role") {
+        return false;
+    }
     let of_message = value["message"]["content"].is_array();
     let blocks = if of_message {
         value["message"].get_mut("content")

@@ -321,7 +321,12 @@ fn unknown_entries_roles_and_blocks_are_quarantined_alone() {
         ]
     );
     assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
-    assert_eq!(batch.observations.len(), 1);
+    // A call is evaluated whatever the role of its message.
+    let stages = batch.observations.iter().map(|item| item.stage());
+    assert!(stages.eq([
+        ObservationStage::ToolRequested,
+        ObservationStage::MessageObserved
+    ]));
 }
 
 #[test]

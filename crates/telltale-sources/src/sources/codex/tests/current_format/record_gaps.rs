@@ -324,3 +324,35 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
         );
     });
 }
+
+/// Codex writes events that name a call and hold its arguments as an object. They
+/// are no request, so none is read as one or listed as damage.
+#[test]
+fn an_event_with_the_arguments_of_a_call_is_no_call() {
+    let arguments = json!({"command": "true"});
+    each(|source| {
+        for (payload, expected) in [
+            (
+                json!({"type": "dynamic_tool_call_response", "call_id": "c", "turn_id": "t",
+                    "tool": "synthetic", "arguments": arguments, "success": true}),
+                (0, 0),
+            ),
+            (
+                json!({"type": "a_later_event", "call_id": "c", "name": "synthetic",
+                    "arguments": arguments}),
+                (0, 0),
+            ),
+            // Its type is damaged, and only the call tells what it is.
+            (
+                json!({"type": 5, "call_id": "c", "name": "synthetic", "arguments": arguments}),
+                (1, 1),
+            ),
+        ] {
+            let event = json!({"type": "event_msg", "payload": payload});
+            let values = numbered(0, vec![meta(json!({})), event]);
+            let batch = acquire(source, &values).unwrap();
+            let damaged = batch.quarantined.iter().filter(|unit| unit.is_damage());
+            assert_eq!((batch.observations.len(), damaged.count()), expected);
+        }
+    });
+}

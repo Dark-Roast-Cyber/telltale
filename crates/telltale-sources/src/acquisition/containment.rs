@@ -15,8 +15,8 @@ use telltale_schema::observation::{
 
 use super::accounting::{AttestedValue, SessionMetadata, session_identity};
 use super::{
-    AcquisitionError, CanonicalError, INVALID_NATIVE_ROW, ORPHANED_PART, ORPHANS_NOT_NAMED,
-    UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
+    AcquisitionError, CanonicalError, INVALID_NATIVE_ROW, ORPHANED_PART, ORPHANED_PART_NOT_READ,
+    ORPHANS_NOT_NAMED, UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
 };
 
 /// The session id a record states is no identifier; the record is evaluated
@@ -101,6 +101,7 @@ pub(crate) fn is_damage(code: &str) -> bool {
             | UNTIMED_NOT_NAMED
             | UNTIMED_NOT_READ
             | ORPHANED_PART
+            | ORPHANED_PART_NOT_READ
             | ORPHANS_NOT_NAMED
             | COLLIDING_NAMES
             | INVALID_TOOL_REQUEST
@@ -365,14 +366,57 @@ pub(crate) fn restore_type(
 /// this host.
 const PROVIDER_CALLS: &[&str] = &["server_tool_use", "mcp_tool_use"];
 
-/// [`restore_type`] of every content block that is a call by its `arguments`.
+/// Types and roles of what a tool returned. Whoever writes a result chooses what
+/// is in it, so nothing in one is a call.
+const RESULTS: &[&str] = &["tool_result", "toolResult", "tool"];
+
+/// Whether a type or role is that of a result.
+pub(crate) fn is_result_kind(kind: &str) -> bool {
+    RESULTS.contains(&kind) || kind.ends_with("_output")
+}
+
+/// Whether a record, message or content block says there that it is a result.
+pub(crate) fn is_result(object: &Value, key: &str) -> bool {
+    object[key].as_str().is_some_and(is_result_kind)
+}
+
+/// Whether a value holds the arguments of a call, as an object or as its text.
+pub(crate) fn is_arguments(value: &Value) -> bool {
+    value.is_object() || value.is_string()
+}
+
+/// [`restore_type`] of every content block that is a call by its `arguments`. A
+/// text keeps its place, and the call it holds beside follows the last block.
 pub(crate) fn restore_calls(blocks: Option<&mut Value>, arguments: &str, kind: &str) -> bool {
-    let blocks = blocks.and_then(Value::as_array_mut);
-    blocks.into_iter().flatten().fold(false, |restored, block| {
+    let Some(blocks) = blocks.and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut restored = false;
+    let mut beside = Vec::new();
+    for block in blocks.iter_mut() {
         let named = ["name", "id"].iter().any(|key| block[*key].is_string());
-        let is_call = named && block[arguments].is_object();
-        restore_type(block, "type", is_call.then_some(kind), PROVIDER_CALLS) | restored
-    })
+        if !named || !is_arguments(&block[arguments]) || is_result(block, "type") {
+            continue;
+        }
+        let is_text = matches!(
+            block["type"].as_str(),
+            Some("text" | "input_text" | "output_text")
+        ) && block["text"].is_string();
+        if let Some(members) = block.as_object().filter(|_| is_text) {
+            let mut call = members
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "type" | "text"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<_, _>>();
+            call.insert("type".to_owned(), Value::String(kind.to_owned()));
+            beside.push(Value::Object(call));
+        } else {
+            restored |= restore_type(block, "type", Some(kind), PROVIDER_CALLS);
+        }
+    }
+    restored |= !beside.is_empty();
+    blocks.append(&mut beside);
+    restored
 }
 
 /// Whether a content block has this type.

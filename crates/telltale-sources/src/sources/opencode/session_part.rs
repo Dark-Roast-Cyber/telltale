@@ -46,6 +46,7 @@ use super::bounds::bounds;
 use super::native::{SqliteAdmission, part_read_error, stream_sqlite_rows};
 use super::session_message::{
     Notice, OpenCodeAssistantContent, OpenCodeAssistantEntry, decode_content, has_columns, is_call,
+    push_content, text_beside_call,
 };
 use crate::acquisition::{ORPHANED_PART, ORPHANS_NOT_NAMED};
 use crate::source_read::SourceReadError;
@@ -68,7 +69,10 @@ const _: () = assert!(MAX_ORDINAL == 32_767);
 
 /// Where the calls whose own ordinal cannot be used are placed: after every
 /// other entry, and at a position that a transcript can hold.
-pub(super) const UNPLACED: u32 = 1 << 19;
+pub(super) const UNPLACED: u32 = 1 << 15;
+/// Where the calls are that a message holds beside its text: past the last part
+/// that is read ([`Bounds::message_parts`]).
+pub(super) const BESIDE: u32 = UNPLACED + (1 << 14);
 
 /// Far above the length of any type name. The literal in `OUTLINE`.
 const MAX_TYPE_BYTES: usize = 64;
@@ -249,50 +253,79 @@ const RECENT_STRAYS: &str = "select p.message_id, ifnull(m.session_id, min(p.ses
 
 /// A call whose message is not in the store, by the ids that its part states.
 pub(super) struct OrphanedCall {
-    pub(super) message: String,
+    pub(super) rowid: i64,
+    /// `None` when it is no text, or a longer one than an id can be.
+    pub(super) message: Option<String>,
     pub(super) session: Value,
+    /// Its ordinal tells it from the other parts of that message.
+    pub(super) placed: bool,
     pub(super) entry: OpenCodeAssistantEntry,
 }
 
-/// The parts of [`strays`] whose message is not in the store, without those that
-/// say they are no call, the ones stored last first.
-const ORPHANED_CALLS: &str = "select rowid, octet_length(data) from \
-       (select rowid, message_id, type, data from session_part order by rowid desc limit ?1) as p \
-     where octet_length(p.data) <= ?2 and ifnull(p.type, '') not in ('text', 'reasoning') \
-       and not exists (select 1 from session_message m where m.id = p.message_id) \
-     limit ?3";
+/// The parts of [`strays`] whose message is not in the store, the ones stored last
+/// first. What a payload holds is not read to find them, only its size. The sort by
+/// an expression leaves the planner an index over the ids.
+fn orphaned_parts(all: bool) -> String {
+    let parts = if all {
+        "session_part"
+    } else {
+        "(select rowid, message_id from session_part order by rowid desc limit ?2)"
+    };
+    format!(
+        "select p.message_id, p.session_id, \
+           case when p.ordinal >= 0 and typeof(p.ordinal) = 'integer' then p.ordinal \
+             else 4503599627370496 + p.rowid end, \
+           p.rowid, octet_length(p.data) \
+         from (select q.rowid as id from {parts} q \
+               where not exists (select 1 from session_message m where m.id = q.message_id) \
+               order by +q.rowid desc limit ?1) as lost \
+         cross join session_part p on p.rowid = lost.id"
+    )
+}
 
 const ORPHANED_PAYLOAD: &str = "select case when typeof(type) = 'text' and octet_length(type) <= 64 then type end as type, \
        data, 1 as owned, ordinal, \
-       case when octet_length(message_id) <= ?2 then message_id end as message_id, \
+       case when typeof(message_id) = 'text' and octet_length(message_id) <= ?2 then message_id end as message_id, \
        case when octet_length(session_id) <= ?2 then session_id end as session_id \
      from session_part where rowid = ?1";
 
-/// The calls among those parts, as far as they fit `left` bytes. Each is of the
+/// The calls among those parts, as far as they fit `left` bytes and whatever type
+/// a part says it has, and the parts that were not read. Each call is of the
 /// session that its own row names.
 pub(super) fn orphaned_calls(
     conn: &Connection,
     all: bool,
     mut left: usize,
-) -> Result<Vec<OrphanedCall>, SourceReadError> {
+) -> Result<(Vec<OrphanedCall>, Vec<Notice>), SourceReadError> {
     let bounds = bounds();
-    let recent = if all { -1 } else { bounds.recent_parts };
-    let largest = bounds.message_bytes as i64;
-    let mut keys = conn.prepare(ORPHANED_CALLS)?;
-    let keys = keys
-        .query_map([recent, largest, bounds.untimed as i64], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut parts = conn.prepare(&orphaned_parts(all))?;
+    let part = |row: &rusqlite::Row<'_>| {
+        let part = Notice::of_row(row, ORPHANED_PART)?;
+        Ok((part, row.get::<_, i64>(3)?, row.get::<_, Option<i64>>(4)?))
+    };
+    let mut parts = if all {
+        parts.query_map([bounds.lost], part)?.collect()
+    } else {
+        parts
+            .query_map([bounds.lost, bounds.recent_parts], part)?
+            .collect::<Result<Vec<_>, _>>()
+    }?;
+    parts.sort_by_key(|(_, rowid, _)| std::cmp::Reverse(*rowid));
     let mut payload = conn.prepare(ORPHANED_PAYLOAD)?;
     let mut admission = SqliteAdmission::default();
     let mut calls = Vec::new();
-    for (rowid, bytes) in keys {
-        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-        if bytes > left {
+    let mut not_read = Vec::new();
+    let mut read = 0;
+    for (part, rowid, bytes) in parts {
+        let bytes = bytes.map_or(Some(0), |bytes| usize::try_from(bytes).ok());
+        let Some(bytes) =
+            bytes.filter(|bytes| *bytes <= left.min(bounds.message_bytes) && read < bounds.untimed)
+        else {
+            not_read.push(part);
             continue;
-        }
+        };
         left -= bytes;
+        read += 1;
         let limit = LOCAL_MAX_STRING_BYTES as i64;
         stream_sqlite_rows(
             &mut payload,
@@ -303,19 +336,26 @@ pub(super) fn orphaned_calls(
                 let ordinal = row["ordinal"]
                     .as_u64()
                     .filter(|at| *at <= MAX_ORDINAL as u64);
-                // One without an ordinal is known by its row, past every other.
-                let child = ordinal
-                    .unwrap_or(rowid.unsigned_abs() % u64::from(UNPLACED) + u64::from(UNPLACED));
-                if let OpenCodeAssistantContent::Tool(mut tool) = decode_part(&row)
+                let (_, content) = decode_part(&row);
+                if let OpenCodeAssistantContent::Unread(_) = content {
+                    not_read.push(Notice {
+                        message: part.message.clone(),
+                        session: part.session.clone(),
+                        ..part
+                    });
+                }
+                if let OpenCodeAssistantContent::Tool(mut tool) = content
                     && tool.has_request()
                 {
                     // Its part is listed already.
                     tool.contained = None;
                     calls.push(OrphanedCall {
-                        message: row["message_id"].as_str().unwrap_or_default().to_owned(),
+                        rowid,
+                        message: row["message_id"].as_str().map(ToOwned::to_owned),
                         session: row["session_id"].take(),
+                        placed: ordinal.is_some(),
                         entry: OpenCodeAssistantEntry {
-                            child: u32::try_from(child).unwrap_or(u32::MAX),
+                            child: ordinal.map_or(UNPLACED, |at| at as u32),
                             content: OpenCodeAssistantContent::Tool(tool),
                         },
                     });
@@ -324,7 +364,7 @@ pub(super) fn orphaned_calls(
             },
         )?;
     }
-    Ok(calls)
+    Ok((calls, not_read))
 }
 
 /// One message's parts before any payload is loaded.
@@ -475,6 +515,7 @@ impl<'conn> PartReader<'conn> {
         let mut unplaced = UNPLACED..;
         for part in outline.parts {
             let mut child = part.ordinal;
+            let mut beside = None;
             let content = match part.skip {
                 Some(skipped) => skipped,
                 None => {
@@ -489,7 +530,9 @@ impl<'conn> PartReader<'conn> {
                         admission,
                         None,
                         |row| {
-                            content = Some(decode_part(&row));
+                            let (text, read) = decode_part(&row);
+                            beside = text;
+                            content = Some(read);
                             Ok(())
                         },
                     )?;
@@ -497,6 +540,7 @@ impl<'conn> PartReader<'conn> {
                     let content =
                         content.ok_or_else(|| part_read_error("missing keyed part row"))?;
                     if part.untimed || part.rowid.is_some() {
+                        beside = None;
                         let content = damaged(content, INVALID);
                         if matches!(content, OpenCodeAssistantContent::Tool(_)) {
                             child = child.or_else(|| unplaced.next());
@@ -507,11 +551,8 @@ impl<'conn> PartReader<'conn> {
                     }
                 }
             };
-            entries.push(OpenCodeAssistantEntry {
-                // An entry without an ordinal is unread and maps to nothing.
-                child: child.unwrap_or(u32::MAX),
-                content,
-            });
+            // An entry without an ordinal is unread and maps to nothing.
+            push_content(&mut entries, child.unwrap_or(u32::MAX), beside, content);
         }
         Ok(entries)
     }
@@ -531,13 +572,13 @@ fn damaged(content: OpenCodeAssistantContent, code: &'static str) -> OpenCodeAss
 }
 
 /// The `type` column names the variant, as it does for OpenCode itself. A call
-/// is one whatever the column says.
-fn decode_part(row: &Value) -> OpenCodeAssistantContent {
+/// is one whatever the column says, beside the text of the message's own part.
+fn decode_part(row: &Value) -> (Option<String>, OpenCodeAssistantContent) {
     let Some(Value::Object(mut data)) = row["data"]
         .as_str()
         .and_then(|data| serde_json::from_str(data).ok())
     else {
-        return OpenCodeAssistantContent::Unread(INVALID);
+        return (None, OpenCodeAssistantContent::Unread(INVALID));
     };
     let kind = row["type"].as_str();
     data.insert("type".to_owned(), row["type"].clone());
@@ -548,9 +589,9 @@ fn decode_part(row: &Value) -> OpenCodeAssistantContent {
         content => content,
     };
     if row["owned"].as_i64() == Some(1) {
-        content
+        (text_beside_call(&entry), content)
     } else {
-        damaged(content, FOREIGN)
+        (None, damaged(content, FOREIGN))
     }
 }
 
@@ -661,7 +702,7 @@ impl<'conn> EffectiveKeys<'conn> {
 
 /// The queries that read `session_part`, with what their plans must contain.
 #[cfg(test)]
-pub(super) fn queries() -> [(String, &'static [&'static str]); 6] {
+pub(super) fn queries() -> [(String, &'static [&'static str]); 8] {
     const BY_KEY: &str = "sqlite_autoindex_session_part_1 (message_id=?";
     const MESSAGE: &str = "SEARCH session_message USING INTEGER PRIMARY KEY";
     const MESSAGE_ID: &str = "SEARCH m USING COVERING INDEX sqlite_autoindex_session_message_1";
@@ -697,6 +738,18 @@ pub(super) fn queries() -> [(String, &'static [&'static str]); 6] {
         (
             RECENT_STRAYS.to_owned(),
             &["SEARCH m USING INDEX sqlite_autoindex_session_message_1 (id=?"],
+        ),
+        (
+            orphaned_parts(true),
+            &[
+                "SCAN q USING COVERING INDEX",
+                MESSAGE_ID,
+                "SEARCH p USING INTEGER PRIMARY KEY",
+            ],
+        ),
+        (
+            orphaned_parts(false),
+            &[MESSAGE_ID, "SEARCH p USING INTEGER PRIMARY KEY"],
         ),
     ]
 }

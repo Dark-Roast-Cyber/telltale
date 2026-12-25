@@ -9,7 +9,7 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
-use crate::acquisition::containment::UNUSABLE_CONTENT;
+use crate::acquisition::containment::{UNUSABLE_CONTENT, is_result_kind};
 use crate::acquisition::{
     CanonicalError, Reading, RecordProjection, RecordProjector, SourceRoom, mapping, readable_text,
 };
@@ -266,8 +266,12 @@ fn project_parts(
         }
     }
     let mut tools = Vec::new();
+    let is_result = record.role.as_deref().is_some_and(is_result_kind);
     for block in blocks {
-        tools.extend(block_tool(block).ok().flatten());
+        // What a tool returned holds no call.
+        if !is_result || !matches!(block, ContentBlock::ToolUse { .. }) {
+            tools.extend(block_tool(block).ok().flatten());
+        }
     }
     if record.blocks.is_none() {
         match kind {

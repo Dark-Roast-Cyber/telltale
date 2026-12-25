@@ -9,7 +9,7 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-use crate::acquisition::containment::{has_block, restore_calls, restore_type};
+use crate::acquisition::containment::{has_block, is_result, restore_calls, restore_type};
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionClaim, SessionMetadata, stated_session,
@@ -205,6 +205,11 @@ fn restore_types(value: &mut Value) -> bool {
     let Some(message) = value.get_mut("message").filter(|value| value.is_object()) else {
         return false;
     };
+    // A result names its call, also where its role is damaged.
+    let is_told = matches!(message["role"].as_str(), Some("user" | "assistant"));
+    if is_result(message, "role") || !is_told && message["toolCallId"].is_string() {
+        return false;
+    }
     let mut restored = restore_calls(message.get_mut("content"), "arguments", "toolCall");
     let shape = if has_block(message.get("content"), "toolCall") {
         Some("assistant")

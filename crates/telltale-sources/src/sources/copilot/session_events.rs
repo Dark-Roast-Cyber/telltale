@@ -98,11 +98,19 @@ fn project_into(
         let mut containment = Containment::default();
         let stated_kind = text(event, "type")
             .filter(|kind| !kind.trim().is_empty() && kind.len() <= LOCAL_MAX_STRING_BYTES);
-        // A call is one, whatever the event says it is.
-        let is_message = stated_kind != Some("assistant.message")
+        // What a tool returned holds no call. Any other call is one, whatever the
+        // event says it is.
+        let is_result = stated_kind == Some("tool.execution_complete")
+            || data["success"].is_boolean()
+            || data.get("result").is_some();
+        let holds_calls = !is_result
+            && stated_kind != Some("assistant.message")
             && data["toolRequests"]
                 .as_array()
                 .is_some_and(|requests| requests.iter().any(Value::is_object));
+        // The user's own text stays one.
+        let is_message =
+            holds_calls && !(stated_kind == Some("user.message") && data["content"].is_string());
         let kind = if is_message {
             "assistant.message"
         } else {
@@ -110,7 +118,7 @@ fn project_into(
         };
         // An agent that cannot be one names no other than this session's.
         let child_agent = stated_session(&event["agentId"]).is_some_and(|(_, usable)| usable);
-        if is_message || !child_agent && !event["agentId"].is_null() {
+        if holds_calls || !child_agent && !event["agentId"].is_null() {
             containment.unusable_content();
         }
         // A kickoff by another agent (including a session without an
@@ -157,7 +165,7 @@ fn project_into(
             }
             _ => Ok(SessionMetadata::default()),
         };
-        let requests = if kind == "assistant.message" && !child_agent {
+        let requests = if (kind == "assistant.message" || holds_calls) && !child_agent {
             data["toolRequests"].as_array()
         } else {
             None
@@ -196,7 +204,9 @@ fn project_into(
         }
         if non_user_origin {
             unit.quarantine("unsupported_copilot_user_origin", None);
-            continue;
+            if !holds_calls {
+                continue;
+            }
         }
         if let Some(code) = containment.code() {
             unit.quarantine(code, None);
@@ -208,7 +218,10 @@ fn project_into(
                 } else {
                     MessageRole::Assistant
                 };
+                // What Copilot writes for something else is no message.
+                let is_other = non_user_origin || stated_kind.is_some_and(is_bookkeeping);
                 match text(data, "content") {
+                    _ if is_other => {}
                     Some("") if role == MessageRole::Assistant && requests.is_some() => {}
                     Some(content) => unit.retain(unit.message(role, content), observations),
                     None => unit.quarantine("invalid_copilot_message", None),

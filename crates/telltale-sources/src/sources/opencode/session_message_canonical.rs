@@ -94,7 +94,7 @@ pub(crate) fn left_out_kinds(
 /// Projects rows one at a time.
 /// Source-wide retention stays with the caller's collector.
 pub(crate) struct SessionMessageProjector<'a> {
-    identities: BTreeSet<&'a str>,
+    identities: BTreeSet<(&'a str, Option<&'a str>)>,
     observed_at: &'a ObservedAt,
     /// Nothing the store holds last can be read: what cannot is not left out.
     unknown_format: bool,
@@ -128,7 +128,8 @@ impl<'a> SessionMessageProjector<'a> {
         record: &'a OpenCodeSessionMessageRecord,
     ) -> Result<(Vec<CanonicalObservationV2>, Vec<LeftOut>), CanonicalError> {
         let id = record.source_id.as_str();
-        if !self.identities.insert(id) {
+        let part_of = record.orphaned.then_some(record.session_id.as_str());
+        if !self.identities.insert((id, part_of)) {
             return Err(mapping(
                 "ambiguous_source_identity",
                 "OpenCode session message identity is not unique",

@@ -115,7 +115,7 @@ partial:
 
 | Code | Entry |
 | --- | --- |
-| `unknown_content_variant` | A type this release does not know. A part that holds a tool call by its fields is evaluated as one. |
+| `unknown_content_variant` | A type this release does not know. A part or inline entry that holds a tool call by its fields is evaluated as one, listed as `unusable_content`, and a strict scan exits with status 3. |
 | `invalid_native_part` | No valid JSON object, type (up to 64 bytes), ordinal (up to 32,767) or time. A tool call in it is evaluated when its JSON object can be read. |
 | `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message that no longer fits its read, when the read cannot stop before it (see below). |
 | `conflicting_session_ownership` | Names another session than its message. A tool call in it is evaluated as one of that message. |
@@ -123,7 +123,8 @@ partial:
 | `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. An input that is a text is evaluated as the request. |
 | `misplaced_native_part` | Text stored for a message that is not from the assistant. A tool call stored there is evaluated. |
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
-| `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. A tool call in it is evaluated, in the session that the part names, for the ones stored last and within the size of a read. |
+| `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. A tool call in it is evaluated, whatever type the part states and in the session that it names. |
+| `orphaned_native_part_not_read` | The same, and it was not evaluated: there was no room for it after those stored last, or it holds no valid JSON object. |
 | `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
 | `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call whose state, or a text, cannot be read. The request of a call with a readable input is evaluated. |
 
@@ -197,10 +198,8 @@ These rows are reported as failures. The scan summary has the warning
 status 3 on every scan that reads such a row, after it has written its
 detections and state.
 
-A row without a time is found only by looking at every row. The first scan and a
-history scan do that. A routine scan looks at the 100,000 rows stored last, and
-lists what it finds there each time. An older row that loses its time later is
-not noticed.
+A row without a time is found only by looking at every row, so every scan does
+that, and lists what it finds each time.
 
 Rows in a format this release does not know must not pass as damage. A scan
 fails, and the cursor stays, when it can read nothing of the rows it selects and

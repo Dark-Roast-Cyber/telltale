@@ -103,9 +103,7 @@ impl Unevaluated {
                 let session = unit.session_id.as_deref();
                 let hash = identity.of(session, &unit.native_id, unit.source_sequence);
                 unevaluated.damaged.insert(hash);
-                unevaluated
-                    .damaged_sessions
-                    .insert(known_session(unit.session_id.as_ref()));
+                unevaluated.damaged_sessions.insert(unit.session_id.clone());
             }
             if unit.code == EVALUATION_CAPACITY_EXCEEDED {
                 let left_out = match &unit.session_id {
@@ -113,9 +111,7 @@ impl Unevaluated {
                     None => sessions_left_out.without_id > 0,
                 };
                 if !left_out {
-                    unevaluated
-                        .sessions
-                        .insert(known_session(unit.session_id.as_ref()));
+                    unevaluated.sessions.insert(unit.session_id.clone());
                 }
                 unevaluated.units += 1;
                 let session = unit.session_id.as_deref();
@@ -196,8 +192,8 @@ impl Unevaluated {
 
 /// The session of a unit, if it states one. Ids that only stand for a session that
 /// cannot be told are all one here: a new one of them is no new session.
-fn known_session(session: Option<&String>) -> Option<String> {
-    session.filter(|id| !is_unusable_session(id)).cloned()
+fn known_session(session: Option<&str>) -> Option<&str> {
+    session.filter(|id| !is_unusable_session(id))
 }
 
 /// What a unit is known by over all scans of its source.
@@ -635,13 +631,14 @@ impl ScanState {
         let known = seen.range(prefix.clone()..);
         let mut known = known.take_while(|key| key.starts_with(&prefix)).count();
         for session in sessions {
+            let session = known_session(session.as_deref());
             if known >= Self::MAX_REPORTED_SESSIONS {
                 break;
             }
             let mut hasher = Sha256::new();
             // One byte tells units without a session from an empty ID.
             hasher.update([u8::from(session.is_some())]);
-            hasher.update(session.as_deref().unwrap_or_default());
+            hasher.update(session.unwrap_or_default());
             if seen.insert(format!("{prefix}{}", hex::encode(hasher.finalize()))) {
                 known += 1;
                 news = true;

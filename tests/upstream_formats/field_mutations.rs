@@ -178,7 +178,7 @@ fn only_session(given: &Given) -> Option<&str> {
 /// What is wrong with a source after one field of record `index` changed, if
 /// anything.
 fn damage(
-    record: &Value,
+    records: &[Value],
     owner: bool,
     index: u64,
     expected: &Given,
@@ -210,10 +210,21 @@ fn damage(
         .collect::<BTreeSet<_>>();
     // A completed web search is read from the call it completes, when that call
     // names the tool.
+    let record = &records[index as usize];
     let web_search = record.pointer("/payload/name") == Some(&json!("run"));
-    // So is the tool of a Copilot result, which names none.
-    let copilot_call = record.pointer("/data/toolRequests/0/name").is_some();
-    if changed.len() > 1 + usize::from(web_search || copilot_call) {
+    // So is the tool of a Copilot result, which names none, from its own call, if
+    // the start of that call agrees.
+    let is_result = |at: &u64| {
+        let requests = record
+            .pointer("/data/toolRequests")
+            .and_then(Value::as_array);
+        let id = records[*at as usize].pointer("/data/toolCallId");
+        records[*at as usize]["type"] == "tool.execution_complete"
+            && (record.pointer("/data/toolCallId") == id
+                || requests.is_some_and(|all| all.iter().any(|call| call.get("toolCallId") == id)))
+    };
+    let others = changed.iter().filter(|at| ***at != index && !is_result(at));
+    if others.count() > usize::from(web_search) {
         return Some(format!("changes records {changed:?}"));
     }
     // It names the session of all others too: they stay one session.
@@ -248,20 +259,24 @@ fn a_wrong_value_in_a_naming_field_costs_at_most_its_own_record() {
         let Some(records) = Records::of(acquire.input) else {
             continue;
         };
-        for (index, record) in records.values().iter().enumerate() {
-            let names_session = matches!(client.id, ClientId::Codex | ClientId::Copilot);
-            let owner = names_session && index == 0;
+        let all = records.values();
+        for (index, record) in all.iter().enumerate() {
             let mut pointers = Vec::new();
             field_pointers(record, "", &mut pointers);
             for pointer in pointers {
+                let owner = index == 0
+                    && match client.id {
+                        ClientId::Codex => true,
+                        ClientId::Copilot => pointer == "/data/sessionId",
+                        _ => false,
+                    };
                 for value in wrong_values() {
                     let mut changed = record.clone();
                     *changed.pointer_mut(&pointer).expect("field") = value.clone();
                     records.write(&name, &path, index, &changed);
                     changed_fields += 1;
                     let sequence = u64::try_from(index).expect("record position");
-                    if let Some(damage) = damage(record, owner, sequence, &expected, given(&source))
-                    {
+                    if let Some(damage) = damage(&all, owner, sequence, &expected, given(&source)) {
                         failures.push(format!(
                             "{name} record {index} {pointer} = {value:.20}: {damage}"
                         ));

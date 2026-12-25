@@ -22,6 +22,7 @@ const MINUTE: i64 = 60_000;
 
 mod containment;
 mod limits;
+mod orphans;
 
 fn store() -> Store {
     let store = Store::v2();

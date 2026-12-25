@@ -181,7 +181,8 @@ pub struct QuarantinedUnit {
     /// `invalid_assistant_content` marks inline content of a wrong type beside
     /// parts. `tool_calls_not_found` marks a message that ended to run tools
     /// and holds no tool call. `orphaned_native_part` names a message that the
-    /// store has parts of and does not hold; a call in such a part is evaluated.
+    /// store has parts of and does not hold; a call in such a part is evaluated, and
+    /// a part that was not read is `orphaned_native_part_not_read`.
     /// When there are more than are named, `orphaned_native_parts_not_named` has
     /// no ID and says how many in [`Self::source_sequence`].
     /// `older_messages_not_sampled` names the newest message left out of a
@@ -215,6 +216,9 @@ pub(crate) const NOT_SAMPLED: &str = "older_messages_not_sampled";
 pub(crate) const TIMESTAMP_NOT_NAMED: &str = "timestamp_messages_not_named";
 /// A part of a message that the store does not hold.
 pub(crate) const ORPHANED_PART: &str = "orphaned_native_part";
+/// The same, and what it holds was not read: there was no room for it, or it is no
+/// JSON object.
+pub(crate) const ORPHANED_PART_NOT_READ: &str = "orphaned_native_part_not_read";
 pub(crate) const ORPHANS_NOT_NAMED: &str = "orphaned_native_parts_not_named";
 pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
 
@@ -252,6 +256,7 @@ impl QuarantinedUnit {
             self.code,
             INVALID_NATIVE_ROW
                 | UNTIMED_NOT_READ
+                | ORPHANED_PART_NOT_READ
                 | MISSING_SESSION_ID
                 | INVALID_TOOL_REQUEST
                 | INVALID_TOOL_INPUT

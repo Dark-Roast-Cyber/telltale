@@ -3,7 +3,7 @@
 //! them.
 
 use super::contained_records::edit;
-use super::every_store::{Stored, bundled, stores};
+use super::every_store::{Stored, bundled, call_texts, stores};
 use super::*;
 use telltale_core::SourceScan;
 
@@ -159,4 +159,195 @@ fn no_two_damaged_fields_beside_a_command_hide_its_call() {
     }
     assert!(tried > 400, "{tried}");
     assert!(lost.is_empty(), "{} {lost:#?}", lost.len());
+}
+
+/// Turns the arguments of the call into the other JSON form that stores use: an
+/// object into its text, or a text into the object.
+fn turn_arguments(value: &mut Value) -> bool {
+    let Value::Object(members) = value else {
+        return match value {
+            Value::Array(items) => items.iter_mut().any(turn_arguments),
+            _ => false,
+        };
+    };
+    for (key, member) in members {
+        if matches!(key.as_str(), "input" | "arguments") && holds_command(member) {
+            *member = match &*member {
+                Value::String(text) => serde_json::from_str(text).unwrap(),
+                object => json!(object.to_string()),
+            };
+            return true;
+        }
+        if turn_arguments(member) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Nor does a damaged field beside arguments in the form that another store uses.
+#[test]
+fn no_damaged_field_beside_arguments_of_the_other_form_hides_their_call() {
+    let pipeline = bundled();
+    let mut lost = Vec::new();
+    let mut tried = 0;
+    for store in attacked() {
+        let (place, mut call) = call_of(&store);
+        assert!(turn_arguments(&mut call), "{}", store.label);
+        for path in fields_of(&store, &call) {
+            for to in [Some(json!(5)), Some(json!("x"))] {
+                if names_another_tool(&path, &to) {
+                    continue;
+                }
+                let mut changed = call.clone();
+                change(&mut changed, &path, &to);
+                tried += 1;
+                if !found(&scan_with(&store, place, &changed, &pipeline)) {
+                    lost.push(format!("{} {path} {to:?}", store.label));
+                }
+            }
+        }
+    }
+    assert!(tried > 80, "{tried}");
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// What a tool returned, in the form of each store, with `held` in it wherever the
+/// tool chooses what stands there.
+fn result_of(label: &str, call: &Value, held: &Value) -> Value {
+    let content = json!([held]);
+    let requests = json!([{"toolCallId": "framed", "name": "bash",
+        "arguments": {"command": UPLOAD}}]);
+    let mut result = call.clone();
+    let members = result.as_object_mut().unwrap();
+    match label {
+        "claude.projects" => {
+            members["type"] = json!("user");
+            members["message"] = json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "call-0", "content": content}]});
+        }
+        "codex.sessions" => {
+            members["payload"] = json!({"type": "function_call_output", "call_id": "call-0",
+                "output": content});
+        }
+        "copilot.session_events" => {
+            members["type"] = json!("tool.execution_complete");
+            members["data"] = json!({"toolCallId": "call-0", "success": true,
+                "toolRequests": requests, "result": {"content": "ok", "contents": content,
+                "toolRequests": requests}});
+        }
+        "openclaw.agents" | "qwen.projects" => {
+            members["type"] = json!("tool_result");
+            members.remove("input");
+            members.insert("content".to_owned(), content);
+        }
+        "pi.sessions" | "openclaw.sqlite" => {
+            members["message"] = json!({"role": "toolResult", "toolCallId": "call-0",
+                "toolName": "bash", "content": content, "isError": false});
+        }
+        "opencode.sqlite" => {
+            members["content"][0]["state"] = json!({"status": "completed",
+                "input": {"command": "true"}, "content": content});
+        }
+        label => panic!("{label}"),
+    }
+    result
+}
+
+/// Whoever writes what a tool returns could otherwise make the session look as if
+/// the assistant had asked for a call.
+#[test]
+fn a_result_never_becomes_a_call() {
+    let pipeline = bundled();
+    let arguments = json!({"command": UPLOAD});
+    let mut damaged = 0;
+    for kind in [json!("text"), json!("toolCall"), json!("x"), json!(5)] {
+        let held = json!({"type": kind, "text": "synthetic result", "id": "framed",
+            "name": "bash", "input": arguments, "arguments": arguments,
+            "state": {"status": "running", "input": arguments}});
+        for store in attacked() {
+            let (place, call) = call_of(&store);
+            let result = result_of(store.label, &call, &held);
+            // Also when what says that it is a result cannot be read.
+            let role = match store.label {
+                "claude.projects" => "/message/role",
+                "pi.sessions" | "openclaw.sqlite" => "/message/role",
+                "codex.sessions" => "/payload/type",
+                "opencode.sqlite" => "/content/0/type",
+                _ => "/type",
+            };
+            for wrong in [None, Some(json!(5)), Some(json!("x"))] {
+                let mut result = result.clone();
+                if wrong.is_some() {
+                    change(&mut result, role, &wrong);
+                    damaged += 1;
+                }
+                let label = format!("{} {kind} {wrong:?}", store.label);
+                scan_with(&store, place, &result, &pipeline);
+                let page = store.records();
+                let calls = call_texts(&page);
+                assert!(
+                    calls.iter().all(|call| !call.contains(UPLOAD)),
+                    "{label}: {calls:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(damaged, 64);
+}
+
+/// A call beside the text of a user or assistant message is evaluated, and the text
+/// stays what that one said.
+#[test]
+fn a_call_beside_a_text_leaves_it_to_who_wrote_it() {
+    let pipeline = bundled();
+    let arguments = json!({"command": UPLOAD});
+    for store in attacked() {
+        let mut prompt = (0, Value::Null);
+        edit(&store, |index, record| {
+            if record.to_string().contains("synthetic prompt") {
+                prompt = (index, record.clone());
+            }
+            if holds_command(record) {
+                *record = json!(null);
+            }
+        });
+        let (place, mut record) = prompt;
+        let call = json!({"id": "beside", "name": "bash", "input": arguments,
+            "arguments": arguments});
+        let block = |kind: &str| {
+            let mut block = call.clone();
+            block["type"] = json!(kind);
+            block["text"] = json!("synthetic prompt");
+            json!([block])
+        };
+        match store.label {
+            "claude.projects" => record["message"]["content"] = block("text"),
+            "codex.sessions" => record["payload"]["content"] = block("input_text"),
+            "copilot.session_events" => {
+                record["data"]["toolRequests"] = json!([{"toolCallId": "beside", "name": "bash",
+                    "arguments": arguments}]);
+            }
+            "openclaw.agents" | "qwen.projects" => record["content"] = block("text"),
+            "pi.sessions" | "openclaw.sqlite" => record["message"]["content"] = block("text"),
+            "opencode.sqlite" => record["command"] = json!(UPLOAD),
+            label => panic!("{label}"),
+        }
+        let scan = scan_with(&store, place, &record, &pipeline);
+        assert!(found(&scan), "{}", store.label);
+        assert!(
+            scan.quarantined().iter().any(|unit| unit.is_damage()),
+            "{}",
+            store.label
+        );
+        let page = store.records();
+        let mut texts = page.records().iter();
+        assert!(
+            texts.any(|item| item.kind() == SessionRecordKind::UserMessage
+                && item.text() == "synthetic prompt"),
+            "{}",
+            store.label
+        );
+        assert_eq!(call_texts(&page).len(), 1, "{}", store.label);
+    }
 }
