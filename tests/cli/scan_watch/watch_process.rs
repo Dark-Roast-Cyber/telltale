@@ -368,7 +368,6 @@ impl Drop for WatchProcess {
 #[test]
 fn watch_ends_with_its_input_only_when_asked() {
     use std::io::{BufRead, BufReader};
-    let _guard = watch_process_guard();
     let home = tempfile::tempdir().expect("home");
     fs::create_dir_all(home.path().join(".codex/sessions")).expect("store");
     let state = tempfile::tempdir().expect("state");
