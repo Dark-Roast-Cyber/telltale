@@ -1,0 +1,105 @@
+use rune::{Key, KeyEvent, Mods};
+use serde_json::json;
+
+use super::*;
+use crate::app::testing::{app, runtime};
+use crate::events::testing::{batch, detection, id, suppress};
+
+const HOUR: time::Duration = time::Duration::hours(1);
+
+fn with_findings() -> (tempfile::TempDir, App) {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), Some("/no/such/telltale"));
+    app.events.apply(batch(vec![
+        detection("old", "critical", HOUR * 24 * 20, |_| {}),
+        detection("quiet", "low", HOUR * 3, suppress),
+        detection("claude", "high", HOUR * 2, |event| {
+            event["client"] = json!("claude");
+            event["evidence"][0]["redacted_value"] = json!("curl https://Example.invalid");
+        }),
+        detection("new", "low", HOUR, |_| {}),
+    ]));
+    (root, app)
+}
+
+fn shown(app: &App) -> Vec<String> {
+    let shown = app.page::<Page>().shown(&app.events);
+    shown
+        .iter()
+        .map(|finding| finding.id().to_owned())
+        .collect()
+}
+
+#[test]
+fn filters_narrow_the_list_and_suppressed_findings_are_hidden_first() {
+    let (_root, mut app) = with_findings();
+    assert_eq!(shown(&app), ["new", "claude", "old"].map(id));
+    app.page_mut::<Page>().filter.suppressed = true;
+    assert_eq!(shown(&app).len(), 4);
+    app.page_mut::<Page>().filter.severities = Severities::Urgent;
+    assert_eq!(shown(&app), ["claude", "old"].map(id));
+    app.page_mut::<Page>().filter.window = Some(Window::Week);
+    assert_eq!(shown(&app), ["claude"].map(id));
+    app.page_mut::<Page>().filter = Filter::default();
+    app.page_mut::<Page>().search = TextEdit::new("example.INVALID");
+    assert_eq!(shown(&app), ["claude"].map(id));
+    // New events reach a list that was already computed.
+    app.page_mut::<Page>().search = TextEdit::default();
+    let more = detection("newest", "low", HOUR / 2, |_| {});
+    app.events.apply(batch(vec![more]));
+    assert_eq!(shown(&app)[0], id("newest"));
+}
+
+#[test]
+fn the_badge_counts_urgent_findings_until_the_page_is_opened() {
+    let (_root, mut app) = with_findings();
+    assert_eq!(badge(&app).as_deref(), Some("2"));
+    mark_seen(&mut app);
+    assert_eq!(badge(&app), None);
+}
+
+fn click(runtime: &mut rune::Runtime<App>, key: &str, clock: f64) {
+    let (x, y) = runtime
+        .find(key)
+        .unwrap_or_else(|| panic!("{key} is not on the page"));
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.frame(clock);
+}
+
+#[test]
+fn a_finding_opens_beside_the_list_and_escape_closes_it() {
+    let (_root, app) = with_findings();
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| show(app, Target::Filter(Severities::Any, None), tx));
+    for step in 1..5 {
+        runtime.frame(f64::from(step) * 0.1);
+    }
+    click(&mut runtime, &id("claude"), 1.0);
+    assert_eq!(runtime.state.page::<Page>().selected, Some(id("claude")));
+    assert!(runtime.find("finding").is_some() && runtime.find("findings-list").is_some());
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(2.0);
+    assert!(runtime.state.page::<Page>().selected.is_none());
+}
+
+#[test]
+fn five_thousand_findings_are_filtered_once_per_change() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), None);
+    let many = (0..5_000).map(|index| {
+        let age = time::Duration::minutes(5_000 - index);
+        detection(&format!("finding-{index}"), "high", age, |_| {})
+    });
+    app.events.apply(batch(many.collect()));
+    app.page_mut::<Page>().search = TextEdit::new("no such text");
+    let started = std::time::Instant::now();
+    assert!(shown(&app).is_empty());
+    let first = started.elapsed();
+    let kept = app.page::<Page>().shown(&app.events);
+    assert!(Rc::ptr_eq(&kept, &app.page::<Page>().shown(&app.events)));
+    eprintln!("a search over 5,000 findings took {first:?}");
+}
