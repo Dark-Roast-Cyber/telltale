@@ -37,6 +37,7 @@ use telltale_core::hooks::harnesses::codex_cli;
 use telltale_core::hooks::identity;
 use telltale_core::hooks::runtime::{Context, Event, Runtime};
 
+pub(super) mod catalog;
 mod grants;
 mod status;
 #[cfg(unix)]
@@ -80,7 +81,7 @@ const COMMON_USAGE: &str = "  telltale hooks codex-cli execpolicy             pr
   telltale hooks revoke GRANT                     remove a project or user grant
   telltale hooks version                          print the version, Git hash and build revision
 
-hook, serve, check, allow, grants and revoke accept --config-dir DIR (repeatable): read these Telltale
+hook, serve, status, check, allow, grants and revoke accept --config-dir DIR (repeatable): read these Telltale
 config roots instead of the default ones (/etc/telltale, on Windows %ProgramData%\\telltale,
 then $XDG_CONFIG_HOME/telltale or ~/.config/telltale). Settings are the hooks: section of settings.d/*.yaml; rule
 content is the same rules.d, rule-packages.d, overrides.d and policies.d as scan.
