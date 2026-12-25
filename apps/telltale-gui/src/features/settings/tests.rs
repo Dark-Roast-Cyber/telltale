@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use rune::Runtime;
 use serde_json::json;
 
-use super::data::{SettingsFile, Shown, join, outbox_path, plain};
+use super::data::{SettingsFile, Shown, join, outbox_path};
 use super::*;
 #[cfg(unix)]
 use crate::app::testing::{app, runtime};
@@ -181,26 +181,6 @@ fn a_search_finds_labels_and_keys() {
     );
     assert!(find(&["no such setting"]).is_empty());
     assert_eq!(find(&[]).len(), settings.len());
-}
-
-#[test]
-fn messages_do_not_name_the_staged_file() {
-    assert_eq!(
-        plain(&format!(
-            "invalid risk thresholds: low=99 (settings file {MANAGED}) is above medium=50 (default)"
-        )),
-        "Invalid risk thresholds: low=99 is above medium=50 (default)"
-    );
-    assert_eq!(
-        plain(
-            "invalid settings file <path>: log_rotation.keep: expected usize at line 2 column 22"
-        ),
-        "log_rotation.keep: expected usize"
-    );
-    assert_eq!(
-        plain("config: invalid config: hooks.thresholds.action_ask exceeds action_deny"),
-        "hooks.thresholds.action_ask exceeds action_deny"
-    );
 }
 
 #[test]

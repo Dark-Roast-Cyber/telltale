@@ -14,6 +14,7 @@ use serde_yaml::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::settings::catalog::{self, Known};
 use super::{FEATURES, Feature, Group, Pages};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
@@ -46,8 +47,6 @@ const ON_UNEVALUABLE: &str = "hooks.on_unevaluable";
 const SELF_PROTECTION: &str = "hooks.self_protection_rules";
 const TAMPER_PREVENTION: &str = "hooks.tamper_prevention.enabled";
 const GRANTS: &str = "hooks.grants.enabled";
-
-const FAILURE: [(&str, &str); 3] = [("allow", "Allow"), ("ask", "Ask"), ("deny", "Deny")];
 
 /// `telltale config show`: each setting's value, by key.
 #[derive(Debug, Default, Deserialize)]
@@ -103,7 +102,11 @@ impl Page {
     }
 
     fn name(&self, harness: &str) -> String {
-        inert_line(self.known(harness).map_or(harness, |name| &name.name))
+        match harness::guide(harness) {
+            // The same name as on every other page.
+            Some(guide) => harness::agent_name(guide.client.as_str()),
+            None => inert_line(self.known(harness).map_or(harness, |name| &name.name)),
+        }
     }
 }
 
@@ -140,7 +143,7 @@ fn load_status(app: &mut App) {
         // The status names a class of error; the check says which file.
         app.run(["hooks", "check"], |app, output, _| {
             let problem = output.and_then(Output::text).err();
-            app.page_mut::<Page>().problem = problem.map(|reason| plain_reason(&reason));
+            app.page_mut::<Page>().problem = problem.map(|reason| ui::plain(&reason));
         });
     });
 }
@@ -158,7 +161,7 @@ fn load_settings(app: &mut App) {
             && page.settings.error.is_none()
             && page.value(saved.key) != Some(&saved.value)
         {
-            app.fail("Another settings file decides this. See Files.", tx);
+            app.fail("Another settings file decides this. See Config files.", tx);
         }
     });
 }
@@ -192,7 +195,7 @@ fn set(app: &mut App, key: &'static str, value: Value) {
             }
             Err(error) => {
                 app.page_mut::<Page>().saving = None;
-                app.fail(plain_reason(&error), tx);
+                app.fail(ui::plain(&error), tx);
             }
         },
     );
@@ -226,7 +229,7 @@ fn check(app: &mut App, _: &mut Tx) {
         app.page_mut::<Page>().checking = false;
         match output.and_then(Output::text) {
             Ok(report) => app.notify(check_result(&report), tx),
-            Err(reason) => app.fail(plain_reason(&reason), tx),
+            Err(reason) => app.fail(ui::plain(&reason), tx),
         }
         load_status(app);
     });
@@ -235,19 +238,10 @@ fn check(app: &mut App, _: &mut Tx) {
 fn check_result(report: &str) -> &'static str {
     let enforcing = report.lines().any(|line| line.starts_with("mode: enforce"));
     if enforcing {
-        "Hooks are ready. Risky calls are stopped."
+        "Configuration valid. Risky calls are stopped."
     } else {
-        "Hooks are ready. Calls are recorded, not stopped."
+        "Configuration valid. Calls are recorded, not stopped."
     }
-}
-
-/// An error of `telltale hooks` without the words that repeat where it is from.
-fn plain_reason(reason: &str) -> String {
-    let mut reason = reason;
-    for prefix in ["telltale hooks: ", "config: ", "invalid config: "] {
-        reason = reason.strip_prefix(prefix).unwrap_or(reason);
-    }
-    inert_line(reason)
 }
 
 fn is_offered(app: &App, id: &str) -> bool {
@@ -286,7 +280,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             None => ui::loading(k),
         };
     };
-    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::GAP + 8.0);
     if !status.configuration.valid {
         content = content.child(invalid(app, k));
     }
@@ -300,7 +294,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .map(|harness| harness_row(page, harness, k)),
     ));
     if page.settings.value.is_some() {
-        content = content.child(behaviour(page, k, layer));
+        content = content.child(behavior(page, k, layer));
     }
     if let Some(grants) = grants::section(app, k) {
         content = content.child(grants);
@@ -312,17 +306,11 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 fn invalid(app: &App, k: &Kit) -> El {
     let reason = app.page::<Page>().problem.clone();
     let mut callout = Callout::danger()
-        .title("The configuration does not load")
+        .title(ui::CONFIG_PROBLEM)
         .description(reason.unwrap_or_else(|| "Looking for the reason…".into()))
         .wrap_anywhere();
     if is_offered(app, "files") {
-        callout = callout.action(
-            Button::new("Open files")
-                .variant(ButtonVariant::Neutral)
-                .on_press(|app: &mut App, tx: &mut Tx| app.open("files", tx))
-                .build(k)
-                .key("hooks-files"),
-        );
+        callout = callout.action(ui::open_files(k, "hooks-files"));
     }
     callout.build(k)
 }
@@ -447,142 +435,90 @@ fn harness_row(page: &Page, harness: &Harness, k: &Kit) -> El {
     ui::setting(k, &name, &about, control)
 }
 
-fn behaviour(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
+fn behavior(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
     let (protected, locked, granting) = (
         page.is_on(SELF_PROTECTION),
         page.is_on(TAMPER_PREVENTION),
         page.is_on(GRANTS),
     );
-    let ask = choice(
-        page,
-        k,
-        layer,
-        ("Ask through", ASK, &page.ask, |page| &mut page.ask),
-        &[("human", "The agent's prompt"), ("model", "The model")],
-    );
-    let on_error = choice(
-        page,
-        k,
-        layer,
-        ("Hook fails", ON_ERROR, &page.on_error, |page| {
+    let needed = "Turn off tamper prevention and grants first";
+    let rows = [
+        choice(page, k, layer, ASK, &page.ask, |page| &mut page.ask),
+        choice(page, k, layer, ON_ERROR, &page.on_error, |page| {
             &mut page.on_error
         }),
-        &FAILURE,
-    );
-    let on_unevaluable = choice(
-        page,
-        k,
-        layer,
-        (
-            "Unreadable call",
+        choice(
+            page,
+            k,
+            layer,
             ON_UNEVALUABLE,
             &page.on_unevaluable,
             |page| &mut page.on_unevaluable,
         ),
-        &FAILURE,
-    );
-    let needed = "Turn off tamper prevention and grants first";
-    ui::section(
-        k,
-        "Behavior",
-        [
-            ui::setting(k, "Ask through", "Who asks you about a call", ask),
-            ui::setting(
-                k,
-                "Hook fails",
-                "When Telltale itself has an error",
-                on_error,
-            ),
-            ui::setting(
-                k,
-                "Unreadable call",
-                "Too large or damaged to check",
-                on_unevaluable,
-            ),
-            ui::setting(
-                k,
-                "Self protection",
-                "Notice changes to hooks and to Telltale's own files",
-                switch(
-                    page,
-                    k,
-                    "Self protection",
-                    SELF_PROTECTION,
-                    (protected && (locked || granting)).then_some(needed),
-                ),
-            ),
-            ui::setting(
-                k,
-                "Tamper prevention",
-                "Policies and overrides cannot weaken self protection",
-                switch(
-                    page,
-                    k,
-                    "Tamper prevention",
-                    TAMPER_PREVENTION,
-                    (!protected && !locked).then_some("Needs self protection"),
-                ),
-            ),
-            ui::setting(
-                k,
-                "Grants",
-                "You can allow a stopped call from the agent",
-                switch(
-                    page,
-                    k,
-                    "Grants",
-                    GRANTS,
-                    (!protected && !granting).then_some("Needs self protection"),
-                ),
-            ),
-        ],
-    )
+        switch(
+            page,
+            k,
+            SELF_PROTECTION,
+            (protected && (locked || granting)).then_some(needed),
+        ),
+        switch(
+            page,
+            k,
+            TAMPER_PREVENTION,
+            (!protected && !locked).then_some("Needs self protection"),
+        ),
+        switch(
+            page,
+            k,
+            GRANTS,
+            (!protected && !granting).then_some("Needs self protection"),
+        ),
+    ];
+    ui::section(k, "Behavior", rows)
 }
 
-type Choice<'a> = (
-    &'static str,
-    &'static str,
-    &'a SelectState,
-    fn(&mut Page) -> &mut SelectState,
-);
+/// The words the settings page has for a setting.
+fn known(key: &str) -> &'static Known {
+    catalog::known(key).expect("the settings page knows every hook setting shown here")
+}
 
+/// A row for a setting with a few fixed values.
 fn choice(
     page: &Page,
     k: &Kit,
     layer: &mut Vec<El>,
-    (label, key, state, access): Choice<'_>,
-    options: &[(&str, &str)],
+    key: &'static str,
+    state: &SelectState,
+    access: fn(&mut Page) -> &mut SelectState,
 ) -> El {
-    let options = options
+    let known = known(key);
+    let options = known
+        .choices
         .iter()
         .map(|(value, label)| SelectOption::new(*value, *label));
-    Select::options(key, options)
-        .label(label)
+    let select = Select::options(key, options)
+        .label(known.label)
         .current(page.value(key).and_then(Value::as_str))
         .disabled(page.saving.is_some())
         .open_state(state, move |app: &mut App| access(app.page_mut::<Page>()))
         .on_choose(move |app: &mut App, value, _| set(app, key, value.into()))
-        .build(k, layer)
+        .build(k, layer);
+    ui::setting(k, known.label, known.help, select)
 }
 
-/// A switch for a yes-or-no setting; `locked` says why it cannot change now.
-fn switch(
-    page: &Page,
-    k: &Kit,
-    label: &str,
-    key: &'static str,
-    locked: Option<&'static str>,
-) -> El {
-    let on = page.is_on(key);
-    let mut switch = Switch::new(on).key(key).label(label).hide_label();
+/// A row for a yes-or-no setting; `locked` says why it cannot change now.
+fn switch(page: &Page, k: &Kit, key: &'static str, locked: Option<&'static str>) -> El {
+    let (known, on) = (known(key), page.is_on(key));
+    let mut switch = Switch::new(on).key(key).label(known.label).hide_label();
     if locked.is_none() && page.saving.is_none() {
         switch = switch.on_toggle(move |app: &mut App| set(app, key, (!on).into()));
     }
     let switch = switch.build(k);
-    match locked {
+    let switch = match locked {
         Some(reason) => switch.help(reason),
         None => switch,
-    }
+    };
+    ui::setting(k, known.label, known.help, switch)
 }
 
 #[cfg(test)]

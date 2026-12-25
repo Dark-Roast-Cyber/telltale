@@ -301,11 +301,11 @@ impl App {
         let fresh = self.events.apply(batch);
         let worst = fresh
             .iter()
-            .filter(|finding| finding.severity >= events::Severity::High)
+            .filter(|finding| finding.is_urgent())
             .max_by_key(|finding| finding.severity)
             .map(Arc::clone);
         if let Some(finding) = worst {
-            let title = finding.rule_ids.first().map_or("Finding", String::as_str);
+            let title = finding.title(self.events.rules());
             self.notify(format!("{}: {title}", finding.severity.label()), tx);
         }
     }
@@ -357,7 +357,7 @@ impl App {
                 app.scanning = false;
                 match output.and_then(Output::text) {
                     Ok(_) => app.notify("Scan finished.", tx),
-                    Err(error) => app.fail(error, tx),
+                    Err(error) => app.fail(ui::plain(&error), tx),
                 }
             },
         );
@@ -504,7 +504,8 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
         .child(
             text("Live monitoring")
                 .font(k.ty.ui_medium)
-                .color(k.c.text_base),
+                .color(k.c.text_base)
+                .wrap(),
         )
         .child(text(status).font(k.ty.small).color(ink).truncate());
     let caption = match &app.monitor.state {
@@ -557,6 +558,8 @@ impl App {
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
+    // Enter presses what has the focus, as Space does.
+    cx.press_on_return();
     let dark = match saved_scheme(&app.prefs) {
         ColorScheme::Light => false,
         ColorScheme::Dark => true,
@@ -822,6 +825,23 @@ pub mod testing {
         settle(&mut runtime, watching);
         let starts = std::fs::read_to_string(root.path().join("starts")).unwrap();
         assert_eq!(starts, "start\nstart\n");
+    }
+
+    #[test]
+    fn only_a_finding_that_counts_is_announced() {
+        use crate::events::testing::{batch, detection, suppress};
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), None);
+        let tx = &mut Tx::default();
+        app.receive(batch(vec![]), tx);
+        let hour = time::Duration::hours(1);
+        app.receive(
+            batch(vec![detection("one", "critical", hour, suppress)]),
+            tx,
+        );
+        assert!(app.notice.is_none());
+        app.receive(batch(vec![detection("two", "critical", hour, |_| {})]), tx);
+        assert!(app.notice.is_some());
     }
 
     #[test]

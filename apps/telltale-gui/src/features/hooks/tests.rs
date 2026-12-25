@@ -118,11 +118,3 @@ fn set_up_passes_the_absolute_program_to_settings() {
         std::fs::read_to_string(&log).unwrap().contains(&expected)
     });
 }
-
-#[test]
-fn an_error_is_told_without_where_it_came_from() {
-    assert_eq!(
-        plain_reason("config: invalid config: hooks.grants.enabled needs more"),
-        "hooks.grants.enabled needs more"
-    );
-}

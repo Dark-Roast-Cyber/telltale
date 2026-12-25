@@ -11,6 +11,7 @@ use super::{Filter, Page, Severities};
 use crate::app::App;
 use crate::cli::{Cancel, Catalog, Output};
 use crate::events::{Severity, inert};
+use crate::harness::agent_name;
 use crate::jobs::Load;
 use crate::ui;
 
@@ -160,7 +161,12 @@ pub(super) fn footer(buttons: impl IntoIterator<Item = El>) -> El {
 /// What an export holds, in words: "High and critical, codex, 7 days".
 fn scope(filter: &Filter) -> String {
     let mut parts = vec![filter.severities.label().to_owned()];
-    parts.push(filter.client.clone().unwrap_or_else(|| "any agent".into()));
+    parts.push(
+        filter
+            .client
+            .as_deref()
+            .map_or_else(|| "any agent".into(), agent_name),
+    );
     parts.push(
         filter
             .window

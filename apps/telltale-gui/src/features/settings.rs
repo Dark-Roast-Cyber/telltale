@@ -17,7 +17,7 @@ use crate::cli::Output;
 use crate::jobs::Load;
 use crate::ui::icons;
 
-mod catalog;
+pub(super) mod catalog;
 mod data;
 mod view;
 

@@ -19,6 +19,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::app::App;
 use crate::cli::{Cancel, Output};
+use crate::harness::agent_name;
 use crate::jobs::{Load, UiSender};
 
 /// Most findings kept in memory; older ones stay in the journal.
@@ -174,14 +175,14 @@ impl Finding {
         }
     }
 
-    /// The line under a title: "Critical · codex · shell".
+    /// The line under a title: "Critical · Codex CLI · shell".
     pub fn about(&self) -> String {
         let standing = if self.suppressed {
             "Suppressed"
         } else {
             self.severity.label()
         };
-        let client = inert_line(&self.record.common().client);
+        let client = agent_name(&self.record.common().client);
         match self.tool() {
             Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", inert_line(tool)),
             None => format!("{standing} \u{b7} {client}"),
@@ -353,6 +354,13 @@ impl Events {
     /// Newest first.
     pub fn findings(&self) -> impl ExactSizeIterator<Item = &Arc<Finding>> {
         self.findings.iter()
+    }
+
+    /// History has been read, and the first answer about rule titles is in, so
+    /// ids do not turn into titles before the user's eyes.
+    pub fn is_shown_whole(&self) -> bool {
+        let titles = &self.rules;
+        self.ready && !(titles.is_loading() && titles.value.is_none() && titles.error.is_none())
     }
 
     pub fn rules(&self) -> &Rules {

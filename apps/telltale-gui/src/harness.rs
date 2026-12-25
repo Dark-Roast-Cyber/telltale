@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use telltale_discover::catalog::catalog;
 use telltale_schema::clients::ClientId;
+
+use crate::events::inert_line;
 
 use crate::cli;
 
@@ -128,6 +131,15 @@ impl Harness {
         }
         scopes
     }
+}
+
+/// What people call the agent behind a client id: the name `telltale discover`
+/// gives it, or the id when it has none.
+pub fn agent_name(client: &str) -> String {
+    catalog()
+        .iter()
+        .find(|known| known.id == client)
+        .map_or_else(|| inert_line(client), |known| known.display_name.to_owned())
 }
 
 fn capitalized(text: String) -> String {

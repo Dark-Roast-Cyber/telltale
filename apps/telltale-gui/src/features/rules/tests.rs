@@ -1,4 +1,4 @@
-use rune::Runtime;
+use rune::{Key, Runtime};
 
 use super::data::tests::sample;
 use super::*;
@@ -44,6 +44,26 @@ fn a_switch_shows_its_new_state_at_once_and_goes_back_when_saving_fails() {
     assert!(is_on(&runtime.state, "a.read"));
     testing::settle(&mut runtime, is_idle);
     assert!(!is_on(&runtime.state, "a.read"));
+}
+
+#[test]
+fn arrow_keys_go_from_rule_to_rule() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = page(root.path());
+    let press = |runtime: &mut Runtime<App>, key: Key| {
+        runtime.key(key.into());
+        runtime.frame(0.5);
+    };
+    let shown: Vec<_> = {
+        let page = runtime.state.page::<Page>();
+        let rules = page.rules.value.as_ref().unwrap().rules.iter();
+        rules.map(|rule| rule.entry.id.clone()).collect()
+    };
+    runtime.click(&view::row_key(&shown[0]));
+    press(&mut runtime, Key::Down);
+    press(&mut runtime, Key::Enter);
+    let page = runtime.state.page::<Page>();
+    assert_eq!(page.selected.as_ref(), Some(&shown[1]));
 }
 
 #[test]
@@ -96,7 +116,7 @@ fn opening_a_rule_from_another_page_clears_a_filter_that_hides_it() {
         show(app, "a.read", tx);
     });
     runtime.frame(0.2);
-    assert!(runtime.find("rule-details").is_some());
+    assert!(runtime.find("rule").is_some());
     assert!(runtime.find("rule-a.read").is_some());
 }
 

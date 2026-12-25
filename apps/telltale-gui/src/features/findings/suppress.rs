@@ -18,6 +18,7 @@ use crate::cli::Cli;
 use crate::config::{self, MANAGED, Rejection};
 use crate::environment::Environment;
 use crate::events::inert_line;
+use crate::harness::agent_name;
 use crate::ui;
 
 const FOLDER: &str = "allowlists.d";
@@ -126,7 +127,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
                 )
                 .item(
                     RadioItem::new(
-                        format!("In every {} session", inert_line(&draft.client)),
+                        format!("In every {} session", agent_name(&draft.client)),
                         !draft.session_only,
                     )
                     .key("suppress-everywhere")

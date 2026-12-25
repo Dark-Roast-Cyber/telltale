@@ -5,10 +5,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
-use rune_kit::shell::SplitPane;
 use rune_kit::{
-    Button, ButtonVariant, Collapsible, IconButton, IconButtonVariant, Kit, Link, ListRow, Menu,
-    MenuItem, NumberField, ScrollBar, Select, SelectOption, Switch, TextInput, glyphs,
+    Button, ButtonVariant, Collapsible, Kit, Link, Menu, MenuItem, NumberField, ScrollBar, Select,
+    SelectOption, Switch, TextInput, glyphs,
 };
 
 use super::data::{Rule, Snapshot, Source};
@@ -22,7 +21,6 @@ pub const OFF: &str = "off";
 pub const CHANGED: &str = "changed";
 /// The category filter's id for chains, which have none.
 const CHAIN: &str = "-";
-const ROW: f32 = 52.0;
 const MAX_SCORE: u64 = 100;
 
 pub fn row_key(id: &str) -> String {
@@ -38,12 +36,7 @@ fn category_name(id: &str) -> String {
     if id == CHAIN {
         return "Chain".into();
     }
-    let words = id.replace('_', " ").replace("mcp", "MCP");
-    let mut letters = words.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+    ui::words(id)
 }
 
 pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -62,25 +55,14 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .filter(|rule| page.is_shown(rule))
         .map(|rule| rule.entry.id.clone())
         .collect();
-    let list = list(k, shown);
-    let content = match &page.selected {
-        None => list,
-        Some(id) => SplitPane::horizontal(page.split, list, details(page, id, k))
-            .key("rules-split")
-            .label("Resize details")
-            .min_sizes(320.0, 340.0)
-            .overlay_below(680.0)
-            .overlay_scrim(k.c.scrim)
-            .on_overlay_dismiss(|app: &mut App| super::select(app, None))
-            .on_change(|app: &mut App, split| app.page_mut::<Page>().split = split)
-            .build(k),
-    };
-    col()
-        .key("rules")
-        .w_full()
-        .h_full()
+    let list = col()
         .child(filters(page, snapshot, k, layer))
-        .child(col().w_full().grow(1.0).min_h(0.0).child(content))
+        .child(list(k, shown));
+    let detail = page.selected.as_deref();
+    let detail = detail.map(|id| details(page, id, k, ui::is_wide("rules-body")));
+    ui::split(k, "rules-body", list, detail, |app| {
+        super::select(app, None)
+    })
 }
 
 fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -118,10 +100,10 @@ fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El
         .w_full()
         .flex_wrap()
         .center_y()
-        .px(GAP)
-        .py(12.0)
-        .gap(8.0)
-        .child(col().grow(1.0).min_w(120.0).max_w(360.0).child(search))
+        .px(12.0)
+        .py(8.0)
+        .gap(4.0)
+        .child(col().grow(1.0).min_w(200.0).child(search))
         .child(filter(page, STATE, "Any state", states, k, layer))
         .child(filter(page, SEVERITY, "Any severity", severities, k, layer))
         .child(filter(page, CATEGORY, "Any category", categories, k, layer))
@@ -169,18 +151,21 @@ fn list(k: &Kit, shown: Rc<[String]>) -> El {
     let (ids, kit) = (Rc::clone(&shown), k.clone());
     let rows = col()
         .key("rules-rows")
+        .role("list")
+        .label("Rules")
         .w_full()
+        .focus_group()
         .growth(GrowthSpec::default())
         .virtual_rows(
             shown.len(),
-            ROW,
+            ui::ROW_HEIGHT,
             move |_: &App, index| Cow::Owned(row_key(&ids[index])),
             move |app: &App, index| rule_row(app.page::<Page>(), &shown[index], &kit),
         );
     col()
-        .key("rules-list")
+        .key("rules-scroll")
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0)
         .px(8.0)
         .pb(8.0)
@@ -202,22 +187,17 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
     let dot = rule
         .severity
         .map_or(k.c.border_base, |severity| ui::severity_color(k, severity));
-    let (title, faint) = (rule.title().to_owned(), k.c.text_faint);
+    let ink = if on { k.c.text_base } else { k.c.text_faint };
     let open = id.to_owned();
-    ListRow::new(rule.title())
+    let title = rule.title().to_owned();
+    let switch = rule_switch(page, rule, "rule-switch", k);
+    let label = format!("{title}, {about}");
+    let row = ui::entry(k, dot, title, ink, about, switch);
+    ui::selectable(k, row, page.selected.as_deref() == Some(id))
         .key(row_key(id))
-        .leading(ui::dot(dot))
-        .title_with(move |font, ink| {
-            text(title)
-                .font(font)
-                .color(if on { ink } else { faint })
-                .truncate()
-        })
-        .description(about)
-        .selected(page.selected.as_deref() == Some(id))
-        .trailing(rule_switch(page, rule, "rule-switch", k))
+        .role("listitem")
+        .label(label)
         .on_press(move |app: &mut App| super::select(app, Some(open.clone())))
-        .build(k)
 }
 
 /// The rule's switch, or a locked one that says what decides instead.
@@ -227,27 +207,24 @@ fn rule_switch(page: &Page, rule: &Rule, key: &str, k: &Kit) -> El {
         .key(format!("{key}-{id}"))
         .label(rule.title())
         .hide_label();
-    match &rule.enabled_lock {
+    // Arrow keys go from rule to rule; Tab reaches the switch.
+    let switch = match &rule.enabled_lock {
         Some(reason) => switch.disabled(true).build(k).help(reason.clone()),
         None => switch
             .on_toggle(move |app: &mut App| super::toggle(app, &id))
             .build(k),
-    }
+    };
+    switch.focus_group_item(false)
 }
 
-fn details(page: &Page, id: &str, k: &Kit) -> El {
-    let close = IconButton::new(&glyphs::CLOSE)
-        .variant(IconButtonVariant::Ghost)
-        .help("Close details")
-        .on_press(|app: &mut App| super::select(app, None))
-        .build(k)
-        .key("rule-close");
+fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
+    let close = ui::close_detail(k, wide, |app| super::select(app, None)).key("rule-close");
     let Some(rule) = page.rule(id) else {
         return col()
             .key("rule-details")
-            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
             .h_full()
-            .fill(k.c.page)
             .child(row().w_full().justify_end().padding(8.0).child(close))
             .child(ui::empty(k, "This rule is not loaded", id, None));
     };
@@ -273,7 +250,11 @@ fn details(page: &Page, id: &str, k: &Kit) -> El {
     let mut body = col()
         .w_full()
         .gap(GAP)
-        .child(row().w_full().gap(8.0).child(title).child(close))
+        .child(if wide {
+            row().w_full().gap(8.0).child(title).child(close)
+        } else {
+            row().w_full().gap(8.0).child(close).child(title)
+        })
         .child(controls(page, rule, k))
         .child(ui::field(k, "What it looks for", &entry.explanation));
     if !entry.when_all_categories.is_empty() {
@@ -319,7 +300,16 @@ fn details(page: &Page, id: &str, k: &Kit) -> El {
         let links = links.map(|(index, url)| reference(k, index, url));
         body = body.child(links_field(k, "References", links));
     }
-    ui::page(k, "rule-details", body.child(definition(page, id, k))).fill(k.c.page)
+    // A new rule starts at its top.
+    let body = body.max_w(ui::READABLE).child(definition(page, id, k));
+    col()
+        .key("rule")
+        .role("region")
+        .label("Rule")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(ui::pane(k, &format!("rule-details-{id}"), body))
 }
 
 fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
@@ -336,7 +326,7 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
         .integer()
         .allow_empty(false)
         .stepper(true)
-        .width(Some(112.0))
+        .width(Some(k.text_size(112.0)))
         .disabled(rule.score_lock.is_some())
         .on_edit(|app: &mut App| &mut app.page_mut::<Page>().score)
         .on_commit(move |app: &mut App, value| {
@@ -349,7 +339,7 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
     let about = match &rule.score_lock {
         Some(reason) => reason.clone(),
         None if setting.score != rule.base.score => format!("Default {}", rule.base.score),
-        None => "Added to a session’s risk".into(),
+        None => "Added to a session's risk".into(),
     };
     let mut rows = vec![
         ui::setting(k, "Report this", state, switch),

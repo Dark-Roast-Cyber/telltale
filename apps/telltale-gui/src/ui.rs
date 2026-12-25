@@ -2,11 +2,15 @@
 //! stay alike.
 
 use rune::{Color, El, ScrollSpec, Tx, col, el, hex, row, text};
-use rune_kit::{Button, ButtonVariant, CopyButton, Kit, PaletteSeed, ScrollBar, Spinner};
+use rune_kit::{
+    Button, ButtonVariant, CopyButton, IconButton, IconButtonVariant, Kit, PaletteSeed, ScrollBar,
+    Spinner, glyphs,
+};
 use time::OffsetDateTime;
 
 use crate::app::App;
-use crate::events::{Finding, Rules, Severity};
+use crate::config::MANAGED;
+use crate::events::{Finding, Rules, Severity, inert_line};
 
 /// Space around and between page content.
 pub const GAP: f32 = 16.0;
@@ -31,13 +35,31 @@ pub fn kit(dark: bool) -> Kit {
     // The seed derives the knob from the text colour, which is black on white.
     kit.c.knob = kit.c.white;
     kit.c.knob_on = kit.c.white;
+    // The derived one is too close to the background to read at small sizes.
+    kit.c.text_faint = kit
+        .c
+        .text_faint
+        .mix(kit.c.text_base, if dark { 0.12 } else { 0.5 });
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
     kit
 }
 
-/// A scrolling page body. `key` names the scroll position.
+/// A scrolling page: one centered column. `key` names the scroll position.
 pub fn page(k: &Kit, key: &str, content: El) -> El {
+    pane(k, key, column(content))
+}
+
+/// `content` in the middle, no wider than is good to read.
+pub fn column(content: El) -> El {
+    col()
+        .w_full()
+        .items_center()
+        .child(content.w_full().max_w(READABLE))
+}
+
+/// A scrolling pane beside a list. `key` names the scroll position.
+pub fn pane(k: &Kit, key: &str, content: El) -> El {
     col()
         .key(key.to_owned())
         .w_full()
@@ -138,7 +160,85 @@ pub fn failed(k: &Kit, reason: &str) -> El {
         .on_press(|app: &mut App, tx: &mut Tx| app.refresh(tx))
         .build(k)
         .key("retry");
-    empty(k, "This could not be loaded", reason, Some(retry))
+    if !is_about_config(reason) {
+        return empty(k, "This could not be loaded", &plain(reason), Some(retry));
+    }
+    let actions = row()
+        .gap(8.0)
+        .child(open_files(k, "failed-files"))
+        .child(retry);
+    empty(k, CONFIG_PROBLEM, &plain(reason), Some(actions))
+}
+
+/// What every page calls a configuration Telltale refuses.
+pub const CONFIG_PROBLEM: &str = "The configuration does not load";
+
+fn is_about_config(reason: &str) -> bool {
+    ["invalid ", "config: ", "unknown field "]
+        .iter()
+        .any(|start| reason.starts_with(start))
+}
+
+/// Leads to the page where any configuration can be mended.
+pub fn open_files(k: &Kit, key: &str) -> El {
+    Button::new("Open config files")
+        .variant(ButtonVariant::Neutral)
+        .on_press(|app: &mut App, tx: &mut Tx| app.open("files", tx))
+        .build(k)
+        .key(key.to_owned())
+}
+
+/// Telltale's own message as a sentence, without what only says where it came
+/// from.
+pub fn plain(error: &str) -> String {
+    let error = error.rsplit("caused by: ").next().unwrap_or(error).trim();
+    let staged = format!(" (settings file {MANAGED})");
+    // Without the file's name, the line says nothing.
+    let nameless = error.contains("<path>") || error.contains(&staged);
+    let mut text = error
+        .replace(&staged, "")
+        .replace(" '<path>'", "")
+        .replace(" 'deployment:<path>:0'", "")
+        .replace(" <path>", "");
+    for prefix in [
+        "telltale hooks: ",
+        "config: ",
+        "invalid config: ",
+        "invalid settings file: ",
+    ] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.to_owned();
+        }
+    }
+    if nameless
+        && let Some((message, place)) = text.rsplit_once(" at line ")
+        && place
+            .chars()
+            .all(|c| c.is_ascii_digit() || " column".contains(c))
+    {
+        text = message.to_owned();
+    }
+    let text = inert_line(&text);
+    // A setting's key keeps its spelling.
+    let first_word = text.split_whitespace().next().unwrap_or_default();
+    if first_word.contains(['.', '_']) {
+        return text;
+    }
+    capitalized(&text)
+}
+
+pub fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+/// A name from Telltale's data as words: "tool_result" as "Tool result".
+pub fn words(name: &str) -> String {
+    let name = inert_line(name).replace(['_', '.'], " ");
+    capitalized(&name.replace("mcp", "MCP"))
 }
 
 fn centered(content: El) -> El {
@@ -180,36 +280,93 @@ pub fn dot(color: Color) -> El {
     el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
 }
 
-/// What a finding looks like in any list. The caller adds the key, the role
-/// and the press.
-pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
-    let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
+/// Two lines after a dot, and something at the end: a row of any list. The
+/// caller adds the key and the press.
+pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: String, end: El) -> El {
+    let title = text(title).font(k.ty.ui_medium).color(ink).truncate();
+    let about = text(about)
+        .font(k.ty.small)
+        .color(k.c.text_faint)
+        .truncate();
+    let words = col().grow(1.0).min_w(0.0).gap(2.0);
     row()
-        .label(format!("{title}, {about}, {when}"))
         .w_full()
         .py(8.0)
         .gap(10.0)
         .center_y()
-        .child(dot(severity_color(k, finding.severity)))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(title)
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base)
-                        .truncate(),
-                )
-                .child(
-                    text(about)
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .truncate(),
-                ),
-        )
-        .child(text(when).font(k.ty.small).color(k.c.text_faint))
+        .child(dot(mark))
+        .child(words.child(title).child(about))
+        .child(end)
+}
+
+/// The height of a [`selectable`] row.
+pub const ROW_HEIGHT: f32 = 52.0;
+
+/// An [`entry`] that opens beside its list, reached with the arrow keys.
+pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
+    entry
+        .focusable(true)
+        .focus_selected(selected)
+        .min_h(ROW_HEIGHT)
+        .px(10.0)
+        .radius(k.radius.md)
+        .fill(if selected {
+            k.c.layer_02
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(k.c.hover)
+}
+
+/// Below this width an open detail replaces its list.
+const SPLIT_WIDTH: f32 = 720.0;
+const LIST_WIDTH: f32 = 340.0;
+
+/// Whether the [`split`] named `key` has room for a list and its detail.
+pub fn is_wide(key: &'static str) -> bool {
+    rune::memo::layout_with(key, |rect| rect[2] >= SPLIT_WIDTH).unwrap_or(true)
+}
+
+/// A list, and beside it what is open. Escape closes that. The list keeps its
+/// place in the tree, and with it the scroll position and the focus.
+pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn(&mut App)) -> El {
+    let body = row().key(key).w_full().grow(1.0).min_h(0.0);
+    let list = list.key(format!("{key}-list")).h_full().min_w(0.0);
+    let Some(detail) = detail else {
+        return body.child(list.grow(1.0));
+    };
+    let mut body = body.on_escape(move |app: &mut App, _| close(app));
+    if is_wide(key) {
+        body = body
+            .child(list.w(LIST_WIDTH))
+            .child(el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden());
+    }
+    body.child(detail)
+}
+
+/// The button of a [`split`]'s detail that goes back to the list.
+pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App)) -> El {
+    let button = if wide {
+        IconButton::new(&glyphs::CLOSE).label("Close").help("Close")
+    } else {
+        IconButton::new(&glyphs::CHEVRON_LEFT)
+            .label("Back to the list")
+            .help("Back")
+    };
+    button
+        .variant(IconButtonVariant::Ghost)
+        .on_press(close)
+        .build(k)
+}
+
+/// What a finding looks like in any list. The caller adds the key, the role
+/// and the press.
+pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
+    let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
+    let label = format!("{title}, {about}, {when}");
+    let mark = severity_color(k, finding.severity);
+    let when = text(when).font(k.ty.small).color(k.c.text_faint);
+    entry(k, mark, title, k.c.text_base, about, when).label(label)
 }
 
 /// A label over a value that can be selected and copied.
@@ -327,7 +484,8 @@ pub mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::{count, since};
+    use super::{count, plain, since, words};
+    use crate::config::MANAGED;
     use time::{Duration, OffsetDateTime};
 
     #[test]
@@ -337,6 +495,44 @@ mod tests {
             .map(|seconds| since(now - Duration::seconds(seconds), now));
         assert_eq!(words, ["now", "now", "1m", "3h", "2d"]);
         assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "1970-01-01");
+    }
+
+    #[test]
+    fn messages_are_sentences_without_their_origin() {
+        let staged = format!(
+            "invalid risk thresholds: low=99 (settings file {MANAGED}) is above medium=50 (default)"
+        );
+        let cases = [
+            (
+                staged.as_str(),
+                "Invalid risk thresholds: low=99 is above medium=50 (default)",
+            ),
+            (
+                "invalid settings file <path>: log_rotation.keep: expected usize at line 2 column 22",
+                "log_rotation.keep: expected usize",
+            ),
+            (
+                "config: invalid config: hooks.thresholds.action_ask exceeds action_deny",
+                "hooks.thresholds.action_ask exceeds action_deny",
+            ),
+            (
+                "invalid rule override file '<path>': overrides: expected a sequence at line 2 column 12",
+                "Invalid rule override file: overrides: expected a sequence",
+            ),
+            (
+                "telltale: pipeline_build_failed: x\n  caused by: unknown field `a` at line 2 column 1",
+                "Unknown field `a` at line 2 column 1",
+            ),
+        ];
+        for (message, told) in cases {
+            assert_eq!(plain(message), told);
+        }
+    }
+
+    #[test]
+    fn names_read_as_words() {
+        assert_eq!(words("mcp_prompt_injection"), "MCP prompt injection");
+        assert_eq!(words("tool_result"), "Tool result");
     }
 
     #[test]

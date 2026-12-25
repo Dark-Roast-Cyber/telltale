@@ -1,4 +1,4 @@
-//! Agents: which AI agents are on this machine, and does Telltale see them.
+//! Agents: which AI agents are on this computer, and does Telltale see them.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -164,10 +164,7 @@ fn find_or_add<'a>(agents: &'a mut Vec<Agent>, id: &str) -> &'a mut Agent {
         .iter()
         .position(|agent| agent.id == id)
         .unwrap_or_else(|| {
-            let known = supported_clients()
-                .iter()
-                .find(|client| client.id.as_str() == id);
-            let name = known.map_or_else(|| inert_line(id), |def| def.display_name.to_owned());
+            let name = harness::agent_name(id);
             agents.push(Agent::new(id, name, Presence::NotFound));
             agents.len() - 1
         });
@@ -225,8 +222,13 @@ fn listed(app: &App) -> Option<Vec<Agent>> {
     Some(agents)
 }
 
-fn select(app: &mut App, id: Option<String>) {
-    app.page_mut::<Page>().selected = id;
+/// Shows an agent, or the list with the agent shown until now in focus.
+fn select(app: &mut App, tx: &mut Tx, id: Option<String>) {
+    let shown = std::mem::replace(&mut app.page_mut::<Page>().selected, id);
+    match shown {
+        Some(shown) => tx.focus_when_shown(format!("agent-{shown}"), tx.by_keys()),
+        None => tx.focus_when_shown("agent-back", tx.by_keys()),
+    }
 }
 
 fn is_offered(app: &App, id: &str) -> bool {
@@ -274,10 +276,10 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
     let (found, others): (Vec<&Agent>, Vec<&Agent>) = agents
         .iter()
         .partition(|agent| agent.presence == Presence::Found);
-    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::GAP + 8.0);
     content = if found.is_empty() {
         content.child(
-            text("No agents found on this machine.")
+            text("No agents found on this computer.")
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .px(4.0),
@@ -286,7 +288,7 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
         let scanned = app.events.health.is_some();
         content.child(ui::section(
             k,
-            "On this machine",
+            "On this computer",
             found.into_iter().map(|agent| agent_row(agent, scanned, k)),
         ))
     };
@@ -317,7 +319,7 @@ fn agent_row(agent: &Agent, scanned: bool, k: &Kit) -> El {
         .label(label)
         .focusable(true)
         .hover(k.c.hover)
-        .on_press(move |app: &mut App| select(app, Some(id.clone())))
+        .on_press(move |app: &mut App, tx: &mut Tx| select(app, tx, Some(id.clone())))
 }
 
 fn hooks_label(install: Install) -> &'static str {
@@ -340,7 +342,7 @@ fn install_color(k: &Kit, install: Install) -> rune::Color {
 fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
     let open = app.page::<Page>().others_open;
     let mut section = Collapsible::new(
-        format!("Not found on this machine ({})", others.len()),
+        format!("Not found on this computer ({})", others.len()),
         open,
     )
     .key("agents-not-found")
@@ -381,7 +383,7 @@ fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
 }
 
 /// A page of its own under a heading that leads back.
-fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App)) -> El {
+fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App, &mut Tx)) -> El {
     row()
         .w_full()
         .gap(8.0)
@@ -406,8 +408,10 @@ fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App)) -> El {
 }
 
 fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
-    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP + 8.0);
-    content = content.child(head(k, "agent-back", &agent.name, |app| select(app, None)));
+    let mut content = col().gap(ui::GAP + 8.0);
+    content = content.child(head(k, "agent-back", &agent.name, |app, tx| {
+        select(app, tx, None)
+    }));
     let sources = sources(&agent.id);
     let read = if !sources.is_empty() && transcript::is_supported(app) {
         Button::new("Read a session…")
