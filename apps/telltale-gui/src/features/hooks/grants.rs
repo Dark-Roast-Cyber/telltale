@@ -49,8 +49,14 @@ pub(super) fn load(app: &mut App) {
 /// `None` while grants are off and there are none.
 pub(super) fn section(app: &App, k: &Kit) -> Option<El> {
     let page = app.page::<Page>();
-    let grants = page.grants.value.as_ref()?;
+    page.settings.current()?;
     let on = page.is_on(GRANTS);
+    if on && let Some(error) = &page.grants.error {
+        let words = format!("The grants could not be read: {}", ui::plain(error));
+        let section = col().w_full().gap(8.0).child(ui::heading(k, "Grants"));
+        return Some(section.child(note(k, &words)));
+    }
+    let grants = page.grants.current()?;
     if !on && grants.grants.is_empty() && grants.left_out.is_empty() {
         return None;
     }

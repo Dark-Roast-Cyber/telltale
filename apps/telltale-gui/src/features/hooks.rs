@@ -90,7 +90,7 @@ impl Page {
         {
             return Some(&saving.value);
         }
-        Some(&self.settings.value.as_ref()?.settings.get(key)?.value)
+        Some(&self.settings.current()?.settings.get(key)?.value)
     }
 
     fn is_on(&self, key: &str) -> bool {
@@ -228,20 +228,11 @@ fn check(app: &mut App, _: &mut Tx) {
     app.run(["hooks", "check"], |app, output, tx| {
         app.page_mut::<Page>().checking = false;
         match output.and_then(Output::text) {
-            Ok(report) => app.notify(check_result(&report), tx),
+            Ok(_) => app.notify("Configuration valid.", tx),
             Err(reason) => app.fail(ui::plain(&reason), tx),
         }
         load_status(app);
     });
-}
-
-fn check_result(report: &str) -> &'static str {
-    let enforcing = report.lines().any(|line| line.starts_with("mode: enforce"));
-    if enforcing {
-        "Configuration valid. Risky calls are stopped."
-    } else {
-        "Configuration valid. Calls are recorded, not stopped."
-    }
 }
 
 fn is_offered(app: &App, id: &str) -> bool {
@@ -274,7 +265,8 @@ fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
 
 fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
-    let Some(status) = &page.status.value else {
+    setup::dialog(app, k, layer);
+    let Some(status) = page.status.current() else {
         return match &page.status.error {
             Some(error) => ui::failed(k, error),
             None => ui::loading(k),
@@ -283,6 +275,8 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut content = col().gap(ui::GAP + 8.0);
     if !status.configuration.valid {
         content = content.child(invalid(app, k));
+    } else if let Some(error) = &page.settings.error {
+        content = content.child(unread(error, k));
     }
     content = content.child(mode(page, status, k));
     content = content.child(ui::section(
@@ -293,13 +287,12 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .iter()
             .map(|harness| harness_row(page, harness, k)),
     ));
-    if page.settings.value.is_some() {
+    if page.settings.current().is_some() {
         content = content.child(behavior(page, k, layer));
     }
     if let Some(grants) = grants::section(app, k) {
         content = content.child(grants);
     }
-    setup::dialog(app, k, layer);
     ui::page(k, "hooks-page", content)
 }
 
@@ -315,28 +308,58 @@ fn invalid(app: &App, k: &Kit) -> El {
     callout.build(k)
 }
 
+/// Instead of the last known settings, which may no longer apply.
+fn unread(error: &str, k: &Kit) -> El {
+    let retry = Button::new("Try again")
+        .variant(ButtonVariant::Neutral)
+        .on_press(|app: &mut App, tx: &mut Tx| app.refresh(tx))
+        .build(k)
+        .key("hooks-retry");
+    Callout::warning()
+        .title("The hook settings could not be read")
+        .description(ui::plain(error))
+        .wrap_anywhere()
+        .action(retry)
+        .build(k)
+}
+
+/// What the mode does now, as far as it is known.
+fn effect(status: &Status, enforce: Option<bool>) -> &'static str {
+    let installed = |harness: &Harness| harness.install() == Install::Installed;
+    match enforce {
+        Some(_) if !status.configuration.valid => "",
+        Some(_) if !status.harnesses.iter().any(installed) => {
+            "Takes effect once an agent has hooks installed"
+        }
+        Some(true) => "In agents with hooks, risky calls are stopped or you are asked first",
+        Some(false) => "In agents with hooks, calls are checked and recorded, never stopped",
+        None => "",
+    }
+}
+
 fn mode(page: &Page, status: &Status, k: &Kit) -> El {
     let enforce = page
         .value(MODE)
         .and_then(Value::as_str)
         .map(|mode| mode == "enforce");
-    let about = match enforce {
-        Some(true) => "Risky calls are stopped, or you are asked first",
-        Some(false) => "Calls are checked and recorded, never stopped",
-        None => "",
-    };
-    let control = SegmentedControl::new(&["Observe", "Enforce"], enforce.map(usize::from))
-        .key("hooks-mode")
-        .label("Mode")
-        .segment_key(0, "mode-observe")
-        .segment_key(1, "mode-enforce")
-        .fit()
-        .on_pick(|app: &mut App, index, _| choose_mode(app, index == 1))
-        .build(k);
+    // Nothing to choose from until it is known what applies.
+    let control = enforce.map_or_else(rune::el, |enforce| {
+        SegmentedControl::new(&["Observe", "Enforce"], Some(enforce.into()))
+            .key("hooks-mode")
+            .label("Mode")
+            .segment_key(0, "mode-observe")
+            .segment_key(1, "mode-enforce")
+            .fit()
+            .on_pick(|app: &mut App, index, _| choose_mode(app, index == 1))
+            .build(k)
+    });
     ui::section(
         k,
         "",
-        [ui::setting(k, "Mode", about, control), state(status, k)],
+        [
+            ui::setting(k, "Mode", effect(status, enforce), control),
+            state(status, k),
+        ],
     )
 }
 
