@@ -1625,7 +1625,6 @@ dependencies = [
 name = "telltale-gui"
 version = "0.1.0-alpha.1"
 dependencies = [
- "libc",
  "rune",
  "rune-kit",
  "serde",

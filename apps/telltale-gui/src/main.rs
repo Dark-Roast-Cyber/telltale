@@ -1,7 +1,27 @@
-use rune::{AppSpec, Cx, El, col, text};
-struct S;
-fn view(_: &S, cx: &mut Cx<S>) -> El {
-    let k = rune_kit::Kit::neutral(cx.system_dark());
-    col().w_full().h_full().center().fill(k.c.layer_01).child(text("Telltale").font(k.ty.body_medium).color(k.c.text_base))
+//! Telltale's optional desktop app.
+//!
+//! It never scans and never writes scanner state. Every action runs the
+//! installed `telltale` executable ([`cli`]); findings come from the event
+//! journal through the public read-only feed ([`events`]); the only files it
+//! writes are operator configuration, which `telltale` validates first
+//! ([`config`]).
+//!
+//! A page is one entry in [`features::FEATURES`]. Pages own their state, and a
+//! page whose commands the installed `telltale` lacks is not shown.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod cli;
+mod config;
+mod environment;
+mod events;
+mod features;
+mod jobs;
+mod monitor;
+mod ui;
+
+fn main() {
+    app::run();
 }
-fn main() { rune::App::new(AppSpec::new("Telltale", (1080.0, 720.0), || S, view)).run(); }
