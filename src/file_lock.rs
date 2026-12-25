@@ -55,8 +55,25 @@ pub(crate) struct FileInfo {
     pub(crate) identity: FileIdentity,
     pub(crate) links: u64,
     pub(crate) length: u64,
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
+    owner: (u32, u32),
     modified: FileTime,
     changed: FileTime,
+}
+
+impl FileInfo {
+    /// Whether this is still the file `earlier` tells of, with the same length,
+    /// owner, mode and time of the last write. The time of the last attribute change
+    /// is left out: macOS adds an attribute (`com.apple.provenance`) to a file when
+    /// some programs open it for writing. So a changed access list or, on macOS, file
+    /// flag is accepted too. A handle to the earlier file must still be open, or
+    /// another file can have its identity.
+    fn is_unchanged_since(self, earlier: Self) -> bool {
+        let changed = earlier.changed;
+        Self { changed, ..self } == earlier
+    }
 }
 
 type TargetBaseline = (Option<FileInfo>, Option<[u8; 32]>);
@@ -166,7 +183,8 @@ impl SidecarLock {
     }
 
     pub(crate) fn verify_lock(&self) -> Result<(), Box<dyn std::error::Error>> {
-        if safe_path_info(&sidecar_path(&self.target))? != Some(self.lock_info) {
+        let current = safe_path_info(&sidecar_path(&self.target))?;
+        if !current.is_some_and(|current| current.is_unchanged_since(self.lock_info)) {
             return Err("persistence lock target changed during operation".into());
         }
         Ok(())
@@ -441,6 +459,10 @@ fn is_not_found(error: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 pub(crate) fn safe_path_info(path: &Path) -> Result<Option<FileInfo>, Box<dyn std::error::Error>> {
+    Ok(open_checked(path)?.map(|(_, info)| info))
+}
+
+fn open_checked(path: &Path) -> Result<Option<(File, FileInfo)>, Box<dyn std::error::Error>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if !metadata.file_type().is_file() {
@@ -450,7 +472,8 @@ pub(crate) fn safe_path_info(path: &Path) -> Result<Option<FileInfo>, Box<dyn st
                 Err(error) if is_not_found(&*error) => return Ok(None),
                 file => file?,
             };
-            Ok(Some(safe_file_info(&file, true)?))
+            let info = safe_file_info(&file, true)?;
+            Ok(Some((file, info)))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -727,8 +750,17 @@ pub(crate) fn atomic_rename_no_replace(
 pub(crate) fn open_append(
     path: &Path,
 ) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
-    let expected = safe_path_info(path)?;
-    let existed = expected.is_some();
+    open_append_after(path, || {})
+}
+
+/// [`open_append`], with `between` run after the check and before the open.
+fn open_append_after(
+    path: &Path,
+    between: impl FnOnce(),
+) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
+    // Kept open until the end; see `FileInfo::is_unchanged_since`.
+    let checked = open_checked(path)?;
+    between();
     let mut options = OpenOptions::new();
     options.create(true).append(true).read(true).write(true);
     configure_no_follow(&mut options);
@@ -738,10 +770,12 @@ pub(crate) fn open_append(
     if info.links > 1 {
         return Err("unsafe log target: hardlinked files are refused".into());
     }
-    if existed && expected != Some(info) {
+    if let Some((_, expected)) = &checked
+        && !info.is_unchanged_since(*expected)
+    {
         return Err("log target changed during append preparation".into());
     }
-    Ok((file, !existed, info))
+    Ok((file, checked.is_none(), info))
 }
 
 fn open_lock(path: &Path) -> Result<File, Box<dyn std::error::Error>> {
@@ -1112,6 +1146,8 @@ fn platform_file_info(file: &File) -> Result<FileInfo, Box<dyn std::error::Error
         },
         links: metadata.nlink(),
         length: metadata.len(),
+        mode: metadata.mode(),
+        owner: (metadata.uid(), metadata.gid()),
         modified: FileTime {
             seconds: metadata.mtime(),
             nanos: metadata.mtime_nsec() as u32,

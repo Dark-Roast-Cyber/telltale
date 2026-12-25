@@ -440,6 +440,14 @@
   is done, and then how long that took. After an hour without one success, in which
   the other did not save the scanner state either, it ends with an error and a
   non-zero exit status, so that a service manager sees it.
+- Fixed, macOS: `telltale scan` failed once, and `telltale watch` ended, with "log
+  target changed during append preparation" when macOS added an attribute to the
+  event log as Telltale opened it, for example after an update. A scan could fail
+  with "persistence lock target changed during operation" when another Telltale
+  program started meanwhile. Telltale now accepts a file on which only the time of
+  the last attribute change differs. It still refuses a log that was replaced,
+  linked, written to or given another owner or mode at that moment, except for a
+  write that keeps the length and sets the old time of the last write again.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,
