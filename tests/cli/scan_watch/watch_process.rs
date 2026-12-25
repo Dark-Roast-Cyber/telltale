@@ -258,6 +258,8 @@ pub(super) struct WatchProcess {
     stderr: Option<thread::JoinHandle<Vec<String>>>,
     pub(super) summaries: mpsc::Receiver<Value>,
     pub(super) ready: String,
+    /// The stderr lines so far.
+    pub(super) messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl WatchProcess {
@@ -281,6 +283,8 @@ impl WatchProcess {
         });
         let stderr = BufReader::new(child.stderr.take().expect("watch stderr"));
         let (ready_tx, ready_rx) = mpsc::channel();
+        let messages = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let seen = std::sync::Arc::clone(&messages);
         let stderr = thread::spawn(move || {
             let mut lines = Vec::new();
             for line in stderr.lines() {
@@ -288,6 +292,7 @@ impl WatchProcess {
                 if line.starts_with("telltale watch: ready") {
                     let _ = ready_tx.send(line.clone());
                 }
+                seen.lock().unwrap().push(line.clone());
                 lines.push(line);
             }
             lines
@@ -298,6 +303,7 @@ impl WatchProcess {
             stderr: Some(stderr),
             summaries,
             ready: String::new(),
+            messages,
         };
         watch.ready = match ready_rx.recv_timeout(Duration::from_secs(60)) {
             Ok(line) => line,
