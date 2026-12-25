@@ -137,20 +137,22 @@ impl Cli {
         let overflow = Cancel::default();
         let stdout = drain(child.stdout.take(), overflow.clone());
         let stderr = drain(child.stderr.take(), overflow.clone());
-        let status = loop {
+        let code = loop {
             if let Some(status) = child.try_wait()? {
-                break status;
+                break status.code();
             }
             if cancel.is_cancelled() || overflow.is_cancelled() {
                 stop(&mut child);
-                break child.wait()?;
+                child.wait()?;
+                // Windows gives a stopped process an exit code like any other.
+                break None;
             }
             std::thread::sleep(POLL);
         };
         let output = Output {
             stdout: stdout.join().unwrap_or_default(),
             stderr: stderr.join().unwrap_or_default(),
-            code: status.code(),
+            code,
         };
         if overflow.is_cancelled() {
             return Err(io::Error::other("telltale printed too much output"));
@@ -200,16 +202,22 @@ pub fn stop(child: &mut Child) {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
-        if asked {
-            for _ in 0..66 {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(POLL);
-            }
+        if asked && ends_soon(child) {
+            return;
         }
     }
     let _ = child.kill();
+}
+
+/// Waits up to two seconds for `child` to end by itself.
+pub fn ends_soon(child: &mut Child) -> bool {
+    for _ in 0..66 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        std::thread::sleep(POLL);
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -245,7 +253,7 @@ pub enum RunMode {
     LongRunning,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CommandSpec {
     pub path: Vec<String>,
     pub about: String,
@@ -272,7 +280,7 @@ pub enum ValueHint {
     Directory,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ArgSpec {
     pub id: String,
     pub long: Option<String>,
@@ -292,11 +300,23 @@ pub struct ArgSpec {
     pub sensitive: bool,
     #[serde(default)]
     pub help: String,
+    /// Ids of arguments that cannot be given together with this one.
+    #[serde(default)]
+    pub conflicts_with: Vec<String>,
 }
 
 impl Catalog {
     pub fn has(&self, path: &[&str]) -> bool {
         self.commands.iter().any(|command| command.path == path)
+    }
+
+    /// Whether the command at `path` accepts `--long`.
+    pub fn accepts(&self, path: &[&str], long: &str) -> bool {
+        self.commands
+            .iter()
+            .filter(|command| command.path == path)
+            .flat_map(|command| &command.args)
+            .any(|arg| arg.long.as_deref() == Some(long))
     }
 }
 
@@ -323,13 +343,17 @@ mod tests {
         assert_eq!(output.stdout, "$(id) a b; c\n");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_cancelled_command_ends() {
+        let (program, args): (_, &[&str]) = if cfg!(windows) {
+            (r"C:\Windows\System32\ping.exe", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("/bin/sleep", &["30"])
+        };
         let cancel = Cancel::default();
         cancel.cancel();
         let started = std::time::Instant::now();
-        let output = Cli::new("/bin/sleep").run(["30"], &cancel).unwrap();
+        let output = Cli::new(program).run(args, &cancel).unwrap();
         assert!(output.code.is_none() && started.elapsed().as_secs() < 5);
     }
 

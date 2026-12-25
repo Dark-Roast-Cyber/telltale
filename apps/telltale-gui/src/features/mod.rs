@@ -38,6 +38,9 @@ pub enum Group {
     Manage,
 }
 
+/// Draws a part of the window; overlays go in the last argument.
+pub type View = fn(&App, &Kit, &mut Vec<El>) -> El;
+
 pub struct Feature {
     pub id: &'static str,
     pub title: &'static str,
@@ -51,9 +54,9 @@ pub struct Feature {
     /// Runs each time the page opens, and on refresh: load what it shows.
     pub open: fn(&mut App, &mut Tx),
     /// The page body. Overlays (selects, dialogs) go in `layer`.
-    pub view: fn(&App, &Kit, layer: &mut Vec<El>) -> El,
+    pub view: View,
     /// Controls at the right of the title.
-    pub actions: Option<fn(&App, &Kit, layer: &mut Vec<El>) -> El>,
+    pub actions: Option<View>,
     /// A short count beside the sidebar entry.
     pub badge: Option<fn(&App) -> Option<String>>,
 }

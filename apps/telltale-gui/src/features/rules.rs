@@ -10,6 +10,7 @@ use rune_kit::{MenuState, NumberFieldState, SelectState};
 
 use super::{Feature, Group, Pages};
 use crate::app::{App, Confirm};
+use crate::events::inert;
 use crate::jobs::Load;
 use crate::ui::icons;
 
@@ -64,6 +65,8 @@ struct Choice {
     id: String,
     select: SelectState,
 }
+
+const MAX_DEFINITION: usize = 64 * 1024;
 
 const STATE: usize = 0;
 const SEVERITY: usize = 1;
@@ -243,9 +246,10 @@ fn load_definition(app: &mut App) {
     let ticket = page.definition.begin();
     app.run(["rules", "show", &id.clone()], move |app, output, _| {
         let result = output.and_then(|output| output.text());
-        app.page_mut::<Page>()
-            .definition
-            .finish(ticket, result.map(|text| (id, text)));
+        app.page_mut::<Page>().definition.finish(
+            ticket,
+            result.map(|text| (id, inert(&text, MAX_DEFINITION))),
+        );
     });
 }
 

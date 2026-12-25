@@ -1,9 +1,10 @@
 //! Live monitoring: one `telltale watch` child that lives as long as the app.
 
 use std::io::{BufRead, BufReader};
+use std::process::Stdio;
 use std::time::Duration;
 
-use crate::cli::{Cancel, Cli, stop};
+use crate::cli::{Cancel, Cli, ends_soon, stop};
 use crate::jobs::UiSender;
 
 const TICK: Duration = Duration::from_millis(100);
@@ -31,7 +32,9 @@ impl Monitor {
         matches!(self.state, MonitorState::Starting | MonitorState::Watching)
     }
 
-    pub fn start(&mut self, cli: Cli, ui: UiSender) {
+    /// `linked`: this telltale can end watch when its input closes, so it
+    /// cannot outlive the app, even after a crash.
+    pub fn start(&mut self, cli: Cli, linked: bool, ui: UiSender) {
         if self.is_on() || self.state == MonitorState::Stopping {
             return;
         }
@@ -42,7 +45,7 @@ impl Monitor {
         let run = self.run;
         std::thread::spawn(move || {
             let ready = ui.clone();
-            let end = watch(&cli, &cancel, move || {
+            let end = watch(&cli, linked, &cancel, move || {
                 ready.send(move |app, _| app.monitor.advance(run, MonitorState::Watching));
             });
             ui.send(move |app, _| app.monitor.advance(run, end));
@@ -77,14 +80,22 @@ impl Drop for Monitor {
 }
 
 /// Runs `telltale watch` until `cancel` or its own end.
-fn watch(cli: &Cli, cancel: &Cancel, on_ready: impl Fn() + Send + 'static) -> MonitorState {
-    let mut child = match cli
-        .command(["watch", "--initial-scan", "--summary", "counts"])
-        .spawn()
-    {
+fn watch(
+    cli: &Cli,
+    linked: bool,
+    cancel: &Cancel,
+    on_ready: impl Fn() + Send + 'static,
+) -> MonitorState {
+    let mut command = cli.command(["watch", "--initial-scan", "--summary", "counts"]);
+    if linked {
+        command.arg("--exit-on-stdin-close").stdin(Stdio::piped());
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return MonitorState::Failed(format!("telltale did not start: {error}")),
     };
+    // `try_wait` leaves the input open; it closes here or with the app.
+    let mut input = child.stdin.take();
     // Scan summaries are not shown; an unread pipe would block the child.
     let stdout = child.stdout.take();
     std::thread::spawn(move || {
@@ -119,7 +130,9 @@ fn watch(cli: &Cli, cancel: &Cancel, on_ready: impl Fn() + Send + 'static) -> Mo
                 });
             }
             Ok(None) if cancel.is_cancelled() => {
-                stop(&mut child);
+                if input.take().is_none() || !ends_soon(&mut child) {
+                    stop(&mut child);
+                }
                 let _ = child.wait();
                 return MonitorState::Off;
             }
@@ -146,5 +159,44 @@ mod tests {
         assert_eq!(monitor.state, MonitorState::Stopping);
         monitor.advance(2, MonitorState::Off);
         assert_eq!(monitor.state, MonitorState::Off);
+    }
+
+    /// Starts monitoring with `program`, waits until it watches, stops it and
+    /// waits until it is off.
+    #[cfg(unix)]
+    fn watch_then_stop(program: &str) {
+        use crate::app::testing::{app, runtime, settle};
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some(program)));
+        runtime.update(|app, _| app.start_monitor());
+        settle(&mut runtime, |app| {
+            app.monitor.state != MonitorState::Starting
+        });
+        assert_eq!(runtime.state.monitor.state, MonitorState::Watching);
+        runtime.update(|app, _| app.monitor.stop());
+        settle(&mut runtime, |app| {
+            app.monitor.state != MonitorState::Stopping
+        });
+        assert_eq!(runtime.state.monitor.state, MonitorState::Off);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitoring_follows_the_child_from_ready_to_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let script = "#!/bin/sh\necho 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        watch_then_stop(program.to_str().unwrap());
+    }
+
+    /// Run in a throwaway home: `TELLTALE_BIN=... cargo test -- --ignored`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "scans the current user's sessions with a real telltale"]
+    fn monitoring_runs_the_real_telltale() {
+        watch_then_stop(&std::env::var("TELLTALE_BIN").unwrap());
     }
 }

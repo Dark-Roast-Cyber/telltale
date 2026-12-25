@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::prefs::Prefs;
@@ -19,9 +19,12 @@ use crate::jobs::{Jobs, Load, UiSender};
 use crate::monitor::{Monitor, MonitorState};
 use crate::ui;
 
-const APP_ID: &str = "com.darkroastcyber.telltale";
+const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
 const QUIT_WAIT: Duration = Duration::from_secs(4);
+
+/// What a confirmed question does.
+pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
 
 /// A question before an action that is hard to undo.
 #[derive(Clone)]
@@ -31,7 +34,7 @@ pub struct Confirm {
     /// The button that goes ahead, a verb: "Delete".
     pub action: String,
     pub danger: bool,
-    pub run: Rc<dyn Fn(&mut App, &mut Tx)>,
+    pub run: Action,
 }
 
 struct Notice {
@@ -39,6 +42,8 @@ struct Notice {
     error: bool,
     until: f64,
 }
+
+type Running = Arc<Mutex<Vec<(u64, Cancel)>>>;
 
 pub struct App {
     pub environment: Environment,
@@ -58,6 +63,8 @@ pub struct App {
     confirm: Option<Confirm>,
     notice: Option<Notice>,
     following: Option<Cancel>,
+    /// The `telltale` commands running now. Quitting stops them.
+    running: Running,
     quitting: Option<QuitCleanup>,
 }
 
@@ -83,6 +90,7 @@ impl App {
             confirm: None,
             notice: None,
             following: None,
+            running: Running::default(),
             quitting: None,
         }
     }
@@ -121,14 +129,38 @@ impl App {
         let cancel = Cancel::default();
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
         let (cli, stop) = (self.cli.clone(), cancel.clone());
+        let running = Arc::clone(&self.running);
+        let id = {
+            let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+            let id = running.last().map_or(0, |(id, _)| id + 1);
+            running.push((id, cancel.clone()));
+            id
+        };
         self.spawn(
-            move || match cli {
-                None => Err("Telltale is not installed.".to_owned()),
-                Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
+            move || {
+                let result = match cli {
+                    None => Err("Telltale is not installed.".to_owned()),
+                    Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
+                };
+                let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+                running.retain(|(other, _)| *other != id);
+                result
             },
             done,
         );
         cancel
+    }
+
+    /// Asks every running command to stop; false when there is none.
+    fn stop_running(&self) -> bool {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.iter().for_each(|(_, cancel)| cancel.cancel());
+        !running.is_empty()
+    }
+
+    fn is_running(&self) -> bool {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        !running.is_empty()
     }
 
     pub fn ui(&self) -> UiSender {
@@ -216,6 +248,10 @@ impl App {
         self.run(["commands"], move |app, output, tx| {
             let result = output.and_then(Output::json);
             app.catalog.finish(ticket, result);
+            // After the catalog, which says how watch can be started.
+            if app.prefs.get("monitor") == Some(true) {
+                app.start_monitor();
+            }
             let feature = app.feature();
             if !app.available(feature) {
                 app.open(FEATURES[0].id, tx);
@@ -233,9 +269,6 @@ impl App {
         );
         self.following = Some(cancel);
         self.load_catalog();
-        if self.prefs.get("monitor") == Some(true) {
-            self.start_monitor();
-        }
         self.jobs.ui().send(|app, tx| app.refresh(tx));
     }
 
@@ -253,8 +286,17 @@ impl App {
     }
 
     pub fn start_monitor(&mut self) {
+        // The catalog says how to start watch; its answer starts monitoring.
+        if self.catalog.value.is_none() && self.catalog.is_loading() {
+            return;
+        }
         if let Some(cli) = self.cli.clone() {
-            self.monitor.start(cli, self.jobs.ui());
+            let linked = self
+                .catalog
+                .value
+                .as_ref()
+                .is_some_and(|catalog| catalog.accepts(&["watch"], "exit-on-stdin-close"));
+            self.monitor.start(cli, linked, self.jobs.ui());
         }
     }
 
@@ -331,7 +373,8 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if !matches!(
         app.monitor.state,
         MonitorState::Starting | MonitorState::Watching | MonitorState::Stopping
-    ) && let Some(quitting) = app.quitting.take()
+    ) && !app.is_running()
+        && let Some(quitting) = app.quitting.take()
     {
         quitting.finish();
     }
@@ -340,8 +383,9 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     app.restarting = false;
-    if app.monitor.is_on() || app.monitor.state == MonitorState::Stopping {
-        app.monitor.stop();
+    let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
+    app.monitor.stop();
+    if app.stop_running() || watching {
         app.quitting = Some(cleanup);
     }
 }
@@ -550,6 +594,7 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .width(400.0)
         .fit()
+        .body_padded(true)
         .child(
             text(confirm.body.clone())
                 .font(k.ty.ui)
@@ -585,6 +630,8 @@ fn spec() -> AppSpec<App> {
 }
 
 pub fn run() {
+    // Without it the window keeps the platform's default icon.
+    let _ = rune::set_app_icon(include_bytes!("../assets/icon-256.png"));
     let page = std::env::var("TELLTALE_GUI_PAGE").ok();
     spec()
         .with_init(move || {
@@ -682,6 +729,44 @@ pub mod testing {
         let ticket = app.catalog.begin();
         app.catalog.finish(ticket, Ok(Catalog::default()));
         assert!(!app.available(&feature));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_stops_every_running_command() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path(), Some("/bin/sleep"));
+        assert!(!app.stop_running());
+        let mut runtime = runtime(app);
+        runtime.update(|app, _| {
+            app.run(["30"], |_, _, _| {});
+            app.run(["31"], |_, _, _| {});
+            assert!(app.stop_running());
+        });
+        settle(&mut runtime, |app| !app.is_running());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restarting_the_monitor_stops_it_and_starts_it_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let script = "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\n\
+             echo 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        let watching = |app: &App| app.monitor.state == MonitorState::Watching;
+        // Off stays off.
+        runtime.update(|app, _| app.restart_monitor());
+        assert!(!runtime.state.restarting);
+        runtime.update(|app, _| app.start_monitor());
+        settle(&mut runtime, watching);
+        runtime.update(|app, _| app.restart_monitor());
+        settle(&mut runtime, watching);
+        let starts = std::fs::read_to_string(root.path().join("starts")).unwrap();
+        assert_eq!(starts, "start\nstart\n");
     }
 
     #[test]

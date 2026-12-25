@@ -1,10 +1,15 @@
-//! Overview.
+//! Overview: is something wrong, and is Telltale looking?
 
-use rune::{El, Tx};
-use rune_kit::Kit;
+use std::sync::Arc;
 
+use rune::{El, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, glyphs};
+use time::{Duration, OffsetDateTime};
+
+use super::findings::{self, Severities, Target};
 use super::{Feature, Group, Pages};
 use crate::app::App;
+use crate::events::{self, Finding, Health, Severity, Window};
 use crate::ui::{self, icons};
 
 pub static FEATURE: Feature = Feature {
@@ -16,19 +21,429 @@ pub static FEATURE: Feature = Feature {
     init,
     open,
     view,
-    actions: None,
+    actions: Some(actions),
     badge: None,
 };
 
-#[derive(Default)]
-pub struct Page {}
+const RECENT: usize = 5;
+const CHART_HEIGHT: f32 = 88.0;
+/// Without live monitoring, a scan older than this leaves a gap.
+const STALE: Duration = Duration::days(1);
+
+pub struct Page {
+    window: Window,
+}
 
 fn init(pages: &mut Pages) {
-    pages.insert(Page::default());
+    pages.insert(Page {
+        window: Window::Week,
+    });
 }
 
-fn open(_: &mut App, _: &mut Tx) {}
-
-fn view(_: &App, k: &Kit, _: &mut Vec<El>) -> El {
-    ui::empty(k, "Overview", "Not built yet.", None)
+fn open(app: &mut App, _: &mut Tx) {
+    events::load_rules(app);
 }
+
+fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
+    // The first run has its own button in the middle of the page.
+    if is_first_run(app) {
+        return el();
+    }
+    scan_button(app, k, ButtonVariant::Neutral)
+}
+
+fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
+    let label = if app.scanning {
+        "Scanning\u{2026}"
+    } else {
+        "Scan now"
+    };
+    Button::new(label)
+        .variant(variant)
+        .disabled(app.scanning)
+        .on_press(|app: &mut App, tx: &mut Tx| app.scan(tx))
+        .build(k)
+        .key("scan-now")
+}
+
+fn is_first_run(app: &App) -> bool {
+    app.events.ready && app.events.health.is_none() && app.events.findings().len() == 0
+}
+
+/// One bar of the chart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Bar {
+    urgent: usize,
+    other: usize,
+}
+
+/// The findings of a window, counted. Suppressed ones do not count.
+#[derive(Debug, PartialEq, Eq)]
+struct Tally {
+    /// In the order of [`Severity::ALL`].
+    severities: [usize; Severity::ALL.len()],
+    /// Oldest first.
+    bars: Vec<Bar>,
+}
+
+impl Tally {
+    fn of<'a>(
+        findings: impl Iterator<Item = &'a Arc<Finding>>,
+        window: Window,
+        now: OffsetDateTime,
+    ) -> Self {
+        let bars = match window {
+            Window::Day => 24,
+            Window::Week => 7,
+            Window::Month => 30,
+        };
+        let mut tally = Self {
+            severities: Default::default(),
+            bars: vec![Bar::default(); bars],
+        };
+        let length = window.duration().whole_seconds() / bars as i64;
+        // A clock that ran ahead still counts as now.
+        let ages = findings.map(|finding| (finding, (now - finding.at).whole_seconds().max(0)));
+        for (finding, age) in ages.take_while(|(_, age)| *age < window.duration().whole_seconds()) {
+            if finding.suppressed {
+                continue;
+            }
+            let severity = Severity::ALL
+                .iter()
+                .position(|severity| *severity == finding.severity);
+            tally.severities[severity.unwrap_or_default()] += 1;
+            let bar = &mut tally.bars[bars - 1 - (age / length) as usize];
+            if finding.is_urgent() {
+                bar.urgent += 1;
+            } else {
+                bar.other += 1;
+            }
+        }
+        tally
+    }
+
+    fn urgent(&self) -> usize {
+        self.bars.iter().map(|bar| bar.urgent).sum()
+    }
+}
+
+fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
+    if !app.events.ready {
+        return ui::loading(k);
+    }
+    if is_first_run(app) {
+        return ui::empty(
+            k,
+            "No scans yet",
+            "Telltale reads your agents' sessions on this computer and reports risky activity.",
+            Some(scan_button(app, k, ButtonVariant::Contrast)),
+        );
+    }
+    let window = app.page::<Page>().window;
+    let tally = Tally::of(app.events.findings(), window, OffsetDateTime::now_utc());
+    let mut content = col()
+        .w_full()
+        .max_w(ui::READABLE)
+        .gap(ui::GAP + 8.0)
+        .child(headline(app, k, &tally))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(counts(k, &tally, window))
+                .child(chart(k, &tally, window)),
+        );
+    // What the headline counts, when it counts anything.
+    let urgent = tally.urgent() > 0;
+    let recent: Vec<_> = app
+        .events
+        .findings()
+        .filter(|finding| !finding.suppressed && (!urgent || finding.is_urgent()))
+        .take(RECENT)
+        .map(|finding| recent(app, k, finding))
+        .collect();
+    if !recent.is_empty() {
+        let title = if urgent {
+            "Needs attention"
+        } else {
+            "Recent findings"
+        };
+        content = content.child(ui::section(k, title, recent));
+    }
+    if let Some(health) = &app.events.health {
+        content = content.child(coverage(k, health));
+    }
+    ui::page(k, "overview-page", content)
+}
+
+/// The size of the one thing on the page to read first.
+fn large(k: &Kit) -> TextStyle {
+    TextStyle {
+        size: k.text_size(20.0),
+        line_height: k.text_size(28.0),
+        ..k.ty.body_medium
+    }
+}
+
+fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
+    let window = app.page::<Page>().window;
+    let urgent = tally.urgent();
+    let health = app.events.health.as_ref();
+    let (glyph, color, title) = if urgent > 0 {
+        let worst = if tally.severities[0] > 0 {
+            Severity::Critical
+        } else {
+            Severity::High
+        };
+        let verb = if urgent == 1 { "needs" } else { "need" };
+        (
+            &glyphs::WARNING,
+            ui::severity_color(k, worst),
+            format!("{} {verb} attention", ui::count(urgent, "finding")),
+        )
+    } else if health.is_some_and(|health| !health.ok || health.errors > 0) {
+        (
+            &glyphs::WARNING,
+            ui::severity_color(k, Severity::Medium),
+            "The last scan had errors".to_owned(),
+        )
+    } else {
+        (
+            &glyphs::CIRCLE_CHECK,
+            k.c.icon_muted,
+            "Nothing urgent".to_owned(),
+        )
+    };
+    let coverage = if app.monitor.is_on() {
+        "Live monitoring is on".to_owned()
+    } else {
+        match health {
+            Some(health) if OffsetDateTime::now_utc() - health.at > STALE => {
+                format!(
+                    "Last scan {}, so newer activity is missing",
+                    past(health.at)
+                )
+            }
+            Some(health) => format!("Last scan {}", past(health.at)),
+            None => "No scan recorded".to_owned(),
+        }
+    };
+    let labels = Window::ALL.map(Window::label);
+    let current = Window::ALL.iter().position(|other| *other == window);
+    let windows = SegmentedControl::new(&labels, current)
+        .key("overview-window")
+        .label("Time")
+        .fit()
+        .on_pick(|app: &mut App, index, _| {
+            app.page_mut::<Page>().window = Window::ALL[index];
+        })
+        .build(k);
+    let mut state = row()
+        .key("overview-headline")
+        .grow(1.0)
+        .min_w(240.0)
+        .gap(12.0)
+        .center_y()
+        .child(icon(glyph, k.text_size(24.0)).color(color))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(title)
+                        .role("heading")
+                        .font(large(k))
+                        .color(k.c.text_base)
+                        .wrap(),
+                )
+                .child(text(coverage).font(k.ty.ui).color(k.c.text_muted).wrap()),
+        );
+    if urgent > 0 {
+        state = state
+            .role("button")
+            .focusable(true)
+            .radius(k.radius.md)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                findings::show(app, Target::Filter(Severities::Urgent, Some(window)), tx);
+            });
+    }
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(12.0)
+        .center_y()
+        .child(state)
+        .child(windows)
+}
+
+/// "now", "5m ago", "on 2026-04-27".
+fn past(at: OffsetDateTime) -> String {
+    let ago = ui::ago(at);
+    if ago == "now" {
+        "just now".into()
+    } else if ago.contains('-') {
+        format!("on {ago}")
+    } else {
+        format!("{ago} ago")
+    }
+}
+
+/// The number of findings by severity; each opens its findings.
+fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
+    let tiles = Severity::ALL
+        .into_iter()
+        .zip(tally.severities)
+        .map(|(severity, count)| {
+            let ink = if count > 0 {
+                k.c.text_base
+            } else {
+                k.c.text_faint
+            };
+            col()
+                .key(format!("overview-{}", severity.label()))
+                .role("button")
+                .label(format!(
+                    "{}: {}",
+                    severity.label(),
+                    ui::count(count, "finding")
+                ))
+                .focusable(true)
+                .grow(1.0)
+                .min_w(0.0)
+                .px(12.0)
+                .py(10.0)
+                .gap(2.0)
+                .radius(k.radius.lg)
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_weak)
+                .hover(k.c.hover)
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    let only = Severities::Only(severity);
+                    findings::show(app, Target::Filter(only, Some(window)), tx);
+                })
+                .child(text(count.to_string()).font(large(k)).color(ink))
+                .child(ui::severity(k, severity))
+        });
+    row().w_full().gap(8.0).children(tiles)
+}
+
+/// Findings over time, high and critical ones at the foot of each bar.
+fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
+    let most = tally
+        .bars
+        .iter()
+        .map(|bar| bar.urgent + bar.other)
+        .max()
+        .unwrap_or_default()
+        .max(1);
+    let height = |count: usize| match count {
+        0 => 0.0,
+        _ => (CHART_HEIGHT * count as f32 / most as f32).max(3.0),
+    };
+    let unit = if window == Window::Day { "h" } else { "d" };
+    let bars = tally
+        .bars
+        .iter()
+        .rev()
+        .zip(0..)
+        .map(|(bar, age): (_, usize)| {
+            let total = bar.urgent + bar.other;
+            let when = if age == 0 {
+                format!("Last 1{unit}")
+            } else {
+                format!("{age}{unit} ago")
+            };
+            let mut about = format!("{when}: {}", ui::count(total, "finding"));
+            if bar.urgent > 0 {
+                about.push_str(&format!(", {} high or critical", bar.urgent));
+            }
+            // The full height takes the pointer, so an empty bar explains itself.
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .justify_end()
+                .help(about)
+                .child(
+                    col()
+                        .w_full()
+                        .radius(2.0)
+                        .child(el().w_full().h(height(bar.other)).fill(k.c.layer_04))
+                        .child(
+                            el().w_full()
+                                .h(height(bar.urgent))
+                                .fill(ui::severity_color(k, Severity::High)),
+                        ),
+                )
+        });
+    let mut bars: Vec<El> = bars.collect();
+    bars.reverse();
+    let edge = |value: &str| {
+        text(value.to_owned())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+    };
+    let total: usize = tally.severities.iter().sum();
+    col()
+        .key("overview-chart")
+        .role("img")
+        .label(format!(
+            "{} in {}, {} high or critical",
+            ui::count(total, "finding"),
+            window.label(),
+            tally.urgent()
+        ))
+        .w_full()
+        .padding(12.0)
+        .gap(6.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak)
+        .child(row().w_full().h(CHART_HEIGHT).gap(3.0).children(bars))
+        .child(el().w_full().h(1.0).fill(k.c.border_muted))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(edge(&format!("{} ago", window.label())))
+                .child(edge("Now")),
+        )
+}
+
+fn recent(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
+    let id = finding.id().to_owned();
+    ui::finding(k, finding, app.events.rules())
+        .key(format!("recent-{id}"))
+        .role("button")
+        .focusable(true)
+        .px(14.0)
+        .hover(k.c.hover)
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            findings::show(app, Target::Finding(id.clone()), tx);
+        })
+}
+
+fn coverage(k: &Kit, health: &Health) -> El {
+    let value = |value: String| text(value).font(k.ty.ui).color(k.c.text_muted);
+    let sources = health
+        .sources
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(client, count)| format!("{} {count}", events::inert_line(client)));
+    let sources: Vec<_> = sources.collect();
+    let total: u32 = health.sources.values().sum();
+    let mut errors = value(health.errors.to_string());
+    if health.errors > 0 {
+        errors = errors.color(k.c.danger.fg);
+    }
+    let rows = [
+        ui::setting(k, "Finished", "", value(ui::local_time(health.at))),
+        ui::setting(k, "Sessions", &sources.join(", "), value(total.to_string())),
+        ui::setting(k, "Rules", "", value(health.rules.to_string())),
+        ui::setting(k, "Errors", "", errors),
+    ];
+    ui::section(k, "Last scan", rows)
+}
+
+#[cfg(test)]
+mod tests;

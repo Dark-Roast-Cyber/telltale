@@ -12,7 +12,7 @@ use serde_yaml::{Mapping, Value};
 use crate::cli::{Cancel, Cli, Output};
 use crate::config::{self, ConfigFile, MANAGED};
 use crate::environment::Environment;
-use crate::events::Severity;
+use crate::events::{Severity, inert, inert_line};
 
 const OVERRIDES: &str = "overrides.d";
 const POLICIES: &str = "policies.d";
@@ -24,6 +24,8 @@ const COMMUNITY_PACKAGE: &str = "telltale.community";
 const COMMUNITY_SETTING: &str = "rules.community";
 /// An override needs a reason; `telltale rules show` prints it.
 const REASON: &str = "Set in the Telltale app";
+
+const MAX_PROSE: usize = 4_000;
 
 /// The two things an override can set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +110,15 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// A package's author can be anyone, so its prose is shown as plain text.
+    fn make_inert(&mut self) {
+        self.title = self.title.as_deref().map(inert_line);
+        self.explanation = inert(&self.explanation, MAX_PROSE);
+        for text in &mut self.falsepositives {
+            *text = inert(text, MAX_PROSE);
+        }
+    }
+
     fn setting(&self) -> Setting {
         Setting {
             enabled: self.enabled,
@@ -329,7 +340,8 @@ fn snapshot(
     let mut rules: Vec<Rule> = catalog
         .entries
         .into_iter()
-        .map(|entry| {
+        .map(|mut entry| {
+            entry.make_inert();
             let now = entry.setting();
             let own = own
                 .as_ref()

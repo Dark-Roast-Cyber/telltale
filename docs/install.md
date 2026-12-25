@@ -1105,6 +1105,11 @@ with `telltale watch: ready`. It reports the number of watched roots and
 whether the initial scan ran, and it never includes paths. Each scan still
 prints its summary on stdout.
 
+A program that starts watch can pass `--exit-on-stdin-close` and hold watch's
+standard input open. Watch then stops as on Ctrl+C when that input closes, which
+also happens if the program crashes. Do not use it in a service, where standard
+input is usually closed from the start.
+
 A scan for a change reads the session files and stores that are new or changed,
 and no others, however many old ones there are. Every session is read:
 

@@ -30,6 +30,10 @@ telltale-sources = { path = "../../crates/telltale-sources" }
 tempfile = "3.14"
 time = { version = "0.3.47", features = ["formatting", "macros", "parsing"] }
 
+[dev-dependencies]
+# The harness adapters, to compare `src/harness.rs` with. Never in the app.
+telltale-core = { path = "../../crates/telltale", default-features = false, features = ["hooks"] }
+
 [profile.dev]
 debug = 1
 

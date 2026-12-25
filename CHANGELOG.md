@@ -6,6 +6,11 @@
 
 ## Unreleased
 
+- Added, experimental: an optional [desktop app](docs/gui.md), `telltale-gui`
+  0.1.0-alpha.1. It has its own version, lock file and dependency policy, and is not
+  part of the CLI, the published crates or the release archives.
+- Added: `telltale watch --exit-on-stdin-close` ends when the program that
+  started it closes its input or dies.
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after
@@ -218,6 +223,10 @@
   is kept, unrefreshed, in the baseline snapshots until `scan
   --rebuild-baselines` drops it. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- Added, CLI: `telltale commands` prints every command and flag as JSON
+  (`telltale.command_catalog.v1`), with whether a command reads, writes or discards
+  state, for a program that offers the CLI's commands. See
+  [Command catalog](docs/catalog/README.md#command-catalog).
 - The `procchain.persistence.cmd_schtasks` and
   `procchain.persistence.powershell_schtasks` process-chain rules now score 23
   with high rule confidence instead of 20 with low, like other rules that

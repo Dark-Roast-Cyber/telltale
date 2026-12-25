@@ -1,0 +1,67 @@
+# Dependency policy for the desktop app only. The root deny.toml, which covers
+# the CLI and the published crates, allows no Git source and stays unchanged.
+# Derived from this locked graph with cargo-deny 0.20.2 on 2026-12-25; run it
+# with `make gui-security`.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+# No advisory is ignored.
+ignore = []
+
+[licenses]
+# SPDX identifiers observed in this locked graph.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+# - rune-text-fonts: MIT code with the embedded Inter and IBM Plex Mono fonts.
+# - ryu: transitive serializer dependency.
+# - r-efi: firmware target support, never built for a desktop target.
+exceptions = [
+    { crate = "rune-text-fonts@0.0.1", allow = ["MIT", "OFL-1.1"] },
+    { crate = "ryu@1.0.23", allow = ["Apache-2.0", "BSL-1.0"] },
+    { crate = "r-efi@5.3.0", allow = ["MIT", "Apache-2.0", "LGPL-2.1-or-later"] },
+    { crate = "r-efi@7.2.0", allow = ["MIT", "Apache-2.0", "LGPL-2.1-or-later"] },
+]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The app is never published, so its path and pinned Git dependencies need no
+# version requirement. Registry wildcards still fail.
+allow-wildcard-paths = true
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+# Exact duplicate members of the all-target graph, as in the root policy.
+skip = [
+    { crate = "getrandom@0.3.4", reason = "jsonschema uses the 0.3 line while ahash, tempfile and uuid use 0.4." },
+    { crate = "r-efi@5.3.0", reason = "getrandom 0.3 and 0.4 require incompatible r-efi lines." },
+    { crate = "syn@3.0.10", reason = "serde and ref-cast derive require syn 3 while strum and zerocopy derive retain syn 2." },
+    { crate = "windows-link@0.101.0", reason = "Required by windows-sys 0.101 alone." },
+    { crate = "windows-sys@0.101.0", reason = "rustix 1.1.7 accepts 0.101 while every other user has 0.61." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# A branch or tag can move; a Git dependency must name a commit.
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Rune has no crates.io release yet.
+allow-git = ["https://github.com/anomalyco/rune"]
