@@ -528,7 +528,7 @@ mod tests {
                 scope.spawn(move || {
                     let session = Some(format!("session-{index}"));
                     let entry = Entry { session, ..entry() };
-                    add(&Cli::new("/bin/true"), environment, &entry).unwrap();
+                    add(&Cli::new("/usr/bin/true"), environment, &entry).unwrap();
                 });
             }
         });
