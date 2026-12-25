@@ -25,6 +25,7 @@ this repository owns versioned product contracts.
 | Event 3.0 schema, local output, and sinks? | [Telemetry output](telemetry-output.md) |
 | Rust embedding, action findings, and investigation? | [Embedding](embedding.md), [core package](../crates/telltale/README.md) |
 | Static MCP inventory? | [MCP inventory](mcp-tool-inventory.md) |
+| Optional desktop app? | [Desktop app](gui.md) (alpha) |
 | Pre-execution hooks or enforcement? | [Telltale Hooks](hooks/README.md#detect-only-and-enforce), [hooks threat model](security/hooks-threat-model.md) |
 | Experimental pre-detection tokenization? | [Install](install.md#pre-detection-tokenization-experimental) |
 | Privacy and untrusted evidence? | [Privacy model](privacy-model.md), [threat model](security/threat-model.md) |
