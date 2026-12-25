@@ -301,7 +301,7 @@ fn write(app: &mut App, contents: Option<String>, with: Write) {
     };
     draft.saving = true;
     let opened = draft.opened.clone();
-    app.spawn(
+    app.save(
         move || {
             let result = with(
                 &cli,

@@ -6,11 +6,12 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_yaml::{Mapping, Value};
 use tempfile::TempDir;
 
-use crate::cli::Cli;
+use crate::cli::{Cancel, Cli};
 use crate::environment::Environment;
 
 /// The file the app writes in `settings.d` and `overrides.d`. It sorts late,
@@ -21,6 +22,14 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 const OUTPUTS: &str = "outputs.d";
 const ALLOWLISTS: &str = "allowlists.d";
+
+/// Longest that `telltale` may take to check a configuration. Others wait
+/// for the lock meanwhile.
+const ANSWER: Duration = Duration::from_secs(60);
+
+/// How the name of a copy of the configuration starts.
+const STAGE: &str = "telltale-gui-stage-";
+const STAGE_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Held by the app while it changes files, so that another one waits.
 const LOCK: &str = ".telltale-gui.lock";
@@ -291,12 +300,7 @@ pub fn save_over(
     let _lock = exclusive(environment)?;
     validate(cli, environment, folder, name, contents)?;
     let path = environment.user_config.join(folder).join(name);
-    let now = match fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(describe(error).into()),
-    };
-    if now.as_deref() != opened.map(str::as_bytes) {
+    if !is_still(&path, opened)? {
         return Err(Rejection::Changed);
     }
     Ok(write(environment, folder, name, contents)?)
@@ -331,13 +335,15 @@ pub fn update_managed(
 ) -> Result<(), String> {
     let _lock = exclusive(environment)?;
     let path = environment.user_config.join(folder).join(MANAGED);
-    let mut document = match fs::metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Mapping::new(),
-        // A file with only comments holds no document.
-        _ => serde_yaml::from_str::<Option<Mapping>>(&read(&path)?)
-            .map_err(|_| format!("{folder}/{MANAGED} is not valid YAML. Fix or delete it."))?
-            .unwrap_or_default(),
+    let opened = match fs::metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => Some(read(&path)?),
     };
+    // A file with only comments holds no document.
+    let mut document =
+        serde_yaml::from_str::<Option<Mapping>>(opened.as_deref().unwrap_or_default())
+            .map_err(|_| format!("{folder}/{MANAGED} is not valid YAML. Fix or delete it."))?
+            .unwrap_or_default();
     document
         .entry(Value::from("version"))
         .or_insert(Value::from(1));
@@ -349,7 +355,20 @@ pub fn update_managed(
     let yaml = serde_yaml::to_string(&document).map_err(|error| error.to_string())?;
     let contents = Some(format!("# Written by the Telltale app.\n{yaml}"));
     validate(cli, environment, folder, MANAGED, contents.as_deref())?;
+    if !is_still(&path, opened.as_deref())? {
+        return Err(format!("{folder}/{MANAGED} just changed. Try again."));
+    }
     write(environment, folder, MANAGED, contents.as_deref())
+}
+
+/// Whether the file holds `opened`, or is not there for `None`.
+fn is_still(path: &Path, opened: Option<&str>) -> Result<bool, String> {
+    let now = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(describe(error)),
+    };
+    Ok(now.as_deref() == opened.map(str::as_bytes))
 }
 
 /// Whether `telltale` loads the configuration as it is now. Blocking.
@@ -428,6 +447,25 @@ fn validate(
     }
 }
 
+/// A folder for a copy of the configuration, deleted when dropped.
+pub fn stage() -> io::Result<TempDir> {
+    tempfile::Builder::new().prefix(STAGE).tempdir()
+}
+
+/// Deletes the copies that an app which was killed left in `folder`.
+pub fn sweep(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(STAGE)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        // Another running app may be using a recent one.
+        let age = entry.metadata().and_then(|folder| folder.modified());
+        let old = age.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STAGE_AGE));
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// A private copy of the user's configuration, deleted when dropped.
 struct Stage {
     root: TempDir,
@@ -441,10 +479,7 @@ impl Stage {
     /// not have, so they are left out unless one of them changes.
     fn copy(environment: &Environment, changed: Option<(&str, &str)>) -> Result<Self, String> {
         let stage = Self {
-            root: tempfile::Builder::new()
-                .prefix("telltale-gui-")
-                .tempdir()
-                .map_err(describe)?,
+            root: stage().map_err(describe)?,
             outputs: changed.is_none_or(|(folder, _)| folder == OUTPUTS),
             hooks: changed.is_none_or(|(folder, _)| folder != OUTPUTS && folder != ALLOWLISTS),
         };
@@ -538,17 +573,18 @@ impl Stage {
                 );
             }
         }
-        let output = command.output().map_err(describe)?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let output = cli
+            .finish(command, &Cancel::default(), Some(ANSWER))
+            .map_err(describe)?;
         let here = format!(
             "{}{}",
             self.root.path().display(),
             std::path::MAIN_SEPARATOR
         );
-        let Some(code) = output.status.code() else {
+        let Some(code) = output.code else {
             return Err("telltale was stopped".into());
         };
-        let reason = reason(&stderr).replace(&here, "");
+        let reason = reason(&output.stderr).replace(&here, "");
         if code != 0 && reason.is_empty() {
             return Err(format!("telltale stopped with status {code}"));
         }
@@ -922,6 +958,61 @@ mod tests {
             text.ends_with("version: 1\nhooks:\n  mode: observe\n"),
             "{text}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_telltale_that_never_stops_printing_ends_the_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("program");
+        fs::write(&program, "#!/bin/sh\nexec yes 'more and more'\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let reason = check(&Cli::new(program), &environment(root.path())).unwrap_err();
+        assert!(reason.contains("too much output"), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_made_during_the_check_is_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        let path = put(
+            &environment,
+            &format!("settings.d/{MANAGED}"),
+            "version: 1\n",
+        );
+        let program = root.path().join("program");
+        let script = format!("#!/bin/sh\necho 'theirs: 1' > '{}'\n", path.display());
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = update_managed(&Cli::new(program), &environment, "settings.d", |document| {
+            set_path(document, "hooks.mode", Some("observe".into()));
+        });
+        assert!(result.unwrap_err().contains("just changed"));
+        assert_eq!(read(&path).unwrap(), "theirs: 1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_old_copies_of_the_configuration_are_swept() {
+        let root = tempfile::tempdir().unwrap();
+        let make = |name: &str, hours: u64| {
+            let path = root.path().join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("a.yaml"), "x").unwrap();
+            let then = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+            fs::File::open(&path).unwrap().set_modified(then).unwrap();
+            path
+        };
+        let old = make("telltale-gui-stage-old", 2);
+        let kept = [make("telltale-gui-stage-new", 0), make("other", 2)];
+        let link = root.path().join("telltale-gui-stage-link");
+        std::os::unix::fs::symlink(&kept[1], &link).unwrap();
+        sweep(root.path());
+        assert!(!old.exists());
+        assert!(link.is_symlink() && kept.iter().all(|path| path.join("a.yaml").exists()));
     }
 
     #[test]

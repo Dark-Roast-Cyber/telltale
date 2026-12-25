@@ -423,6 +423,8 @@ mod tests {
         assert_eq!(quoted(r"C:\a"), (r"'C:\a'".into(), r"C:\a".into()));
         assert_eq!(quoted("a,b"), ("a,b".into(), "'a,b'".into()));
         assert_eq!(quoted("~"), ("'~'".into(), "'~'".into()));
+        assert_eq!(quoted("=ls").0, "'=ls'");
+        assert_eq!(quoted("--a=b").0, "--a=b");
     }
 
     #[test]

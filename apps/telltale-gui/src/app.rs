@@ -1,9 +1,10 @@
 //! App state and the window around the pages.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rune::prefs::Prefs;
@@ -15,6 +16,7 @@ use rune_kit::shell::{self, PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Switch, Toast, ToastRegion};
 
 use crate::cli::{Cancel, Catalog, Cli, Output};
+use crate::config;
 use crate::environment::Environment;
 use crate::events::{self, Batch, Events};
 use crate::features::{FEATURES, Feature, Group, Pages};
@@ -24,7 +26,10 @@ use crate::ui;
 
 const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
-const QUIT_WAIT: Duration = Duration::from_secs(4);
+/// How long quitting lets a change to the configuration finish.
+const SAVE_WAIT: Duration = Duration::from_secs(3);
+/// A `telltale` that ignores being stopped is ended after two more seconds.
+const QUIT_WAIT: Duration = Duration::from_secs(7);
 
 /// What a confirmed question does.
 pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
@@ -44,13 +49,6 @@ struct Notice {
     text: String,
     error: bool,
     until: f64,
-}
-
-type Running = Arc<Mutex<Vec<(u64, Cancel)>>>;
-
-fn is_running(running: &Running) -> bool {
-    let running = running.lock().unwrap_or_else(PoisonError::into_inner);
-    !running.is_empty()
 }
 
 pub struct App {
@@ -74,8 +72,13 @@ pub struct App {
     confirm: Option<Confirm>,
     notice: Option<Notice>,
     following: Option<Cancel>,
-    /// The `telltale` commands running now. Quitting stops them.
-    running: Running,
+    /// Jobs whose result has not been applied, and how many of them change
+    /// files. Quitting waits for them.
+    working: Cell<usize>,
+    saving: Cell<usize>,
+    /// Ends every `telltale` command.
+    stop: Cancel,
+    quitting: Option<QuitCleanup>,
 }
 
 impl App {
@@ -84,10 +87,11 @@ impl App {
         for feature in FEATURES {
             (feature.init)(&mut pages);
         }
+        let stop = Cancel::default();
         Self {
             environment,
             prefs,
-            cli,
+            cli: cli.map(|cli| cli.stopped_by(stop.clone())),
             catalog: Load::default(),
             events: Events::default(),
             monitor: Monitor::default(),
@@ -101,7 +105,10 @@ impl App {
             confirm: None,
             notice: None,
             following: None,
-            running: Running::default(),
+            working: Cell::default(),
+            saving: Cell::default(),
+            stop,
+            quitting: None,
         }
     }
 
@@ -113,6 +120,12 @@ impl App {
         self.pages.get_mut()
     }
 
+    /// Sends results from a thread of its own.
+    #[cfg(test)]
+    pub fn ui(&self) -> crate::jobs::UiSender {
+        self.jobs.ui()
+    }
+
     /// Runs `work` off the UI thread, then `done` with its result.
     pub fn spawn<T: Send + 'static>(
         &self,
@@ -122,11 +135,35 @@ impl App {
         let ui = self.jobs.ui();
         let run = move || {
             let result = work();
-            ui.send(move |app, tx| done(app, result, tx));
+            ui.send(move |app, tx| {
+                app.working.update(|jobs| jobs - 1);
+                done(app, result, tx);
+            });
         };
-        if rune::task::spawn("telltale job", run).is_err() {
+        if rune::task::spawn("telltale job", run).is_ok() {
+            self.working.update(|jobs| jobs + 1);
+        } else {
             eprintln!("telltale-gui: no thread left for a job");
         }
+    }
+
+    /// [`Self::spawn`] for work that changes files: quitting lets it finish.
+    pub fn save<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        self.saving.update(|jobs| jobs + 1);
+        let page = self.current;
+        self.spawn(work, move |app, result, tx| {
+            // First, so that a save it starts is counted before this ends.
+            done(app, result, tx);
+            app.saving.update(|jobs| jobs - 1);
+            // A page opened meanwhile may have read the old configuration.
+            if app.current != page {
+                app.refresh(tx);
+            }
+        });
     }
 
     /// Runs a `telltale` command, then `done` with its result. Without an
@@ -139,33 +176,14 @@ impl App {
         let cancel = Cancel::default();
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
         let (cli, stop) = (self.cli.clone(), cancel.clone());
-        let running = Arc::clone(&self.running);
-        let id = {
-            let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
-            let id = running.last().map_or(0, |(id, _)| id + 1);
-            running.push((id, cancel.clone()));
-            id
-        };
         self.spawn(
-            move || {
-                let result = match cli {
-                    None => Err("Telltale is not installed.".to_owned()),
-                    Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
-                };
-                let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
-                running.retain(|(other, _)| *other != id);
-                result
+            move || match cli {
+                None => Err("Telltale is not installed.".to_owned()),
+                Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
             },
             done,
         );
         cancel
-    }
-
-    /// Asks every running command to stop; false when there is none.
-    fn stop_running(&self) -> bool {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.iter().for_each(|(_, cancel)| cancel.cancel());
-        !running.is_empty()
     }
 
     /// Shows a short message for a few seconds.
@@ -263,7 +281,8 @@ impl App {
     /// Finds `telltale` again and reloads everything that came from it.
     pub fn reconnect(&mut self, tx: &mut Tx) {
         let chosen: Option<String> = self.prefs.get("telltale_path");
-        self.cli = Cli::locate(chosen.map(PathBuf::from).as_deref());
+        self.cli = Cli::locate(chosen.map(PathBuf::from).as_deref())
+            .map(|cli| cli.stopped_by(self.stop.clone()));
         self.load_catalog();
         self.refresh(tx);
     }
@@ -293,11 +312,15 @@ impl App {
             cancel.clone(),
         );
         self.following = Some(cancel);
+        self.spawn(|| config::sweep(&std::env::temp_dir()), |_, (), _| {});
         self.load_catalog();
         self.jobs.ui().send(|app, tx| app.refresh(tx));
     }
 
     pub fn receive(&mut self, batch: Batch, tx: &mut Tx) {
+        if batch.blocked && !self.events.blocked && self.events.ready {
+            self.fail(events::BLOCKED, tx);
+        }
         let fresh = self.events.apply(batch);
         let worst = fresh
             .iter()
@@ -395,14 +418,22 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         app.notice = None;
         changed = true;
     }
+    if app.quitting.is_some() && app.saving.get() == 0 {
+        app.stop.cancel();
+    }
+    if stopped
+        && app.working.get() == 0
+        && let Some(quitting) = app.quitting.take()
+    {
+        quitting.finish();
+    }
     changed
 }
 
+/// Closing the window quits. Without a window nothing would call [`poll`],
+/// which ends the wait for running work.
 fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
-    if app.unsaved.is_none() {
-        return CloseResponse::Close;
-    }
-    app.leave(tx, |_, tx| tx.close_window());
+    app.leave(tx, |_, tx| tx.quit());
     CloseResponse::Defer
 }
 
@@ -414,17 +445,20 @@ fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
     QuitResponse::Defer
 }
 
-/// Stops every child and quits once they have ended. The window is gone by now
-/// and `poll` may not run again, so nothing here waits for the UI thread.
+/// Stops every child; [`poll`] ends the quit once they have ended and the
+/// changes under way are saved.
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     app.restarting = false;
-    app.stop_running();
-    let running = Arc::clone(&app.running);
-    app.monitor.stop_then(move || {
-        while is_running(&running) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        cleanup.finish();
+    let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
+    app.monitor.stop();
+    if app.working.get() == 0 && !watching {
+        return;
+    }
+    app.quitting = Some(cleanup);
+    let stop = app.stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(SAVE_WAIT);
+        stop.cancel();
     });
 }
 
@@ -791,17 +825,22 @@ pub mod testing {
 
     #[cfg(unix)]
     #[test]
-    fn quitting_stops_every_running_command() {
+    fn quitting_stops_every_running_command_but_not_a_save() {
         let root = tempfile::tempdir().unwrap();
-        let app = app(root.path(), Some("/bin/sleep"));
-        assert!(!app.stop_running());
-        let mut runtime = runtime(app);
+        let mut runtime = runtime(app(root.path(), Some("/bin/sleep")));
         runtime.update(|app, _| {
             app.run(["30"], |_, _, _| {});
-            app.run(["31"], |_, _, _| {});
-            assert!(app.stop_running());
+            let cli = app.cli.clone().unwrap();
+            let sleep = move |time| cli.run([time], &Cancel::default()).unwrap().code;
+            let read = sleep.clone();
+            app.spawn(move || read("31"), |_, _, _| {});
+            app.save(
+                move || sleep("0.3"),
+                |_, code, _| assert_eq!(code, Some(0), "the save was cut short"),
+            );
+            on_quit(app, QuitCleanup { inner: None }, &mut Tx::default());
         });
-        settle(&mut runtime, |app| !is_running(&app.running));
+        settle(&mut runtime, |app| app.working.get() == 0);
     }
 
     #[cfg(unix)]
@@ -877,7 +916,8 @@ pub mod testing {
         let root = tempfile::tempdir().unwrap();
         let mut app = app(root.path(), None);
         let tx = &mut Tx::default();
-        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Close);
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert!(app.confirm.is_none());
         app.unsaved = Some("a.yaml".into());
         assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
         assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);

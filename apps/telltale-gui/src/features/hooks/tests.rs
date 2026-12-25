@@ -118,3 +118,17 @@ fn set_up_passes_the_absolute_program_to_settings() {
         std::fs::read_to_string(&log).unwrap().contains(&expected)
     });
 }
+
+#[test]
+fn a_page_opened_during_a_save_is_read_again_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, tx| {
+        app.open(FEATURE.id, tx);
+        set(app, MODE, "enforce".into());
+        app.open("settings", tx);
+    });
+    // Only the settings page asks for the version, each time it loads.
+    let loads = || calls(root.path()).matches("--version").count();
+    testing::settle(&mut runtime, |_| loads() == 2);
+}

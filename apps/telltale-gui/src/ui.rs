@@ -241,6 +241,15 @@ pub fn words(name: &str) -> String {
     capitalized(&name.replace("mcp", "MCP"))
 }
 
+/// Until the event journal has been read.
+pub fn reading_events(app: &App, k: &Kit) -> El {
+    if app.events.blocked {
+        failed(k, crate::events::BLOCKED).key("journal-blocked")
+    } else {
+        loading(k)
+    }
+}
+
 fn centered(content: El) -> El {
     col()
         .w_full()

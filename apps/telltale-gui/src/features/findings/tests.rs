@@ -104,3 +104,28 @@ fn five_thousand_findings_are_filtered_once_per_change() {
     assert!(Rc::ptr_eq(&kept, &app.page::<Page>().shown(&app.events)));
     eprintln!("a search over 5,000 findings took {first:?}");
 }
+
+#[test]
+fn new_findings_come_into_view_at_the_top_of_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    let add = |runtime: &mut rune::Runtime<App>, index: i64| {
+        let age = time::Duration::minutes(100 - index);
+        let one = detection(&format!("finding-{index}"), "high", age, |_| {});
+        runtime.update(|app, _| drop(app.events.apply(batch(vec![one]))));
+        for step in 1..=5 {
+            runtime.frame(index as f64 + f64::from(step) * 0.1);
+        }
+    };
+    runtime.update(|app, tx| app.open("findings", tx));
+    add(&mut runtime, 1);
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    (2..=20).for_each(|index| add(&mut runtime, index));
+    let (_, top) = runtime.find("findings-list").unwrap();
+    let (_, newest) = runtime.find(&id("finding-20")).expect("it is in view");
+    assert!(
+        newest < top,
+        "the newest is at {newest}, above the middle {top}"
+    );
+    assert!(newest > 0.0);
+}

@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
 use telltale_core::local_event_feed::{
-    FeedLimits, LocalEventFeed, LocalEventFeedConfig, StartupMode,
+    FeedLimits, FeedNoticeCode, LocalEventFeed, LocalEventFeedConfig, StartupMode,
 };
 use telltale_schema::event::{Event3Family, Event3Record, Event3Severity};
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
@@ -24,6 +25,8 @@ use crate::jobs::{Load, UiSender};
 
 /// Most findings kept in memory; older ones stay in the journal.
 pub const MAX_FINDINGS: usize = 5_000;
+/// Shown while [`Events::blocked`].
+pub const BLOCKED: &str = "Telltale's findings are in a file that this app cannot read.";
 const HISTORY_EVENTS: usize = 20_000;
 const HISTORY_BYTES: usize = 32 * 1024 * 1024;
 const BATCH_EVENTS: usize = 500;
@@ -335,8 +338,8 @@ pub struct Events {
     pub health: Option<Health>,
     /// History has been read; what follows is live.
     pub ready: bool,
-    /// The journal does not exist yet.
-    pub missing: bool,
+    /// There is a journal, but this app cannot read it.
+    pub blocked: bool,
     /// Lines the feed could not read as events.
     pub unreadable: u64,
     /// Changes with every update; a key for derived views.
@@ -346,7 +349,7 @@ pub struct Events {
 pub struct Batch {
     pub records: Vec<Event3Record>,
     pub caught_up: bool,
-    pub missing: bool,
+    pub blocked: bool,
     pub unreadable: u64,
 }
 
@@ -422,7 +425,7 @@ impl Events {
             fresh.clear();
         }
         self.ready |= batch.caught_up;
-        self.missing = batch.missing;
+        self.blocked = batch.blocked;
         self.unreadable += batch.unreadable;
         self.revision += 1;
         fresh
@@ -508,7 +511,7 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
         let Ok(mut feed) = LocalEventFeed::new(config) else {
             return;
         };
-        let mut last = (false, true);
+        let mut last = (false, false);
         while !cancel.is_cancelled() {
             let Ok(polled) = feed.poll() else { return };
             let unreadable = polled
@@ -517,22 +520,31 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
                 .filter(|notice| notice.code.to_string().starts_with("parser_"))
                 .map(|notice| notice.count)
                 .sum();
-            let batch = Batch {
-                caught_up: polled.caught_up,
-                missing: !path.exists(),
-                unreadable,
-                records: polled.records,
-            };
-            let caught_up = batch.caught_up || batch.missing;
-            let now = (caught_up, batch.missing);
-            if !batch.records.is_empty() || unreadable > 0 || now != last {
+            let refused = polled.notices.iter().any(|notice| {
+                use FeedNoticeCode::{JournalUnavailable, UnsafeFile};
+                matches!(notice.code, JournalUnavailable | UnsafeFile)
+            });
+            // Nothing there yet is fine; the first scan makes it.
+            let there = || !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound);
+            let blocked = refused && there();
+            // A line that is still being written, or a journal that cannot be
+            // read, leaves nothing to do until the file changes.
+            let idle = polled.records.is_empty() && polled.bytes_read == 0;
+            let caught_up = polled.caught_up || (idle && !blocked);
+            let now = (caught_up, blocked);
+            if !polled.records.is_empty() || unreadable > 0 || now != last {
                 last = now;
-                let batch = Batch { caught_up, ..batch };
+                let batch = Batch {
+                    records: polled.records,
+                    caught_up,
+                    blocked,
+                    unreadable,
+                };
                 if !ui.send(move |app, tx| app.receive(batch, tx)) {
                     return;
                 }
             }
-            if caught_up {
+            if caught_up || idle {
                 std::thread::sleep(POLL);
             }
         }
@@ -605,7 +617,7 @@ pub mod testing {
         Batch {
             records,
             caught_up: true,
-            missing: false,
+            blocked: false,
             unreadable: 0,
         }
     }
@@ -696,5 +708,29 @@ mod tests {
         );
         assert_eq!(inert("abcdef", 4), "abcd\u{2026} (2 more characters)");
         assert_eq!(inert_line("a\nb"), "a b");
+    }
+
+    /// The reader waits instead of spinning, and the pages stop loading.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_that_cannot_be_read_or_ends_in_half_a_line_does_not_hold_up_the_app() {
+        use crate::app::testing::{app, runtime, settle};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.jsonl");
+        let mut line = String::new();
+        detection("one", "high", HOUR, |event| line = event.to_string());
+        std::fs::create_dir(&path).unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        let cancel = Cancel::default();
+        runtime.update(|app, _| follow(path.clone(), app.ui(), cancel.clone()));
+        settle(&mut runtime, |app| app.events.blocked);
+        assert!(!runtime.state.events.ready);
+        assert!(runtime.find("journal-blocked").is_some());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, format!("{line}\n{{\"half")).unwrap();
+        settle(&mut runtime, |app| app.events.ready);
+        assert!(!runtime.state.events.blocked);
+        assert_eq!(runtime.state.events.findings().len(), 1);
+        cancel.cancel();
     }
 }

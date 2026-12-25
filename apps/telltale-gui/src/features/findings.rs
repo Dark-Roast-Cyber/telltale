@@ -249,7 +249,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         suppress::dialog(draft, k, layer);
     }
     if !app.events.is_shown_whole() {
-        return ui::loading(k);
+        return ui::reading_events(app, k);
     }
     if app.events.findings().len() == 0 {
         return ui::empty(
@@ -419,7 +419,9 @@ fn list(app: &App, k: &Kit) -> El {
             move |_: &App, index, key| key(keys[index].id()),
             move |app: &App, index| finding_row(app, &kit, &rows[index]),
         )
-        .virtual_selected_row(page.selected.as_deref());
+        .virtual_selected_row(page.selected.as_deref())
+        // At the top, new findings come into view; further down nothing moves.
+        .scroll_anchor_off_top();
     col()
         .key("findings-list")
         .w_full()

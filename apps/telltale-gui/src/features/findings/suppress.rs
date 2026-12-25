@@ -197,7 +197,7 @@ fn submit(app: &mut App, _: &mut Tx) {
         session: draft.session_only.then(|| draft.session.clone()),
         rule: draft.rule.clone(),
     };
-    app.spawn(
+    app.save(
         move || add(&cli, &environment, &entry),
         |app, result, tx| match result {
             Ok(added) => {
@@ -254,7 +254,19 @@ fn target(environment: &Environment) -> Result<Option<String>, String> {
     }
 }
 
+/// Adds `entry`, again when another program changed the file meanwhile.
 fn add(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, String> {
+    for _ in 0..5 {
+        match add_once(cli, environment, entry) {
+            Err(Rejection::Changed) => {}
+            Err(Rejection::Refused(reason)) => return Err(reason),
+            Ok(added) => return Ok(added),
+        }
+    }
+    Err("The allowlist keeps changing. Try again.".into())
+}
+
+fn add_once(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, Rejection> {
     let name = target(environment)?;
     let (name, opened, added) = match name {
         None => (MANAGED.to_owned(), None, Added::NewFile),
@@ -268,16 +280,14 @@ fn add(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, Str
         Ok(None) => Ok(Added::Already),
         Ok(Some(contents)) => {
             let (opened, contents) = (opened.as_deref(), Some(contents.as_str()));
-            match config::save_over(cli, environment, FOLDER, &name, opened, contents) {
-                Ok(()) => Ok(added),
-                Err(Rejection::Refused(reason)) => Err(reason),
-                Err(Rejection::Changed) => Err("The allowlist just changed. Try again.".into()),
-            }
+            config::save_over(cli, environment, FOLDER, &name, opened, contents)?;
+            Ok(added)
         }
         Err(()) => Err(format!(
             "{} is written in a way this app cannot extend safely. Add the entry there.",
             inert_line(&name)
-        )),
+        )
+        .into()),
     }
 }
 
@@ -360,13 +370,20 @@ fn insert(contents: &str, entry: &[String]) -> String {
     } else {
         "\n"
     };
-    let mut lines: Vec<String> = contents.lines().map(str::to_owned).collect();
+    // Each line keeps its own end; only a last line without one gets it.
+    let mut lines: Vec<String> = contents
+        .split_inclusive('\n')
+        .map(|line| match line.ends_with('\n') {
+            true => line.to_owned(),
+            false => format!("{line}{end}"),
+        })
+        .collect();
     let start = lines
         .iter()
         .position(|line| line.starts_with("suppressions:"));
     let (at, indent) = match start {
         None => {
-            lines.push("suppressions:".into());
+            lines.push(format!("suppressions:{end}"));
             (lines.len(), "  ".to_owned())
         }
         Some(start) => {
@@ -379,7 +396,7 @@ fn insert(contents: &str, entry: &[String]) -> String {
             }
             let block = lines[start + 1..]
                 .iter()
-                .take_while(|line| line.is_empty() || line.starts_with([' ', '\t', '#', '-', '\r']))
+                .take_while(|line| line.starts_with([' ', '\t', '#', '-', '\r', '\n']))
                 .count();
             let block = start + 1..start + 1 + block;
             let is_content = |line: &String| {
@@ -395,9 +412,9 @@ fn insert(contents: &str, entry: &[String]) -> String {
             (last.unwrap_or(start) + 1, indent)
         }
     };
-    let entry = entry.iter().map(|line| format!("{indent}{line}"));
+    let entry = entry.iter().map(|line| format!("{indent}{line}{end}"));
     lines.splice(at..at, entry);
-    lines.join(end) + end
+    lines.concat()
 }
 
 #[cfg(test)]
@@ -425,13 +442,14 @@ mod tests {
             "suppressions:\n- name: a\n  rule_ids: [x]\n",
             "version: 1\r\nsuppressions:\r\n  - name: a\r\n    rule_ids: [x]\r\n",
             "suppressions:\n  - name: a\n    rule_ids: [x]",
+            "version: 1\r\nsuppressions:\n  - name: a\r\n    rule_ids: [x]\n",
         ];
         for file in files {
             let written = append(file, &entry()).unwrap().unwrap();
             let entries = entries(&written);
             assert_eq!(entries.len(), 2, "{written}");
             assert_eq!(entries[1]["session_ids"][0], "[session:ab]\": x");
-            for line in file.lines() {
+            for line in file.split_inclusive('\n') {
                 assert!(written.contains(line), "lost {line:?} in {written}");
             }
             assert_eq!(append(&written, &entry()), Ok(None), "added twice");
@@ -493,5 +511,28 @@ mod tests {
         let managed = add(&cli, &environment, &wider).unwrap_err();
         assert!(managed.contains("administrator"));
         assert!(!user.join(MANAGED).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entries_added_at_the_same_time_are_all_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let environment = Environment {
+            log_path: root.path().join("events.jsonl"),
+            system_config: None,
+            user_config: root.path().join("user"),
+        };
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let environment = &environment;
+                scope.spawn(move || {
+                    let session = Some(format!("session-{index}"));
+                    let entry = Entry { session, ..entry() };
+                    add(&Cli::new("/bin/true"), environment, &entry).unwrap();
+                });
+            }
+        });
+        let path = environment.user_config.join(FOLDER).join(MANAGED);
+        assert_eq!(entries(&config::read(&path).unwrap()).len(), 4);
     }
 }

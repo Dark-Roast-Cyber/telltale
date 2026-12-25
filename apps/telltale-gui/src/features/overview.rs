@@ -147,7 +147,7 @@ impl Tally {
 
 fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     if !app.events.is_shown_whole() {
-        return ui::loading(k);
+        return ui::reading_events(app, k);
     }
     if is_first_run(app) {
         return ui::empty(

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -22,9 +22,11 @@ pub const PROGRAM: &str = if cfg!(windows) {
     "telltale"
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Cli {
     program: PathBuf,
+    /// Stops whatever this and its clones run.
+    stop: Cancel,
 }
 
 /// A finished command.
@@ -89,7 +91,13 @@ impl Cli {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            stop: Cancel::default(),
         }
+    }
+
+    /// The same executable, whose commands also end with `stop`.
+    pub fn stopped_by(self, stop: Cancel) -> Self {
+        Self { stop, ..self }
     }
 
     /// The chosen executable, else the one beside this app, else the first on
@@ -133,7 +141,21 @@ impl Cli {
         cancel: &Cancel,
     ) -> io::Result<Output> {
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        let mut child = self.command(&args).spawn()?;
+        self.finish(self.command(&args), cancel, None)
+    }
+
+    /// Runs `command`, made by [`Self::command`], to its end, for at most
+    /// `limit`.
+    pub fn finish(
+        &self,
+        mut command: Command,
+        cancel: &Cancel,
+        limit: Option<Duration>,
+    ) -> io::Result<Output> {
+        let started = Instant::now();
+        let mut child = command
+            .spawn()
+            .map_err(|error| io::Error::other(format!("telltale did not start: {error}")))?;
         let overflow = Cancel::default();
         let stdout = drain(child.stdout.take(), overflow.clone());
         let stderr = drain(child.stderr.take(), overflow.clone());
@@ -141,9 +163,14 @@ impl Cli {
             if let Some(status) = child.try_wait()? {
                 break status.code();
             }
-            if cancel.is_cancelled() || overflow.is_cancelled() {
+            let late = limit.is_some_and(|limit| started.elapsed() > limit);
+            let stopped = cancel.is_cancelled() || self.stop.is_cancelled();
+            if stopped || late || overflow.is_cancelled() {
                 stop(&mut child);
                 child.wait()?;
+                if late && !stopped {
+                    return Err(io::Error::other("telltale did not answer"));
+                }
                 // Windows gives a stopped process an exit code like any other.
                 break None;
             }
@@ -228,7 +255,8 @@ pub fn quote(text: &str, powershell: bool) -> String {
             || (powershell && c == '\\')
             || (!powershell && "@%,".contains(c))
     };
-    if !text.is_empty() && text.chars().all(plain) {
+    // zsh replaces `=name` with the path of that program.
+    if !text.is_empty() && !text.starts_with('=') && text.chars().all(plain) {
         text.to_owned()
     } else if powershell {
         // PowerShell also ends a string at the curly single quotes.
@@ -382,7 +410,18 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_is_gone_is_named_in_the_error() {
+        let result = Cli::new("/no/such/telltale").run(["x"], &Cancel::default());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .starts_with("telltale did not start")
+        );
+    }
+
+    #[test]
     fn a_chosen_program_that_is_missing_is_not_replaced_by_another() {
-        assert_eq!(Cli::locate(Some("/no/such/telltale".as_ref())), None);
+        assert!(Cli::locate(Some("/no/such/telltale".as_ref())).is_none());
     }
 }
