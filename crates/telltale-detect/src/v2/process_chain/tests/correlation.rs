@@ -121,7 +121,7 @@ fn a_correlation_names_the_session_of_its_calls_whatever_its_id_holds() {
             .unwrap();
         // One that is no opaque ID is named by its digest.
         let named = correlation.session_id().unwrap();
-        assert_eq!(named == session, session == "opaque-session", "{named}");
+        assert_eq!(named == session, session == "opaque-session");
         names.insert(named.to_owned());
     }
     assert_eq!(names.len(), 3);
