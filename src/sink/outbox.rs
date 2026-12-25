@@ -25,8 +25,8 @@ use crate::file_lock::{
 
 mod storage;
 pub(crate) use storage::{
-    acquire_admission_lock, reserved_outbox_paths, validate_outbox_jsonl_paths,
-    validate_outbox_path_without_activation,
+    acquire_admission_lock, refuse_if_database_held, reserved_outbox_paths,
+    validate_outbox_jsonl_paths, validate_outbox_path_without_activation,
 };
 use storage::{storage_delivery_error, storage_error, storage_message};
 

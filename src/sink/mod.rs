@@ -171,6 +171,8 @@ pub(crate) struct DeliveryError {
     pub class: DeliveryErrorClass,
     pub attempts: u32,
     pub message: String,
+    /// The lock another process held, if that is why.
+    busy: Option<crate::file_lock::LockBusy>,
 }
 
 impl DeliveryError {
@@ -184,7 +186,14 @@ impl DeliveryError {
             class,
             attempts,
             message,
+            busy: None,
         }
+    }
+
+    /// Keeps that `cause` was only a lock another process holds.
+    pub(crate) fn caused_by(mut self, cause: &(dyn std::error::Error + 'static)) -> Self {
+        self.busy = crate::file_lock::is_lock_busy(cause).then_some(crate::file_lock::LockBusy);
+        self
     }
 }
 
@@ -194,7 +203,24 @@ impl std::fmt::Display for DeliveryError {
     }
 }
 
-impl std::error::Error for DeliveryError {}
+impl std::error::Error for DeliveryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.busy.as_ref().map(|busy| busy as _)
+    }
+}
+
+/// A failure once something was written. A lock that another process holds is no
+/// reason to try again then: that would write the same events twice.
+pub(crate) fn after_write(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    match error.downcast::<DeliveryError>() {
+        Ok(mut error) => {
+            error.busy = None;
+            error
+        }
+        Err(error) if crate::file_lock::is_lock_busy(&*error) => error.to_string().into(),
+        Err(error) => error,
+    }
+}
 
 fn delivery_error_details(
     error: &(dyn std::error::Error + 'static),
@@ -585,11 +611,14 @@ impl SinkSet {
         // and the follow-up reconciliation so two Telltale writers cannot both
         // admit against the same observed headroom.
         let admission_lock = outbox::acquire_admission_lock(outbox_path).map_err(|error| {
-            Box::new(DeliveryError::new(
-                DeliveryErrorClass::DurableStorage,
-                0,
-                format!("durable capacity admission lock unavailable: {error}"),
-            )) as Box<dyn std::error::Error>
+            Box::new(
+                DeliveryError::new(
+                    DeliveryErrorClass::DurableStorage,
+                    0,
+                    format!("durable capacity admission lock unavailable: {error}"),
+                )
+                .caused_by(&*error),
+            ) as Box<dyn std::error::Error>
         })?;
         let mut outbox = outbox::Outbox::open(outbox_path)?;
         #[cfg(test)]
@@ -638,7 +667,9 @@ impl SinkSet {
             {
                 entry.sink.emit_canonical_jsonl_bytes(&batch.jsonl_bytes)?;
             }
-            outbox.reconcile_jsonl(log_path, &sink_ids)?;
+            outbox
+                .reconcile_jsonl(log_path, &sink_ids)
+                .map_err(after_write)?;
         }
         drop(outbox);
         admission_lock
@@ -661,17 +692,42 @@ impl SinkSet {
         self.deliver_remote_best_effort(events)
     }
 
+    /// Refuses while another process holds the lock of an event log or of the
+    /// outbox, before anything is done that would have to be done again.
+    pub(crate) fn refuse_if_held(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.local_persistence_paths()
+            .iter()
+            .chain(&self.durable_outbox_path)
+            .try_for_each(|path| crate::file_lock::refuse_if_held(path))?;
+        match &self.durable_outbox_path {
+            Some(path) => outbox::refuse_if_database_held(path),
+            None => Ok(()),
+        }
+    }
+
     /// The canonical JSONL write when no persistent replay owns it. A failure
     /// aborts the batch before any remote sink sees it.
     pub(crate) fn write_canonical_best_effort(
         &self,
         events: &[Event],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        for entry in self.entries.iter().filter(|entry| {
-            entry.persistence_role == PersistenceRole::CanonicalFirstWrite
-                && !self.has_persistent_replay()
-        }) {
-            entry.sink.emit(events)?;
+        if self.has_persistent_replay() {
+            return Ok(());
+        }
+        if !events.is_empty() {
+            self.refuse_if_held()?;
+        }
+        let logs = self
+            .entries
+            .iter()
+            .filter(|entry| entry.persistence_role == PersistenceRole::CanonicalFirstWrite);
+        for (written, entry) in logs.enumerate() {
+            let result = entry.sink.emit(events);
+            if written > 0 {
+                result.map_err(after_write)?;
+            } else {
+                result?;
+            }
         }
         Ok(())
     }
@@ -746,7 +802,7 @@ impl SinkSet {
         };
         self.validate_persistent_replay_paths()?;
         let admission_lock = outbox::acquire_admission_lock(outbox_path)
-            .map_err(|error| storage_admission_error("dispatch lock", error))?;
+            .map_err(|error| storage_admission_error("dispatch lock", &error).caused_by(&*error))?;
         let mut outbox = outbox::Outbox::open(outbox_path)?;
         let failures = self.dispatch_durable_with_outbox(&mut outbox, clock)?;
         drop(outbox);
@@ -758,6 +814,8 @@ impl SinkSet {
 
     /// Caller holds the outbox admission owner across selection, transport, and
     /// result commit. Admission predrain must not recursively acquire that owner.
+    /// A result that cannot be recorded is never a reason to wait and try again:
+    /// that would send the same row each time.
     fn dispatch_durable_with_outbox(
         &self,
         outbox: &mut outbox::Outbox,
@@ -799,33 +857,37 @@ impl SinkSet {
                     // suppressed at ingest. Do not send those rows or create a
                     // second alert; terminalize the stale row without a new
                     // failure signal.
-                    outbox.record_delivery_at(
-                        &ready.row.event_id,
-                        sink_id,
-                        outbox::DeliveryUpdate {
-                            state: outbox::DeliveryState::Dead,
-                            attempts: attempt,
-                            next_attempt_at: None,
-                            last_error_class: None,
-                            updated_at: now,
-                        },
-                    )?;
-                    continue;
-                }
-                let result = entry.sink.emit_canonical_once(&ready.payload);
-                match result {
-                    Ok(()) => {
-                        outbox.record_delivery_at(
+                    outbox
+                        .record_delivery_at(
                             &ready.row.event_id,
                             sink_id,
                             outbox::DeliveryUpdate {
-                                state: outbox::DeliveryState::Acked,
+                                state: outbox::DeliveryState::Dead,
                                 attempts: attempt,
                                 next_attempt_at: None,
                                 last_error_class: None,
                                 updated_at: now,
                             },
-                        )?;
+                        )
+                        .map_err(after_write)?;
+                    continue;
+                }
+                let result = entry.sink.emit_canonical_once(&ready.payload);
+                match result {
+                    Ok(()) => {
+                        outbox
+                            .record_delivery_at(
+                                &ready.row.event_id,
+                                sink_id,
+                                outbox::DeliveryUpdate {
+                                    state: outbox::DeliveryState::Acked,
+                                    attempts: attempt,
+                                    next_attempt_at: None,
+                                    last_error_class: None,
+                                    updated_at: now,
+                                },
+                            )
+                            .map_err(after_write)?;
                     }
                     Err(error) => {
                         let (class, message) = delivery_error_details(error.as_ref());
@@ -862,17 +924,19 @@ impl SinkSet {
                         } else {
                             (outbox::DeliveryState::Dead, None)
                         };
-                        outbox.record_delivery_at(
-                            &ready.row.event_id,
-                            sink_id,
-                            outbox::DeliveryUpdate {
-                                state,
-                                attempts: attempt,
-                                next_attempt_at,
-                                last_error_class: Some(class),
-                                updated_at: now,
-                            },
-                        )?;
+                        outbox
+                            .record_delivery_at(
+                                &ready.row.event_id,
+                                sink_id,
+                                outbox::DeliveryUpdate {
+                                    state,
+                                    attempts: attempt,
+                                    next_attempt_at,
+                                    last_error_class: Some(class),
+                                    updated_at: now,
+                                },
+                            )
+                            .map_err(after_write)?;
                         failures.push(SinkFailure {
                             name: entry.sink.name().to_string(),
                             kind: entry.transport.to_string(),

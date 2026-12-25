@@ -135,6 +135,36 @@ fn spills_outside_a_plain_session_directory_are_not_read() {
     assert_eq!(spilled_result(&source), notice);
 }
 
+/// Records name their session, so a result can belong to any transcript beside it.
+#[test]
+fn a_spilled_result_belongs_to_every_transcript_beside_its_session() {
+    use crate::acquisition::{files_read_along, read_along_for};
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    write_spill(project, "r.txt", SPILL_MARKER.as_bytes());
+    std::fs::write(project.join("notes.txt"), "synthetic").unwrap();
+    let session = project.join(SPILL_SESSION);
+    let result = session.join("tool-results/r.txt");
+    let readers = [project.to_path_buf(), session.join("subagents")];
+    let readers = readers.map(|directory| (ClientId::Claude, directory));
+    // Also once it is gone.
+    for path in [&result, &session.join("tool-results/gone.txt")] {
+        assert_eq!(read_along_for(path), readers, "{path:?}");
+    }
+    for path in [&session, &session.join("tool-results")] {
+        assert_eq!(read_along_for(path), [], "{path:?}");
+    }
+    for path in ["", "other", "notes.txt", "other/r.txt"] {
+        assert_eq!(read_along_for(&project.join(path)), [], "{path}");
+    }
+    let along = |client, directory: &std::path::Path| files_read_along(client, directory).unwrap();
+    let result = vec![result];
+    assert_eq!(along(ClientId::Claude, project), result);
+    assert_eq!(along(ClientId::Claude, &readers[1].1), result);
+    assert!(along(ClientId::Claude, &project.join("other")).is_empty());
+    assert!(along(ClientId::Codex, project).is_empty());
+}
+
 /// Reads the transcript at `source` as a transcript of at most `limit` bytes.
 fn transcript_result(source: &Source, limit: usize) -> Option<JsonValue> {
     use crate::acquisition::{TranscriptReadOptions, acquire_transcript};

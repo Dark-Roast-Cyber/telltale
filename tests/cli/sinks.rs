@@ -2314,25 +2314,25 @@ fn durable_scan_with_a_shared_outbox_parent_is_rejected_before_artifacts_or_fall
     assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 0);
 }
 
-fn unauthorized_response() -> String {
+pub(super) fn unauthorized_response() -> String {
     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
 }
 
-fn accepted_hec_response() -> String {
+pub(super) fn accepted_hec_response() -> String {
     "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"code\":0}".to_string()
 }
 
-struct SwitchableStatusServer {
-    endpoint: String,
-    response: std::sync::Arc<std::sync::Mutex<String>>,
-    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+pub(super) struct SwitchableStatusServer {
+    pub(super) endpoint: String,
+    pub(super) response: std::sync::Arc<std::sync::Mutex<String>>,
+    pub(super) requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The text of all requests.
     received: std::sync::Arc<std::sync::Mutex<String>>,
-    shutdown: mpsc::Sender<()>,
-    handle: thread::JoinHandle<()>,
+    pub(super) shutdown: mpsc::Sender<()>,
+    pub(super) handle: thread::JoinHandle<()>,
 }
 
-fn start_switchable_status_server() -> SwitchableStatusServer {
+pub(super) fn start_switchable_status_server() -> SwitchableStatusServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind synthetic sink");
     listener
         .set_nonblocking(true)
@@ -2386,7 +2386,7 @@ fn yaml_quote(path: &std::path::Path) -> String {
         .to_string()
 }
 
-fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str) {
+pub(super) fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str) {
     let sessions = root.join("codex/sessions");
     fs::create_dir_all(&sessions).expect("synthetic sessions");
     fs::write(
@@ -2398,7 +2398,7 @@ fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str)
     .expect("synthetic session");
 }
 
-fn run_episode_scan(
+pub(super) fn run_episode_scan(
     root: &std::path::Path,
     config_dir: &std::path::Path,
     log_path: &std::path::Path,
@@ -2449,7 +2449,7 @@ fn assert_authentication_failure_summary(output: &std::process::Output) {
     );
 }
 
-fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
+pub(super) fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
     fs::read_to_string(log_path)
         .expect("jsonl")
         .lines()
@@ -2460,7 +2460,9 @@ fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
         .count()
 }
 
-fn delivery_rows(outbox_path: &std::path::Path) -> Vec<(String, i64, Option<String>, Option<i64>)> {
+pub(super) fn delivery_rows(
+    outbox_path: &std::path::Path,
+) -> Vec<(String, i64, Option<String>, Option<i64>)> {
     let connection = Connection::open(outbox_path).expect("open outbox");
     let mut statement = connection
         .prepare(
@@ -2496,7 +2498,7 @@ fn episode_latched(state_path: &std::path::Path) -> bool {
         })
 }
 
-fn write_episode_outputs(
+pub(super) fn write_episode_outputs(
     config_dir: &std::path::Path,
     outbox_path: &std::path::Path,
     log_path: &std::path::Path,
@@ -2604,7 +2606,7 @@ impl Drop for EpisodeWatchChild {
     }
 }
 
-fn release_synthetic_remote(outbox_path: &std::path::Path) {
+pub(super) fn release_synthetic_remote(outbox_path: &std::path::Path) {
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .args(["delivery", "retry-blocked", "--outbox-path"])
         .arg(outbox_path)
@@ -2818,7 +2820,13 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
         "idle delivery unexpectedly wrote scanner state"
     );
     *response.lock().unwrap() = unauthorized_response();
-    write_synthetic_session(&root, "synthetic-c.jsonl", "synthetic-episode-c");
+    // Watch has not read the sessions before, so it writes no health event for
+    // this one; what is found in it is delivered.
+    fs::copy(
+        "tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl",
+        root.join("codex/sessions/synthetic-c.jsonl"),
+    )
+    .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let exit = loop {
         if let Some(exit) = child.0.try_wait().unwrap() {
@@ -2911,26 +2919,83 @@ impl RewrittenSession {
         command
     }
 
-    fn make_retries_due(&self) {
+    /// A watch that has started and looked at the outbox for the first time.
+    fn watch(&self, options: &[&str]) -> EpisodeWatchChild {
+        // Windows and macOS report what was written shortly before.
+        if !cfg!(target_os = "linux") {
+            thread::sleep(Duration::from_secs(3));
+        }
+        let output = |name| fs::File::create(self.temp.path().join(name)).unwrap();
+        let mut command = self.command("watch");
+        command.args(options).args(["--debounce-ms", "100"]);
+        command
+            .stdout(output("watch.out"))
+            .stderr(output("watch.err"));
+        let watch = EpisodeWatchChild(command.spawn().unwrap());
+        self.wait_for("a ready watch", || {
+            let messages = fs::read_to_string(self.temp.path().join("watch.err"));
+            messages.unwrap().contains("telltale watch: ready")
+        });
+        thread::sleep(Duration::from_secs(2));
+        watch
+    }
+
+    /// How many detections the scans of the watch wrote.
+    fn detections_in_summaries(&self) -> u64 {
+        let output = fs::read_to_string(self.temp.path().join("watch.out")).unwrap();
+        // The last line may be written in part.
+        let summaries = output
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok());
+        let written = |summary: Value| {
+            let written = &summary["detection_flow"]["emitted_detection_count"];
+            written.as_u64().unwrap()
+        };
+        summaries.map(written).sum()
+    }
+
+    fn wait_for(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "no sign of {what}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Another session, in which nothing is found.
+    fn write_harmless(&self, name: &str) {
+        let row = serde_json::json!({"type": "user", "sessionId": name,
+            "message": {"role": "user", "content": "hello"}});
+        let file = format!("root/.claude/projects/synthetic/{name}.jsonl");
+        fs::write(self.temp.path().join(file), format!("{row}\n")).unwrap();
+    }
+
+    /// How many detections the log holds.
+    fn detections(&self) -> usize {
+        let log = fs::read_to_string(self.temp.path().join("events.jsonl")).unwrap();
+        log.matches("\"event_type\":\"detection\"").count()
+    }
+
+    fn outbox(&self, update: &str) {
         Connection::open(self.temp.path().join("outbox/outbox.sqlite"))
             .unwrap()
-            .execute(
-                "UPDATE deliveries SET next_attempt_at = 0 WHERE next_attempt_at IS NOT NULL",
-                [],
-            )
+            .execute(update, [])
             .unwrap();
     }
 
-    fn has_a_delivery_due(&self) -> bool {
-        Connection::open(self.temp.path().join("outbox/outbox.sqlite"))
-            .unwrap()
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM deliveries
-                 WHERE state = 'pending' AND COALESCE(next_attempt_at, 0) = 0)",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
+    fn make_retries_due(&self) {
+        self.outbox("UPDATE deliveries SET next_attempt_at = 0 WHERE next_attempt_at IS NOT NULL");
+    }
+
+    /// As another process would.
+    fn give_up_deliveries(&self) {
+        self.outbox(
+            "UPDATE deliveries SET state = 'dead', next_attempt_at = NULL, updated_at = updated_at + 1",
+        );
+    }
+
+    fn has_delivery(&self, state: &str) -> bool {
+        self.delivery_states().iter().any(|found| found == state)
     }
 
     fn delivery_states(&self) -> Vec<String> {
@@ -3063,65 +3128,138 @@ fn a_detection_in_a_deleted_outbox_is_not_taken_for_reported() {
     server.handle.join().unwrap();
 }
 
+/// A session of which something is held back while its delivery is pending. Retries
+/// wait for an hour unless the test makes them due.
+fn held_back_beside_a_pending_delivery(server: &SwitchableStatusServer) -> RewrittenSession {
+    let remote = hec_sink("remote", &server.endpoint, "").replace(
+        "max_attempts: 1, base_delay_ms: 0",
+        "max_attempts: 2, base_delay_ms: 3600000",
+    );
+    let session = RewrittenSession::new(Some(&durable_sinks(&remote)));
+    *server.response.lock().unwrap() = status_response(503);
+    assert_eq!(session.scan(0..2), 1);
+    assert_eq!(session.scan(0..1), 0, "the delivery is not lost yet");
+    assert!(!session.has_delivery("dead"));
+    session
+}
+
+/// The recovered sink gets what was held back, each event once, and no scan reports
+/// it again. A slow scan may leave some deliveries to the next.
+fn assert_delivered_once(session: &RewrittenSession, server: &SwitchableStatusServer) {
+    for _ in 0..20 {
+        if session.has_delivery("pending") {
+            session.make_retries_due();
+            assert_eq!(session.scan(0..1), 0);
+        }
+    }
+    assert!(!session.has_delivery("pending"));
+    assert_eq!(session.scan(0..1), 0);
+    let received = server.received.lock().unwrap().clone();
+    assert!(received.contains("dl.example.net/0 -o 0"));
+    let ids = received.split("\"event_id\":\"").skip(1);
+    let ids = ids.map(|rest| &rest[..36]).collect::<Vec<_>>();
+    let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), distinct.len(), "each event once: {ids:?}");
+}
+
 /// A pending delivery is not lost, so what is left of its detection is held back.
-/// Once a later scan or an idle watch gives the delivery up, it is news. Retries wait
-/// for an hour unless the test makes them due, and a slow scan may leave some of them
-/// to the next.
+/// Once a later scan gives the delivery up, it is news.
 #[test]
 fn a_delivery_that_is_given_up_later_is_not_taken_for_reported() {
-    for idle in [false, true] {
+    let server = start_switchable_status_server();
+    let session = held_back_beside_a_pending_delivery(&server);
+    for _ in 0..20 {
+        if !session.has_delivery("dead") {
+            session.make_retries_due();
+            assert_eq!(session.scan(0..1), 0, "not known to be lost yet");
+        }
+    }
+    assert!(session.has_delivery("dead"));
+    *server.response.lock().unwrap() = accepted_hec_response();
+    server.received.lock().unwrap().clear();
+    assert_eq!(session.scan(0..1), 1);
+    assert_delivered_once(&session, &server);
+    server.shutdown.send(()).unwrap();
+    server.handle.join().unwrap();
+}
+
+/// No session changes any more, so nothing but the delivery that it gives up makes
+/// an idle watch read what was held back.
+#[test]
+fn an_idle_watch_sends_what_was_held_back_for_a_delivery_it_gave_up() {
+    let server = start_switchable_status_server();
+    let session = held_back_beside_a_pending_delivery(&server);
+    // Nothing was given up yet, so the one scan it may make is still to come. It ends
+    // by itself: killed before it saved its state, it would report again.
+    let mut watch = session.watch(&["--iterations", "1"]);
+    assert_eq!(session.detections(), 1);
+    session.make_retries_due();
+    session.wait_for("the scan", || watch.0.try_wait().unwrap().is_some());
+    assert!(watch.0.wait().unwrap().success());
+    assert_eq!(session.detections(), 2);
+    assert!(session.has_delivery("dead"));
+    *server.response.lock().unwrap() = accepted_hec_response();
+    server.received.lock().unwrap().clear();
+    assert_delivered_once(&session, &server);
+    assert_eq!(session.detections(), 2);
+    server.shutdown.send(()).unwrap();
+    server.handle.join().unwrap();
+}
+
+/// The delivery can also be given up before watch starts, or by the scan of another
+/// session, whose own detection the sink rejects.
+#[test]
+fn a_watch_that_reads_no_session_again_sends_what_was_held_back() {
+    for before_start in [true, false] {
         let server = start_switchable_status_server();
-        let remote = hec_sink("remote", &server.endpoint, "").replace(
-            "max_attempts: 1, base_delay_ms: 0",
-            "max_attempts: 2, base_delay_ms: 3600000",
-        );
-        let session = RewrittenSession::new(Some(&durable_sinks(&remote)));
-        let any = |state: &str| session.delivery_states().iter().any(|found| found == state);
-        *server.response.lock().unwrap() = status_response(503);
-        assert_eq!(session.scan(0..2), 1);
-        assert_eq!(session.scan(0..1), 0, "the delivery is not lost yet");
-        assert!(!any("dead"));
-        session.make_retries_due();
-        if idle {
-            let _watch = EpisodeWatchChild(
-                session
-                    .command("watch")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                    .unwrap(),
-            );
-            let deadline = std::time::Instant::now() + Duration::from_secs(120);
-            // Killed in the middle of a request, it would send that event again.
-            while !any("dead") || session.has_a_delivery_due() {
-                assert!(std::time::Instant::now() < deadline, "nothing given up");
-                thread::sleep(Duration::from_millis(50));
-            }
+        let session = held_back_beside_a_pending_delivery(&server);
+        let watch;
+        if before_start {
+            session.give_up_deliveries();
+            watch = session.watch(&[]);
+        } else {
+            *server.response.lock().unwrap() = status_response(400);
+            watch = session.watch(&[]);
+            let file = "root/.claude/projects/synthetic/session.jsonl";
+            let file = session.temp.path().join(file);
+            let row = fs::read_to_string(&file).unwrap();
+            let row = row.replace("\"synthetic\"", "\"other\"");
+            fs::write(file.with_file_name("other.jsonl"), row).unwrap();
         }
-        for _ in 0..20 {
-            if !any("dead") {
-                assert_eq!(session.scan(0..1), 0, "not known to be lost yet");
-                session.make_retries_due();
-            }
-        }
-        assert!(any("dead"));
-        *server.response.lock().unwrap() = accepted_hec_response();
-        server.received.lock().unwrap().clear();
-        assert_eq!(session.scan(0..1), 1, "idle {idle}");
-        for _ in 0..20 {
-            if any("pending") {
-                session.make_retries_due();
-                assert_eq!(session.scan(0..1), 0);
-            }
-        }
-        assert!(!any("pending"));
-        let received = server.received.lock().unwrap().clone();
-        assert!(received.contains("dl.example.net/0 -o 0"));
-        let ids = received.split("\"event_id\":\"").skip(1);
-        let ids = ids.map(|rest| &rest[..36]).collect::<Vec<_>>();
-        let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(ids.len(), distinct.len(), "each event once: {ids:?}");
+        // One write can be told more than once, so the scans are not counted. A scan
+        // prints its summary once its state is saved.
+        let written = if before_start { 1 } else { 2 };
+        session.wait_for("what was held back", || {
+            session.detections_in_summaries() == written
+        });
+        drop(watch);
+        assert_eq!(session.detections() as u64, 1 + written);
+        assert_eq!(session.scan(0..1), 0);
         server.shutdown.send(()).unwrap();
         server.handle.join().unwrap();
     }
+}
+
+/// A watch scan for a new session leaves the others out. When it finds that a
+/// delivery was given up, by another process here, all are read, once.
+#[test]
+fn a_watch_scan_of_another_session_reads_what_was_held_back() {
+    let server = start_switchable_status_server();
+    let session = held_back_beside_a_pending_delivery(&server);
+    let mut watch = session.watch(&["--iterations", "3"]);
+    session.give_up_deliveries();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    server.received.lock().unwrap().clear();
+    session.write_harmless("first");
+    session.wait_for("the watch to report what is left", || {
+        session.detections() == 2
+    });
+    // One scan for the new session, one of all, and one that finds nothing.
+    session.write_harmless("second");
+    session.wait_for("the last scan", || watch.0.try_wait().unwrap().is_some());
+    assert!(watch.0.wait().unwrap().success());
+    assert_delivered_once(&session, &server);
+    assert_eq!(session.detections(), 2);
+    server.shutdown.send(()).unwrap();
+    server.handle.join().unwrap();
 }

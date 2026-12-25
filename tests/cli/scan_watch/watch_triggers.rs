@@ -81,8 +81,9 @@ fn watch_scans_changed_source_and_exits_after_iterations() {
     let has_mcp_inventory = events.iter().any(|event| {
         event["session_id"] == "mcp_inventory" && event["tool_name"] == "mcp::watch-boundary"
     });
-    // The Windows trigger forces a full scan; other platforms target the
-    // known changed source and must not walk host-wide MCP configuration.
+    // The Windows trigger is a new session, for which watch looks at everything
+    // there is; other platforms target the known changed source and must not
+    // walk host-wide MCP configuration.
     assert_eq!(has_mcp_inventory, cfg!(windows));
     let changed_detection = events
         .iter()
@@ -139,6 +140,8 @@ fn watch_scans_changed_source_and_exits_after_iterations() {
     );
 }
 
+/// Neither a scan of one session nor one of all, here for another allowlist, saves
+/// a state in which nothing changed.
 #[test]
 fn watch_skips_no_op_state_save() {
     let temp = tempdir().expect("tempdir");
@@ -152,6 +155,8 @@ fn watch_skips_no_op_state_save() {
     .expect("copy Codex session fixture");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
+    let allowlist = temp.path().join("allow.yaml");
+    fs::write(&allowlist, "version: 1\nsuppressions: []\n").expect("allowlist");
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
     command
@@ -159,8 +164,9 @@ fn watch_skips_no_op_state_save() {
             "watch",
             "--allow-fixtures",
             "--no-local-config",
+            "--initial-scan",
             "--iterations",
-            "2",
+            "3",
             "--debounce-ms",
             "100",
             "--min-scan-interval-ms",
@@ -168,19 +174,21 @@ fn watch_skips_no_op_state_save() {
             "--root",
         ])
         .arg(&root)
+        .arg("--allowlist")
+        .arg(&allowlist)
         .arg("--log-path")
         .arg(&log_path)
         .arg("--state-path")
         .arg(&state_path);
     let mut watch = WatchProcess::spawn(command);
 
-    // An unknown path forces a full reconciliation. Waiting for its summary
-    // keeps this trigger from also satisfying the second iteration.
-    fs::write(
-        root.join("codex/sessions/first-trigger.txt"),
-        b"watch first trigger\n",
-    )
-    .expect("write first trigger");
+    // Written anew with the same content: a change with nothing to report.
+    // Waiting for the summary keeps this trigger from also satisfying the
+    // second iteration.
+    let session = session_dir.join("session-a.jsonl");
+    let content = fs::read(&session).expect("read session");
+    watch.next_summary(Duration::from_secs(60));
+    fs::write(&session, &content).expect("write first trigger");
     let first_summary = watch.next_summary(Duration::from_secs(60));
 
     let state_before = fs::read(&state_path).expect("read first state snapshot");
@@ -189,14 +197,17 @@ fn watch_skips_no_op_state_save() {
         .modified()
         .expect("state mtime");
 
-    // Trigger a full reconciliation with an unrelated path. No new records
-    // means no emitted events and no durable state changes, so the state-save
-    // should be skipped.
-    let noop_trigger = root.join("codex/sessions/noop-trigger.txt");
-    fs::write(&noop_trigger, b"watch test trigger\n").expect("write no-op trigger");
+    // No new records means no emitted events and no durable state changes, so
+    // the state-save should be skipped. A scan of everything follows this one, as
+    // the allowlist is another.
+    let other = "version: 1\nsuppressions:\n  - name: synthetic\n    rule_ids: [synthetic.none]\n";
+    fs::write(&allowlist, other).expect("other allowlist");
+    fs::write(&session, &content).expect("write no-op trigger");
 
-    let summaries = watch.wait_for_exit(Duration::from_secs(60));
-    assert_eq!(summaries.len(), 2, "{summaries:?}");
+    let mut summaries = watch.wait_for_exit(Duration::from_secs(60));
+    assert_eq!(summaries.len(), 4, "{summaries:?}");
+    let initial = summaries.remove(0);
+    assert_eq!(initial["source_discovery"]["basis"], "current_full_scan");
     assert_eq!(summaries[0], first_summary);
     assert_runtime_snapshot(&summaries[0]);
     assert_eq!(summaries[0]["runtime"], summaries[1]["runtime"]);
@@ -204,18 +215,12 @@ fn watch_skips_no_op_state_save() {
         summaries[0]["effective_configuration"],
         summaries[1]["effective_configuration"]
     );
-    assert_eq!(
-        summaries[0]["source_discovery"]["basis"],
-        "current_full_scan"
-    );
-    assert_eq!(
-        summaries[0]["source_discovery"]["performed_for_current_scan"],
-        true
-    );
-    assert_eq!(
-        summaries[1]["source_discovery"]["basis"],
-        "current_full_scan"
-    );
+    for summary in &summaries {
+        assert_eq!(summary["source_processing"]["selected_source_count"], 1);
+    }
+    let last = &summaries[2]["source_discovery"];
+    assert_eq!(last["basis"], "current_full_scan");
+    assert_eq!(last["performed_for_current_scan"], true);
 
     let state_after = fs::read(&state_path).expect("read second state snapshot");
     let mtime_after = fs::metadata(&state_path)
@@ -264,7 +269,6 @@ fn watch_recovers_a_deleted_and_recreated_root() {
     let mut watch = WatchProcess::spawn(command);
 
     fs::remove_dir_all(&store).expect("delete watched store");
-    watch.next_summary(Duration::from_secs(60));
     // Windows refuses the name until the watch closes its deleted directory.
     let deadline = Instant::now() + Duration::from_secs(20);
     while let Err(error) = fs::create_dir_all(&store) {
@@ -323,6 +327,7 @@ fn watch_survives_an_unreadable_directory_created_later() {
         .mode(0o000)
         .create(sessions.join("locked"))
         .expect("create unreadable directory");
+    fs::write(sessions.join("next.jsonl"), UC001_POSITIVE).expect("write next session");
     watch.next_summary(Duration::from_secs(60));
     fs::write(sessions.join("later.jsonl"), UC001_POSITIVE).expect("write later session");
     let summaries = watch.wait_for_exit(Duration::from_secs(60));

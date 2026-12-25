@@ -11,9 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use telltale_schema::clients::SourceKind;
-use telltale_schema::source::Source;
 
-use super::{ScanTargets, sqlite_sidecar_path};
+use super::{ScanTargets, SourceIndex, sqlite_sidecar_path};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 const BATCH: usize = 64;
@@ -76,7 +75,7 @@ pub(super) struct SqliteMetadataWatch {
 }
 
 impl SqliteMetadataWatch {
-    pub(super) fn new(sources: &BTreeMap<PathBuf, Source>, now: Instant) -> Self {
+    pub(super) fn new(sources: &SourceIndex, now: Instant) -> Self {
         let mut watch = Self {
             targets: BTreeMap::new(),
             cursor: None,
@@ -87,10 +86,11 @@ impl SqliteMetadataWatch {
         watch
     }
 
-    pub(super) fn reconcile(&mut self, sources: &BTreeMap<PathBuf, Source>) {
+    pub(super) fn reconcile(&mut self, sources: &SourceIndex) {
         let mut previous = std::mem::take(&mut self.targets);
         self.targets = sources
             .values()
+            .flatten()
             .filter(|source| {
                 source.kind == SourceKind::Sqlite
                     && telltale_sources::discovery::is_store_file_source(source)
@@ -110,6 +110,16 @@ impl SqliteMetadataWatch {
             ScanTargets::Full => {
                 for (path, stamp) in &mut self.targets {
                     *stamp = Some(snapshot(path));
+                }
+            }
+            ScanTargets::Changed { unchanged } => {
+                for (path, stamp) in &mut self.targets {
+                    let read = path
+                        .canonicalize()
+                        .is_ok_and(|path| !unchanged.contains_key(&path));
+                    if read {
+                        *stamp = Some(snapshot(path));
+                    }
                 }
             }
             ScanTargets::Targeted { sources, .. } => {

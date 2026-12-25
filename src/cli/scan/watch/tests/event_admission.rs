@@ -89,19 +89,27 @@ fn watch_admission_relevance_preserves_rescan_remove_and_mixed_paths() {
     let (tx, rx) = mpsc::sync_channel(WATCH_NOTIFICATION_CAPACITY);
     let (error_tx, _errors) = mpsc::sync_channel(1);
     let overflow = AtomicBool::new(false);
-    for event in [
-        NotifyEvent::new(EventKind::Access(notify::event::AccessKind::Any))
-            .set_flag(notify::event::Flag::Rescan),
-        NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any))
-            .add_path("/watch-test/database.db-shm".into()),
+    for (event, action) in [
+        (
+            NotifyEvent::new(EventKind::Access(notify::event::AccessKind::Any))
+                .set_flag(notify::event::Flag::Rescan),
+            WatchScanAction::Full,
+        ),
+        (
+            NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any))
+                .add_path("/watch-test/database.db-shm".into()),
+            WatchScanAction::Find,
+        ),
+        // Without a path it is not known what to look for.
+        (
+            NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any)),
+            WatchScanAction::Full,
+        ),
     ] {
         admit_watch_event(&tx, &error_tx, &overflow, Ok(event));
         let mut pending = PendingWatchChanges::default();
         pending.absorb(&rx.try_recv().unwrap());
-        assert!(matches!(
-            pending.scan_action(&BTreeMap::new()),
-            WatchScanAction::Full
-        ));
+        assert_eq!(pending.scan_action(&BTreeMap::new()), action);
     }
     let mut mixed = change("/watch-test/real.jsonl".into());
     mixed.paths.extend(
@@ -332,4 +340,28 @@ fn only_unattributed_errors_and_the_watch_limit_stay_fatal() {
     ] {
         assert_eq!(watch_coverage(&result, &roots), expected, "{result:?}");
     }
+}
+
+/// Asked again, the receiver answers at once, so watch must not go on.
+#[test]
+fn watch_ends_when_notifications_end() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (_error_tx, errors) = mpsc::sync_channel(1);
+    let inbox = WatchInbox {
+        rx,
+        errors,
+        overflow: Arc::default(),
+        filter: WatchPathFilter::default(),
+    };
+    let mut pending = PendingWatchChanges::default();
+    let receive = |pending: &mut _| inbox.receive(pending, Duration::ZERO);
+    assert!(receive(&mut pending).unwrap(), "none in time");
+    tx.send(change("/watch-test/session.jsonl".into())).unwrap();
+    assert!(receive(&mut pending).unwrap());
+    assert!(!pending.is_empty());
+    drop(tx);
+    let error = receive(&mut pending).unwrap_err();
+    assert!(error.to_string().contains("changes were waiting"));
+    let mut nothing = PendingWatchChanges::default();
+    assert!(!receive(&mut nothing).unwrap());
 }

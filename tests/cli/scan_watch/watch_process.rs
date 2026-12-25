@@ -258,10 +258,20 @@ pub(super) struct WatchProcess {
     stderr: Option<thread::JoinHandle<Vec<String>>>,
     pub(super) summaries: mpsc::Receiver<Value>,
     pub(super) ready: String,
+    /// The stderr lines so far.
+    pub(super) messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl WatchProcess {
-    pub(super) fn spawn(mut command: Command) -> Self {
+    pub(super) fn spawn(command: Command) -> Self {
+        Self::spawn_telling(command, |_| {})
+    }
+
+    /// Tells `on_message` each line on stderr, also before watch is ready.
+    pub(super) fn spawn_telling(
+        mut command: Command,
+        mut on_message: impl FnMut(&str) + Send + 'static,
+    ) -> Self {
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -281,6 +291,8 @@ impl WatchProcess {
         });
         let stderr = BufReader::new(child.stderr.take().expect("watch stderr"));
         let (ready_tx, ready_rx) = mpsc::channel();
+        let messages = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let seen = std::sync::Arc::clone(&messages);
         let stderr = thread::spawn(move || {
             let mut lines = Vec::new();
             for line in stderr.lines() {
@@ -288,6 +300,8 @@ impl WatchProcess {
                 if line.starts_with("telltale watch: ready") {
                     let _ = ready_tx.send(line.clone());
                 }
+                seen.lock().unwrap().push(line.clone());
+                on_message(&line);
                 lines.push(line);
             }
             lines
@@ -298,6 +312,7 @@ impl WatchProcess {
             stderr: Some(stderr),
             summaries,
             ready: String::new(),
+            messages,
         };
         watch.ready = match ready_rx.recv_timeout(Duration::from_secs(60)) {
             Ok(line) => line,

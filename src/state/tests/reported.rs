@@ -355,10 +355,11 @@ fn what_an_outbox_gave_up_is_not_known_as_reported() {
             assert!(detection(session, &found).is_news(&mut state));
             assert!(!detection(session, &found[1..]).is_news(&mut state));
         }
-        for name in [second, third.clone()] {
+        let is_new = [second, third.clone()].map(|name| {
             state = reloaded(&state);
-            state.forget_what_was_given_up(name);
-        }
+            state.forget_what_was_given_up(name)
+        });
+        assert_eq!(is_new.contains(&true), lost, "{case}");
         assert_eq!(state.reported_entries().is_empty(), lost, "{case}");
         for session in ["s", "t"] {
             assert!(!detection(session, &found).is_news(&mut state), "{case}");

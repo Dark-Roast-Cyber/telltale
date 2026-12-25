@@ -205,8 +205,12 @@ impl ScanState {
     /// anything reported may be what its sink never got. So nothing is known as
     /// reported any more, and content held back until then is new again. The same
     /// goes when the outbox cannot be read. One that is seen for the first time and
-    /// gave nothing up lost nothing.
-    pub(crate) fn forget_what_was_given_up<E>(&mut self, given_up: Result<Option<String>, E>) {
+    /// gave nothing up lost nothing. Says whether there was content held back, which
+    /// is found only by reading every session.
+    pub(crate) fn forget_what_was_given_up<E>(
+        &mut self,
+        given_up: Result<Option<String>, E>,
+    ) -> bool {
         let seen = &mut self.seen_detection_fingerprints;
         if let Ok(given_up) = given_up {
             let now = given_up.map(|name| format!("{GIVEN_UP}{name}"));
@@ -219,7 +223,7 @@ impl ScanState {
             seen.retain(|key| !key.starts_with(GIVEN_UP));
             seen.extend(now);
             if first || same {
-                return;
+                return false;
             }
         }
         let held_back = seen
@@ -229,6 +233,7 @@ impl ScanState {
         seen.retain(|key| {
             !key.starts_with(PREFIX) && !key.starts_with(HELD_BACK) && !held_back.contains(key)
         });
+        !held_back.is_empty()
     }
 
     /// Records what a detection says as reported.

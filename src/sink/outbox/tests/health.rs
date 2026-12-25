@@ -201,7 +201,14 @@ fn given_up_deliveries_are_named() {
         let named = super::super::given_up(&path).unwrap();
         assert_eq!(named.as_deref(), Some(name), "{marker}");
     }
+    // An outbox that another process uses is not one that cannot be read.
+    let busy = |path| {
+        let error = super::super::given_up(path).unwrap_err();
+        crate::file_lock::is_lock_busy(&*error)
+    };
+    outbox.connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(busy(&path));
     drop(outbox);
     fs::write(&path, "no database").unwrap();
-    assert!(super::super::given_up(&path).is_err());
+    assert!(!busy(&path));
 }
