@@ -7,6 +7,9 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use telltale_schema::clients::ClientId;
+use telltale_sources::clients::supported_clients;
+
+use crate::events::inert_line;
 
 /// `telltale hooks status --json`, as far as the app shows it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -126,6 +129,15 @@ impl Harness {
         }
         scopes
     }
+}
+
+/// What people call the agent behind a client id; the id when Telltale does
+/// not know it.
+pub fn agent_name(client: &str) -> String {
+    supported_clients()
+        .iter()
+        .find(|known| known.id.as_str() == client)
+        .map_or_else(|| inert_line(client), |known| known.display_name.to_owned())
 }
 
 fn capitalized(text: String) -> String {
