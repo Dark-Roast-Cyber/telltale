@@ -1,11 +1,28 @@
-//! Settings.
+//! Settings: every Telltale setting, its outputs, and the app's own choices.
+//!
+//! The settings come from `telltale config show`, so a new one appears without
+//! a change here; [`catalog`] only adds words. A change is saved at once, one
+//! key at a time, and a refused one stays on the page with Telltale's reason.
 
-use rune::{El, Tx};
-use rune_kit::Kit;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+
+use rune::{TextEdit, Tx};
+use rune_kit::{NumberFieldState, SelectState};
+use serde_json::Value;
 
 use super::{Feature, Group, Pages};
-use crate::app::App;
-use crate::ui::{self, icons};
+use crate::app::{App, Confirm};
+use crate::cli::Output;
+use crate::jobs::Load;
+use crate::ui::icons;
+
+mod catalog;
+mod data;
+mod view;
+
+use catalog::{Empty, Scale};
+use data::{Outputs, Setting, Settings};
 
 pub static FEATURE: Feature = Feature {
     id: "settings",
@@ -15,20 +32,373 @@ pub static FEATURE: Feature = Feature {
     requires: &[],
     init,
     open,
-    view,
+    view: view::page,
     actions: None,
     badge: None,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Telltale,
+    Outputs,
+    App,
+}
+
+impl Tab {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Telltale, "Telltale"),
+        (Self::Outputs, "Outputs"),
+        (Self::App, "App"),
+    ];
+}
+
 #[derive(Default)]
-pub struct Page {}
+struct Page {
+    tab: Tab,
+    settings: Load<Settings>,
+    outputs: Load<Outputs>,
+    /// Of the telltale program in use.
+    version: Load<String>,
+    search: TextEdit,
+    /// Groups that show their advanced settings.
+    expanded: BTreeSet<String>,
+    /// What is being typed, by key.
+    texts: BTreeMap<String, TextEdit>,
+    numbers: BTreeMap<String, NumberFieldState>,
+    selects: BTreeMap<String, SelectState>,
+    /// Changes that are not in effect yet: waiting, being saved or refused.
+    drafts: BTreeMap<String, Value>,
+    errors: BTreeMap<String, String>,
+    waiting: VecDeque<String>,
+    saving: Option<String>,
+    /// Saved since the last reload, to compare with what then applies.
+    saved: BTreeMap<String, Value>,
+}
 
 fn init(pages: &mut Pages) {
     pages.insert(Page::default());
 }
 
-fn open(_: &mut App, _: &mut Tx) {}
-
-fn view(_: &App, k: &Kit, _: &mut Vec<El>) -> El {
-    ui::empty(k, "Settings", "Not built yet.", None)
+fn open(app: &mut App, _: &mut Tx) {
+    load(app);
+    load_outputs(app);
+    load_version(app);
 }
+
+fn load_version(app: &mut App) {
+    let ticket = app.page_mut::<Page>().version.begin();
+    app.run(["--version"], move |app, output, _| {
+        let version = output.and_then(Output::text).map(|text| {
+            let text = text.trim();
+            text.strip_prefix("telltale ").unwrap_or(text).to_owned()
+        });
+        app.page_mut::<Page>().version.finish(ticket, version);
+    });
+}
+
+fn load(app: &mut App) {
+    let Some(cli) = app.cli.clone() else { return };
+    let environment = app.environment.clone();
+    let ticket = app.page_mut::<Page>().settings.begin();
+    app.spawn(
+        move || data::load(&cli, &environment),
+        move |app, result, _| {
+            let page = app.page_mut::<Page>();
+            // A save that started meanwhile loads again when it is done.
+            if page.saving.is_some() {
+                return;
+            }
+            page.settings.finish(ticket, result);
+            if !page.settings.is_loading() {
+                page.settle();
+            }
+        },
+    );
+}
+
+fn load_outputs(app: &mut App) {
+    let Some(cli) = app.cli.clone() else { return };
+    let environment = app.environment.clone();
+    let ticket = app.page_mut::<Page>().outputs.begin();
+    app.spawn(
+        move || data::load_outputs(&cli, &environment),
+        move |app, result, _| app.page_mut::<Page>().outputs.finish(ticket, result),
+    );
+}
+
+/// How a setting is changed.
+#[derive(Clone, Debug, PartialEq)]
+enum Control {
+    Switch(bool),
+    Choice(&'static [(&'static str, &'static str)]),
+    Number {
+        scale: Option<Scale>,
+        optional: bool,
+    },
+    Text,
+    /// A list or a structure, edited as a file.
+    File,
+}
+
+fn control(key: &str, setting: &Setting) -> Control {
+    let known = catalog::known(key);
+    if let Some(known) = known.filter(|known| !known.choices.is_empty()) {
+        return Control::Choice(known.choices);
+    }
+    let sample = if setting.value.is_null() {
+        &setting.default
+    } else {
+        &setting.value
+    };
+    let number = match sample {
+        Value::Bool(on) => return Control::Switch(*on),
+        Value::Array(_) | Value::Object(_) => return Control::File,
+        Value::String(_) => false,
+        Value::Number(_) => true,
+        Value::Null => known.and_then(|known| known.empty) == Some(Empty::Number),
+    };
+    if number {
+        let values = [&setting.value, &setting.default];
+        Control::Number {
+            scale: catalog::scale(key, values.into_iter().filter_map(Value::as_u64)),
+            optional: setting.default.is_null(),
+        }
+    } else {
+        Control::Text
+    }
+}
+
+/// A stored number as the field shows it.
+fn to_field(value: &Value, scale: Option<Scale>) -> Option<f64> {
+    let factor = scale.map_or(1.0, |scale| scale.factor as f64);
+    value.as_f64().map(|value| value / factor)
+}
+
+/// A typed number as it is stored. Whole numbers stay whole.
+fn from_field(typed: Option<f64>, scale: Option<Scale>) -> Value {
+    let Some(typed) = typed else {
+        return Value::Null;
+    };
+    match scale {
+        Some(scale) => Value::from((typed * scale.factor as f64).round() as u64),
+        None if typed.fract() == 0.0 && typed >= 0.0 => Value::from(typed as u64),
+        None if typed.fract() == 0.0 => Value::from(typed as i64),
+        None => Value::from(typed),
+    }
+}
+
+fn from_text(text: &str, setting: &Setting) -> Value {
+    let text = text.trim();
+    if text.is_empty() {
+        return setting.default.clone();
+    }
+    // Without a value or a default the type is unknown; Telltale checks it.
+    let untyped = setting.value.is_null() && setting.default.is_null();
+    match text.parse::<u64>() {
+        Ok(number) if untyped => Value::from(number),
+        _ => Value::from(text),
+    }
+}
+
+impl Page {
+    fn setting(&self, key: &str) -> Option<&Setting> {
+        self.settings.value.as_ref()?.get(key)
+    }
+
+    /// What the page shows: the change being made, else what applies.
+    fn value<'a>(&'a self, key: &str, setting: &'a Setting) -> &'a Value {
+        self.drafts.get(key).unwrap_or(&setting.value)
+    }
+
+    fn is_pending(&self, key: &str) -> bool {
+        self.saving.as_deref() == Some(key) || self.waiting.iter().any(|other| other == key)
+    }
+
+    /// Brings the page in line with a fresh reading, keeping refused changes
+    /// and a field that is being typed in.
+    fn settle(&mut self) {
+        let Some(settings) = &self.settings.value else {
+            return;
+        };
+        if self.settings.error.is_none() {
+            for (key, wanted) in std::mem::take(&mut self.saved) {
+                let Some(setting) = settings.get(&key) else {
+                    continue;
+                };
+                if setting.value != wanted && setting.lock.is_none() {
+                    let note = "Saved, but Telltale still uses another value.";
+                    self.errors.insert(key, note.into());
+                }
+            }
+        }
+        for (key, setting) in settings {
+            if self.drafts.contains_key(key) {
+                continue;
+            }
+            match control(key, setting) {
+                Control::Text => {
+                    let text = setting.value.as_str().unwrap_or_default();
+                    let edit = self.texts.entry(key.clone()).or_default();
+                    if !edit.focused && edit.text != text {
+                        *edit = TextEdit::new(text);
+                    }
+                }
+                Control::Number { scale, .. } => {
+                    self.numbers
+                        .entry(key.clone())
+                        .or_insert_with(|| NumberFieldState::new(to_field(&setting.value, scale)));
+                }
+                Control::Choice(_) => {
+                    self.selects.entry(key.clone()).or_default();
+                }
+                Control::Switch(_) | Control::File => {}
+            }
+        }
+    }
+}
+
+/// Changes a setting. The value it already has clears a refused change.
+fn change(app: &mut App, key: &str, value: Value) {
+    let page = app.page_mut::<Page>();
+    let Some(setting) = page.setting(key) else {
+        return;
+    };
+    if setting.lock.is_some() || *page.value(key, setting) == value {
+        return;
+    }
+    if setting.value == value && !page.is_pending(key) {
+        undo(app, key);
+        return;
+    }
+    if catalog::known(key).is_some_and(|known| known.empty == Some(Empty::Path))
+        && let Some(path) = value.as_str()
+        && !std::path::Path::new(path).is_absolute()
+    {
+        let error = "Use a full path. Telltale does not expand ~.";
+        page.errors.insert(key.to_owned(), error.into());
+        page.drafts.insert(key.to_owned(), value);
+        return;
+    }
+    page.drafts.insert(key.to_owned(), value);
+    retry(app, key);
+}
+
+/// Queues the change that is on the page for `key`.
+fn retry(app: &mut App, key: &str) {
+    let page = app.page_mut::<Page>();
+    page.errors.remove(key);
+    if page.drafts.contains_key(key) && !page.waiting.iter().any(|other| other == key) {
+        page.waiting.push_back(key.to_owned());
+    }
+    save_next(app);
+}
+
+/// Forgets a refused change.
+fn undo(app: &mut App, key: &str) {
+    let page = app.page_mut::<Page>();
+    page.errors.remove(key);
+    page.drafts.remove(key);
+    page.texts.remove(key);
+    page.settle();
+}
+
+fn reset(app: &mut App, key: &str) {
+    if let Some(setting) = app.page::<Page>().setting(key) {
+        let default = setting.default.clone();
+        if let Some(edit) = app.page_mut::<Page>().texts.get_mut(key) {
+            *edit = TextEdit::new(default.as_str().unwrap_or_default());
+        }
+        change(app, key, default);
+    }
+}
+
+/// Saves one change after the other, then reads what applies.
+fn save_next(app: &mut App) {
+    let Some(cli) = app.cli.clone() else { return };
+    let environment = app.environment.clone();
+    let page = app.page_mut::<Page>();
+    if page.saving.is_some() {
+        return;
+    }
+    let Some(key) = page.waiting.pop_front() else {
+        let changed = !page.saved.is_empty();
+        // A load that ended during a save was dropped.
+        let stale = page.settings.is_loading();
+        if changed {
+            app.restart_monitor();
+        }
+        if changed || stale {
+            load(app);
+        }
+        return;
+    };
+    let (Some(value), Some(setting)) = (page.drafts.get(&key).cloned(), page.setting(&key)) else {
+        return save_next(app);
+    };
+    let base = setting.base.clone();
+    page.saving = Some(key.clone());
+    let saved = value.clone();
+    app.spawn(
+        move || data::save(&cli, &environment, &key, &value, &base).map_err(|error| (key, error)),
+        move |app, result, _| {
+            let page = app.page_mut::<Page>();
+            let key = page.saving.take().unwrap_or_default();
+            match result {
+                Ok(()) => {
+                    // Shown until the reload, unless it was changed again.
+                    if page.drafts.get(&key) == Some(&saved)
+                        && let Some(setting) = page
+                            .settings
+                            .value
+                            .as_mut()
+                            .and_then(|settings| settings.get_mut(&key))
+                    {
+                        setting.value = saved.clone();
+                        page.drafts.remove(&key);
+                    }
+                    page.saved.insert(key, saved);
+                }
+                Err((_, error)) if page.drafts.get(&key) == Some(&saved) => {
+                    page.errors.insert(key, error);
+                }
+                Err(_) => {}
+            }
+            save_next(app);
+        },
+    );
+}
+
+/// Sends what a server refused before once more.
+fn retry_blocked(app: &mut App, sink: &str) {
+    let queue = app.page::<Page>().outputs.value.as_ref();
+    let Some(path) = queue.and_then(|outputs| Some(outputs.queue.as_ref()?.path.clone())) else {
+        return;
+    };
+    let sink = sink.to_owned();
+    app.ask(Confirm {
+        title: format!("Send to {sink} again?"),
+        body: "Fix the server or its credentials first. Events it already took may arrive twice."
+            .into(),
+        action: "Send again".into(),
+        danger: false,
+        run: Rc::new(move |app, _| {
+            let args = ["delivery", "retry-blocked", "--outbox-path"];
+            let args = args.into_iter().chain([&path as &str, "--sink", &sink]);
+            app.run(args, |app, output, tx| {
+                match output.and_then(Output::text) {
+                    // Events that wait without being blocked are not counted.
+                    Ok(text) if text.trim() == "released_blocked=0" => {
+                        app.notify("Nothing was held back. Telltale keeps trying.", tx);
+                    }
+                    Ok(_) => app.notify("The next scan sends them again.", tx),
+                    Err(error) => app.fail(error, tx),
+                }
+                load_outputs(app);
+            });
+        }),
+    });
+}
+
+#[cfg(test)]
+mod tests;

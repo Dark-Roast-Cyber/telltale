@@ -242,11 +242,7 @@ fn validate(
     cli.run(&args, &Cancel::default())
         .map_err(describe)?
         .text()?;
-    let is_hooks = folder == "settings.d"
-        && contents
-            .and_then(|contents| serde_yaml::from_str::<Mapping>(contents).ok())
-            .is_some_and(|document| document.contains_key("hooks"));
-    if is_hooks {
+    if folder == "settings.d" {
         check_hooks(cli, &args[2..])?;
     }
     Ok(())
@@ -407,6 +403,28 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_that_only_the_hooks_refuse_are_not_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        let program = root.path().join("program");
+        let save_with = |hooks_status: u8| {
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = hooks ] && {{ echo 'config: no' >&2; exit {hooks_status}; }}\nexit 0\n"
+            );
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            let (cli, text) = (Cli::new(&program), Some("version: 1\n"));
+            save(&cli, &environment, "settings.d", "a.yaml", text)
+        };
+        assert_eq!(save_with(1), Err("no".into()));
+        assert!(!environment.user_config.join("settings.d/a.yaml").exists());
+        // Status 2: this telltale has no hooks.
+        assert_eq!(save_with(2), Ok(()));
     }
 
     #[test]
