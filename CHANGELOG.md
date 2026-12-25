@@ -190,7 +190,8 @@
   with "persistence lock target changed during operation" when another Telltale
   program started meanwhile. Telltale now accepts a file on which only the time of
   the last attribute change differs. It still refuses a log that was replaced,
-  linked, written to or given another owner or mode at that moment.
+  linked, written to or given another owner or mode at that moment, except for a
+  write that keeps the length and sets the old time of the last write again.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

@@ -5,9 +5,12 @@ use tempfile::tempdir;
 #[cfg(windows)]
 use super::{sync_directory, windows_file_time};
 
+#[cfg(unix)]
+use super::open_append_after;
+
 use super::{
     RotationNamespace, SidecarLock, TempFile, atomic_rename_no_replace, atomic_replace,
-    conflicts_with_runtime_paths, manifest_path, open_append_after, safe_path_info, sidecar_path,
+    conflicts_with_runtime_paths, manifest_path, safe_path_info, sidecar_path,
     stable_file_identity, validate_pinned_observation, validate_runtime_paths,
     verify_target_observation,
 };
@@ -265,11 +268,6 @@ fn append_opens_only_the_checked_file_as_it_was() {
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
-    fn overwrite(log: &Path) -> fs::File {
-        let mut file = fs::OpenOptions::new().write(true).open(log).unwrap();
-        file.write_all(b"LOG\n").unwrap();
-        file
-    }
     type Step = fn(&Path, &Path);
     let cases: [(&str, bool, Step); 14] = [
         ("nothing", true, |_, _| {}),
@@ -315,7 +313,8 @@ fn append_opens_only_the_checked_file_as_it_was() {
             file.write_all(b"half a rec").unwrap();
         }),
         ("overwritten at the same length", false, |log, _| {
-            overwrite(log);
+            let mut file = fs::OpenOptions::new().write(true).open(log).unwrap();
+            file.write_all(b"LOG\n").unwrap();
         }),
         ("a directory", false, |log, _| {
             fs::remove_file(log).unwrap();

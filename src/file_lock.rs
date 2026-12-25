@@ -67,8 +67,9 @@ impl FileInfo {
     /// Whether this is still the file `earlier` tells of, with the same length,
     /// owner, mode and time of the last write. The time of the last attribute change
     /// is left out: macOS adds an attribute (`com.apple.provenance`) to a file when
-    /// some programs open it for writing. A handle to the earlier file must still be
-    /// open, or another file can have its identity.
+    /// some programs open it for writing. So a changed access list or, on macOS, file
+    /// flag is accepted too. A handle to the earlier file must still be open, or
+    /// another file can have its identity.
     fn is_unchanged_since(self, earlier: Self) -> bool {
         let changed = earlier.changed;
         Self { changed, ..self } == earlier
