@@ -781,6 +781,18 @@ pub mod testing {
     #[cfg(unix)]
     pub const ACCEPTS: &str = "/usr/bin/true";
 
+    /// Makes an executable shell script. Another process writes it: a file
+    /// this one has open for writing is "busy" to a test that forks meanwhile.
+    #[cfg(unix)]
+    pub fn script(path: &std::path::Path, contents: &str) {
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(path)
+            .arg(contents)
+            .status();
+        assert!(written.unwrap().success());
+    }
+
     /// An app over `root` as the user's home, running `program`.
     pub fn app(root: &std::path::Path, program: Option<&str>) -> App {
         let environment = Environment {
@@ -867,13 +879,11 @@ pub mod testing {
     #[cfg(unix)]
     #[test]
     fn restarting_the_monitor_stops_it_and_starts_it_again() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let program = root.path().join("telltale");
-        let script = "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\n\
+        let text = "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\n\
              echo 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        script(&program, text);
         let mut runtime = runtime(app(root.path(), program.to_str()));
         let watching = |app: &App| app.monitor.state == MonitorState::Watching;
         // Off stays off.

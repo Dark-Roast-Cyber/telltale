@@ -7,6 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -517,7 +518,10 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
             let unreadable = polled
                 .notices
                 .iter()
-                .filter(|notice| notice.code.to_string().starts_with("parser_"))
+                .filter(|notice| {
+                    notice.code == FeedNoticeCode::OversizedFrame
+                        || notice.code.to_string().starts_with("parser_")
+                })
                 .map(|notice| notice.count)
                 .sum();
             let refused = polled.notices.iter().any(|notice| {
@@ -540,7 +544,21 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
                     blocked,
                     unreadable,
                 };
-                if !ui.send(move |app, tx| app.receive(batch, tx)) {
+                // One batch at a time: a journal that grows faster than the
+                // window draws must not pile up in memory.
+                let (taken, wait) = std::sync::mpsc::channel();
+                let sent = ui.send(move |app, tx| {
+                    app.receive(batch, tx);
+                    let _ = taken.send(());
+                });
+                while sent && !cancel.is_cancelled() {
+                    match wait.recv_timeout(POLL) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                        Ok(()) => break,
+                    }
+                }
+                if !sent {
                     return;
                 }
             }

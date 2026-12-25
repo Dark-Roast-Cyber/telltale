@@ -7,6 +7,12 @@ need it, and it is not part of a Telltale release.
 It runs the `telltale` program beside it, or else the one on your `PATH`.
 Archives include a CLI built from the same commit.
 
+The app changes configuration only in your own folder, never the machine-wide
+one, and only after `telltale` accepts the change. A linked file or folder is
+followed, so a configuration kept elsewhere is changed there. Secrets cannot be
+typed into the Commands page, because other programs can read a command line;
+an outputs file can name an environment variable instead.
+
 ## Get an archive
 
 Each `Desktop app` [workflow run](https://github.com/Dark-Roast-Cyber/telltale/actions/workflows/gui.yml)
@@ -62,8 +68,8 @@ On Windows, run `python scripts/package-gui` for the archive.
 | Platform | State |
 | --- | --- |
 | Linux x86_64 | CI builds, tests and packages it, and draws a frame without a display. |
-| Windows x86_64 | CI builds, tests and packages it. Not yet tried on a desktop. |
-| macOS (Apple silicon) | CI does the same on `main` only. Not yet tried on a desktop. |
+| Windows x86_64 | CI builds, tests and packages it. Tried on a desktop, except the file dialogs. |
+| macOS (Apple silicon) | CI does the same on `main` only. Tried on a desktop with scripted input, except the file dialogs. |
 
 - A Linux archive needs the glibc of the system that built it, or newer. CI
   builds on GitHub's `ubuntu-latest`. It also needs

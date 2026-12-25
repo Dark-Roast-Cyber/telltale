@@ -104,7 +104,7 @@ impl Cli {
     /// `PATH`. Only absolute directories are searched.
     pub fn locate(chosen: Option<&Path>) -> Option<Self> {
         if let Some(chosen) = chosen {
-            return is_program(chosen).then(|| Self::new(chosen));
+            return (chosen.is_absolute() && is_program(chosen)).then(|| Self::new(chosen));
         }
         let beside = std::env::current_exe()
             .ok()

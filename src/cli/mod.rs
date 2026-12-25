@@ -182,7 +182,7 @@ struct ScanCommandArgs {
     #[arg(long)]
     once: bool,
 
-    /// Seconds to wait between periodic scans.
+    /// Seconds to wait between periodic scans. Without --iterations, scan runs until stopped.
     #[arg(long)]
     interval_seconds: Option<u64>,
 

@@ -263,7 +263,8 @@ pub struct FeedBatch {
     pub records: Vec<Event3Record>,
     /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
-    /// Journal payload bytes physically read in this poll; not a cursor.
+    /// Journal payload bytes consumed in this poll; not a cursor. Bytes read
+    /// ahead when the event limit ends a poll are read again and not counted.
     pub bytes_read: usize,
     /// Whether every currently discoverable eligible record was drained.
     pub caught_up: bool,
@@ -1578,7 +1579,10 @@ fn process_generation(
         }
     {
         if chunk.as_slice().is_empty() {
-            let wanted = (snapshot_length - cursor.offset).min(READ_CHUNK_BYTES);
+            let budget = context.max_bytes.saturating_sub(context.bytes_read) as u64;
+            let wanted = (snapshot_length - cursor.offset)
+                .min(READ_CHUNK_BYTES)
+                .min(budget);
             chunk = match file.read_at(cursor.offset, wanted as usize) {
                 Ok(bytes) => bytes.into_iter(),
                 Err(_) => {

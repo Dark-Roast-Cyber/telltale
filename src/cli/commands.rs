@@ -45,6 +45,8 @@ enum Effect {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Run {
+    /// Ends by itself, unless an argument such as `scan --interval-seconds`
+    /// makes it repeat.
     Once,
     LongRunning,
 }

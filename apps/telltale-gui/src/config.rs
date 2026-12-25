@@ -246,17 +246,21 @@ fn is_yaml(path: &Path) -> bool {
 
 /// Reads one configuration file as text.
 pub fn read(path: &Path) -> Result<String, String> {
+    String::from_utf8(read_bytes(path)?).map_err(|_| "This file is not text.".into())
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     if !fs::metadata(path).map_err(describe)?.is_file() {
         return Err("This is not a regular file.".into());
     }
-    let mut text = Vec::new();
+    let mut bytes = Vec::new();
     fs::File::open(path)
-        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut text))
+        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
         .map_err(describe)?;
-    if text.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err("This file is too large to open here.".into());
     }
-    String::from_utf8(text).map_err(|_| "This file is not text.".into())
+    Ok(bytes)
 }
 
 /// Why a file was not saved.
@@ -363,10 +367,9 @@ pub fn update_managed(
 
 /// Whether the file holds `opened`, or is not there for `None`.
 fn is_still(path: &Path, opened: Option<&str>) -> Result<bool, String> {
-    let now = match fs::read(path) {
-        Ok(bytes) => Some(bytes),
+    let now = match fs::metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(describe(error)),
+        _ => Some(read_bytes(path)?),
     };
     Ok(now.as_deref() == opened.map(str::as_bytes))
 }
@@ -414,7 +417,9 @@ pub fn check_name(folder: &str, name: &str, exists: bool) -> Result<(), String> 
 /// Asks `telltale` about the configuration with the change in it.
 ///
 /// A configuration that Telltale already refuses because of another file can
-/// still be changed; otherwise two broken files could never be repaired.
+/// still be changed; otherwise two broken files could never be repaired. The
+/// other file may hide what is wrong with this one, which is then also asked
+/// about by itself.
 fn validate(
     cli: &Cli,
     environment: &Environment,
@@ -442,8 +447,22 @@ fn validate(
         fs::write(&staged, current).map_err(describe)?;
     }
     match stage.verdict(cli, environment)? {
-        Err(_) => Ok(()),
-        Ok(()) => Err(refusal),
+        Ok(()) => return Err(refusal),
+        Err(_) if contents.is_none() => return Ok(()),
+        Err(_) => {}
+    }
+    for folder in FOLDERS {
+        for file in yaml_files(&stage.root.path().join(folder.name)).map_err(describe)? {
+            fs::remove_file(file).map_err(describe)?;
+        }
+    }
+    let without = stage.verdict(cli, environment)?;
+    fs::write(&staged, contents.unwrap_or_default()).map_err(describe)?;
+    match stage.verdict(cli, environment)? {
+        Err(refusal) if without != Err(refusal.clone()) => {
+            Err(refusal.replacen(PRIVATE_PATH, &format!("{folder}/{name}"), 1))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -499,16 +518,12 @@ impl Stage {
                 }
                 let failed =
                     |reason: String| format!("{}/{}: {reason}", folder.name, file_name(&file));
-                match fs::metadata(&file) {
-                    // Deleted since the folder was read.
-                    Err(_) if file.symlink_metadata().is_err() => continue,
-                    Ok(metadata) if !metadata.is_file() => {
-                        return Err(failed("This is not a regular file.".into()));
-                    }
-                    _ => {}
+                // Deleted since the folder was read.
+                if file.symlink_metadata().is_err() {
+                    continue;
                 }
                 // Not `fs::copy`: a read-only copy is hard to delete on Windows.
-                let contents = fs::read(&file).map_err(|error| failed(describe(error)))?;
+                let contents = read_bytes(&file).map_err(failed)?;
                 fs::write(copy.join(name), contents).map_err(describe)?;
             }
         }
@@ -813,6 +828,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_broken_file_does_not_hide_what_is_wrong_with_another() {
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        put(&environment, "settings.d/a.yaml", "REFUSED: old\n");
+        let save = |contents| {
+            save(
+                &fake(),
+                &environment,
+                "settings.d",
+                "b.yaml",
+                Some(contents),
+            )
+        };
+        let reason = save("REFUSED: new\n").unwrap_err();
+        assert!(
+            reason.contains("settings.d/b.yaml: REFUSED: new"),
+            "{reason}"
+        );
+        assert!(!environment.user_config.join("settings.d/b.yaml").exists());
+        save("version: 1\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_telltale_that_cannot_answer_approves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
@@ -963,11 +1002,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_telltale_that_never_stops_printing_ends_the_check() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::app::testing::script;
         let root = tempfile::tempdir().unwrap();
         let program = root.path().join("program");
-        fs::write(&program, "#!/bin/sh\nexec yes 'more and more'\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        script(&program, "#!/bin/sh\nexec yes 'more and more'\n");
         let reason = check(&Cli::new(program), &environment(root.path())).unwrap_err();
         assert!(reason.contains("too much output"), "{reason}");
     }
@@ -975,7 +1013,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_change_made_during_the_check_is_not_overwritten() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::app::testing::script;
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
         let path = put(
@@ -984,13 +1022,13 @@ mod tests {
             "version: 1\n",
         );
         let program = root.path().join("program");
-        let script = format!("#!/bin/sh\necho 'theirs: 1' > '{}'\n", path.display());
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let text = format!("#!/bin/sh\necho 'theirs: 1' > '{}'\n", path.display());
+        script(&program, &text);
         let result = update_managed(&Cli::new(program), &environment, "settings.d", |document| {
             set_path(document, "hooks.mode", Some("observe".into()));
         });
-        assert!(result.unwrap_err().contains("just changed"));
+        let reason = result.unwrap_err();
+        assert!(reason.contains("just changed"), "{reason}");
         assert_eq!(read(&path).unwrap(), "theirs: 1\n");
     }
 

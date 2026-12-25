@@ -200,12 +200,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn monitoring_follows_the_child_from_ready_to_stopped() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let program = root.path().join("telltale");
         let script = "#!/bin/sh\necho 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::app::testing::script(&program, script);
         watch_then_stop(program.to_str().unwrap());
     }
 
