@@ -245,7 +245,7 @@ pub enum RunMode {
     LongRunning,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CommandSpec {
     pub path: Vec<String>,
     pub about: String,
@@ -272,7 +272,7 @@ pub enum ValueHint {
     Directory,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ArgSpec {
     pub id: String,
     pub long: Option<String>,
@@ -292,6 +292,9 @@ pub struct ArgSpec {
     pub sensitive: bool,
     #[serde(default)]
     pub help: String,
+    /// Ids of arguments that cannot be given together with this one.
+    #[serde(default)]
+    pub conflicts_with: Vec<String>,
 }
 
 impl Catalog {
