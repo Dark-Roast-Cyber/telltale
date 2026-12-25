@@ -804,13 +804,14 @@ pub struct LargeSource {
     pub may_read_more: bool,
 }
 
-/// Codes of why the end of a large source is missing. Each is the code of its
-/// last [`QuarantinedUnit`].
+/// Codes of why the end of a large source is missing, each that of its last
+/// [`QuarantinedUnit`], and that records are missing in it.
 #[doc(hidden)]
-pub const MISSING_END_CODES: [&str; 3] = [
+pub const MISSING_END_CODES: [&str; 4] = [
     records::SOURCE_CEILING,
     records::READ_INTERRUPTED,
     records::UNFINISHED_RECORD,
+    records::MISSING_RECORDS,
 ];
 
 /// [`acquire_resolved_source`] for a source over [`MAX_WHOLE_SOURCE_BYTES`], whose

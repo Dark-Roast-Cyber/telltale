@@ -54,6 +54,17 @@ pub(crate) trait RecordReader: Clone {
     /// the whole source allows, and prepares the second.
     fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError>;
 
+    /// Whether a large source lacks records before the one read last, by the
+    /// numbers it gives them.
+    fn follows_a_gap(&self) -> bool {
+        false
+    }
+
+    /// Whether a large source ends before records it says it has.
+    fn ends_in_a_gap(&self) -> bool {
+        false
+    }
+
     /// The bytes the second pass reads beside those of a large source.
     fn bytes_beside(&self) -> usize {
         0
@@ -265,6 +276,9 @@ struct PassedOver {
 const MAX_LISTED_RECORDS: usize = 65_536;
 /// Codes of what [`super::acquire_large_source`] passes over.
 const UNREADABLE_RECORD: &str = "unreadable_record";
+/// Records before this one are not in the source: it numbers its records, and the
+/// number of this one is not the next.
+pub(super) const MISSING_RECORDS: &str = "missing_records";
 pub(super) const SOURCE_CEILING: &str = "source_ceiling_exceeded";
 pub(super) const READ_INTERRUPTED: &str = "source_read_interrupted";
 pub(super) const UNFINISHED_RECORD: &str = "source_ends_unfinished";
@@ -370,7 +384,11 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
             return Err(STOPPED);
         }
         records += 1;
-        let record = match reader.read(&value).map_err(read_error) {
+        let record = reader.read(&value).map_err(read_error);
+        if large && reader.follows_a_gap() {
+            passed.list(place, MISSING_RECORDS);
+        }
+        let record = match record {
             Ok(record) => record,
             Err(error) if large => {
                 passed.add(place, UNREADABLE_RECORD, error);
@@ -421,6 +439,10 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
                 order.add(facts.session_id, facts.kind, facts.source_sequence);
             }
         }
+    }
+    // The end of one that is cut off is missing anyway.
+    if large && cut.is_none() && reader.ends_in_a_gap() {
+        passed.list(records, MISSING_RECORDS);
     }
     reader.rewind(bytes).map_err(read_error)?;
     counted?;

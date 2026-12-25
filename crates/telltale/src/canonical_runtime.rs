@@ -93,12 +93,12 @@ pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
 
 /// Content-free `scanner_error` marking a source that was evaluated without
 /// its `quarantined` units. Coordinates stay in the caller's local report. That
-/// the end of the source is missing is said beside that, so that a notice of
-/// other units does not stand for it.
+/// the end of the source is missing, or records in it, is said beside that, so
+/// that a notice of other units does not stand for it.
 pub fn quarantine_event(source: &Source, quarantined: &[QuarantinedUnit]) -> Event {
     let mut event = canonical_scanner_error(source, UNITS_QUARANTINED);
-    let reasons = quarantined.iter().map(|unit| unit.code);
-    for code in reasons.filter(|code| MISSING_END_CODES.contains(code)) {
+    let has = |code: &&str| quarantined.iter().any(|unit| unit.code == *code);
+    for code in MISSING_END_CODES.into_iter().filter(has) {
         event.evidence.push(telltale_schema::event::Evidence {
             field: "reason".to_owned(),
             redacted_value: code.to_owned(),

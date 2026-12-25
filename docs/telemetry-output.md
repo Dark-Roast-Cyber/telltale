@@ -249,10 +249,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form), `unreadable_record`,
-  `source_ceiling_exceeded`, `source_read_interrupted` or
-  `source_ends_unfinished` (parts of a
-  [file over 128 MiB](embedding.md#large-files) that could not be read, which
-  can also list a record with an acquisition code) or
+  `source_ceiling_exceeded`, `source_read_interrupted`,
+  `source_ends_unfinished` or `missing_records` (parts of a
+  [file over 128 MiB](embedding.md#large-files) that could not be read or are not
+  in it, which can also list a record with an acquisition code) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
   messages it had no evaluation work left for, and for those of the sessions it
   leaves out: of more than 4,096, the ones written last are evaluated. These are
@@ -289,10 +289,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   tells that these sessions are partly or wholly unscored, not each unit that
   is. In a file over 128 MiB all of them are counted, but only the first 65,536
   and the first of each other session are listed. Of those listed for another reason
-  at most 65,536 are counted. When the end of such a file was not read, the event
-  says so with `reason` evidence, `source_ceiling_exceeded`, `source_read_interrupted` or
-  `source_ends_unfinished`, and it is reported once for each reason also when an
-  event for other units came before. For such a file the event is reported again
+  at most 65,536 are counted. When the end of such a file was not read, or records
+  are missing in it, the event says so with `reason` evidence,
+  `source_ceiling_exceeded`, `source_read_interrupted`, `source_ends_unfinished` or
+  `missing_records`, and it is reported once for each reason also when an event for
+  other units came before. For such a file the event is reported again
   whenever the number of units not evaluated, or of those listed for another
   reason, has grown. For others it is reported again only when a further session
   has such units, when their number in the source reaches the next power

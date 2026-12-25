@@ -187,7 +187,8 @@ fn large(client: ClientId, source_id: &str, lines: &[String]) -> (Told, LargeSou
 
 /// A rollout that numbers its records goes on after one that is damaged, or whose
 /// number is not the next: each is known by the number it has. One that repeats
-/// a number is not read, because two records would be the same one.
+/// a number is not read, because two records would be the same one. Where numbers
+/// break off and no unreadable line stands for them, records are missing.
 #[test]
 fn a_large_rollout_goes_on_after_a_wrong_ordinal() {
     let line = |ordinal: u64| {
@@ -199,60 +200,136 @@ fn a_large_rollout_goes_on_after_a_wrong_ordinal() {
     let header = json!({"type":"session_meta","ordinal":0,
         "payload":{"id":"s","history_mode":"paginated"}});
     let bad = |text: &str| text.to_owned();
-    for (rest, unread, read) in [
+    // It has a number, and is not wrapped as it must be.
+    let numbered = |ordinal: u64| {
+        json!({"ordinal":ordinal,"type":"event_msg","payload":{"type":"web_search_call"}})
+            .to_string()
+    };
+    let (unread, missing) = ("unreadable_record", "missing_records");
+    for (rest, units, read) in [
         // In place of a record, and between two.
         (
             vec![line(1), bad("{"), line(3), line(4)],
-            vec![2],
+            vec![(2, unread)],
             vec![1, 3, 4],
         ),
         (
             vec![line(1), bad("{"), line(2), line(3)],
-            vec![2],
+            vec![(2, unread)],
             vec![1, 2, 3],
         ),
         (
             vec![line(1), bad("{}"), line(3), line(4)],
-            vec![2],
+            vec![(2, unread)],
             vec![1, 3, 4],
         ),
         (
             vec![line(1), bad("{}"), line(2), line(3)],
-            vec![2],
+            vec![(2, unread)],
             vec![1, 2, 3],
+        ),
+        // Two for two, and one for more than one.
+        (
+            vec![line(1), bad("{"), bad("{}"), line(4)],
+            vec![(2, unread), (3, unread)],
+            vec![1, 4],
+        ),
+        (
+            vec![line(1), bad("{"), line(4), line(5)],
+            vec![(2, unread), (3, missing)],
+            vec![1, 4, 5],
+        ),
+        // Deleted, reordered and replayed ones.
+        (
+            vec![line(1), line(4), line(5)],
+            vec![(2, missing)],
+            vec![1, 4, 5],
         ),
         (
             vec![line(1), line(9), line(2), line(3)],
-            vec![],
+            vec![(2, missing), (3, missing)],
             vec![1, 9, 2, 3],
         ),
         (
             vec![line(1), line(2), line(1), line(3)],
-            vec![3],
+            vec![(3, unread)],
             vec![1, 2, 3],
         ),
         (
             vec![line(5), line(6), line(5), line(7)],
-            vec![3],
+            vec![(1, missing), (3, unread)],
             vec![5, 6, 7],
         ),
         (
             vec![line(u64::MAX), line(1), line(2)],
-            vec![],
+            vec![(1, missing), (2, missing)],
             vec![u64::MAX, 1, 2],
+        ),
+        // A replayed one does not stand for one that is missing.
+        (
+            vec![line(1), line(2), line(1), line(4)],
+            vec![(3, unread), (4, missing)],
+            vec![1, 2, 4],
+        ),
+        // One that cannot be read itself tells that others are missing before it.
+        (
+            vec![line(1), numbered(4), line(5)],
+            vec![(2, missing), (2, unread)],
+            vec![1, 5],
         ),
     ] {
         let lines = [vec![header.to_string()], rest].concat();
         let (told, large) = large(ClientId::Codex, "codex.sessions", &lines);
-        let quarantined = large.batch.quarantined.iter().map(|unit| {
-            assert_eq!(unit.code, "unreadable_record");
-            unit.source_sequence
-        });
-        assert_eq!(quarantined.collect::<Vec<_>>(), unread, "{lines:?}");
-        assert_eq!(large.read_in_part, !unread.is_empty());
+        let listed = large.batch.quarantined.iter();
+        let listed = listed.map(|unit| (unit.source_sequence, unit.code));
+        assert_eq!(listed.collect::<Vec<_>>(), units, "{lines:?}");
+        assert_eq!(large.read_in_part, !units.is_empty());
         let sequences = told.observations.iter();
         let sequences = sequences.map(|o| o.source().source_sequence().unwrap());
         assert_eq!(sequences.collect::<Vec<_>>(), read, "{lines:?}");
+    }
+}
+
+/// A subagent's rollout starts with copies of its parent's records. One among its
+/// own that has the number of a copy is not where it should be, and copies can be
+/// missing.
+#[test]
+fn a_large_rollout_reports_a_broken_inherited_history() {
+    let line = |ordinal: u64| {
+        let text = format!("text {ordinal}");
+        let mut message = codex_message(&text, Some("t"), &[&text]);
+        message["ordinal"] = json!(ordinal);
+        message.to_string()
+    };
+    let header = json!({"type":"session_meta","ordinal":0,"payload":{"id":"s",
+        "history_mode":"paginated","subagent_history_start_ordinal":3}});
+    let missing = "missing_records";
+    for (ordinals, units, read) in [
+        (vec![1, 2, 3, 4], vec![], vec![3, 4]),
+        (vec![1, 3, 4], vec![(2, missing)], vec![3, 4]),
+        (
+            vec![1, 3, 2, 4],
+            vec![(2, missing), (3, missing), (4, missing)],
+            vec![3, 4],
+        ),
+        // It ends before its own history.
+        (vec![1], vec![(2, missing)], vec![]),
+    ] {
+        let rest = ordinals.iter().map(|ordinal| line(*ordinal));
+        let lines = [header.to_string()].into_iter().chain(rest);
+        let (told, large) = large(
+            ClientId::Codex,
+            "codex.sessions",
+            &lines.collect::<Vec<_>>(),
+        );
+        let listed = large.batch.quarantined.iter();
+        let listed = listed.filter(|unit| unit.code != "foreign_thread_item");
+        let listed = listed.map(|unit| (unit.source_sequence, unit.code));
+        assert_eq!(listed.collect::<Vec<_>>(), units, "{ordinals:?}");
+        assert_eq!(large.read_in_part, !units.is_empty(), "{ordinals:?}");
+        let sequences = told.observations.iter();
+        let sequences = sequences.map(|o| o.source().source_sequence().unwrap());
+        assert_eq!(sequences.collect::<Vec<_>>(), read, "{ordinals:?}");
     }
 }
 
@@ -292,6 +369,11 @@ fn a_large_session_and_its_saved_results_share_the_limit() {
     let scale = |saved: usize| SourceScale::for_source_bytes(text.len() + saved);
     assert_eq!(read(200 << 20), (3, scale(3 * saved.len())));
     assert_eq!(read(text.len() + 150_000), (2, scale(150_000)));
+    // What is no text was read all the same.
+    std::fs::write(results.join("two.txt"), vec![0xff; 60_000]).unwrap();
+    let text = text.replacen("one.txt", "two.txt", 1);
+    std::fs::write(&source.path, &text).unwrap();
+    assert_eq!(read(text.len() + 150_000).0, 1);
 }
 
 /// A last line that nothing finishes is reported once nothing wrote to the file for

@@ -827,8 +827,11 @@ fn resolve_spilled_results(
             SourceAccess::Resolved | SourceAccess::Large(_) => resolved_file_bytes(&path, cap),
             SourceAccess::ByName => bounded_file_bytes(&path, cap),
         };
-        if let Some(text) = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
-            *budget -= text.len();
+        let Ok(bytes) = bytes else {
+            continue;
+        };
+        *budget = budget.saturating_sub(bytes.len());
+        if let Ok(text) = String::from_utf8(bytes) {
             *content = Value::String(text);
         }
     }

@@ -29,7 +29,8 @@
   scan of one took, so what is new in it is [reported later](docs/install.md#optional-watch-mode)
   than in a smaller file. While it reads one it sees no other session, for minutes
   at the default limit. A `canonical_units_quarantined` event names a missing end
-  of such a file as its `reason`. See [large files](docs/embedding.md#large-files).
+  of such a file as its `reason`, and missing records of a Codex rollout that
+  numbers them. See [large files](docs/embedding.md#large-files).
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after

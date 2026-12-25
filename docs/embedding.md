@@ -566,7 +566,8 @@ What differs from a smaller file:
   as read in part, so set the limit to more, up to 1 GiB, if a session grows
   past it. At most 8,388,608 records and as many observations are read.
 - Results Claude Code saved in files of their own count toward that limit and
-  toward the work below.
+  toward the work below. Once the limit is used up, the notice in the session and
+  its preview are evaluated instead of such a file, which is not reported.
 - Its evaluation work grows on with its size, by 128 MiB of
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
   like its first. The other bounds stay at those of 64 MiB.
@@ -576,12 +577,17 @@ What differs from a smaller file:
   accepts, or is over 8 MiB), `source_ceiling_exceeded` (everything from this
   position on was not read), `source_read_interrupted` (reading failed at this
   position), `source_ends_unfinished` (the last line is not whole and the file
-  has not changed for 10 minutes) and those that fail a smaller file. The first
-  65,536 are listed. In a Codex rollout that numbers its records, those after a
-  damaged one are read by the numbers they have. A file with no valid record at
-  all fails. A CLI scan reports the
-  `large_source_incomplete` warning for such a file, and
-  `--fail-on-source-errors` exits 3.
+  has not changed for 10 minutes), `missing_records` (below) and those that fail a
+  smaller file. The first 65,536 are listed. A file with no valid record at all
+  fails. A CLI scan reports the `large_source_incomplete` warning for such a file,
+  and `--fail-on-source-errors` exits 3.
+- In a Codex rollout that numbers its records, those after a damaged one are read by
+  the numbers they have, except when the first line, which names the session, is
+  damaged. Then none is, and the file fails. Where a number is not the next one, and
+  the unreadable lines before it do not stand for those between, `missing_records` is
+  listed at that record: lines were deleted or moved. The same goes for a subagent's
+  rollout that ends within the history copied from its parent. A record that repeats
+  a number is not read.
 - A last line that is still being written, without a line feed and not yet a
   whole JSON value, is no failure for the first 10 minutes. It is read by a later
   scan. In a smaller file it fails that scan.

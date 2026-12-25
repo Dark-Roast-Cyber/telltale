@@ -457,6 +457,7 @@ fn a_large_source_reports_each_growth_and_a_missing_end() {
         "source_ceiling_exceeded",
         "source_read_interrupted",
         "source_ends_unfinished",
+        "missing_records",
     ] {
         assert!(news(&[bad, end], 0), "{end}");
         assert!(!news(&[bad, end], 0), "{end}");
@@ -478,6 +479,31 @@ fn a_large_source_reports_each_growth_and_a_missing_end() {
     ] {
         assert_eq!(news(&[left], unlisted), new, "{unlisted}");
     }
+}
+
+/// A source that had units left out for themselves while it was smaller has its
+/// notice stored without a count. The first line that is not read once it is over
+/// 128 MiB is news all the same.
+#[test]
+fn a_source_that_grew_large_reports_its_first_unread_line() {
+    let unit = |code| {
+        let unit = QuarantinedUnit {
+            session_id: None,
+            native_id: String::new(),
+            source_sequence: 7,
+            code,
+            bound: None,
+        };
+        ("codex.sessions".to_owned(), unit)
+    };
+    let mut state = ScanState::default();
+    let event = telltale_core::canonical_runtime::quarantine_event(&quarantined_source(), &[]);
+    let source = || "source".to_owned();
+    assert!(state.should_emit_detection(source(), &event, &BTreeSet::new(), None));
+    let units = [unit("foreign_thread_item"), unit("unreadable_record")];
+    let unevaluated = Unevaluated::of(&units, &Default::default(), Some(0)).unwrap();
+    assert!(state.should_emit_unevaluated(source(), &event, &unevaluated));
+    assert!(!state.should_emit_unevaluated(source(), &event, &unevaluated));
 }
 
 /// Units without evaluation work are news for a new session and when their number

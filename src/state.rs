@@ -383,7 +383,7 @@ impl ScanState {
             let count = format!("{counts}{count:020}");
             let last = key(seen, &counts);
             last.iter().for_each(|last| _ = seen.remove(last));
-            let grown = last.is_some_and(|last| last < count);
+            let grown = last.map(|last| last < count);
             seen.insert(count);
             grown
         };
@@ -393,7 +393,7 @@ impl ScanState {
             let reached = format!("{units}{:02}", unevaluated.units.ilog2());
             let known = key(seen, &units);
             if unevaluated.each {
-                news |= has_grown(seen, "unevaluated", unevaluated.units);
+                news |= has_grown(seen, "unevaluated", unevaluated.units) == Some(true);
             }
             if known.as_ref().is_none_or(|known| *known < reached) {
                 if let Some(known) = known {
@@ -405,7 +405,8 @@ impl ScanState {
         }
         if unevaluated.others > 0 {
             if unevaluated.each {
-                news |= has_grown(seen, "unread", unevaluated.others);
+                // Without a count the notice may stand for other units than these.
+                news |= has_grown(seen, "unread", unevaluated.others) != Some(false);
             }
             news |= seen.insert(notice);
         }

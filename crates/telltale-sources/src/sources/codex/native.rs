@@ -189,6 +189,14 @@ impl RecordReader for CodexReader<'_> {
         Ok(record)
     }
 
+    fn follows_a_gap(&self) -> bool {
+        self.ordinals.follows_a_gap()
+    }
+
+    fn ends_in_a_gap(&self) -> bool {
+        self.ordinals.ends_in_a_gap()
+    }
+
     fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
         self.ordinals
             .finish()
@@ -606,33 +614,75 @@ enum Ordinals {
         /// The ordinals of an inherited subagent prefix, empty without one.
         inherited: Range<u64>,
         expected: Option<u64>,
-        /// The ordinals read so far, of a large source: each run by its start,
-        /// with its end. One that breaks off costs only what is damaged.
-        read: Option<BTreeMap<u64, u64>>,
+        /// Of a large source, which goes on where they break off.
+        large: Option<LooseOrdinals>,
     },
+}
+
+/// The ordinals of a large source. A damaged record costs only itself, and that
+/// others are missing is said.
+#[derive(Clone, Default)]
+struct LooseOrdinals {
+    /// Those read so far: each run by its start, with its end.
+    runs: BTreeMap<u64, u64>,
+    /// The records without one since the last that was read.
+    unread: u64,
+    /// Whether records are missing before the one read last.
+    after_gap: bool,
 }
 
 /// How often the ordinals of a large source may break off, which bounds what is
 /// held of them.
 const MAX_ORDINAL_RUNS: usize = 1 << 20;
 
-/// Takes an ordinal, which must be another than those of the runs read so far.
-fn take_ordinal(runs: &mut BTreeMap<u64, u64>, ordinal: u64) -> Result<(), &'static str> {
-    let full = runs.len() >= MAX_ORDINAL_RUNS;
-    match runs.range_mut(..=ordinal).next_back() {
-        Some((_, last)) if *last >= ordinal => {
-            return Err("Codex native ordinals must be different on every record");
+impl LooseOrdinals {
+    /// Takes the ordinal of a record, which must be another than those before.
+    /// `expected` is the one after the last in the source.
+    fn take(
+        &mut self,
+        ordinal: Option<u64>,
+        expected: Option<u64>,
+        missing: &'static str,
+    ) -> Result<u64, &'static str> {
+        self.after_gap = false;
+        let taken = ordinal
+            .ok_or(missing)
+            .and_then(|ordinal| self.insert(ordinal).map(|()| ordinal));
+        if let Ok(ordinal) = taken {
+            // Each record without an ordinal stands for one.
+            let between = expected.and_then(|expected| ordinal.checked_sub(expected));
+            self.after_gap = between.is_none_or(|between| between > self.unread);
+            self.unread = 0;
+        } else if ordinal.is_none() {
+            self.unread += 1;
         }
-        Some((_, last)) if *last + 1 == ordinal => *last = ordinal,
-        _ if full => return Err("Codex native ordinals break off too often"),
-        _ => _ = runs.insert(ordinal, ordinal),
+        taken
     }
-    Ok(())
+
+    fn insert(&mut self, ordinal: u64) -> Result<(), &'static str> {
+        let full = self.runs.len() >= MAX_ORDINAL_RUNS;
+        match self.runs.range_mut(..=ordinal).next_back() {
+            Some((_, last)) if *last >= ordinal => {
+                return Err("Codex native ordinals must be different on every record");
+            }
+            Some((_, last)) if *last + 1 == ordinal => *last = ordinal,
+            _ if full => return Err("Codex native ordinals break off too often"),
+            _ => _ = self.runs.insert(ordinal, ordinal),
+        }
+        Ok(())
+    }
+
+    /// Whether it ends before the `inherited` ordinals do.
+    fn ends_within(&self, inherited: &Range<u64>) -> bool {
+        let last = self.runs.values().next_back();
+        last.is_none_or(|last| last.saturating_add(1) < inherited.end)
+    }
 }
 
 impl Ordinals {
     /// The record's source sequence, and whether it is an inherited unit. A
-    /// `large` source goes on after an ordinal that is not the next.
+    /// `large` source goes on after an ordinal that is not the next, see
+    /// [`Self::follows_a_gap`].
     fn observe(
         &mut self,
         value: &Value,
@@ -647,7 +697,7 @@ impl Ordinals {
                 Self::Native {
                     inherited,
                     expected: Some(start),
-                    read: large.then(BTreeMap::new),
+                    large: large.then(LooseOrdinals::default),
                 }
             } else {
                 Self::Absent(native.err().unwrap_or(missing))
@@ -657,29 +707,36 @@ impl Ordinals {
             Self::Native {
                 inherited,
                 expected,
-                read,
+                large,
             } => {
-                let ordinal = value
-                    .get("ordinal")
-                    .and_then(Value::as_u64)
-                    .ok_or(missing)?;
-                let next = ordinal.checked_add(1);
-                if let Some(read) = read {
-                    take_ordinal(read, ordinal)?;
-                    // How far the rollout got.
-                    *expected = next.and_then(|next| Some((*expected)?.max(next)));
-                } else if *expected == Some(ordinal) {
-                    *expected = next;
+                let ordinal = value.get("ordinal").and_then(Value::as_u64);
+                let ordinal = if let Some(large) = large {
+                    large.take(ordinal, *expected, missing)?
                 } else {
+                    ordinal.ok_or(missing)?
+                };
+                if large.is_none() && *expected != Some(ordinal) {
                     return Err(
                         "Codex native ordinals must start at the history base and remain consecutive",
                     );
                 }
+                *expected = ordinal.checked_add(1);
                 Ok((ordinal, inherited.contains(&ordinal)))
             }
             Self::Absent(refusal) if value.get("ordinal").is_some() => Err(refusal),
             Self::Absent(_) | Self::Unread => Ok((position, false)),
         }
+    }
+
+    /// Whether records of a large source are missing before the one read last.
+    fn follows_a_gap(&self) -> bool {
+        matches!(self, Self::Native { large: Some(large), .. } if large.after_gap)
+    }
+
+    /// Whether a large source ends inside the copied prefix, see [`Self::finish`].
+    fn ends_in_a_gap(&self) -> bool {
+        matches!(self, Self::Native { large: Some(large), inherited, .. }
+            if large.ends_within(inherited))
     }
 
     /// The harness writes the whole copied prefix before any child record; a
@@ -689,7 +746,7 @@ impl Ordinals {
             Self::Native {
                 inherited,
                 expected: Some(next),
-                ..
+                large: None,
             } if *next < inherited.end => Err("Codex subagent inherited history is incomplete"),
             _ => Ok(()),
         }
