@@ -404,6 +404,7 @@ fn detail(app: &App, k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -
     let run = app.page::<Page>().runs.get(command);
     let mut top = col()
         .w_full()
+        .max_w(ui::READABLE)
         .padding(ui::GAP + 4.0)
         .gap(12.0)
         .child(

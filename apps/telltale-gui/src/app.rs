@@ -509,7 +509,8 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
         .child(
             text("Live monitoring")
                 .font(k.ty.ui_medium)
-                .color(k.c.text_base),
+                .color(k.c.text_base)
+                .truncate(),
         )
         .child(text(status).font(k.ty.small).color(ink).truncate());
     let caption = match &app.monitor.state {

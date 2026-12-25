@@ -303,7 +303,7 @@ fn editor(
                 .label(label)
                 .controlled_value(super::to_field(value, scale))
                 .allow_empty(optional)
-                .width(Some(116.0))
+                .width(Some(k.text_size(116.0)))
                 .disabled(locked)
                 .invalid(invalid)
                 .on_edit_opt(move |app: &mut App| app.page_mut::<Page>().numbers.get_mut(&access))

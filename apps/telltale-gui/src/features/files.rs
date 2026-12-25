@@ -526,7 +526,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let path = file.path.clone();
     let title = col()
         .grow(1.0)
-        .min_w(0.0)
+        .min_w(160.0)
         .child(
             text(name.clone())
                 .font(k.ty.ui_medium)
@@ -542,6 +542,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let mut bar = row()
         .key("file-header")
         .w_full()
+        .flex_wrap()
         .min_h(52.0)
         .px(ui::GAP)
         .py(8.0)

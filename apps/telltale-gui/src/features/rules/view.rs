@@ -326,7 +326,7 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
         .integer()
         .allow_empty(false)
         .stepper(true)
-        .width(Some(112.0))
+        .width(Some(k.text_size(112.0)))
         .disabled(rule.score_lock.is_some())
         .on_edit(|app: &mut App| &mut app.page_mut::<Page>().score)
         .on_commit(move |app: &mut App, value| {

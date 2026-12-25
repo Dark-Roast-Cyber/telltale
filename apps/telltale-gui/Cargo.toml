@@ -25,6 +25,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = { package = "yaml_serde", version = "0.10.7" }
 telltale-core = { path = "../../crates/telltale", default-features = false, features = ["local-event-feed"] }
+telltale-discover = { path = "../../crates/telltale-discover" }
 telltale-schema = { path = "../../crates/telltale-schema" }
 telltale-sources = { path = "../../crates/telltale-sources" }
 tempfile = "3.14"

@@ -1635,6 +1635,7 @@ dependencies = [
  "serde",
  "serde_json",
  "telltale-core",
+ "telltale-discover",
  "telltale-schema",
  "telltale-sources",
  "tempfile",
