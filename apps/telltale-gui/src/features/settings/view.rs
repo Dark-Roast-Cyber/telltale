@@ -236,7 +236,8 @@ fn refused(page: &Page, key: &str, error: &str, k: &Kit) -> El {
                 .min_w(0.0)
                 .wrap(),
         );
-    if page.drafts.contains_key(key) {
+    let draft = page.drafts.get(key);
+    if draft.is_some_and(|value| super::problem(key, value).is_none()) {
         line = line.child(button("Try again", "again", super::retry));
     }
     line.child(button("Undo", "undo", super::undo))

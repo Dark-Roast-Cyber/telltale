@@ -271,23 +271,28 @@ fn change(app: &mut App, key: &str, value: Value) {
         undo(app, key);
         return;
     }
-    if catalog::known(key).is_some_and(|known| known.empty == Some(Empty::Path))
-        && let Some(path) = value.as_str()
-        && !std::path::Path::new(path).is_absolute()
-    {
-        let error = "Use a full path. Telltale does not expand ~.";
-        page.errors.insert(key.to_owned(), error.into());
-        page.drafts.insert(key.to_owned(), value);
-        return;
-    }
     page.drafts.insert(key.to_owned(), value);
     retry(app, key);
 }
 
-/// Queues the change that is on the page for `key`.
+/// Why the app itself refuses `value`, before Telltale sees it.
+fn problem(key: &str, value: &Value) -> Option<&'static str> {
+    let is_path = catalog::known(key).is_some_and(|known| known.empty == Some(Empty::Path));
+    let path = value.as_str().filter(|_| is_path)?;
+    let relative = !std::path::Path::new(path).is_absolute();
+    relative.then_some("Use a full path. Telltale does not expand ~.")
+}
+
+/// Queues the change that is on the page for `key`, if it can be saved.
 fn retry(app: &mut App, key: &str) {
     let page = app.page_mut::<Page>();
     page.errors.remove(key);
+    if let Some(problem) = page.drafts.get(key).and_then(|value| problem(key, value)) {
+        page.errors.insert(key.to_owned(), problem.into());
+        // An earlier value may be waiting; this one took its place.
+        page.waiting.retain(|other| other != key);
+        return;
+    }
     if page.drafts.contains_key(key) && !page.waiting.iter().any(|other| other == key) {
         page.waiting.push_back(key.to_owned());
     }
