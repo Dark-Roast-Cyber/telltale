@@ -48,7 +48,13 @@ impl Monitor {
             let end = watch(&cli, linked, &cancel, move || {
                 ready.send(move |app, _| app.monitor.advance(run, MonitorState::Watching));
             });
-            ui.send(move |app, _| app.monitor.advance(run, end));
+            ui.send(move |app, tx| {
+                app.monitor.advance(run, end);
+                if let MonitorState::Failed(reason) = &app.monitor.state {
+                    let reason = crate::ui::plain(reason);
+                    app.fail(format!("Live monitoring stopped. {reason}"), tx);
+                }
+            });
         });
     }
 
