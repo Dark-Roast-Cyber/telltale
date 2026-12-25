@@ -1,13 +1,13 @@
 //! A per-record source is read, mapped, counted, projected and accounted in
 //! passes over one read of the file, with one record at a time in memory.
 
-use super::super::containment::{UNUSABLE_RECORD_ID, damage};
+use super::super::containment::{MISSING_RECORDS, UNUSABLE_RECORD_ID, damage};
 use super::super::records::acquire_native_records;
 use super::super::{CanonicalError, RecordProjection, acquire_source, map_canonical_error};
 use super::*;
 use crate::source_read::PRODUCTION_RECORD_BYTES;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
-use crate::sources::codex::native::extract_codex_native_records;
+use crate::sources::codex::native::{UNNUMBERED, extract_codex_native_records};
 use serde_json::{Value, json};
 use telltale_schema::observation::{CanonicalObservationV2, JsonValue};
 
@@ -114,7 +114,7 @@ fn the_earliest_pass_that_fails_is_reported_wherever_its_failure_is() {
         // Reading, then the mapping to native records, come first.
         let mut passes = vec![(long_line.clone(), "source_limit_exceeded")];
         if failures.len() > 1 {
-            passes.push(("[]".to_owned(), "source_read"));
+            passes.push(("[]".to_owned(), "malformed_source"));
         }
         passes.extend(failures);
         for (index, (_, code)) in passes.iter().enumerate() {
@@ -362,12 +362,14 @@ fn codex_ordinals_and_import_turns_hold_across_the_whole_rollout() {
     };
     let lines = numbered(meta(Value::Null), 200);
     assert_eq!(write(&lines).unwrap().observations.len(), 199);
-    // The last line alone repeats an ordinal, or has none: it keeps its place.
+    // The last line alone repeats an ordinal, or has none: it keeps its place,
+    // and is known by a number that is no ordinal.
     for last in [json!(198), Value::Null] {
         let mut lines = lines.clone();
         lines[199]["ordinal"] = last;
         let batch = write(&lines).unwrap();
-        assert_eq!(damage(&batch), [(199, UNUSABLE_RECORD_ID)]);
+        let known = UNNUMBERED + 199;
+        assert_eq!(damage(&batch), [(known, UNUSABLE_RECORD_ID)]);
         assert_eq!(batch.observations[198].sequence(), Some(199));
     }
     // Only the last line has one.
@@ -389,10 +391,10 @@ fn codex_ordinals_and_import_turns_hold_across_the_whole_rollout() {
         (batch.quarantined.len(), batch.observations.len()),
         (199, 0)
     );
-    assert_eq!(
-        acquisition_error(write(&numbered(meta(json!(201)), 200))).code(),
-        "source_read"
-    );
+    let batch = write(&numbered(meta(json!(201)), 200)).unwrap();
+    assert!(batch.observations.is_empty());
+    let last = batch.quarantined.last().unwrap();
+    assert_eq!((last.source_sequence, last.code), (200, MISSING_RECORDS));
 
     // An import turn covers every record until the session's next turn.
     let turn =

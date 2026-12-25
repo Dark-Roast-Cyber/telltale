@@ -115,21 +115,21 @@ partial:
 
 | Code | Entry |
 | --- | --- |
-| `unknown_content_variant` | A type this release does not know. |
-| `invalid_native_part` | No valid JSON object, type (up to 64 bytes), ordinal (up to 32,767) or time. |
+| `unknown_content_variant` | A type this release does not know. A part that holds a tool call by its fields is evaluated as one. |
+| `invalid_native_part` | No valid JSON object, type (up to 64 bytes), ordinal (up to 32,767) or time. A tool call in it is evaluated when its JSON object can be read. |
 | `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message that no longer fits its read, when the read cannot stop before it (see below). |
-| `conflicting_session_ownership` | Names another session than its message. |
+| `conflicting_session_ownership` | Names another session than its message. A tool call in it is evaluated as one of that message. |
 | `unbounded_value`, `invalid_body` | One of its own values is over a bound or cannot be represented. |
-| `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. |
+| `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. An input that is a text is evaluated as the request. |
 | `misplaced_native_part` | Text stored for a message that is not from the assistant. A tool call stored there is evaluated. |
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
-| `orphaned_native_part` | Its message is not in the store. The unit names that message and has position 0. |
-| `orphaned_native_parts_not_named` | More messages like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
-| `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call or text whose fields cannot be read. |
+| `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. It is not evaluated. |
+| `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
+| `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call whose state, or a text, cannot be read. The request of a call with a readable input is evaluated. |
 
 In a message without parts, an entry that cannot be read is listed as
 `unusable_content`. A message is listed as `unreadable_record` when its content
-is no array, its user text no text, or its shell command or status malformed.
+is no array, its user text no text, or it holds no shell command.
 These two codes and `invalid_tool_input` are reported as a failure, like a
 [damaged row](#damaged-rows).
 
@@ -142,7 +142,8 @@ damage: the call is evaluated without it and listed as `invalid_body` or
 `unbounded_value`.
 
 OpenCode deletes parts with their message and stores them for assistant messages
-only, so orphaned, misplaced and foreign parts come from another writer. The
+only, so orphaned, misplaced and foreign parts come from another writer. An
+orphaned part is reported as a failure, like a [damaged row](#damaged-rows). The
 first scan, the catch-up and a history scan look for orphans among all parts. A
 routine scan looks among the 4,096 parts stored last, for orphans, for parts of
 another session and for parts without a valid time or ordinal, because none of them brings its
@@ -164,13 +165,18 @@ and place it:
 
 | Code | Row | Evaluated |
 | --- | --- | --- |
-| `invalid_native_row` | Its `type` is no text of up to 64 bytes, or its `data` no JSON object without `id` and `type`. | Its parts, unless they are text and the `type` is damaged. |
-| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | No. |
+| `invalid_native_row` | Its `type` is no text of up to 64 bytes, or its `data` no JSON object. | Its parts, unless they are text and the `type` is damaged. With readable `data`, its tool calls or shell command. |
+| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | Yes, on every scan that finds it, for the 1,000 stored last and within the size of a read. Findings are not repeated. |
 | `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. | No. |
 | `unusable_record_id` | Its `id` is no text, empty or over 8 MiB, or holds a line break, a slash, a backslash or `..`. | Yes, under `unusable-record-` and a hash. |
 | `unusable_session_id` | Its `session_id` is no identifier of up to 4,096 bytes. | Yes, in a session `unusable-session-` and a hash of the stated ID, which events show as `[session:<hash>]`. A message that states none, or one that is no text, is alone in its session. |
 | `unusable_sequence` | Its `seq` is no integer from 0. | Yes, placed by its own time. |
 | `unusable_session_metadata` | A session or message states an agent, model or provider that cannot be one: another type, a control character, over 4,096 bytes, or a session model over 8 MiB. | Yes, without that value. |
+
+A field of `data` that cannot be read, such as a time or a status of another
+type, or a copy of `id` or `type` that OpenCode does not store there, is left out.
+The message is evaluated without it and listed as `unusable_content`. A tool call
+or shell command is evaluated as a request whenever its input can be read.
 
 A row is listed once, by its first code in this table's order, except that an
 unusable session comes before an unusable ID. The ID of such an entry is

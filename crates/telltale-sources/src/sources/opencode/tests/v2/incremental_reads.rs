@@ -181,18 +181,17 @@ fn equal_timestamps_cross_pages_and_a_late_damaged_row_is_left_out() {
         .unwrap();
     let codes = || {
         let batch = store.acquire_default();
-        assert_eq!(batch.observations.len(), 5);
         let codes = batch.quarantined.iter().map(|unit| unit.code);
-        codes.collect::<Vec<_>>()
+        (batch.observations.len(), codes.collect::<Vec<_>>())
     };
     assert_eq!(read(10, 2).unwrap().0.len(), 6);
-    assert_eq!(codes(), ["invalid_native_row"]);
+    assert_eq!(codes(), (5, vec!["invalid_native_row"]));
     store
         .connection
         .execute("update session_message set data = '{\"text\":\"t\"}', time_updated = 'late' where id = 'msg_late'", [])
         .unwrap();
     assert_eq!(read(10, 2).unwrap().0.len(), 5);
-    assert_eq!(codes(), ["untimed_native_row"]);
+    assert_eq!(codes(), (6, vec!["untimed_native_row"]));
 }
 
 #[test]

@@ -23,7 +23,7 @@ fn source_schema_errors_and_records_of_no_session_remain_distinct() {
     )
     .err()
     .expect("schema drift must remain a source error");
-    assert_eq!(error.code(), "source_read");
+    assert_eq!(error.code(), "malformed_source");
     for rendered in [error.to_string(), format!("{error:?}")] {
         assert!(!rendered.contains("schema-drift.jsonl"));
         assert!(!rendered.contains("Synthetic"));

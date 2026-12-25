@@ -495,7 +495,7 @@ fn a_damaged_message_outside_the_read_does_not_fail_it() {
         .execute_batch("update session_message set time_updated = 0.5 where id = 'msg_damaged'")
         .unwrap();
     let batch = Host::at("session_part", T0 + 7 * HOUR).window(&store);
-    assert_eq!(messages(&batch), ["msg_last"]);
+    assert_eq!(messages(&batch), ["msg_damaged", "msg_last"]);
 
     store
         .connection

@@ -1,4 +1,4 @@
-use super::super::Unevaluated;
+use super::super::{DistinctUnits, Unevaluated};
 use super::*;
 
 #[test]
@@ -400,7 +400,9 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
             sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
             sessions_left_out: Default::default(),
             units,
+            seen: units_seen(units as u64),
             others,
+            ..Default::default()
         };
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));
@@ -435,6 +437,127 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     assert!(!news(&mut fresh, &[Some("a")], 1, true));
 }
 
+/// Also after a failure that did not come from what the source holds, and when its
+/// records cannot be counted.
+#[test]
+fn a_failed_source_is_news_as_it_grows_and_after_it_was_read() {
+    let source = |path: &str| Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: path.into(),
+    };
+    let (one, other) = (source("one.jsonl"), source("other.jsonl"));
+    let event = telltale_core::canonical_runtime::quarantine_event;
+    let mut state = ScanState::default();
+    assert!(state.should_emit_detection("a".to_owned(), &event(&one), &BTreeSet::new(), None));
+    let news = |state: &mut ScanState, source: &Source, unread: u64| {
+        let mut event = event(source);
+        event.evidence.push(Evidence {
+            field: super::super::UNREAD_FIELD.to_owned(),
+            redacted_value: unread.to_string(),
+            hash: None,
+            rule_id: None,
+        });
+        // What the file holds is not what it is known by.
+        state.should_emit_failure(source, &format!("content {unread}"), &event, unread)
+    };
+    assert!(news(&mut state, &one, 5));
+    assert!(!news(&mut state, &one, 7));
+    assert!(news(&mut state, &one, 8));
+    assert!(news(&mut state, &other, 0));
+    assert!(!news(&mut state, &other, 0));
+    let keys = state.seen_detection_fingerprints.len();
+    state.clear_source_failures(&one);
+    assert!(news(&mut state, &one, 8));
+    assert!(!news(&mut state, &one, 8));
+    assert!(!news(&mut state, &other, 0));
+    state.clear_source_failures(&other);
+    assert!(news(&mut state, &other, 0));
+    assert_eq!(state.seen_detection_fingerprints.len(), keys);
+}
+
+/// The first `units` units of a source.
+fn units_seen(units: u64) -> DistinctUnits {
+    let mut seen = DistinctUnits::default();
+    for sequence in 0..units {
+        seen.insert(Some("a"), "", sequence);
+    }
+    seen
+}
+
+/// A unit counts once however often it is read, a count never falls, and it is not
+/// far from the right one.
+#[test]
+fn units_of_all_scans_are_counted_once_in_little_room() {
+    let mut all = DistinctUnits::default();
+    let mut before = 0;
+    for sequence in 0..20_000 {
+        for id in ["", "row"] {
+            all.insert(Some("a"), id, sequence);
+        }
+        // A window repeats rows of the one before.
+        all.insert(Some("a"), "row", sequence.saturating_sub(9));
+        let (count, units) = (all.count(), 2 * (sequence + 1));
+        assert!(count >= before);
+        if units < 64 {
+            assert_eq!(count, units);
+        } else {
+            assert!((units / 2..units * 2).contains(&count), "{count} {units}");
+        }
+        before = count;
+    }
+    let mut read = DistinctUnits::default();
+    read.add_written(&all.written());
+    assert_eq!(read, all);
+    assert_eq!(all.written().len(), 16 * 64);
+    // What is no count of ours is none.
+    read = DistinctUnits::default();
+    read.add_written("not a hash \u{e9} at all, but text");
+    assert_eq!(read.count(), 0);
+}
+
+/// Units that each scan reads once are news as those of one scan would be, and many
+/// sessions do not let the state grow.
+#[test]
+fn units_of_later_scans_add_up_and_sessions_are_limited() {
+    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    });
+    let news = |state: &mut ScanState, session: &str, sequences: std::ops::Range<u64>| {
+        let mut unevaluated = Unevaluated {
+            sessions: [Some(session.to_owned())].into(),
+            units: sequences.clone().count(),
+            ..Unevaluated::default()
+        };
+        for sequence in sequences {
+            unevaluated.seen.insert(Some(session), "", sequence);
+        }
+        let mut event = event.clone();
+        assert!(unevaluated.describe(&mut event));
+        state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated)
+    };
+    let mut state = ScanState::default();
+    // Each scan reads two units, one of them again.
+    let reported = (1..10).filter(|&scan| news(&mut state, "a", scan - 1..scan + 1));
+    assert_eq!(reported.collect::<Vec<_>>(), [1, 3, 7]);
+
+    let mut state = ScanState::default();
+    let mut reported = 0;
+    for session in 0..20_000 {
+        let session = format!("session-{session}");
+        reported += usize::from(news(&mut state, &session, 0..1));
+        assert!(!news(&mut state, &session, 0..1));
+    }
+    // One for each of the first sessions, and then for powers of two.
+    let limit = ScanState::MAX_REPORTED_SESSIONS;
+    assert!((limit + 6..limit + 9).contains(&reported), "{reported}");
+    assert_eq!(state.seen_detection_fingerprints.len(), limit + 1);
+}
+
 /// Sessions left out whole are news when some came after the last scan, or when
 /// the source is another one. A scan that saw the same is none.
 #[test]
@@ -461,7 +584,9 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
                 read: read.to_vec(),
             },
             units: 9,
+            seen: units_seen(9),
             others: false,
+            ..Default::default()
         };
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));
@@ -495,18 +620,20 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
 }
 
 /// A store is read in windows, so a scan can see less damage than one before.
-/// Each kind is news once, beside units left out for capacity as well.
+/// A kind is news once, and records when a session has its first or when those
+/// of all scans reach a power of two, beside units left out for capacity as well.
 #[test]
-fn each_kind_of_damage_is_news_once() {
+fn damage_is_news_by_kind_session_and_power_of_two() {
     let mut state = ScanState::default();
-    let mut news = |source: &str, kinds: &[&str], units: usize| {
+    let mut news = |source: &str, kinds: &[&str], session: &str, damaged: &[u64], units: usize| {
         let mut event = telltale_core::canonical_runtime::quarantine_event(&Source {
             client: telltale_schema::clients::ClientId::OpenCode,
             kind: telltale_schema::clients::SourceKind::Sqlite,
             source_id: "opencode.sqlite".into(),
             path: source.into(),
         });
-        let count = (super::super::DAMAGED_UNITS_FIELD, "9");
+        let count = damaged.len().to_string();
+        let count = (super::super::DAMAGED_UNITS_FIELD, count.as_str());
         let kinds = kinds.iter().map(|kind| (super::super::DAMAGE_FIELD, *kind));
         for (field, value) in kinds.chain([count]) {
             event.evidence.push(telltale_schema::event::Evidence {
@@ -516,30 +643,52 @@ fn each_kind_of_damage_is_news_once() {
                 rule_id: None,
             });
         }
-        if units == 0 {
-            return state.should_emit("content".to_owned(), &event, &BTreeSet::new());
-        }
-        let unevaluated = Unevaluated {
-            sessions: [Some("a".to_owned())].into(),
-            sessions_left_out: Default::default(),
+        let mut unevaluated = Unevaluated {
+            sessions: (units > 0)
+                .then(|| Some("a".to_owned()))
+                .into_iter()
+                .collect(),
             units,
+            seen: units_seen(units as u64),
             others: true,
+            ..Default::default()
         };
+        for sequence in damaged {
+            unevaluated.damaged.insert(Some(session), "id", *sequence);
+            unevaluated
+                .damaged_sessions
+                .insert(Some(session.to_owned()));
+        }
         state.should_emit_unevaluated("content".to_owned(), &event, &unevaluated)
     };
-    for (kinds, is_news) in [
-        (&["a", "b"][..], true),
-        (&["a"], false),
-        (&["b", "a"], false),
-        (&[], false),
-        (&["b", "c"], true),
-        (&["a", "b", "c"], false),
+    for (kinds, session, damaged, is_news) in [
+        (&["a", "b"][..], "s", &[1, 2][..], true),
+        (&["a"], "s", &[1], false),
+        (&["b", "a"], "s", &[2, 1], false),
+        (&[], "s", &[], false),
+        (&["b", "c"], "s", &[2], true),
+        // The third record is no news, the fourth is.
+        (&["a"], "s", &[3], false),
+        (&["a"], "s", &[3], false),
+        (&["a"], "s", &[3, 4], true),
+        (&["a"], "s", &[1, 2, 3, 4], false),
+        (&["a"], "t", &[1], true),
+        (&["a"], "t", &[2, 3], false),
+        (&["a"], "t", &[4], true),
     ] {
-        assert_eq!(news("a.db", kinds, 0), is_news, "{kinds:?}");
+        let found = news("a.db", kinds, session, damaged, 0);
+        assert_eq!(found, is_news, "{kinds:?} {session} {damaged:?}");
     }
-    assert!(news("a.db", &["a"], 1), "units without work");
-    assert!(!news("a.db", &["c"], 1));
-    assert!(news("a.db", &["d"], 1));
-    assert!(!news("a.db", &["d"], 0));
-    assert!(news("b.db", &["a"], 0));
+    assert!(news("a.db", &["a"], "s", &[1], 1), "units without work");
+    assert!(!news("a.db", &["c"], "s", &[1], 1));
+    assert!(news("a.db", &["d"], "s", &[1], 1));
+    assert!(!news("a.db", &["d"], "s", &[1], 0));
+    assert!(news("b.db", &["a"], "s", &[1], 0));
+    let thousands = (0..5_000).collect::<Vec<_>>();
+    assert!(news("b.db", &["a"], "s", &thousands, 0));
+    assert!(!news("b.db", &["a"], "s", &thousands, 0));
+    // However many there are, the state holds few and short keys for them.
+    assert!(state.seen_detection_fingerprints.len() < 24);
+    let longest = state.seen_detection_fingerprints.iter().map(String::len);
+    assert!(longest.max().unwrap() < 1_300);
 }

@@ -678,6 +678,20 @@ impl SourceProvenance {
         self.identity_source_sequence = Some((namespace, ordinal));
         Ok(self)
     }
+    /// The identity of [`Self::with_identity_source_sequence`] alone, for a source
+    /// whose own sequence of a record can change.
+    #[doc(hidden)]
+    pub fn with_identity_position(
+        self,
+        namespace: impl AsRef<str>,
+        position: u64,
+    ) -> Result<Self, ObservationError> {
+        let source_sequence = self.source_sequence;
+        Ok(Self {
+            source_sequence,
+            ..self.with_identity_source_sequence(namespace, position)?
+        })
+    }
     pub fn with_offset(mut self, value: impl AsRef<str>) -> Result<Self, ObservationError> {
         self.offset = Some(value::opaque_text(
             value.as_ref(),

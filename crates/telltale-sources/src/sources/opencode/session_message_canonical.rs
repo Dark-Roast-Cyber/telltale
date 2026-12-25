@@ -172,9 +172,12 @@ impl<'a> SessionMessageProjector<'a> {
         // A row counts once, by the first thing that is wrong with it.
         let damage = match record.body {
             OpenCodeSessionMessageBody::Damaged(_) => Some(INVALID_NATIVE_ROW),
-            _ => record.unusable.or(record
-                .unusable_metadata
-                .then_some(UNUSABLE_SESSION_METADATA)),
+            _ => record
+                .unusable
+                .or(record.unusable_content.then_some(UNUSABLE_CONTENT))
+                .or(record
+                    .unusable_metadata
+                    .then_some(UNUSABLE_SESSION_METADATA)),
         };
         left_out.extend(damage.map(LeftOut::whole));
         for entry in &record.beside {
@@ -277,7 +280,8 @@ impl Context<'_> {
         if let (Ok(()), OpenCodeAssistantContent::Tool(tool)) = (&result, &entry.content) {
             left_out.extend(tool.contained.map(LeftOut::whole));
         }
-        match self.admit(result, entry.child, mapped, observations, left_out) {
+        let failed = result.is_err();
+        let admitted = match self.admit(result, entry.child, mapped, observations, left_out) {
             Err(error) if self.record.split => {
                 observations.truncate(mapped);
                 left_out.push(LeftOut::new(entry.child, &error));
@@ -293,7 +297,22 @@ impl Context<'_> {
                 Ok(())
             }
             result => result,
+        };
+        // Whatever is wrong with its state or its outcome, a request is one.
+        if failed
+            && admitted.is_ok()
+            && let OpenCodeAssistantContent::Tool(tool) = &entry.content
+            && tool.has_request()
+        {
+            let request = vec![(ObservationStage::ToolRequested, tool.created.as_deref())];
+            if self
+                .stages(tool, request, entry.child, observations)
+                .is_err()
+            {
+                observations.truncate(mapped);
+            }
         }
+        admitted
     }
 
     fn message(
@@ -340,7 +359,6 @@ impl Context<'_> {
         if let Some((code, detail)) = tool.defect() {
             return Err(mapping(code, detail));
         }
-        let name = tool.name.as_deref();
         let mut stages = vec![(ObservationStage::ToolRequested, tool.created.as_deref())];
         let reported_completion =
             tool.executed == Some(true) && tool.status.is_terminal() && tool.ran.is_some();
@@ -358,6 +376,17 @@ impl Context<'_> {
                 tool.completed.as_deref(),
             ));
         }
+        self.stages(tool, stages, child, observations)
+    }
+
+    fn stages(
+        &self,
+        tool: &OpenCodeAssistantTool,
+        stages: Vec<(ObservationStage, Option<&str>)>,
+        child: u32,
+        observations: &mut Vec<CanonicalObservationV2>,
+    ) -> Result<(), CanonicalError> {
+        let name = tool.name.as_deref();
         for (stage, occurred_at) in stages {
             let outcome = matches!(
                 stage,
@@ -497,29 +526,30 @@ impl Context<'_> {
         shell: &OpenCodeShell,
         observations: &mut Vec<CanonicalObservationV2>,
     ) -> Result<(), CanonicalError> {
-        if shell.malformed {
+        let Some(command) = shell.command.as_deref() else {
             return Err(mapping(
                 "invalid_shell_state",
-                "OpenCode shell message is malformed",
+                "OpenCode shell message states no command",
             ));
-        }
+        };
         let status = match shell.status {
             OpenCodeShellStatus::Running | OpenCodeShellStatus::Exited => None,
             OpenCodeShellStatus::Timeout => Some(ToolStatus::Failed),
             OpenCodeShellStatus::Killed => Some(ToolStatus::Cancelled),
-            OpenCodeShellStatus::Unsupported => {
+            OpenCodeShellStatus::Unsupported if self.unknown_format => {
                 return Err(mapping(
                     "unknown_shell_status",
                     "OpenCode shell status is not supported",
                 ));
             }
+            // It was started, and how it ended is not known.
+            OpenCodeShellStatus::Unsupported => None,
         };
-        let command = shell.command.as_deref().expect("malformed without command");
         let mut stages = vec![(
             ObservationStage::ToolExecutionStarted,
             shell.created.as_deref(),
         )];
-        if shell.is_terminal() {
+        if shell.has_outcome() {
             stages.push((
                 ObservationStage::ToolExecutionCompleted,
                 shell.completed.as_deref(),

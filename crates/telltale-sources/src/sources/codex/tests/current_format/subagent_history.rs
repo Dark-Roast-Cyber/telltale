@@ -13,10 +13,18 @@ fn forked_thread_ordinals_continue_from_the_parent_history_base() {
             AccountingCoverage::CompleteSource
         );
 
+        // Ordinals start exactly at the base, or records are missing.
+        for start in [0, 39, 41] {
+            let batch = acquire(
+                source,
+                &numbered(start, vec![meta(base.clone()), user("x")]),
+            );
+            let batch = batch.unwrap();
+            assert_eq!(batch.observations.len(), 1);
+            assert_eq!(damage(&batch), [(start, MISSING_RECORDS)]);
+        }
+
         let mut invalid = Vec::new();
-        // Ordinals must start exactly at the base.
-        invalid.push(numbered(0, vec![meta(base.clone()), user("x")]));
-        invalid.push(numbered(41, vec![meta(base.clone()), user("x")]));
         // The base is exactly a parent thread and two offsets.
         for history_base in [
             json!(0),
@@ -193,10 +201,16 @@ fn subagent_history_boundary_is_end_exclusive_at_the_files_last_ordinal() {
 
         // One further past the final ordinal is an incomplete copied prefix.
         for values in [
-            subagent_rollout(json!(start + 1), inherited, Vec::new()),
+            subagent_rollout(json!(start + 1), inherited.clone(), Vec::new()),
+            subagent_rollout(json!(start + 10), inherited.clone(), Vec::new()),
+            subagent_rollout(json!(start), inherited[..2].to_vec(), Vec::new()),
             subagent_rollout(json!(2), Vec::new(), Vec::new()),
         ] {
-            assert!(acquire(source, &values).is_err());
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.observations.is_empty());
+            let last = batch.quarantined.last().unwrap();
+            let end = values.len() as u64;
+            assert_eq!((last.source_sequence, last.code), (end, MISSING_RECORDS));
         }
     });
 }
@@ -217,17 +231,6 @@ fn malformed_or_unsupported_subagent_history_boundaries_fail_the_source() {
         ] {
             invalid.push(subagent_rollout(bad, inherited.clone(), child_history()));
         }
-        // An incomplete copied prefix: the boundary lies past the last record.
-        invalid.push(subagent_rollout(
-            json!(start + 10),
-            inherited.clone(),
-            Vec::new(),
-        ));
-        invalid.push(subagent_rollout(
-            json!(start),
-            inherited[..2].to_vec(),
-            Vec::new(),
-        ));
         // A copied prefix and a referenced history base are never combined.
         let mut both = subagent_rollout(json!(start), inherited.clone(), child_history());
         both[0]["payload"]["history_base"] =
@@ -245,23 +248,6 @@ fn malformed_or_unsupported_subagent_history_boundaries_fail_the_source() {
         let mut own = child_history();
         own.push(json!({"type":"session_meta","payload":{"id":"thread-child","subagent_history_start_ordinal":1}}));
         invalid.push(subagent_rollout(json!(start), inherited.clone(), own));
-        // A wrong ordinal inside the prefix leaves open which records are the
-        // parent's, also one that would end or prolong it.
-        for index in 1..start {
-            for ordinal in [
-                json!(null),
-                json!(0),
-                json!(index + 1),
-                json!(start),
-                json!(start + 1),
-                json!(u64::MAX),
-                json!("1"),
-            ] {
-                let mut bad = subagent_rollout(json!(start), inherited.clone(), child_history());
-                bad[index as usize]["ordinal"] = ordinal;
-                invalid.push(bad);
-            }
-        }
         for values in invalid {
             let error = acquire(source, &values)
                 .err()
@@ -309,9 +295,54 @@ fn a_damaged_record_moves_nothing_between_a_parent_and_its_child() {
                 values[index]["ordinal"] = ordinal;
                 let batch = acquire(source, &values).unwrap();
                 assert_eq!(foreign(&batch), start - 1);
-                assert_eq!(evidence(&batch), evidence(&whole));
+                let same = whole.observations.iter().zip(&batch.observations);
+                for (known, found) in same {
+                    assert_eq!(known.body(), found.body());
+                    assert_eq!(known.session_id(), found.session_id());
+                    assert_eq!(known.sequence(), found.sequence());
+                }
+                assert_eq!(batch.observations.len(), whole.observations.len());
                 assert!(batch.quarantined.iter().any(|unit| unit.is_damage()));
             }
+        }
+        // A wrong ordinal inside the prefix makes no other record the parent's
+        // or the child's.
+        for index in 1..start {
+            for ordinal in [
+                json!(null),
+                json!("1"),
+                json!(0),
+                json!(index + 1),
+                json!(start),
+                json!(start + 1),
+                json!(u64::MAX),
+            ] {
+                let mut values = rollout();
+                // Taken for one of the child's, except for the parent's metadata.
+                let ahead = index > 1 && ordinal.as_u64().is_some_and(|ordinal| ordinal >= start);
+                values[index as usize]["ordinal"] = ordinal;
+                let batch = acquire(source, &values).unwrap();
+                assert!(batch.quarantined[index as usize - 1].is_damage());
+                // One of the child's whose ordinal is taken is known by another.
+                let content = |batch: &AcquisitionBatch| {
+                    let content = batch.observations.iter();
+                    content
+                        .map(|o| format!("{:?} {:?} {:?}", o.session_id(), o.sequence(), o.body()))
+                        .collect::<Vec<_>>()
+                };
+                let (found, child) = (content(&batch), content(&whole));
+                assert!(child.iter().all(|known| found.contains(known)), "{index}");
+                assert!(ahead || found.len() == child.len(), "{index}");
+            }
+        }
+        // Without some of the prefix the rest is still told apart.
+        for left_out in 2..start as usize {
+            let mut values = rollout();
+            values.remove(left_out);
+            let batch = acquire(source, &values).unwrap();
+            assert_eq!(batch.observations.len(), whole.observations.len());
+            let codes = batch.quarantined.iter().map(|unit| unit.code);
+            assert_eq!(codes.filter(|code| *code == MISSING_RECORDS).count(), 1);
         }
         // One that names the parent is not evaluated as the child's.
         let mut values = rollout();

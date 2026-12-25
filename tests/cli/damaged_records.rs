@@ -35,17 +35,17 @@ fn pi(id: &str, call: Value) -> Value {
             "name": "bash", "arguments": {"command": upload(1)}}]}})
 }
 
-struct Scan {
-    status: i32,
+pub(super) struct Scan {
+    pub(super) status: i32,
     failures: Vec<String>,
     /// The codes of the quarantined units.
-    codes: Vec<String>,
+    pub(super) codes: Vec<String>,
     /// The session and record id of each listed unit, bounded ones last.
     listed: Vec<(String, String)>,
     /// The sessions with a detection.
-    sessions: Vec<String>,
+    pub(super) sessions: Vec<String>,
     /// What the events of the source say of its damage: codes and a count.
-    told: Vec<String>,
+    pub(super) told: Vec<String>,
 }
 
 fn scan(client: &str, path: &str, rows: &[Value], strict: bool) -> Scan {
@@ -55,7 +55,7 @@ fn scan(client: &str, path: &str, rows: &[Value], strict: bool) -> Scan {
 }
 
 /// Scans a store of `text` with the state an earlier scan left in `temp`.
-fn scan_text(temp: &Path, client: &str, path: &str, text: &str, strict: bool) -> Scan {
+pub(super) fn scan_text(temp: &Path, client: &str, path: &str, text: &str, strict: bool) -> Scan {
     let root = temp.join("home");
     let file = root.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -143,7 +143,7 @@ fn a_damaged_record_fails_a_strict_scan_and_hides_no_detection() {
             bad(serde_json::json!({"name": null, "input": null})),
         ),
         (
-            "missing_session_id",
+            "unusable_session_id",
             claude(Value::Null, serde_json::json!({})),
         ),
         (
@@ -412,6 +412,37 @@ fn a_source_of_which_most_is_unread_is_reported_as_such() {
     }
 }
 
+/// A record that is listed for two reasons is one record.
+#[test]
+fn a_record_listed_twice_counts_once_towards_mostly_unread() {
+    let row = |ordinal: u64, kind: &str, payload: Value| {
+        serde_json::json!({"ordinal": ordinal, "type": kind, "payload": payload,
+            "timestamp": "2026-09-17T00:00:00.000Z"})
+    };
+    let words = |ordinal| {
+        let content = serde_json::json!([{"type": "input_text", "text": "words"}]);
+        let message = serde_json::json!({"type": "message", "role": "user", "content": content});
+        row(ordinal, "response_item", message)
+    };
+    let meta = serde_json::json!({"id": "s", "history_mode": "paginated"});
+    let unreadable = || serde_json::json!({"type": "item_completed"});
+    let rows = [
+        row(0, "session_meta", meta),
+        words(1),
+        words(2),
+        // Records before each of these are missing, and neither can be read.
+        row(9, "event_msg", unreadable()),
+        row(19, "event_msg", unreadable()),
+    ];
+    let path = ".codex/sessions/2026/09/17/rollout-synthetic.jsonl";
+    let scan = scan("codex", path, &rows, true);
+    let twice = ["missing_records", "unreadable_record"].repeat(2);
+    assert_eq!(scan.status, 3);
+    assert_eq!(scan.codes, twice);
+    assert_eq!(scan.failures, ["damaged_records_observed"]);
+    assert_eq!(scan.told, ["missing_records", "unreadable_record", "2"]);
+}
+
 /// A last line that is still being written is no failure. The scan after it
 /// is whole reads it.
 #[test]
@@ -493,9 +524,9 @@ fn a_source_counts_as_mostly_unread_past_half_in_every_client() {
 }
 
 /// The event that a source is damaged says how. A further kind of damage is
-/// news once, more of a known kind is not.
+/// news once, and records of a known kind when they are twice as many.
 #[test]
-fn events_tell_each_kind_of_damage_once() {
+fn events_tell_each_kind_of_damage_and_its_growth() {
     let path = ".claude/projects/synthetic/session.jsonl";
     let temp = tempdir().unwrap();
     let mut text = format!("{}\n", claude("first".into(), serde_json::json!({})));
@@ -503,14 +534,19 @@ fn events_tell_each_kind_of_damage_once() {
         text.push_str(&format!("{line}\n"));
         scan_text(temp.path(), "claude", path, &text, false).told
     };
-    assert_eq!(told("[]".into()), ["unreadable_record", "1"]);
-    assert_eq!(told("[]".into()), ["unreadable_record", "1"]);
+    let one = ["unreadable_record", "1"];
+    let two = ["unreadable_record", "2"];
+    assert_eq!(told("[]".into()), one);
+    assert_eq!(told("[]".into()), [one, two].concat());
     let record = claude("first".into(), serde_json::json!({"id": 5}));
-    assert_eq!(
-        told(record.to_string())[2..],
-        ["unreadable_record", "unusable_call_id", "3"]
-    );
-    assert_eq!(told("{bad".into()).len(), 5);
+    let three = ["unreadable_record", "unusable_call_id", "3"];
+    assert_eq!(told(record.to_string())[4..], three);
+    let four = ["unreadable_record", "unusable_call_id", "4"];
+    assert_eq!(told("{bad".into())[7..], four);
+    for _ in 5..8 {
+        assert_eq!(told("[]".into()).len(), 10);
+    }
+    assert_eq!(told("[]".into())[10..].last().unwrap(), "8");
 }
 
 /// A call without a time takes no part in chains, here as in a whole source.

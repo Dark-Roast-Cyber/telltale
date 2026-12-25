@@ -71,7 +71,7 @@ impl fmt::Display for SourceReadError {
 
 /// Closed, content-free classifications of a failed source read. Bounded and
 /// transcript reads report every reason; production reads report only
-/// `LimitExceeded` and fail otherwise as `source_read`.
+/// `LimitExceeded` and `MalformedSource`, and fail otherwise as `source_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedReadError {
     /// The source does not exist.
@@ -135,6 +135,10 @@ impl SourceReadError {
         match error.sqlite_error_code() {
             Some(rusqlite::ErrorCode::DatabaseBusy) | Some(rusqlite::ErrorCode::DatabaseLocked) => {
                 Self::Locked
+            }
+            Some(rusqlite::ErrorCode::DatabaseCorrupt)
+            | Some(rusqlite::ErrorCode::NotADatabase) => {
+                Self::Bounded(BoundedReadError::MalformedSource)
             }
             _ => Self::Sqlite,
         }

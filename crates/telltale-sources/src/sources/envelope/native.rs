@@ -5,9 +5,13 @@ use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionMetadata, first_stated_text, stated_text,
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 use super::EnvelopeAdapter;
 use super::canonical::repeats_calls;
+use crate::acquisition::containment::{
+    has_block, is_type, lacks_session, own_session_marker, restore_calls, restore_type,
+};
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
@@ -98,6 +102,11 @@ pub(crate) fn extract_envelope_records(
 pub(crate) struct EnvelopeReader {
     adapter: &'static EnvelopeAdapter,
     source_sequence: u64,
+    observed: u64,
+    /// Whether a record states a session: then each has to.
+    states_session: bool,
+    /// The records whose types were restored, by position.
+    restored: BTreeSet<u64>,
 }
 
 impl EnvelopeReader {
@@ -105,6 +114,9 @@ impl EnvelopeReader {
         Self {
             adapter,
             source_sequence: 0,
+            observed: 0,
+            states_session: false,
+            restored: BTreeSet::new(),
         }
     }
 }
@@ -112,12 +124,36 @@ impl EnvelopeReader {
 impl RecordReader for EnvelopeReader {
     type Record = EnvelopeRecord;
 
+    fn observe(&mut self, value: &mut Value) {
+        if restore_types(value) {
+            self.restored.insert(self.observed);
+        }
+        self.states_session = self.states_session
+            || matches!(
+                canonical_session_id(value, &mut Containment::default()),
+                Ok(Some(_))
+            );
+        self.observed += 1;
+    }
+
     fn read(&mut self, value: &Value) -> Result<EnvelopeRecord, SourceReadError> {
         let adapter = self.adapter;
         let selected_envelope = selected_envelope(value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
         let mut containment = Containment::with_sizes_as_damage();
-        let ownership = canonical_session_id(value, &mut containment);
+        let mut ownership = canonical_session_id(value, &mut containment);
+        let says_something = discriminator.as_deref().is_some_and(|kind| {
+            is_known_discriminator(adapter, kind)
+                && kind != "session_meta"
+                && !adapter.session_event_types.contains(&kind)
+        });
+        let ownerless = self.states_session && says_something && ownership == Ok(None);
+        if ownerless {
+            ownership = Ok(Some(own_session_marker(value, self.source_sequence)));
+        }
+        if self.restored.contains(&self.source_sequence) {
+            containment.unusable_content();
+        }
         let session_id = ownership.as_ref().ok().cloned().flatten();
         let mut blocks: Option<Vec<ContentBlock>> = content_blocks(value)
             .map(|blocks| {
@@ -153,6 +189,10 @@ impl RecordReader for EnvelopeReader {
             &tool_calls,
             &tool,
         );
+        let holds_tools = matches!(kind, RecordKind::ToolCall | RecordKind::ToolResult);
+        if ownerless && lacks_session(value, holds_tools) {
+            containment.unusable_session();
+        }
         let attestation = ownership.and_then(|_| {
             selected_envelope.map_or_else(
                 || Ok(SessionMetadata::default()),
@@ -325,6 +365,38 @@ fn accounting_kind(
         (Some("session_meta"), _) => RecordKind::SessionMeta,
         _ => RecordKind::Other,
     }
+}
+
+/// Restores the type of a record or content block that holds a call. A record
+/// without a type is told by its own role.
+fn restore_types(value: &mut Value) -> bool {
+    let restored = restore_calls(value.get_mut("content"), "input", "tool_use");
+    let restored = match value.get_mut("message") {
+        Some(message) => restore_calls(message.get_mut("content"), "input", "tool_use") | restored,
+        None => restored,
+    };
+    if is_type(value.get("role")) || !value["payload"].is_null() {
+        return restored;
+    }
+    let message = &value["message"];
+    let parts = message["parts"].as_array();
+    let in_a_message = parts
+        .is_some_and(|parts| parts.iter().any(|part| part["functionCall"].is_object()))
+        || has_block(message.get("content"), "tool_use")
+        || has_block(value.get("content"), "tool_use");
+    let named = ["name", "tool_name", "tool"]
+        .iter()
+        .any(|key| value[*key].is_string());
+    let of_its_own = named
+        && ["input", "arguments"]
+            .iter()
+            .any(|key| value[*key].is_object());
+    let shape = match (in_a_message, of_its_own) {
+        (true, _) => Some("assistant"),
+        (false, true) => Some("tool_call"),
+        (false, false) => None,
+    };
+    restore_type(value, "type", shape) | restored
 }
 
 #[derive(Clone, Copy)]

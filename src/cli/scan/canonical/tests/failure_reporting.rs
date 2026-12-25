@@ -159,14 +159,14 @@ fn a_source_with_many_long_tool_names_is_reported_whole() {
 }
 
 #[test]
-fn ownership_failure_returns_neither_accounting_nor_eligible_progress() {
+fn a_failed_store_returns_neither_accounting_nor_eligible_progress() {
     let directory = tempdir().unwrap();
     let source = database(&directory.path().join("synthetic.db"));
     let connection = rusqlite::Connection::open(&source.path).unwrap();
     connection
-        // A row whose data also names an identity is ambiguous about it.
+        // None of its rows can be read, so they are of another format.
         .execute(
-            r#"UPDATE session_message SET data = '{"id":"PRIVATE-other","text":"needle"}'"#,
+            r#"UPDATE session_message SET data = '["PRIVATE-other","needle"]'"#,
             [],
         )
         .unwrap();

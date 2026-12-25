@@ -68,8 +68,6 @@ fn a_damaged_row_costs_only_itself_and_is_named_by_its_place() {
         "data = 'not json synthetic-secret-marker'",
         "data = '[\"synthetic-secret-marker\"]'",
         "data = null",
-        "data = '{\"id\":\"other\",\"text\":\"synthetic-secret-marker\"}'",
-        "data = '{\"type\":\"user\",\"text\":\"synthetic-secret-marker\"}'",
         "type = null",
         "type = x'00'",
         &format!("type = {OVER}"),
@@ -327,7 +325,7 @@ fn a_row_without_a_time_is_reported_and_does_not_touch_the_position() {
         for from in [None, Some(T0), Some(T0 + 2 * HOUR)] {
             let batch = read(&store, from).unwrap();
             assert!(ids(&batch).contains(&"msg_4"), "{time:.20}");
-            assert!(!ids(&batch).contains(&"msg_bad"));
+            assert!(ids(&batch).contains(&"msg_bad"), "it is evaluated");
             assert_eq!(batch.progress.high_water(), Some(T0 + 2 * HOUR));
             let (place, code) = unit(&batch);
             assert!(place.starts_with("row-4-"));
@@ -359,10 +357,13 @@ fn rows_without_a_time_end_no_page() {
         ..PRODUCTION
     };
     let batch = with_bounds(bounds, || read(&store, Some(T0)).unwrap());
-    assert_eq!(
-        ids(&batch),
-        ["msg_bad", "msg_1", "msg_3", "msg_4", "msg_new"]
-    );
+    let (untimed, timed) = ids(&batch)
+        .into_iter()
+        .partition::<Vec<_>, _>(|id| id.starts_with("msg_x"));
+    assert_eq!(timed, ["msg_bad", "msg_1", "msg_3", "msg_4", "msg_new"]);
+    // The ones stored last are evaluated, and the others counted.
+    assert_eq!(untimed.len(), 1_000);
+    assert_eq!((untimed[0], untimed[999]), ("msg_x300", "msg_x1299"));
     let named = batch.quarantined.iter();
     let named = named
         .filter(|unit| unit.code == "untimed_native_row")
@@ -476,7 +477,7 @@ fn a_store_fails_when_none_of_its_last_rows_can_be_read() {
     let changed = store();
     broken(&changed, 10);
     let error = read(&changed, Some(T0 + 5 * HOUR)).err().unwrap();
-    assert_eq!(error, AcquisitionError::SourceRead);
+    assert_eq!(error.code(), "malformed_source");
     // A read that still selects a healthy row goes on.
     assert_eq!(ids(&read(&changed, Some(T0)).unwrap()).len(), 4);
     // Healthy rows after a long damaged stretch: it was damage.
@@ -556,8 +557,9 @@ fn a_malformed_entry_or_text_hides_nothing_beside_it() {
             "unreadable_record",
             0,
         ),
-        (shell(json!(5)), "unreadable_record", 0),
-        (shell(json!("future")), "unreadable_record", 0),
+        // The command was started, whatever the row says of its end.
+        (shell(json!(5)), "unusable_content", 1),
+        (shell(json!("future")), "unusable_content", 1),
     ] {
         let store = store();
         let before = read(&store, None).unwrap().observations.len();
@@ -569,7 +571,8 @@ fn a_malformed_entry_or_text_hides_nothing_beside_it() {
         assert_eq!(batch.progress.high_water(), Some(T0 + 4 * HOUR));
         assert!(!format!("{:?}", batch.quarantined).contains(SECRET));
 
-        // When every one of the rows stored last is like it, it is a format.
+        // When every one of the rows stored last is like it, it is a format, and
+        // so is a status that none of them states as this release knows it.
         for seq in 100..110 {
             store.message(
                 &format!("msg_{seq}"),
@@ -579,7 +582,8 @@ fn a_malformed_entry_or_text_hides_nothing_beside_it() {
             );
         }
         let failed = read(&store, Some(T0 + 20 * HOUR));
-        assert_eq!(failed.is_err(), left == 0, "{data}");
+        let is_format = left == 0 || data["type"] == "shell";
+        assert_eq!(failed.is_err(), is_format, "{data}");
     }
 }
 

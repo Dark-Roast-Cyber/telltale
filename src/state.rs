@@ -36,13 +36,17 @@ const OLDER_STATE: &str = "scanner state may use an older format or be invalid a
 
 /// The evidence of a `canonical_units_quarantined` event that names a kind of
 /// damage, and that counts the damaged records. Neither identifies the event:
-/// each kind is news once by itself (see [`ScanState::is_new_damage`]), because
-/// a store that is read in windows does not show all of them each time.
+/// what is news of them is decided by itself (see [`ScanState::is_new_damage`]),
+/// because a store that is read in windows does not show all of them each time.
 pub(crate) const DAMAGE_FIELD: &str = "damage";
 pub(crate) const DAMAGED_UNITS_FIELD: &str = "damaged_units";
+/// The evidence of a failed source's event that counts what it holds. It does not
+/// identify the event ([`ScanState::should_emit_failure`]).
+pub(crate) const UNREAD_FIELD: &str = "unread_records";
 
 /// What a source's `canonical_units_quarantined` event says about the units it
-/// had no evaluation work left for, and what decides whether that is news.
+/// had no evaluation work left for, and what decides whether that is news. The
+/// same of the units that are damaged.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unevaluated {
     /// The sessions of those units; `None` for units without one.
@@ -51,6 +55,11 @@ pub(crate) struct Unevaluated {
     /// so they are not told apart.
     pub(crate) sessions_left_out: SessionsLeftOut,
     pub(crate) units: usize,
+    /// Which units those are.
+    pub(crate) seen: DistinctUnits,
+    /// The damaged ones, and their sessions.
+    pub(crate) damaged: DistinctUnits,
+    pub(crate) damaged_sessions: BTreeSet<Option<String>>,
     /// Whether the event stands for other quarantined units as well.
     pub(crate) others: bool,
 }
@@ -58,8 +67,11 @@ pub(crate) struct Unevaluated {
 impl Unevaluated {
     /// The evidence that counts them. It does not identify the event.
     const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
+    /// Damaged units without a name that are told apart by their number.
+    const MAX_UNNAMED: u64 = 1 << 20;
 
-    /// `None` when every quarantined unit was left out for itself.
+    /// `None` when every quarantined unit was left out for itself and none is
+    /// damaged.
     pub(crate) fn of(
         quarantined: &[(String, QuarantinedUnit)],
         sessions_left_out: &SessionsLeftOut,
@@ -68,7 +80,26 @@ impl Unevaluated {
             sessions_left_out: sessions_left_out.clone(),
             ..Self::default()
         };
+        let mut records = BTreeSet::new();
+        let mut places = BTreeMap::<_, u64>::new();
         for (_, unit) in quarantined {
+            if let Some(units) = unit.stands_for().filter(|_| unit.is_damage()) {
+                for unnamed in 0..units.min(Self::MAX_UNNAMED) {
+                    unevaluated.damaged.insert(None, unit.code, unnamed);
+                }
+            } else if unit.is_damage()
+                && records.insert((&unit.session_id, &unit.native_id, unit.source_sequence))
+            {
+                // Its place among those of its name: that in the source changes
+                // when a store gets a row before it.
+                let place = places
+                    .entry((&unit.session_id, &unit.native_id))
+                    .or_default();
+                let session = unit.session_id.as_deref();
+                unevaluated.damaged.insert(session, &unit.native_id, *place);
+                unevaluated.damaged_sessions.insert(unit.session_id.clone());
+                *place += 1;
+            }
             if unit.code == EVALUATION_CAPACITY_EXCEEDED {
                 let left_out = match &unit.session_id {
                     Some(id) => sessions_left_out.ids.contains(id),
@@ -78,11 +109,15 @@ impl Unevaluated {
                     unevaluated.sessions.insert(unit.session_id.clone());
                 }
                 unevaluated.units += 1;
+                let sequence = unit.source_sequence;
+                let seen = &mut unevaluated.seen;
+                seen.insert(unit.session_id.as_deref(), &unit.native_id, sequence);
             } else {
                 unevaluated.others = true;
             }
         }
-        (unevaluated.units > 0).then_some(unevaluated)
+        let any = unevaluated.units > 0 || unevaluated.damaged != DistinctUnits::default();
+        any.then_some(unevaluated)
     }
 
     /// Adds the counts to `event` when it is the source's quarantine event.
@@ -91,7 +126,7 @@ impl Unevaluated {
             && event.evidence.iter().any(|evidence| {
                 evidence.field == "error" && evidence.redacted_value == UNITS_QUARANTINED
             });
-        if quarantine {
+        if quarantine && self.units > 0 {
             let sessions = self.sessions.len() + self.sessions_left_out.count();
             let counts = [sessions, self.units];
             for (field, count) in Self::FIELDS.into_iter().zip(counts) {
@@ -105,6 +140,71 @@ impl Unevaluated {
         }
         quarantine
     }
+}
+
+/// How many units of one kind a source had over all scans, in little room: the lowest
+/// hashes of them. A unit that is read again, in the overlap of two windows or in a full scan,
+/// counts once. Up to [`Self::KEPT`] the count is exact, and above an estimate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DistinctUnits(BTreeSet<u64>);
+
+impl DistinctUnits {
+    const KEPT: usize = 64;
+
+    pub(crate) fn insert(&mut self, session: Option<&str>, native_id: &str, sequence: u64) {
+        let mut hasher = Sha256::new();
+        for part in [session, Some(native_id)] {
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(part.is_some())]);
+            hasher.update((part.unwrap_or_default().len() as u64).to_be_bytes());
+            hasher.update(part.unwrap_or_default());
+        }
+        hasher.update(sequence.to_be_bytes());
+        let digest = hasher.finalize();
+        self.keep(u64::from_be_bytes(std::array::from_fn(|at| digest[at])));
+    }
+
+    fn keep(&mut self, hash: u64) {
+        self.0.insert(hash);
+        if self.0.len() > Self::KEPT {
+            self.0.pop_last();
+        }
+    }
+
+    /// It never falls as units are added.
+    fn count(&self) -> u64 {
+        match self.0.last() {
+            // As many as leave so little room below the highest.
+            Some(highest) if self.0.len() == Self::KEPT => {
+                let others = (Self::KEPT as u128 - 1) << u64::BITS;
+                let count = others / (u128::from(*highest) + 1);
+                u64::try_from(count)
+                    .unwrap_or(u64::MAX)
+                    .max(Self::KEPT as u64)
+            }
+            _ => self.0.len() as u64,
+        }
+    }
+
+    fn written(&self) -> String {
+        self.0.iter().map(|hash| format!("{hash:016x}")).collect()
+    }
+
+    /// Those of `written` as well.
+    fn add_written(&mut self, written: &str) {
+        for hash in written.as_bytes().chunks(16) {
+            let hash = std::str::from_utf8(hash).ok();
+            if let Some(hash) = hash.and_then(|hash| u64::from_str_radix(hash, 16).ok()) {
+                self.keep(hash);
+            }
+        }
+    }
+}
+
+/// The first of the keys that start with `prefix`.
+fn key_from(seen: &BTreeSet<String>, prefix: &str) -> Option<String> {
+    let key = seen.range(prefix.to_owned()..).next();
+    key.filter(|key| key.starts_with(prefix)).cloned()
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -308,8 +408,7 @@ impl ScanState {
             );
         }
         let fingerprint = detection_fingerprint(event, &source_fingerprint);
-        let new_damage = self.is_new_damage(event, &fingerprint);
-        if self.seen_detection_fingerprints.contains(&fingerprint) && !new_damage {
+        if self.seen_detection_fingerprints.contains(&fingerprint) {
             return false;
         }
         self.seen_source_fingerprints.insert(source_fingerprint);
@@ -317,12 +416,16 @@ impl ScanState {
         true
     }
 
-    /// Records the kinds of damage the event names, and whether one of them is
-    /// new for its source. `notice` identifies the event without them.
-    fn is_new_damage(&mut self, event: &Event, notice: &str) -> bool {
+    /// Records the damage the event names, and whether it is news for its source:
+    /// a kind it did not have, or as [`Self::units_are_news`] says. `notice`
+    /// identifies the event without them.
+    fn is_new_damage(&mut self, event: &Event, notice: &str, unevaluated: &Unevaluated) -> bool {
+        if unevaluated.damaged == DistinctUnits::default() {
+            return false;
+        }
         let mut news = false;
         for evidence in &event.evidence {
-            if event.event_type == "scanner_error" && evidence.field == DAMAGE_FIELD {
+            if evidence.field == DAMAGE_FIELD {
                 let kind = &evidence.redacted_value;
                 let key = format!("telltale:damage_v1\0{notice}\0{kind}");
                 news |= self
@@ -330,7 +433,43 @@ impl ScanState {
                     .insert(hex::encode(Sha256::digest(key)));
             }
         }
-        news
+        let (sessions, units) = (&unevaluated.damaged_sessions, &unevaluated.damaged);
+        self.units_are_news(&format!("damage:{notice}"), sessions, units) | news
+    }
+
+    /// Whether it is news that a source failed by what it holds: it did not before,
+    /// or it was read since ([`Self::clear_source_failures`]), or what stays unread
+    /// grew as [`Self::units_are_news`] says. Another failure of the source, such as
+    /// by a lock, or one that an older release told, does not count as one before.
+    pub(crate) fn should_emit_failure(
+        &mut self,
+        source: &Source,
+        source_fingerprint: &str,
+        event: &Event,
+        unread: u64,
+    ) -> bool {
+        let mut uncounted = event.clone();
+        uncounted
+            .evidence
+            .retain(|evidence| evidence.field != UNREAD_FIELD);
+        let notice = detection_fingerprint(&uncounted, source_fingerprint);
+        let mark = format!("{}{notice}", source_failure_prefix(source));
+        let new = self.seen_detection_fingerprints.insert(mark);
+        let mut records = DistinctUnits::default();
+        for record in 0..unread.min(Unevaluated::MAX_UNNAMED) {
+            records.insert(None, "", record);
+        }
+        let notice = format!("failure:{notice}");
+        self.units_are_news(&notice, &BTreeSet::new(), &records) | new
+    }
+
+    /// The source was read: that it fails is news again.
+    pub(crate) fn clear_source_failures(&mut self, source: &Source) {
+        let prefix = source_failure_prefix(source);
+        while let Some(mark) = key_from(&self.seen_detection_fingerprints, &prefix) {
+            self.seen_detection_fingerprints.remove(&mark);
+            self.forget_units(&format!("failure:{}", &mark[prefix.len()..]));
+        }
     }
 
     /// Records a `session_risk_summary` fingerprint that ignores evidence and
@@ -346,11 +485,71 @@ impl ScanState {
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
     }
 
-    /// Whether the units a source had no evaluation work left for are news: in a
-    /// session that had none so far, or in all as many as the next power of two.
-    /// A source that goes on growing is then reported again, but not each time.
+    /// The sessions of one notice that [`Self::units_are_news`] tells apart.
+    const MAX_REPORTED_SESSIONS: usize = 256;
+
+    /// Whether units that a scan reports in one event are news: in a session that had
+    /// none so far, or with those of the scans before as many as the next power of
+    /// two. A source that goes on growing is then reported again, but not each time.
+    /// Of very many sessions only the first are told apart, and for the others the
+    /// number of units decides.
+    ///
+    /// `notice` tells what is reported, and of which source. It may not contain a
+    /// count. The state holds one entry for its units and a limited number for its
+    /// sessions, however many scans there are.
+    pub(crate) fn units_are_news(
+        &mut self,
+        notice: &str,
+        sessions: &BTreeSet<Option<String>>,
+        units: &DistinctUnits,
+    ) -> bool {
+        let seen = &mut self.seen_detection_fingerprints;
+        let mut news = false;
+        let prefix = format!("telltale:reported_session_v1:{notice}:");
+        let known = seen.range(prefix.clone()..);
+        let mut known = known.take_while(|key| key.starts_with(&prefix)).count();
+        for session in sessions {
+            if known >= Self::MAX_REPORTED_SESSIONS {
+                break;
+            }
+            let mut hasher = Sha256::new();
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(session.is_some())]);
+            hasher.update(session.as_deref().unwrap_or_default());
+            if seen.insert(format!("{prefix}{}", hex::encode(hasher.finalize()))) {
+                known += 1;
+                news = true;
+            }
+        }
+        // One key, for the units of all scans.
+        let prefix = format!("telltale:reported_units_v1:{notice}:");
+        let known = key_from(seen, &prefix);
+        let mut before = DistinctUnits::default();
+        if let Some(known) = &known {
+            before.add_written(&known[prefix.len()..]);
+        }
+        let mut all = units.clone();
+        all.add_written(&before.written());
+        news |= known.is_none() || all.count().max(1).ilog2() > before.count().max(1).ilog2();
+        if all != before || known.is_none() {
+            known.inspect(|known| _ = seen.remove(known));
+            seen.insert(format!("{prefix}{}", all.written()));
+        }
+        news
+    }
+
+    /// Units of `notice` are news again as if there had been none.
+    fn forget_units(&mut self, notice: &str) {
+        let prefix = format!("telltale:reported_units_v1:{notice}:");
+        let seen = &mut self.seen_detection_fingerprints;
+        key_from(seen, &prefix).inspect(|key| _ = seen.remove(key));
+    }
+
+    /// Whether the units a source had no evaluation work left for are news
+    /// ([`Self::units_are_news`]).
     /// Sessions left out whole are news when no scan before has read all of them.
-    /// Other units the event stands for are news once, as before.
+    /// Damaged units are news as [`Self::is_new_damage`] says, and others the
+    /// event stands for once, as before.
     pub(crate) fn should_emit_unevaluated(
         &mut self,
         source_fingerprint: String,
@@ -362,42 +561,21 @@ impl ScanState {
             .evidence
             .retain(|evidence| !Unevaluated::FIELDS.contains(&evidence.field.as_str()));
         let notice = detection_fingerprint(&uncounted, &source_fingerprint);
-        let mut news = self.is_new_damage(event, &notice);
-        let seen = &mut self.seen_detection_fingerprints;
-        for session in &unevaluated.sessions {
-            let mut hasher = Sha256::new();
-            hasher.update(b"telltale:unevaluated_session\0");
-            hasher.update(&notice);
-            // One byte tells units without a session from an empty ID.
-            hasher.update([u8::from(session.is_some())]);
-            hasher.update(session.as_deref().unwrap_or_default());
-            news |= seen.insert(hex::encode(hasher.finalize()));
+        let mut news = self.is_new_damage(event, &notice, unevaluated);
+        if unevaluated.units > 0 {
+            news |= self.units_are_news(&notice, &unevaluated.sessions, &unevaluated.seen);
         }
-        let key = |seen: &BTreeSet<String>, prefix: &str| {
-            let key = seen.range(prefix.to_owned()..).next();
-            key.filter(|key| key.starts_with(prefix)).cloned()
-        };
+        let seen = &mut self.seen_detection_fingerprints;
         if unevaluated.sessions_left_out.count() > 0 {
             // One key, for how far the source was read by the last such scan.
             let read = format!("telltale:unevaluated_sessions_read_v1:{notice}:");
-            let known = key(seen, &read);
+            let known = key_from(seen, &read);
             news |= known.as_ref().is_none_or(|known| {
                 let mark = &known[read.len()..];
                 unevaluated.sessions_left_out.has_unread_since(mark)
             });
             known.inspect(|known| _ = seen.remove(known));
             seen.insert(format!("{read}{}", unevaluated.sessions_left_out.mark()));
-        }
-        // One key, for the highest power reached: two digits keep them in order.
-        let units = format!("telltale:unevaluated_units_v1:{notice}:");
-        let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
-        let known = key(seen, &units);
-        if known.as_ref().is_none_or(|known| *known < reached) {
-            if let Some(known) = known {
-                seen.remove(&known);
-            }
-            seen.insert(reached);
-            news = true;
         }
         if unevaluated.others {
             news |= seen.insert(notice);
@@ -1463,6 +1641,12 @@ fn source_outage_fingerprint(client: &str) -> String {
     hex::encode(Sha256::digest(
         format!("telltale:source_parse_outage:{client}").as_bytes(),
     ))
+}
+
+/// What the keys of a source's failures start with, kept there as well.
+fn source_failure_prefix(source: &Source) -> String {
+    let source = Sha256::digest(source_observation_key(source));
+    format!("telltale:source_failed_v1:{}:", hex::encode(source))
 }
 
 /// Kept among the detection fingerprints like the outage latch, so state

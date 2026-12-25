@@ -870,13 +870,12 @@ fn completed_actual_cli_embedding_privacy_timeline_and_late_atomic_failure() {
     }
     let before: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     let offset = persisted.len();
-    // Late session metadata that cannot be read still fails the whole source:
-    // it could name another owner.
+    // Late session metadata that names two sessions fails the whole source.
     for source in &sources {
         fs::write(
             &source.path,
             format!(
-                "{}{{\"type\":\"session_meta\",\"ordinal\":9,\"payload\":{{\"id\":\"\"}}}}\n",
+                "{}{{\"type\":\"session_meta\",\"ordinal\":9,\"session_id\":\"one\",\"payload\":{{\"id\":\"two\"}}}}\n",
                 input()
             ),
         )

@@ -294,8 +294,7 @@ fn a_repeated_record_id_costs_only_itself() {
                     }
                 }
                 let scan = store.scan(&pipeline);
-                // The others do not know these records by an id, except
-                // Copilot, which leaves out the later event as it always did.
+                // The others do not know these records by an id.
                 let codes: &[_] = match (store.label, kind) {
                     ("pi.sessions" | "openclaw.sqlite", _)
                     | ("openclaw.agents" | "qwen.projects", "message") => &["unusable_record_id"],
@@ -303,7 +302,7 @@ fn a_repeated_record_id_costs_only_itself() {
                     _ => &[],
                 };
                 assert_contained(&label, &scan, codes);
-                let copied = kind == "call" && store.label != "copilot.session_events";
+                let copied = kind == "call";
                 assert_eq!(downloads(&scan), 3 + usize::from(copied), "{label}");
                 assert_eq!(detected_sessions(&label, &scan), [SESSION], "{label}");
             }

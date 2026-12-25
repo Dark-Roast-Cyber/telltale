@@ -10,6 +10,8 @@ use crate::acquisition::{
 };
 use crate::compression::test_frames::{self, compress};
 
+mod positions;
+
 const SESSION: &str = "0b5d6c1e-0000-7000-8000-000000000001";
 
 fn options() -> AcquisitionOptions {
@@ -428,8 +430,8 @@ fn admission_limits_fail_the_store_as_a_limit() {
         [
             ("native units at the limit", ["ok"; 2]),
             ("native units one over", ["source_limit_exceeded"; 2]),
-            ("malformed entry", ["source_read"; 2]),
-            ("row with neither column", ["source_read"; 2]),
+            ("malformed entry", ["malformed_source"; 2]),
+            ("row with neither column", ["malformed_source"; 2]),
             ("missing store", ["source_read"; 2]),
         ]
     );

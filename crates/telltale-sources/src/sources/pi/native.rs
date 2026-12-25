@@ -7,7 +7,9 @@
 //! conflicting ownership claim.
 
 use serde_json::Value;
+use std::collections::BTreeSet;
 
+use crate::acquisition::containment::{has_block, restore_calls, restore_type};
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionClaim, SessionMetadata, stated_session,
@@ -84,6 +86,11 @@ pub(crate) struct PiNativeRecord {
     pub(crate) is_object: bool,
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
     pub(crate) source_sequence: u64,
+    /// The entry's position in its session, by which an entry without an ID is
+    /// known. A store gets rows in every session, so `source_sequence` changes.
+    pub(crate) session_position: u64,
+    /// An entry created before it has the same ID, whatever their order.
+    pub(crate) repeats_id: bool,
     /// The entry's own `id`; the header's is the session ID.
     pub(crate) native_id: Option<String>,
     /// The code of what the entry is evaluated without.
@@ -113,15 +120,20 @@ pub(crate) struct PiNativeRecord {
 #[derive(Clone)]
 pub(crate) struct PiReader {
     source_sequence: u64,
+    observed: u64,
     /// The headers' session ID, or the first failure among them.
     ownership: Result<SessionClaim, AcquisitionError>,
+    /// The entries whose types were restored, by position.
+    restored: BTreeSet<u64>,
 }
 
 impl PiReader {
     pub(crate) fn new() -> Self {
         Self {
             source_sequence: 0,
+            observed: 0,
             ownership: Ok(SessionClaim::default()),
+            restored: BTreeSet::new(),
         }
     }
 }
@@ -137,10 +149,15 @@ impl RecordReader for PiReader {
         {
             self.ownership = Err(error);
         }
+        if restore_types(value) {
+            self.restored.insert(self.observed);
+        }
+        self.observed += 1;
     }
 
     fn read(&mut self, value: &Value) -> Result<PiNativeRecord, SourceReadError> {
-        let record = pi_native_record(value, &self.ownership, self.source_sequence);
+        let restored = self.restored.contains(&self.source_sequence);
+        let record = pi_native_record(value, &self.ownership, self.source_sequence, restored);
         self.source_sequence += 1;
         Ok(record)
     }
@@ -175,16 +192,39 @@ pub(crate) fn pi_native_records(
     values
         .into_iter()
         .zip(first_sequence..)
-        .map(|(value, sequence)| pi_native_record(&value, &ownership, sequence))
+        .map(|(mut value, sequence)| {
+            let restored = restore_types(&mut value);
+            pi_native_record(&value, &ownership, sequence, restored)
+        })
         .collect()
+}
+
+/// Restores the type of an entry or content block, and the role of a message,
+/// that holds a call.
+fn restore_types(value: &mut Value) -> bool {
+    let Some(message) = value.get_mut("message").filter(|value| value.is_object()) else {
+        return false;
+    };
+    let mut restored = restore_calls(message.get_mut("content"), "arguments", "toolCall");
+    let shape = if has_block(message.get("content"), "toolCall") {
+        Some("assistant")
+    } else {
+        message["command"].is_string().then_some("bashExecution")
+    };
+    restored |= restore_type(message, "role", shape);
+    restore_type(value, "type", shape.and(Some("message"))) | restored
 }
 
 fn pi_native_record(
     value: &Value,
     ownership: &Result<SessionClaim, AcquisitionError>,
     source_sequence: u64,
+    restored: bool,
 ) -> PiNativeRecord {
     let mut containment = Containment::default();
+    if restored {
+        containment.unusable_content();
+    }
     if ownership.as_ref().is_ok_and(SessionClaim::is_marked) {
         containment.unusable_session();
     }
@@ -281,6 +321,8 @@ fn pi_native_record(
         attestation,
         contained: containment.code(),
         source_sequence,
+        session_position: source_sequence,
+        repeats_id: false,
         native_id,
         session_id,
         timestamp: value

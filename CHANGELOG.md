@@ -43,7 +43,8 @@
   messages are scanned, and the damaged one is listed in
   `source_processing.quarantined_units` by its place. A message with an invalid
   `id`, `session_id` or `seq` is still evaluated, on its own if it states no
-  session. One with an invalid `type`, `data` or time is left out. An unusable or
+  session, and so is one without a valid time. One with invalid `data` is left
+  out. An unusable or
   very large agent or model costs that value alone. `scan --once
   --fail-on-source-errors` still exits with status 3 for such a store, with the
   new warning `damaged_records_observed`. The scan still fails when the newest
@@ -164,11 +165,27 @@
   status 3 for such a source, with the new warning `damaged_records_observed`. A
   source of which no record can be read still fails. A source that failed before
   can now report its older findings once, with their original event times.
-  Events name what was damaged. A call ID or tool name of another type, such as a
+  Events name what was damaged, and do so again when a session has its first
+  damaged record or their number has doubled. A tool call is evaluated without the
+  fields that cannot be read, also when they are its session, time or status. Codex
+  records that are missing from a numbered rollout are reported. A call ID or tool name of another type, such as a
   number, that was dropped without notice before now counts as damage too, so
   such a file fails a strict scan.
   See the [migration
   guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Fixed: a source that cannot be read at all is reported again when it was read in
+  between and when what it holds has doubled. Until now it was reported once, as
+  a source that is locked or may not be read still is.
+- Changed: a source with malformed content fails with the code `malformed_source`
+  instead of `source_read`, in the scan summary and for embedding consumers. Locks,
+  missing permission and other I/O errors keep `source_read`. See the [migration
+  guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Fixed, sources: a completed Codex command with long or very many words is
+  evaluated as a whole, like a shell call.
+- Fixed, sources: a finding in an OpenClaw agent store that rests on an entry
+  without a usable ID, or with the ID of another session's entry, is no longer
+  repeated when another session of the store grows. Such findings are reported
+  once more after the upgrade.
 - Security: the scan summary no longer shows a credential of a recognized form that
   the session or record ID of a listed record holds.
 - Fixed, sources: a message over a size bound, or with a content part Telltale does

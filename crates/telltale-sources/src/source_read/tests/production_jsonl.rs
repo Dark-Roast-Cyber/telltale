@@ -279,7 +279,9 @@ fn production_jsonl_all_six_acquisition_semantics_identity_and_atomic_limits() {
         fs::write(&source.path, "{malformed\n[]").unwrap();
         assert_eq!(
             acquire_source(&source, options()).err(),
-            Some(AcquisitionError::SourceRead)
+            Some(AcquisitionError::BoundedSourceRead(
+                BoundedReadError::MalformedSource
+            ))
         );
         source.path = dir.path().join("missing.jsonl");
         source.kind = SourceKind::CopilotProcessLog;

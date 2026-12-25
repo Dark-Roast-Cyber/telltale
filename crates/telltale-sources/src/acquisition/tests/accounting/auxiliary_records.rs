@@ -180,9 +180,8 @@ fn codex_auxiliary_rejects_wrong_wrappers_and_quarantines_late_unknowns() {
         "future_variant",
     ] {
         let value = json!({"type":"event_msg","payload":{"type":kind,"item":{"type":"Reasoning"}}});
-        if kind == "item_completed" {
-            rejected.push(value);
-        } else {
+        // An item that names no thread is the file's own, and incomplete.
+        if kind != "item_completed" {
             unknown_variants.push(value);
         }
     }
@@ -207,8 +206,8 @@ fn codex_auxiliary_rejects_wrong_wrappers_and_quarantines_late_unknowns() {
         let batch = acquire_source(&source, options()).unwrap();
         assert_eq!(batch.observations.len(), 1, "{value}");
         assert_eq!(batch.quarantined.len(), 1, "{value}");
-        // A wrong wrapper on a known type, an untyped record and a completed
-        // item without its coordinates are damage; an unknown type is not.
+        // A wrong wrapper on a known type and an untyped record are damage; an
+        // unknown type is not.
         if batch.quarantined[0].code != "unknown_discriminator" {
             let [(_, "unreadable_record")] = damage(&batch)[..] else {
                 panic!("{value}")

@@ -183,10 +183,19 @@ fn completed_tool_bounds_missing_values_and_separate_stages() {
                 );
             }
         }
+        // Words over the bounds of a value are whole within a command's budget.
+        for words in [vec!["x".repeat(4097)], vec!["x".repeat(4096); 5]] {
+            let message = completed("AgentMessage", "valid");
+            let batch = acquire(source, &[meta(), message, command(json!(words))]).unwrap();
+            assert!(replaced(&batch).is_empty());
+            let text = JsonValue::string(words.join(" "));
+            let facet = &batch.observations[1].facets()["command.text"];
+            assert_eq!(facet.value(), &text);
+        }
         for (argv, dimension) in [
-            (json!(["x".repeat(4097)]), BoundDimension::StringBytes),
+            (json!(["x".repeat(300_000)]), BoundDimension::StringBytes),
             (
-                json!(vec!["x".repeat(4096); 5]),
+                json!(vec!["x".repeat(4096); 20]),
                 BoundDimension::EncodedBytes,
             ),
         ] {

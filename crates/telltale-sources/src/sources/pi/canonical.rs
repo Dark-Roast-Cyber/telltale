@@ -62,7 +62,6 @@ impl PiCanonicalOptions {
     }
 
     #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
-    #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
     pub(crate) fn with_adapter(self, adapter: PiEntryAdapter) -> Self {
         Self { adapter, ..self }
     }
@@ -590,7 +589,7 @@ fn common_builder(
     if let Some(native_id) = &record.native_id {
         source = source.with_native_id(native_id)?;
     } else if let Some(session_id) = &record.session_id {
-        source = source.with_identity_source_sequence(session_id, record.source_sequence)?;
+        source = source.with_identity_position(session_id, record.session_position)?;
     }
 
     let mut builder =

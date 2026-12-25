@@ -23,17 +23,28 @@ fn read(path: std::path::PathBuf) -> Result<usize, SourceReadError> {
 
 #[test]
 fn sqlite_errors_keep_locked_distinction_without_raw_diagnostics() {
-    for (code, locked) in [
-        (rusqlite::ffi::SQLITE_BUSY, true),
-        (rusqlite::ffi::SQLITE_LOCKED, true),
-        (rusqlite::ffi::SQLITE_ERROR, false),
+    use crate::acquisition::map_store_read;
+    use rusqlite::ffi;
+
+    let (read, malformed) = ("source_read", "malformed_source");
+    for (code, locked, expected) in [
+        (ffi::SQLITE_BUSY, true, read),
+        (ffi::SQLITE_LOCKED, true, read),
+        (ffi::SQLITE_ERROR, false, read),
+        (ffi::SQLITE_CANTOPEN, false, read),
+        (ffi::SQLITE_PERM, false, read),
+        (ffi::SQLITE_IOERR, false, read),
+        (ffi::SQLITE_PROTOCOL, false, read),
+        (ffi::SQLITE_CORRUPT, false, malformed),
+        (ffi::SQLITE_NOTADB, false, malformed),
     ] {
         let error = SourceReadError::from_sqlite(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(code),
+            ffi::Error::new(code),
             Some("private-path-marker private-SQL-marker".into()),
         ));
         assert_eq!(matches!(error, SourceReadError::Locked), locked);
         assert!(!format!("{error} {error:?}").contains("private-"));
+        assert_eq!(map_store_read(error).code(), expected, "{code}");
     }
 }
 
@@ -52,7 +63,8 @@ fn sqlite_identity_does_not_accept_json_bytes() {
     let path = temp.path().join("not-a-database.db");
     fs::write(&path, b"{\"role\":\"assistant\",\"content\":\"synthetic\"}").expect("fixture");
     let error = read(path).expect_err("json bytes are not sqlite");
-    assert!(matches!(error, SourceReadError::Sqlite));
+    let malformed = crate::source_read::BoundedReadError::MalformedSource;
+    assert!(matches!(error, SourceReadError::Bounded(reason) if reason == malformed));
     assert!(!error.to_string().contains("synthetic"));
 }
 

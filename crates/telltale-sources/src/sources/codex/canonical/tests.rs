@@ -531,7 +531,7 @@ fn unknown_and_schema_errors_are_privacy_safe() {
     )
     .err()
     .expect("schema drift");
-    assert_eq!(error.code(), "source_read");
+    assert_eq!(error.code(), "malformed_source");
     for rendered in [error.to_string(), format!("{error:?}")] {
         assert!(!rendered.contains("schema-drift.jsonl"));
         assert!(!rendered.contains("Synthetic"));

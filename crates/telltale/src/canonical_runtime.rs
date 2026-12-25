@@ -17,8 +17,8 @@ use telltale_schema::event::path_hash;
 use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt};
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
-    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, TranscriptPositions,
-    acquire_resolved_source, acquire_resumable,
+    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
+    acquire_resumable,
 };
 
 pub struct SourceResult {
@@ -718,66 +718,6 @@ fn finish_batch(
     )
 }
 
-/// The batch without its records that state no session, each quarantined, when
-/// others state one. No event can report a finding on such a record, and it is
-/// given to no other session. A source of which no record states a session is
-/// not understood.
-fn without_unowned_records(mut batch: AcquisitionBatch) -> Option<AcquisitionBatch> {
-    let mut owned = Vec::new();
-    let mut unowned = Vec::new();
-    // The transcript still holds the records left out: every other one keeps
-    // the position it has there.
-    let mut positions = Vec::new();
-    for (index, observation) in batch.observations.into_iter().enumerate() {
-        if observation.session_id().is_none() {
-            unowned.push(observation);
-            continue;
-        }
-        positions.push(batch.transcript_positions.get(index));
-        owned.push(observation);
-    }
-    if owned.is_empty() || unowned.is_empty() {
-        return None;
-    }
-    batch.transcript_positions = match batch.transcript_positions {
-        TranscriptPositions::Unknown => TranscriptPositions::Unknown,
-        TranscriptPositions::Index => TranscriptPositions::Rows {
-            positions,
-            unfound: Default::default(),
-        },
-        TranscriptPositions::Rows { unfound, .. } => {
-            TranscriptPositions::Rows { positions, unfound }
-        }
-    };
-    let records = unowned
-        .iter()
-        .map(|observation| {
-            let source = observation.source();
-            let position = source.source_sequence().unwrap_or_default();
-            (position, source.native_id().unwrap_or_default())
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    batch
-        .bounded
-        .retain(|unit| !records.contains_key(&unit.source_sequence));
-    batch
-        .quarantined
-        .extend(
-            records
-                .into_iter()
-                .map(|(source_sequence, native_id)| QuarantinedUnit {
-                    session_id: None,
-                    native_id: native_id.to_owned(),
-                    source_sequence,
-                    code: "missing_session_id",
-                    bound: None,
-                }),
-        );
-    batch.observations = owned;
-    batch.accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
-    Some(batch)
-}
-
 fn finish_batch_with_work(
     source: &Source,
     instance: &CorrelationId,
@@ -900,26 +840,15 @@ fn finish_batch_with_work(
         })
         .collect::<Vec<_>>();
     let hash = path_hash(&source.path);
-    let mut projected = match project_event3(
+    let mut projected = project_event3(
         &evaluation,
         &Event3CompatibilityContext {
             source_path_hash: &hash,
             sessions: &sessions,
             risk_thresholds: context.risk_thresholds,
         },
-    ) {
-        Ok(projected) => projected,
-        Err(error) => {
-            let failure = fail(error, FailureStage::Projection);
-            drop((sessions, evaluation));
-            return match without_unowned_records(batch) {
-                Some(batch) => {
-                    finish_batch_with_work(source, instance, batch, context, detailed, work)
-                }
-                None => Err(failure),
-            };
-        }
-    };
+    )
+    .map_err(|error| fail(error, FailureStage::Projection))?;
     let activity = evaluate_activity(
         &evaluation,
         &batch.accounting,

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::acquisition::{ResumePosition, SourceRead, acquire_resumable, resume_descriptor};
-use crate::sources::opencode::session_part::{self, Late};
+use crate::sources::opencode::session_part::{self, Late, UNPLACED};
 
 const PART_TABLE: &str = "
 CREATE TABLE `session_part` (
@@ -501,14 +501,27 @@ fn a_part_that_cannot_be_read_is_reported_and_hides_nothing_else() {
         ] {
             assert_eq!(quarantine_codes(&batch), [code], "{change}");
             assert_eq!(batch.quarantined[0].native_id, "msg");
-            assert_eq!(
-                shape(&batch),
-                [
-                    ("msg".to_owned(), 1, ObservationStage::ToolRequested),
-                    ("msg".to_owned(), 1, ObservationStage::ToolResultReturned),
-                ],
-                "{change}"
-            );
+            let mut expected = vec![
+                ("msg".to_owned(), 1, ObservationStage::ToolRequested),
+                ("msg".to_owned(), 1, ObservationStage::ToolResultReturned),
+            ];
+            let first = ["set type", "ordinal = -1", "time_updated", "session_id"];
+            let place = match change {
+                // It has none of its own, and comes last.
+                change if change.contains("ordinal = -1") => UNPLACED,
+                _ => 0,
+            };
+            let damaged = |stage| ("msg".to_owned(), place, stage);
+            if first.iter().any(|column| change.contains(column)) {
+                // Only the row is wrong, and the call it holds is read.
+                expected.push(damaged(ObservationStage::ToolRequested));
+                expected.push(damaged(ObservationStage::ToolResultReturned));
+            } else if code == "unknown_tool_status" {
+                // What was asked for is known, only not what came of it.
+                expected.push(damaged(ObservationStage::ToolRequested));
+            }
+            expected.sort_by_key(|(_, place, _)| *place);
+            assert_eq!(shape(&batch), expected, "{change}");
             assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
         }
     }

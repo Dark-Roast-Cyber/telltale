@@ -4,7 +4,7 @@ use super::busy_sessions::upload;
 use super::*;
 use rusqlite::Connection;
 
-struct Home {
+pub(super) struct Home {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
 }
@@ -12,45 +12,54 @@ struct Home {
 /// What one scan added to the log: the sessions with a detection and the notices
 /// of units not evaluated. `left_out` counts those units.
 #[derive(Debug, PartialEq)]
-struct Scan {
-    detections: Vec<String>,
+pub(super) struct Scan {
+    pub(super) detections: Vec<String>,
     notices: usize,
     left_out: u64,
 }
 
 impl Home {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let temp = tempdir().unwrap();
         let root = temp.path().join("home");
         fs::create_dir_all(&root).unwrap();
         Self { _temp: temp, root }
     }
 
-    fn file(&self, path: &str) -> std::path::PathBuf {
+    pub(super) fn file(&self, path: &str) -> std::path::PathBuf {
         let path = self.root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         path
     }
 
-    fn scan(&self, client: &str) -> Scan {
+    pub(super) fn scan(&self, client: &str) -> Scan {
         self.scan_with_summary(client).0
     }
 
-    fn scan_with_summary(&self, client: &str) -> (Scan, Value) {
-        let log = self.root.join("events.jsonl");
-        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
-        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+    /// The exit status of a strict scan of sources that may fail.
+    pub(super) fn fail(&self, client: &str) -> i32 {
+        self.run(client).status.code().unwrap()
+    }
+
+    fn run(&self, client: &str) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_telltale"))
             .env("HOME", &self.root)
             .args(["scan", "--no-local-config", "--once", "--client", client])
             .args(["--install-inventory-disabled", "--fail-on-source-errors"])
             .arg("--root")
             .arg(&self.root)
             .arg("--log-path")
-            .arg(&log)
+            .arg(self.root.join("events.jsonl"))
             .arg("--state-path")
             .arg(self.root.join("state.json"))
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn scan_with_summary(&self, client: &str) -> (Scan, Value) {
+        let log = self.root.join("events.jsonl");
+        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let output = self.run(client);
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
         let processing = &summary["source_processing"];
         assert_eq!(processing["failures"], serde_json::json!([]));
@@ -222,6 +231,21 @@ fn what_no_scan_evaluated_is_reported_each_time() {
     append(&file, quiet("d", 4_096 + 8_193));
     assert_eq!(home.scan("claude").notices, 1);
     assert_eq!(home.scan("claude").notices, 0);
+}
+
+/// A call that states no session is evaluated beside more sessions than a scan
+/// takes, and what is left out for them is still told.
+#[test]
+fn a_call_without_a_session_hides_no_session_that_was_left_out() {
+    let home = Home::new();
+    let file = home.file(".claude/projects/synthetic/session.jsonl");
+    append(&file, (0..4_100).map(|at| (format!("a{at}"), None)));
+    append(&file, [(String::new(), Some(upload(1)))]);
+    let scan = home.scan("claude");
+    assert_eq!(scan.detections.len(), 1);
+    assert!(scan.detections[0].starts_with("[session:"));
+    // Five sessions, and the call by itself for the session it lacks.
+    assert_eq!((scan.notices, scan.left_out), (1, 5 + 1));
 }
 
 /// Activity counts hold a limited number of different tools, hosts and kinds of

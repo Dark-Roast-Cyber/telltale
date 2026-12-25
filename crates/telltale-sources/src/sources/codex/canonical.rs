@@ -727,10 +727,15 @@ fn tool_observation(
             },
         ));
     }
-    if let Some(arguments) = &fields.arguments {
+    let encoded = fields.arguments.as_ref();
+    let encoded = encoded.filter(|_| fields.completed_command);
+    let encoded = encoded.and_then(long_argv_text);
+    if let Some(arguments) = encoded.as_ref().or(fields.arguments.as_ref()) {
         body = with_source_arguments(
             super::tools::TOOLS,
-            fields.name.as_deref(),
+            encoded
+                .as_ref()
+                .map_or(fields.name.as_deref(), |_| Some("shell")),
             body,
             arguments,
             bounds,
@@ -937,6 +942,18 @@ fn tool_observation(
     })
 }
 
+/// The words of a completed command as the arguments of the `shell` tool hold them,
+/// as JSON text, where they are over the bounds of a value and within the budget of a
+/// command, which such a text has.
+fn long_argv_text(words: &Value) -> Option<Value> {
+    let error = JsonValue::try_from_source_value(words.as_array().map(|_| words)?).err()?;
+    error.bound_dimension()?;
+    let text = Value::String(serde_json::json!({ "command": words }).to_string());
+    JsonValue::try_from_source_tool_result(&text)
+        .is_ok()
+        .then_some(text)
+}
+
 /// POSIX shell quoting: safe words unchanged, the empty word as `''`, and any
 /// other word single-quoted with each embedded quote written as `'\''`.
 fn shell_quoted_argv(arguments: &Value) -> Option<String> {
@@ -1129,7 +1146,7 @@ fn common_builder(
         options.observed_at.clone(),
         source_provenance,
     )
-    .sequence(record.source_sequence)
+    .sequence(record.place)
     .capability_context(capabilities());
     if let Some(session_id) = &record.effective_session_id {
         builder = builder.session_id(CorrelationId::source_reported(session_id)?);

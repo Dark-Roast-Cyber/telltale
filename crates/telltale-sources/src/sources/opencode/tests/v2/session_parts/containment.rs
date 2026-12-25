@@ -164,11 +164,16 @@ fn a_value_that_cannot_be_kept_costs_its_own_part_only() {
         store.part("msg", 2, T0, call("after"));
         let batch = store.acquire_default();
         assert_eq!(quarantine_codes(&batch), [code]);
-        assert_eq!(
-            calls(&batch),
-            [call_of("msg", 0, "before"), call_of("msg", 2, "after")],
-            "{code}"
-        );
+        // A request that is a text is evaluated as one.
+        let request = |id: &str, child| {
+            let evaluated = code == "invalid_tool_input";
+            evaluated.then(|| call_of(id, child, "wrong"))
+        };
+        let expected = [call_of("msg", 0, "before")]
+            .into_iter()
+            .chain(request("msg", 1))
+            .chain([call_of("msg", 2, "after")]);
+        assert_eq!(calls(&batch), expected.collect::<Vec<_>>(), "{code}");
         let counts = &batch.accounting.sessions[0].counts;
         assert_eq!(counts.contributions.tool_calls.get("bash"), Some(&2));
         assert_eq!(counts.tool_usage["bash"].count, 2);
@@ -187,14 +192,15 @@ fn a_value_that_cannot_be_kept_costs_its_own_part_only() {
         store.part("both", 1, T0, value);
         let batch = store.acquire_default();
         assert_eq!(quarantine_codes(&batch), [code, code]);
-        assert_eq!(
-            calls(&batch)[2..],
-            [
-                call_of("both", 0, "beside"),
-                call_of("both", 2, "before"),
-                call_of("both", 4, "after")
-            ]
-        );
+        let calls = calls(&batch);
+        let both = calls.into_iter().filter(|call| call.0 == "both");
+        let expected = [call_of("both", 0, "beside")]
+            .into_iter()
+            .chain(request("both", 1))
+            .chain([call_of("both", 2, "before")])
+            .chain(request("both", 3))
+            .chain([call_of("both", 4, "after")]);
+        assert_eq!(both.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
     }
 }
 
@@ -241,7 +247,9 @@ fn a_part_of_another_session_never_moves_the_position() {
     let batch = host.window(&store);
     assert_eq!(batch.progress.high_water(), Some(T0 + 5));
     assert_eq!(quarantine_codes(&batch), ["conflicting_session_ownership"]);
-    assert_eq!(calls(&batch), [call_of("msg_a", 0, "own")]);
+    // It is evaluated as a call of the message that it names.
+    let both = [call_of("msg_a", 0, "own"), call_of("msg_a", 1, "foreign")];
+    assert_eq!(calls(&batch), both);
     // What follows is still read, and the part is still reported once its
     // message is behind the position.
     store.message_in("ses_b", "msg_b", 1, T0 + HOUR, user("later", T0));
@@ -564,16 +572,13 @@ fn parts_without_their_message_are_reported() {
         let orphans = batch
             .quarantined
             .iter()
-            .map(|unit| (unit.native_id.as_str(), unit.session_id.as_deref()))
+            .map(|unit| {
+                assert_eq!(unit.session_id.as_deref(), Some("ses_synthetic"));
+                (unit.native_id.as_str(), unit.source_sequence)
+            })
             .collect::<Vec<_>>();
-        assert_eq!(
-            orphans,
-            [
-                ("gone", Some("ses_synthetic")),
-                ("lost", Some("ses_synthetic"))
-            ]
-        );
-        assert_eq!(quarantine_codes(&batch), ["orphaned_native_part"; 2]);
+        assert_eq!(orphans, [("gone", 0), ("gone", 1), ("lost", 0)]);
+        assert_eq!(quarantine_codes(&batch), ["orphaned_native_part"; 3]);
         assert_eq!(messages(&batch), ["msg"]);
     }
 
@@ -592,7 +597,7 @@ fn parts_without_their_message_are_reported() {
     assert_eq!(
         units,
         [
-            ("", 1, "orphaned_native_parts_not_named"),
+            ("", 2, "orphaned_native_parts_not_named"),
             ("gone", 0, "orphaned_native_part")
         ]
     );

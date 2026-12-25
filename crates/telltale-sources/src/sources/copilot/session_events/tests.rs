@@ -195,7 +195,14 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
         event("injected-skill", "user.message", json!({"source":"skill-pdf","content":"injected skill text"})),
         event("user", "user.message", json!({"content":"same event id, different body"})),
     ]).unwrap();
-    assert_eq!(batch.observations.len(), 2);
+    // Both requests are evaluated, neither joined to the result, and so is an
+    // event with the ID of another.
+    assert_eq!(batch.observations.len(), 4);
+    let calls = batch.observations.iter();
+    let ids = calls
+        .map(|item| item.observation_id())
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 4);
     assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
     assert_eq!(
         batch.accounting.sessions[0]
@@ -221,10 +228,10 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
             (9, "invalid_copilot_event")
         ]
     );
-    // The duplicate request stays in the call total but adds no usage.
+    // Each request counts, under its own name.
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.tool_calls, 2);
-    assert_eq!(counts.tool_usage["view"].count, 1);
+    assert_eq!(counts.tool_usage["view"].count, 2);
 }
 
 #[test]

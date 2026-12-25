@@ -158,7 +158,9 @@ fn qwen_message_native_id_precedes_session_coordinate_but_tool_ids_do_not() {
         observations[0].source().native_id(),
         Some("message-native-id")
     );
-    assert_eq!(observations[0].session_id(), None);
+    // The message states no session, and the other record does.
+    let session = observations[0].session_id().unwrap().value();
+    assert!(session.starts_with("unusable-session-"));
     assert_eq!(observations[1].source().native_id(), None);
     assert_eq!(
         observations[1].correlation().call_id().unwrap().value(),

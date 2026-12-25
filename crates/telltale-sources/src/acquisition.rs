@@ -51,6 +51,7 @@ pub(crate) mod containment;
 mod contributions;
 mod records;
 pub(crate) mod transcript;
+mod unread;
 pub(crate) use accounting::AccountingBuilder;
 use accounting::{AMBIGUOUS_SESSION_IDENTITY, ambiguous_sessions};
 pub use accounting::{
@@ -74,6 +75,8 @@ pub use transcript::{
     TranscriptOrderBudget, TranscriptPositions, TranscriptReadOptions, acquire_transcript,
     message_text as transcript_message_text,
 };
+#[doc(hidden)]
+pub use unread::stored_records;
 
 pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
@@ -120,7 +123,9 @@ pub struct QuarantinedUnit {
     /// The unit's native ID, empty when it has none.
     pub native_id: String,
     /// The unit's position in the source, or how many units it stands for (see
-    /// [`Self::stands_for`]).
+    /// [`Self::stands_for`]). In a Codex rollout that numbers its records it is
+    /// the record's number. One without a usable number has the number it should
+    /// have, plus 2^52.
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_tool_input` (an OpenCode tool input of a type its status does
@@ -147,7 +152,10 @@ pub struct QuarantinedUnit {
     /// `unusable_record_id`, `unusable_sequence` (its position),
     /// `unusable_session_metadata` (an agent, model or provider) and
     /// `unusable_content` (a content part, text or state that cannot be read).
-    /// `missing_session_id` (the unit states no session) and
+    /// `missing_records` says that the source numbers its records and lacks some
+    /// before this one, or at its end. It is listed beside what is wrong with the
+    /// record itself.
+    /// `missing_session_id` (the unit states no session, nor does the source) and
     /// `unreadable_record` (it is no JSON object, or of a shape its harness
     /// does not write) exclude it. `invalid_tool_request` (a call without a
     /// name and arguments) excludes that call. Of a unit listed as
@@ -179,7 +187,7 @@ pub struct QuarantinedUnit {
     ///
     /// A damaged row of an OpenCode store is `invalid_native_row`, or
     /// `untimed_native_row` when it has no valid time and so no place in the
-    /// read order. Its ID is made of its place and a hash of its columns' types
+    /// read order; the ones stored last are evaluated. Its ID is made of its place and a hash of its columns' types
     /// and sizes, and stays the same until the row changes. When there are more
     /// than are named, `untimed_native_rows_not_named` has no ID and says how
     /// many in [`Self::source_sequence`]. A row whose `type` and `data` are
@@ -195,6 +203,8 @@ pub struct QuarantinedUnit {
 pub(crate) const NOT_SAMPLED: &str = "older_messages_not_sampled";
 /// Further messages like the named ones of a timestamp or without a row.
 pub(crate) const TIMESTAMP_NOT_NAMED: &str = "timestamp_messages_not_named";
+/// A part of a message that the store does not hold.
+pub(crate) const ORPHANED_PART: &str = "orphaned_native_part";
 pub(crate) const ORPHANS_NOT_NAMED: &str = "orphaned_native_parts_not_named";
 pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
 
@@ -1398,8 +1408,9 @@ fn openclaw_sqlite_records(
     Err(AcquisitionError::CapabilityNotCompiled)
 }
 
-/// A read limit keeps its class on every read; any other failure keeps its
-/// bounded reason only where the access reports one.
+/// A read limit and a malformed source keep their class on every read: they are of
+/// what the source holds. Any other failure keeps its bounded reason only where the
+/// access reports one.
 fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> AcquisitionError {
     let reason = match error {
         SourceReadError::Bounded(reason) => reason,
@@ -1408,7 +1419,11 @@ fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> Acquisit
         }
         _ => BoundedReadError::Unreadable,
     };
-    if reason == BoundedReadError::LimitExceeded || access.reports_bounded_reason() {
+    let of_content = matches!(
+        reason,
+        BoundedReadError::LimitExceeded | BoundedReadError::MalformedSource
+    );
+    if of_content || access.reports_bounded_reason() {
         AcquisitionError::BoundedSourceRead(reason)
     } else {
         AcquisitionError::SourceRead
@@ -1419,7 +1434,7 @@ fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> Acquisit
 /// classified as a production read; a schema the reader refuses keeps its own
 /// class.
 #[cfg(feature = "opencode-sqlite")]
-fn map_store_read(error: SourceReadError) -> AcquisitionError {
+pub(crate) fn map_store_read(error: SourceReadError) -> AcquisitionError {
     match error {
         SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
         SourceReadError::RetiredFormat(format) => AcquisitionError::RetiredFormat { format },
@@ -1609,6 +1624,35 @@ pub(crate) fn acquire_opencode_read(
                     }
                     index -= 1;
                 }
+            }
+            // Rows without a time are part of no position, and never end a window.
+            for record in &extraction.untimed {
+                let session = record.session_id.as_str();
+                let room = sessions.len() < session_bound || sessions.contains(session);
+                let outcome = if !room {
+                    Err((SESSION_CAPACITY_EXCEEDED, None))
+                } else if let Ok((observations, left_out)) = projector.row(record) {
+                    let bytes = observations
+                        .iter()
+                        .map(CanonicalObservationV2::retained_byte_len)
+                        .fold(retained, usize::saturating_add);
+                    if bytes <= window_bytes {
+                        retained = bytes;
+                        sessions.insert(session);
+                        let replaced =
+                            bounded_records(record.seq.unwrap_or_default(), &observations);
+                        Ok((observations, replaced, left_out))
+                    } else {
+                        Err((TIMESTAMP_CAPACITY_EXCEEDED, None))
+                    }
+                } else {
+                    Err((UNREADABLE_RECORD, None))
+                };
+                let mut tools = record.tool_accounting();
+                if let Ok((_, _, left_out)) = &outcome {
+                    tools.retain(|tool| !left_out.iter().any(|left| left.child == tool.child));
+                }
+                window.push((record, tools, outcome));
             }
             // Evaluation and accounting follow source order.
             window.sort_by(|(left, ..), (right, ..)| {

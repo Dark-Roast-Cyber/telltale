@@ -24,7 +24,7 @@ use telltale_schema::observation::{
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
-use super::containment::{UNUSABLE_RECORD_ID, reported_code};
+use super::containment::{MISSING_RECORDS, UNUSABLE_RECORD_ID, add_code, reported_code};
 use super::transcript::{InjectedText, InjectedTexts};
 use super::{
     AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
@@ -57,6 +57,17 @@ pub(crate) trait RecordReader: Clone {
     /// Ends the first pass over a source of `bytes` bytes with the checks only
     /// the whole source allows, and prepares the second.
     fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError>;
+
+    /// Whether the source lacks records before the one read last, by the
+    /// numbers it gives them. That is listed beside whatever is wrong with it.
+    fn follows_a_gap(&self) -> bool {
+        false
+    }
+
+    /// Whether the source ends before records it says it has.
+    fn ends_in_a_gap(&self) -> bool {
+        false
+    }
 }
 
 /// What acquisition reads of one native record of a per-record source.
@@ -84,6 +95,12 @@ pub(crate) trait NativeRecord {
     /// Leaves out the id its harness gave the record and its observations are
     /// known by, because another record has it too. Tells whether it had one.
     fn forget_id(&mut self) -> bool {
+        false
+    }
+
+    /// Whether another record has the id it is known by and keeps it, though it
+    /// may come after this one.
+    fn repeats_id(&self) -> bool {
         false
     }
 
@@ -156,7 +173,7 @@ impl NativeRecord for CodexNativeRecord {
     fn forget_id(&mut self) -> bool {
         let forgotten = self.completed.take().is_some();
         if forgotten {
-            self.contained.get_or_insert(UNUSABLE_RECORD_ID);
+            add_code(&mut self.contained, UNUSABLE_RECORD_ID);
         }
         forgotten
     }
@@ -192,10 +209,14 @@ impl NativeRecord for PiNativeRecord {
         self.native_id.clone().unwrap_or_default()
     }
 
+    fn repeats_id(&self) -> bool {
+        self.repeats_id
+    }
+
     fn forget_id(&mut self) -> bool {
         let forgotten = self.native_id.take().is_some();
         if forgotten {
-            self.contained.get_or_insert(UNUSABLE_RECORD_ID);
+            add_code(&mut self.contained, UNUSABLE_RECORD_ID);
         }
         forgotten
     }
@@ -226,7 +247,7 @@ impl NativeRecord for EnvelopeRecord {
     fn forget_id(&mut self) -> bool {
         let forgotten = self.native_id.take().is_some();
         if forgotten {
-            self.contained.get_or_insert(UNUSABLE_RECORD_ID);
+            add_code(&mut self.contained, UNUSABLE_RECORD_ID);
         }
         forgotten
     }
@@ -308,14 +329,30 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let scale = SourceScale::for_source_bytes(bytes);
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
     let mut run = RecordRun::new(accounting, ambiguous, limit, project);
+    let mut records = 0;
     for value in values.into_values() {
         let record = reader.read(&value).map_err(read_error)?;
         // Its record holds what is projected of it.
         drop(value);
+        if reader.follows_a_gap() {
+            run.after_gap.insert(record.facts().source_sequence);
+        }
+        records += 1;
         run.record(record)?;
     }
     match run.finish() {
-        Ok(acquired) => Ok((acquired, scale)),
+        Ok(mut acquired) => {
+            if reader.ends_in_a_gap() {
+                acquired.quarantined.push(QuarantinedUnit {
+                    session_id: None,
+                    native_id: String::new(),
+                    source_sequence: records,
+                    code: MISSING_RECORDS,
+                    bound: None,
+                });
+            }
+            Ok((acquired, scale))
+        }
         // Nothing of the source is read, so what it is not comes first.
         Err(AcquisitionError::CanonicalMapping { .. }) if no_objects => {
             Err(read_error(no_object(source)))
@@ -450,6 +487,8 @@ struct RecordRun<R, P> {
     readable: bool,
     /// The ids of the observations so far, see [`id_hash`].
     ids: HashSet<u128>,
+    /// The open run's records before which others are missing, by position.
+    after_gap: BTreeSet<u64>,
 }
 
 impl<R, P> RecordRun<R, P>
@@ -477,6 +516,7 @@ where
             unreadable: None,
             readable: false,
             ids: HashSet::new(),
+            after_gap: BTreeSet::new(),
         }
     }
 
@@ -508,7 +548,8 @@ where
         let mut projection =
             (self.project)(&records, self.remaining).map_err(map_canonical_error)?;
         if let [record] = &mut records[..]
-            && !projection.observations.iter().all(|new| self.is_new(new))
+            && !projection.observations.is_empty()
+            && (record.repeats_id() || !projection.observations.iter().all(|new| self.is_new(new)))
             && record.forget_id()
         {
             // It is known by its place instead, and costs no other record.
@@ -573,6 +614,15 @@ where
         }
         for record in records {
             let facts = record.facts();
+            if self.after_gap.remove(&facts.source_sequence) {
+                self.quarantined.push(QuarantinedUnit {
+                    session_id: facts.session_id.map(str::to_owned),
+                    native_id: record.native_id(),
+                    source_sequence: facts.source_sequence,
+                    code: MISSING_RECORDS,
+                    bound: None,
+                });
+            }
             if let Some(contained) = facts.contained {
                 for units in [&mut excluded, &mut partial] {
                     if let Some((code, bound)) = units.get_mut(&facts.source_sequence)

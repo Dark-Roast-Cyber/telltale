@@ -29,11 +29,12 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
 
+use crate::acquisition::containment::own_session_marker;
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{QuarantinedUnit, stated_session};
 use crate::compression::{ZstdError, decode_zstd_metered};
@@ -98,6 +99,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// When each row was created, in milliseconds since 1970, by the store-wide
     /// sequence number its entry has here. `None` where the store does not say.
     pub(crate) created_at: Vec<Option<i64>>,
+    /// The position of each row in its session, by the same number.
+    pub(crate) session_positions: Vec<u64>,
 }
 
 struct Row {
@@ -136,9 +139,12 @@ pub(crate) fn extract_openclaw_sqlite_records(
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
         unfound_sessions,
         created_at: rows.0.iter().map(|row| row.created_at).collect(),
+        session_positions: Vec::with_capacity(rows.0.len()),
     };
     let mut sequence = 0u64;
     let mut index = 0;
+    // Two stored IDs can be one session, which then holds the rows of both.
+    let mut lengths = HashMap::<String, u64>::new();
     while index < rows.0.len() {
         let session_id = rows.0[index].session_id.clone();
         let end = rows.0[index..]
@@ -154,6 +160,13 @@ pub(crate) fn extract_openclaw_sqlite_records(
                 && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
             stored_seqs.extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
         }
+        let reported = stated_session(&Value::String(session_id.clone()));
+        let length = lengths
+            .entry(reported.map(|(id, _)| id).unwrap_or_default())
+            .or_default();
+        let before = *length;
+        *length += session.len() as u64;
+        read.session_positions.extend(before..*length);
         let mut values = Vec::new();
         let mut first = sequence;
         for row in session {
@@ -185,8 +198,35 @@ pub(crate) fn extract_openclaw_sqlite_records(
             .extend(pi_native_records(values, Some(&session_id), first));
         index = end;
     }
+    for record in &mut read.records {
+        let row = usize::try_from(record.source_sequence).ok();
+        let position = row.and_then(|row| read.session_positions.get(row));
+        record.session_position = position.copied().unwrap_or(record.source_sequence);
+    }
+    mark_repeated_ids(&mut read.records, &read.created_at);
     read.bytes = rows.1;
     Ok(read)
+}
+
+/// Marks every entry whose ID one that was created before it has. A copy can be
+/// in a session that comes first, and must not take the ID from its original.
+fn mark_repeated_ids(records: &mut [PiNativeRecord], created_at: &[Option<i64>]) {
+    let created = |record: &PiNativeRecord| {
+        let row = usize::try_from(record.source_sequence).ok();
+        let created = row.and_then(|row| created_at.get(row).copied().flatten());
+        (created.unwrap_or(i64::MAX), record.source_sequence)
+    };
+    let mut first = HashMap::new();
+    for record in records.iter() {
+        if let Some(id) = &record.native_id {
+            let first = first.entry(id.clone()).or_insert_with(|| created(record));
+            *first = created(record).min(*first);
+        }
+    }
+    for record in records {
+        let first = record.native_id.as_ref().and_then(|id| first.get(id));
+        record.repeats_id = first.is_some_and(|first| *first != created(record));
+    }
 }
 
 /// Whether the store also says when a row was created.
@@ -236,8 +276,14 @@ fn read_rows(
     let mut bytes = 0usize;
     // Decode work of every frame, read or quarantined, within the source bound.
     let mut decode_work = 0usize;
+    let mut names_session = false;
     while let Some(row) = query.next()? {
-        let session_id: String = row.get(0)?;
+        let session_id = match row.get_ref(0)? {
+            ValueRef::Text(id) => std::str::from_utf8(id).ok(),
+            _ => None,
+        };
+        let session_id = session_id.filter(|id| !id.trim().is_empty());
+        let session_id = session_id.map(str::to_owned);
         let text: Option<String> = row.get(1)?;
         let has_json: bool = row.get(2)?;
         let frame: Option<Vec<u8>> = row.get(3)?;
@@ -274,12 +320,22 @@ fn read_rows(
         if rows.len() >= units {
             return Err(limit_error());
         }
+        names_session |= session_id.is_some();
         rows.push(Row {
-            session_id,
+            // The row is joined to no other, whatever is stored beside it.
+            session_id: session_id
+                .unwrap_or_else(|| own_session_marker(event.as_ref().unwrap_or(&Value::Null), 0)),
             created_at,
             seq,
             event,
             code,
+        });
+    }
+    if !rows.is_empty() && !names_session {
+        return Err(SourceReadError::SchemaDrift {
+            client: source.client,
+            source_id: source.source_id.clone(),
+            detail: "no transcript event row names its session",
         });
     }
     // Then the entries are of another form, not some of them damaged.

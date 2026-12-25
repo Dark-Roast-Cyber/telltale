@@ -209,6 +209,7 @@ fn a_host_loses_nothing_whatever_is_written_between_its_windows() {
         recent_rows: 1_000,
         group_rows: 6,
         named: 200,
+        untimed: 1_000,
         sessions: 3,
     };
     let seeds = std::env::var("TELLTALE_INTERLEAVING_SEEDS")

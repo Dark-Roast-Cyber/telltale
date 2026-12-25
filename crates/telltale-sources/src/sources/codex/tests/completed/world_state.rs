@@ -149,14 +149,17 @@ fn completed_world_state_of_another_shape_is_left_out() {
         for (index, value) in ordinal.iter_mut().enumerate() {
             value["ordinal"] = json!(index);
         }
-        for coordinate in [0, 3] {
+        for (coordinate, codes) in [
+            (
+                0,
+                [(UNNUMBERED + 1, UNUSABLE_RECORD_ID), (2, MISSING_RECORDS)],
+            ),
+            (3, [(3, MISSING_RECORDS), (2, MISSING_RECORDS)]),
+        ] {
             let mut bad = ordinal.clone();
             bad[1]["ordinal"] = json!(coordinate);
             let batch = acquire(source, &bad).unwrap();
-            assert_eq!(
-                damage(&batch),
-                [(1, UNUSABLE_RECORD_ID), (2, UNUSABLE_RECORD_ID)]
-            );
+            assert_eq!(damage(&batch), codes);
             assert_eq!(batch.observations.len(), 1);
         }
         for key in ["history_base", "subagent_history_start_ordinal"] {

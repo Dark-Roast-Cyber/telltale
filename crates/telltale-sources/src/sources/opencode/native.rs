@@ -68,7 +68,8 @@ pub(crate) fn extract_opencode_native_source(
     (extraction.ordered_sessions, extraction.unfound_sessions) =
         commit_with(snapshot, |snapshot| {
             transcript_order.map_or_else(Default::default, |budget| {
-                ordered_sessions(snapshot, &extraction.records, budget)
+                let records = extraction.records.iter().chain(&extraction.untimed);
+                ordered_sessions(snapshot, records, budget)
             })
         })?;
     Ok(extraction)

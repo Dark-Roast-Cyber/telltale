@@ -465,12 +465,25 @@ impl CanonicalProcessingResult {
     }
 }
 
+/// How many records the units are of: one is listed once for each code it has.
+pub(super) fn record_count<'a>(units: impl Iterator<Item = &'a QuarantinedUnit>) -> u64 {
+    let mut records = std::collections::BTreeSet::new();
+    let mut unnamed = 0u64;
+    for unit in units {
+        match unit.stands_for() {
+            Some(count) => unnamed = unnamed.saturating_add(count),
+            None => _ = records.insert((&unit.session_id, &unit.native_id, unit.source_sequence)),
+        }
+    }
+    unnamed.saturating_add(records.len() as u64)
+}
+
 /// Tells what kinds of damage a source's quarantine event stands for, by code,
 /// and in how many records. Only the kinds decide whether the event is news.
 fn describe_damage(event: &mut Event, quarantined: &[QuarantinedUnit]) {
     let damaged = quarantined.iter().filter(|unit| unit.is_damage());
     let codes = damaged.clone().map(|unit| unit.code);
-    let count: u64 = damaged.map(|unit| unit.stands_for().unwrap_or(1)).sum();
+    let count = record_count(damaged);
     if count == 0 {
         return;
     }

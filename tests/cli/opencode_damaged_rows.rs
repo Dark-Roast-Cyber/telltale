@@ -123,7 +123,7 @@ fn a_strict_scan_fails_for_a_damaged_row_and_keeps_its_detections() {
         (
             "update session_message set time_updated = 'x'",
             "untimed_native_row",
-            1,
+            2,
         ),
         (
             "update session_message set id = 'a/b'",
@@ -186,5 +186,82 @@ fn a_strict_scan_fails_for_a_damaged_row_and_keeps_its_detections() {
         }
         // Without the flag, the scan completed.
         h.successful();
+    }
+}
+
+/// Damage of a kind that an earlier scan reported hides no call of a later one,
+/// and costs a call only what is damaged of it.
+#[test]
+fn a_call_beside_known_damage_is_found_by_a_later_scan() {
+    let state = |state: Value| {
+        let mut data = assistant(bash("call", MARKER, state));
+        data["content"][1]["time"] = serde_json::json!({"created": T0});
+        data
+    };
+    let running = state(serde_json::json!({"status": "running", "metadata": {}}));
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut data = running.clone();
+        change(&mut data);
+        data
+    };
+    let shell = serde_json::json!({"type": "shell", "shellID": "sh", "command": MARKER,
+        "status": "exited", "exit": "0", "time": {"created": T0}});
+    for (label, data, set) in [
+        ("id in data", with(&|data| data["id"] = "x".into()), ""),
+        (
+            "time",
+            with(&|data| data["content"][1]["time"] = 5.into()),
+            "",
+        ),
+        (
+            "executed",
+            with(&|data| data["content"][1]["executed"] = "yes".into()),
+            "",
+        ),
+        (
+            "empty result",
+            state(serde_json::json!({"status": "completed", "content": []})),
+            "",
+        ),
+        ("shell", shell, ""),
+        ("row time", running.clone(), "time_updated = 'x'"),
+        ("row type", running.clone(), "type = ''"),
+    ] {
+        let h = Harness::new();
+        let writer = Connection::open(&h.database).unwrap();
+        writer.execute_batch(SESSION_SCHEMA).unwrap();
+        session(&writer, "ses");
+        let user = || serde_json::json!({"type": "user", "text": "text"});
+        message(&writer, "m1", "ses", 1, T0 + 1, user());
+        let harmless = serde_json::json!({"type": "assistant", "id": "x", "content": []});
+        message(&writer, "m2", "ses", 2, T0 + 2, harmless);
+        h.successful();
+        assert_eq!(detections(&h.events(), "synthetic.v2.command"), 0);
+
+        message(&writer, "m3", "ses", 3, T0 + 3, user());
+        message(&writer, "m4", "ses", 4, T0 + 4, data.clone());
+        let change = |id: &str| {
+            if !set.is_empty() {
+                let sql = format!("update session_message set {set} where id = '{id}'");
+                writer.execute(&sql, []).unwrap();
+            }
+        };
+        change("m4");
+        // Read again, it is the same finding, and a second one is another.
+        for (scan, expected) in [1, 1, 2, 2].into_iter().enumerate() {
+            if scan == 2 {
+                message(&writer, "m5", "ses", 5, T0 + 5, data.clone());
+                change("m5");
+            }
+            let output = h.scan_with(&["--fail-on-source-errors"]);
+            assert_eq!(output.status.code(), Some(3), "{label} {scan}");
+            let found = detections(&h.events(), "synthetic.v2.command");
+            assert_eq!(found, expected, "{label} {scan}");
+        }
+        // A history scan has no state, and reports both once more.
+        let output = h.scan_with(&["--fail-on-source-errors", "--history", "all"]);
+        assert_eq!(output.status.code(), Some(3), "{label}");
+        let found = detections(&h.events(), "synthetic.v2.command");
+        assert_eq!(found, 3, "{label}, one event for the session");
     }
 }

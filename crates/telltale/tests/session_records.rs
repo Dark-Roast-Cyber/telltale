@@ -1342,6 +1342,8 @@ mod credential_shapes;
 #[cfg(feature = "opencode-sqlite")]
 #[path = "session_records/contained_records.rs"]
 mod contained_records;
+#[path = "session_records/damaged_fields.rs"]
+mod damaged_fields;
 #[path = "session_records/unreadable_records.rs"]
 mod unreadable_records;
 

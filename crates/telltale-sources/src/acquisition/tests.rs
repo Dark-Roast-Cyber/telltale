@@ -36,7 +36,7 @@ const JSONL_IDENTITIES: &[(ClientId, &str, SourceKind)] = &[
 ];
 
 #[test]
-fn only_a_limit_keeps_its_bounded_class_on_a_production_read() {
+fn a_limit_and_malformed_content_keep_their_class_on_a_production_read() {
     for reason in [
         BoundedReadError::Missing,
         BoundedReadError::PermissionDenied,
@@ -48,7 +48,10 @@ fn only_a_limit_keeps_its_bounded_class_on_a_production_read() {
         for production in [super::SourceAccess::ByName, super::SourceAccess::Resolved] {
             assert_eq!(
                 super::map_source_read(super::SourceReadError::Bounded(reason), production),
-                if reason == BoundedReadError::LimitExceeded {
+                if matches!(
+                    reason,
+                    BoundedReadError::LimitExceeded | BoundedReadError::MalformedSource
+                ) {
                     AcquisitionError::BoundedSourceRead(reason)
                 } else {
                     AcquisitionError::SourceRead

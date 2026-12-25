@@ -9,21 +9,22 @@ use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
-    IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
-    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
-    SourceScale, SourceTimestamp, ToolObservation, ToolStatus,
+    IngestionMode, JsonValue, LOCAL_MAX_STRING_BYTES, MessageObservation, MessageRole,
+    ObservationBody, ObservationBuilder, ObservationError, ObservationStage, ObservedAt,
+    SemanticFacet, Sensitivity, SourceProvenance, SourceScale, SourceTimestamp, ToolObservation,
+    ToolStatus,
 };
 use telltale_schema::record::RecordKind;
 
-use crate::acquisition::containment::{UNBOUNDED_VALUE, UNREADABLE_RECORD};
+use crate::acquisition::containment::{UNBOUNDED_VALUE, UNREADABLE_RECORD, reported_code};
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, Containment, QuarantinedUnit,
     SessionMetadata, account_activity, map_observation_error, stated_session,
 };
 use crate::tool_operation::{
-    ResultText, ValueBound, ValueBounds, build_fitted, declare, with_source_arguments,
-    with_source_result,
+    ResultText, ValueBound, ValueBounds, build_fitted, declare, replaced_arguments,
+    with_source_arguments, with_source_result,
 };
 
 use super::tools::TOOLS;
@@ -64,8 +65,9 @@ pub(crate) fn project(
     // Check ownership before interpreting any evidence from the file.
     for event in &events[1..] {
         if text(event, "type") == Some("session.start")
-            || stated_session(&event["data"]["sessionId"])
-                .is_some_and(|(id, usable)| usable && id != session.value())
+            || owner.code().is_none()
+                && stated_session(&event["data"]["sessionId"])
+                    .is_some_and(|(id, usable)| usable && id != session.value())
         {
             return Err(AcquisitionError::ConflictingSessionOwnership);
         }
@@ -76,9 +78,20 @@ pub(crate) fn project(
     let mut event_ids = HashSet::new();
     for (index, event) in events.iter().enumerate() {
         let data = &event["data"];
-        let kind = text(event, "type").unwrap_or_default();
-        let id = text(event, "id").unwrap_or_default();
-        let child_agent = event.get("agentId").is_some_and(|id| !id.is_null());
+        let mut containment = Containment::default();
+        let stated_kind = text(event, "type")
+            .filter(|kind| !kind.trim().is_empty() && kind.len() <= LOCAL_MAX_STRING_BYTES);
+        // A call is one, whatever the event says it is.
+        let is_message = stated_kind.is_none() && data["toolRequests"].is_array();
+        let kind = match stated_kind {
+            None if is_message => "assistant.message",
+            stated => stated.unwrap_or_default(),
+        };
+        // An agent that cannot be one names no other than this session's.
+        let child_agent = stated_session(&event["agentId"]).is_some_and(|(_, usable)| usable);
+        if is_message || !child_agent && !event["agentId"].is_null() {
+            containment.unusable_content();
+        }
         // A kickoff by another agent (including a session without an
         // envelope agent ID) and source-tagged injections use the user role.
         let non_user_origin = kind == "user.message"
@@ -91,22 +104,30 @@ pub(crate) fn project(
         } else {
             record_kind(kind)
         }];
+        // An event that states another session, though not a usable one, has no
+        // certain place in this one, and is evaluated apart from it.
+        let foreign = stated_session(&data["sessionId"])
+            .map(|(id, _)| id)
+            .filter(|id| index > 0 && id != session.value());
+        if foreign.is_some() || owner.code().is_some() {
+            containment.unusable_session();
+        }
+        let foreign = foreign
+            .map(CorrelationId::source_reported)
+            .transpose()
+            .map_err(|_| AcquisitionError::InvalidAttestation)?;
+        let session = foreign.as_ref().unwrap_or(&session);
+        // An event without an ID of its own is known by its place.
+        let id = text(event, "id").filter(|id| CorrelationId::source_reported(id).is_ok());
+        let id = id.filter(|id| is_bookkeeping(kind) || event_ids.insert(*id));
         let mut unit = Unit {
             observed_at,
-            session: &session,
+            session,
             sequence: index as u64,
             id,
             timestamp: text(event, "timestamp"),
             quarantined,
         };
-        let mut containment = Containment::default();
-        // An event that states another session, though not a usable one, has no
-        // certain place in this one.
-        let foreign = index > 0
-            && stated_session(&data["sessionId"]).is_some_and(|(id, _)| id != session.value());
-        if foreign || owner.code().is_some() {
-            containment.unusable_session();
-        }
         let metadata = match kind {
             "session.start" | "session.resume" if !child_agent => {
                 containment.metadata(data, &[], &["selectedModel"], &[])
@@ -128,7 +149,7 @@ pub(crate) fn project(
 
         // Bookkeeping can be large, and can contain prompts or tool declarations.
         // It is counted but never interpreted as user, assistant, or tool evidence.
-        if is_bookkeeping(kind) || foreign {
+        if is_bookkeeping(kind) {
             if let Some(code) = containment.code() {
                 unit.quarantine(code, None);
             }
@@ -138,9 +159,10 @@ pub(crate) fn project(
             unit.quarantine(UNREADABLE_RECORD, None);
             continue;
         }
-        if CorrelationId::source_reported(id).is_err() || !event_ids.insert(id) || !data.is_object()
-        {
+        if id.is_none() || !data.is_object() {
             unit.quarantine("invalid_copilot_event", None);
+        }
+        if !data.is_object() {
             continue;
         }
         // Child prompts are authored by the delegating agent and are not user
@@ -184,14 +206,21 @@ pub(crate) fn project(
                     // is joined to it.
                     let call_id = text(request, "toolCallId").filter(|_| usable.is_some());
                     // Never join a result to either of two requests with the same ID.
-                    if call_id.is_some_and(|id| calls.insert(id, None).is_some()) {
+                    let repeats = call_id.is_some_and(|id| {
+                        let known = calls.insert((session.value().to_owned(), id), None);
+                        known.is_some()
+                    });
+                    if repeats {
                         unit.quarantine("duplicate_copilot_tool_call", None);
-                        continue;
                     }
-                    let Some(call) = Call::from_request(request) else {
+                    let call_id = call_id.filter(|_| !repeats);
+                    let Some((call, whole)) = Call::from_request(request) else {
                         unit.quarantine("invalid_copilot_tool_request", None);
                         continue;
                     };
+                    if !whole {
+                        unit.quarantine("invalid_copilot_tool_request", None);
+                    }
                     containment.tool_name(&mut text(request, "name").map(ToOwned::to_owned));
                     let mut arguments = request
                         .get("arguments")
@@ -240,14 +269,15 @@ pub(crate) fn project(
                             &operands,
                         )?;
                         if let Some(call_id) = call_id {
-                            calls.insert(call_id, Some(call));
+                            calls.insert((session.value().to_owned(), call_id), Some(call));
                         }
                     }
                     unit.retain(projection, &mut observations)?;
                 }
             }
             "tool.execution_start" => {
-                let pending = text(data, "toolCallId").and_then(|id| calls.get_mut(id));
+                let pending = text(data, "toolCallId")
+                    .and_then(|id| calls.get_mut(&(session.value().to_owned(), id)));
                 match pending {
                     Some(Some(call))
                         if call.reported_name.is_none()
@@ -262,8 +292,10 @@ pub(crate) fn project(
                 // second request nor evidence of execution.
             }
             "tool.execution_complete" => {
-                let joined = text(data, "toolCallId")
-                    .and_then(|id| calls.get_mut(id)?.take().map(|call| (id, call)));
+                let joined = text(data, "toolCallId").and_then(|id| {
+                    let call = calls.get_mut(&(session.value().to_owned(), id))?.take();
+                    call.map(|call| (id, call))
+                });
                 match joined {
                     Some((id, call)) => match data["success"].as_bool() {
                         Some(success) => {
@@ -329,14 +361,16 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn from_request(value: &'a Value) -> Option<Self> {
+    /// The call, unless its arguments cannot be read or it states nothing, and
+    /// whether every other field of it can.
+    fn from_request(value: &'a Value) -> Option<(Self, bool)> {
         let mut usable = text(value, "name").map(ToOwned::to_owned);
         Containment::default().tool_name(&mut usable);
         let reported_name = text(value, "name").filter(|_| usable.is_some());
+        let known_type = value
+            .get("type")
+            .is_none_or(|kind| matches!(kind.as_str(), Some("function" | "custom")));
         if reported_name.is_none() && value["arguments"].is_null()
-            || value
-                .get("type")
-                .is_some_and(|kind| !matches!(kind.as_str(), Some("function" | "custom")))
             || !matches!(
                 value["arguments"],
                 Value::Null | Value::Object(_) | Value::String(_)
@@ -344,21 +378,20 @@ impl<'a> Call<'a> {
         {
             return None;
         }
-        let name = match (value.get("mcpServerName"), value.get("mcpToolName")) {
-            (None, None) => usable,
-            (Some(server), Some(tool)) => {
-                let (server, tool) = (server.as_str()?, tool.as_str()?);
-                if server.trim().is_empty() || tool.trim().is_empty() {
-                    return None;
-                }
-                Some(format!("mcp__{server}__{tool}"))
-            }
-            _ => return None,
-        };
-        Some(Self {
+        let mcp = |key| text(value, key).filter(|name: &&str| !name.trim().is_empty());
+        let is_mcp = ["mcpServerName", "mcpToolName"]
+            .iter()
+            .any(|key| value.get(*key).is_some());
+        let mut mcp_name = mcp("mcpServerName")
+            .zip(mcp("mcpToolName"))
+            .map(|(server, tool)| format!("mcp__{server}__{tool}"));
+        Containment::default().optional_tool_name(&mut mcp_name);
+        let whole = known_type && (mcp_name.is_some() || !is_mcp);
+        let call = Self {
             reported_name,
-            name,
-        })
+            name: mcp_name.or(usable),
+        };
+        Some((call, whole))
     }
 
     fn tool(&self) -> Result<ToolObservation, ObservationError> {
@@ -381,7 +414,8 @@ struct Unit<'a> {
     observed_at: &'a ObservedAt,
     session: &'a CorrelationId,
     sequence: u64,
-    id: &'a str,
+    /// `None` when it has none of its own.
+    id: Option<&'a str>,
     timestamp: Option<&'a str>,
     quarantined: &'a mut Vec<QuarantinedUnit>,
 }
@@ -399,8 +433,11 @@ impl Unit<'_> {
             NativeSource::COPILOT_SESSION_EVENTS.source_id(),
             Fidelity::PartialStructured,
         )?
-        .with_source_sequence(self.sequence)
-        .with_native_id(self.id)?;
+        .with_source_sequence(self.sequence);
+        let source = match self.id {
+            Some(id) => source.with_native_id(id)?,
+            None => source.with_identity_source_sequence(self.session.value(), self.sequence)?,
+        };
         let mut builder =
             CanonicalObservationV2::builder(body, stage, self.observed_at.clone(), source)
                 .session_id(self.session.clone())
@@ -461,6 +498,11 @@ impl Unit<'_> {
             let tool = declare(TOOLS, tool);
             let operation = tool.operation();
             let command = operation.and_then(|op| op.commands().first()).cloned();
+            // No tool table lists a call without a name.
+            let stated = arguments.filter(|_| call.name.is_none());
+            let stated = stated.and_then(|arguments| text(arguments, "command"));
+            let replaced = !replaced_arguments(&tool, &["command"]).is_empty();
+            let command = command.or(stated.filter(|_| !replaced).map(ToOwned::to_owned));
             let resource = operation
                 .and_then(|op| {
                     op.read_paths()
@@ -562,16 +604,20 @@ impl Unit<'_> {
         code: &'static str,
         bound: Option<telltale_schema::observation::CanonicalBoundContext>,
     ) {
-        if self
-            .quarantined
-            .last()
-            .is_some_and(|unit| unit.source_sequence == self.sequence)
+        // An event is listed once.
+        if let Some(unit) = self.quarantined.last_mut()
+            && unit.source_sequence == self.sequence
         {
+            if reported_code(unit.code, code) != unit.code {
+                (unit.code, unit.bound) = (code, bound);
+            }
             return;
         }
         self.quarantined.push(QuarantinedUnit {
             session_id: Some(self.session.value().to_owned()),
-            native_id: CorrelationId::source_reported(self.id)
+            native_id: self
+                .id
+                .and_then(|id| CorrelationId::source_reported(id).ok())
                 .map(|id| id.value().to_owned())
                 .unwrap_or_default(),
             source_sequence: self.sequence,

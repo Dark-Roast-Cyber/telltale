@@ -278,12 +278,16 @@ fn session_meta_does_not_supply_canonical_session_identity() {
         .unwrap();
         let source = harness.source(path.clone());
         let projection = harness.try_project(&source).unwrap();
-        assert!(projection.observations.is_empty());
-        let error = projection
-            .contained
-            .expect("session meta must not scope the following record");
-        assert_eq!(error.code(), "replay_unverifiable");
-        assert_eq!(harness.extract(&source).unwrap()[1].session_id, None);
+        assert!(projection.contained.is_none());
+        let [observation] = projection.observations.as_slice() else {
+            panic!("the message is evaluated in a session of its own")
+        };
+        let session = observation.session_id().unwrap().value();
+        assert!(session.starts_with("unusable-session-"));
+        assert_eq!(
+            harness.extract(&source).unwrap()[1].session_id.as_deref(),
+            Some(session)
+        );
     }
 }
 
@@ -370,7 +374,7 @@ fn source_read_failure_is_distinct() {
         )
         .err()
         .expect("schema drift must remain a source error");
-        assert_eq!(error.code(), "source_read");
+        assert_eq!(error.code(), "malformed_source");
         for rendered in [error.to_string(), format!("{error:?}")] {
             assert!(!rendered.contains("schema-drift.jsonl"));
             assert!(!rendered.contains("Synthetic"));

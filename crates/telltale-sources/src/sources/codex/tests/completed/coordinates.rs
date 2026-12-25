@@ -254,7 +254,7 @@ fn completed_self_contained_ordinals_preserve_accounting_coordinates_and_legacy(
 }
 
 #[test]
-fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
+fn a_wrong_ordinal_costs_nothing_but_a_wrong_mode_fails_the_rollout() {
     each(|source| {
         let values = ordinal_records();
         let mut invalid = Vec::new();
@@ -275,11 +275,7 @@ fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
                 }
                 let mut v = values.clone();
                 v[index]["ordinal"] = ordinal;
-                if index == 0 {
-                    invalid.push(v);
-                } else {
-                    contained.push((index, v));
-                }
+                contained.push((index, v));
             }
             let mut v = values.clone();
             v[index].as_object_mut().unwrap().remove("ordinal");
@@ -300,15 +296,31 @@ fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
         let whole = acquire(source, &values).unwrap();
         for (index, bad) in contained {
             let batch = acquire(source, &bad).unwrap();
-            // The record keeps its place; the next one starts from what it says.
             let damaged = damage(&batch);
-            assert_eq!(damaged[0], (index as u64, UNUSABLE_RECORD_ID));
+            // One that no earlier record has says that those between are missing.
+            let stated = bad[index]["ordinal"].as_u64();
+            let stated = stated.filter(|stated| *stated < UNNUMBERED);
+            let taken = stated.filter(|stated| *stated >= index as u64);
+            let lacking = (UNNUMBERED + index as u64, UNUSABLE_RECORD_ID);
+            let first = taken.map_or(lacking, |taken| (taken, MISSING_RECORDS));
+            assert_eq!(damaged[0], first, "{index} {stated:?}");
+            // One without an ordinal stands for the one that is not read.
+            let next = stated.is_some() && index + 1 < bad.len();
+            let next = next.then_some((index as u64 + 1, MISSING_RECORDS));
+            assert_eq!(damaged.get(1), next.as_ref());
             assert!(damaged.len() <= 2);
+            // The record keeps its place, and every other one its identity.
             let places = |batch: &AcquisitionBatch| {
-                let sources = batch.observations.iter().map(|o| o.source());
-                sources.map(|s| s.source_sequence()).collect::<Vec<_>>()
+                let places = batch.observations.iter().map(|o| o.sequence());
+                places.collect::<Vec<_>>()
             };
             assert_eq!(places(&batch), places(&whole));
+            for (known, found) in whole.observations.iter().zip(&batch.observations) {
+                let same = known.observation_id() == found.observation_id();
+                let own = known.sequence() == Some(index as u64);
+                let by_native_id = known.source().native_id().is_some();
+                assert_eq!(same, !own || by_native_id);
+            }
         }
         for mode in [Value::Null, json!("legacy"), json!("Paginated"), json!(42)] {
             let mut v = values.clone();
@@ -321,6 +333,8 @@ fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
             .unwrap()
             .remove("history_mode");
         invalid.push(absent_mode);
+        // The first record names the thread by its session as well, unless that
+        // names none either. Without a certain owner no thread is another one.
         for owner in [
             Value::Null,
             json!(""),
@@ -329,15 +343,16 @@ fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
             json!("x".repeat(4097)),
         ] {
             let mut v = values.clone();
-            v[0]["payload"]["id"] = owner;
-            invalid.push(v);
+            v[0]["payload"]["id"] = owner.clone();
+            v[0]["payload"]["session_id"] = json!("child");
+            let batch = acquire(source, &v).unwrap();
+            assert_eq!(damage(&batch)[0], (0, UNUSABLE_SESSION_ID), "{owner:.9}");
+            assert_eq!(batch.observations.len(), whole.observations.len());
+            if owner.as_str().is_none_or(|owner| owner.trim().is_empty()) && owner != json!(42) {
+                v[0]["payload"]["session_id"] = owner;
+                invalid.push(v);
+            }
         }
-        let mut absent_owner = values.clone();
-        absent_owner[0]["payload"]
-            .as_object_mut()
-            .unwrap()
-            .remove("id");
-        invalid.push(absent_owner);
         for first in [
             json!({"type":"event_msg","ordinal":0,"payload":{"type":"token_count"}}),
             json!({"type":"session_meta","ordinal":0,"payload":null}),
@@ -359,6 +374,103 @@ fn a_wrong_ordinal_fails_only_the_first_record_and_the_mode_it_sets() {
                 acquire(source, &bad).is_err(),
                 "invalid ordinal source must reject atomically"
             );
+        }
+    });
+}
+
+/// A record is known by the ordinal it states, so a line lost before it changes
+/// nothing. One that states none is known by a number that no ordinal can be.
+#[test]
+fn a_rollout_with_a_gap_keeps_its_identities_when_another_line_is_lost() {
+    each(|source| {
+        let message = |text: &str| {
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":text}]}})
+        };
+        let mut values = vec![ordinal_records().remove(0)];
+        values.extend((1..12).map(|index| message(&format!("synthetic {index}"))));
+        for (index, value) in values.iter_mut().enumerate() {
+            value["ordinal"] = json!(index);
+        }
+        let identities = |values: &[Value]| {
+            let batch = acquire(source, values).unwrap();
+            let identity = |o: &CanonicalObservationV2| {
+                (format!("{:?}", o.body()), o.observation_id().to_owned())
+            };
+            let found = batch.observations.iter().map(identity);
+            found.collect::<BTreeMap<_, _>>()
+        };
+        let whole = identities(&values);
+        assert_eq!(whole.len(), 11);
+        for unnumbered in [
+            None,
+            Some(json!(null)),
+            Some(json!(3)),
+            Some(json!(u64::MAX)),
+        ] {
+            let mut damaged = values.clone();
+            if let Some(ordinal) = &unnumbered {
+                damaged[9]["ordinal"] = ordinal.clone();
+            }
+            damaged.remove(5);
+            let before = identities(&damaged);
+            for lost in 1..damaged.len() {
+                let mut after = damaged.clone();
+                after.remove(lost);
+                // Without the record that has it, the ordinal is this one's own.
+                if unnumbered == Some(json!(3)) && lost == 3 {
+                    continue;
+                }
+                let after = identities(&after);
+                assert_eq!(after.len(), before.len() - 1);
+                assert!(after.iter().all(|(text, id)| {
+                    // It should have had the ordinal after the one lost.
+                    let own = unnumbered.is_some() && text.contains("synthetic 9");
+                    before[text] == *id || own && lost == 7
+                }));
+            }
+            let distinct = before.values().collect::<BTreeSet<_>>();
+            assert_eq!(distinct.len(), before.len());
+            // Every record that states its own ordinal is known as in the whole.
+            let known = before.iter().filter(|(text, id)| whole[*text] == **id);
+            assert_eq!(known.count(), 10 - usize::from(unnumbered.is_some()));
+        }
+    });
+}
+
+/// Damage to the type of a record costs no call. A record that holds none is
+/// passed over like one of an unknown type, as before.
+#[test]
+fn only_a_record_with_a_call_is_read_without_its_type() {
+    each(|source| {
+        let item = |item: Value| {
+            json!({"type":"event_msg","payload":{"type":"item_completed",
+                "thread_id":"child","turn_id":"turn-a","item":item}})
+        };
+        let command = json!({"type":"CommandExecution","id":"i","command":["bash","-lc","pwd"],
+            "cwd":"/synthetic","status":"completed","aggregated_output":"","exit_code":0});
+        let plan = json!({"type":"Plan","id":"i","text":"synthetic"});
+        for (holds_a_call, record) in [(true, item(command)), (false, item(plan))] {
+            for bad in [Value::Null, json!(""), json!(5), json!({})] {
+                for wrapper in [false, true] {
+                    let mut record = record.clone();
+                    if wrapper {
+                        record["type"] = bad.clone();
+                    } else {
+                        record["payload"]["type"] = bad.clone();
+                    }
+                    let batch = acquire(source, &[meta(), record]).unwrap();
+                    assert_eq!(batch.observations.is_empty(), !holds_a_call && !wrapper);
+                    let codes = batch.quarantined.iter().map(|unit| unit.code);
+                    let codes = codes.collect::<Vec<_>>();
+                    let code = if holds_a_call || wrapper {
+                        UNUSABLE_CONTENT
+                    } else {
+                        "unknown_discriminator"
+                    };
+                    assert_eq!(codes, [code]);
+                }
+            }
         }
     });
 }

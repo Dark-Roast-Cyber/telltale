@@ -178,7 +178,7 @@ fn scan_dry_run_reports_selected_source_coverage_without_private_details() {
     let failures = processing["failures"].as_array().unwrap();
     assert_eq!(failures.len(), 1);
     assert!(failures.iter().any(|f| f["stage"] == "Acquisition"
-        && f["acquisition_code"] == "source_read"
+        && f["acquisition_code"] == "malformed_source"
         && f["source_count"] == 1));
     let quarantined = processing["quarantined_units"].as_array().unwrap();
     assert_eq!(quarantined.len(), 1);

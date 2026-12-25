@@ -1414,7 +1414,8 @@ out: a tool argument or result over a bound of that client's source read is
 replaced before redaction. A tool argument string over 4 KiB is kept whole,
 up to 64 KiB for the call, where the client's tool table declares it as
 authored text: shell commands, patches, written and replaced file text,
-notebook and script source, and prompts and messages to other agents. Any
+notebook and script source, and prompts and messages to other agents. So are the
+words of a completed Codex command. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced. Where a call's values fit on their own but not together, other

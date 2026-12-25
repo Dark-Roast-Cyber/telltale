@@ -616,6 +616,7 @@ fn run_scan_with_recorder(
     let mut source_fingerprints = ScanSourceFingerprints::default();
     let mut detection_matches = BTreeMap::new();
     let mut unevaluated_units = BTreeMap::new();
+    let mut unread_records = BTreeMap::new();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -668,7 +669,32 @@ fn run_scan_with_recorder(
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
         let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
+        let failure = result.failure.as_ref();
+        let unread = failure
+            .filter(|failure| fails_by_content(failure))
+            .map(|_| {
+                let since = result.progress.stream();
+                let since = since
+                    .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream));
+                telltale_sources::acquisition::stored_records(source, since)
+            });
+        if failure.is_none() && result.unsupported_format.is_none() && !config.backfill {
+            state.clear_source_failures(source);
+        }
         for mut event in result.events {
+            if let Some(unread) = unread
+                && event.event_type == "scanner_error"
+            {
+                if let Some(unread) = unread {
+                    event.evidence.push(telltale_schema::event::Evidence {
+                        field: crate::state::UNREAD_FIELD.to_owned(),
+                        redacted_value: unread.to_string(),
+                        hash: None,
+                        rule_id: None,
+                    });
+                }
+                unread_records.insert(event.event_id.clone(), unread.unwrap_or_default());
+            }
             if let Some(unevaluated) = &unevaluated
                 && unevaluated.describe(&mut event)
             {
@@ -783,6 +809,7 @@ fn run_scan_with_recorder(
         routine_rules: routine_evidence_rule_ids(&rule_set),
         matches: detection_matches,
         unevaluated: unevaluated_units,
+        unread: unread_records,
     };
     let selected = select_source_events(
         &mut state,
@@ -1300,6 +1327,38 @@ struct EvidenceIdentity {
     matches: BTreeMap<String, DetectionMatches>,
     /// The units behind each quarantine event that had no evaluation work left.
     unevaluated: BTreeMap<String, Unevaluated>,
+    /// What the source of each failure event holds.
+    unread: BTreeMap<String, u64>,
+}
+
+/// Whether what a source holds is why it failed. Another failure, such as of a store
+/// that is locked or a file that may not be read, can come and go all day beside a
+/// running harness: it is told once.
+fn fails_by_content(failure: &telltale_core::canonical_runtime::SourceFailure) -> bool {
+    use telltale_core::canonical_runtime::FailureStage;
+    use telltale_sources::acquisition::{AcquisitionError as Error, BoundedReadError};
+    match failure.acquisition {
+        Some(error) => matches!(
+            error,
+            Error::UnsupportedSourceSchema
+                | Error::BoundedSourceRead(
+                    BoundedReadError::LimitExceeded | BoundedReadError::MalformedSource
+                )
+                | Error::InvalidAttestation
+                | Error::ConflictingSessionOwnership
+                | Error::InvalidContribution
+                | Error::ContributionCapacity
+                | Error::AttestationCapacity
+                | Error::AccountingOverflow
+                | Error::CanonicalMapping { .. }
+                | Error::CanonicalValidation { .. }
+                | Error::CanonicalBoundValidation { .. }
+        ),
+        None => matches!(
+            failure.stage,
+            FailureStage::Evaluation | FailureStage::Projection
+        ),
+    }
 }
 
 /// Select in emission order, recording fingerprints only in the in-memory state.
@@ -1339,9 +1398,15 @@ fn select_source_events(
         let matches = evidence.matches.get(&detection.event_id);
         let should_emit = backfill || {
             let source_fingerprint = source_fingerprints.get(&source);
-            match evidence.unevaluated.get(&detection.event_id) {
-                Some(units) => state.should_emit_unevaluated(source_fingerprint, &detection, units),
-                None => state.should_emit_detection(
+            let id = &detection.event_id;
+            match (evidence.unevaluated.get(id), evidence.unread.get(id)) {
+                (_, Some(unread)) => {
+                    state.should_emit_failure(&source, &source_fingerprint, &detection, *unread)
+                }
+                (Some(units), None) => {
+                    state.should_emit_unevaluated(source_fingerprint, &detection, units)
+                }
+                (None, None) => state.should_emit_detection(
                     source_fingerprint,
                     &detection,
                     &evidence.routine_rules,
@@ -2001,8 +2066,9 @@ fn source_processing_accounting(
         let unread = result
             .quarantined
             .iter()
-            .filter(|(_, unit)| unit.is_unread());
-        accounting.mostly_unread |= unread.count() as u64 > records / 2;
+            .map(|(_, unit)| unit)
+            .filter(|unit| unit.is_unread());
+        accounting.mostly_unread |= canonical::record_count(unread) > records / 2;
     }
 
     Ok(accounting)

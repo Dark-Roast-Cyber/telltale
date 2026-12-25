@@ -29,6 +29,8 @@ pub(crate) struct Bounds {
     /// Messages past the bounds of that timestamp that a read names, and rows
     /// without a time.
     pub(crate) named: usize,
+    /// Rows without a time that a scan evaluates, the ones stored last.
+    pub(crate) untimed: usize,
     /// Sessions one window holds.
     pub(crate) sessions: usize,
 }
@@ -43,6 +45,7 @@ pub(crate) const PRODUCTION: Bounds = Bounds {
     recent_rows: 100_000,
     group_rows: OPENCODE_SQLITE_RESUME_PART_LIMIT as usize,
     named: 10_000,
+    untimed: 1_000,
     sessions: MAX_ATTESTED_SESSIONS,
 };
 

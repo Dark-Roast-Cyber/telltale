@@ -28,10 +28,13 @@ use super::native::{
     SQLITE_CELL_BYTES, SQLITE_ENVELOPE_BYTES, SqliteAdmission, part_read_error, source_time_field,
     sqlite_table_exists, stream_sqlite_rows,
 };
-use super::session_part::{self, EffectiveKeys, Late, LateMessage, PartOutline, PartReader};
+use super::session_part::{
+    self, EffectiveKeys, Late, LateMessage, PartOutline, PartReader, UNPLACED,
+};
 use crate::acquisition::containment::{
-    INVALID_TOOL_INPUT, SESSION_MARKER_PREFIX, UNBOUNDED_VALUE, UNUSABLE_RECORD_ID,
-    UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, is_session_id, stated_session,
+    INVALID_TOOL_INPUT, SESSION_MARKER_PREFIX, UNBOUNDED_VALUE, UNUSABLE_CONTENT,
+    UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, add_code, has_block,
+    is_session_id, is_type, stated_session,
 };
 use crate::acquisition::{
     Containment, INVALID_NATIVE_ROW, NOT_SAMPLED, QuarantinedUnit, SessionMetadata, SourceRead,
@@ -399,6 +402,8 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     /// where a message with a newer part counts by that part.
     /// Evaluation reorders admitted rows by source session and `seq`.
     pub(crate) records: Vec<OpenCodeSessionMessageRecord>,
+    /// See [`untimed_records`]. They have no place in that order.
+    pub(crate) untimed: Vec<OpenCodeSessionMessageRecord>,
     /// More rows matched than the row limit selected.
     pub(crate) truncated: bool,
     /// When truncated, the first unselected row's `time_updated`.
@@ -448,7 +453,8 @@ pub(crate) struct Notice {
     pub(crate) message: String,
     /// The message's session, or the one a part names when there is none.
     pub(crate) session: Option<String>,
-    /// The message's position, or how many messages the notice stands for (see
+    /// The message's position, the part's where the message is not in the store, or
+    /// how many units the notice stands for (see
     /// [`stands_for`](crate::acquisition::QuarantinedUnit::stands_for)).
     pub(crate) seq: u64,
     /// Its quarantine code.
@@ -499,6 +505,9 @@ pub(crate) struct OpenCodeSessionMessageRecord {
     /// The message states an agent or model that cannot be one: that value is
     /// left out.
     pub(crate) unusable_metadata: bool,
+    /// The message holds a field of a shape OpenCode does not write beside what
+    /// it says: that field is left out.
+    pub(crate) unusable_content: bool,
     /// The first of the row's own columns that cannot be used, by its code.
     pub(crate) unusable: Option<&'static str>,
     /// What names a damaged row, see [`place`].
@@ -625,6 +634,7 @@ pub(crate) struct OpenCodeAssistantTool {
     pub(crate) completed: Option<String>,
     /// Settlement the `shell` tool reported in its completed metadata.
     pub(crate) shell_settlement: Option<Box<OpenCodeShellSettlement>>,
+    /// It has no state, or one without a status.
     pub(crate) malformed: bool,
     /// The input has a type its status does not allow; the rest is as expected.
     pub(crate) invalid_input: bool,
@@ -688,6 +698,11 @@ impl OpenCodeAssistantTool {
             None
         }
     }
+
+    /// Whether the entry holds a request that can be evaluated by itself.
+    pub(crate) fn has_request(&self) -> bool {
+        matches!(self.input, Some(Value::Object(_) | Value::String(_)))
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -726,7 +741,10 @@ pub(crate) struct OpenCodeShell {
     pub(crate) output: Option<String>,
     pub(crate) created: Option<String>,
     pub(crate) completed: Option<String>,
+    /// It states no command, so nothing of it can be evaluated.
     pub(crate) malformed: bool,
+    /// One of its other fields cannot be read, and is left out.
+    pub(crate) unusable_content: bool,
 }
 
 /// One source-reported tool call within a native unit, for accounting only.
@@ -857,6 +875,14 @@ impl OpenCodeShell {
                 | OpenCodeShellStatus::Killed
         )
     }
+
+    /// Whether anything is known of how it ended.
+    pub(crate) fn has_outcome(&self) -> bool {
+        self.is_terminal()
+            && (self.status != OpenCodeShellStatus::Exited
+                || self.exit.is_some()
+                || self.output.is_some())
+    }
 }
 
 pub(super) fn extract_session_messages(
@@ -912,9 +938,11 @@ pub(super) fn extract_session_messages(
     } else {
         Vec::new()
     };
-    if !read.continues {
-        untimed_rows(conn, from.is_none_or(|from| from == i64::MIN), &mut notices)?;
-    }
+    let untimed = if read.continues {
+        Vec::new()
+    } else {
+        untimed_rows(conn, from.is_none_or(|from| from == i64::MIN), &mut notices)?
+    };
     let (records, truncated, next_time_updated) = match from {
         Some(min_time_updated) => extract_incremental_messages(
             conn,
@@ -941,6 +969,9 @@ pub(super) fn extract_session_messages(
     if unknown_format && records.iter().all(is_damaged) {
         return Err(invalid_message());
     }
+    let read_bytes = window_read_bytes(options.message_window_bytes);
+    let untimed = untimed_records(conn, parts, &untimed, read_bytes, &records, &mut notices)?;
+    let all = || records.iter().chain(&untimed);
     Ok(OpenCodeSessionMessageExtraction {
         truncated,
         next_time_updated,
@@ -949,8 +980,9 @@ pub(super) fn extract_session_messages(
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
         unknown_format,
-        equal_sessions: equal_sessions(conn, &records)?,
+        equal_sessions: equal_sessions(conn, all())?,
         records,
+        untimed,
     })
 }
 
@@ -959,9 +991,9 @@ pub(super) fn extract_session_messages(
 /// is one, and up to two others, which decide whether the stored one is
 /// ambiguous. A session stored under the id it is reported by needs no lookup,
 /// so a store of ordinary ids pays nothing.
-fn equal_sessions(
+fn equal_sessions<'a>(
     conn: &Connection,
-    records: &[OpenCodeSessionMessageRecord],
+    records: impl Iterator<Item = &'a OpenCodeSessionMessageRecord>,
 ) -> Result<BTreeSet<String>, SourceReadError> {
     let reported = |stored: &str| {
         CorrelationId::source_reported(stored)
@@ -969,7 +1001,6 @@ fn equal_sessions(
             .map(|id| id.value().to_owned())
     };
     let mut others = records
-        .iter()
         .map(|record| record.session_id.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1073,15 +1104,15 @@ fn untimed_format(conn: &Connection) -> Result<bool, SourceReadError> {
     )?)
 }
 
-/// Rows whose `time_updated` is no integer. They have no place in the order,
-/// so no read selects them and no position passes or waits for them. Finding
+/// Rows whose `time_updated` is no integer, the ones stored last first. They have
+/// no place in the order, so no position passes or waits for them. Finding
 /// one takes a look at every row: a read that starts at the earliest message
 /// does that, a routine one looks at the rows stored last.
 fn untimed_rows(
     conn: &Connection,
     all: bool,
     notices: &mut Vec<Notice>,
-) -> Result<(), SourceReadError> {
+) -> Result<Vec<i64>, SourceReadError> {
     let bounds = bounds();
     // As a condition of its own, or SQLite walks the whole table to test it.
     let recent = if all {
@@ -1095,6 +1126,7 @@ fn untimed_rows(
         )
     };
     let mut found = 0u64;
+    let mut rowids = Vec::new();
     let named = conn
         .prepare(&format!(
             "select rowid, {}, count(*) over () from session_message \
@@ -1104,12 +1136,10 @@ fn untimed_rows(
         ))?
         .query_map([bounds.named as i64], |row| {
             found = row.get::<_, i64>(2)?.unsigned_abs();
+            let rowid = row.get::<_, i64>(0)?;
+            rowids.push(rowid);
             Ok(Notice {
-                message: place(
-                    &format!("row-{}", row.get::<_, i64>(0)?),
-                    "",
-                    &row.get::<_, String>(1)?,
-                ),
+                message: place(&format!("row-{rowid}"), "", &row.get::<_, String>(1)?),
                 session: None,
                 seq: 0,
                 code: UNTIMED_NATIVE_ROW,
@@ -1130,7 +1160,56 @@ fn untimed_rows(
         );
     }
     notices.extend(named);
-    Ok(())
+    Ok(rowids)
+}
+
+/// What the rows of [`untimed_rows`] say, as far as they fit the bounds of a
+/// window. Every scan that finds them reads them again, as it does the messages
+/// of its overlap. One that `records` holds, by the time of a part, is left out.
+fn untimed_records(
+    conn: &Connection,
+    parts: bool,
+    rowids: &[i64],
+    read_bytes: usize,
+    records: &[OpenCodeSessionMessageRecord],
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<OpenCodeSessionMessageRecord>, SourceReadError> {
+    let mut untimed = Vec::new();
+    if rowids.is_empty() {
+        return Ok(untimed);
+    }
+    let bounds = bounds();
+    let known = records
+        .iter()
+        .map(|record| record.source_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut left = read_bytes.min(bounds.sample_bytes);
+    let mut reader = MessageReader::new(conn, parts)?;
+    let mut admission = SqliteAdmission::default();
+    for &rowid in rowids.iter().take(bounds.untimed) {
+        if reader.stored_bytes(rowid)? > left {
+            break;
+        }
+        let record = reader.read((i64::MIN, rowid), &mut admission, |weight| {
+            let whole = weight.row.saturating_add(weight.parts);
+            if weight.entries_fit && whole <= left {
+                left -= whole;
+                Room::Whole
+            } else {
+                left -= weight.row.min(left);
+                Room::WithoutParts
+            }
+        })?;
+        untimed.extend(record.filter(|record| !known.contains(record.source_id.as_str())));
+    }
+    for unusable in reader.unusable {
+        let same =
+            |known: &Notice| (&known.message, known.code) == (&unusable.message, unusable.code);
+        if !notices.iter().any(same) {
+            notices.push(unusable);
+        }
+    }
+    Ok(untimed)
 }
 
 /// Selected rows in update order, whether the row limit cut the selection,
@@ -1423,12 +1502,19 @@ fn decode_row(
     });
     let has_session = matches!(session, Some((_, true)));
     let seq = row["seq"].as_i64().and_then(|seq| u64::try_from(seq).ok());
-    // OpenCode strips `id` and `type` before storing `data`; a copy there would
-    // make the required identity or variant ambiguous.
-    let data = row["data"]
+    let mut data = row["data"]
         .as_str()
-        .and_then(|data| serde_json::from_str::<Map<String, Value>>(data).ok())
-        .filter(|data| !data.contains_key("id") && !data.contains_key("type"));
+        .and_then(|data| serde_json::from_str::<Map<String, Value>>(data).ok());
+    // OpenCode strips `id` and `type` before storing `data`. The columns say what
+    // the row is, whatever a copy there does.
+    let copied = data.as_mut().is_some_and(|data| {
+        ["id", "type"]
+            .into_iter()
+            .fold(false, |found, key| data.remove(key).is_some() | found)
+    });
+    let kind = row["type"].as_str().filter(|kind| !kind.trim().is_empty());
+    // A call is one, whatever the row says it is.
+    let told = kind.or_else(|| data.as_ref().and_then(call_kind));
     let occurrence_time = data
         .as_ref()
         .and_then(|data| data.get("time"))
@@ -1463,6 +1549,7 @@ fn decode_row(
     } else {
         seq.is_none().then_some(UNUSABLE_SEQUENCE)
     };
+    let unusable = (told != kind).then_some(INVALID_NATIVE_ROW).or(unusable);
     let mut record = OpenCodeSessionMessageRecord {
         source_id,
         session_id,
@@ -1471,6 +1558,7 @@ fn decode_row(
         newest: 0,
         attestation: SessionMetadata::default(),
         unusable_metadata: false,
+        unusable_content: copied,
         unusable,
         place: None,
         occurrence_time,
@@ -1478,8 +1566,7 @@ fn decode_row(
         beside: Vec::new(),
         split: !parts.is_empty(),
     };
-    let kind = row["type"].as_str();
-    let (Some(kind), Some(data)) = (kind, data) else {
+    let (Some(kind), Some(data)) = (told, data) else {
         let bytes = row["__telltale_data_bytes"].as_u64();
         let oversized = bytes.is_some_and(|bytes| bytes > SQLITE_CELL_BYTES as u64);
         let record_kind = match kind {
@@ -1519,7 +1606,11 @@ fn decode_row(
         "assistant" => OpenCodeSessionMessageBody::Assistant {
             content: assistant_content(&data, parts.take().unwrap_or_default()),
         },
-        "shell" => OpenCodeSessionMessageBody::Shell(decode_shell(&data)),
+        "shell" => {
+            let shell = decode_shell(&data);
+            record.unusable_content |= shell.unusable_content;
+            OpenCodeSessionMessageBody::Shell(shell)
+        }
         "agent-switched" | "model-switched" | "location-switched" => {
             OpenCodeSessionMessageBody::Auxiliary(RecordKind::SessionMeta)
         }
@@ -1530,6 +1621,15 @@ fn decode_row(
     };
     record.beside = misplaced(parts.unwrap_or_default());
     record
+}
+
+/// What a row without a type is, if it holds a call.
+fn call_kind(data: &Map<String, Value>) -> Option<&'static str> {
+    match (data.get("content"), data.get("command")) {
+        (content @ Some(_), _) if has_block(content, "tool") => Some("assistant"),
+        (None, Some(Value::String(_))) => Some("shell"),
+        _ => None,
+    }
 }
 
 /// Whether an observation can carry the id, whatever its length.
@@ -1563,7 +1663,7 @@ fn assistant_content(
     };
     let first = parts
         .iter()
-        .filter(|entry| entry.child != u32::MAX)
+        .filter(|entry| entry.child < UNPLACED)
         .map(|entry| entry.child + 1)
         .max()
         .unwrap_or(0);
@@ -1645,9 +1745,17 @@ fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEnt
                     _ => None,
                 });
             if let Some((place, further, known)) = same {
+                let mut contained = tool.contained;
                 if further {
                     *known = text;
+                    if let OpenCodeAssistantContent::Tool(first) = &merged[place].content {
+                        contained = first.contained;
+                    }
                     merged[place].content = entry.content;
+                }
+                // What is wrong with either is said of the one that is kept.
+                if let OpenCodeAssistantContent::Tool(kept) = &mut merged[place].content {
+                    contained.inspect(|code| add_code(&mut kept.contained, code));
                 }
                 continue;
             }
@@ -1681,22 +1789,30 @@ pub(super) fn decode_content(entry: &Value) -> OpenCodeAssistantContent {
         ),
         Some("reasoning") => OpenCodeAssistantContent::Reasoning,
         Some("tool") => OpenCodeAssistantContent::Tool(decode_tool(entry)),
+        // A call is one, whatever the entry says it is.
+        _ if !is_type(entry.get("type")) && entry["state"]["input"].is_object() => {
+            let mut tool = decode_tool(entry);
+            add_code(&mut tool.contained, UNUSABLE_CONTENT);
+            OpenCodeAssistantContent::Tool(tool)
+        }
         _ => OpenCodeAssistantContent::Unsupported,
     }
 }
 
+/// Decodes a call. A field beside its name and input that cannot be read is left
+/// out, and costs it nothing else.
 fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
-    let mut malformed = false;
+    let mut unusable = false;
     let executed = match entry.get("executed") {
         None => None,
         Some(Value::Bool(executed)) => Some(*executed),
         Some(_) => {
-            malformed = true;
+            unusable = true;
             None
         }
     };
     let state = entry.get("state").and_then(Value::as_object);
-    malformed |= state.is_none();
+    let mut malformed = state.is_none();
     let status = match state.and_then(|state| state.get("status")) {
         Some(Value::String(status)) => match status.as_str() {
             "streaming" => OpenCodeToolStatus::Streaming,
@@ -1730,7 +1846,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
                 Some(completed_result(content, &mut facts))
             }
             _ => {
-                malformed = true;
+                unusable = true;
                 None
             }
         },
@@ -1746,7 +1862,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
                 })
             }
             _ => {
-                malformed = true;
+                unusable = true;
                 None
             }
         },
@@ -1760,7 +1876,10 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
     containment.names(&mut input);
     containment.names(&mut result);
     let time = entry.get("time");
-    malformed |= time.is_some_and(|time| !time.is_object());
+    unusable |= time.is_some_and(|time| !time.is_object());
+    if unusable {
+        containment.unusable_content();
+    }
     let time_field = |key: &str| time.and_then(|time| source_time_field(time.get(key), key));
     let shell_settlement = match (status, name.as_deref()) {
         (OpenCodeToolStatus::Completed, Some(SHELL_TOOL_NAME)) => {
@@ -1876,16 +1995,17 @@ fn shell_settlement(metadata: &Value) -> Option<Box<OpenCodeShellSettlement>> {
     })
 }
 
+/// Decodes a command the user ran. A field beside the command that cannot be read
+/// is left out.
 fn decode_shell(data: &Map<String, Value>) -> OpenCodeShell {
-    let mut malformed = false;
+    let mut unusable = false;
     let status = match data.get("status").and_then(Value::as_str) {
         Some("running") => OpenCodeShellStatus::Running,
         Some("exited") => OpenCodeShellStatus::Exited,
         Some("timeout") => OpenCodeShellStatus::Timeout,
         Some("killed") => OpenCodeShellStatus::Killed,
-        Some(_) => OpenCodeShellStatus::Unsupported,
-        None => {
-            malformed = true;
+        _ => {
+            unusable = true;
             OpenCodeShellStatus::Unsupported
         }
     };
@@ -1893,12 +2013,11 @@ fn decode_shell(data: &Map<String, Value>) -> OpenCodeShell {
         .get("command")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    malformed |= command.is_none();
     let exit = match data.get("exit") {
         None => None,
         Some(exit) => {
             let code = exit.as_i64();
-            malformed |= code.is_none();
+            unusable |= code.is_none();
             code
         }
     };
@@ -1909,23 +2028,29 @@ fn decode_shell(data: &Map<String, Value>) -> OpenCodeShell {
                 .get("output")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            malformed |= text.is_none();
+            unusable |= text.is_none();
             text
         }
     };
     let time = data.get("time");
-    malformed |= time.is_some_and(|time| !time.is_object());
+    unusable |= time.is_some_and(|time| !time.is_object());
+    let shell_id = non_empty_string(data.get("shellID")).filter(|id| is_identifier(id));
+    unusable |= shell_id.is_none() && data.contains_key("shellID");
     let time_field = |key: &str| time.and_then(|time| source_time_field(time.get(key), key));
-    OpenCodeShell {
-        shell_id: non_empty_string(data.get("shellID")),
+    let mut shell = OpenCodeShell {
+        shell_id,
+        malformed: command.is_none(),
         command,
         status,
         exit,
         output,
         created: time_field("created"),
         completed: time_field("completed"),
-        malformed,
-    }
+        unusable_content: unusable,
+    };
+    // One that exited did so with a code or an output.
+    shell.unusable_content |= shell.is_terminal() && !shell.has_outcome();
+    shell
 }
 
 /// One window of a session's rows for a transcript read.
@@ -1958,9 +2083,9 @@ pub(crate) enum SessionTranscript {
 /// session's part of it shows their types without reading a row. Without that
 /// index, for a session `budget` does not cover to its end, and on a read
 /// error, nothing is proved, and the scan goes on without it.
-pub(super) fn ordered_sessions(
+pub(super) fn ordered_sessions<'a>(
     conn: &Connection,
-    records: &[OpenCodeSessionMessageRecord],
+    records: impl Iterator<Item = &'a OpenCodeSessionMessageRecord>,
     budget: &TranscriptOrderBudget,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut ordered = BTreeSet::new();
@@ -1981,7 +2106,6 @@ pub(super) fn ordered_sessions(
     // With another collation, SQLite would walk the table to find each id.
     let by_bytes = compares_bytes(conn, "session_v2").unwrap_or(false);
     let sessions = records
-        .iter()
         .filter_map(OpenCodeSessionMessageRecord::stated_session)
         .filter(|session| is_reported_as_stored(session))
         .collect::<BTreeSet<_>>();

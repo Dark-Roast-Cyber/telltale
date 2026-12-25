@@ -166,7 +166,7 @@ fn an_unrepresentable_tool_name_is_left_out_of_its_call() {
 }
 
 /// A tool input or state of a type OpenCode does not write is one call's own
-/// fault: the call is left out and the rest is read.
+/// fault and the rest is read. A request that is a text is evaluated as one.
 #[test]
 fn a_tool_input_of_a_wrong_type_is_quarantined() {
     for input in [json!("text"), json!(5), json!([1]), Value::Null] {
@@ -182,7 +182,8 @@ fn a_tool_input_of_a_wrong_type_is_quarantined() {
         };
         assert_eq!(unit.native_id, "msg_bad");
         assert_eq!(unit.code, "invalid_tool_input");
-        assert_eq!(batch.observations.len(), 1);
+        let requests = usize::from(state["input"].is_string());
+        assert_eq!(batch.observations.len(), 1 + requests);
 
         state["status"] = json!(5);
         let entry = tool_entry("call_bad", None, state, created);
@@ -194,7 +195,7 @@ fn a_tool_input_of_a_wrong_type_is_quarantined() {
             ["invalid_tool_input", "unusable_content"]
         );
         assert!(batch.quarantined.iter().all(|unit| unit.is_damage()));
-        assert_eq!(batch.observations.len(), 1);
+        assert_eq!(batch.observations.len(), 1 + 2 * requests);
     }
 }
 

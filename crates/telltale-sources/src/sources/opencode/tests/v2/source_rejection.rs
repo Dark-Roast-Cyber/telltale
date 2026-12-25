@@ -41,28 +41,6 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             "invalid_tool_state",
         ),
         (
-            "executed",
-            assistant(
-                json!([{"type": "tool", "id": "call", "name": "bash", "executed": "yes",
-            "state": {"status": "running", "input": {"command": secret}, "metadata": {}}, "time": {"created": T0}}]),
-                T0,
-            ),
-            "invalid_tool_state",
-        ),
-        (
-            "empty_result",
-            assistant(
-                json!([tool_entry(
-                    "call",
-                    None,
-                    json!({"status": "completed", "input": {}, "content": []}),
-                    json!({"created": T0})
-                )]),
-                T0,
-            ),
-            "invalid_tool_state",
-        ),
-        (
             "content_type",
             json!({"type": "assistant", "content": secret, "time": {"created": T0}}),
             "invalid_assistant_content",
@@ -100,14 +78,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             "array data",
             "insert into session_message values ('m','ses_synthetic','user',1,1,1,'[\"synthetic-secret-marker\"]')",
         ),
-        (
-            "id in data",
-            "insert into session_message values ('m','ses_synthetic','user',1,1,1,'{\"id\":\"other\",\"text\":\"synthetic-secret-marker\"}')",
-        ),
-        (
-            "type in data",
-            "insert into session_message values ('m','ses_synthetic','user',1,1,1,'{\"type\":\"user\",\"text\":\"synthetic-secret-marker\"}')",
-        ),
+        // None of the store's last rows has a time.
         (
             "text time",
             "insert into session_message values ('m','ses_synthetic','user',1,1,'late','{\"text\":\"synthetic-secret-marker\"}')",
@@ -121,21 +92,21 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
         store.session("ses_synthetic");
         store.connection.execute(statement, []).unwrap();
         let error = store.acquire_default_error();
-        assert_eq!(error, AcquisitionError::SourceRead, "{name}");
+        assert_eq!(error.code(), "malformed_source", "{name}");
         assert!(!format!("{error} {error:?}").contains(secret), "{name}");
     }
 
     // Without a usable id, session or position a message is still evaluated.
     for (values, code) in [
-        ("'','ses_synthetic','user',1", "unusable_record_id"),
-        ("'m',null,'user',1", "unusable_session_id"),
-        ("'m','ses_synthetic','user','one'", "unusable_sequence"),
-        ("'m','ses_synthetic','user',-1", "unusable_sequence"),
+        ("'','ses_synthetic','user',1,1,1", "unusable_record_id"),
+        ("'m',null,'user',1,1,1", "unusable_session_id"),
+        ("'m','ses_synthetic','user','one',1,1", "unusable_sequence"),
+        ("'m','ses_synthetic','user',-1,1,1", "unusable_sequence"),
     ] {
         let store = Store::new(&V2_SCHEMA.replace("NOT NULL", ""));
         store.session("ses_synthetic");
         let statement =
-            format!("insert into session_message values ({values},1,1,'{{\"text\":\"t\"}}')");
+            format!("insert into session_message values ({values},'{{\"text\":\"t\"}}')");
         store.connection.execute(&statement, []).unwrap();
         let batch = store.acquire_default();
         assert_eq!(batch.observations.len(), 1, "{values}");

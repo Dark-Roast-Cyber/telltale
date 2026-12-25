@@ -312,8 +312,9 @@ fn record_gaps_reach_production_detection_once_with_privacy_and_atomic_failure()
     let offset = fs::metadata(&log).unwrap().len() as usize;
     for source in &sources {
         let mut broken = transcript(true);
-        // Late session metadata that cannot be read could name another owner.
-        broken.push(json!({"type":"session_meta","payload":{"id":"","private":PRIVATE}}));
+        // Late session metadata that names two sessions fails the whole source.
+        broken.push(json!({"type":"session_meta","session_id":"one",
+            "payload":{"id":"two","private":PRIVATE}}));
         write(source, &broken);
     }
     let failed = cli();

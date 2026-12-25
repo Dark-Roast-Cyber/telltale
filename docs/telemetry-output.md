@@ -251,8 +251,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
-  and is not the one stored in that form), `missing_session_id` (the record
-  states no session, so no event can report it), `invalid_tool_request` (a call
+  and is not the one stored in that form), `missing_session_id` (neither the
+  record nor another one of its source states a session, so no event can report
+  it), `invalid_tool_request` (a call
   with neither a name nor arguments; the record's other calls are evaluated),
   `unreadable_record` (a line that is no JSON object, or a record of a shape its
   harness does not write, of which nothing could be evaluated) or
@@ -270,9 +271,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   (the call and its result are not linked), `unusable_tool_name`,
   `colliding_names` (names in the arguments or result that are one once
   Unicode-normalized; that name then holds a list of every value),
-  `unusable_record_id` (it is no identifier, out of order, or an earlier record
-  has it too), or `unusable_session_metadata` (an agent, model or
-  provider). These records, and those listed as `missing_session_id`,
+  `unusable_record_id` (it is no identifier, or an earlier record has it too),
+  `missing_records` (a Codex rollout numbers its records, the number of this one
+  is not the next, and the records without a number before it do not stand for
+  those between: lines were deleted or moved. The same goes for a subagent's
+  rollout that ends within the history copied from its parent), or
+  `unusable_session_metadata` (an agent, model or provider). These records, and those listed as `missing_session_id`,
   `invalid_tool_request`, `invalid_tool_input` (an OpenCode call whose input is
   no object) or `unreadable_record`, also cause the warning
   `damaged_records_observed`. Two more kinds of record are evaluated in the same
@@ -291,7 +295,7 @@ otherwise ambiguous zero-detection result without exposing session content:
   [its own](opencode-live-ingestion.md#damaged-rows). An entry with the code
   `older_messages_not_sampled`, `timestamp_messages_not_named`,
   `orphaned_native_parts_not_named` or `untimed_native_rows_not_named` stands for
-  as many messages as its `source_sequence` says. The count adds all of them,
+  as many messages, or parts, as its `source_sequence` says. The count adds all of them,
   and these entries come first in the list. These are coordinates only, never
   content. Quarantine makes `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
@@ -321,7 +325,17 @@ otherwise ambiguous zero-detection result without exposing session content:
   several windows can emit both. For damaged records, those that cause
   `damaged_records_observed`, the latter has one `damage` evidence for each
   `code` among them and `damaged_units` with their number. It is reported again
-  when a source has a further kind of damage, not when it has more of one. When units were not evaluated for capacity,
+  when a source has a further kind of damage, when a further session has a damaged
+  record, or when their number over all scans reaches the next power of two. Above
+  64 that number is an estimate, and of very many sessions only the first 256 are
+  told apart. A source that fails as a whole emits a `scanner_error` with another
+  `error`, such as `canonical_acquisition_failed`. Its `unread_records` evidence
+  is the number of lines or rows that the source holds: of an OpenCode store those
+  written after its cursor, and at most 65,536 of one table. It is reported again
+  when the source was read in between and when that number has reached the next
+  power of two. A failure that says nothing about the content, such as of a locked
+  store or a file that may not be read (`acquisition_code` `source_read`), has no
+  `unread_records` and is reported once. When units were not evaluated for capacity,
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that

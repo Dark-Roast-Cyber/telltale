@@ -2,7 +2,7 @@
 //! whole sources before. Every payload is synthetic.
 
 use super::each;
-use crate::acquisition::containment::{UNREADABLE_RECORD, damage};
+use crate::acquisition::containment::{MISSING_RECORDS, UNREADABLE_RECORD, damage};
 use crate::acquisition::{
     AccountingCoverage, AcquisitionBatch, AcquisitionError, AcquisitionOptions, acquire_source,
 };

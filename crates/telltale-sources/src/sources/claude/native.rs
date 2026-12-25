@@ -6,8 +6,12 @@ use crate::acquisition::{
     AcquisitionError, Containment, DirectRead, RecordReader, SessionMetadata, SourceAccess,
 };
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::acquisition::containment::{
+    has_block, is_session_marker, lacks_session, own_session_marker, restore_calls, restore_type,
+};
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     PRODUCTION_SOURCE_BYTES, SourceReadError, anchored_file_bytes, bounded_file_bytes,
@@ -89,6 +93,11 @@ pub(crate) struct ClaudeReader<'a> {
     /// the transcript is then closed, and its size known.
     spill_budget: Option<usize>,
     source_sequence: u64,
+    observed: u64,
+    /// Whether a record states a session: then each has to.
+    states_session: bool,
+    /// The records whose types were restored, by position.
+    restored: BTreeSet<u64>,
 }
 
 impl<'a> ClaudeReader<'a> {
@@ -99,6 +108,9 @@ impl<'a> ClaudeReader<'a> {
             strict,
             spill_budget: None,
             source_sequence: 0,
+            observed: 0,
+            states_session: false,
+            restored: BTreeSet::new(),
         }
     }
 }
@@ -119,6 +131,17 @@ impl RecordReader for ClaudeReader<'_> {
         if !calls && let Some(copy) = value.get_mut("toolUseResult") {
             *copy = Value::Null;
         }
+        if !self.strict {
+            if restore_types(value) {
+                self.restored.insert(self.observed);
+            }
+            self.states_session = self.states_session
+                || matches!(
+                    claude_session(value, &mut Containment::default()),
+                    Ok(Some(_))
+                );
+        }
+        self.observed += 1;
     }
 
     fn is_strict(&self) -> bool {
@@ -140,27 +163,22 @@ impl RecordReader for ClaudeReader<'_> {
             envelope => envelope.unwrap_or(&empty),
         };
 
-        // Claude names a transcript by an outer `sessionId`. Current Claude Code
-        // also writes an outer `session_id`, which can name a different session
-        // that shares the transcript, so beside an outer `sessionId` only
-        // `sessionId` claims ownership.
-        let keys: &[&str] = if value
-            .get("sessionId")
-            .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
-        {
-            &["sessionId"]
-        } else {
-            &["session_id", "sessionID", "sessionId"]
-        };
         let mut containment = Containment::new(self.strict);
-        let ownership = containment.session(
-            claude_envelopes(value)
-                .into_iter()
-                .flat_map(|envelope| keys.iter().filter_map(move |key| envelope.get(*key))),
-        );
-        let session_id = ownership.as_ref().ok().cloned().flatten();
+        let mut ownership = claude_session(value, &mut containment);
         let discriminator = claude_discriminator(value);
         let conversational = discriminator.is_none_or(is_known_claude_discriminator);
+        let is_bookkeeping = is_claude_bookkeeping(envelope, discriminator);
+        let says_something = conversational
+            && !is_bookkeeping
+            && !matches!(discriminator, None | Some("session_meta"));
+        let ownerless = self.states_session && says_something && ownership == Ok(None);
+        if ownerless {
+            ownership = Ok(Some(own_session_marker(value, self.source_sequence)));
+        }
+        if self.restored.contains(&self.source_sequence) {
+            containment.unusable_content();
+        }
+        let session_id = ownership.as_ref().ok().cloned().flatten();
         let source_blocks = conversational.then(|| content_blocks(value)).flatten();
         // Only mapped records interpret these arrays as content-block envelopes.
         // Skipped bookkeeping and unknown record payloads remain opaque.
@@ -180,9 +198,7 @@ impl RecordReader for ClaudeReader<'_> {
         let mut blocks =
             source_blocks.map(|blocks| blocks.iter().map(claude_content_block).collect::<Vec<_>>());
         // A marker names no directory of spilled results.
-        let usable_session = session_id
-            .as_deref()
-            .filter(|_| containment.code().is_none());
+        let usable_session = session_id.as_deref().filter(|id| !is_session_marker(id));
         if let (Some(budget), Some(blocks), Some(session_id)) =
             (self.spill_budget.as_mut(), blocks.as_mut(), usable_session)
         {
@@ -206,6 +222,9 @@ impl RecordReader for ClaudeReader<'_> {
                 _ => {}
             }
         }
+        if ownerless && lacks_session(value, holds_tools(blocks.as_deref())) {
+            containment.unusable_session();
+        }
         let attestation = ownership.and_then(|_| claude_attestation(value, &mut containment));
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
@@ -223,7 +242,7 @@ impl RecordReader for ClaudeReader<'_> {
             session_id,
             timestamp: nested_string_field(value, "timestamp"),
             discriminator: discriminator.map(ToOwned::to_owned),
-            is_bookkeeping: is_claude_bookkeeping(envelope, discriminator),
+            is_bookkeeping,
             role: nested_string_field(value, "role"),
             message_content: (conversational && blocks.as_ref().is_none_or(Vec::is_empty))
                 .then(|| claude_message_content(value))
@@ -319,6 +338,52 @@ fn claude_attestation(
         )?);
     }
     Ok(metadata)
+}
+
+/// Restores the type of a record or content block that holds a call.
+fn restore_types(value: &mut Value) -> bool {
+    let of_message = value["message"]["content"].is_array();
+    let blocks = if of_message {
+        value["message"].get_mut("content")
+    } else {
+        value.get_mut("content")
+    };
+    let restored = restore_calls(blocks, "input", "tool_use");
+    let blocks = value["message"]
+        .get("content")
+        .or_else(|| value.get("content"));
+    // A record without a type is told by its role.
+    let calls = value["type"].is_string() && has_block(blocks, "tool_use");
+    restore_type(value, "type", calls.then_some("assistant")) | restored
+}
+
+fn holds_tools(blocks: Option<&[ClaudeContentBlock]>) -> bool {
+    use ClaudeContentBlock::{ToolResult, ToolUse};
+    let is_tool = |block: &_| matches!(block, ToolUse { .. } | ToolResult { .. });
+    blocks.is_some_and(|blocks| blocks.iter().any(is_tool))
+}
+
+/// The session a record states. Claude names a transcript by an outer
+/// `sessionId`. Current Claude Code also writes an outer `session_id`, which can
+/// name a different session that shares the transcript, so beside an outer
+/// `sessionId` only `sessionId` claims ownership.
+fn claude_session(
+    value: &Value,
+    containment: &mut Containment,
+) -> Result<Option<String>, AcquisitionError> {
+    let keys: &[&str] = if value
+        .get("sessionId")
+        .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+    {
+        &["sessionId"]
+    } else {
+        &["session_id", "sessionID", "sessionId"]
+    };
+    containment.session(
+        claude_envelopes(value)
+            .into_iter()
+            .flat_map(|envelope| keys.iter().filter_map(move |key| envelope.get(*key))),
+    )
 }
 
 fn claude_envelopes(value: &Value) -> Vec<&Value> {

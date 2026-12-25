@@ -1,14 +1,17 @@
 use super::each;
 use crate::acquisition::containment::{
-    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, UNUSABLE_TOOL_NAME, damage,
+    MISSING_RECORDS, UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID,
+    UNUSABLE_TOOL_NAME, damage,
 };
 use crate::acquisition::{
     AcquisitionBatch, AcquisitionOptions, AcquisitionProgress, acquire_source,
 };
+use crate::sources::codex::native::UNNUMBERED;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, JsonValue, MessageRole, ObservationBody, ObservationStage,
-    ObservedAt, ToolStatus,
+    BoundDimension, BoundedTarget, CanonicalObservationV2, JsonValue, MessageRole, ObservationBody,
+    ObservationStage, ObservedAt, ToolStatus,
 };
 use telltale_schema::source::Source;
 

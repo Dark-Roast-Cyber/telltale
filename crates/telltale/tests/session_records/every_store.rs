@@ -368,7 +368,9 @@ fn arguments_of_a_wrong_type_never_cost_another_call() {
             assert_eq!(scan.quarantined().len(), usize::from(own), "{label}");
             assert_eq!(downloads(&scan), 2, "{label}");
             let calls = call_texts(&store.records()).len();
-            assert_eq!(calls, 3 - usize::from(own), "{label}");
+            // An OpenCode input that is a text is evaluated as the request.
+            let read = store.label == "opencode.sqlite" && input.is_string();
+            assert_eq!(calls, 3 - usize::from(own && !read), "{label}");
         }
     }
 }

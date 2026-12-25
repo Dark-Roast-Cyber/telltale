@@ -31,6 +31,8 @@
 //!
 //! A part this reader cannot read is reported by itself
 //! ([`OpenCodeAssistantContent::Unread`]) and never hides the parts beside it.
+//! A call is evaluated whenever its `data` can be read, as one of the message
+//! its row names, and reported with what is wrong with the other columns.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -45,7 +47,7 @@ use super::native::{SqliteAdmission, part_read_error, stream_sqlite_rows};
 use super::session_message::{
     Notice, OpenCodeAssistantContent, OpenCodeAssistantEntry, decode_content, has_columns,
 };
-use crate::acquisition::ORPHANS_NOT_NAMED;
+use crate::acquisition::{ORPHANED_PART, ORPHANS_NOT_NAMED};
 use crate::source_read::SourceReadError;
 
 const COLUMNS: &[&str] = &[
@@ -63,6 +65,10 @@ const MAX_ORDINAL: i64 = i16::MAX as i64;
 /// The literal in `RECENT_STRAYS`.
 const _: () = assert!(MAX_ORDINAL == 32_767);
 
+/// Where the calls whose own ordinal cannot be used are placed: after every
+/// other entry, and at a position that a transcript can hold.
+pub(super) const UNPLACED: u32 = 1 << 19;
+
 /// Far above the length of any type name. The literal in `OUTLINE`.
 const MAX_TYPE_BYTES: usize = 64;
 const _: () = assert!(MAX_TYPE_BYTES == 64);
@@ -71,7 +77,7 @@ const _: () = assert!(MAX_TYPE_BYTES == 64);
 const INVALID: &str = "invalid_native_part";
 const OVERSIZED: &str = "oversized_native_cell";
 const FOREIGN: &str = "conflicting_session_ownership";
-const ORPHANED: &str = "orphaned_native_part";
+const UNKNOWN: &str = "unknown_content_variant";
 
 /// Whether the store has the table. The name in another case or kind (a view),
 /// a missing column or another primary key is an unsupported schema: messages
@@ -170,8 +176,9 @@ fn late_sql(order: &str) -> String {
     )
 }
 
-/// [`Notice`]s of parts that no message of theirs accounts for, one for each
-/// message they name and code. A read that starts at the earliest message looks
+/// [`Notice`]s of parts that no message of theirs accounts for: one for each part
+/// whose message is not in the store, and of the others one for each message they
+/// name and code. A read that starts at the earliest message looks
 /// for lost ones among all parts, which takes a walk of an index; it reads the
 /// others with their messages. A routine read looks at the parts stored last.
 pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, SourceReadError> {
@@ -186,7 +193,7 @@ pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, Source
         .query_map([limit], |row| {
             found = row.get(4)?;
             let code = match row.get(3)? {
-                0 => ORPHANED,
+                0 => ORPHANED_PART,
                 1 => FOREIGN,
                 _ => INVALID,
             };
@@ -212,24 +219,33 @@ pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, Source
 }
 
 /// Needs no column that the `(session_id, message_id, ordinal)` index lacks, so
-/// it reads no part.
+/// it reads no part. An ordinal that is none is replaced by the row's number,
+/// past every ordinal.
 const ORPHANS: &str = "with lost as materialized \
-       (select distinct session_id, message_id from session_part p \
+       (select session_id, message_id, \
+          case when ordinal >= 0 and typeof(ordinal) = 'integer' then ordinal \
+             else 4503599627370496 + rowid end as place \
+        from session_part p \
         where not exists (select 1 from session_message m where m.id = p.message_id)) \
-     select message_id, min(session_id), null, 0, count(*) over () from lost \
-     group by 1 order by 1 limit ?1";
+     select message_id, session_id, place, 0, count(*) over () from lost \
+     order by 1, 3 limit ?1";
 
 /// Parts whose message is not in the store, parts of another session and parts
 /// without a time or an ordinal that is read: none of them places its message,
 /// so a read can have passed it before they were stored.
-const RECENT_STRAYS: &str = "select p.message_id, ifnull(m.session_id, min(p.session_id)), m.seq, \
+const RECENT_STRAYS: &str = "select p.message_id, ifnull(m.session_id, min(p.session_id)), \
+       case when m.id is null then p.place else m.seq end, \
        case when m.id is null then 0 when m.session_id is not p.session_id then 1 else 2 end as kind, 0 \
      from (select message_id, session_id, typeof(time_updated) = 'integer' \
-             and ordinal between 0 and 32767 as placed from session_part \
+             and ordinal between 0 and 32767 as placed, \
+             case when ordinal >= 0 and typeof(ordinal) = 'integer' then ordinal \
+             else 4503599627370496 + rowid end as place \
+           from session_part \
            order by rowid desc limit ?1) as p \
      left join session_message m on m.id = p.message_id \
      where m.id is null or m.session_id is not p.session_id or not p.placed \
-     group by p.message_id, kind order by p.message_id, kind";
+     group by p.message_id, kind, case when m.id is null then p.place end \
+     order by p.message_id, kind, 3";
 
 /// One message's parts before any payload is loaded.
 pub(super) struct PartOutline {
@@ -240,6 +256,10 @@ pub(super) struct PartOutline {
 
 struct OutlinedPart {
     ordinal: Option<u32>,
+    /// Its row, where the ordinal cannot name it.
+    rowid: Option<i64>,
+    /// Its time cannot be read.
+    untimed: bool,
     /// Why the payload is not loaded.
     skip: Option<OpenCodeAssistantContent>,
 }
@@ -255,6 +275,8 @@ impl PartOutline {
         Self {
             parts: vec![OutlinedPart {
                 ordinal: None,
+                rowid: None,
+                untimed: false,
                 skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
             }],
             bytes: 0,
@@ -267,19 +289,27 @@ impl PartOutline {
 /// no number.
 const OUTLINE: &str = "select case when typeof(ordinal) = 'integer' then ordinal end, \
        case when typeof(type) = 'text' and octet_length(type) <= 64 then type end, \
-       octet_length(data), typeof(time_updated) = 'integer' \
+       octet_length(data), typeof(time_updated) = 'integer', rowid \
      from session_part \
      where message_id = (select id from session_message where rowid = ?1) \
      order by ordinal limit ?2";
 
-const PAYLOAD: &str = "select p.type as type, p.data as data, p.session_id = m.session_id as owned \
+const PAYLOAD: &str = "select case when typeof(p.type) = 'text' and octet_length(p.type) <= 64 then p.type end as type, \
+       p.data as data, p.session_id = m.session_id as owned \
      from session_message m cross join session_part p \
      on p.message_id = m.id and p.ordinal = ?2 where m.rowid = ?1 limit 1";
+
+/// The same of a part whose ordinal cannot name it.
+const UNPLACED_PAYLOAD: &str = "select case when typeof(p.type) = 'text' and octet_length(p.type) <= 64 then p.type end as type, \
+       p.data as data, p.session_id = m.session_id as owned \
+     from session_message m cross join session_part p \
+     on p.rowid = ?2 and p.message_id = m.id where m.rowid = ?1 limit 1";
 
 /// Reads parts by the table's primary key, in the caller's snapshot.
 pub(super) struct PartReader<'conn> {
     outline: Statement<'conn>,
     payload: Statement<'conn>,
+    unplaced: Statement<'conn>,
 }
 
 impl<'conn> PartReader<'conn> {
@@ -287,6 +317,7 @@ impl<'conn> PartReader<'conn> {
         Ok(Self {
             outline: conn.prepare(OUTLINE)?,
             payload: conn.prepare(PAYLOAD)?,
+            unplaced: conn.prepare(UNPLACED_PAYLOAD)?,
         })
     }
 
@@ -305,6 +336,8 @@ impl<'conn> PartReader<'conn> {
             if outline.parts.len() == bounds.message_parts {
                 outline.parts.push(OutlinedPart {
                     ordinal: None,
+                    rowid: None,
+                    untimed: false,
                     skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
                 });
                 break;
@@ -318,9 +351,9 @@ impl<'conn> PartReader<'conn> {
             let bytes = row
                 .get::<_, Option<i64>>(2)?
                 .and_then(|bytes| usize::try_from(bytes).ok());
-            let skip = match (ordinal, bytes, row.get_ref(1)?) {
-                (Some(_), Some(bytes), ValueRef::Text(kind)) if row.get::<_, bool>(3)? => {
-                    if kind == b"reasoning" {
+            let skip = match (bytes, row.get_ref(1)?) {
+                (Some(bytes), kind) => {
+                    if kind == ValueRef::Text(b"reasoning") {
                         // Recognized; raw reasoning is not retained, so it is
                         // not loaded either.
                         Some(OpenCodeAssistantContent::Reasoning)
@@ -333,8 +366,21 @@ impl<'conn> PartReader<'conn> {
                 }
                 _ => Some(OpenCodeAssistantContent::Unread(INVALID)),
             };
-            outline.parts.push(OutlinedPart { ordinal, skip });
+            outline.parts.push(OutlinedPart {
+                ordinal,
+                rowid: ordinal.is_none().then(|| row.get(4)).transpose()?,
+                untimed: !row.get::<_, bool>(3)?,
+                skip,
+            });
         }
+        // The order in which they were stored, which a further one does not change.
+        let (mut unplaced, placed) = outline
+            .parts
+            .into_iter()
+            .partition::<Vec<_>, _>(|part| part.rowid.is_some());
+        unplaced.sort_by_key(|part| part.rowid);
+        outline.parts = placed;
+        outline.parts.extend(unplaced);
         Ok(outline)
     }
 
@@ -346,15 +392,20 @@ impl<'conn> PartReader<'conn> {
         admission: &mut SqliteAdmission,
     ) -> Result<Vec<OpenCodeAssistantEntry>, SourceReadError> {
         let mut entries = Vec::with_capacity(outline.parts.len());
+        let mut unplaced = UNPLACED..;
         for part in outline.parts {
-            let content = match (part.skip, part.ordinal) {
-                (Some(skipped), _) => skipped,
-                (None, None) => OpenCodeAssistantContent::Unread(INVALID),
-                (None, Some(ordinal)) => {
+            let mut child = part.ordinal;
+            let content = match part.skip {
+                Some(skipped) => skipped,
+                None => {
+                    let (payload, key) = match (part.rowid, part.ordinal) {
+                        (Some(rowid), _) => (&mut self.unplaced, rowid),
+                        (None, ordinal) => (&mut self.payload, ordinal.unwrap_or_default().into()),
+                    };
                     let mut content = None;
                     stream_sqlite_rows(
-                        &mut self.payload,
-                        rusqlite::params![rowid, ordinal],
+                        payload,
+                        rusqlite::params![rowid, key],
                         admission,
                         None,
                         |row| {
@@ -363,12 +414,22 @@ impl<'conn> PartReader<'conn> {
                         },
                     )?;
                     // The same snapshot outlined the part, so its row is there.
-                    content.ok_or_else(|| part_read_error("missing keyed part row"))?
+                    let content =
+                        content.ok_or_else(|| part_read_error("missing keyed part row"))?;
+                    if part.untimed || part.rowid.is_some() {
+                        let content = damaged(content, INVALID);
+                        if matches!(content, OpenCodeAssistantContent::Tool(_)) {
+                            child = child.or_else(|| unplaced.next());
+                        }
+                        content
+                    } else {
+                        content
+                    }
                 }
             };
             entries.push(OpenCodeAssistantEntry {
                 // An entry without an ordinal is unread and maps to nothing.
-                child: part.ordinal.unwrap_or(u32::MAX),
+                child: child.unwrap_or(u32::MAX),
                 content,
             });
         }
@@ -376,19 +437,47 @@ impl<'conn> PartReader<'conn> {
     }
 }
 
-/// The `type` column names the variant, as it does for OpenCode itself.
-fn decode_part(row: &Value) -> OpenCodeAssistantContent {
-    if row["owned"].as_i64() != Some(1) {
-        return OpenCodeAssistantContent::Unread(FOREIGN);
+/// A part whose row is damaged: the call it holds, listed under `code`, or
+/// nothing else, because its place or owner is not known.
+fn damaged(content: OpenCodeAssistantContent, code: &'static str) -> OpenCodeAssistantContent {
+    match content {
+        OpenCodeAssistantContent::Tool(mut tool) if tool.has_request() => {
+            tool.contained = Some(code);
+            OpenCodeAssistantContent::Tool(tool)
+        }
+        OpenCodeAssistantContent::Reasoning => content,
+        _ => OpenCodeAssistantContent::Unread(code),
     }
+}
+
+/// The `type` column names the variant, as it does for OpenCode itself. A call
+/// is one whatever the column says.
+fn decode_part(row: &Value) -> OpenCodeAssistantContent {
     let Some(Value::Object(mut data)) = row["data"]
         .as_str()
         .and_then(|data| serde_json::from_str(data).ok())
     else {
         return OpenCodeAssistantContent::Unread(INVALID);
     };
+    let is_call = data
+        .get("state")
+        .is_some_and(|state| state["input"].is_object());
+    let kind = row["type"].as_str();
     data.insert("type".to_owned(), row["type"].clone());
-    decode_content(&Value::Object(data))
+    let content = match decode_content(&Value::Object(data.clone())) {
+        OpenCodeAssistantContent::Unsupported if is_call => {
+            data.insert("type".to_owned(), Value::String("tool".to_owned()));
+            let code = kind.map_or(INVALID, |_| UNKNOWN);
+            damaged(decode_content(&Value::Object(data)), code)
+        }
+        _ if kind.is_none() && !is_call => OpenCodeAssistantContent::Unread(INVALID),
+        content => content,
+    };
+    if row["owned"].as_i64() == Some(1) {
+        content
+    } else {
+        damaged(content, FOREIGN)
+    }
 }
 
 /// A selected message: the coordinate it is selected by, then its rowid.
@@ -498,7 +587,7 @@ impl<'conn> EffectiveKeys<'conn> {
 
 /// The queries that read `session_part`, with what their plans must contain.
 #[cfg(test)]
-pub(super) fn queries() -> [(String, &'static [&'static str]); 5] {
+pub(super) fn queries() -> [(String, &'static [&'static str]); 6] {
     const BY_KEY: &str = "sqlite_autoindex_session_part_1 (message_id=?";
     const MESSAGE: &str = "SEARCH session_message USING INTEGER PRIMARY KEY";
     const MESSAGE_ID: &str = "SEARCH m USING COVERING INDEX sqlite_autoindex_session_message_1";
@@ -507,6 +596,13 @@ pub(super) fn queries() -> [(String, &'static [&'static str]); 5] {
         (
             PAYLOAD.to_owned(),
             &["SEARCH m USING INTEGER PRIMARY KEY", BY_KEY],
+        ),
+        (
+            UNPLACED_PAYLOAD.to_owned(),
+            &[
+                "SEARCH m USING INTEGER PRIMARY KEY",
+                "SEARCH p USING INTEGER PRIMARY KEY",
+            ],
         ),
         (
             late_sql(""),

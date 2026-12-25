@@ -356,12 +356,10 @@ fn a_session_with_an_unusable_id_is_evaluated_apart_from_the_others() {
     }
 }
 
-/// A record that states no session is left out and counted: no event could
-/// report it, and it is given to no other session. An OpenCode message is
-/// evaluated in a session of its own. A file whose one owner is missing fails
-/// as it did.
+/// A call that states no session is evaluated in one of its own, and given to
+/// no other. A file whose one owner is missing fails as it did.
 #[test]
-fn a_record_that_states_no_session_is_left_out_alone() {
+fn a_call_that_states_no_session_is_evaluated_by_itself() {
     let pipeline = bundled();
     for value in [None, Some(Value::Null), Some(json!("")), Some(json!("  "))] {
         for store in attacked() {
@@ -370,15 +368,14 @@ fn a_record_that_states_no_session_is_left_out_alone() {
                 continue;
             }
             let scan = store.scan(&pipeline);
-            if store.label == "opencode.sqlite" {
+            if states_session_per_record(&store) {
                 assert_contained(&label, &scan, &["unusable_session_id"]);
+                let session = scan.quarantined()[0].session_id.clone().unwrap();
+                assert!(session.starts_with("unusable-session-"), "{label}");
                 assert_eq!(downloads(&scan), 3, "{label}");
-                assert_eq!(detected_sessions(&label, &scan).len(), 2, "{label}");
-            } else if states_session_per_record(&store) {
-                assert_contained(&label, &scan, &["missing_session_id"]);
-                assert_eq!(scan.quarantined()[0].session_id, None, "{label}");
-                assert_eq!(downloads(&scan), 2, "{label}");
-                assert_eq!(detected_sessions(&label, &scan), [SESSION], "{label}");
+                let sessions = detected_sessions(&label, &scan);
+                assert_eq!(sessions.len(), 2, "{label}");
+                assert!(sessions.contains(&session), "{label}");
             } else {
                 assert!(scan.failure().is_some(), "{label}");
             }
@@ -547,11 +544,11 @@ fn a_session_id_with_spaces_or_of_any_length_is_usable() {
     }
 }
 
-/// A message with an id of its own may lack a session. It stays in the
-/// transcript and the source is whole, unless a finding falls on it: no event
-/// can report that, so the record is left out alone.
+/// A message may lack the field for a session: the source is whole. A call that
+/// lacks it, and a record whose field is empty, is evaluated in a session of its
+/// own and listed.
 #[test]
-fn a_message_without_a_session_is_left_out_only_when_nothing_can_report_it() {
+fn a_message_without_a_session_field_is_no_damage() {
     let pipeline = bundled();
     for store in attacked() {
         let shell = match store.label {
@@ -560,11 +557,18 @@ fn a_message_without_a_session_is_left_out_only_when_nothing_can_report_it() {
             _ => continue,
         };
         let transcript = fs::read_to_string(&store.source.path).unwrap();
-        let write = |content: Value| {
-            let record = json!({"type":"assistant","id":"message-9","content":content});
+        let write = |stated: Value, content: Value| {
+            let mut record = json!({"type":"assistant","id":"message-9","timestamp":"2026-11-20T10:00:00.000Z","content":content});
+            let stated = stated.as_object().unwrap().clone();
+            record.as_object_mut().unwrap().extend(stated);
             fs::write(&store.source.path, format!("{record}\n{transcript}")).unwrap();
         };
-        write(json!("synthetic words"));
+        for empty in [Value::Null, json!(""), json!(" ")] {
+            write(json!({"sessionId":empty}), json!("synthetic words"));
+            let scan = store.scan(&pipeline);
+            assert_contained(store.label, &scan, &["unusable_session_id"]);
+        }
+        write(json!({}), json!("synthetic words"));
         let scan = store.scan(&pipeline);
         assert_contained(store.label, &scan, &[]);
         assert_eq!(downloads(&scan), 3);
@@ -576,12 +580,23 @@ fn a_message_without_a_session_is_left_out_only_when_nothing_can_report_it() {
                 .any(|record| record.text() == "synthetic words")
         );
 
-        write(json!([{"type":"tool_use","id":"call-9","name":shell,"input":{"command":DOWNLOAD}}]));
+        write(
+            json!({}),
+            json!([{"type":"tool_use","id":"call-9","name":shell,"input":{"command":DOWNLOAD}}]),
+        );
         let scan = store.scan(&pipeline);
-        assert_contained(store.label, &scan, &["missing_session_id"]);
+        assert_contained(store.label, &scan, &["unusable_session_id"]);
         assert_eq!(scan.quarantined()[0].native_id, "message-9");
-        assert_eq!(downloads(&scan), 3);
-        assert_eq!(detected_sessions(store.label, &scan), [SESSION]);
+        assert_eq!(downloads(&scan), 4);
+        let sessions = detected_sessions(store.label, &scan);
+        assert_eq!(sessions.len(), 2);
+        let own = scan.quarantined()[0].session_id.as_deref();
+        // A longer file does not change what it is called.
+        let transcript = fs::read_to_string(&store.source.path).unwrap();
+        let again = format!("{transcript}{}\n", transcript.lines().nth(1).unwrap());
+        fs::write(&store.source.path, again).unwrap();
+        let grown = store.scan(&pipeline);
+        assert_eq!(grown.quarantined()[0].session_id.as_deref(), own);
         // The transcript still holds the record: links count it.
         let page = store.records();
         for action in &scan.action_findings {
@@ -592,7 +607,7 @@ fn a_message_without_a_session_is_left_out_only_when_nothing_can_report_it() {
                 .find(|record| record.ordinal() == link.ordinal())
                 .expect("the linked record");
             assert_eq!(Some(record.record_key()), link.record_key());
-            assert_eq!(record.session_id(), Some(SESSION));
+            assert_eq!(record.session_id(), action.session_id());
         }
     }
 }

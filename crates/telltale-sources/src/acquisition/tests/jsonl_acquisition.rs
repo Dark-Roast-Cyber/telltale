@@ -90,8 +90,8 @@ fn copilot_scan_read_failures_stay_plain_source_read_failures() {
     );
 }
 
-/// A scan read reports each limit of the production JSONL reader with the
-/// class a transcript read reports, and admits the same input at each limit.
+/// A scan read reports each limit of the production JSONL reader, and malformed
+/// content, with the class a transcript read reports, and admits the same input at each limit.
 /// Other read failures keep their classes.
 #[test]
 fn production_reader_limits_report_one_class_on_every_read() {
@@ -198,14 +198,8 @@ fn production_reader_limits_report_one_class_on_every_read() {
             ("line one byte over", limit),
             ("native units at the limit", ["ok"; 3]),
             ("native units one over", limit),
-            (
-                "malformed JSON",
-                ["source_read", "source_read", "malformed_source"]
-            ),
-            (
-                "invalid UTF-8",
-                ["source_read", "source_read", "malformed_source"]
-            ),
+            ("malformed JSON", ["malformed_source"; 3]),
+            ("invalid UTF-8", ["malformed_source"; 3]),
             ("ownership conflict", ["conflicting_session_ownership"; 3]),
             ("missing", ["source_read", "source_read", "source_missing"]),
             (
@@ -306,8 +300,9 @@ fn jsonl_errors_are_bounded_and_do_not_restore_legacy_identity() {
             kind,
             path: path.clone(),
         };
+        let malformed = AcquisitionError::BoundedSourceRead(BoundedReadError::MalformedSource);
         for (payload, expected) in [
-            ("{private-payload-marker", AcquisitionError::SourceRead),
+            ("{private-payload-marker", malformed),
             (
                 r#"{"type":"private-discriminator-marker","content":"private-payload-marker"}"#,
                 AcquisitionError::CanonicalMapping {
@@ -327,7 +322,7 @@ fn jsonl_errors_are_bounded_and_do_not_restore_legacy_identity() {
                     code: "unknown_discriminator",
                 });
             // Pi has no `user` entry type: both payloads are unknown entries.
-            let pi_unknown = client == ClientId::Pi && expected != AcquisitionError::SourceRead;
+            let pi_unknown = client == ClientId::Pi && expected != malformed;
             if matches!(client, ClientId::Claude | ClientId::Codex) && unknown_discriminator
                 || pi_unknown
             {

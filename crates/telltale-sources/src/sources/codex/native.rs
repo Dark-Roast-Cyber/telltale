@@ -2,7 +2,10 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
-use crate::acquisition::containment::{UNREADABLE_RECORD, UNUSABLE_RECORD_ID};
+use crate::acquisition::containment::{
+    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, add_code, is_session_marker,
+    restore_type,
+};
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionMetadata, first_stated_text,
     stated_session, stated_text,
@@ -92,7 +95,11 @@ pub(crate) struct CompletedCoordinates {
 #[derive(Debug, Clone)]
 pub(crate) struct CodexNativeRecord {
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
+    /// What the record is known by: its ordinal, or else a number that no
+    /// ordinal can be.
     pub(crate) source_sequence: u64,
+    /// Where it stands among the others, for their order.
+    pub(crate) place: u64,
     pub(crate) adapter_id: String,
     pub(crate) effective_session_id: Option<String>,
     pub(crate) timestamp: Option<String>,
@@ -146,6 +153,9 @@ pub(crate) struct CodexReader<'a> {
     completed: CompletedMessages,
     /// Whether `completed` holds the whole rollout: the second pass.
     settled: bool,
+    observed: u64,
+    /// The records whose types were restored, by position.
+    restored: BTreeSet<u64>,
 }
 
 impl<'a> CodexReader<'a> {
@@ -162,6 +172,8 @@ impl<'a> CodexReader<'a> {
             calls: PrecedingCalls::new(),
             completed: CompletedMessages::default(),
             settled: false,
+            observed: 0,
+            restored: BTreeSet::new(),
         }
     }
 
@@ -177,6 +189,13 @@ impl<'a> CodexReader<'a> {
 impl RecordReader for CodexReader<'_> {
     type Record = CodexNativeRecord;
 
+    fn observe(&mut self, value: &mut Value) {
+        if restore_types(value) {
+            self.restored.insert(self.observed);
+        }
+        self.observed += 1;
+    }
+
     fn read(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let mut record = self.record(value)?;
         let Some(owner) = record.effective_session_id.as_deref() else {
@@ -191,7 +210,7 @@ impl RecordReader for CodexReader<'_> {
         if self.settled {
             record.mirrored = self.completed.mirrors(owner, &record);
             if self.completed.disagree(owner, &record) {
-                record.contained.get_or_insert(UNUSABLE_RECORD_ID);
+                add_code(&mut record.contained, UNUSABLE_RECORD_ID);
             }
         } else {
             self.completed.observe(owner, &record);
@@ -200,15 +219,21 @@ impl RecordReader for CodexReader<'_> {
         Ok(record)
     }
 
+    fn follows_a_gap(&self) -> bool {
+        self.ordinals.follows_a_gap()
+    }
+
+    fn ends_in_a_gap(&self) -> bool {
+        self.ordinals.ends_in_a_gap()
+    }
+
     fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
-        self.ordinals
-            .finish()
-            .map_err(|detail| self.drift(detail))?;
         let assistant = &mut self.completed.assistant;
         assistant.retain(|_, item| item.completed.is_some());
         *self = Self {
             completed: std::mem::take(&mut self.completed),
             settled: true,
+            restored: std::mem::take(&mut self.restored),
             ..Self::new(self.source)
         };
         Ok(())
@@ -226,19 +251,30 @@ impl CodexReader<'_> {
         let mut record = match self.own_record(value, position, &place) {
             Ok(record) => record,
             // The first record says how the others are read, and session
-            // metadata whose they are.
+            // metadata whose they are, unless it names no owner after one that does.
             Err(detail)
                 if position == 0
-                    || value.get("type").and_then(Value::as_str) == Some("session_meta") =>
+                    || value.get("type").and_then(Value::as_str) == Some("session_meta")
+                        && !(detail == COORDINATE_REQUIRED && self.has_owner()) =>
             {
                 return Err(self.drift(detail));
             }
             Err(_) => self.left_out(place.sequence, UNREADABLE_RECORD),
         };
+        record.place = place.place;
         if place.stated_wrong {
-            record.contained.get_or_insert(UNUSABLE_RECORD_ID);
+            add_code(&mut record.contained, UNUSABLE_RECORD_ID);
+        }
+        if self.restored.contains(&position) && record.quarantine.is_none() {
+            add_code(&mut record.contained, UNUSABLE_CONTENT);
         }
         Ok(record)
+    }
+
+    /// Whether a record before names the session of those after it.
+    fn has_owner(&self) -> bool {
+        let owner = self.inherited_session_id.as_deref();
+        owner.is_some_and(|owner| !is_session_marker(owner))
     }
 
     /// A record that is not interpreted, by its place alone.
@@ -364,9 +400,16 @@ impl CodexReader<'_> {
         }
         let mut root = None;
         let ownership = if let Some(meta) = public_meta {
-            let owner = &meta["id"];
+            let owner = if position == 0 {
+                header_owner(meta)
+            } else {
+                &meta["id"]
+            };
             if stated_session(owner).is_none() {
                 return Err(COORDINATE_REQUIRED);
+            }
+            if stated_session(&meta["id"]).is_none() {
+                containment.unusable_session();
             }
             // A root session that cannot be one is left out: it links a thread
             // to its parent and owns nothing here.
@@ -400,7 +443,12 @@ impl CodexReader<'_> {
                 },
             ))
         };
-        let session_id = ownership.as_ref().ok().cloned().flatten();
+        // An ID that cannot be one takes the file from no owner before it.
+        let replaces = |id: &String| {
+            let before = inherited_session_id.as_deref();
+            public_meta.is_none() || !is_session_marker(id) || before.is_none_or(is_session_marker)
+        };
+        let session_id = ownership.as_ref().ok().cloned().flatten().filter(replaces);
         let discriminator = codex_discriminator(record_value).map(ToOwned::to_owned);
         let session_metadata = !auxiliary
             && (discriminator.as_deref() == Some("session_meta")
@@ -498,6 +546,7 @@ impl CodexReader<'_> {
             attestation,
             contained: containment.code(),
             source_sequence,
+            place: source_sequence,
             adapter_id: source.source_id.clone(),
             effective_session_id,
             timestamp: nested_string_field(value, "timestamp"),
@@ -672,24 +721,94 @@ enum Ordinals {
         /// The place of the next record: its ordinal, as long as every one
         /// before it was consecutive.
         next: Option<u64>,
-        /// The ordinal it has to state.
+        /// The next number of a record without an ordinal.
+        unnumbered: u64,
+        /// The ordinal after the last one read.
         expected: Option<u64>,
+        stated: LooseOrdinals,
     },
 }
 
+/// The ordinals of a large source. A damaged record costs only itself, and that
+/// others are missing is said.
+#[derive(Clone, Default)]
+struct LooseOrdinals {
+    /// Those read so far: each run by its start, with its end.
+    runs: BTreeMap<u64, u64>,
+    /// The records without one since the last that was read.
+    unread: u64,
+    /// Whether records are missing before the one read last.
+    after_gap: bool,
+}
+
+/// How often the ordinals of a large source may break off, which bounds what is
+/// held of them.
+const MAX_ORDINAL_RUNS: usize = 1 << 20;
+
+impl LooseOrdinals {
+    /// Takes the ordinal of a record, which must be another than those before.
+    /// `expected` is the one after the last in the source.
+    fn take(
+        &mut self,
+        ordinal: Option<u64>,
+        expected: Option<u64>,
+        missing: &'static str,
+    ) -> Result<u64, &'static str> {
+        self.after_gap = false;
+        let taken = ordinal
+            .ok_or(missing)
+            .and_then(|ordinal| self.insert(ordinal).map(|()| ordinal));
+        if let Ok(ordinal) = taken {
+            // Each record without an ordinal stands for one.
+            let between = expected.and_then(|expected| ordinal.checked_sub(expected));
+            self.after_gap = between.is_none_or(|between| between > self.unread);
+            self.unread = 0;
+        } else if ordinal.is_none() {
+            self.unread += 1;
+        }
+        taken
+    }
+
+    fn insert(&mut self, ordinal: u64) -> Result<(), &'static str> {
+        let full = self.runs.len() >= MAX_ORDINAL_RUNS;
+        match self.runs.range_mut(..=ordinal).next_back() {
+            Some((_, last)) if *last >= ordinal => {
+                return Err("Codex native ordinals must be different on every record");
+            }
+            Some((_, last)) if *last + 1 == ordinal => *last = ordinal,
+            _ if full => return Err("Codex native ordinals break off too often"),
+            _ => _ = self.runs.insert(ordinal, ordinal),
+        }
+        Ok(())
+    }
+
+    /// Whether it ends before the `inherited` ordinals do.
+    fn ends_within(&self, inherited: &Range<u64>) -> bool {
+        let last = self.runs.values().next_back();
+        last.is_none_or(|last| last.saturating_add(1) < inherited.end)
+    }
+}
+
+/// Added to the ordinal that a record should have where it states none that is
+/// usable. No ordinal is that high.
+pub(crate) const UNNUMBERED: u64 = 1 << 52;
+
 /// Where a record stands in its rollout.
 struct Place {
+    /// What it is known by, which does not change when a line before it is lost.
     sequence: u64,
+    /// The order it is written in.
+    place: u64,
     /// It is a unit of the inherited prefix.
     inherited: bool,
-    /// Its own ordinal says otherwise, or nothing.
+    /// It states no usable ordinal, or one that an earlier record has.
     stated_wrong: bool,
 }
 
 impl Ordinals {
-    /// The place of a record. One whose ordinal is wrong is taken in the order
-    /// it is written in, but only after the inherited prefix: before its end
-    /// no other record tells which thread it is of.
+    /// The place of a record. Its ordinal says whether it is of the inherited
+    /// prefix. Where that is wrong its place says so, until a record after the
+    /// prefix came.
     fn observe(&mut self, value: &Value, position: u64) -> Result<Place, &'static str> {
         let missing = "Codex native ordinal mode requires a u64 ordinal on every record";
         if matches!(self, Self::Unread) {
@@ -699,7 +818,9 @@ impl Ordinals {
                 Self::Native {
                     inherited,
                     next: Some(start),
+                    unnumbered: UNNUMBERED,
                     expected: Some(start),
+                    stated: LooseOrdinals::default(),
                 }
             } else {
                 Self::Absent {
@@ -711,23 +832,38 @@ impl Ordinals {
             Self::Native {
                 inherited,
                 next,
+                unnumbered,
                 expected,
+                stated,
             } => {
-                let inconsecutive =
-                    "Codex native ordinals must start at the history base and remain consecutive";
-                let sequence = next.ok_or(inconsecutive)?;
+                let place = next.ok_or("Codex native ordinals must fit a u64")?;
+                *next = place.checked_add(1);
                 let ordinal = value.get("ordinal").and_then(Value::as_u64);
-                let stated_wrong = ordinal.is_none() || ordinal != *expected;
-                if stated_wrong && (position == 0 || sequence < inherited.end) {
-                    return Err(ordinal.map_or(missing, |_| inconsecutive));
+                let ordinal = ordinal.filter(|ordinal| *ordinal < UNNUMBERED);
+                let taken = stated.take(ordinal, *expected, missing).ok();
+                if let Some(ordinal) = taken {
+                    *expected = ordinal.checked_add(1);
                 }
-                *next = sequence.checked_add(1);
-                // The records after a gap are consecutive again.
-                *expected = ordinal.or(*expected).and_then(|last| last.checked_add(1));
+                let sequence = taken.unwrap_or_else(|| {
+                    let lacking = UNNUMBERED.saturating_add(expected.unwrap_or_default());
+                    let sequence = lacking.max(*unnumbered);
+                    *unnumbered = sequence.saturating_add(1);
+                    sequence
+                });
+                let highest = stated.runs.values().next_back();
+                let by_place = inherited.contains(&place);
+                let in_prefix = match taken {
+                    Some(ordinal) => inherited.contains(&ordinal),
+                    None => by_place && highest.is_none_or(|highest| *highest < inherited.end),
+                };
+                // The parent's metadata, whatever its ordinal, names no owner of
+                // this file. The first record is that of the thread itself.
+                let metadata = value["type"] == "session_meta" && by_place;
                 Ok(Place {
                     sequence,
-                    inherited: inherited.contains(&sequence),
-                    stated_wrong,
+                    place,
+                    inherited: position > 0 && (in_prefix || metadata),
+                    stated_wrong: taken.is_none(),
                 })
             }
             Self::Absent {
@@ -735,23 +871,21 @@ impl Ordinals {
             } if value.get("ordinal").is_some() => Err(refusal),
             Self::Absent { .. } | Self::Unread => Ok(Place {
                 sequence: position,
+                place: position,
                 inherited: false,
                 stated_wrong: value.get("ordinal").is_some(),
             }),
         }
     }
 
-    /// The harness writes the whole copied prefix before any child record; a
-    /// file that ends inside it is an incomplete initialization.
-    fn finish(&self) -> Result<(), &'static str> {
-        match self {
-            Self::Native {
-                inherited,
-                next: Some(next),
-                ..
-            } if *next < inherited.end => Err("Codex subagent inherited history is incomplete"),
-            _ => Ok(()),
-        }
+    /// Whether records are missing before the one read last.
+    fn follows_a_gap(&self) -> bool {
+        matches!(self, Self::Native { stated, .. } if stated.after_gap)
+    }
+
+    /// The harness writes the whole copied prefix before any child record.
+    fn ends_in_a_gap(&self) -> bool {
+        matches!(self, Self::Native { stated, inherited, .. } if stated.ends_within(inherited))
     }
 }
 
@@ -765,6 +899,15 @@ fn is_own_metadata(first: &Value) -> bool {
                     .iter()
                     .all(|key| payload[*key].is_null())
         })
+}
+
+/// The ID by which the first record of a rollout names its thread: that of the
+/// session where it states none of its own.
+fn header_owner(metadata: &Value) -> &Value {
+    match &metadata["id"] {
+        id if stated_session(id).is_none() => &metadata["session_id"],
+        id => id,
+    }
 }
 
 /// The inherited ordinals and the first ordinal that the first record of a
@@ -781,7 +924,7 @@ fn native_ordinals(first: &Value) -> Result<(Range<u64>, u64), &'static str> {
     {
         return Err("Codex native ordinal mode requires exact paginated session metadata first");
     }
-    required_string(metadata, "id")?;
+    stated_session(header_owner(metadata)).ok_or(COORDINATE_REQUIRED)?;
     Ok((
         subagent_inherited_ordinals(metadata)?,
         history_base_end(metadata)?,
@@ -908,6 +1051,7 @@ fn foreign_record(
     CodexNativeRecord {
         attestation: Ok(SessionMetadata::default()),
         source_sequence: sequence,
+        place: sequence,
         adapter_id: source.source_id.clone(),
         effective_session_id: file_owner,
         timestamp: None,
@@ -961,7 +1105,20 @@ fn completed_record(
         .ok_or("Codex completed item must be an object")?;
     let mut containment = Containment::default();
     let thread = payload.get("thread_id").unwrap_or(&Value::Null);
-    let (owner, usable_owner) = stated_session(thread).ok_or(COORDINATE_REQUIRED)?;
+    // One that names no thread is the file's own, and so is each when the file's
+    // own ID is unknown.
+    let (owner, usable_owner) = match (stated_session(thread), inherited_owner) {
+        (Some(_), Some(owner)) if is_session_marker(owner) => {
+            containment.unusable_session();
+            (owner.to_owned(), false)
+        }
+        (Some(stated), _) => stated,
+        (None, Some(owner)) => {
+            containment.unusable_session();
+            (owner.to_owned(), false)
+        }
+        (None, None) => return Err(COORDINATE_REQUIRED),
+    };
     let mut turn_id = required_string(payload, "turn_id")
         .ok()
         .map(ToOwned::to_owned);
@@ -1126,7 +1283,8 @@ fn completed_record(
                     Some(_) => "capture_completeness_unknown",
                 },
             );
-            tool.cwd = containment.field(optional_string(item, "cwd"));
+            let cwd = containment.field(optional_string(item, "cwd"));
+            tool.cwd = containment.bounded_text(cwd);
             ("tool_result", None, false)
         }
         _ => {
@@ -1152,6 +1310,7 @@ fn completed_record(
     Ok(CodexNativeRecord {
         attestation,
         source_sequence: sequence,
+        place: sequence,
         adapter_id: source.source_id.clone(),
         effective_session_id: Some(owner),
         timestamp: value
@@ -1666,6 +1825,54 @@ pub(crate) fn legacy_message_group(
         }
     }
     Some((raw, if raw == start { event_end } else { raw + 1 }))
+}
+
+/// Restores the types of a record that holds a call. Its wrapper is restored only
+/// for a call that is read in no other.
+fn restore_types(value: &mut Value) -> bool {
+    let Some(payload) = value.get_mut("payload").filter(|value| value.is_object()) else {
+        return false;
+    };
+    let mut restored = false;
+    if let Some(item) = payload.get_mut("item") {
+        let command = item["command"].is_array().then_some("CommandExecution");
+        let mcp = item["server"].is_string() && item["tool"].is_string();
+        let shape = command.or(mcp.then_some("McpToolCall"));
+        restored |= restore_type(item, "type", shape);
+    }
+    let named = ["name", "call_id"]
+        .iter()
+        .any(|key| payload[*key].is_string());
+    // Items of these types hold no call.
+    let item = !matches!(
+        payload["item"]["type"].as_str(),
+        Some(
+            "AgentMessage"
+                | "UserMessage"
+                | "Reasoning"
+                | "Plan"
+                | "ContextCompaction"
+                | "EnteredReviewMode"
+                | "ExitedReviewMode"
+        )
+    );
+    let shape = if item && payload["item"].is_object() && payload["turn_id"].is_string() {
+        Some("item_completed")
+    } else if named && payload["arguments"].is_string() {
+        Some("function_call")
+    } else if named && payload["input"].is_string() {
+        Some("custom_tool_call")
+    } else {
+        None
+    };
+    restored |= restore_type(payload, "type", shape);
+    let wrapper = match payload["type"].as_str() {
+        Some("item_completed") => Some("event_msg"),
+        Some("custom_tool_call") => Some("response_item"),
+        Some("function_call") if restored => Some("response_item"),
+        _ => None,
+    };
+    restore_type(value, "type", wrapper) | restored
 }
 
 fn codex_attestation(

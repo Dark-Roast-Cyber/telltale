@@ -776,6 +776,8 @@ mod claude_code_current_format;
 mod codex_current_format;
 #[path = "cli/codex_message_parts.rs"]
 mod codex_message_parts;
+#[path = "cli/damaged_fields.rs"]
+mod damaged_fields;
 #[path = "cli/damaged_records.rs"]
 mod damaged_records;
 #[path = "cli/declared_role_scan.rs"]
@@ -794,6 +796,8 @@ mod long_tool_arguments;
 mod many_sessions;
 #[path = "cli/migration.rs"]
 mod migration;
+#[path = "cli/unread_sources.rs"]
+mod unread_sources;
 
 #[path = "cli/opencode_large_output.rs"]
 mod opencode_large_output;
