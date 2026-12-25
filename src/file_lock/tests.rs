@@ -7,7 +7,7 @@ use super::{sync_directory, windows_file_time};
 
 use super::{
     RotationNamespace, SidecarLock, TempFile, atomic_rename_no_replace, atomic_replace,
-    conflicts_with_runtime_paths, manifest_path, safe_path_info, sidecar_path,
+    conflicts_with_runtime_paths, manifest_path, open_append_after, safe_path_info, sidecar_path,
     stable_file_identity, validate_pinned_observation, validate_runtime_paths,
     verify_target_observation,
 };
@@ -229,6 +229,133 @@ fn sidecar_replacement_is_detected_by_verify_lock() {
     fs::remove_file(&sidecar).expect("remove sidecar");
     fs::rename(&replacement, &sidecar).expect("replace sidecar");
     assert!(lock.verify_lock().is_err());
+}
+
+#[cfg(unix)]
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// macOS adds an attribute to a lock file that another program opens, which changes
+/// nothing but the time of the last attribute change. So does `chmod` to the same mode.
+#[cfg(unix)]
+#[test]
+fn a_held_lock_file_may_get_an_attribute_but_no_other_mode() {
+    let temp = tempdir().expect("tempdir");
+    let target = temp.path().join("state.json");
+    let lock = SidecarLock::acquire(&target).expect("lock");
+    let before = safe_path_info(&sidecar_path(&target)).expect("info");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    chmod(&sidecar_path(&target), 0o600);
+    assert_ne!(
+        safe_path_info(&sidecar_path(&target)).expect("info"),
+        before
+    );
+    lock.verify().expect("the same lock file");
+    chmod(&sidecar_path(&target), 0o666);
+    assert!(lock.verify_lock().is_err());
+}
+
+/// What happens to a log between its check and its open for appending.
+#[cfg(unix)]
+#[test]
+fn append_opens_only_the_checked_file_as_it_was() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    fn overwrite(log: &Path) -> fs::File {
+        let mut file = fs::OpenOptions::new().write(true).open(log).unwrap();
+        file.write_all(b"LOG\n").unwrap();
+        file
+    }
+    type Step = fn(&Path, &Path);
+    let cases: [(&str, bool, Step); 14] = [
+        ("nothing", true, |_, _| {}),
+        // What macOS does when it adds an attribute.
+        ("only the change time", true, |log, _| chmod(log, 0o640)),
+        // The checked file is there again, as it was.
+        ("moved away and put back", true, |log, other| {
+            fs::rename(log, other).unwrap();
+            fs::write(log, "x").unwrap();
+            fs::rename(other, log).unwrap();
+        }),
+        ("another mode", false, |log, _| chmod(log, 0o666)),
+        ("another file, as long and as old", false, |log, other| {
+            let modified = fs::metadata(log).unwrap().modified().unwrap();
+            fs::write(other, "log\n").unwrap();
+            chmod(other, 0o640);
+            let file = fs::File::options().write(true).open(other).unwrap();
+            file.set_modified(modified).unwrap();
+            fs::rename(other, log).unwrap();
+        }),
+        ("deleted", false, |log, _| fs::remove_file(log).unwrap()),
+        ("deleted and made anew", false, |log, _| {
+            fs::remove_file(log).unwrap();
+            fs::write(log, "log\n").unwrap();
+        }),
+        ("a link to another file", false, |log, other| {
+            fs::write(other, "log\n").unwrap();
+            fs::remove_file(log).unwrap();
+            symlink(other, log).unwrap();
+        }),
+        ("a link to the checked file", false, |log, other| {
+            fs::rename(log, other).unwrap();
+            symlink(other, log).unwrap();
+        }),
+        ("a second name", false, |log, other| {
+            fs::hard_link(log, other).unwrap();
+        }),
+        ("truncated", false, |log, _| {
+            fs::File::create(log).unwrap();
+        }),
+        ("appended to by another program", false, |log, _| {
+            let mut file = fs::OpenOptions::new().append(true).open(log).unwrap();
+            file.write_all(b"half a rec").unwrap();
+        }),
+        ("overwritten at the same length", false, |log, _| {
+            overwrite(log);
+        }),
+        ("a directory", false, |log, _| {
+            fs::remove_file(log).unwrap();
+            fs::create_dir(log).unwrap();
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (name, accepted, step) in cases {
+        let dir = tempdir().expect("tempdir");
+        let (log, other) = (dir.path().join("log.jsonl"), dir.path().join("other"));
+        fs::write(&log, "log\n").expect("log");
+        chmod(&log, 0o640);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let opened = open_append_after(&log, || step(&log, &other));
+        if opened.is_ok() != accepted {
+            wrong.push(name);
+        }
+        if let Ok((_, created, _)) = opened {
+            assert!(!created, "{name}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The number of a deleted file can be given to the next one, so the checked file
+/// stays open until the opened one was compared with it.
+#[cfg(target_os = "linux")]
+#[test]
+fn append_keeps_the_checked_file_open() {
+    let dir = tempdir().expect("tempdir");
+    let log = dir.path().join("log.jsonl");
+    fs::write(&log, "log\n").expect("log");
+    let log = log.canonicalize().expect("path");
+    let mut held = false;
+    open_append_after(&log, || {
+        let mut handles = fs::read_dir("/proc/self/fd").expect("handles");
+        held = handles.any(|handle| fs::read_link(handle.unwrap().path()).is_ok_and(|p| p == log));
+    })
+    .expect("append");
+    assert!(held);
 }
 
 #[test]
