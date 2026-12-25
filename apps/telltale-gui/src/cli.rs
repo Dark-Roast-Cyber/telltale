@@ -137,20 +137,22 @@ impl Cli {
         let overflow = Cancel::default();
         let stdout = drain(child.stdout.take(), overflow.clone());
         let stderr = drain(child.stderr.take(), overflow.clone());
-        let status = loop {
+        let code = loop {
             if let Some(status) = child.try_wait()? {
-                break status;
+                break status.code();
             }
             if cancel.is_cancelled() || overflow.is_cancelled() {
                 stop(&mut child);
-                break child.wait()?;
+                child.wait()?;
+                // Windows gives a stopped process an exit code like any other.
+                break None;
             }
             std::thread::sleep(POLL);
         };
         let output = Output {
             stdout: stdout.join().unwrap_or_default(),
             stderr: stderr.join().unwrap_or_default(),
-            code: status.code(),
+            code,
         };
         if overflow.is_cancelled() {
             return Err(io::Error::other("telltale printed too much output"));
@@ -338,13 +340,17 @@ mod tests {
         assert_eq!(output.stdout, "$(id) a b; c\n");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_cancelled_command_ends() {
+        let (program, args): (_, &[&str]) = if cfg!(windows) {
+            (r"C:\Windows\System32\ping.exe", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("/bin/sleep", &["30"])
+        };
         let cancel = Cancel::default();
         cancel.cancel();
         let started = std::time::Instant::now();
-        let output = Cli::new("/bin/sleep").run(["30"], &cancel).unwrap();
+        let output = Cli::new(program).run(args, &cancel).unwrap();
         assert!(output.code.is_none() && started.elapsed().as_secs() < 5);
     }
 

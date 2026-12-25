@@ -369,13 +369,23 @@ mod tests {
         assert!(document.is_empty());
     }
 
-    #[cfg(unix)]
+    /// A stand-in for `telltale` that ends with `code`.
+    fn ends_with(root: &Path, code: u8) -> Cli {
+        if cfg!(windows) {
+            let script = root.join(format!("ends-with-{code}.cmd"));
+            fs::write(&script, format!("@exit /b {code}\r\n")).unwrap();
+            Cli::new(script)
+        } else {
+            Cli::new(["/usr/bin/true", "/usr/bin/false"][usize::from(code)])
+        }
+    }
+
     #[test]
     fn a_rejected_change_leaves_the_file_alone() {
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
         save(
-            &Cli::new("/usr/bin/true"),
+            &ends_with(root.path(), 0),
             &environment,
             "settings.d",
             "a.yaml",
@@ -383,7 +393,7 @@ mod tests {
         )
         .unwrap();
         let rejected = save(
-            &Cli::new("/usr/bin/false"),
+            &ends_with(root.path(), 1),
             &environment,
             "settings.d",
             "a.yaml",
@@ -392,8 +402,11 @@ mod tests {
         assert!(rejected.is_err());
         let path = environment.user_config.join("settings.d/a.yaml");
         assert_eq!(read(&path).unwrap(), "version: 1\n");
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
     }
 
     #[test]
