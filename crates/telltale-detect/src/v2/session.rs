@@ -407,6 +407,11 @@ impl RetentionBudget {
         self.probe.check()
     }
 
+    /// The stop that ended some work of the source, if one did.
+    pub(super) fn stopped(&self) -> Option<ScanStop> {
+        self.probe.stopped()
+    }
+
     pub(crate) fn limits_output(&self) -> bool {
         self.limiting
     }
@@ -1413,7 +1418,7 @@ fn evaluate_source_inner<'a>(
         let evaluated = evaluate_session(observations, &mut budget);
         // Work interrupted inside the session may have failed or been absorbed
         // as unevaluated; either way the session is unfinished and discarded.
-        if let Some(stop) = budget.probe.stopped() {
+        if let Some(stop) = budget.stopped() {
             interruption = Some(stop);
             break;
         }

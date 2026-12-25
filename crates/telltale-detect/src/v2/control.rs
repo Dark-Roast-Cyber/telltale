@@ -81,6 +81,9 @@ pub struct ScanControl {
     deadline: Option<Instant>,
     cancel: Option<Arc<AtomicBool>>,
     fails_out_of_work: bool,
+    /// See [`Self::stopping_at_check`].
+    #[cfg(debug_assertions)]
+    counted: Option<(u32, Arc<std::sync::atomic::AtomicU32>, ScanStop)>,
 }
 
 impl ScanControl {
@@ -116,14 +119,37 @@ impl ScanControl {
         self.fails_out_of_work
     }
 
+    /// Stop with `stop` at the `at`-th check that this control and its clones
+    /// make, instead of by a clock or a flag. For tests, which stop a scan at
+    /// every check in turn; a release build does not have it.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn stopping_at_check(mut self, at: u32, stop: ScanStop) -> Self {
+        self.counted = Some((at, Arc::default(), stop));
+        self
+    }
+
+    /// Whether every charge is a check to count.
+    fn counts_checks(&self) -> bool {
+        #[cfg(debug_assertions)]
+        return self.counted.is_some();
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
     /// Whether either control is set; an unset control never stops.
     pub fn is_set(&self) -> bool {
-        self.deadline.is_some() || self.cancel.is_some()
+        self.deadline.is_some() || self.cancel.is_some() || self.counts_checks()
     }
 
     /// The reason to stop now, if any. Cancellation takes precedence over the
     /// deadline. Reads the monotonic clock only when a deadline is set.
     pub fn stop_reason(&self) -> Option<ScanStop> {
+        #[cfg(debug_assertions)]
+        if let Some((at, checks, stop)) = &self.counted {
+            let check = checks.fetch_add(1, Ordering::AcqRel) + 1;
+            return (check >= *at).then_some(*stop);
+        }
         if self
             .cancel
             .as_ref()
@@ -211,6 +237,7 @@ impl ControlProbe {
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire));
         if cancelled
+            || control.counts_checks()
             || (control.deadline.is_some() && charges.is_multiple_of(DEADLINE_CHECK_STRIDE))
         {
             self.check()

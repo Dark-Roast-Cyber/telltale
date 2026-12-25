@@ -31,6 +31,8 @@ struct Fixture {
 }
 
 mod damaged;
+#[cfg(debug_assertions)]
+mod stopped;
 
 fn fixture((client, source_id): (ClientId, &str), text: &(impl AsRef<[u8]> + ?Sized)) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
@@ -345,49 +347,6 @@ fn a_stop_leaves_a_large_source_without_findings() {
         result.accounting.coverage,
         AccountingCoverage::PartialSource
     );
-}
-
-/// A deadline that ends in the middle of a large source leaves that one without
-/// findings, or lets it finish, and costs no other source its time, wherever the
-/// caller has them. A later scan with more time reads it.
-#[test]
-fn a_deadline_in_a_large_source_costs_the_others_nothing() {
-    use std::time::{Duration, Instant};
-    let large = fixture(IDENTITIES[0], &transcript(ClientId::Claude, 3_000, 1));
-    let small = fixture(IDENTITIES[0], &transcript(ClientId::Claude, 12, 2));
-    let size = std::fs::metadata(&small.source.path).unwrap().len();
-    let sources = [large.source.clone(), small.source.clone()];
-    let pipeline = crate::Pipeline::builder().build().unwrap();
-    let options = DetailedEvaluationOptions::default();
-    let mut deadline = Duration::from_millis(1);
-    let mut interrupted = 0;
-    loop {
-        let control = ScanControl::new().with_deadline(Instant::now() + deadline);
-        WHOLE_SOURCE_BYTES.set(Some(size as usize));
-        let batch = pipeline.scan_sources_controlled(&sources, &options, &control);
-        WHOLE_SOURCE_BYTES.set(None);
-        let batch = batch.unwrap();
-        let started = batch.scans.iter().map(|scan| scan.source.path.clone());
-        let started = started.collect::<Vec<_>>();
-        if started.contains(&large.source.path) {
-            assert_eq!(started, sources.clone().map(|source| source.path));
-            assert!(batch.not_started.is_empty());
-            assert!(!batch.scans[1].action_records().is_empty());
-            let first = &batch.scans[0];
-            assert!(first.failure().is_none());
-            if first.interruption().is_none() {
-                assert!(!first.action_records().is_empty() && batch.stopped.is_none());
-                break;
-            }
-            assert!(first.action_records().is_empty() && first.events.is_empty());
-            assert!(batch.stopped.is_some());
-            interrupted += 1;
-        } else {
-            assert_eq!(batch.not_started.first(), Some(&large.source));
-        }
-        deadline = deadline * 5 / 4;
-    }
-    assert!(interrupted > 0);
 }
 
 /// Of a source with too many sessions the same ones are evaluated, and the same
