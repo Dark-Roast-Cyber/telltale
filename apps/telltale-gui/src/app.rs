@@ -49,6 +49,8 @@ pub struct App {
     pub events: Events,
     pub monitor: Monitor,
     pub scanning: bool,
+    /// The monitor starts again once it has stopped.
+    restarting: bool,
     pages: Pages,
     current: &'static str,
     jobs: Jobs,
@@ -73,6 +75,7 @@ impl App {
             events: Events::default(),
             monitor: Monitor::default(),
             scanning: false,
+            restarting: false,
             pages,
             current: FEATURES[0].id,
             jobs: Jobs::new(),
@@ -265,6 +268,15 @@ impl App {
         }
     }
 
+    /// Restarts a running monitor, which reads its configuration when it
+    /// starts. Does nothing when it is off.
+    pub fn restart_monitor(&mut self) {
+        if self.monitor.is_on() {
+            self.monitor.stop();
+            self.restarting = true;
+        }
+    }
+
     /// Runs one scan now.
     pub fn scan(&mut self, tx: &mut Tx) {
         if self.scanning {
@@ -299,6 +311,15 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         apply(app, tx);
         changed = true;
     }
+    let stopped = matches!(
+        app.monitor.state,
+        MonitorState::Off | MonitorState::Failed(_)
+    );
+    if app.restarting && stopped {
+        app.restarting = false;
+        app.start_monitor();
+        changed = true;
+    }
     if app
         .notice
         .as_ref()
@@ -318,6 +339,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
+    app.restarting = false;
     if app.monitor.is_on() || app.monitor.state == MonitorState::Stopping {
         app.monitor.stop();
         app.quitting = Some(cleanup);
@@ -374,6 +396,7 @@ fn sidebar(app: &App, k: &Kit) -> El {
 
 fn monitor_switch(app: &App, k: &Kit) -> El {
     let status = match &app.monitor.state {
+        _ if app.restarting => "Restarting…",
         MonitorState::Off => "Off",
         MonitorState::Starting => "Starting…",
         MonitorState::Watching => "Watching sessions",
@@ -386,7 +409,7 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     } else {
         k.c.text_faint
     };
-    let mut switch = Switch::new(app.monitor.is_on())
+    let mut switch = Switch::new(app.monitor.is_on() || app.restarting)
         .key("monitor-switch")
         .label("Live monitoring")
         .hide_label();
@@ -452,7 +475,12 @@ impl App {
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
-    let k = &ui::kit(cx.system_dark());
+    let dark = match saved_scheme(&app.prefs) {
+        ColorScheme::Light => false,
+        ColorScheme::Dark => true,
+        _ => cx.system_dark(),
+    };
+    let k = &ui::kit(dark).with_text_scale(cx.system_text_scale());
     let mut layer = Vec::new();
     let feature = app.feature();
     let mut toolbar = Toolbar::new().label(feature.title).leading(
@@ -563,6 +591,7 @@ fn spec() -> AppSpec<App> {
 
 pub fn run() {
     let page = std::env::var("TELLTALE_GUI_PAGE").ok();
+    let scheme = saved_scheme(&Prefs::open(APP_ID));
     spec()
         .with_init(move || {
             let prefs = Prefs::open(APP_ID);
@@ -579,6 +608,7 @@ pub fn run() {
             app
         })
         .app_id(APP_ID)
+        .color_scheme(scheme)
         .chrome(Chrome {
             full_size_content: true,
             traffic_lights: Some((16.0, 18.0)),
@@ -588,7 +618,16 @@ pub fn run() {
         .run();
 }
 
-/// Applies the saved light or dark choice.
+/// The light or dark choice that [`apply_scheme`] saved.
+pub fn saved_scheme(prefs: &Prefs) -> ColorScheme {
+    match prefs.get::<String>("appearance").as_deref() {
+        Some("light") => ColorScheme::Light,
+        Some("dark") => ColorScheme::Dark,
+        _ => ColorScheme::System,
+    }
+}
+
+/// Saves a light or dark choice and applies it.
 pub fn apply_scheme(app: &mut App, scheme: ColorScheme, tx: &mut Tx) {
     let name = match scheme {
         ColorScheme::Light => "light",
