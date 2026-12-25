@@ -5,7 +5,7 @@ use std::path::Path;
 use rune::TextEdit;
 use rune_kit::SelectState;
 
-use crate::cli::{ArgKind, ArgSpec, CommandSpec, Effect};
+use crate::cli::{ArgKind, ArgSpec, CommandSpec, Effect, quote};
 
 /// A command's draft. It holds its own copy of the specification, so it stays
 /// whole while the catalog reloads.
@@ -249,31 +249,6 @@ impl Value {
                 .map(|edit| edit.text.clone())
                 .collect(),
         }
-    }
-}
-
-/// `text` as one word of a POSIX shell or PowerShell.
-fn quote(text: &str, powershell: bool) -> String {
-    let plain = |c: char| {
-        c.is_ascii_alphanumeric()
-            || "-_./:=+".contains(c)
-            || (powershell && c == '\\')
-            || (!powershell && "@%,".contains(c))
-    };
-    if !text.is_empty() && text.chars().all(plain) {
-        text.to_owned()
-    } else if powershell {
-        // PowerShell also ends a string at the curly single quotes.
-        let doubled: String = text
-            .chars()
-            .flat_map(|c| {
-                let twice = matches!(c, '\'' | '‘' | '’' | '‚' | '‛');
-                std::iter::repeat_n(c, if twice { 2 } else { 1 })
-            })
-            .collect();
-        format!("'{doubled}'")
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
 

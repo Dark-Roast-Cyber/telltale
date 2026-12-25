@@ -15,6 +15,7 @@ use crate::app::{App, Confirm};
 use crate::cli::Cli;
 use crate::config::{self, ConfigFile, FOLDERS, Folder, Rejection};
 use crate::environment::Environment;
+use crate::events::inert_line;
 use crate::jobs::Load;
 use crate::ui::{self, icons};
 
@@ -466,7 +467,9 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
 
 fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let selected = page.selected.as_ref() == Some(file);
-    let mut row = SidebarRow::new(file.name()).height(28.0).selected(selected);
+    let mut row = SidebarRow::new(inert_line(&file.name()))
+        .height(28.0)
+        .selected(selected);
     if !file.editable {
         row = row.trailing(
             rune::icon(&glyphs::LOCK, 12.0)
