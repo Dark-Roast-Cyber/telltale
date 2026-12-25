@@ -563,6 +563,8 @@ impl App {
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
+    // Enter presses what has the focus, as Space does.
+    cx.press_on_return();
     let dark = match saved_scheme(&app.prefs) {
         ColorScheme::Light => false,
         ColorScheme::Dark => true,

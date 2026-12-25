@@ -209,7 +209,7 @@ fn edit(app: &mut App, change: impl FnOnce(&mut Form)) {
     }
 }
 
-fn submit(app: &mut App, _: &mut Tx) {
+fn submit(app: &mut App, tx: &mut Tx) {
     let reader = &mut app.page_mut::<Page>().reader;
     let Some(request) = reader.form.as_ref().and_then(Form::request) else {
         return;
@@ -233,6 +233,7 @@ fn submit(app: &mut App, _: &mut Tx) {
         state: State::Ready,
     });
     reader.run += 1;
+    tx.focus_when_shown("session-back", tx.by_keys());
     read(app);
 }
 
@@ -296,7 +297,7 @@ fn explain(reason: &str) -> String {
     }
 }
 
-fn close(app: &mut App) {
+fn close(app: &mut App, tx: &mut Tx) {
     let reader = &mut app.page_mut::<Page>().reader;
     if let Some(Session {
         state: State::Loading(cancel),
@@ -307,6 +308,7 @@ fn close(app: &mut App) {
     }
     reader.session = None;
     reader.run += 1;
+    tx.focus_when_shown("agent-read", tx.by_keys());
 }
 
 fn choose_file(app: &mut App, _: &mut Tx) {
@@ -597,6 +599,10 @@ fn record_row(record: &Record, k: &Kit) -> El {
     if record.truncated {
         body.push('…');
     }
+    let is_blank = body.trim().is_empty();
+    if is_blank {
+        body = "No text recorded".into();
+    }
     col()
         .role("listitem")
         .w_full()
@@ -606,8 +612,18 @@ fn record_row(record: &Record, k: &Kit) -> El {
         .child(line)
         .child(
             text(body)
-                .font(if is_tool { k.ty.mono } else { k.ty.ui })
-                .color(k.c.text_base)
+                .font(if is_blank {
+                    k.ty.small
+                } else if is_tool {
+                    k.ty.mono
+                } else {
+                    k.ty.ui
+                })
+                .color(if is_blank {
+                    k.c.text_faint
+                } else {
+                    k.c.text_base
+                })
                 .w_full()
                 .max_w(ui::READABLE)
                 .wrap_anywhere()

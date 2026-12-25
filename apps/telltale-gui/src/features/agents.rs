@@ -222,8 +222,13 @@ fn listed(app: &App) -> Option<Vec<Agent>> {
     Some(agents)
 }
 
-fn select(app: &mut App, id: Option<String>) {
-    app.page_mut::<Page>().selected = id;
+/// Shows an agent, or the list with the agent shown until now in focus.
+fn select(app: &mut App, tx: &mut Tx, id: Option<String>) {
+    let shown = std::mem::replace(&mut app.page_mut::<Page>().selected, id);
+    match shown {
+        Some(shown) => tx.focus_when_shown(format!("agent-{shown}"), tx.by_keys()),
+        None => tx.focus_when_shown("agent-back", tx.by_keys()),
+    }
 }
 
 fn is_offered(app: &App, id: &str) -> bool {
@@ -314,7 +319,7 @@ fn agent_row(agent: &Agent, scanned: bool, k: &Kit) -> El {
         .label(label)
         .focusable(true)
         .hover(k.c.hover)
-        .on_press(move |app: &mut App| select(app, Some(id.clone())))
+        .on_press(move |app: &mut App, tx: &mut Tx| select(app, tx, Some(id.clone())))
 }
 
 fn hooks_label(install: Install) -> &'static str {
@@ -378,7 +383,7 @@ fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
 }
 
 /// A page of its own under a heading that leads back.
-fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App)) -> El {
+fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App, &mut Tx)) -> El {
     row()
         .w_full()
         .gap(8.0)
@@ -404,7 +409,9 @@ fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App)) -> El {
 
 fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
     let mut content = col().gap(ui::GAP + 8.0);
-    content = content.child(head(k, "agent-back", &agent.name, |app| select(app, None)));
+    content = content.child(head(k, "agent-back", &agent.name, |app, tx| {
+        select(app, tx, None)
+    }));
     let sources = sources(&agent.id);
     let read = if !sources.is_empty() && transcript::is_supported(app) {
         Button::new("Read a session…")

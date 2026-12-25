@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::testing;
 
 fn inventory(entries: &[(&str, &str, &str)]) -> Inventory {
     let entries: Vec<_> = entries
@@ -69,4 +70,36 @@ fn every_client_of_telltale_has_a_place_to_look() {
         assert!(!sources.is_empty(), "{}", client.as_str());
         assert!(sources.iter().all(|source| !location(source).is_empty()));
     }
+}
+
+#[test]
+fn enter_opens_an_agent_and_leads_back_to_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    runtime.update(|app, tx| {
+        app.open("agents", tx);
+        let page = app.page_mut::<Page>();
+        let ticket = page.inventory.begin();
+        let found = inventory(&[
+            ("claude", "Claude Code", "indicator_present"),
+            ("codex", "Codex CLI", "indicator_present"),
+        ]);
+        page.inventory.finish(ticket, Ok(found));
+    });
+    runtime.frame(0.1);
+    let enter = |runtime: &mut rune::Runtime<App>| {
+        runtime.key(rune::Key::Enter.into());
+        runtime.frame(0.5);
+        runtime.frame(1.0);
+    };
+    runtime.update(|_, tx| tx.focus("agent-codex", true));
+    runtime.frame(0.1);
+    enter(&mut runtime);
+    let selected = |runtime: &rune::Runtime<App>| runtime.state.page::<Page>().selected.clone();
+    assert_eq!(selected(&runtime).as_deref(), Some("codex"));
+    // The way back has the focus now, then the agent again.
+    enter(&mut runtime);
+    assert_eq!(selected(&runtime), None);
+    enter(&mut runtime);
+    assert_eq!(selected(&runtime).as_deref(), Some("codex"));
 }

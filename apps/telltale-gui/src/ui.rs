@@ -39,7 +39,7 @@ pub fn kit(dark: bool) -> Kit {
     kit.c.text_faint = kit
         .c
         .text_faint
-        .mix(kit.c.text_base, if dark { 0.12 } else { 0.45 });
+        .mix(kit.c.text_base, if dark { 0.12 } else { 0.5 });
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
     kit
