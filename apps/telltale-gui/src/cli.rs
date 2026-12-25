@@ -200,16 +200,22 @@ pub fn stop(child: &mut Child) {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
-        if asked {
-            for _ in 0..66 {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(POLL);
-            }
+        if asked && ends_soon(child) {
+            return;
         }
     }
     let _ = child.kill();
+}
+
+/// Waits up to two seconds for `child` to end by itself.
+pub fn ends_soon(child: &mut Child) -> bool {
+    for _ in 0..66 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        std::thread::sleep(POLL);
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -297,6 +303,15 @@ pub struct ArgSpec {
 impl Catalog {
     pub fn has(&self, path: &[&str]) -> bool {
         self.commands.iter().any(|command| command.path == path)
+    }
+
+    /// Whether the command at `path` accepts `--long`.
+    pub fn accepts(&self, path: &[&str], long: &str) -> bool {
+        self.commands
+            .iter()
+            .filter(|command| command.path == path)
+            .flat_map(|command| &command.args)
+            .any(|arg| arg.long.as_deref() == Some(long))
     }
 }
 

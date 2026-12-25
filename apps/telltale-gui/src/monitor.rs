@@ -1,9 +1,10 @@
 //! Live monitoring: one `telltale watch` child that lives as long as the app.
 
 use std::io::{BufRead, BufReader};
+use std::process::Stdio;
 use std::time::Duration;
 
-use crate::cli::{Cancel, Cli, stop};
+use crate::cli::{Cancel, Cli, ends_soon, stop};
 use crate::jobs::UiSender;
 
 const TICK: Duration = Duration::from_millis(100);
@@ -31,7 +32,9 @@ impl Monitor {
         matches!(self.state, MonitorState::Starting | MonitorState::Watching)
     }
 
-    pub fn start(&mut self, cli: Cli, ui: UiSender) {
+    /// `linked`: this telltale can end watch when its input closes, so it
+    /// cannot outlive the app, even after a crash.
+    pub fn start(&mut self, cli: Cli, linked: bool, ui: UiSender) {
         if self.is_on() || self.state == MonitorState::Stopping {
             return;
         }
@@ -42,7 +45,7 @@ impl Monitor {
         let run = self.run;
         std::thread::spawn(move || {
             let ready = ui.clone();
-            let end = watch(&cli, &cancel, move || {
+            let end = watch(&cli, linked, &cancel, move || {
                 ready.send(move |app, _| app.monitor.advance(run, MonitorState::Watching));
             });
             ui.send(move |app, _| app.monitor.advance(run, end));
@@ -77,14 +80,22 @@ impl Drop for Monitor {
 }
 
 /// Runs `telltale watch` until `cancel` or its own end.
-fn watch(cli: &Cli, cancel: &Cancel, on_ready: impl Fn() + Send + 'static) -> MonitorState {
-    let mut child = match cli
-        .command(["watch", "--initial-scan", "--summary", "counts"])
-        .spawn()
-    {
+fn watch(
+    cli: &Cli,
+    linked: bool,
+    cancel: &Cancel,
+    on_ready: impl Fn() + Send + 'static,
+) -> MonitorState {
+    let mut command = cli.command(["watch", "--initial-scan", "--summary", "counts"]);
+    if linked {
+        command.arg("--exit-on-stdin-close").stdin(Stdio::piped());
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return MonitorState::Failed(format!("telltale did not start: {error}")),
     };
+    // `try_wait` leaves the input open; it closes here or with the app.
+    let mut input = child.stdin.take();
     // Scan summaries are not shown; an unread pipe would block the child.
     let stdout = child.stdout.take();
     std::thread::spawn(move || {
@@ -119,7 +130,9 @@ fn watch(cli: &Cli, cancel: &Cancel, on_ready: impl Fn() + Send + 'static) -> Mo
                 });
             }
             Ok(None) if cancel.is_cancelled() => {
-                stop(&mut child);
+                if input.take().is_none() || !ends_soon(&mut child) {
+                    stop(&mut child);
+                }
                 let _ = child.wait();
                 return MonitorState::Off;
             }

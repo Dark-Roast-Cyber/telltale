@@ -19,7 +19,7 @@ use crate::jobs::{Jobs, Load, UiSender};
 use crate::monitor::{Monitor, MonitorState};
 use crate::ui;
 
-const APP_ID: &str = "com.darkroastcyber.telltale";
+const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
 const QUIT_WAIT: Duration = Duration::from_secs(4);
 
@@ -213,6 +213,10 @@ impl App {
         self.run(["commands"], move |app, output, tx| {
             let result = output.and_then(Output::json);
             app.catalog.finish(ticket, result);
+            // After the catalog, which says how watch can be started.
+            if app.prefs.get("monitor") == Some(true) {
+                app.start_monitor();
+            }
             let feature = app.feature();
             if !app.available(feature) {
                 app.open(FEATURES[0].id, tx);
@@ -230,9 +234,6 @@ impl App {
         );
         self.following = Some(cancel);
         self.load_catalog();
-        if self.prefs.get("monitor") == Some(true) {
-            self.start_monitor();
-        }
         self.jobs.ui().send(|app, tx| app.refresh(tx));
     }
 
@@ -251,7 +252,12 @@ impl App {
 
     pub fn start_monitor(&mut self) {
         if let Some(cli) = self.cli.clone() {
-            self.monitor.start(cli, self.jobs.ui());
+            let linked = self
+                .catalog
+                .value
+                .as_ref()
+                .is_some_and(|catalog| catalog.accepts(&["watch"], "exit-on-stdin-close"));
+            self.monitor.start(cli, linked, self.jobs.ui());
         }
     }
 
@@ -562,6 +568,8 @@ fn spec() -> AppSpec<App> {
 }
 
 pub fn run() {
+    // Without it the window keeps the platform's default icon.
+    let _ = rune::set_app_icon(include_bytes!("../assets/icon-256.png"));
     let page = std::env::var("TELLTALE_GUI_PAGE").ok();
     spec()
         .with_init(move || {
