@@ -349,7 +349,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
         save(
-            &Cli::new("/bin/true"),
+            &Cli::new("/usr/bin/true"),
             &environment,
             "settings.d",
             "a.yaml",
@@ -357,7 +357,7 @@ mod tests {
         )
         .unwrap();
         let rejected = save(
-            &Cli::new("/bin/false"),
+            &Cli::new("/usr/bin/false"),
             &environment,
             "settings.d",
             "a.yaml",
