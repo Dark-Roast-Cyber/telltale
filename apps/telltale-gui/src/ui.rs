@@ -226,6 +226,16 @@ pub fn ago(at: OffsetDateTime) -> String {
     since(at, OffsetDateTime::now_utc())
 }
 
+/// [`ago`] in a sentence: "just now", "5m ago", "on 1970-01-01".
+pub fn ago_words(at: OffsetDateTime) -> String {
+    let word = ago(at);
+    match word.as_str() {
+        "now" => "just now".into(),
+        date if date.contains('-') => format!("on {date}"),
+        _ => format!("{word} ago"),
+    }
+}
+
 fn since(at: OffsetDateTime, now: OffsetDateTime) -> String {
     let passed = now - at;
     match passed.whole_minutes() {

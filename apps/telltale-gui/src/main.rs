@@ -18,6 +18,7 @@ mod config;
 mod environment;
 mod events;
 mod features;
+mod harness;
 mod jobs;
 mod monitor;
 mod ui;
