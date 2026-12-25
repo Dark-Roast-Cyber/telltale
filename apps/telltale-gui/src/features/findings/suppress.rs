@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use super::{Page, export};
 use crate::app::App;
 use crate::cli::Cli;
-use crate::config::{self, MANAGED};
+use crate::config::{self, MANAGED, Rejection};
 use crate::environment::Environment;
 use crate::events::inert_line;
 use crate::harness::agent_name;
@@ -256,22 +256,23 @@ fn target(environment: &Environment) -> Result<Option<String>, String> {
 
 fn add(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, String> {
     let name = target(environment)?;
-    let (name, contents, added) = match name {
-        None => (
-            MANAGED.to_owned(),
-            "# Written by the Telltale app.\nversion: 1\n".to_owned(),
-            Added::NewFile,
-        ),
+    let (name, opened, added) = match name {
+        None => (MANAGED.to_owned(), None, Added::NewFile),
         Some(name) => {
             let path = environment.user_config.join(FOLDER).join(&name);
-            (name, config::read(&path)?, Added::Entry)
+            (name, Some(config::read(&path)?), Added::Entry)
         }
     };
-    match append(&contents, entry) {
+    let new = "# Written by the Telltale app.\nversion: 1\n";
+    match append(opened.as_deref().unwrap_or(new), entry) {
         Ok(None) => Ok(Added::Already),
         Ok(Some(contents)) => {
-            config::save(cli, environment, FOLDER, &name, Some(&contents))?;
-            Ok(added)
+            let (opened, contents) = (opened.as_deref(), Some(contents.as_str()));
+            match config::save_over(cli, environment, FOLDER, &name, opened, contents) {
+                Ok(()) => Ok(added),
+                Err(Rejection::Refused(reason)) => Err(reason),
+                Err(Rejection::Changed) => Err("The allowlist just changed. Try again.".into()),
+            }
         }
         Err(()) => Err(format!(
             "{} is written in a way this app cannot extend safely. Add the entry there.",
@@ -472,7 +473,7 @@ mod tests {
             system_config: Some(root.path().join("system")),
             user_config: root.path().join("user"),
         };
-        let cli = Cli::new("/bin/true");
+        let cli = Cli::new("/usr/bin/true");
         let user = environment.user_config.join(FOLDER);
         assert_eq!(add(&cli, &environment, &entry()), Ok(Added::NewFile));
         assert_eq!(add(&cli, &environment, &entry()), Ok(Added::Already));

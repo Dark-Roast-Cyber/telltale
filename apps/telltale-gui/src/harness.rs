@@ -11,6 +11,8 @@ use telltale_sources::clients::supported_clients;
 
 use crate::events::inert_line;
 
+use crate::cli;
+
 /// `telltale hooks status --json`, as far as the app shows it.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Status {
@@ -265,23 +267,26 @@ impl Guide {
 }
 
 /// The hook command for `settings`, quoted for the shell the harness runs it
-/// with.
-pub fn hook_command(program: &str, harness: &str, windows: bool) -> String {
+/// with. `None` when no quoting is safe there.
+pub fn hook_command(program: &str, harness: &str, windows: bool) -> Option<String> {
     let program = if !windows {
         quoted_for_sh(program)
     } else if harness == "copilot-cli" {
         // PowerShell, which runs a quoted path only with its call operator.
         quoted_for_powershell(program)
     } else {
-        // Git Bash or cmd: forward slashes survive both.
+        // Git Bash or cmd: forward slashes survive both, but either expands
+        // some characters between double quotes.
         let program = program.replace('\\', "/");
         if is_plain(&program) {
             program
+        } else if program.contains(['$', '`', '%', '!', '"']) {
+            return None;
         } else {
             format!("\"{program}\"")
         }
     };
-    format!("{program} hooks {harness} hook")
+    Some(format!("{program} hooks {harness} hook"))
 }
 
 /// `program` as the user types it in a terminal.
@@ -294,15 +299,11 @@ pub fn in_terminal(program: &str, windows: bool) -> String {
 }
 
 fn quoted_for_powershell(program: &str) -> String {
-    format!("& \"{program}\"")
+    format!("& {}", cli::quote(program, true))
 }
 
 fn quoted_for_sh(program: &str) -> String {
-    if is_plain(program) {
-        program.to_owned()
-    } else {
-        format!("'{}'", program.replace('\'', r"'\''"))
-    }
+    cli::quote(program, false)
 }
 
 fn is_plain(path: &str) -> bool {
@@ -390,21 +391,32 @@ mod tests {
     #[test]
     fn a_program_path_survives_the_shell_of_the_harness() {
         assert_eq!(
-            hook_command("/opt/telltale", "codex-cli", false),
-            "/opt/telltale hooks codex-cli hook"
+            hook_command("/opt/telltale", "codex-cli", false).as_deref(),
+            Some("/opt/telltale hooks codex-cli hook")
         );
         assert_eq!(
-            hook_command("/a b/o'c/telltale", "claude-code", false),
-            r"'/a b/o'\''c/telltale' hooks claude-code hook"
+            hook_command("/a b/o'c/telltale", "claude-code", false).as_deref(),
+            Some(r"'/a b/o'\''c/telltale' hooks claude-code hook")
         );
         let windows = r"C:\Program Files\telltale.exe";
         assert_eq!(
-            hook_command(windows, "copilot-cli", true),
-            r#"& "C:\Program Files\telltale.exe" hooks copilot-cli hook"#
+            hook_command(windows, "copilot-cli", true).as_deref(),
+            Some(r"& 'C:\Program Files\telltale.exe' hooks copilot-cli hook")
         );
         assert_eq!(
-            hook_command(windows, "claude-code", true),
-            r#""C:/Program Files/telltale.exe" hooks claude-code hook"#
+            hook_command(windows, "claude-code", true).as_deref(),
+            Some(r#""C:/Program Files/telltale.exe" hooks claude-code hook"#)
+        );
+        // No shell runs what is in the path.
+        let odd = r"C:\$(calc)\o'c\telltale.exe";
+        assert_eq!(
+            hook_command(odd, "copilot-cli", true).as_deref(),
+            Some(r"& 'C:\$(calc)\o''c\telltale.exe' hooks copilot-cli hook")
+        );
+        assert_eq!(hook_command(odd, "claude-code", true), None);
+        assert_eq!(
+            hook_command("/opt/$(id)/telltale", "claude-code", false).as_deref(),
+            Some("'/opt/$(id)/telltale' hooks claude-code hook")
         );
     }
 }

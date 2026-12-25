@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_yaml::{Mapping, Value};
 use tempfile::TempDir;
@@ -22,7 +22,26 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const OUTPUTS: &str = "outputs.d";
 const ALLOWLISTS: &str = "allowlists.d";
 
+/// Held by the app while it changes files, so that another one waits.
+const LOCK: &str = ".telltale-gui.lock";
+
 static SAVING: Mutex<()> = Mutex::new(());
+
+/// Waits for every other change this app makes, here or in another process.
+fn exclusive(environment: &Environment) -> Result<(fs::File, MutexGuard<'static, ()>), String> {
+    if !environment.user_config.is_absolute() {
+        return Err("Your configuration folder could not be found.".into());
+    }
+    let here = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    create_private_dir(&environment.user_config).map_err(describe)?;
+    let file = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(environment.user_config.join(LOCK))
+        .map_err(describe)?;
+    file.lock().map_err(describe)?;
+    Ok((file, here))
+}
 
 /// One kind of configuration, a `*.d` folder of a config root.
 #[derive(Debug, PartialEq, Eq)]
@@ -252,7 +271,7 @@ pub fn save(
     name: &str,
     contents: Option<&str>,
 ) -> Result<(), String> {
-    let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _lock = exclusive(environment)?;
     validate(cli, environment, folder, name, contents)?;
     write(environment, folder, name, contents)
 }
@@ -267,7 +286,7 @@ pub fn save_over(
     opened: Option<&str>,
     contents: Option<&str>,
 ) -> Result<(), Rejection> {
-    let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _lock = exclusive(environment)?;
     validate(cli, environment, folder, name, contents)?;
     let path = environment.user_config.join(folder).join(name);
     let now = match fs::read(&path) {
@@ -308,7 +327,7 @@ pub fn update_managed(
     folder: &str,
     change: impl FnOnce(&mut Mapping),
 ) -> Result<(), String> {
-    let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _lock = exclusive(environment)?;
     let path = environment.user_config.join(folder).join(MANAGED);
     let mut document = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Mapping::new(),
@@ -382,9 +401,6 @@ fn validate(
     name: &str,
     contents: Option<&str>,
 ) -> Result<(), String> {
-    if !environment.user_config.is_absolute() {
-        return Err("Your configuration folder could not be found.".into());
-    }
     let path = environment.user_config.join(folder).join(name);
     check_name(folder, name, path.symlink_metadata().is_ok())?;
     let stage = Stage::copy(environment, Some((folder, name)))?;
@@ -763,7 +779,7 @@ mod tests {
     fn a_telltale_that_cannot_answer_approves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let environment = environment(root.path());
-        for program in ["/bin/false", "/no/such/telltale"] {
+        for program in ["/usr/bin/false", "/no/such/telltale"] {
             let cli = Cli::new(program);
             assert!(save(&cli, &environment, "settings.d", "a.yaml", Some("a: 1")).is_err());
         }
@@ -803,6 +819,28 @@ mod tests {
         save(Some("theirs"), None).unwrap();
         assert_eq!(save(Some("theirs"), Some("back")), Err(Rejection::Changed));
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_waits_for_another_process() {
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        fs::create_dir_all(&environment.user_config).unwrap();
+        // As another process would hold it: opened on its own.
+        let other = fs::File::create(environment.user_config.join(LOCK)).unwrap();
+        other.lock().unwrap();
+        std::thread::scope(|scope| {
+            let change = scope.spawn(|| {
+                update_managed(&fake(), &environment, "settings.d", |document| {
+                    set_path(document, "a", Some(1.into()));
+                })
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!change.is_finished());
+            other.unlock().unwrap();
+            change.join().unwrap().unwrap();
+        });
     }
 
     #[cfg(unix)]

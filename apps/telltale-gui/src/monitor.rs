@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use crate::cli::{Cancel, Cli, ends_soon, stop};
+use crate::events::inert;
 use crate::jobs::UiSender;
 
 const TICK: Duration = Duration::from_millis(100);
@@ -120,7 +121,7 @@ fn watch(
             if line.starts_with("telltale watch: ready") {
                 on_ready();
             } else if !line.trim().is_empty() {
-                last = line.chars().take(MAX_LINE).collect();
+                last = inert(&line, MAX_LINE);
             }
         }
         last

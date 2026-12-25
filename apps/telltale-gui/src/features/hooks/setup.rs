@@ -79,7 +79,8 @@ pub(super) fn open(app: &mut App, harness: &str) {
 }
 
 fn print(cli: &Cli, harness: &str) -> Result<Printed, String> {
-    let command = harness::hook_command(&cli.program().to_string_lossy(), harness, cfg!(windows));
+    let command = harness::hook_command(&cli.program().to_string_lossy(), harness, cfg!(windows))
+        .ok_or("The path to Telltale has a character that is not safe in a hook. Move Telltale to another folder.")?;
     let output = cli
         .run(["hooks", harness, "settings", &command], &Cancel::default())
         .map_err(|error| error.to_string())?;
