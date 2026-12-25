@@ -16,7 +16,7 @@ use telltale_schema::observation::{
 use super::accounting::{AttestedValue, SessionMetadata, session_identity};
 use super::{
     AcquisitionError, CanonicalError, INVALID_NATIVE_ROW, ORPHANED_PART, ORPHANS_NOT_NAMED,
-    UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNUSABLE_SEQUENCE,
+    UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
 };
 
 /// The session id a record states is no identifier; the record is evaluated
@@ -99,6 +99,7 @@ pub(crate) fn is_damage(code: &str) -> bool {
             | INVALID_NATIVE_ROW
             | UNTIMED_NATIVE_ROW
             | UNTIMED_NOT_NAMED
+            | UNTIMED_NOT_READ
             | ORPHANED_PART
             | ORPHANS_NOT_NAMED
             | COLLIDING_NAMES
@@ -340,18 +341,29 @@ pub(crate) fn is_type(value: Option<&Value>) -> bool {
         .is_some_and(|kind| !kind.trim().is_empty() && kind.len() <= LOCAL_MAX_STRING_BYTES)
 }
 
-/// Gives `object` the type that its other members tell, `shape`, where it states
-/// none that can be one: a call is one, whatever it says it is. Returns whether
-/// it did.
-pub(crate) fn restore_type(object: &mut Value, key: &str, shape: Option<&str>) -> bool {
-    match (shape, object.as_object_mut()) {
-        (Some(shape), Some(members)) if !is_type(members.get(key)) => {
-            members.insert(key.to_owned(), Value::String(shape.to_owned()));
-            true
-        }
-        _ => false,
+/// Gives `object` the type that its other members tell, `shape`: a call is one,
+/// whatever it says it is. `others` are the types that such an object can have
+/// as its harness writes it. Returns whether it stated another.
+pub(crate) fn restore_type(
+    object: &mut Value,
+    key: &str,
+    shape: Option<&str>,
+    others: &[&str],
+) -> bool {
+    let (Some(shape), Some(members)) = (shape, object.as_object_mut()) else {
+        return false;
+    };
+    let stated = members.get(key).and_then(Value::as_str);
+    if stated.is_some_and(|stated| stated == shape || others.contains(&stated)) {
+        return false;
     }
+    members.insert(key.to_owned(), Value::String(shape.to_owned()));
+    true
 }
+
+/// Calls that the model's provider ran, not the harness. They are no evidence of
+/// this host.
+const PROVIDER_CALLS: &[&str] = &["server_tool_use", "mcp_tool_use"];
 
 /// [`restore_type`] of every content block that is a call by its `arguments`.
 pub(crate) fn restore_calls(blocks: Option<&mut Value>, arguments: &str, kind: &str) -> bool {
@@ -359,7 +371,7 @@ pub(crate) fn restore_calls(blocks: Option<&mut Value>, arguments: &str, kind: &
     blocks.into_iter().flatten().fold(false, |restored, block| {
         let named = ["name", "id"].iter().any(|key| block[*key].is_string());
         let is_call = named && block[arguments].is_object();
-        restore_type(block, "type", is_call.then_some(kind)) | restored
+        restore_type(block, "type", is_call.then_some(kind), PROVIDER_CALLS) | restored
     })
 }
 
@@ -394,10 +406,10 @@ fn session_marker(value: &Value) -> String {
 }
 
 /// The session of a record that states none, in a source of which others do. It
-/// is joined to no other: its place and all it states tell it, which a file that
-/// grows does not change.
-pub(crate) fn own_session_marker(record: &Value, position: u64) -> String {
-    session_marker(&Value::String(format!("{position}\0{record}")))
+/// is joined to no other than its own copies: all it states tells it, and not its
+/// place, which changes when a line before it goes.
+pub(crate) fn own_session_marker(record: &Value) -> String {
+    session_marker(&Value::String(format!("record\0{record}")))
 }
 
 /// Whether a record without a session is damaged: it has the field for one, or it
@@ -412,6 +424,11 @@ pub(crate) fn lacks_session(record: &Value, holds_tools: bool) -> bool {
         || [record, &record["message"], &record["payload"]]
             .into_iter()
             .any(has_field)
+}
+
+/// [`is_session_marker`], for the hosts that count sessions.
+pub fn is_unusable_session(id: &str) -> bool {
+    is_session_marker(id)
 }
 
 /// Whether `id` stands for a session id that was no identifier.
@@ -558,7 +575,10 @@ pub(super) fn excluding_code(error: &CanonicalError) -> &'static str {
 #[cfg(test)]
 pub(crate) fn damage(batch: &super::AcquisitionBatch) -> Vec<(u64, &'static str)> {
     let units = &batch.quarantined;
-    assert!(units.iter().all(super::QuarantinedUnit::is_damage));
+    assert!(
+        units.iter().all(super::QuarantinedUnit::is_damage),
+        "{units:?}"
+    );
     let places = units.iter().map(|unit| unit.source_sequence);
     let distinct = places.collect::<std::collections::BTreeSet<_>>();
     assert_eq!(distinct.len(), units.len());

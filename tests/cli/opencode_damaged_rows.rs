@@ -206,26 +206,54 @@ fn a_call_beside_known_damage_is_found_by_a_later_scan() {
     };
     let shell = serde_json::json!({"type": "shell", "shellID": "sh", "command": MARKER,
         "status": "exited", "exit": "0", "time": {"created": T0}});
-    for (label, data, set) in [
-        ("id in data", with(&|data| data["id"] = "x".into()), ""),
+    let content = "unusable_content";
+    let row = "invalid_native_row";
+    let typed = |kind: Value| with(&|data| data["content"][1]["type"] = kind.clone());
+    let mut beside = shell.clone();
+    beside["content"] = 5.into();
+    for (label, code, data, set) in [
+        (
+            "id in data",
+            content,
+            with(&|data| data["id"] = "x".into()),
+            "",
+        ),
+        (
+            "type in data",
+            content,
+            running.clone(),
+            "data = json_set(data, '$.type', 'x')",
+        ),
         (
             "time",
+            content,
             with(&|data| data["content"][1]["time"] = 5.into()),
             "",
         ),
         (
             "executed",
+            content,
             with(&|data| data["content"][1]["executed"] = "yes".into()),
             "",
         ),
         (
             "empty result",
+            content,
             state(serde_json::json!({"status": "completed", "content": []})),
             "",
         ),
-        ("shell", shell, ""),
-        ("row time", running.clone(), "time_updated = 'x'"),
-        ("row type", running.clone(), "type = ''"),
+        ("shell", content, shell, ""),
+        (
+            "row time",
+            "untimed_native_row",
+            running.clone(),
+            "time_updated = 'x'",
+        ),
+        ("row type", row, running.clone(), "type = ''"),
+        ("another row type", row, running.clone(), "type = 'user'"),
+        ("entry type", content, typed("x".into()), ""),
+        ("both types", row, typed(5.into()), "type = ''"),
+        ("row type and content", row, beside, "type = ''"),
     ] {
         let h = Harness::new();
         let writer = Connection::open(&h.database).unwrap();
@@ -255,6 +283,10 @@ fn a_call_beside_known_damage_is_found_by_a_later_scan() {
             }
             let output = h.scan_with(&["--fail-on-source-errors"]);
             assert_eq!(output.status.code(), Some(3), "{label} {scan}");
+            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let units = summary["source_processing"]["quarantined_units"].as_array();
+            let mut units = units.unwrap().iter();
+            assert!(units.any(|unit| unit["code"] == code), "{label}: {summary}");
             let found = detections(&h.events(), "synthetic.v2.command");
             assert_eq!(found, expected, "{label} {scan}");
         }
@@ -263,5 +295,39 @@ fn a_call_beside_known_damage_is_found_by_a_later_scan() {
         assert_eq!(output.status.code(), Some(3), "{label}");
         let found = detections(&h.events(), "synthetic.v2.command");
         assert_eq!(found, 3, "{label}, one event for the session");
+    }
+}
+
+/// A call in a part whose message is gone is found in the session that the part
+/// names, once.
+#[test]
+fn a_call_whose_message_is_gone_is_found() {
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    writer
+        .execute_batch(
+            "create table session_part (message_id text not null, session_id text not null, \
+               ordinal integer not null, type text not null, time_created integer, \
+               time_updated integer, data text not null, primary key (message_id, ordinal))",
+        )
+        .unwrap();
+    session(&writer, "ses");
+    let user = serde_json::json!({"type": "user", "text": "text"});
+    message(&writer, "m1", "ses", 1, T0 + 1, user);
+    h.successful();
+    let state = serde_json::json!({"status": "running", "metadata": {}});
+    let part = assistant(bash("call", MARKER, state))["content"][1].take();
+    writer
+        .execute(
+            "insert into session_part values ('gone', 'ses', 0, 'tool', ?1, ?1, ?2)",
+            rusqlite::params![T0 + 2, part.to_string()],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let output = h.scan_with(&["--fail-on-source-errors"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("orphaned_native_part"));
+        assert_eq!(detections(&h.events(), "synthetic.v2.command"), 1);
     }
 }

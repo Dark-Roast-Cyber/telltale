@@ -20,16 +20,14 @@ pub(crate) struct Bounds {
     pub(crate) recent_parts: i64,
     /// Messages a read names for parts that are lost.
     pub(crate) lost: i64,
-    /// The rows stored last among which a routine read looks for one without a
-    /// time.
-    pub(crate) recent_rows: i64,
     /// Messages read at the timestamp a read cannot stop inside, if the read's
     /// own row limit is lower.
     pub(crate) group_rows: usize,
     /// Messages past the bounds of that timestamp that a read names, and rows
     /// without a time.
     pub(crate) named: usize,
-    /// Rows without a time that a scan evaluates, the ones stored last.
+    /// Rows without a time that a scan evaluates, the ones stored last, and
+    /// calls whose message is gone.
     pub(crate) untimed: usize,
     /// Sessions one window holds.
     pub(crate) sessions: usize,
@@ -42,7 +40,6 @@ pub(crate) const PRODUCTION: Bounds = Bounds {
     sample_bytes: SQLITE_ENVELOPE_BYTES / 2,
     recent_parts: 4_096,
     lost: 10_000,
-    recent_rows: 100_000,
     group_rows: OPENCODE_SQLITE_RESUME_PART_LIMIT as usize,
     named: 10_000,
     untimed: 1_000,

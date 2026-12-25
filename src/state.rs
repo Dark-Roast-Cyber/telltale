@@ -28,7 +28,7 @@ use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::{BoundedUnit, QuarantinedUnit};
+use telltale_sources::acquisition::{BoundedUnit, QuarantinedUnit, is_unusable_session};
 
 mod reported;
 
@@ -103,7 +103,9 @@ impl Unevaluated {
                 let session = unit.session_id.as_deref();
                 let hash = identity.of(session, &unit.native_id, unit.source_sequence);
                 unevaluated.damaged.insert(hash);
-                unevaluated.damaged_sessions.insert(unit.session_id.clone());
+                unevaluated
+                    .damaged_sessions
+                    .insert(known_session(unit.session_id.as_ref()));
             }
             if unit.code == EVALUATION_CAPACITY_EXCEEDED {
                 let left_out = match &unit.session_id {
@@ -111,7 +113,9 @@ impl Unevaluated {
                     None => sessions_left_out.without_id > 0,
                 };
                 if !left_out {
-                    unevaluated.sessions.insert(unit.session_id.clone());
+                    unevaluated
+                        .sessions
+                        .insert(known_session(unit.session_id.as_ref()));
                 }
                 unevaluated.units += 1;
                 let session = unit.session_id.as_deref();
@@ -188,6 +192,12 @@ impl Unevaluated {
         }
         quarantine
     }
+}
+
+/// The session of a unit, if it states one. Ids that only stand for a session that
+/// cannot be told are all one here: a new one of them is no new session.
+fn known_session(session: Option<&String>) -> Option<String> {
+    session.filter(|id| !is_unusable_session(id)).cloned()
 }
 
 /// What a unit is known by over all scans of its source.

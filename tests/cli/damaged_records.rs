@@ -216,11 +216,15 @@ fn a_strict_scan_tells_damage_from_size() {
         record["type"] = "synthetic_type".into();
         record
     };
+    let mut unknown = bookkeeping("good".into());
+    unknown["message"]["content"] = "words".into();
     let named = |session: Value| claude(session, serde_json::json!({"name": long}));
     for (record, code, status) in [
         (named("good".into()), "unbounded_value", 0),
         (named(5.into()), "unusable_session_id", 3),
-        (bookkeeping("good".into()), "unknown_discriminator", 0),
+        (unknown, "unknown_discriminator", 0),
+        // It holds a tool call, which is evaluated.
+        (bookkeeping("good".into()), "unusable_content", 3),
         (bookkeeping(5.into()), "unusable_session_id", 3),
     ] {
         let scan = scan("claude", path, &[good.clone(), record], true);
@@ -398,6 +402,7 @@ fn a_source_of_which_most_is_unread_is_reported_as_such() {
     let line = serde_json::json!([]);
     let mut newer = good.clone();
     newer["type"] = "synthetic_type".into();
+    newer["message"]["content"] = "words".into();
     let no_id = claude("good".into(), serde_json::json!({"id": 5}));
     let damaged = "damaged_records_observed";
     for (rows, failures, status) in [
@@ -626,4 +631,26 @@ fn a_long_command_of_a_damaged_record_is_read_whole() {
         assert_eq!(scan.status, 3);
         assert_eq!(scan.sessions, ["s"], "{}", fields["name"]);
     }
+}
+
+/// Calls that name no session are each told apart, but a further one is no news
+/// by itself: they are told as their number grows.
+#[test]
+fn calls_without_a_session_are_told_as_their_number_grows() {
+    let path = ".claude/projects/p/s.jsonl";
+    let temp = tempdir().unwrap();
+    let mut text = format!(
+        "{}\n",
+        claude("s".into(), serde_json::json!({"input": {"command": "ls"}}))
+    );
+    let mut told = Vec::new();
+    for call in 1..=5 {
+        let mut record = claude(Value::Null, serde_json::json!({"input": {"command": "ls"}}));
+        record["uuid"] = format!("row-{call}").into();
+        text += &format!("{record}\n");
+        let scan = scan_text(temp.path(), "claude", path, &text, true);
+        assert_eq!((scan.status, scan.codes.len()), (3, call));
+        told.push(scan.errors.len());
+    }
+    assert_eq!(told, [1, 2, 2, 3, 3]);
 }

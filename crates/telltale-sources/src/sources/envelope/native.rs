@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use super::EnvelopeAdapter;
 use super::canonical::repeats_calls;
 use crate::acquisition::containment::{
-    has_block, is_type, lacks_session, own_session_marker, restore_calls, restore_type,
+    has_block, lacks_session, own_session_marker, restore_calls, restore_type,
 };
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{SourceReadError, collect_request_strings};
@@ -129,7 +129,7 @@ impl RecordReader for EnvelopeReader {
     type Record = EnvelopeRecord;
 
     fn observe(&mut self, value: &mut Value) {
-        if restore_types(value) {
+        if restore_types(self.adapter, value) {
             self.restored.insert(self.observed);
         }
         self.states_session = self.states_session
@@ -153,7 +153,7 @@ impl RecordReader for EnvelopeReader {
         });
         let ownerless = self.states_session && says_something && ownership == Ok(None);
         if ownerless {
-            ownership = Ok(Some(own_session_marker(value, self.source_sequence)));
+            ownership = Ok(Some(own_session_marker(value)));
         }
         if self.restored.contains(&self.source_sequence) {
             containment.unusable_content();
@@ -373,13 +373,16 @@ fn accounting_kind(
 
 /// Restores the type of a record or content block that holds a call. A record
 /// without a type is told by its own role.
-fn restore_types(value: &mut Value) -> bool {
+fn restore_types(adapter: &EnvelopeAdapter, value: &mut Value) -> bool {
     let restored = restore_calls(value.get_mut("content"), "input", "tool_use");
     let restored = match value.get_mut("message") {
         Some(message) => restore_calls(message.get_mut("content"), "input", "tool_use") | restored,
         None => restored,
     };
-    if is_type(value.get("role")) || !value["payload"].is_null() {
+    let is_told = (value["type"].is_null() || value["type"].is_string())
+        && selected_envelope(value)
+            .is_some_and(|selected| is_known_discriminator(adapter, selected.discriminator));
+    if is_told || has_payload_discriminator(value) {
         return restored;
     }
     let message = &value["message"];
@@ -388,9 +391,9 @@ fn restore_types(value: &mut Value) -> bool {
         .is_some_and(|parts| parts.iter().any(|part| part["functionCall"].is_object()))
         || has_block(message.get("content"), "tool_use")
         || has_block(value.get("content"), "tool_use");
-    let named = ["name", "tool_name", "tool"]
-        .iter()
-        .any(|key| value[*key].is_string());
+    let names = ["name", "tool_name", "tool"];
+    let ids = ["tool_call_id", "tool_use_id", "call_id"];
+    let named = names.iter().chain(&ids).any(|key| value[*key].is_string());
     let of_its_own = named
         && ["input", "arguments"]
             .iter()
@@ -400,7 +403,7 @@ fn restore_types(value: &mut Value) -> bool {
         (false, true) => Some("tool_call"),
         (false, false) => None,
     };
-    restore_type(value, "type", shape) | restored
+    restore_type(value, "type", shape, &[]) | restored
 }
 
 #[derive(Clone, Copy)]

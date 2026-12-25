@@ -166,7 +166,7 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
     let agent = |setting: Value| json!({"type":"agent-setting","sessionId":"synthetic","agentSetting":setting});
     let lines = [
         json!({"type":"user","sessionId":"synthetic","content":"valid turn"}),
-        extra_bridge,                       // 1: unknown key carrying a tool call
+        extra_bridge,                       // 1: a tool call beside its keys is one
         missing_bridge,                     // 2
         with("lastSequenceNum", json!(-1)), // 3
         with("bridgeSessionId", json!(7)),  // 4
@@ -201,7 +201,7 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
             .map(|unit| (unit.source_sequence, unit.code))
             .collect::<Vec<_>>(),
         [
-            (1, "unknown_discriminator"),
+            (1, "unusable_content"),
             (2, "unknown_discriminator"),
             (3, "unknown_discriminator"),
             (4, "unknown_discriminator"),
@@ -221,7 +221,7 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
             (21, "unknown_discriminator"),
         ],
     );
-    assert_eq!(batch.observations.len(), 1);
+    assert_eq!(batch.observations.len(), 3);
 }
 
 const DATA_FLOW_SESSION: &str = "00000000-0000-4000-8000-000000000001";

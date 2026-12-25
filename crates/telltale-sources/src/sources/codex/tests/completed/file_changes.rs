@@ -227,7 +227,8 @@ fn completed_file_change_of_another_shape_keeps_what_is_readable() {
                 panic!("{bad}");
             };
             let kept = batch.observations.len() - 1;
-            assert_eq!(kept, usize::from(code == UNUSABLE_CONTENT), "{bad}");
+            let evaluated = matches!(code, UNUSABLE_CONTENT | UNUSABLE_SESSION_ID);
+            assert_eq!(kept, usize::from(evaluated), "{bad}");
         }
         let mut foreign = good.clone();
         foreign["payload"]["thread_id"] = json!("foreign");

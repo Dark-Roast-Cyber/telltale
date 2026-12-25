@@ -203,8 +203,9 @@ fn a_part_no_harness_writes_costs_only_itself() {
     }
 }
 
-/// Without a known type nothing says what a record is. Without a known role a
-/// call in it is still a call, but nobody's words are taken for anybody's.
+/// Without a known type nothing says what a record without a call is. A call is
+/// still one without a known type or role, but nobody's words are taken for
+/// anybody's.
 #[test]
 fn a_record_of_no_known_type_or_role_costs_only_itself() {
     let pipeline = bundled();
@@ -214,14 +215,23 @@ fn a_record_of_no_known_type_or_role_costs_only_itself() {
             continue;
         }
         let middle = middle(&store);
-        edit(&store, |index, record| {
-            if index == middle {
-                record["type"] = json!("synthetic_type");
-            }
-        });
-        let scan = store.scan(&pipeline);
-        assert_contained(label, &scan, &["unreadable_record"]);
-        assert_eq!(downloads(&scan), 2, "{label}");
+        for (words, code, found) in [
+            (false, "unusable_content", 3),
+            (true, "unreadable_record", 2),
+        ] {
+            edit(&store, |index, record| {
+                if index == middle {
+                    if words {
+                        *record = json!({"id":"message-1","sessionId":SESSION,
+                            "timestamp":record["timestamp"],"content":"words"});
+                    }
+                    record["type"] = json!("synthetic_type");
+                }
+            });
+            let scan = store.scan(&pipeline);
+            assert_contained(label, &scan, &[code]);
+            assert_eq!(downloads(&scan), found, "{label}");
+        }
     }
     let mut stores = 0;
     for store in attacked() {
@@ -252,6 +262,7 @@ fn a_record_of_no_known_type_or_role_costs_only_itself() {
     }
     assert_eq!(stores, 3);
 }
+
 /// Two records with one id: the later one is known by its place instead. Both
 /// are evaluated, and no other record is lost.
 #[test]

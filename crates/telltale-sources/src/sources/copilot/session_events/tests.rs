@@ -556,10 +556,8 @@ fn a_null_agent_id_is_main_agent_evidence() {
 
 #[test]
 fn absent_wrong_version_and_conflicting_session_headers_fail_closed() {
-    assert_eq!(
-        read(&[]).err(),
-        Some(AcquisitionError::UnsupportedSourceSchema)
-    );
+    // Nothing is written yet.
+    assert!(read(&[]).unwrap().observations.is_empty());
     assert_eq!(
         read(&[event(
             "header",

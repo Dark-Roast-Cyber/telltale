@@ -123,7 +123,7 @@ partial:
 | `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. An input that is a text is evaluated as the request. |
 | `misplaced_native_part` | Text stored for a message that is not from the assistant. A tool call stored there is evaluated. |
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
-| `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. It is not evaluated. |
+| `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. A tool call in it is evaluated, in the session that the part names, for the ones stored last and within the size of a read. |
 | `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
 | `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call whose state, or a text, cannot be read. The request of a call with a readable input is evaluated. |
 
@@ -165,8 +165,9 @@ and place it:
 
 | Code | Row | Evaluated |
 | --- | --- | --- |
-| `invalid_native_row` | Its `type` is no text of up to 64 bytes, or its `data` no JSON object. | Its parts, unless they are text and the `type` is damaged. With readable `data`, its tool calls or shell command. |
-| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | Yes, on every scan that finds it, for the 1,000 stored last and within the size of a read. Findings are not repeated. |
+| `invalid_native_row` | Its `type` is no text of up to 64 bytes or not that of the tool call or shell command it holds, or its `data` no JSON object. | Its parts, unless they are text and the `type` is damaged. With readable `data`, its tool calls or shell command. |
+| `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | Yes, on every scan, for the ones stored last and within the size of a read. Findings are not repeated. |
+| `untimed_native_row_not_read` | The same, and there was no room for it. It hides no other row. | No. |
 | `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. | No. |
 | `unusable_record_id` | Its `id` is no text, empty or over 8 MiB, or holds a line break, a slash, a backslash or `..`. | Yes, under `unusable-record-` and a hash. |
 | `unusable_session_id` | Its `session_id` is no identifier of up to 4,096 bytes. | Yes, in a session `unusable-session-` and a hash of the stated ID, which events show as `[session:<hash>]`. A message that states none, or one that is no text, is alone in its session. |

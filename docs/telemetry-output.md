@@ -264,9 +264,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   and text that can be read by themselves are evaluated.
   A record with a value its harness never writes is listed here too, but it is
   evaluated without that value. Its `code` names the first one:
-  `unusable_content` (a content part, text or state that cannot be read),
-  `unusable_session_id` (its session is named `unusable-session-` and a hash of
-  the stated id, apart from every other session; events show that name as
+  `unusable_content` (a content part, text or state that cannot be read, or a
+  type or role that is not that of the tool call it holds),
+  `unusable_session_id` (in a Codex or Copilot file that names its session it is
+  evaluated in that one; elsewhere its session is named `unusable-session-` and a
+  hash of the stated id, apart from every other session; events show that name as
   `[session:<hash>]`), `unusable_call_id`
   (the call and its result are not linked), `unusable_tool_name`,
   `colliding_names` (names in the arguments or result that are one once
@@ -329,9 +331,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   `damage` evidence for each `code` among them and `damaged_units` with their
   number. It is reported again when a source has a further kind of damage, when a
   further session has a damaged record, or when their number over all scans reaches
-  the next power of two. Above 64 that number is an estimate, and of very many
-  sessions only the first 256 are told apart. A source that fails as a whole emits a
-  `scanner_error` with another `error`, such as `canonical_acquisition_failed`. Its
+  the next power of two. Records whose session cannot be told count as of one.
+  Above 64 that number is an estimate, and of very many sessions only the first
+  256 are told apart. A source that fails as a whole emits a `scanner_error` with
+  another `error`, such as `canonical_acquisition_failed`. Its
   `unread_records` evidence is the number of lines or rows that the source holds: of
   an OpenCode store those written after its cursor, and at most 65,536 of one table.
   It is reported again when the source was read in between and when that number has

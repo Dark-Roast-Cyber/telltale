@@ -206,7 +206,6 @@ fn a_host_loses_nothing_whatever_is_written_between_its_windows() {
         sample_bytes: 12_000,
         recent_parts: 6,
         lost: 6,
-        recent_rows: 1_000,
         group_rows: 6,
         named: 200,
         untimed: 1_000,

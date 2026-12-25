@@ -43,8 +43,8 @@
   messages are scanned, and the damaged one is listed in
   `source_processing.quarantined_units` by its place. A message with an invalid
   `id`, `session_id` or `seq` is still evaluated, on its own if it states no
-  session, and so is one without a valid time. One with invalid `data` is left
-  out. An unusable or
+  session, and so are one without a valid time and a tool call in a part whose
+  message is gone. One with invalid `data` is left out. An unusable or
   very large agent or model costs that value alone. `scan --once
   --fail-on-source-errors` still exits with status 3 for such a store, with the
   new warning `damaged_records_observed`. The scan still fails when the newest
@@ -241,20 +241,22 @@
   password in an environment variable or a password file, not in the command.
 - Fixed, sources: one value that its harness would never write no longer makes a
   whole session file or store unreadable, for any client. This covers call IDs,
-  tool names, session and entry IDs, agents, models, providers, content parts and
-  records that are no JSON, of another shape or with the ID of an earlier one.
-  What cannot be read is
-  left out, and the rest of the record and every other record are scanned. A
-  record under such a session ID is reported in a session of its own name, a hash
-  of that ID. Each record is listed in `source_processing.quarantined_units` with a new code, and the
-  source is partial. `scan --once --fail-on-source-errors` still exits with
-  status 3 for such a source, with the new warning `damaged_records_observed`. A
-  source of which no record can be read still fails. A source that failed before
-  can now report its older findings once, with their original event times.
-  Events name what was damaged, and do so again when a session has its first
-  damaged record or their number has doubled. A tool call is evaluated without the
-  fields that cannot be read, also when they are its session, time or status. Codex
-  records that are missing from a numbered rollout are reported. A call ID or tool name of another type, such as a
+  tool names, session and entry IDs, agents, models, providers, content parts
+  and records that are no JSON, of another shape or with the ID of an earlier
+  one. What cannot be read is left out, and the rest of the record and every
+  other record are scanned. A record under such a session ID is reported in the
+  session that a Codex or Copilot file names, and elsewhere in one of its own
+  whose name is a hash of that ID. Each record is listed in
+  `source_processing.quarantined_units` with a new code, and the source is
+  partial. `scan --once --fail-on-source-errors` still exits with status 3 for
+  such a source, with the new warning `damaged_records_observed`. A source of
+  which no record can be read still fails. A source that failed before can now
+  report its older findings once, with their original event times. Events name
+  what was damaged, and do so again when a session has its first damaged record
+  or their number has doubled. A tool call is evaluated without the fields that
+  cannot be read, also when they are its session, time or status, and whatever
+  the type of its record says. Codex records that are missing from a numbered
+  rollout are reported. A call ID or tool name of another type, such as a
   number, that was dropped without notice before now counts as damage too, so
   such a file fails a strict scan.
   See the [migration

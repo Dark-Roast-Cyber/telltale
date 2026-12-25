@@ -305,6 +305,25 @@ fn a_damaged_record_moves_nothing_between_a_parent_and_its_child() {
                 assert!(batch.quarantined.iter().any(|unit| unit.is_damage()));
             }
         }
+        // Also when one of the prefix has a wrong ordinal as well.
+        for (inherited, own) in (1..start as usize)
+            .flat_map(|index| (start as usize..rollout().len()).map(move |own| (index, own)))
+        {
+            let mut values = rollout();
+            values[inherited]["ordinal"] = json!(null);
+            values[own]["ordinal"] = json!(1);
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.quarantined[inherited - 1].is_damage());
+            let found = batch
+                .observations
+                .iter()
+                .map(|o| (o.body(), o.session_id()));
+            let known = whole
+                .observations
+                .iter()
+                .map(|o| (o.body(), o.session_id()));
+            assert!(found.eq(known), "{inherited} {own}");
+        }
         // A wrong ordinal inside the prefix makes no other record the parent's
         // or the child's.
         for index in 1..start {

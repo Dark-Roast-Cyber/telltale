@@ -579,7 +579,13 @@ fn parts_without_their_message_are_reported() {
             .collect::<Vec<_>>();
         assert_eq!(orphans, [("gone", 0), ("gone", 1), ("lost", 0)]);
         assert_eq!(quarantine_codes(&batch), ["orphaned_native_part"; 3]);
-        assert_eq!(messages(&batch), ["msg"]);
+        // Each is evaluated all the same, as one of the session it names.
+        assert_eq!(messages(&batch), ["gone", "lost", "msg"]);
+        let calls = batch.observations.iter();
+        let calls = calls.filter(|item| item.stage() == ObservationStage::ToolRequested);
+        assert_eq!(calls.count(), 4);
+        let sessions = &batch.accounting.sessions;
+        assert_eq!((sessions.len(), sessions[0].counts.tool_calls), (1, 4));
     }
 
     // A list that is cut says how many are missing from it.

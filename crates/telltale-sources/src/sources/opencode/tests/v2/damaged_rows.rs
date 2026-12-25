@@ -629,32 +629,51 @@ fn a_message_with_damaged_data_keeps_its_parts() {
     assert_eq!(code, "invalid_native_row");
 }
 
-/// Finding a row without a time takes a look at every row, so a routine read
-/// looks at the ones stored last, and one that starts at the beginning at all.
+/// Finding a row without a time takes a look at every row, which a read does
+/// anyway. One that has no room for such a row says so, and reads those after it.
 #[test]
-fn a_routine_read_looks_for_untimed_rows_among_the_last_ones() {
+fn an_untimed_row_is_found_wherever_it_is_and_hides_no_other() {
     let store = store();
-    damage(&store, "time_updated = 'late'");
-    store.message("msg_5", 5, T0 + 3 * HOUR, user("later", T0));
-    let bounds = |recent_rows| Bounds {
-        recent_rows,
+    store.message(
+        "msg_run",
+        5,
+        T0,
+        json!({"type": "shell", "command": "id", "status": "running", "time": {"created": T0}}),
+    );
+    for (id, seq) in [("msg_6", 6), ("msg_7", 7), ("msg_8", 8)] {
+        store.message(id, seq, T0 + 3 * HOUR, user(&"x".repeat(600), T0));
+    }
+    store
+        .connection
+        .execute_batch(
+            "update session_message set time_updated = 'late' \
+             where id in ('msg_run', 'msg_6', 'msg_7')",
+        )
+        .unwrap();
+    let bounds = Bounds {
+        sample_bytes: 1_000,
         ..PRODUCTION
     };
-    for (recent_rows, from, found) in [
-        (2, Some(T0), 1),
-        (1, Some(T0), 0),
-        (1, None, 1),
-        (1, Some(i64::MIN), 1),
-    ] {
-        let batch = with_bounds(bounds(recent_rows), || match from {
-            Some(i64::MIN) => acquire_opencode_read(
-                &store.source,
-                AcquisitionOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-                resume_descriptor(&store.source).unwrap().history(),
-            ),
-            from => read(&store, from),
-        });
-        assert_eq!(batch.unwrap().quarantined.len(), found, "{recent_rows}");
+    for from in [None, Some(T0 + 2 * HOUR)] {
+        let batch = with_bounds(bounds, || read(&store, from)).unwrap();
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        let codes = codes.collect::<Vec<_>>();
+        assert_eq!(
+            codes
+                .iter()
+                .filter(|code| **code == "untimed_native_row")
+                .count(),
+            2
+        );
+        assert_eq!(
+            codes
+                .iter()
+                .filter(|code| **code == "untimed_native_row_not_read")
+                .count(),
+            1
+        );
+        let mut found = batch.observations.iter();
+        assert!(found.any(|item| item.source().native_id() == Some("msg_run")));
     }
 }
 

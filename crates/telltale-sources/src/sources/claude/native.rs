@@ -173,7 +173,7 @@ impl RecordReader for ClaudeReader<'_> {
             && !matches!(discriminator, None | Some("session_meta"));
         let ownerless = self.states_session && says_something && ownership == Ok(None);
         if ownerless {
-            ownership = Ok(Some(own_session_marker(value, self.source_sequence)));
+            ownership = Ok(Some(own_session_marker(value)));
         }
         if self.restored.contains(&self.source_sequence) {
             containment.unusable_content();
@@ -352,7 +352,8 @@ fn claude_attestation(
     Ok(metadata)
 }
 
-/// Restores the type of a record or content block that holds a call.
+/// Restores the type of a record or content block that holds a call. What Claude
+/// Code writes for something else stays that.
 fn restore_types(value: &mut Value) -> bool {
     let of_message = value["message"]["content"].is_array();
     let blocks = if of_message {
@@ -365,8 +366,14 @@ fn restore_types(value: &mut Value) -> bool {
         .get("content")
         .or_else(|| value.get("content"));
     // A record without a type is told by its role.
-    let calls = value["type"].is_string() && has_block(blocks, "tool_use");
-    restore_type(value, "type", calls.then_some("assistant")) | restored
+    let is_told = (value["type"].is_null() || value["type"].is_string())
+        && claude_discriminator(value).is_some_and(|kind| {
+            is_known_claude_discriminator(kind)
+                || (value.as_object())
+                    .is_some_and(|envelope| is_claude_bookkeeping(envelope, Some(kind)))
+        });
+    let calls = !is_told && has_block(blocks, "tool_use");
+    restore_type(value, "type", calls.then_some("assistant"), &[]) | restored
 }
 
 fn holds_tools(blocks: Option<&[ClaudeContentBlock]>) -> bool {

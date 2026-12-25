@@ -65,9 +65,10 @@ fn project_into(
     let mut accounting = AccountingBuilder::default();
     let mut left_out = Vec::new();
     let quarantined = &mut left_out;
-    let header = events
-        .first()
-        .ok_or(AcquisitionError::UnsupportedSourceSchema)?;
+    // Nothing is written yet, or no more than a part of the first line.
+    let Some(header) = events.first() else {
+        return Ok((accounting, left_out));
+    };
     if text(header, "type") != Some("session.start")
         || header["data"]["version"].as_u64() != Some(1)
     {
@@ -98,10 +99,14 @@ fn project_into(
         let stated_kind = text(event, "type")
             .filter(|kind| !kind.trim().is_empty() && kind.len() <= LOCAL_MAX_STRING_BYTES);
         // A call is one, whatever the event says it is.
-        let is_message = stated_kind.is_none() && data["toolRequests"].is_array();
-        let kind = match stated_kind {
-            None if is_message => "assistant.message",
-            stated => stated.unwrap_or_default(),
+        let is_message = stated_kind != Some("assistant.message")
+            && data["toolRequests"]
+                .as_array()
+                .is_some_and(|requests| requests.iter().any(Value::is_object));
+        let kind = if is_message {
+            "assistant.message"
+        } else {
+            stated_kind.unwrap_or_default()
         };
         // An agent that cannot be one names no other than this session's.
         let child_agent = stated_session(&event["agentId"]).is_some_and(|(_, usable)| usable);
@@ -120,12 +125,14 @@ fn project_into(
         } else {
             record_kind(kind)
         }];
-        // An event that states another session, though not a usable one, has no
-        // certain place in this one, and is evaluated apart from it.
-        let foreign = stated_session(&data["sessionId"])
-            .map(|(id, _)| id)
-            .filter(|id| index > 0 && id != session.value());
-        if foreign.is_some() || owner.code().is_some() {
+        // An event that states no usable session is one of this file's, as the
+        // others are. Where the file names none, one that an event states counts.
+        let stated =
+            stated_session(&data["sessionId"]).filter(|(id, _)| index > 0 && id != session.value());
+        let foreign = stated
+            .as_ref()
+            .and_then(|(id, usable)| usable.then_some(id));
+        if stated.is_some() || owner.code().is_some() {
             containment.unusable_session();
         }
         let foreign = foreign

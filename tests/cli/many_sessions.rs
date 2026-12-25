@@ -14,8 +14,8 @@ pub(super) struct Home {
 #[derive(Debug, PartialEq)]
 pub(super) struct Scan {
     pub(super) detections: Vec<String>,
-    notices: usize,
-    left_out: u64,
+    pub(super) notices: usize,
+    pub(super) left_out: u64,
 }
 
 impl Home {

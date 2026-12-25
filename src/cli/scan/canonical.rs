@@ -483,7 +483,8 @@ pub(super) fn record_count<'a>(units: impl Iterator<Item = &'a QuarantinedUnit>)
 }
 
 /// Tells what kinds of damage a source's quarantine event stands for, by code,
-/// and in how many records. Only the kinds decide whether the event is news.
+/// and in how many records. The kinds, a session that had none so far and the
+/// growth of the number decide whether the event is news.
 fn describe_damage(event: &mut Event, quarantined: &[QuarantinedUnit]) {
     let damaged = quarantined.iter().filter(|unit| unit.is_damage());
     let codes = damaged.clone().map(|unit| unit.code);

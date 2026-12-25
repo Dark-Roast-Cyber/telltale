@@ -24,7 +24,15 @@ pub fn stored_records(source: &Source, since: Option<i64>) -> Option<u64> {
 
 /// The lines that are not blank, within the bytes that a source may have.
 fn lines(source: &Source) -> std::io::Result<Option<u64>> {
-    let file = File::open(&source.path)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A pipe put in its place would keep the scan waiting for a writer.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(&source.path)?;
     if !file.metadata()?.is_file() {
         return Ok(None);
     }

@@ -456,7 +456,7 @@ fn a_store_without_the_part_table_advances_the_same_stream() {
 fn a_part_that_cannot_be_read_is_reported_and_hides_nothing_else() {
     let damaged: [(&str, &str); 8] = [
         (
-            "unknown_content_variant",
+            "unusable_content",
             "update session_part set type = 'future' where ordinal = 0",
         ),
         (

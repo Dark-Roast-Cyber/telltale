@@ -59,6 +59,8 @@ pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
+#[doc(hidden)]
+pub use containment::is_unusable_session;
 pub(crate) use containment::{
     Containment, SessionClaim, first_stated_text, stated_session, stated_text,
 };
@@ -157,7 +159,8 @@ pub struct QuarantinedUnit {
     /// Unicode-normalized; the values are listed under that name),
     /// `unusable_record_id`, `unusable_sequence` (its position),
     /// `unusable_session_metadata` (an agent, model or provider) and
-    /// `unusable_content` (a content part, text or state that cannot be read).
+    /// `unusable_content` (a content part, text or state that cannot be read, or
+    /// a type that is not that of the call it holds).
     /// `missing_records` says that the source numbers its records and lacks some
     /// before this one, or at its end. It is listed beside what is wrong with the
     /// record itself.
@@ -178,9 +181,9 @@ pub struct QuarantinedUnit {
     /// `invalid_assistant_content` marks inline content of a wrong type beside
     /// parts. `tool_calls_not_found` marks a message that ended to run tools
     /// and holds no tool call. `orphaned_native_part` names a message that the
-    /// store has parts of and does not hold; it has no position. When there are
-    /// more than are named, `orphaned_native_parts_not_named` has no ID and
-    /// says how many in [`Self::source_sequence`].
+    /// store has parts of and does not hold; a call in such a part is evaluated.
+    /// When there are more than are named, `orphaned_native_parts_not_named` has
+    /// no ID and says how many in [`Self::source_sequence`].
     /// `older_messages_not_sampled` names the newest message left out of a
     /// bootstrap that ended before its message limit, with how many of that
     /// limit it left out in [`Self::source_sequence`].
@@ -193,10 +196,11 @@ pub struct QuarantinedUnit {
     ///
     /// A damaged row of an OpenCode store is `invalid_native_row`, or
     /// `untimed_native_row` when it has no valid time and so no place in the
-    /// read order; the ones stored last are evaluated. Its ID is made of its place and a hash of its columns' types
-    /// and sizes, and stays the same until the row changes. When there are more
-    /// than are named, `untimed_native_rows_not_named` has no ID and says how
-    /// many in [`Self::source_sequence`]. A row whose `type` and `data` are
+    /// read order; the ones stored last are evaluated, and one that has no room
+    /// is `untimed_native_row_not_read`. Its ID is made of its place and a hash
+    /// of its columns' types and sizes, and stays the same until the row changes.
+    /// When there are more than are named, `untimed_native_rows_not_named` has no
+    /// ID and says how many in [`Self::source_sequence`]. A row whose `type` and `data` are
     /// readable is evaluated, and marked with the first of the codes above. One
     /// that states no session has one of its own.
     pub code: &'static str,
@@ -219,6 +223,8 @@ pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
 /// that every client shares are in [`containment`].
 pub(crate) const INVALID_NATIVE_ROW: &str = "invalid_native_row";
 pub(crate) const UNTIMED_NATIVE_ROW: &str = "untimed_native_row";
+/// The same, and the scan had no room for what it says.
+pub(crate) const UNTIMED_NOT_READ: &str = "untimed_native_row_not_read";
 pub(crate) const UNUSABLE_SEQUENCE: &str = "unusable_sequence";
 
 impl QuarantinedUnit {
@@ -245,6 +251,7 @@ impl QuarantinedUnit {
         matches!(
             self.code,
             INVALID_NATIVE_ROW
+                | UNTIMED_NOT_READ
                 | MISSING_SESSION_ID
                 | INVALID_TOOL_REQUEST
                 | INVALID_TOOL_INPUT

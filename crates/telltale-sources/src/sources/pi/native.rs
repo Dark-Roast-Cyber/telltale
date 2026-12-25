@@ -200,7 +200,7 @@ pub(crate) fn pi_native_records(
 }
 
 /// Restores the type of an entry or content block, and the role of a message,
-/// that holds a call.
+/// that holds a call. What the harness writes for something else stays that.
 fn restore_types(value: &mut Value) -> bool {
     let Some(message) = value.get_mut("message").filter(|value| value.is_object()) else {
         return false;
@@ -211,8 +211,11 @@ fn restore_types(value: &mut Value) -> bool {
     } else {
         message["command"].is_string().then_some("bashExecution")
     };
-    restored |= restore_type(message, "role", shape);
-    restore_type(value, "type", shape.and(Some("message"))) | restored
+    if !matches!(message["role"].as_str(), Some("user")) {
+        restored |= restore_type(message, "role", shape, METADATA_MESSAGE_ROLES);
+    }
+    let shape = shape.and(Some("message"));
+    restore_type(value, "type", shape, METADATA_ENTRY_TYPES) | restored
 }
 
 fn pi_native_record(

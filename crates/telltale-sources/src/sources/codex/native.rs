@@ -4,8 +4,8 @@
 
 use super::same_call::{SameCalls, argument_contributions};
 use crate::acquisition::containment::{
-    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, add_code, is_session_marker,
-    restore_type,
+    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, add_code, is_session_marker, is_type,
+    restore_calls, restore_type,
 };
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionMetadata, encoded_bound, first_stated_text,
@@ -461,10 +461,10 @@ impl CodexReader<'_> {
                 },
             ))
         };
-        // An ID that cannot be one takes the file from no owner before it.
+        // An ID that cannot be one takes no record from the file's owner.
         let replaces = |id: &String| {
             let before = inherited_session_id.as_deref();
-            public_meta.is_none() || !is_session_marker(id) || before.is_none_or(is_session_marker)
+            !is_session_marker(id) || before.is_none_or(is_session_marker)
         };
         let session_id = ownership.as_ref().ok().cloned().flatten().filter(replaces);
         let discriminator = codex_discriminator(record_value).map(ToOwned::to_owned);
@@ -488,9 +488,12 @@ impl CodexReader<'_> {
             .unwrap_or(false);
         let owner = effective_session_id.as_deref();
         if (response_message || legacy_message || web_search)
-            && names_other_thread([value, semantic_value], owner, true)
+            && names_other_thread([value, semantic_value], owner, !web_search)
         {
             return Err("Codex raw response has conflicting thread ownership");
+        }
+        if web_search && names_other_thread([value, semantic_value], owner, true) {
+            containment.unusable_session();
         }
         // The same checks, but a call that fails them is left out by itself:
         // it is no evidence or activity of this thread. One that names no
@@ -964,9 +967,13 @@ impl Ordinals {
                 });
                 let highest = stated.runs.values().next_back();
                 let by_place = inherited.contains(&place);
+                // The prefix is over once a record after it came. One in its place
+                // that states an ordinal of it is still of it: the other was wrong.
+                let is_over = highest.is_some_and(|highest| *highest >= inherited.end);
+                let states_prefix = taken.is_some_and(|ordinal| inherited.contains(&ordinal));
                 let in_prefix = match taken {
-                    Some(ordinal) => inherited.contains(&ordinal),
-                    None => by_place && highest.is_none_or(|highest| *highest < inherited.end),
+                    Some(_) => states_prefix && (by_place || !is_over),
+                    None => by_place && !is_over,
                 };
                 // The parent's metadata, whatever its ordinal, names no owner of
                 // this file. The first record is that of the thread itself.
@@ -975,7 +982,7 @@ impl Ordinals {
                     sequence,
                     place,
                     inherited: position > 0 && (in_prefix || metadata),
-                    stated_wrong: taken.is_none(),
+                    stated_wrong: taken.is_none() || states_prefix && !in_prefix,
                 })
             }
             Self::Absent {
@@ -1217,15 +1224,16 @@ fn completed_record(
         .ok_or("Codex completed item must be an object")?;
     let mut containment = Containment::default();
     let thread = payload.get("thread_id").unwrap_or(&Value::Null);
-    // One that names no thread is the file's own, and so is each when the file's
-    // own ID is unknown.
+    // One that names no usable thread is the file's own, and so is each when the
+    // file's own ID is unknown.
     let (owner, usable_owner) = match (stated_session(thread), inherited_owner) {
         (Some(_), Some(owner)) if is_session_marker(owner) => {
             containment.unusable_session();
             (owner.to_owned(), false)
         }
-        (Some(stated), _) => stated,
-        (None, Some(owner)) => {
+        (Some((thread, true)), _) => (thread, true),
+        (Some(marker), None) => marker,
+        (_, Some(owner)) => {
             containment.unusable_session();
             (owner.to_owned(), false)
         }
@@ -1237,14 +1245,8 @@ fn completed_record(
     let mut item_id = required_string(item, "id").ok().map(ToOwned::to_owned);
     for envelope in [value, payload, item] {
         for key in ["session_id", "sessionID", "sessionId", "thread_id"] {
-            match envelope.get(key) {
-                Some(id) if id != thread => {
-                    if stated_session(id).is_some_and(|(_, usable)| usable) {
-                        return Err("Codex completed item has conflicting owner coordinates");
-                    }
-                    containment.unusable_session();
-                }
-                _ => {}
+            if envelope.get(key).is_some_and(|id| id != thread) {
+                containment.unusable_session();
             }
         }
         turn_id = turn_id.filter(|id| {
@@ -1910,25 +1912,52 @@ pub(crate) fn legacy_message_group(
     Some((raw, if raw == start { event_end } else { raw + 1 }))
 }
 
-/// Restores the types of a record that holds a call. Its wrapper is restored only
-/// for a call that is read in no other.
+/// The type of a response item that holds a call, by its other members. One that
+/// Codex writes for an item with such members stays.
+fn call_type(item: &Value) -> Option<&str> {
+    let stated = item["type"].as_str().filter(|kind| {
+        is_known_codex_discriminator(kind)
+            || matches!(
+                *kind,
+                "function_call" | "function_call_output" | "tool_search_call"
+            )
+    });
+    let named = ["name", "call_id"].iter().any(|key| item[*key].is_string());
+    let shape = if named && item["arguments"].is_string() {
+        "function_call"
+    } else if named && item["input"].is_string() {
+        "custom_tool_call"
+    } else if matches!(
+        item["action"]["command"],
+        Value::Array(_) | Value::String(_)
+    ) {
+        "local_shell_call"
+    } else {
+        return None;
+    };
+    Some(stated.unwrap_or(shape))
+}
+
+/// Restores the types of a record that holds a call.
 fn restore_types(value: &mut Value) -> bool {
     let Some(payload) = value.get_mut("payload").filter(|value| value.is_object()) else {
-        return false;
+        let kind = call_type(value).map(str::to_owned);
+        return restore_type(value, "type", kind.as_deref(), &[]);
     };
-    let mut restored = false;
-    if let Some(item) = payload.get_mut("item") {
-        let command = item["command"].is_array().then_some("CommandExecution");
-        let mcp = item["server"].is_string() && item["tool"].is_string();
-        let shape = command.or(mcp.then_some("McpToolCall"));
-        restored |= restore_type(item, "type", shape);
-    }
-    let named = ["name", "call_id"]
-        .iter()
-        .any(|key| payload[*key].is_string());
-    // Items of these types hold no call.
-    let item = !matches!(
-        payload["item"]["type"].as_str(),
+    let mut restored = restore_calls(payload.get_mut("content"), "input", "tool_use");
+    let mut none = Value::Null;
+    let item = payload.get_mut("item").unwrap_or(&mut none);
+    let command = matches!(item["command"], Value::Array(_) | Value::String(_));
+    let mcp = item.get("server").is_some()
+        && item.get("tool").is_some()
+        && (item["server"].is_string() || item["tool"].is_string());
+    let shape = command
+        .then_some("CommandExecution")
+        .or(mcp.then_some("McpToolCall"));
+    restored |= restore_type(item, "type", shape, &[]);
+    // An item that is a message or a marker is no reason to read another record.
+    let is_other = matches!(
+        item["type"].as_str(),
         Some(
             "AgentMessage"
                 | "UserMessage"
@@ -1939,27 +1968,28 @@ fn restore_types(value: &mut Value) -> bool {
                 | "ExitedReviewMode"
         )
     );
-    let shell = payload["action"]["command"].is_array();
-    let shape = if item && payload["item"].is_object() && payload["turn_id"].is_string() {
-        Some("item_completed")
-    } else if named && payload["arguments"].is_string() {
-        Some("function_call")
-    } else if named && payload["input"].is_string() {
-        Some("custom_tool_call")
-    } else if shell {
-        Some("local_shell_call")
+    let holds_other = item.is_object() && !is_other;
+    let completed = shape.is_some()
+        || payload["type"] == "item_completed"
+        || holds_other && payload["turn_id"].is_string() && !is_type(payload.get("type"));
+    let kind = if completed {
+        restored |= restore_type(payload, "type", Some("item_completed"), UNFINISHED_ITEMS);
+        "event_msg"
+    } else if let Some(kind) = call_type(payload).map(str::to_owned) {
+        restored |= restore_type(payload, "type", Some(&kind), &[]);
+        "response_item"
     } else {
-        None
+        return restored;
     };
-    restored |= restore_type(payload, "type", shape);
-    let wrapper = match payload["type"].as_str() {
-        Some("item_completed") => Some("event_msg"),
-        Some("custom_tool_call" | "local_shell_call") => Some("response_item"),
-        Some("function_call") if restored => Some("response_item"),
-        _ => None,
+    let others: &[&str] = match kind {
+        "response_item" => &["event_msg"],
+        _ => &[],
     };
-    restore_type(value, "type", wrapper) | restored
+    restore_type(value, "type", Some(kind), others) | restored
 }
+
+/// Events of an item before its last state, which are no record of a call.
+const UNFINISHED_ITEMS: &[&str] = &["item_started", "item_updated"];
 
 fn codex_attestation(
     value: &Value,

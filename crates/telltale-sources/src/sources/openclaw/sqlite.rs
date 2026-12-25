@@ -294,7 +294,7 @@ fn read_rows(
         };
         let session_id = session_id.filter(|id| !id.trim().is_empty());
         let session_id = session_id.map(str::to_owned);
-        let text: Option<String> = row.get(1)?;
+        let text = stored_json(row.get_ref(1)?);
         let has_json: bool = row.get(2)?;
         let frame: Option<Vec<u8>> = row.get(3)?;
         let has_zstd: bool = row.get(4)?;
@@ -309,7 +309,7 @@ fn read_rows(
         let (event, code) = match (text, has_json, frame, has_zstd) {
             (Some(text), true, _, _) => {
                 admit(&mut bytes, text.len())?;
-                (Some(entry(text.as_bytes())), None)
+                (Some(entry(&text)), None)
             }
             (None, true, _, _) | (_, false, None, true) => (None, Some(OVERSIZED)),
             (_, false, Some(frame), _) => {
@@ -334,7 +334,7 @@ fn read_rows(
         rows.push(Row {
             // The row is joined to no other, whatever is stored beside it.
             session_id: session_id
-                .unwrap_or_else(|| own_session_marker(event.as_ref().unwrap_or(&Value::Null), 0)),
+                .unwrap_or_else(|| own_session_marker(event.as_ref().unwrap_or(&Value::Null))),
             created_at,
             seq,
             event,
@@ -358,6 +358,16 @@ fn read_rows(
         });
     }
     Ok((rows, bytes))
+}
+
+/// What `event_json` holds. A value of another type, or text that is no text, is
+/// read as it is: it costs its own row and not the store.
+fn stored_json(value: ValueRef<'_>) -> Option<Vec<u8>> {
+    match value {
+        ValueRef::Null => None,
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+        ValueRef::Integer(_) | ValueRef::Real(_) => Some(Vec::new()),
+    }
 }
 
 /// The entry a row holds, null for one that is no JSON, which is no entry.
@@ -513,7 +523,7 @@ fn session_window(
         // Not reached: a negative `seq` makes the session `Unordered` above.
         let seq = u64::try_from(seq).map_err(|_| std::io::Error::from(ErrorKind::InvalidData))?;
         let length: Option<i64> = row.get(1)?;
-        let text: Option<String> = row.get(2)?;
+        let text = stored_json(row.get_ref(2)?);
         let frame: Option<Vec<u8>> = row.get(3)?;
         let compressed: bool = row.get(4)?;
         let cap = if window.rows.is_empty() {
@@ -531,7 +541,7 @@ fn session_window(
                 window.more = true;
                 break;
             }
-            (Some(_), Some(text), _) => Ok(text.into_bytes()),
+            (Some(_), Some(text), _) => Ok(text),
             // Not reached: a length within the budget is within `load`.
             (Some(_), None, _) => return Err(std::io::Error::from(ErrorKind::InvalidData).into()),
             (None, _, Some(frame)) => {
