@@ -13,8 +13,10 @@
 //! which the shell rule says of every command, is nothing shown.
 //!
 //! An entry holds one hash per match and per other value, and the highest
-//! severity and score. Entries live among the detection fingerprints, so the
-//! state schema does not change and earlier releases keep them unread.
+//! severity and score. When an outbox gives a delivery up, all entries go, since
+//! any of them may be of what was lost. Entries live among the detection
+//! fingerprints, so the state schema does not change and earlier releases keep them
+//! unread.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -28,6 +30,10 @@ use crate::event::Event;
 /// Followed by the session's key, the entry's age, its severity, its score and
 /// its hashes, all but the hashes of fixed width.
 const PREFIX: &str = "telltale:reported_v1:";
+/// Followed by the fingerprint of content that was held back.
+const HELD_BACK: &str = "telltale:held_back_v1:";
+/// Followed by the name of the outbox and of the deliveries it gave up.
+const GIVEN_UP: &str = "telltale:given_up_v1:";
 const KEY: usize = 32;
 const HEADER: usize = PREFIX.len() + KEY + 1 + 16 + 1 + 1 + 1 + 16 + 1;
 const HASH: usize = 32;
@@ -187,6 +193,42 @@ impl ScanState {
         self.seen_detection_fingerprints
             .retain(|key| !key.starts_with(PREFIX));
         self.seen_detection_fingerprints.extend(entries);
+    }
+
+    /// Marks known content as held back, so not as sent.
+    pub(super) fn record_held_back(&mut self, fingerprint: &str) {
+        self.seen_detection_fingerprints
+            .insert(format!("{HELD_BACK}{fingerprint}"));
+    }
+
+    /// Once an outbox gave another delivery up, or is not the one of the last scan,
+    /// anything reported may be what its sink never got. So nothing is known as
+    /// reported any more, and content held back until then is new again. The same
+    /// goes when the outbox cannot be read. One that is seen for the first time and
+    /// gave nothing up lost nothing.
+    pub(crate) fn forget_what_was_given_up<E>(&mut self, given_up: Result<Option<String>, E>) {
+        let seen = &mut self.seen_detection_fingerprints;
+        if let Ok(given_up) = given_up {
+            let now = given_up.map(|name| format!("{GIVEN_UP}{name}"));
+            let known = seen.range(GIVEN_UP.to_owned()..).next();
+            let known = known.filter(|key| key.starts_with(GIVEN_UP)).cloned();
+            let nothing = format!("{GIVEN_UP}0@");
+            let first =
+                known.is_none() && now.as_ref().is_some_and(|now| now.starts_with(&nothing));
+            let same = known.is_some() && known == now;
+            seen.retain(|key| !key.starts_with(GIVEN_UP));
+            seen.extend(now);
+            if first || same {
+                return;
+            }
+        }
+        let held_back = seen
+            .iter()
+            .filter_map(|key| key.strip_prefix(HELD_BACK).map(str::to_owned))
+            .collect::<HashSet<_>>();
+        seen.retain(|key| {
+            !key.starts_with(PREFIX) && !key.starts_with(HELD_BACK) && !held_back.contains(key)
+        });
     }
 
     /// Records what a detection says as reported.

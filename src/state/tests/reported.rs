@@ -330,6 +330,64 @@ fn a_state_without_entries_repeats_at_most_once() {
     }
 }
 
+/// The delivery that is lost may be of any scan, so all is forgotten, and content
+/// that was held back meanwhile is news as well. Content that was sent is not.
+#[test]
+fn what_an_outbox_gave_up_is_not_known_as_reported() {
+    let found = [("1", "one"), ("2", "two"), ("3", "three")];
+    let named = |name: &str| Ok::<_, ()>(Some(name.to_owned()));
+    // What the outbox is called at the second scan and at the third.
+    for (second, third, lost) in [
+        (named("0@0/9"), named("0@0/9"), false),
+        (named("1@5/9"), named("1@5/9"), true),
+        (named("0@0/9"), named("1@5/9"), true),
+        (named("1@5/9"), named("2@5/9"), true),
+        (named("1@5/9"), named("1@6/9"), true),
+        (named("0@0/9"), named("0@0/8"), true),
+        (named("0@0/9"), Ok(None), true),
+        (named("0@0/9"), Err(()), true),
+        (Ok(None), Ok(None), true),
+    ] {
+        let case = format!("{second:?} {third:?}");
+        let mut state = ScanState::default();
+        state.forget_what_was_given_up(Ok::<_, ()>(None));
+        for session in ["s", "t"] {
+            assert!(detection(session, &found).is_news(&mut state));
+            assert!(!detection(session, &found[1..]).is_news(&mut state));
+        }
+        for name in [second, third.clone()] {
+            state = reloaded(&state);
+            state.forget_what_was_given_up(name);
+        }
+        assert_eq!(state.reported_entries().is_empty(), lost, "{case}");
+        for session in ["s", "t"] {
+            assert!(!detection(session, &found).is_news(&mut state), "{case}");
+            assert_eq!(
+                detection(session, &found[1..]).is_news(&mut state),
+                lost,
+                "{case}"
+            );
+            assert!(
+                !detection(session, &found[1..]).is_news(&mut state),
+                "{case}"
+            );
+            assert!(
+                !detection(session, &found[2..]).is_news(&mut state),
+                "{case}"
+            );
+        }
+        if third.as_ref().is_ok_and(Option::is_some) {
+            state = reloaded(&state);
+            state.forget_what_was_given_up(third);
+            assert_eq!(state.reported_entries().len(), 2, "{case}: once");
+        }
+        // After another loss, only content that was held back until then is news.
+        state.forget_what_was_given_up(named("9@9/9"));
+        let less = detection("s", &found[1..]);
+        assert_eq!(less.is_news(&mut state), !lost, "{case}: again");
+    }
+}
+
 fn many(session: &str, count: std::ops::Range<usize>) -> Detection {
     let found = count
         .map(|place| (format!("{session}-{place}"), format!("command {place}")))

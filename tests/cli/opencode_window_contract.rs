@@ -213,9 +213,10 @@ telltale:
             .clone()
     };
     // An activity has one identity; a detection has what it shows and every
-    // match behind it. Its session has one entry for all it was reported with.
+    // match behind it. Its session has one entry for all it was reported with, and
+    // what was held back is marked.
     assert_eq!(fingerprints(&first_state).len(), 4);
-    assert_eq!(fingerprints(&second_state).len(), 7);
+    assert_eq!(fingerprints(&second_state).len(), 8);
     assert!(
         fingerprints(&first_state)
             .iter()

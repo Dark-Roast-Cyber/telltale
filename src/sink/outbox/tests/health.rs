@@ -163,3 +163,45 @@ fn health_history_survives_restart_and_read_only_lookup_is_bounded() {
     assert!(!rendered.contains("TT_HEALTH_CORRUPT_SECRET"));
     assert!(rendered.contains("unavailable"));
 }
+
+/// Every delivery that is given up changes the name, and so does another outbox. One
+/// that is closed because its event was not to be sent does not, nor does a delivery
+/// that can still arrive.
+#[test]
+fn given_up_deliveries_are_named() {
+    let temp = tempdir().expect("temporary directory");
+    let path = private_outbox_path(&temp);
+    assert_eq!(super::super::given_up(&path).unwrap(), None);
+    let mut outbox = Outbox::open(&path).expect("open outbox");
+    assert_eq!(super::super::given_up(&path).unwrap(), None);
+    let failed = Some(DeliveryErrorClass::HttpStatus { status: 503 });
+    let blocked = Some(DeliveryErrorClass::AuthenticationBlocked { status: 403 });
+    for (marker, state, last_error_class, updated_at, name) in [
+        ("TT_ONE", DeliveryState::Blocked, blocked, 5, "0@0/100"),
+        ("TT_TWO", DeliveryState::Dead, None, 6, "0@0/100"),
+        ("TT_THREE", DeliveryState::Dead, failed, 7, "1@7/100"),
+        ("TT_FOUR", DeliveryState::Dead, failed, 7, "2@7/100"),
+    ] {
+        let event = marked_event(marker);
+        outbox
+            .insert_event(&event, &["sink"])
+            .expect("insert event");
+        let update = DeliveryUpdate {
+            state,
+            attempts: 1,
+            next_attempt_at: None,
+            last_error_class,
+            updated_at,
+        };
+        outbox
+            .record_delivery_at(&event.event_id, "sink", update)
+            .expect("record delivery");
+        let first = "UPDATE events SET created_at = 100 WHERE rowid = 1";
+        outbox.connection.execute(first, []).unwrap();
+        let named = super::super::given_up(&path).unwrap();
+        assert_eq!(named.as_deref(), Some(name), "{marker}");
+    }
+    drop(outbox);
+    fs::write(&path, "no database").unwrap();
+    assert!(super::super::given_up(&path).is_err());
+}

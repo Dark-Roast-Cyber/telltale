@@ -462,6 +462,13 @@ fn run_scan_with_recorder(
         StateSavePolicy::Always => None,
         StateSavePolicy::OnChange => Some(StateChangeProbe::capture(&state)),
     };
+    // Every delivery that was given up shows here, whoever gave it up and whether
+    // or not that scan went on to save its state. So does an outbox that is gone.
+    if let Some(outbox) = config.execution.sinks.durable_outbox_path()
+        && !config.history
+    {
+        state.forget_what_was_given_up(crate::sink::outbox::given_up(outbox));
+    }
     let install_inventory_interval_seconds = config.execution.install_inventory_interval_seconds;
     let observed_at_unix_ms = unix_ms_now();
     let mut install_inventory_event = None;
@@ -932,21 +939,12 @@ fn run_scan_with_recorder(
             }
             recorder.enter(ScanPhase::RemoteDelivery);
             sink_failures.extend(config.execution.sinks.deliver_durable()?);
-            // What replay does not deliver again is lost to its sink.
-            let lost = config
-                .execution
-                .sinks
-                .deliver_best_effort(&emitted_events)?;
-            if !lost.is_empty() && should_save {
-                state.forget_reported_since(reported_before);
-                save_again(
-                    &state,
-                    config.execution.state_path,
-                    state_lock.as_ref(),
-                    "what a sink missed",
-                );
-            }
-            sink_failures.extend(lost);
+            sink_failures.extend(
+                config
+                    .execution
+                    .sinks
+                    .deliver_best_effort(&emitted_events)?,
+            );
         } else {
             // The same order as `SinkSet::deliver`, timed in two parts.
             config
@@ -1048,11 +1046,10 @@ fn run_scan_with_recorder(
                 );
             }
             if latch_changed {
-                save_again(
+                save_sink_failure_episode_latch(
                     &state,
                     config.execution.state_path,
                     state_lock.as_ref(),
-                    "sink-failure alert episode latch",
                 );
             }
         }
@@ -1646,18 +1643,17 @@ fn observe_sink_failure_episode_success(
     }
 }
 
-/// Saves the state once more after delivery. The scan is complete by then, so a
-/// failure is a warning.
-fn save_again(state: &ScanState, path: &Path, state_lock: Option<&StateLock>, what: &str) {
+fn save_sink_failure_episode_latch(state: &ScanState, path: &Path, state_lock: Option<&StateLock>) {
     let saved = (|| {
         let Some(lock) = state_lock else {
-            return Err("state lock missing before a second save".into());
+            return Err("state lock missing before sink-failure episode latch save".into());
         };
         lock.verify_lock()?;
         state.prepare_atomic_save(path)?.install_replace(path)
     })();
     if let Err(error) = saved {
-        let rendered = format!("warning: could not persist {what}: {error}");
+        let rendered =
+            format!("warning: could not persist sink-failure alert episode latch: {error}");
         let rendered = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &rendered);
         eprintln!("{}", rendered.chars().take(200).collect::<String>());
     }

@@ -1332,7 +1332,8 @@ fn shown_ids(event: &Event, rules: &RuleV1SessionEvaluation) -> (Vec<[u8; 16]>, 
         .collect::<BTreeSet<_>>();
     let steps = places.iter().map(|(at, _)| *at).collect::<BTreeSet<_>>();
     let links = rules.link_ids();
-    let mut all = links.all;
+    let omits = |item: &Evidence| item.field == EVIDENCE_OMITTED_FIELD;
+    let mut all = links.all && !event.evidence.iter().any(omits);
     let mut shown = Vec::new();
     for rule in rules.detectors() {
         let ids = rule.match_ids();

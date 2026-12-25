@@ -708,7 +708,12 @@ can repeat it, when what it rests on is not known in full:
 - a rule has more than 1,024 matches in the session;
 - a sink failed to take an earlier detection, and nothing delivers it again. The
   detection then stays unknown for all sinks, so that this one still gets what it
-  missed;
+  missed. With durable delivery the outbox repeats a failed delivery to every
+  remote sink, also one given on the command line, so nothing is lost until it
+  gives a delivery up, after the last attempt or because the sink rejected it. The
+  next scan then takes no earlier detection as known, of any session, nor any that
+  was held back since. It does the same when the outbox was deleted or replaced, or
+  cannot be read;
 - the state does not know the session. An earlier release reported it, or its entry
   was dropped: scanner state keeps up to 1,024 hashes for a session and 32,768 in
   total, about 1 MiB, and the sessions reported longest ago go first.

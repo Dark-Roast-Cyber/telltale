@@ -257,7 +257,16 @@ impl ScanState {
             };
             let said = reported::Said::of(event, &source_fingerprint, matches);
             let known = self.was_reported(&said);
-            if !known {
+            if known {
+                let posture = detection_emission_fingerprint(
+                    event,
+                    &source_fingerprint,
+                    routine_evidence_rules,
+                );
+                let (_, classified) =
+                    posture_prefixes(&source_fingerprint, event, "detection_emission");
+                self.record_held_back(&format!("{classified}{posture}"));
+            } else {
                 self.record_reported(&said);
             }
             return !known;

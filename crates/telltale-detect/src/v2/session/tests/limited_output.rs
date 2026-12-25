@@ -8,7 +8,7 @@ use super::*;
 use std::collections::BTreeSet;
 use telltale_schema::event::{EVENT3_MAX_INPUT_BYTES, Event3Record, evidence_hash};
 
-fn project(
+pub(super) fn project(
     observations: &[CanonicalObservationV2],
     plan: &RuleV1CompatibilityPlan,
     source_bytes: usize,
