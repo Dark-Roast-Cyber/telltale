@@ -10,6 +10,8 @@ use super::findings::{self, Severities, Target};
 use super::{Feature, Group, Pages};
 use crate::app::App;
 use crate::events::{self, Finding, Health, Severity, Window};
+use crate::harness::agent_name;
+use crate::monitor::MonitorState;
 use crate::ui::{self, icons};
 
 pub static FEATURE: Feature = Feature {
@@ -77,7 +79,26 @@ struct Bar {
     other: usize,
 }
 
-/// The findings of a window, counted. Suppressed ones do not count.
+/// The findings that count in a window, newest first: not the suppressed ones.
+fn counted<'a>(
+    findings: impl Iterator<Item = &'a Arc<Finding>>,
+    window: Window,
+    now: OffsetDateTime,
+) -> impl Iterator<Item = &'a Arc<Finding>> {
+    findings
+        .take_while(move |finding| now - finding.at < window.duration())
+        .filter(|finding| !finding.suppressed)
+}
+
+/// The few to list under the counts: urgent ones first, then the newest.
+fn leading<'a>(findings: impl Iterator<Item = &'a Arc<Finding>>) -> Vec<&'a Arc<Finding>> {
+    let (mut leading, others): (Vec<_>, Vec<_>) = findings.partition(|finding| finding.is_urgent());
+    leading.extend(others);
+    leading.truncate(RECENT);
+    leading
+}
+
+/// The findings of a window, counted.
 #[derive(Debug, PartialEq, Eq)]
 struct Tally {
     /// In the order of [`Severity::ALL`].
@@ -102,12 +123,9 @@ impl Tally {
             bars: vec![Bar::default(); bars],
         };
         let length = window.duration().whole_seconds() / bars as i64;
-        // A clock that ran ahead still counts as now.
-        let ages = findings.map(|finding| (finding, (now - finding.at).whole_seconds().max(0)));
-        for (finding, age) in ages.take_while(|(_, age)| *age < window.duration().whole_seconds()) {
-            if finding.suppressed {
-                continue;
-            }
+        for finding in counted(findings, window, now) {
+            // A clock that ran ahead still counts as now.
+            let age = (now - finding.at).whole_seconds().max(0);
             let severity = Severity::ALL
                 .iter()
                 .position(|severity| *severity == finding.severity);
@@ -128,7 +146,7 @@ impl Tally {
 }
 
 fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
-    if !app.events.ready {
+    if !app.events.is_shown_whole() {
         return ui::loading(k);
     }
     if is_first_run(app) {
@@ -140,10 +158,9 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
         );
     }
     let window = app.page::<Page>().window;
-    let tally = Tally::of(app.events.findings(), window, OffsetDateTime::now_utc());
+    let now = OffsetDateTime::now_utc();
+    let tally = Tally::of(app.events.findings(), window, now);
     let mut content = col()
-        .w_full()
-        .max_w(ui::READABLE)
         .gap(ui::GAP + 8.0)
         .child(headline(app, k, &tally))
         .child(
@@ -153,22 +170,12 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
                 .child(counts(k, &tally, window))
                 .child(chart(k, &tally, window)),
         );
-    // What the headline counts, when it counts anything.
-    let urgent = tally.urgent() > 0;
-    let recent: Vec<_> = app
-        .events
-        .findings()
-        .filter(|finding| !finding.suppressed && (!urgent || finding.is_urgent()))
-        .take(RECENT)
-        .map(|finding| recent(app, k, finding))
-        .collect();
+    let recent = leading(counted(app.events.findings(), window, now));
     if !recent.is_empty() {
-        let title = if urgent {
-            "Needs attention"
-        } else {
-            "Recent findings"
-        };
-        content = content.child(ui::section(k, title, recent));
+        let rows = recent
+            .into_iter()
+            .map(|finding| recent_row(app, k, finding));
+        content = content.child(ui::section(k, "Recent findings", rows));
     }
     if let Some(health) = &app.events.health {
         content = content.child(coverage(k, health));
@@ -216,15 +223,17 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
     };
     let coverage = if app.monitor.is_on() {
         "Live monitoring is on".to_owned()
+    } else if matches!(app.monitor.state, MonitorState::Failed(_)) {
+        "Live monitoring stopped with an error".to_owned()
     } else {
         match health {
             Some(health) if OffsetDateTime::now_utc() - health.at > STALE => {
                 format!(
                     "Last scan {}, so newer activity is missing",
-                    past(health.at)
+                    ui::ago_words(health.at)
                 )
             }
-            Some(health) => format!("Last scan {}", past(health.at)),
+            Some(health) => format!("Last scan {}", ui::ago_words(health.at)),
             None => "No scan recorded".to_owned(),
         }
     };
@@ -274,18 +283,6 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
         .center_y()
         .child(state)
         .child(windows)
-}
-
-/// "now", "5m ago", "on 2026-04-27".
-fn past(at: OffsetDateTime) -> String {
-    let ago = ui::ago(at);
-    if ago == "now" {
-        "just now".into()
-    } else if ago.contains('-') {
-        format!("on {ago}")
-    } else {
-        format!("{ago} ago")
-    }
 }
 
 /// The number of findings by severity; each opens its findings.
@@ -410,7 +407,7 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
         )
 }
 
-fn recent(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
+fn recent_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let id = finding.id().to_owned();
     ui::finding(k, finding, app.events.rules())
         .key(format!("recent-{id}"))
@@ -429,7 +426,7 @@ fn coverage(k: &Kit, health: &Health) -> El {
         .sources
         .iter()
         .filter(|(_, count)| **count > 0)
-        .map(|(client, count)| format!("{} {count}", events::inert_line(client)));
+        .map(|(client, count)| format!("{} {count}", agent_name(client)));
     let sources: Vec<_> = sources.collect();
     let total: u32 = health.sources.values().sum();
     let mut errors = value(health.errors.to_string());
