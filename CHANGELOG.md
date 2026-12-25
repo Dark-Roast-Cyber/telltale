@@ -129,10 +129,12 @@
   Up to 64 KiB of such text is read per result, as for other result text. Where
   a part may hold text that was not read, a rule that finds nothing is reported
   as not evaluated instead of as a miss.
+- Fixed, privacy: where a text ends or is cut off within a list that a secret's name
+  holds, the last string of the list is redacted like those before it.
 - Fixed, sources: a tool result with too many or too long blocks no longer hides
-  all of its text from rules. Up to 64 KiB is read, and the result is still
-  reported as partly read. A text beside one that was left out is left out too
-  where redaction needs both to hide a secret.
+  all of its text from rules. Up to 64 KiB is read, from both ends or, of a very
+  long result, from its start, and the result is still reported as partly read. A
+  text that redaction needs one left out for, to hide a secret, is left out too.
 - Fixed, sources: a Qwen, OpenClaw or Codex message that holds a tool call or
   result with a value over 4 KiB is read. Before, it failed the whole Qwen or
   OpenClaw session, or left out the Codex record.

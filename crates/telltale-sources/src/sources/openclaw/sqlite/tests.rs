@@ -1,6 +1,8 @@
 //! OpenClaw agent-store acquisition, on synthetic stores with the
 //! `transcript_events` columns of openclaw/openclaw v2026.10.2 (b8952d47).
 
+mod positions;
+
 use serde_json::{Value, json};
 use telltale_schema::observation::{ObservationBody, ObservationStage, ObservedAt, ToolKind};
 

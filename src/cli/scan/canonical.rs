@@ -54,6 +54,9 @@ pub(super) struct CanonicalProcessingResult {
     pub process_events_omitted: usize,
     /// Sessions of which nothing was evaluated, because the source has too many.
     pub sessions_left_out: SessionsLeftOut,
+    /// The position of each row in its session, for a source read whole in which
+    /// `source_sequence` changes.
+    pub session_positions: Option<Vec<u64>>,
     /// Whether the activity and MCP usage events of a window are missing.
     pub activity_omitted: bool,
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
@@ -403,6 +406,7 @@ impl CanonicalProcessingResult {
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
+            session_positions: None,
             detection_matches: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
@@ -454,6 +458,7 @@ fn adapt_result(
             process_events_omitted: result.omissions.process_events,
             activity_omitted: result.omissions.activity,
             sessions_left_out: result.sessions_left_out,
+            session_positions: result.session_positions,
             detection_matches: result.detection_matches,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
@@ -482,6 +487,7 @@ fn adapt_result(
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
+            session_positions: None,
             detection_matches: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,

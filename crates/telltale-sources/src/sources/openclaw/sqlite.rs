@@ -29,9 +29,10 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
+use telltale_schema::observation::CorrelationId;
 use telltale_schema::source::Source;
 
 use crate::acquisition::transcript::InjectedText;
@@ -100,6 +101,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// When each row was created, in milliseconds since 1970, by the store-wide
     /// sequence number its entry has here. `None` where the store does not say.
     pub(crate) created_at: Vec<Option<i64>>,
+    /// The position of each row in its session, by the same number.
+    pub(crate) session_positions: Vec<u64>,
 }
 
 struct Row {
@@ -139,10 +142,13 @@ pub(crate) fn extract_openclaw_sqlite_records(
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
         unfound_sessions,
         created_at: rows.0.iter().map(|row| row.created_at).collect(),
+        session_positions: Vec::with_capacity(rows.0.len()),
     };
     let mut retained = RetainedBound::default();
     let mut sequence = 0u64;
     let mut index = 0;
+    // Two stored IDs can be reported as one session, which then holds the rows of both.
+    let mut lengths = HashMap::<String, u64>::new();
     while index < rows.0.len() {
         let session_id = rows.0[index].session_id.clone();
         let end = rows.0[index..]
@@ -158,6 +164,12 @@ pub(crate) fn extract_openclaw_sqlite_records(
                 && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
             stored_seqs.extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
         }
+        let reported = CorrelationId::source_reported(&session_id);
+        let reported = reported.map_or_else(|_| session_id.clone(), |id| id.value().to_owned());
+        let length = lengths.entry(reported).or_default();
+        let before = *length;
+        *length += session.len() as u64;
+        read.session_positions.extend(before..*length);
         let mut values = Vec::new();
         let mut first = sequence;
         for row in session {

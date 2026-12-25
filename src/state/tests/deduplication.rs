@@ -1,4 +1,4 @@
-use super::super::{DistinctUnits, Unevaluated};
+use super::super::{DistinctUnits, Unevaluated, UnitIdentity, UnitSalt};
 use super::*;
 
 #[test]
@@ -436,11 +436,19 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     assert!(!news(&mut fresh, &[Some("a")], 1, true));
 }
 
+fn identity() -> UnitIdentity<'static> {
+    let salt = UnitSalt("synthetic".to_owned());
+    UnitIdentity {
+        salt,
+        positions: None,
+    }
+}
+
 /// The first `units` units of a source.
 fn units_seen(units: u64) -> DistinctUnits {
     let mut seen = DistinctUnits::default();
     for sequence in 0..units {
-        seen.insert(Some("a"), "", sequence);
+        seen.insert(identity().of(Some("a"), "", sequence));
     }
     seen
 }
@@ -453,10 +461,10 @@ fn units_of_all_scans_are_counted_once_in_little_room() {
     let mut before = 0;
     for sequence in 0..20_000 {
         for id in ["", "row"] {
-            all.insert(Some("a"), id, sequence);
+            all.insert(identity().of(Some("a"), id, sequence));
         }
         // A window repeats rows of the one before.
-        all.insert(Some("a"), "row", sequence.saturating_sub(9));
+        all.insert(identity().of(Some("a"), "row", sequence.saturating_sub(9)));
         let (count, units) = (all.count(), 2 * (sequence + 1));
         assert!(count >= before);
         if units < 64 {
@@ -493,7 +501,9 @@ fn units_of_later_scans_add_up_and_sessions_are_limited() {
             ..Unevaluated::default()
         };
         for sequence in sequences {
-            unevaluated.seen.insert(Some(session), "", sequence);
+            unevaluated
+                .seen
+                .insert(identity().of(Some(session), "", sequence));
         }
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));
@@ -614,7 +624,7 @@ fn replaced_values_are_news_by_session_and_power_of_two() {
                 listed.push((source.source_id.clone(), unit));
             }
         }
-        let bounded = Unevaluated::bounded(&listed).unwrap();
+        let bounded = Unevaluated::bounded(&listed, &identity()).unwrap();
         assert!(!bounded.describe_bounded(&mut quarantine.clone()));
         let mut event = bounded_values_event(&source);
         assert!(!bounded.describe(&mut event) && bounded.describe_bounded(&mut event));
@@ -627,7 +637,7 @@ fn replaced_values_are_news_by_session_and_power_of_two() {
         assert_eq!(shown("bounded_sessions"), sessions.len().to_string());
         state.should_emit_unevaluated("s".to_owned(), &event, &bounded)
     };
-    assert!(Unevaluated::bounded(&[]).is_none());
+    assert!(Unevaluated::bounded(&[], &identity()).is_none());
     assert!(news(&["a"], 1));
     assert!(!news(&["a"], 1));
     assert!(news(&["a"], 2));
@@ -636,4 +646,79 @@ fn replaced_values_are_news_by_session_and_power_of_two() {
     assert!(!news(&["a", "b"], 2));
     assert!(news(&["b"], 1_000));
     assert!(!news(&["b"], 1_000));
+}
+
+/// Any text can tell what is reported: one that starts another has its own count, and
+/// without units nothing is news.
+#[test]
+fn notices_and_reports_without_units_do_not_mix() {
+    let mut state = ScanState::default();
+    let sessions = [Some("a".to_owned())].into();
+    assert!(!state.units_are_news("notice", &sessions, &DistinctUnits::default()));
+    assert!(state.seen_detection_fingerprints.is_empty());
+    for notice in ["notice", "notice:", "notice:more", "", ":"] {
+        assert!(
+            state.units_are_news(notice, &sessions, &units_seen(9)),
+            "{notice}"
+        );
+    }
+    for notice in ["notice", "notice:", "notice:more", "", ":"] {
+        assert!(
+            !state.units_are_news(notice, &sessions, &units_seen(15)),
+            "{notice}"
+        );
+        assert!(
+            state.units_are_news(notice, &sessions, &units_seen(16)),
+            "{notice}"
+        );
+    }
+    assert_eq!(state.seen_detection_fingerprints.len(), 10);
+
+    // Nor is what is known of one taken for the other's, or dropped with it.
+    let (mut state, none) = (ScanState::default(), BTreeSet::new());
+    for notice in ["notice:more", "notice"] {
+        assert!(
+            state.units_are_news(notice, &none, &units_seen(9)),
+            "{notice}"
+        );
+    }
+    for notice in ["notice:more", "notice"] {
+        assert!(
+            !state.units_are_news(notice, &none, &units_seen(9)),
+            "{notice}"
+        );
+    }
+}
+
+/// Who writes a source chooses its IDs, but does not know the salt: IDs whose hashes
+/// are low without it are not many units.
+#[test]
+fn chosen_ids_do_not_look_like_many_units() {
+    let count = |salt: UnitSalt, ids: &[u64]| {
+        let identity = UnitIdentity {
+            salt,
+            positions: None,
+        };
+        let mut seen = DistinctUnits::default();
+        for id in ids {
+            seen.insert(identity.of(Some("a"), &id.to_string(), 0));
+        }
+        seen.count()
+    };
+    let mut hashes = (0..50_000_u64)
+        .map(|id| (identity().of(Some("a"), &id.to_string(), 0), id))
+        .collect::<Vec<_>>();
+    hashes.sort_unstable();
+    let ids = hashes[..64].iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    assert!(count(identity().salt, &ids) > 25_000);
+
+    let mut state = ScanState::default();
+    let salt = state.unit_salt();
+    assert!(count(salt.clone(), &ids) < 256);
+    // The state keeps it, and another state has another one.
+    let text = serde_json::to_string(&state).unwrap();
+    let mut read = serde_json::from_str::<ScanState>(&text).unwrap();
+    assert_eq!(read.unit_salt().0, salt.0);
+    assert_eq!(read.seen_detection_fingerprints.len(), 1);
+    assert_ne!(ScanState::default().unit_salt().0, salt.0);
 }

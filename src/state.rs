@@ -65,6 +65,7 @@ impl Unevaluated {
     pub(crate) fn of(
         quarantined: &[(String, QuarantinedUnit)],
         sessions_left_out: &SessionsLeftOut,
+        identity: &UnitIdentity<'_>,
     ) -> Option<Self> {
         let mut unevaluated = Self {
             sessions_left_out: sessions_left_out.clone(),
@@ -80,9 +81,9 @@ impl Unevaluated {
                     unevaluated.sessions.insert(unit.session_id.clone());
                 }
                 unevaluated.units += 1;
-                let sequence = unit.source_sequence;
-                let seen = &mut unevaluated.seen;
-                seen.insert(unit.session_id.as_deref(), &unit.native_id, sequence);
+                let session = unit.session_id.as_deref();
+                let hash = identity.of(session, &unit.native_id, unit.source_sequence);
+                unevaluated.seen.insert(hash);
             } else {
                 unevaluated.others = true;
             }
@@ -91,7 +92,10 @@ impl Unevaluated {
     }
 
     /// The units evaluated with values replaced; `None` without any.
-    pub(crate) fn bounded(units: &[(String, BoundedUnit)]) -> Option<Self> {
+    pub(crate) fn bounded(
+        units: &[(String, BoundedUnit)],
+        identity: &UnitIdentity<'_>,
+    ) -> Option<Self> {
         // A unit is listed for each field and bound.
         let units = units
             .iter()
@@ -99,7 +103,7 @@ impl Unevaluated {
             .collect::<BTreeSet<_>>();
         let mut seen = DistinctUnits::default();
         for (session, native_id, sequence) in &units {
-            seen.insert(session.as_deref(), native_id, *sequence);
+            seen.insert(identity.of(session.as_deref(), native_id, *sequence));
         }
         (!units.is_empty()).then(|| Self {
             units: units.len(),
@@ -152,29 +156,51 @@ impl Unevaluated {
     }
 }
 
+/// What a unit is known by over all scans of its source.
+pub(crate) struct UnitIdentity<'a> {
+    pub(crate) salt: UnitSalt,
+    /// The position of each row in its session, where `source_sequence` is not
+    /// always the same for a row.
+    pub(crate) positions: Option<&'a [u64]>,
+}
+
+impl UnitIdentity<'_> {
+    /// The hash of a unit. A native ID alone is not enough: it can be missing, or be
+    /// that of several units.
+    pub(crate) fn of(&self, session: Option<&str>, native_id: &str, sequence: u64) -> u64 {
+        let position = self.positions.and_then(|positions| {
+            let row = usize::try_from(sequence).ok()?;
+            positions.get(row).copied()
+        });
+        let mut hasher = Sha256::new();
+        for part in [Some(self.salt.0.as_str()), session, Some(native_id)] {
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(part.is_some())]);
+            hasher.update((part.unwrap_or_default().len() as u64).to_be_bytes());
+            hasher.update(part.unwrap_or_default());
+        }
+        hasher.update(position.unwrap_or(sequence).to_be_bytes());
+        let digest = hasher.finalize();
+        u64::from_be_bytes(std::array::from_fn(|at| digest[at]))
+    }
+}
+
+/// A random text of each state. A source writes the IDs of its units, and without it
+/// could choose some whose hashes are low and so look like very many.
+#[derive(Clone)]
+pub(crate) struct UnitSalt(pub(crate) String);
+
 /// How many units of one kind a source had over all scans, in little room: the lowest
-/// hashes of them. A unit that is read again, in the overlap of two windows or in a full scan,
-/// counts once. Up to [`Self::KEPT`] the count is exact, and above an estimate.
+/// hashes of them ([`UnitIdentity::of`]). A unit that is read again, in the overlap of
+/// two windows or in a full scan, counts once. Up to [`Self::KEPT`] the count is exact,
+/// and above an estimate.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DistinctUnits(BTreeSet<u64>);
 
 impl DistinctUnits {
     const KEPT: usize = 64;
 
-    pub(crate) fn insert(&mut self, session: Option<&str>, native_id: &str, sequence: u64) {
-        let mut hasher = Sha256::new();
-        for part in [session, Some(native_id)] {
-            // One byte tells units without a session from an empty ID.
-            hasher.update([u8::from(part.is_some())]);
-            hasher.update((part.unwrap_or_default().len() as u64).to_be_bytes());
-            hasher.update(part.unwrap_or_default());
-        }
-        hasher.update(sequence.to_be_bytes());
-        let digest = hasher.finalize();
-        self.keep(u64::from_be_bytes(std::array::from_fn(|at| digest[at])));
-    }
-
-    fn keep(&mut self, hash: u64) {
+    pub(crate) fn insert(&mut self, hash: u64) {
         self.0.insert(hash);
         if self.0.len() > Self::KEPT {
             self.0.pop_last();
@@ -205,7 +231,7 @@ impl DistinctUnits {
         for hash in written.as_bytes().chunks(16) {
             let hash = std::str::from_utf8(hash).ok();
             if let Some(hash) = hash.and_then(|hash| u64::from_str_radix(hash, 16).ok()) {
-                self.keep(hash);
+                self.insert(hash);
             }
         }
     }
@@ -439,6 +465,18 @@ impl ScanState {
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
     }
 
+    /// The salt of the units of this state, which gets one with its first unit.
+    pub(crate) fn unit_salt(&mut self) -> UnitSalt {
+        const PREFIX: &str = "telltale:unit_salt_v1:";
+        let seen = &mut self.seen_detection_fingerprints;
+        let key = key_from(seen, PREFIX).unwrap_or_else(|| {
+            let key = format!("{PREFIX}{}", uuid::Uuid::new_v4().simple());
+            seen.insert(key.clone());
+            key
+        });
+        UnitSalt(key[PREFIX.len()..].to_owned())
+    }
+
     /// The sessions of one notice that [`Self::units_are_news`] tells apart.
     const MAX_REPORTED_SESSIONS: usize = 256;
 
@@ -448,15 +486,20 @@ impl ScanState {
     /// Of very many sessions only the first are told apart, and for the others the
     /// number of units decides.
     ///
-    /// `notice` tells what is reported, and of which source. It may not contain a
-    /// count. The state holds one entry for its units and a limited number for its
-    /// sessions, however many scans there are.
+    /// `notice` is any text that tells what is reported, and of which source, without
+    /// a count. The state holds one entry for its units and a limited number for its
+    /// sessions, however many scans there are. Without units there is no news.
     pub(crate) fn units_are_news(
         &mut self,
         notice: &str,
         sessions: &BTreeSet<Option<String>>,
         units: &DistinctUnits,
     ) -> bool {
+        if units.0.is_empty() {
+            return false;
+        }
+        // Keys are found by what they start with, so no notice may start another.
+        let notice = hex::encode(Sha256::digest(notice));
         let seen = &mut self.seen_detection_fingerprints;
         let mut news = false;
         let prefix = format!("telltale:reported_session_v1:{notice}:");

@@ -223,6 +223,7 @@ telltale:
             skipped_contributions: 0,
             message_overlap_from: None,
             row_times: None,
+            session_positions: None,
             more_sessions: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,

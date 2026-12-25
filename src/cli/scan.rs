@@ -31,7 +31,7 @@ use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
 use crate::state::{
-    ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated,
+    ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated, UnitIdentity,
 };
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
@@ -653,8 +653,15 @@ fn run_scan_with_recorder(
                 .into_iter()
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
-        let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
-        let bounded = Unevaluated::bounded(&result.bounded);
+        let (mut unevaluated, mut bounded) = (None, None);
+        if !result.quarantined.is_empty() || !result.bounded.is_empty() {
+            let units = UnitIdentity {
+                salt: state.unit_salt(),
+                positions: result.session_positions.as_deref(),
+            };
+            unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out, &units);
+            bounded = Unevaluated::bounded(&result.bounded, &units);
+        }
         for mut event in result.events {
             if let Some(bounded) = &bounded
                 && bounded.describe_bounded(&mut event)
@@ -1647,11 +1654,19 @@ fn save_sink_failure_episode_latch(state: &ScanState, path: &Path, state_lock: O
 struct StateChangeProbe {
     baseline_snapshots: crate::baseline::BaselineSnapshotStore,
     baseline_source_contributions: BTreeMap<String, crate::state::BaselineSourceContribution>,
-    seen_source_fingerprints: usize,
-    seen_detection_fingerprints: usize,
+    seen_source_fingerprints: u64,
+    seen_detection_fingerprints: u64,
     sqlite_ingestion_cursors: BTreeMap<String, SqliteIngestionCursor>,
     source_observation_keys: BTreeSet<String>,
     install_inventory: Option<(u64, String)>,
+}
+
+/// Stands for all of `keys`: one can replace another, which leaves as many.
+fn digest_of(keys: &BTreeSet<String>) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    keys.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl StateChangeProbe {
@@ -1659,8 +1674,8 @@ impl StateChangeProbe {
         Self {
             baseline_snapshots: state.baseline_snapshots.clone(),
             baseline_source_contributions: state.baseline_source_contributions.clone(),
-            seen_source_fingerprints: state.seen_source_fingerprints.len(),
-            seen_detection_fingerprints: state.seen_detection_fingerprints.len(),
+            seen_source_fingerprints: digest_of(&state.seen_source_fingerprints),
+            seen_detection_fingerprints: digest_of(&state.seen_detection_fingerprints),
             sqlite_ingestion_cursors: state.sqlite_ingestion_cursors.clone(),
             source_observation_keys: state.source_observations.keys().cloned().collect(),
             install_inventory: state
@@ -1673,8 +1688,8 @@ impl StateChangeProbe {
     fn changed(&self, state: &ScanState) -> bool {
         self.baseline_snapshots != state.baseline_snapshots
             || self.baseline_source_contributions != state.baseline_source_contributions
-            || self.seen_source_fingerprints != state.seen_source_fingerprints.len()
-            || self.seen_detection_fingerprints != state.seen_detection_fingerprints.len()
+            || self.seen_source_fingerprints != digest_of(&state.seen_source_fingerprints)
+            || self.seen_detection_fingerprints != digest_of(&state.seen_detection_fingerprints)
             || self.sqlite_ingestion_cursors != state.sqlite_ingestion_cursors
             || self.source_observation_keys
                 != state

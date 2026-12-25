@@ -51,7 +51,7 @@ const FIRST_UNREAD_DEPTH: usize = 2;
 /// a value: those they decode as a quote.
 const SPLIT_QUOTE_SLASHES: usize = (1 << FIRST_UNREAD_DEPTH) - 1;
 /// How far outside a text cut out of another the name of its value is sought.
-pub(super) const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
+const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
 /// The most read of a string that no quote closes.
 const MAX_OPEN_BYTES: usize = 4096;
 /// The longest text that can be a name.
@@ -1250,16 +1250,20 @@ impl<'a> Tokens<'a> {
         let mut at = start + 1;
         loop {
             let item = self.past_breaks(at);
-            let Some(next) = self.past_value(item) else {
-                break;
-            };
+            let next = self.past_value(item);
             if matches!(self.kind(item), Some(Kind::Quote { .. })) {
                 let covered = self.item(item).and_then(|item| self.covered(&item, source));
                 let is_told = |value: &Range<usize>| {
-                    told.is_none_or(|told| told.holds(&self.text[value.clone()]))
+                    let value = &self.text[value.clone()];
+                    // The last string has no end where the text was cut off in it.
+                    let is_start = |told: &Told| next.is_none() && told.holds_start(value);
+                    told.is_none_or(|told| told.holds(value) || is_start(told))
                 };
                 found.extend(covered.filter(is_told));
             }
+            let Some(next) = next else {
+                break;
+            };
             let comma = self.past_breaks(next);
             if !self.is_mark(comma, b",") {
                 break;

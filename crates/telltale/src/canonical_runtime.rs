@@ -56,6 +56,8 @@ pub struct SourceResult {
     /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
     /// evaluated; `quarantined` lists them.
     pub sessions_left_out: SessionsLeftOut,
+    /// See [`AcquisitionBatch::session_positions`].
+    pub session_positions: Option<Vec<u64>>,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -564,6 +566,7 @@ fn stopped_without_findings(
         omissions: Default::default(),
         detection_matches: Vec::new(),
         sessions_left_out: Default::default(),
+        session_positions: None,
     }
 }
 
@@ -1075,6 +1078,7 @@ fn finish_batch_with_work(
         omissions: projected.omissions,
         detection_matches: projected.detection_matches,
         sessions_left_out,
+        session_positions: batch.session_positions,
     })
 }
 

@@ -3,6 +3,7 @@
 
 use super::*;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn text(bytes: usize) -> Value {
     json!({"type": "text", "text": "x".repeat(bytes)})
@@ -437,11 +438,25 @@ fn a_string_of_a_list_is_withheld_when_its_far_name_is_left_out() {
     between.extend(named_list(2_200, 500, 90));
     between.push("]\nsynthetic text".to_owned());
     between.extend(vec!["synthetic text".to_owned(); 40]);
+    // Longer than any part that is read alone would be, with its commas first.
+    let commas = |count: usize| {
+        let mut texts = vec!["synthetic step\n".repeat(2_200) + "\"password\": [\"first\""];
+        let strings = (0..count).map(|i| format!("{:.<90}\"", format!(",\"Synth.val-{i:04}")));
+        texts.extend(strings);
+        texts
+    };
+    // The name of a pair, with a long member between it and its value.
+    let mut pair = vec!["{\"name\": \"password\", \"log\": [\"first\"".to_owned()];
+    pair.extend((0..9_000).map(|i| format!(",\"synthetic step {i}\"")));
+    pair.push("], \"value\": \"Synth.val-0000 with words\"}".to_owned());
     let lists = [
+        commas(9_000),
+        commas(20_000),
         named_list(2_200, 900, 97),
         named_list(4_400, 40, 316),
         between,
         named_list(2_200, 9_000, 97),
+        pair,
     ];
     for (list, texts) in lists.into_iter().enumerate() {
         let blocks = texts
@@ -466,7 +481,7 @@ fn a_string_of_a_list_is_withheld_when_its_far_name_is_left_out() {
             };
             let shown = crate::event::redact_multiline_full(&kept).0;
             assert!(!shown.contains("Synth.val-"), "{list} {room}");
-            assert!(list != 2 || kept.contains("synthetic text"), "{room}");
+            assert!(list != 4 || kept.contains("synthetic text"), "{room}");
         }
         let whole = crate::event::redact_multiline_full(&texts.join("\n")).0;
         assert!(!whole.contains("Synth.val-"), "{list}");
@@ -494,5 +509,86 @@ fn a_name_does_not_hide_the_name_of_the_next_value() {
         assert!(text.contains("synthetic step") && text.ends_with("synthetic end"));
         let shown = crate::event::redact_multiline_full(&text).0;
         assert!(!shown.contains("Synth.val-"), "{name}: {shown}");
+    }
+}
+
+/// Redaction can find a name only once its other steps are done, and a value only with
+/// the text on both sides of it.
+#[test]
+fn nothing_shows_that_redaction_hides_in_the_complete_list() {
+    use super::super::block_text::beside_a_cut;
+    // Reduced from a random list. `<.9>` and `<w9>` stand for nine dots or words.
+    let mixed = [
+        "password:\n'':['',",
+        "'",
+        "',{''",
+        "''},''",
+        ",l,'',",
+        "'',[],'",
+        "',.,'',",
+        "'',{'''",
+        "'['']''[''[{''",
+        "'",
+        "'[",
+        "'",
+        "']''}'",
+        "'",
+        "'']''{'",
+        "'}'",
+        "'",
+        "'",
+        "'",
+        "'",
+        "'[''",
+        "'']''[''][[",
+        "'",
+        "']]''{'''",
+        "'}''",
+        "'",
+        "'[''['']",
+        ".],'Synth00099val-9x7Kq2<.213>', {'name': 'region', 'value",
+        "',\n'name': 'password'}, 'Synth00104val-9x7Kq2', 'Synth00105val-9x7Kq2<.294>', 'Synth00106val-9x7Kq2<.188> more words', null,",
+        " Synth00107val-9x7Kq2<.22>, Synth00108val-9x7Kq2<.80>, 'Synth00109val-9x7Kq2 more words', 'two Synth00110val-9x7Kq2', '<w195>', Synth00111val-9x7Kq2<.157>, '<w171>', null, 'Synth00112val-9x7Kq2<.153>', 'Synth00113val-9x7Kq2",
+        "..', Synth00114val-9x7Kq2<.83>, 'Synth00115val-9x7Kq2<.215>', 'Synth00116val-9x7Kq2', null,{'note': 'Synth00117val-9x7Kq2',",
+        " 'secrets':Synth00118val-9x7Kq2<.33>}, 'Synth00119val-9x7Kq2<.138>', 'two Synth00120val-9x7Kq2<.223>', 'Synth00121val-9x7Kq2<.53>', [\n'<w5>'], 'Synth00122val-9x7Kq2', 'two Synth00123val-9x7Kq2<.295>', Synth00124val-9x7Kq2<.10>,",
+        " {'api_key': {'api_key'=[\n]}}, 'two Synth00125val-9x7Kq2', 'Synth00126val-9x7Kq2', 'Synth00127val-9x7Kq2<.250> more words",
+        "', 'Synth00128val-9x7Kq2<.201> more words', Synth00129val-9x7Kq2<.123>,",
+        "'two Synth00130val-9x7Kq2<.263>', 'Synth00131val-9x7Kq2'",
+        ", 'Synth00132val-9x7Kq2<.40>', null, 'Synth00133val-9x7Kq2<.214>', {'name': 'api_token',\n    '",
+        "'}",
+        ",'Synth00140val-9x7Kq2",
+    ];
+    let filled = |text: &str| {
+        let mut parts = text.split('<');
+        let mut filled = parts.next().unwrap().to_owned();
+        for part in parts {
+            let (count, rest) = part.split_once('>').unwrap();
+            let (sign, count) = count.split_at(1);
+            let sign = if sign == "w" { "w " } else { sign };
+            filled += &sign.repeat(count.parse().unwrap());
+            filled += rest;
+        }
+        filled
+    };
+    let mixed = mixed.map(filled).to_vec();
+    let last = mixed.len() - 2;
+    let mixed_kept = (0..26).chain(last..mixed.len()).collect::<Vec<_>>();
+    let sides = ["note", "'api_key'", ":'", "Synth00140val-9x7Kq2", ".',"];
+    let sides = sides.map(str::to_owned).to_vec();
+    for (texts, kept) in [(mixed, mixed_kept), (sides, vec![0, 3])] {
+        let texts = texts.into_iter().enumerate().collect::<BTreeMap<_, _>>();
+        let shown = |kept: &BTreeSet<usize>| {
+            let texts = kept.iter().map(|index| texts[index].as_str());
+            let text = texts.collect::<Vec<_>>().join("\n");
+            crate::event::redact_multiline_full(&text).0
+        };
+        let secret = "Synth00140val-9x7Kq2";
+        assert!(!shown(&texts.keys().copied().collect()).contains(secret));
+        let mut kept = kept.into_iter().collect::<BTreeSet<_>>();
+        assert!(shown(&kept).contains(secret));
+        for withheld in beside_a_cut(&texts, &kept, &mut usize::MAX.clone()) {
+            kept.remove(&withheld);
+        }
+        assert!(!shown(&kept).contains(secret) && !kept.is_empty());
     }
 }

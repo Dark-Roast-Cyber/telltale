@@ -69,9 +69,6 @@ pub(crate) fn named_value_ranges(text: &str) -> Vec<Range<usize>> {
     neighbour_values::named_values(text)
 }
 
-/// How far from its value a name is sought in a text longer than one reading.
-pub(crate) const NAME_DISTANCE_BYTES: usize = neighbour_values::MAX_NAME_DISTANCE_BYTES;
-
 /// Where redaction finds a private key in `text`: from its first line to its
 /// last, or to the end of a text that lacks it.
 pub(crate) fn private_key_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
@@ -925,7 +922,7 @@ pub fn redact_sensitive_text(text: &str) -> String {
 
 /// Input processed by [`redact_multiline_bounded`]; longer text is cut with
 /// the fail-closed rule and reported as truncated.
-const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
 /// Newline cuts tried per chunk before the chunk fails closed.
 const MAX_CUT_PROBES: usize = 64;
 /// Bytes the path guard may scan past a cut before treating it as unsafe.

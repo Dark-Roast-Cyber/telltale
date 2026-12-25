@@ -98,6 +98,9 @@ pub struct AcquisitionBatch {
     /// When each row was written, by `source_sequence`, for a source that is not
     /// read in that order; `None` for a row that does not tell.
     pub row_times: Option<Vec<Option<i64>>>,
+    /// The position of each row in its session, by `source_sequence`, for a source
+    /// in which that number changes when an earlier session gets a row.
+    pub session_positions: Option<Vec<u64>>,
     /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves.
     /// `accounting` does not hold them.
     pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
@@ -1168,6 +1171,7 @@ fn acquire_source_impl(
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
     let mut row_times = None;
+    let mut session_positions = None;
     let reading = Reading {
         access,
         new_accounting: if hook_journal {
@@ -1248,7 +1252,7 @@ fn acquire_source_impl(
                 &options,
                 &mut quarantined,
                 &mut stored_seqs,
-                &mut row_times,
+                (&mut row_times, &mut session_positions),
             )?;
             let source_scale = SourceScale::for_source_bytes(bytes);
             let mut acquired = acquire_native_records(
@@ -1337,6 +1341,7 @@ fn acquire_source_impl(
         bounded,
         message_overlap_from: None,
         row_times,
+        session_positions,
         more_sessions,
         source_scale,
     })
@@ -1356,14 +1361,15 @@ type OpenClawStore = (
 /// to `quarantined`. When `options` ask for transcript positions, each row's
 /// stored `seq` and the sessions its transcript read does not reach are in
 /// `stored_seqs`. The store is read by session, so `row_times` says when each
-/// row was created; a time after this scan is none.
+/// row was created; a time after this scan is none. With it is each row's position
+/// in its session.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
     options: &AcquisitionOptions,
     quarantined: &mut Vec<QuarantinedUnit>,
     stored_seqs: &mut Option<StoredSeqs>,
-    row_times: &mut Option<Vec<Option<i64>>>,
+    (row_times, session_positions): (&mut Option<Vec<Option<i64>>>, &mut Option<Vec<u64>>),
 ) -> Result<OpenClawStore, AcquisitionError> {
     let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(
         source,
@@ -1376,6 +1382,7 @@ fn openclaw_sqlite_records(
     let now = now.map_or(i64::MAX, |now| {
         now.unix_timestamp().saturating_add(1) * 1000
     });
+    *session_positions = Some(read.session_positions);
     let times = read.created_at.into_iter();
     *row_times = Some(times.map(|time| time.filter(|time| *time <= now)).collect());
     Ok((
@@ -1392,7 +1399,7 @@ fn openclaw_sqlite_records(
     _: &AcquisitionOptions,
     _: &mut Vec<QuarantinedUnit>,
     _: &mut Option<StoredSeqs>,
-    _: &mut Option<Vec<Option<i64>>>,
+    _: (&mut Option<Vec<Option<i64>>>, &mut Option<Vec<u64>>),
 ) -> Result<OpenClawStore, AcquisitionError> {
     Err(AcquisitionError::CapabilityNotCompiled)
 }
@@ -1706,6 +1713,7 @@ pub fn acquire_opencode_sqlite(
             message_overlap_from,
             // Rows come in the order they were last written.
             row_times: None,
+            session_positions: None,
             more_sessions,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,

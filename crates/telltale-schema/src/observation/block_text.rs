@@ -3,13 +3,13 @@
 //! value of a secret whose name went with the text before it.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::JsonValue;
 use super::value::{TOOL_RESULT_MAX_TEXT_BYTES, escaped_string_bytes, nfc};
 use crate::event::{
-    NAME_DISTANCE_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS, floor_char_boundary,
+    MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS, floor_char_boundary,
     named_value_ranges, private_key_ranges, redact_multiline_full,
 };
 
@@ -23,6 +23,8 @@ const CUT_CONTEXT_BYTES: usize = 5_120;
 const MIN_CUT_CONTEXT_BYTES: usize = 2_000;
 /// How much of the end of a text is read for a name without a value.
 const NAME_CONTEXT_BYTES: usize = 512;
+/// How much is read after a short run for the end of a value it starts with.
+const AFTER_RUN_BYTES: usize = 1_024;
 /// Texts withheld from one end of a run before the rest of it is.
 const MAX_WITHHELD_IN_A_ROW: usize = 16;
 /// What the redactor may read for one result, per byte of its texts and besides.
@@ -43,8 +45,10 @@ pub(super) fn check_allowance(blocks: &[serde_json::Value]) -> usize {
 
 /// How often what is kept is read again after some of it was withheld.
 const MAX_ROUNDS: usize = 4;
-/// The part of a list read at once for the names of its values.
-const NAMED_BYTES: usize = 256 * 1024;
+/// How much of a list is read for the names of its values: all of it or, of a longer
+/// one, its start. Which name a string has can depend on every sign before it, so
+/// nothing after that is kept. It is several times what redaction reads of a text.
+const NAMED_BYTES: usize = 1024 * 1024;
 
 /// The texts of a list's content blocks that hold any, by block index.
 pub(super) fn texts_of(blocks: &[serde_json::Value]) -> BTreeMap<usize, String> {
@@ -65,7 +69,12 @@ pub(super) fn kept_text(blocks: &[serde_json::Value], room: usize) -> Option<Jso
     let mut kept = BTreeSet::new();
     let mut room = room;
     let mut bytes = TOOL_RESULT_MAX_TEXT_BYTES;
-    let half = (room / 2, bytes / 2);
+    let total = texts.values().map(|text| text.len() + 1).sum::<usize>();
+    // Half is left to the texts from the end, if they can be kept.
+    let half = match total {
+        ..=NAMED_BYTES => (room / 2, bytes / 2),
+        _ => (0, 0),
+    };
     let mut keep = |order: &mut dyn Iterator<Item = (&usize, &String)>, left: (usize, usize)| {
         let mut passed_over = 0;
         for (index, text) in order {
@@ -87,9 +96,10 @@ pub(super) fn kept_text(blocks: &[serde_json::Value], room: usize) -> Option<Jso
             }
         }
     };
-    // Half is left to the texts from the end.
     keep(&mut texts.iter(), half);
-    keep(&mut texts.iter().rev(), (0, 0));
+    if total <= NAMED_BYTES {
+        keep(&mut texts.iter().rev(), (0, 0));
+    }
     for index in beside_a_cut(&texts, &kept, &mut check_allowance(blocks)) {
         kept.remove(&index);
     }
@@ -144,6 +154,8 @@ pub(super) fn beside_a_cut(
         .map(|index| kept.contains(index))
         .collect::<Vec<_>>();
     let shown = kept.clone();
+    let read_whole = places.partition_point(|place| place.end <= NAMED_BYTES);
+    kept[read_whole..].fill(false);
     // A private key is read as one however long it is.
     for key in private_key_ranges(&complete) {
         let first = places.partition_point(|place| place.end <= key.start);
@@ -159,6 +171,7 @@ pub(super) fn beside_a_cut(
     let named = cut.named(&kept);
     let mut read = BTreeSet::new();
     let mut joined = BTreeSet::new();
+    let mut shown_whole = None;
     // What is withheld in one round can be the name of what is read next.
     for round in 0.. {
         let before = kept.clone();
@@ -185,6 +198,10 @@ pub(super) fn beside_a_cut(
             read.insert((left.start, left.end));
         }
         cut.withhold_misnamed(&mut joined, &mut kept, allowance);
+        if kept == before && kept.contains(&true) {
+            let shown_whole = shown_whole.get_or_insert_with(|| cut.shown_whole());
+            cut.withhold_shown(shown_whole, &mut kept);
+        }
         if kept == before {
             break;
         }
@@ -204,36 +221,13 @@ struct Cut<'a> {
 
 impl Cut<'_> {
     /// The values of the `kept` texts that only a neighbour names in the complete
-    /// list, by text. Of a list longer than one reading, a name is sought as far
-    /// as redaction seeks it, and strings of a list that starts before that are
-    /// taken to have a secret's name.
+    /// list, by text.
     fn named(&self, kept: &[bool]) -> BTreeMap<usize, Vec<Range<usize>>> {
-        const UNKNOWN: &str = "\"password\": [";
         let mut named = BTreeMap::new();
-        let mut start = 0;
-        while start < self.complete.len() {
-            let end = floor_char_boundary(self.complete, start + NAMED_BYTES);
-            let first = self.places.partition_point(|place| place.end <= start);
-            let last = self.places.partition_point(|place| place.start < end);
-            if kept[first..last].iter().any(|kept| *kept) {
-                let mut from = start.saturating_sub(NAME_DISTANCE_BYTES);
-                let text = self.places.partition_point(|place| place.end < from);
-                // From the start of a text, unless it is that long itself.
-                from = match self.places[text].start {
-                    at if from == 0 || at + NAME_DISTANCE_BYTES >= from => at.min(from),
-                    _ => floor_char_boundary(self.complete, from),
-                };
-                let to = floor_char_boundary(self.complete, end + NAME_DISTANCE_BYTES);
-                let before = if from == 0 { "" } else { UNKNOWN };
-                let text = format!("{before}{}", &self.complete[from..to]);
-                let found = named_value_ranges(&text).into_iter().filter_map(|value| {
-                    let value_start = (value.start + from).checked_sub(before.len())?;
-                    let value = value_start..value.end + from - before.len();
-                    (start..end).contains(&value.start).then_some(value)
-                });
-                split(&found.collect::<Vec<_>>(), self.places, &mut named);
-            }
-            start = end;
+        if kept.contains(&true) {
+            let read = floor_char_boundary(self.complete, NAMED_BYTES);
+            let values = named_value_ranges(&self.complete[..read]);
+            split(&values, self.places, &mut named);
         }
         named.retain(|text, _| kept[*text]);
         named
@@ -245,17 +239,17 @@ impl Cut<'_> {
         if !named.keys().any(|text| kept[*text]) {
             return;
         }
+        let texts = (0..kept.len()).filter(|text| kept[*text]);
+        let texts = texts.collect::<Vec<_>>();
         let mut alone = String::new();
         let mut places = Vec::new();
-        let mut texts = Vec::new();
-        for text in (0..kept.len()).filter(|text| kept[*text]) {
-            if !texts.is_empty() {
+        for text in &texts {
+            if !places.is_empty() {
                 alone.push('\n');
             }
             let start = alone.len();
-            alone.push_str(&self.complete[self.places[text].clone()]);
+            alone.push_str(&self.complete[self.places[*text].clone()]);
             places.push(start..alone.len());
-            texts.push(text);
         }
         let mut found = BTreeMap::new();
         split(&named_value_ranges(&alone), &places, &mut found);
@@ -274,13 +268,54 @@ impl Cut<'_> {
         }
     }
 
+    /// What redaction shows of the complete list, read in parts of as many texts as it
+    /// reads at once, and how many texts, from the first, that is known of.
+    fn shown_whole(&self) -> (HashSet<String>, usize) {
+        let mut shown = HashSet::new();
+        let mut first = 0;
+        while first < self.places.len() {
+            let start = self.places[first].start;
+            let end = NAMED_BYTES.min(start + MAX_MULTILINE_INPUT_BYTES);
+            let next = self.places.partition_point(|place| place.end <= end);
+            if next <= first {
+                break;
+            }
+            let part = &self.complete[start..self.places[next - 1].end];
+            let (part, left_out) = redact_multiline_full(part);
+            if left_out {
+                break;
+            }
+            shown.extend(words(&part).map(str::to_owned));
+            first = next;
+        }
+        (shown, first)
+    }
+
+    /// Withholds each text with a word that redaction shows of the kept texts, but
+    /// nowhere of the complete list. This asks for no reason, so it also finds what
+    /// the other checks, each of which reads for one, do not.
+    fn withhold_shown(&self, whole: &(HashSet<String>, usize), kept: &mut [bool]) {
+        let (whole, known) = whole;
+        let texts = self.places.iter().zip(&*kept).filter(|(_, kept)| **kept);
+        let texts = texts.map(|(place, _)| &self.complete[place.clone()]);
+        let alone = redact_multiline_full(&texts.collect::<Vec<_>>().join("\n")).0;
+        let more = words(&alone).filter(|word| !whole.contains(*word));
+        let more = more.collect::<HashSet<_>>();
+        if more.is_empty() {
+            return;
+        }
+        for (place, kept) in self.places.iter().zip(kept).take(*known) {
+            *kept &= !words(&self.complete[place.clone()]).any(|word| more.contains(word));
+        }
+    }
+
     /// Withholds the texts at the start of a run of which redaction can show more
     /// after the run before it, where that one ends in a name: with the texts between
     /// them gone, the name can take another name for its value, which then hides
     /// nothing. `joined` are the places that were read.
     fn withhold_misnamed(
         &self,
-        joined: &mut BTreeSet<(usize, usize)>,
+        joined: &mut BTreeSet<(usize, usize, usize)>,
         kept: &mut [bool],
         allowance: &mut usize,
     ) {
@@ -296,7 +331,7 @@ impl Cut<'_> {
             let mut least = 1;
             while let Some(before) = &before
                 && !run.is_empty()
-                && joined.insert((before.end, run.start))
+                && joined.insert((before.start, before.end, run.start))
                 && self.names_next(before, allowance) != Some(false)
                 && self.changed_after(before, &run, allowance) != Some(false)
             {
@@ -408,7 +443,8 @@ impl Cut<'_> {
     }
 
     /// Whether the redactor reads the start of a run of texts otherwise after
-    /// the text before it: the newlines before the last place where it does.
+    /// the text before it: the newlines before the last place where it does. A short
+    /// run is read with what follows it, as a value can need both to be told.
     fn changed_at_the_start(
         &self,
         run: &Range<usize>,
@@ -416,10 +452,11 @@ impl Cut<'_> {
     ) -> Option<Option<usize>> {
         let complete = self.complete;
         let start = self.places[run.start].start;
-        let end = self.places[run.end - 1].end;
+        let end = self.places[run.end - 1].end + AFTER_RUN_BYTES;
         let (kept, beside) = read_beside_a_cut(allowance, |bytes| {
             let from = floor_char_boundary(complete, start.saturating_sub(bytes));
-            let to = floor_char_boundary(complete, end.min(start + bytes));
+            let to = end.min(start + bytes).min(complete.len());
+            let to = floor_char_boundary(complete, to);
             (&complete[start..to], &complete[from..to])
         })?;
         if beside.ends_with(kept.trim_start()) {
@@ -476,6 +513,12 @@ fn split(
             }
         }
     }
+}
+
+/// The words of `text`, without the signs of data formats around them.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    let words = text.split(|c: char| c.is_whitespace() || "\"'\\,;:=[]{}()<>".contains(c));
+    words.filter(|word| word.contains(char::is_alphanumeric))
 }
 
 fn newlines(text: &[u8]) -> usize {

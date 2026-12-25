@@ -518,6 +518,9 @@ Codex adapter notes:
   past that the list is replaced and reported. A path or patch over the
   4096-byte string bound is still replaced and reported, and the searchable
   result is left out where it would exceed that bound.
+- A completed item's record holds the ID of the rollout's root session
+  (`session.root_id`). Where a rollout holds more than is kept of it, a record
+  without room for all of its values goes without that ID.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
