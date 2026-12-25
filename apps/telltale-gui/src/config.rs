@@ -732,7 +732,6 @@ mod tests {
         Cli::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-telltale"))
     }
 
-    #[cfg(unix)]
     fn put(environment: &Environment, path: &str, contents: &str) -> PathBuf {
         let path = environment.user_config.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -967,7 +966,6 @@ mod tests {
     }
 
     /// Run with `TELLTALE_BIN=/path/to/telltale cargo test -- --ignored`.
-    #[cfg(unix)]
     #[test]
     #[ignore = "needs a telltale executable"]
     fn the_real_telltale_agrees() {
