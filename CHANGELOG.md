@@ -6,6 +6,9 @@
 
 ## Unreleased
 
+- Added, experimental: an optional [desktop app](docs/gui.md), `telltale-gui`
+  0.1.0-alpha.1. It has its own version, lock file and dependency policy, and is not
+  part of the CLI, the published crates or the release archives.
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after
