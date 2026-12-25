@@ -253,7 +253,19 @@ fn target(environment: &Environment) -> Result<Option<String>, String> {
     }
 }
 
+/// Adds `entry`, again when another program changed the file meanwhile.
 fn add(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, String> {
+    for _ in 0..5 {
+        match add_once(cli, environment, entry) {
+            Err(Rejection::Changed) => {}
+            Err(Rejection::Refused(reason)) => return Err(reason),
+            Ok(added) => return Ok(added),
+        }
+    }
+    Err("The allowlist keeps changing. Try again.".into())
+}
+
+fn add_once(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, Rejection> {
     let name = target(environment)?;
     let (name, opened, added) = match name {
         None => (MANAGED.to_owned(), None, Added::NewFile),
@@ -267,16 +279,14 @@ fn add(cli: &Cli, environment: &Environment, entry: &Entry) -> Result<Added, Str
         Ok(None) => Ok(Added::Already),
         Ok(Some(contents)) => {
             let (opened, contents) = (opened.as_deref(), Some(contents.as_str()));
-            match config::save_over(cli, environment, FOLDER, &name, opened, contents) {
-                Ok(()) => Ok(added),
-                Err(Rejection::Refused(reason)) => Err(reason),
-                Err(Rejection::Changed) => Err("The allowlist just changed. Try again.".into()),
-            }
+            config::save_over(cli, environment, FOLDER, &name, opened, contents)?;
+            Ok(added)
         }
         Err(()) => Err(format!(
             "{} is written in a way this app cannot extend safely. Add the entry there.",
             inert_line(&name)
-        )),
+        )
+        .into()),
     }
 }
 
@@ -492,5 +502,28 @@ mod tests {
         let managed = add(&cli, &environment, &wider).unwrap_err();
         assert!(managed.contains("administrator"));
         assert!(!user.join(MANAGED).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entries_added_at_the_same_time_are_all_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let environment = Environment {
+            log_path: root.path().join("events.jsonl"),
+            system_config: None,
+            user_config: root.path().join("user"),
+        };
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let environment = &environment;
+                scope.spawn(move || {
+                    let session = Some(format!("session-{index}"));
+                    let entry = Entry { session, ..entry() };
+                    add(&Cli::new("/bin/true"), environment, &entry).unwrap();
+                });
+            }
+        });
+        let path = environment.user_config.join(FOLDER).join(MANAGED);
+        assert_eq!(entries(&config::read(&path).unwrap()).len(), 4);
     }
 }

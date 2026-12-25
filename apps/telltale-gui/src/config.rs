@@ -294,12 +294,7 @@ pub fn save_over(
     let _lock = exclusive(environment)?;
     validate(cli, environment, folder, name, contents)?;
     let path = environment.user_config.join(folder).join(name);
-    let now = match fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(describe(error).into()),
-    };
-    if now.as_deref() != opened.map(str::as_bytes) {
+    if !is_still(&path, opened)? {
         return Err(Rejection::Changed);
     }
     Ok(write(environment, folder, name, contents)?)
@@ -334,13 +329,15 @@ pub fn update_managed(
 ) -> Result<(), String> {
     let _lock = exclusive(environment)?;
     let path = environment.user_config.join(folder).join(MANAGED);
-    let mut document = match fs::metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Mapping::new(),
-        // A file with only comments holds no document.
-        _ => serde_yaml::from_str::<Option<Mapping>>(&read(&path)?)
-            .map_err(|_| format!("{folder}/{MANAGED} is not valid YAML. Fix or delete it."))?
-            .unwrap_or_default(),
+    let opened = match fs::metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => Some(read(&path)?),
     };
+    // A file with only comments holds no document.
+    let mut document =
+        serde_yaml::from_str::<Option<Mapping>>(opened.as_deref().unwrap_or_default())
+            .map_err(|_| format!("{folder}/{MANAGED} is not valid YAML. Fix or delete it."))?
+            .unwrap_or_default();
     document
         .entry(Value::from("version"))
         .or_insert(Value::from(1));
@@ -352,7 +349,20 @@ pub fn update_managed(
     let yaml = serde_yaml::to_string(&document).map_err(|error| error.to_string())?;
     let contents = Some(format!("# Written by the Telltale app.\n{yaml}"));
     validate(cli, environment, folder, MANAGED, contents.as_deref())?;
+    if !is_still(&path, opened.as_deref())? {
+        return Err(format!("{folder}/{MANAGED} just changed. Try again."));
+    }
     write(environment, folder, MANAGED, contents.as_deref())
+}
+
+/// Whether the file holds `opened`, or is not there for `None`.
+fn is_still(path: &Path, opened: Option<&str>) -> Result<bool, String> {
+    let now = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(describe(error)),
+    };
+    Ok(now.as_deref() == opened.map(str::as_bytes))
 }
 
 /// Whether `telltale` loads the configuration as it is now. Blocking.
@@ -939,6 +949,28 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let reason = check(&Cli::new(program), &environment(root.path())).unwrap_err();
         assert!(reason.contains("too much output"), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_made_during_the_check_is_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let environment = environment(root.path());
+        let path = put(
+            &environment,
+            &format!("settings.d/{MANAGED}"),
+            "version: 1\n",
+        );
+        let program = root.path().join("program");
+        let script = format!("#!/bin/sh\necho 'theirs: 1' > '{}'\n", path.display());
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = update_managed(&Cli::new(program), &environment, "settings.d", |document| {
+            set_path(document, "hooks.mode", Some("observe".into()));
+        });
+        assert!(result.unwrap_err().contains("just changed"));
+        assert_eq!(read(&path).unwrap(), "theirs: 1\n");
     }
 
     #[test]
