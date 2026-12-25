@@ -15,6 +15,14 @@ pub(super) struct HeldLimits {
     pub(super) bytes: usize,
     /// Text of the last observations, for the context of findings among them.
     pub(super) text: usize,
+    /// What is held of the files commands save and run: enough for a gibibyte of
+    /// short calls of which each second one saves or runs another file. A name an
+    /// observation runs is held then only if something before it in the source
+    /// saved it.
+    pub(super) files: usize,
+    /// Process-chain matches held to decide the sessions: some 600 bytes each
+    /// while that is done.
+    pub(super) chains: usize,
     pub(super) sessions: usize,
     /// Observations a fact is held of. A source of a gibibyte has fewer, unless
     /// its records are shorter than any known client writes.
@@ -29,6 +37,8 @@ impl Default for HeldLimits {
             recent: 65_536,
             bytes: 384 * 1024 * 1024,
             text: 128 * 1024 * 1024,
+            files: 640 * 1024 * 1024,
+            chains: 2 * 1024 * 1024,
             sessions: 16_384,
             observations: 8 * 1024 * 1024,
         }
@@ -201,9 +211,12 @@ pub(super) struct Store<'a> {
     pub(super) neighbors: HashMap<u32, Neighbor>,
     /// Observations some rule did not read.
     pub(super) unevaluated: Vec<u32>,
-    /// Observations that were not read at all, and the first of them.
+    /// Observations that were not read at all, the native records they are of,
+    /// and the places of the first and the last.
     pub(super) passed_over: usize,
+    passed_records: usize,
     passed_places: Vec<UnevaluatedPlace>,
+    last_passed: Option<UnevaluatedPlace>,
 }
 
 /// Places of unevaluated observations a source reports.
@@ -231,51 +244,74 @@ impl<'a> Store<'a> {
             neighbors: HashMap::new(),
             unevaluated: Vec::new(),
             passed_over: 0,
+            passed_records: 0,
             passed_places: Vec::new(),
+            last_passed: None,
         }
     }
 
     /// Counts an observation that is not read.
     pub(super) fn pass_over(&mut self, o: &CanonicalObservationV2) {
         self.passed_over += 1;
-        if self.passed_places.len() < MAX_UNEVALUATED_PLACES {
-            self.passed_places.push(UnevaluatedPlace {
-                session_id: o.session_id().map(|id| id.value().to_owned()),
-                source_sequence: o.source().source_sequence(),
-            });
+        let place = Some(UnevaluatedPlace {
+            session_id: o.session_id().map(|id| id.value().to_owned()),
+            source_sequence: o.source().source_sequence(),
+        });
+        // The observations of one record follow each other.
+        if self.last_passed != place {
+            self.passed_records += 1;
+            if self.passed_places.len() < MAX_UNEVALUATED_PLACES {
+                self.passed_places.extend(place.clone());
+            }
+            self.last_passed = place;
         }
     }
 
-    pub(super) fn unevaluated_places(&self) -> Vec<UnevaluatedPlace> {
-        let read = self.unevaluated.iter().map(|at| {
+    /// The first native records with an unevaluated observation, and how many
+    /// more there are.
+    pub(super) fn unevaluated_places(&self) -> (Vec<UnevaluatedPlace>, usize) {
+        let (mut places, mut records) = (Vec::new(), self.passed_records);
+        let mut last = None;
+        for at in &self.unevaluated {
             let fact = self.facts.get(*at as usize);
             let session = self.sessions.get(fact.session as usize);
-            let id = session.and_then(|session| session.id.as_ref());
-            UnevaluatedPlace {
-                session_id: id.map(|id| id.value().to_owned()),
-                source_sequence: fact.sequence(),
+            let session = session.and_then(|session| session.id.as_ref());
+            if last.replace((session, fact.sequence())) == Some((session, fact.sequence())) {
+                continue;
             }
-        });
-        read.chain(self.passed_places.iter().cloned())
-            .take(MAX_UNEVALUATED_PLACES)
-            .collect()
+            records += 1;
+            if places.len() < MAX_UNEVALUATED_PLACES {
+                places.push(UnevaluatedPlace {
+                    session_id: session.map(|id| id.value().to_owned()),
+                    source_sequence: fact.sequence(),
+                });
+            }
+        }
+        let room = MAX_UNEVALUATED_PLACES - places.len();
+        places.extend(self.passed_places.iter().take(room).cloned());
+        let unlisted = records - places.len();
+        (places, unlisted)
     }
 
     /// Keeps what `view`'s commands do with files, and gives where they pipe a
-    /// download to an interpreter.
+    /// download to an interpreter, and whether there was room for all of it.
     pub(super) fn read_files(
         &mut self,
         at: u32,
         fact: &mut Fact,
         view: &ActionView,
+        limits: &HeldLimits,
         budget: &mut RetentionBudget,
-    ) -> Result<Option<Range<usize>>, ProcessingError> {
+    ) -> Result<(Option<Range<usize>>, bool), ProcessingError> {
         if Commands::is_empty(view) {
-            return Ok(None);
+            return Ok((None, true));
         }
         fact.set(Fact::COMMANDS);
         // Which download comes first is known only at the end, so all are read.
         let files = view.files(at as usize, true, true, budget)?;
+        let mut whole = true;
+        // Where this observation saves each name.
+        let mut own = HashMap::<NameDigest, Vec<usize>>::new();
         for save in files.saves {
             let save = Save {
                 stage: save.stage,
@@ -283,6 +319,16 @@ impl<'a> Store<'a> {
                 nowhere: save.nowhere,
                 keys: save.keys.iter().map(|key| name_digest(key)).collect(),
             };
+            for name in save.plain.iter().chain(&save.keys) {
+                own.entry(*name).or_default().push(save.stage);
+            }
+            // The index of the downloads holds each name again.
+            let bytes = 256 + 5 * size_of::<NameDigest>() * (1 + save.keys.len());
+            if self.files.bytes + bytes > limits.files {
+                whole = false;
+                continue;
+            }
+            self.files.bytes += bytes;
             self.downloaded.extend(save.plain.iter().chain(&save.keys));
             self.files.saves.push((at, save));
         }
@@ -290,11 +336,29 @@ impl<'a> Store<'a> {
             (files.runs.plain, &mut self.files.plain_runs),
             (files.runs.files, &mut self.files.runs),
         ] {
+            let mut last: Option<(NameDigest, usize)> = None;
             for (name, stage) in names {
+                let name = name_digest(&name);
+                let saves = own.get(&name).map_or(&[][..], Vec::as_slice);
+                // Of the stages that run a file, the first is the one a download
+                // links to: of all, or after a save here.
+                let after = last
+                    .filter(|(last, _)| *last == name)
+                    .map(|(_, stage)| stage);
+                last = Some((name, stage));
+                if after.is_some_and(|after| !saves.iter().any(|s| (after..stage).contains(s))) {
+                    continue;
+                }
+                let saved = || self.downloaded.contains(&name);
+                if self.files.bytes + size_of::<NamedFile>() > limits.files && !saved() {
+                    whole = false;
+                    continue;
+                }
+                self.files.bytes += size_of::<NamedFile>();
                 runs.push(NamedFile {
                     at,
                     stage: u32::try_from(stage).map_err(|_| ProcessingError::Bounds)?,
-                    name: name_digest(&name),
+                    name,
                 });
             }
         }
@@ -302,7 +366,7 @@ impl<'a> Store<'a> {
         if pipe.is_some() {
             fact.set(Fact::PIPED);
         }
-        Ok(pipe)
+        Ok((pipe, whole))
     }
 
     pub(super) fn runs_files(&self, at: u32) -> bool {

@@ -18,11 +18,12 @@ use telltale_schema::event::path_hash;
 use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt};
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
-    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
-    acquire_resumable, reads_large_sources,
+    MISSING_END_CODES, QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget,
+    acquire_resolved_source, acquire_resumable, reads_large_sources,
 };
 
 mod large;
+pub(crate) use large::reads_as_it_comes;
 
 pub struct SourceResult {
     pub events: Vec<Event>,
@@ -52,16 +53,28 @@ pub struct SourceResult {
     pub interruption: Option<telltale_detect::v2::ScanStop>,
     /// What the source matched but its events and action findings do not show.
     pub omissions: telltale_detect::v2::OutputOmissions,
-    /// Whether a source over 128 MiB was read without something that fails a
-    /// smaller source. What was read and not evaluated is quarantined with
-    /// [`EVALUATION_CAPACITY_EXCEEDED`], and activity that was not counted is in
-    /// `omissions`, as in any source.
-    pub large_source_incomplete: bool,
+    /// What is said of a source over 128 MiB alone.
+    pub large: Option<LargeSourceReport>,
     /// Every match behind each detection event.
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
     /// The sessions past [`MAX_EVALUATED_SESSIONS`]. None of their units was
     /// evaluated; `quarantined` lists them.
     pub sessions_left_out: SessionsLeftOut,
+}
+
+/// How a source over 128 MiB was read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LargeSourceReport {
+    /// Whether it was read without something that fails a smaller source. What
+    /// was read and not evaluated is quarantined with
+    /// [`EVALUATION_CAPACITY_EXCEEDED`], and activity that was not counted is in
+    /// [`SourceResult::omissions`], as in any source.
+    pub incomplete: bool,
+    /// Whether reading it again, as it is, may give more of it.
+    pub may_read_more: bool,
+    /// How many units were not evaluated beside those in
+    /// [`SourceResult::quarantined`], which has the first 65,536.
+    pub unlisted_units: usize,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -79,9 +92,21 @@ pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
 }
 
 /// Content-free `scanner_error` marking a source that was evaluated without
-/// its quarantined units. Coordinates stay in the caller's local report.
-pub fn quarantine_event(source: &Source) -> Event {
-    canonical_scanner_error(source, UNITS_QUARANTINED)
+/// its `quarantined` units. Coordinates stay in the caller's local report. That
+/// the end of the source is missing is said beside that, so that a notice of
+/// other units does not stand for it.
+pub fn quarantine_event(source: &Source, quarantined: &[QuarantinedUnit]) -> Event {
+    let mut event = canonical_scanner_error(source, UNITS_QUARANTINED);
+    let reasons = quarantined.iter().map(|unit| unit.code);
+    for code in reasons.filter(|code| MISSING_END_CODES.contains(code)) {
+        event.evidence.push(telltale_schema::event::Evidence {
+            field: "reason".to_owned(),
+            redacted_value: code.to_owned(),
+            hash: None,
+            rule_id: None,
+        });
+    }
+    event
 }
 
 /// The code of [`quarantine_event`].
@@ -361,7 +386,7 @@ fn process_verified(
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
-    if read.is_none() && reads_large_sources(resolved) && large::is_large(resolved) {
+    if read.is_none() && reads_as_it_comes(resolved) {
         return large::process(
             source,
             resolved,
@@ -554,7 +579,7 @@ fn stopped_without_findings(
         message_overlap_from: None,
         interruption: Some(stop),
         omissions: Default::default(),
-        large_source_incomplete: false,
+        large: None,
         detection_matches: Vec::new(),
         sessions_left_out: Default::default(),
     }
@@ -1096,7 +1121,7 @@ fn report(
         message_overlap_from: batch.message_overlap_from,
         interruption,
         omissions: projected.omissions,
-        large_source_incomplete: false,
+        large: None,
         detection_matches: projected.detection_matches,
         sessions_left_out,
     })

@@ -14,14 +14,18 @@
   line that cannot be read no longer costs the rest of such a file: it is
   quarantined, and the scan is reported as partial. Its actions have no links to
   session records, and pre-policy match counts are unavailable for a scan that
-  includes one. Files of up to 128 MiB are still read whole or not at all. Set
+  includes one. Files of up to 128 MiB are still read whole or not at all, and
+  report the same, except that one call that names very many files can now link a
+  saved download to its run where the room for names was used up before. Set
   `scan.max_source_bytes` to 134217728 to leave larger files out as before. An
   embedding host does the same with the new `PipelineBuilder::max_source_bytes`.
   A scan reads these files after all others are reported and its state is saved.
   `watch` scans such a file again only when it has changed or was not read
-  completely, and after at least three times as long as its last scan took, so
+  completely, and none for four times as long as the last scan of one took, so
   what is new in it is [reported later](docs/install.md#optional-watch-mode)
-  than in a smaller file. See [large files](docs/embedding.md#large-files).
+  than in a smaller file. While it reads one it sees no other session, for minutes
+  at the default limit. A `canonical_units_quarantined` event names a missing end
+  of such a file as its `reason`. See [large files](docs/embedding.md#large-files).
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after

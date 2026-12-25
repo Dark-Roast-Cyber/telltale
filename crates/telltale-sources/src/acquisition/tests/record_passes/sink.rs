@@ -14,6 +14,8 @@ struct Told {
     observations: Vec<CanonicalObservationV2>,
     parts: usize,
     discarded: bool,
+    /// How often it may be asked before it stops.
+    asked: Option<usize>,
 }
 
 impl ObservationSink for Told {
@@ -21,6 +23,13 @@ impl ObservationSink for Told {
         assert!(self.scale.is_none() && self.observations.is_empty());
         assert!(!latest.leaves_out());
         self.scale = Some(scale);
+    }
+
+    fn stops(&mut self) -> bool {
+        self.asked.as_mut().is_some_and(|left| {
+            *left = left.saturating_sub(1);
+            *left == 0
+        })
     }
 
     fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
@@ -100,9 +109,10 @@ fn a_sink_takes_the_observations_of_a_batch() {
             batch,
             activity_incomplete,
             read_in_part,
+            may_read_more,
         } = acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told)
             .unwrap();
-        assert!(!activity_incomplete && !read_in_part);
+        assert!(!activity_incomplete && !read_in_part && !may_read_more);
         assert!(batch.observations.is_empty());
         let shown = |observations: &[CanonicalObservationV2]| format!("{observations:?}");
         assert_eq!(
@@ -257,6 +267,30 @@ fn full_accounting_leaves_the_observations() {
     );
 }
 
+/// A sink that stops is asked at every record of each pass, and gets no more.
+#[test]
+fn a_large_source_is_read_no_further_once_its_sink_stops() {
+    let line = json!({"type":"user","session_id":"s","content":"a"}).to_string();
+    let directory = tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("s.jsonl");
+    std::fs::write(&path, format!("{line}\n").repeat(5)).unwrap();
+    let source = jsonl_source(ClientId::OpenClaw, "openclaw.agents", path);
+    let read = |asked: usize| {
+        let mut told = Told {
+            asked: Some(asked),
+            ..Told::default()
+        };
+        let most = LargeSourceBytes::default();
+        let read = acquire_large_source(&source, options(), most, &mut told);
+        (read.is_ok(), told.observations.len())
+    };
+    // While it is read, while it is counted, and while it is handed over.
+    for asked in 1..=15 {
+        assert_eq!(read(asked), (false, asked.saturating_sub(11)), "{asked}");
+    }
+    assert_eq!(read(16), (true, 5));
+}
+
 /// What is over the limit of the read is reported, and the rest valid.
 #[test]
 fn a_large_source_is_read_up_to_its_limit() {
@@ -275,5 +309,37 @@ fn a_large_source_is_read_up_to_its_limit() {
         let expected = (read == 2).then_some("source_ceiling_exceeded");
         assert_eq!(codes.collect::<Vec<_>>(), Vec::from_iter(expected));
         assert_eq!(large.read_in_part, read == 2);
+        // Another read would end there too.
+        assert!(!large.may_read_more);
+    }
+}
+
+/// The start of a record at the end may still be written, so it is said only of a
+/// source nothing wrote to for a while, and read again until then. However many
+/// records are listed before it, the end of a source is.
+#[test]
+fn a_last_record_that_stays_unfinished_is_reported() {
+    let line = json!({"type":"user","session_id":"s","content":"a"}).to_string();
+    let directory = tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("s.jsonl");
+    let bad = "{\n".repeat(65_536);
+    for before in ["", bad.as_str()] {
+        std::fs::write(&path, format!("{line}\n{before}{}", &line[..20])).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        for (minutes, reported) in [(0, false), (9, false), (11, true)] {
+            let age = std::time::Duration::from_secs(minutes * 60);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            let source = jsonl_source(ClientId::OpenClaw, "openclaw.agents", path.clone());
+            let mut told = Told::default();
+            let most = LargeSourceBytes::default();
+            let large = acquire_large_source(&source, options(), most, &mut told).unwrap();
+            assert_eq!(told.observations.len(), 1);
+            let end = large.batch.quarantined.last();
+            let end = end.filter(|unit| unit.code == "source_ends_unfinished");
+            assert_eq!(end.is_some(), reported, "{minutes}");
+            assert_eq!(large.read_in_part, reported || !before.is_empty());
+            assert_eq!(large.may_read_more, !reported || !before.is_empty());
+        }
     }
 }

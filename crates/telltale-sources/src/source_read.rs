@@ -295,17 +295,21 @@ pub(crate) enum Cut {
     Ceiling,
     /// Reading it failed.
     Interrupted,
+    /// Its last line is the start of a value. A program may be writing it.
+    Unfinished,
+    /// The caller wants no more of it.
+    Stopped,
 }
 
 /// Reads a source over [`PRODUCTION_SOURCE_BYTES`] as far as possible, and at
 /// most `most` bytes of it. Passes on
 /// the object each line holds, or `None` for a line that holds none or is over
-/// the record limit. A last line that is still being written is not passed on:
+/// the record limit, until `visit` gives `false`. A last line that is still being written is not passed on:
 /// it is read once it is whole. The source is closed when this returns.
 pub(crate) fn each_large_jsonl_value(
     source: &Source,
     most: usize,
-    visit: impl FnMut(Option<Value>),
+    visit: impl FnMut(Option<Value>) -> bool,
 ) -> Result<LargeRead, SourceReadError> {
     let file = open_resolved(&source.path).map_err(SourceReadError::Bounded)?;
     Ok(read_large_jsonl(file, most, LARGE_NATIVE_UNITS, visit))
@@ -321,7 +325,7 @@ fn read_large_jsonl(
     mut reader: impl Read,
     source_bytes: usize,
     units: usize,
-    mut visit: impl FnMut(Option<Value>),
+    mut visit: impl FnMut(Option<Value>) -> bool,
 ) -> LargeRead {
     let mut chunk = [0u8; 64 * 1024];
     let mut record = Vec::new();
@@ -329,13 +333,13 @@ fn read_large_jsonl(
     let mut count = 0;
     // Whether the open line is over the limit, and only its end is looked for.
     let mut too_long = false;
-    // Gives whether the source may hold another record.
+    // Gives why no other record is read.
     let mut line = |record: &[u8], too_long: bool| {
         if !too_long && record.iter().all(u8::is_ascii_whitespace) {
-            return true;
+            return None;
         }
         if count == units {
-            return false;
+            return Some(Cut::Ceiling);
         }
         count += 1;
         let value = if too_long {
@@ -343,8 +347,7 @@ fn read_large_jsonl(
         } else {
             serde_json::from_slice::<Value>(record).ok()
         };
-        visit(value.filter(Value::is_object));
-        true
+        (!visit(value.filter(Value::is_object))).then_some(Cut::Stopped)
     };
     loop {
         let read = match reader.read(&mut chunk) {
@@ -359,14 +362,12 @@ fn read_large_jsonl(
             }
         };
         if read == 0 {
-            if !too_long && is_unfinished(&record) {
-                record.clear();
-            }
-            let whole = line(&record, too_long);
-            return LargeRead {
-                bytes,
-                cut: (!whole).then_some(Cut::Ceiling),
+            let cut = if !too_long && is_unfinished(&record) {
+                Some(Cut::Unfinished)
+            } else {
+                line(&record, too_long)
             };
+            return LargeRead { bytes, cut };
         }
         let room = source_bytes - bytes;
         for part in chunk[..read.min(room)].split_inclusive(|byte| *byte == b'\n') {
@@ -377,11 +378,9 @@ fn read_large_jsonl(
                 record.extend_from_slice(part);
             }
             if part.last() == Some(&b'\n') {
-                if !line(&record, too_long) {
-                    return LargeRead {
-                        bytes,
-                        cut: Some(Cut::Ceiling),
-                    };
+                let cut = line(&record, too_long);
+                if cut.is_some() {
+                    return LargeRead { bytes, cut };
                 }
                 too_long = false;
                 record.clear();

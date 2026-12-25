@@ -21,7 +21,7 @@ use crate::process_chain_session::ProcessChainSessionConfig;
 use crate::v2::RuleV1CompatibilityPlan;
 use crate::v2::control::ScanStop;
 use crate::v2::process_chain::{
-    MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch, shown_matches,
+    ChainMatch, MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch, shown_matches,
 };
 use crate::v2::rule_v1::{RuleTallies, RuleV1SessionEvaluation, Unheld, evidence_material};
 use crate::v2::session::{
@@ -50,6 +50,10 @@ pub struct SourceStream<'a> {
     limits: HeldLimits,
     reads: Reads,
     chains: Option<MatchReader<'a>>,
+    /// The work reading process chains took.
+    chain_work: usize,
+    /// Whether their matches have no room left, after which none is read.
+    chains_full: bool,
     store: Store<'a>,
     index: HashMap<(bool, String), u32>,
     /// The next observations, which are read together.
@@ -82,11 +86,13 @@ pub struct StreamedSource<'a> {
 /// A streamed source's evaluation.
 pub struct StreamedEvaluation {
     pub evaluation: CanonicalSourceEvaluation,
-    /// The first of the observations some rule did not read, because the source
-    /// ran out of work or holds more than is evaluated.
-    pub unevaluated: Vec<UnevaluatedPlace>,
-    /// How many there are in all.
+    /// How many observations some rule did not read, because the source ran out
+    /// of work or holds more than is evaluated.
     pub unevaluated_observations: usize,
+    /// The first native records they are of.
+    pub unevaluated: Vec<UnevaluatedPlace>,
+    /// How many more records there are.
+    pub unlisted_records: usize,
 }
 
 /// Where an observation some rule did not read is.
@@ -183,6 +189,8 @@ impl<'a> SourceStream<'a> {
             chains: process.map(|(rules, config)| {
                 MatchReader::new(rules, &config.context, &session_config(config))
             }),
+            chain_work: 0,
+            chains_full: false,
             store: Store::new(export.rules().len(), &limits),
             let_go_at: 2 * limits.recent,
             let_go_bytes: limits.bytes,
@@ -427,6 +435,7 @@ impl<'a> SourceStream<'a> {
             at,
             fact,
             matched: rules_matched,
+            read: whole,
             kept,
             ..
         } = one;
@@ -434,11 +443,16 @@ impl<'a> SourceStream<'a> {
         // What a source held whole reads only of the actions it shows, or of
         // sessions a download was found in, costs the source nothing here.
         let mut free = self.budget.detached();
-        let Some(evaluator) = &self.evaluator else {
-            if self.reads.downloads && fact.runs_commands() {
-                let view = view(o, &mut free)?;
-                self.store.read_files(at, fact, &view, &mut free)?;
+        let (downloads, limits) = (self.reads.downloads, &self.limits);
+        let read_files = |store: &mut Store<'a>, fact: &mut Fact, free: &mut RetentionBudget| {
+            if downloads && fact.runs_commands() {
+                let view = view(o, free)?;
+                return Ok(store.read_files(at, fact, &view, limits, free)?.1);
             }
+            Ok(true)
+        };
+        let Some(evaluator) = &self.evaluator else {
+            *whole &= read_files(&mut self.store, fact, &mut free)?;
             return Ok(());
         };
         let read = |budget: &mut RetentionBudget| {
@@ -458,12 +472,15 @@ impl<'a> SourceStream<'a> {
         }
         let Some((view, identity, matched)) = action else {
             fact.set(Fact::UNREAD);
+            // The rules of the session link them all the same.
+            *whole &= read_files(&mut self.store, fact, &mut free)?;
             return Ok(());
         };
         if let Some(identity) = identity {
             fact.set_replay(&identity)?;
         }
-        let pipe = self.store.read_files(at, fact, &view, &mut free)?;
+        let (pipe, room) = self.store.read_files(at, fact, &view, limits, &mut free)?;
+        *whole &= room;
         if fact.has(Fact::COMMANDS) {
             kept.command = self.store.command(at, &view, pipe, &self.limits);
         }
@@ -544,7 +561,10 @@ impl<'a> SourceStream<'a> {
     }
 
     /// Reads the process-chain matches of an observation. Gives whether the source
-    /// had work and room left for them.
+    /// had work and room left for them. Neither takes any from the rules, which
+    /// read the observation before: matches have room of their own, and none is
+    /// read once that is full, or once the source ran out of work and they had half
+    /// of its allowance.
     fn read_chains(
         &mut self,
         at: u32,
@@ -554,18 +574,26 @@ impl<'a> SourceStream<'a> {
         let (Some(reader), Some((rules, config))) = (&mut self.chains, self.process) else {
             return Ok(true);
         };
+        let ends = self.chains_full || self.budget.chains_took_enough(self.chain_work);
+        if ends && MatchReader::reads(o) {
+            return Ok(false);
+        }
+        let before = self.budget.scoring_work();
         let found = self
             .budget
             .whole(|budget| reader.read(o, at as usize, budget))
             .map_err(processing_error)?;
-        let Some(found) = found else {
+        self.chain_work += self.budget.scoring_work() - before;
+        let room = self.limits.chains.saturating_sub(self.store.chains.len());
+        self.chains_full |= found.as_ref().is_some_and(|found| found.len() > room);
+        let Some(found) = found.filter(|_| !self.chains_full) else {
             return Ok(false);
         };
         let mut unbuilt = BTreeSet::new();
         for (working, shown) in found {
             let (_, place) = working.places();
             match shown {
-                Some(shown) => kept.chains.push((place, shown)),
+                Some(shown) => kept.chains.push((place, *shown)),
                 None => _ = unbuilt.insert(place),
             }
             self.store.chains.push(working);
@@ -591,7 +619,7 @@ impl<'a> SourceStream<'a> {
         budget.limit_chains();
         let timeline = Timeline::of(&self.store);
         let mut decided = Vec::with_capacity(timeline.sessions.len());
-        let mut input = SessionInput::of(&self.store, &timeline);
+        let mut input = SessionInput::of(&self.store, &timeline, self.store.chains.iter().cloned());
         let mut stay = Stay::default();
         {
             let views = self.views(&timeline);
@@ -689,13 +717,14 @@ impl<'a> SourceStream<'a> {
                     let (index, place) = matched.places();
                     let kept = self.store.kept.get(&view.ordered[index])?;
                     let shown = kept.chains.iter().find(|(own, _)| *own == place);
-                    shown.map(|(_, shown)| shown.clone().moved_to(index))
+                    shown.map(|(_, shown)| Box::new(shown.clone().moved_to(index)))
                 };
-                let matches = input.chains.into_iter().map(|matched| {
-                    let shown = shown(&matched).filter(|_| !budget.chains_limited());
-                    (matched, shown)
-                });
-                let matches = matches.collect();
+                let mut matches = input.chains;
+                if !budget.chains_limited() {
+                    for (matched, own) in &mut matches {
+                        *own = shown(matched);
+                    }
+                }
                 let mut chains = ProcessChainSessionEvaluation::unread(Vec::new());
                 budget.whole(|budget| {
                     chains.decide(
@@ -812,13 +841,15 @@ impl<'a> SourceStream<'a> {
         for limit in std::mem::take(&mut self.unscoped_limits) {
             outcome.limit(limit);
         }
+        let chains = std::mem::take(&mut self.store.chains).into_iter();
+        let inputs = SessionInput::of(&self.store, &timeline, chains);
         let views = self.views(&timeline);
         let mut actions = Vec::new();
         let mut interruption = self.stopped;
         let facts = self.store.facts.iter();
         let mut unread = facts.filter(|fact| fact.has(Fact::UNREAD)).count();
         let mut unread_records = 0;
-        for (view, input) in views.iter().zip(SessionInput::of(&self.store, &timeline)) {
+        for (view, input) in views.iter().zip(inputs) {
             interruption = interruption.or_else(|| budget.check_stop());
             if interruption.is_some() {
                 break;
@@ -949,10 +980,12 @@ impl<'a> SourceStream<'a> {
             interruption,
             Vec::new(),
         );
+        let (unevaluated, unlisted_records) = self.store.unevaluated_places();
         Ok(StreamedEvaluation {
             evaluation,
             unevaluated_observations: self.store.unevaluated.len() + self.store.passed_over,
-            unevaluated: self.store.unevaluated_places(),
+            unevaluated,
+            unlisted_records,
         })
     }
 }
@@ -1009,13 +1042,17 @@ struct SessionInput {
     matched: Vec<Vec<Unheld>>,
     unevaluated: Vec<usize>,
     /// The process-chain matches, in session order.
-    chains: Vec<WorkingMatch>,
+    chains: Vec<ChainMatch>,
     /// What each action matched, by its observation.
     shapes: HashMap<u32, u32>,
 }
 
 impl SessionInput {
-    fn of(store: &Store<'_>, timeline: &Timeline) -> Vec<Self> {
+    fn of(
+        store: &Store<'_>,
+        timeline: &Timeline,
+        chains: impl Iterator<Item = WorkingMatch>,
+    ) -> Vec<Self> {
         let rules = store.rules;
         let mut inputs = timeline
             .sessions
@@ -1037,10 +1074,10 @@ impl SessionInput {
             let (input, index) = place(*at);
             inputs[input].unevaluated.push(index);
         }
-        for matched in store.chains.iter() {
+        for matched in chains {
             let (at, _) = matched.places();
             let (input, index) = place(at as u32);
-            inputs[input].chains.push(matched.clone().moved_to(index));
+            inputs[input].chains.push((matched.moved_to(index), None));
         }
         for (at, shape) in store.acts.iter() {
             let (input, _) = place(*at);
@@ -1051,7 +1088,7 @@ impl SessionInput {
                 matched.sort_unstable_by_key(|matched| matched.occurrence());
             }
             input.unevaluated.sort_unstable();
-            input.chains.sort_by_key(WorkingMatch::places);
+            input.chains.sort_by_key(|(matched, _)| matched.places());
         }
         inputs
     }

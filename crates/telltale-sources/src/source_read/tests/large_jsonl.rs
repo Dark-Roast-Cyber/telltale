@@ -32,6 +32,7 @@ fn read(text: &[u8], source_bytes: usize, units: usize, fails: bool) -> (String,
         };
         let end = read_large_jsonl(bytes, source_bytes, units, |value| {
             seen += &value.map_or("- ".to_owned(), |value| format!("{} ", value["n"]));
+            true
         });
         let (expected, _) = first.get_or_insert_with(|| (seen.clone(), end.cut));
         assert_eq!(&seen, expected, "{part}");
@@ -57,7 +58,8 @@ fn a_last_line_that_is_still_written_is_left_for_later() {
     let text = format!("{{\"n\":1}}\n{last}");
     for end in 8..text.len() {
         let (seen, read) = read(&text.as_bytes()[..end], 1_000, 100, false);
-        assert_eq!((seen.as_str(), read.cut), ("1 ", None), "{end}");
+        let cut = (end > 8).then_some(Cut::Unfinished);
+        assert_eq!((seen.as_str(), read.cut), ("1 ", cut), "{end}");
     }
     assert_eq!(read(text.as_bytes(), 1_000, 100, false).0, "1 2 ");
     // More of a line does not make these ones, and a line feed ends the line.
@@ -92,7 +94,10 @@ fn a_line_over_the_record_limit_is_passed_over() {
     text.resize(text.len() + 2 * PRODUCTION_RECORD_BYTES, b'x');
     text.extend_from_slice(b"\"}\n{\"n\":2}\n");
     let mut seen = Vec::new();
-    let end = read_large_jsonl(text.as_slice(), usize::MAX, 100, |value| seen.push(value));
+    let end = read_large_jsonl(text.as_slice(), usize::MAX, 100, |value| {
+        seen.push(value);
+        true
+    });
     assert_eq!(seen, [Some(json!({"n":1})), None, Some(json!({"n":2}))]);
     assert_eq!((end.bytes, end.cut), (text.len(), None));
 }

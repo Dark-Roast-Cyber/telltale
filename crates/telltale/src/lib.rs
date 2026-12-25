@@ -484,8 +484,9 @@ pub struct SourceScan {
 #[non_exhaustive]
 pub struct ControlledScan {
     /// Scans of the sources processed, in input order. When `stopped` is set,
-    /// the last one may be interrupted ([`SourceScan::interruption`]). Every
-    /// earlier one ran to its end, which may be a failure
+    /// one may be interrupted ([`SourceScan::interruption`]): the last that was
+    /// started, and session files over 128 MiB are started after all others.
+    /// Every other one ran to its end, which may be a failure
     /// ([`SourceScan::failure`]); read each outcome. A later scan of an
     /// interrupted source reads its selection again, so its findings,
     /// quarantined and bounded units can repeat: deduplicate by coordinates.
@@ -1047,9 +1048,12 @@ impl Pipeline {
     /// [`Self::scan_sources_detailed`] under cooperative [`ScanControl`].
     ///
     /// Control is checked before each source, between evaluated sessions and
-    /// during evaluation work. It never preempts: one bounded read (a file,
-    /// or one OpenCode window) and the projection of finished sessions always
-    /// complete, and a blocked OS read can outlast a deadline. A stop is not
+    /// during evaluation work. It never preempts: one bounded read (a file up to
+    /// 128 MiB, or one OpenCode window) and the projection of finished sessions
+    /// always complete, and a blocked OS read can outlast a deadline. A larger
+    /// file is read no further after a stop, and reports nothing if that comes
+    /// before its last record was evaluated. Such files are scanned after all
+    /// others, so that they take none of the others' time. A stop is not
     /// an error. The result holds finished scans, at most one interrupted
     /// scan ([`SourceScan::interruption`]), the stop reason and the sources
     /// not started, even when the stop came before the first source.
@@ -1067,15 +1071,20 @@ impl Pipeline {
             .map_err(|_| PipelineError::InvalidOptions)?;
         let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
+        // A large source takes long, so one that a deadline stops costs none of
+        // the others.
+        let mut order = (0..sources.len()).collect::<Vec<_>>();
+        order.sort_by_cached_key(|index| canonical_runtime::reads_as_it_comes(&sources[*index]));
+        let mut order = order.into_iter();
         let mut scans = Vec::with_capacity(sources.len());
-        for (index, source) in sources.iter().enumerate() {
-            if let Some(stop) = control.stop_reason() {
-                return Ok(ControlledScan {
-                    scans,
-                    stopped: Some(stop),
-                    not_started: sources[index..].to_vec(),
-                });
+        let mut stopped = None;
+        while let Some(&index) = order.as_slice().first() {
+            stopped = stopped.or_else(|| control.stop_reason());
+            if stopped.is_some() {
+                break;
             }
+            order.next();
+            let source = &sources[index];
             let result = self.process_one(
                 source,
                 observed_at.clone(),
@@ -1085,20 +1094,19 @@ impl Pipeline {
                 Some(control),
             );
             let scan = SourceScan::from_result(source.clone(), result, None);
-            let interruption = scan.interruption;
-            scans.push(scan);
-            if let Some(stop) = interruption {
-                return Ok(ControlledScan {
-                    scans,
-                    stopped: Some(stop),
-                    not_started: sources[index + 1..].to_vec(),
-                });
-            }
+            stopped = scan.interruption;
+            scans.push((index, scan));
         }
+        scans.sort_by_key(|(index, _)| *index);
+        let mut not_started = order.collect::<Vec<_>>();
+        not_started.sort_unstable();
         Ok(ControlledScan {
-            scans,
-            stopped: None,
-            not_started: Vec::new(),
+            scans: scans.into_iter().map(|(_, scan)| scan).collect(),
+            stopped,
+            not_started: not_started
+                .into_iter()
+                .map(|index| sources[index].clone())
+                .collect(),
         })
     }
 

@@ -201,6 +201,12 @@ pub trait ObservationSink {
     /// handed over, so that the others can be reported.
     fn start(&mut self, _scale: SourceScale, _latest: &LatestSessions) {}
 
+    /// Whether the source is wanted no longer. A large one is then read no
+    /// further and fails, at any time; what it fails with says nothing of it.
+    fn stops(&mut self) -> bool {
+        false
+    }
+
     /// The admitted observations of one projection, never none.
     fn take(&mut self, observations: Vec<CanonicalObservationV2>);
 
@@ -229,8 +235,13 @@ pub(super) struct AcquiredRecords {
 /// What a large source is evaluated without, where a smaller one fails.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Missed {
-    /// Records or a part of the source could not be read, mapped or accounted.
+    /// Records, or the rest of the source after some, could not be read, mapped
+    /// or accounted.
     pub(super) records: bool,
+    /// The end of the source was left out, and is reported.
+    pub(super) end: bool,
+    /// Its last line may still be written.
+    pub(super) may_come: bool,
     /// Accounting held no more activity.
     pub(super) activity: bool,
 }
@@ -249,8 +260,19 @@ struct PassedOver {
 const MAX_LISTED_RECORDS: usize = 65_536;
 /// Codes of what [`super::acquire_large_source`] passes over.
 const UNREADABLE_RECORD: &str = "unreadable_record";
-const SOURCE_CEILING: &str = "source_ceiling_exceeded";
-const READ_INTERRUPTED: &str = "source_read_interrupted";
+pub(super) const SOURCE_CEILING: &str = "source_ceiling_exceeded";
+pub(super) const READ_INTERRUPTED: &str = "source_read_interrupted";
+pub(super) const UNFINISHED_RECORD: &str = "source_ends_unfinished";
+/// What a source fails with that its sink stopped.
+const STOPPED: AcquisitionError = AcquisitionError::SourceRead;
+/// How long after a source last changed its last line may still be written.
+const WRITING: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Whether nothing wrote to the source for so long that nothing will.
+fn is_settled(source: &Source) -> bool {
+    let changed = std::fs::metadata(&source.path).and_then(|file| file.modified());
+    changed.is_ok_and(|changed| changed.elapsed().is_ok_and(|age| age > WRITING))
+}
 
 impl PassedOver {
     fn add(&mut self, place: usize, code: &'static str, error: AcquisitionError) {
@@ -263,18 +285,23 @@ impl PassedOver {
 
     fn list(&mut self, place: usize, code: &'static str) {
         if self.listed.len() < MAX_LISTED_RECORDS {
-            self.listed.push(QuarantinedUnit {
-                session_id: None,
-                native_id: String::new(),
-                source_sequence: place as u64,
-                code,
-                bound: None,
-            });
+            self.listed.push(unread_unit(place, code));
         }
     }
 
     fn holds(&self, place: usize) -> bool {
         u32::try_from(place).is_ok_and(|place| self.places.binary_search(&place).is_ok())
+    }
+}
+
+/// What of a source at `place` could not be read.
+fn unread_unit(place: usize, code: &'static str) -> QuarantinedUnit {
+    QuarantinedUnit {
+        session_id: None,
+        native_id: String::new(),
+        source_sequence: place as u64,
+        code,
+        bound: None,
     }
 }
 
@@ -302,8 +329,12 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
             });
             // No reader takes this for a record, and each counts its line.
             values.push(&value.unwrap_or_default());
+            !sink.stops()
         })
         .map_err(read_error)?;
+        if read.cut == Some(Cut::Stopped) {
+            return Err(STOPPED);
+        }
         (read.bytes, read.cut)
     } else {
         let bytes = each_jsonl_value(source, access, |mut value| {
@@ -329,6 +360,9 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let unread = reader.clone();
     let mut records = 0;
     for (place, value) in values.iter().enumerate() {
+        if large && sink.stops() {
+            return Err(STOPPED);
+        }
         records += 1;
         let record = match reader.read(&value).map_err(read_error) {
             Ok(record) => record,
@@ -389,11 +423,12 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     {
         return Err(error);
     }
-    match cut {
-        Some(Cut::Ceiling) => passed.list(records, SOURCE_CEILING),
-        Some(Cut::Interrupted) => passed.list(records, READ_INTERRUPTED),
-        None => {}
-    }
+    let end = match cut {
+        Some(Cut::Ceiling) => Some(SOURCE_CEILING),
+        Some(Cut::Interrupted) => Some(READ_INTERRUPTED),
+        Some(Cut::Unfinished) => is_settled(source).then_some(UNFINISHED_RECORD),
+        Some(Cut::Stopped) | None => None,
+    };
     let scale = SourceScale::for_source_bytes(bytes);
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
     let latest = order.latest();
@@ -401,7 +436,12 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let mut run = RecordRun::new(accounting, ambiguous, limit, sink, project);
     run.large = large;
     run.latest = latest;
-    run.missed.records = !passed.listed.is_empty();
+    run.missed = Missed {
+        records: !passed.listed.is_empty() || cut == Some(Cut::Interrupted),
+        end: end.is_some(),
+        may_come: cut == Some(Cut::Unfinished) && end.is_none(),
+        activity: false,
+    };
     run.quarantined = std::mem::take(&mut passed.listed);
     for (place, value) in values.into_values().enumerate() {
         let record = reader.read(&value).map_err(read_error);
@@ -410,9 +450,16 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         if passed.holds(place) {
             continue;
         }
+        if large && run.sink.stops() {
+            return Err(STOPPED);
+        }
         run.record(record?)?;
     }
-    Ok((run.finish()?, scale))
+    let mut acquired = run.finish()?;
+    // Listed however many units come before it.
+    let end = end.map(|code| unread_unit(records, code));
+    acquired.quarantined.extend(end);
+    Ok((acquired, scale))
 }
 
 /// Counts, projects and accounts native records that are already in memory,

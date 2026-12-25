@@ -3,9 +3,11 @@
 //! all others, writes their events and saves the state, and then reads the large
 //! ones one after the other, the smallest first, each with its own events and
 //! state. What ends the process at one of them costs none of the sources before
-//! it, in this scan or any later one. The summary is of the whole scan.
+//! it, in this scan or any later one. The summary is of the whole scan. Watch reads
+//! one of them in a scan (`watch::large_sources`).
 
 use super::*;
+use crate::file_lock::is_lock_busy;
 use telltale_sources::acquisition::{MAX_WHOLE_SOURCE_BYTES, reads_large_sources};
 
 /// Whether the source is read after all others.
@@ -26,26 +28,98 @@ pub(super) fn run_scan_with_recorder(
     let mut report = run_scan_part(config, targets, save_policy, recorder, None)?;
     let mut large = std::mem::take(&mut report.large_sources);
     large.sort_by_cached_key(size);
-    for source in large {
+    for (at, source) in large.iter().enumerate() {
+        let stops = config
+            .large_sources
+            .is_some_and(|large| large.borrow().stops());
         // An alert that could not be written fails the scan.
-        if report.alert_persistence_error.is_some() {
+        if report.alert_persistence_error.is_some() || stops {
             break;
         }
-        let (began, stamp) = (Instant::now(), watch::Stamp::before_read(&source));
+        let began = Instant::now();
+        let stamp = config
+            .large_sources
+            .and_then(|large| large.borrow().before_read(source));
         let targets = ScanTargets::Targeted {
             sources: vec![source.clone()],
             discovery: report.source_discovery.clone(),
         };
-        let part = run_scan_part(config, targets, save_policy, recorder, Some(&report))?;
-        if let Some(large) = config.large_sources {
-            let complete = part.source_processing.parse_error_source_count == 0
-                && !part.source_processing.large_source_incomplete;
+        let so_far = SoFar {
+            report: &report,
+            later: &large[at + 1..],
+        };
+        let part = match run_scan_part(config, targets, save_policy, recorder, Some(so_far)) {
+            // The others were read and saved, so the scan ends as one that could
+            // not read this source.
+            Err(error) if is_lock_busy(&*error) => {
+                match config.large_sources {
+                    Some(large) => {
+                        large.borrow_mut().put_off(source, Instant::now());
+                        report.source_processing.waiting_large_source_count += 1;
+                    }
+                    None => {
+                        report.source_processing.note_refused_source();
+                        eprintln!(
+                            "warning: a session over 128 MiB was not scanned, because another Telltale process is using the scanner state or log"
+                        );
+                    }
+                }
+                continue;
+            }
+            part => part?,
+        };
+        let processing = &part.source_processing;
+        if let Some(large) = config.large_sources
+            && processing.admission.deferred_source_count == 0
+        {
+            let errors = part.totals.scanner_error_count - report.totals.scanner_error_count;
+            let failed = processing.parse_error_source_count > 0;
+            let result = watch::ReadResult {
+                failed,
+                incomplete: failed || processing.large_source_incomplete,
+                again: failed || processing.large_source_may_read_more,
+                errors,
+            };
             let mut large = large.borrow_mut();
-            large.note_read(&source, stamp, began, Instant::now(), complete);
+            large.note_read(source, stamp, began, Instant::now(), result);
         }
         report.add(part)?;
     }
     report_scan(config, recorder, report)
+}
+
+/// The parts of a scan around one that reads a large source.
+#[derive(Clone, Copy)]
+pub(super) struct SoFar<'a> {
+    pub(super) report: &'a ScanReport,
+    /// The large sources that are read after it.
+    pub(super) later: &'a [Source],
+}
+
+/// What is known of a client's sources, to tell whether it lost all of them.
+#[derive(Clone, Default)]
+pub(super) struct ClientOutcomes {
+    /// The client of each source that was read, and whether that failed.
+    pub(super) read: Vec<(ClientId, bool)>,
+    /// Clients with a source of which nothing is known.
+    pub(super) undecided: BTreeSet<ClientId>,
+}
+
+impl ClientOutcomes {
+    /// The clients of the `own` sources of a part, or all, but those with a source
+    /// that is read `later`.
+    pub(super) fn decided(
+        &self,
+        own: Option<&[Source]>,
+        later: &[Source],
+    ) -> Vec<(ClientId, usize, bool)> {
+        let of = |sources: &[Source], client| sources.iter().any(|s| s.client == client);
+        client_parse_outcomes(
+            self.read.iter().copied().filter(|(client, _)| {
+                own.is_none_or(|own| of(own, *client)) && !of(later, *client)
+            }),
+        )
+    }
 }
 
 /// Totals a health event states.
@@ -77,6 +151,7 @@ pub(super) struct ScanReport {
     pub(super) sources: Vec<Source>,
     /// Those among them that are left to later parts.
     pub(super) large_sources: Vec<Source>,
+    pub(super) outcomes: ClientOutcomes,
     pub(super) mcp_servers: Vec<telltale_core::inventory::McpServerInventory>,
     pub(super) totals: ScanTotals,
     pub(super) health: Event,
@@ -100,6 +175,7 @@ pub(super) struct ScanReport {
 impl ScanReport {
     /// Adds a later part, whose totals and health include the earlier ones.
     fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
+        self.outcomes = part.outcomes;
         self.totals = part.totals;
         self.health = part.health;
         self.activity_count += part.activity_count;
@@ -115,8 +191,21 @@ impl ScanReport {
 }
 
 impl SourceProcessingAccounting {
-    /// Adds a part that read large sources: none of them is deferred or in a
-    /// retired format.
+    /// Counts a source that another process kept from being read.
+    fn note_refused_source(&mut self) {
+        self.selected_source_count += 1;
+        self.parse_error_source_count += 1;
+        let category = SourceFailureCategory {
+            stage: "ScannerState".to_owned(),
+            acquisition_code: None,
+            processing_code: Some("resource_busy".to_owned()),
+            bound_category: None,
+            bound_dimension: None,
+        };
+        *self.failures.entry(category).or_default() += 1;
+    }
+
+    /// Adds a part that read large sources: none of them is in a retired format.
     fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
         // Names every field, so that a new one cannot be left out of the summary.
         let Self {
@@ -132,6 +221,7 @@ impl SourceProcessingAccounting {
             accounting_partial_source_count,
             failures,
             large_source_incomplete,
+            large_source_may_read_more,
             waiting_large_source_count,
             quarantined_unit_count,
             evaluation_capacity_exceeded,
@@ -145,7 +235,7 @@ impl SourceProcessingAccounting {
             bounded_value_units,
             evidence_match_omitted_count,
             process_event_omitted_count,
-            admission: _,
+            admission,
             unsupported_format_source_count: _,
             unsupported_formats: _,
         } = part;
@@ -165,8 +255,10 @@ impl SourceProcessingAccounting {
         for (category, count) in failures {
             *self.failures.entry(category).or_default() += count;
         }
+        self.admission.add(admission);
         self.waiting_large_source_count += waiting_large_source_count;
         self.large_source_incomplete |= large_source_incomplete;
+        self.large_source_may_read_more |= large_source_may_read_more;
         self.evaluation_capacity_exceeded |= evaluation_capacity_exceeded;
         self.activity_omitted |= activity_omitted;
         self.quarantined_unit_count += quarantined_unit_count;

@@ -249,7 +249,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form), `unreadable_record`,
-  `source_ceiling_exceeded` or `source_read_interrupted` (parts of a
+  `source_ceiling_exceeded`, `source_read_interrupted` or
+  `source_ends_unfinished` (parts of a
   [file over 128 MiB](embedding.md#large-files) that could not be read, which
   can also list a record with an acquisition code) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
@@ -286,8 +287,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that
-  is. In a file over 128 MiB every left-out session is counted, but only the
-  first 65,536 of their units. The event is reported again only when a further
+  is. In a file over 128 MiB all of them are counted, but only the first 65,536
+  are listed. When the end of such a file was not read, the event says so with
+  `reason` evidence, `source_ceiling_exceeded`, `source_read_interrupted` or
+  `source_ends_unfinished`, and it is reported once for each reason also when an
+  event for other units came before. For such a file the event is reported again
+  whenever the number of units not evaluated has grown. For others it is reported
+  again only when a further
   session has such units, when their number in the source reaches the next power
   of two, or when sessions that are left out because the source has more than
   4,096 were written to since the last such scan, so that no scan evaluated

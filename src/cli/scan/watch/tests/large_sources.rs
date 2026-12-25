@@ -1,4 +1,4 @@
-use super::super::large_sources::{Admission, LargeSources, Stamp};
+use super::super::large_sources::{Admission, LargeSources, ReadResult};
 use super::*;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
@@ -37,8 +37,12 @@ fn read(
     took: Duration,
     complete: bool,
 ) -> Instant {
-    let stamp = Stamp::before_read(source);
-    sources.note_read(source, stamp, began, began + took, complete);
+    let stamp = sources.before_read(source);
+    let result = ReadResult {
+        again: !complete,
+        ..ReadResult::default()
+    };
+    sources.note_read(source, stamp, began, began + took, result);
     began + took
 }
 
@@ -66,7 +70,7 @@ fn assert_queued_at(sources: &mut LargeSources, source: &Source, due: Instant) {
     assert_eq!(sources.admit(source, due), Admission::Read);
 }
 
-/// A session that changed is scanned again after three times as long as its last
+/// A session that changed is scanned again after four times as long as its last
 /// scan took, however long that was, once and without another notification.
 /// Others, and one never read, are not held back.
 #[test]
@@ -78,16 +82,16 @@ fn a_changed_large_source_waits_in_proportion_to_its_last_scan() {
         session(root.join("new.jsonl")),
     );
     for took in [SECOND, 500 * SECOND] {
-        let mut sources = LargeSources::default();
+        let mut sources = LargeSources::of_sizes(0, u64::MAX);
         let ended = read(&mut sources, &large, Instant::now(), took, true);
         grow(&large);
         let mut pending = changed(&[&large.path, &new.path]);
         sources.hold(&mut pending, ended);
         assert_eq!(pending.paths, BTreeSet::from([new.path.clone()]));
         assert_eq!(sources.admit(&new, ended), Admission::Read);
-        assert_queued_at(&mut sources, &large, ended + 3 * took);
+        assert_queued_at(&mut sources, &large, ended + 4 * took);
         // It stopped growing.
-        read(&mut sources, &large, ended + 3 * took, took, true);
+        read(&mut sources, &large, ended + 4 * took, took, true);
         assert_eq!(sources.next_due(), None);
     }
 }
@@ -99,7 +103,7 @@ fn a_full_scan_reads_a_large_source_only_when_it_is_due() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let large = session(root.join("large.jsonl"));
-    let mut sources = LargeSources::default();
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
     let ended = read(&mut sources, &large, Instant::now(), SECOND, true);
     for now in [ended, ended + 9 * SECOND] {
         assert_eq!(sources.admit(&large, now), Admission::Unchanged);
@@ -107,7 +111,7 @@ fn a_full_scan_reads_a_large_source_only_when_it_is_due() {
     }
     grow(&large);
     assert_eq!(sources.admit(&large, ended), Admission::Waits);
-    assert_queued_at(&mut sources, &large, ended + 3 * SECOND);
+    assert_queued_at(&mut sources, &large, ended + 4 * SECOND);
 }
 
 /// A source that failed or was read in part is tried again without a change, and
@@ -117,9 +121,9 @@ fn a_large_source_that_is_not_read_completely_is_tried_again() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let large = session(root.join("large.jsonl"));
-    let mut sources = LargeSources::default();
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
     let mut now = Instant::now();
-    for factor in [3, 6, 12, 24, 48, 96, 96] {
+    for factor in [4, 8, 16, 32, 64, 128, 128] {
         let ended = read(&mut sources, &large, now, 40 * SECOND, false);
         // Until then every full scan reports it as one that waits.
         assert_eq!(sources.admit(&large, ended), Admission::Waits);
@@ -129,13 +133,20 @@ fn a_large_source_that_is_not_read_completely_is_tried_again() {
     let ended = read(&mut sources, &large, now, 40 * SECOND, false);
     grow(&large);
     assert_eq!(sources.admit(&large, ended), Admission::Waits);
-    assert_queued_at(&mut sources, &large, ended + 120 * SECOND);
+    now = ended + 160 * SECOND;
+    assert_queued_at(&mut sources, &large, now);
 
     set_modified(&large.path, SystemTime::now() - 9 * SECOND);
     let ended = read(&mut sources, &large, now, SECOND, true);
     assert_eq!(sources.admit(&large, ended), Admission::Unchanged);
     // One that fails at once does not fail all the time.
-    let ended = read(&mut sources, &large, now, Duration::ZERO, false);
+    let ended = read(
+        &mut sources,
+        &large,
+        ended + 4 * SECOND,
+        Duration::ZERO,
+        false,
+    );
     assert_queued_at(&mut sources, &large, ended + 60 * SECOND);
 }
 
@@ -146,7 +157,7 @@ fn a_growing_large_source_that_always_fails_waits_no_longer_than_others() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let large = session(root.join("large.jsonl"));
-    let mut sources = LargeSources::default();
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
     let mut now = Instant::now();
     for round in 0..10 {
         // Whether its last change is long ago when the read begins or not.
@@ -159,7 +170,7 @@ fn a_growing_large_source_that_always_fails_waits_no_longer_than_others() {
         let mut pending = changed(&[&large.path]);
         sources.hold(&mut pending, ended);
         assert!(pending.is_empty());
-        now = ended + 3 * SECOND;
+        now = ended + 4 * SECOND;
         assert_queued_at(&mut sources, &large, now);
     }
 }
@@ -189,18 +200,18 @@ fn a_replaced_large_source_has_changed_whatever_its_size_and_time() {
     ];
     for (case, replace) in replace.iter().enumerate() {
         set_modified(&large.path, before);
-        let mut sources = LargeSources::default();
+        let mut sources = LargeSources::of_sizes(0, u64::MAX);
         let ended = read(&mut sources, &large, Instant::now(), SECOND, true);
         assert_eq!(sources.admit(&large, ended), Admission::Unchanged);
         // Creation and change times have a resolution.
         std::thread::sleep(Duration::from_millis(30));
         replace();
         assert_eq!(sources.admit(&large, ended), Admission::Waits, "{case}");
-        assert_queued_at(&mut sources, &large, ended + 3 * SECOND);
+        assert_queued_at(&mut sources, &large, ended + 4 * SECOND);
     }
     // A change right after this one could leave the same time.
     set_modified(&large.path, SystemTime::now());
-    let mut sources = LargeSources::default();
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
     let ended = read(&mut sources, &large, Instant::now(), SECOND, true);
     assert_eq!(sources.admit(&large, ended), Admission::Waits);
 }
@@ -217,8 +228,8 @@ fn other_rules_or_suppressions_read_an_unchanged_large_source_again() {
         Arc::new(telltale_detect::v2::compile_rule_v1(&export).unwrap())
     };
     let (rules, others) = (plan(), plan());
-    let mut sources = LargeSources::default();
-    sources.evaluate_with(&rules, "a".to_owned());
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
+    sources.evaluate_with(&rules, "a".to_owned(), Default::default());
     for (rules, allowlist, admission) in [
         (&rules, "a", Admission::Unchanged),
         (&others, "a", Admission::Waits),
@@ -226,7 +237,90 @@ fn other_rules_or_suppressions_read_an_unchanged_large_source_again() {
         (&others, "b", Admission::Unchanged),
     ] {
         let ended = read(&mut sources, &large, Instant::now(), SECOND, true);
-        sources.evaluate_with(rules, allowlist.to_owned());
+        sources.evaluate_with(rules, allowlist.to_owned(), Default::default());
         assert_eq!(sources.admit(&large, ended), admission);
     }
+}
+
+/// Several that grow all the time together take a fifth of the time, each in its
+/// turn, and what else changes is scanned between two of them.
+#[test]
+fn growing_large_sources_take_turns_and_share_one_wait() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let name = |n: usize| session(root.join(format!("{n}.jsonl")));
+    let large = (0..4).map(name).collect::<Vec<_>>();
+    let small = session(root.join("small.jsonl"));
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
+    let began = Instant::now();
+    let (mut now, mut busy, mut reads) = (began, Duration::ZERO, vec![0; 4]);
+    for round in 0..40 {
+        large.iter().for_each(grow);
+        let mut pending = changed(&large.iter().map(|s| s.path.as_path()).collect::<Vec<_>>());
+        pending.absorb(&change(small.path.clone()));
+        sources.hold(&mut pending, now);
+        assert!(pending.paths.contains(&small.path), "{round}");
+        let due = large.iter().filter(|s| pending.paths.contains(&s.path));
+        let mut due = due.cloned().collect::<Vec<_>>();
+        let others = sources.keep_next(&mut due);
+        assert!(due.len() <= 1);
+        let Some(source) = due.pop() else {
+            assert!(others.is_empty());
+            now = sources.next_due().unwrap().max(now);
+            continue;
+        };
+        let at = large.iter().position(|s| s.path == source.path).unwrap();
+        let took = (at as u32 + 1) * SECOND;
+        now = read(&mut sources, &source, now, took, true);
+        busy += took;
+        reads[at] += 1;
+    }
+    // The first read of each waits for none.
+    assert!(reads.iter().all(|reads| *reads >= 4), "{reads:?}");
+    assert!(reads.iter().max().unwrap() - reads.iter().min().unwrap() <= 1);
+    let first = 10 * SECOND;
+    let share = (busy - first).as_secs_f64() / (now - began - first).as_secs_f64();
+    assert!(share < 0.21, "{share}");
+}
+
+/// A file that is no longer large takes no time, so nothing holds it back.
+#[test]
+fn a_source_that_became_small_does_not_wait() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let large = session(root.join("large.jsonl"));
+    let mut sources = LargeSources::of_sizes(4, u64::MAX);
+    let ended = read(&mut sources, &large, Instant::now(), 500 * SECOND, true);
+    grow(&large);
+    assert_eq!(sources.admit(&large, ended), Admission::Waits);
+    std::fs::write(&large.path, "new").unwrap();
+    let mut pending = changed(&[&large.path]);
+    sources.hold(&mut pending, ended);
+    assert_eq!(pending.paths, BTreeSet::from([large.path.clone()]));
+    assert_eq!(sources.next_due(), None);
+}
+
+/// What is written past the most that is read of a file changes nothing that a
+/// read could give. That the file passed that size is new, once, and so is a file
+/// written anew.
+#[test]
+fn a_change_past_the_limit_is_not_read_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let large = session(root.join("large.jsonl"));
+    let mut sources = LargeSources::of_sizes(0, 10);
+    let mut now = read(&mut sources, &large, Instant::now(), SECOND, true);
+    grow(&large);
+    assert_eq!(sources.admit(&large, now), Admission::Waits);
+    now = read(&mut sources, &large, now + 4 * SECOND, SECOND, true);
+    for _ in 0..3 {
+        grow(&large);
+        let mut pending = changed(&[&large.path]);
+        sources.hold(&mut pending, now + 9 * SECOND);
+        assert!(pending.is_empty());
+        assert_eq!(sources.next_due(), None);
+    }
+    std::fs::write(&large.path, "something else that is as long\n").unwrap();
+    assert_eq!(sources.admit(&large, now), Admission::Waits);
+    assert_queued_at(&mut sources, &large, now + 4 * SECOND);
 }

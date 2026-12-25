@@ -46,19 +46,26 @@ pub(crate) struct Unevaluated {
     pub(crate) units: usize,
     /// Whether the event stands for other quarantined units as well.
     pub(crate) others: bool,
+    /// Whether each further unit is news. The source is over 128 MiB, and `watch`
+    /// reads it seldom.
+    pub(crate) each: bool,
 }
 
 impl Unevaluated {
     /// The evidence that counts them. It does not identify the event.
     const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
 
-    /// `None` when every quarantined unit was left out for itself.
+    /// `None` when every quarantined unit was left out for itself. `unlisted` is
+    /// how many more units a source over 128 MiB has.
     pub(crate) fn of(
         quarantined: &[(String, QuarantinedUnit)],
         sessions_left_out: &SessionsLeftOut,
+        unlisted: Option<usize>,
     ) -> Option<Self> {
         let mut unevaluated = Self {
             sessions_left_out: sessions_left_out.clone(),
+            units: unlisted.unwrap_or_default(),
+            each: unlisted.is_some(),
             ..Self::default()
         };
         for (_, unit) in quarantined {
@@ -324,7 +331,8 @@ impl ScanState {
 
     /// Whether the units a source had no evaluation work left for are news: in a
     /// session that had none so far, or in all as many as the next power of two.
-    /// A source that goes on growing is then reported again, but not each time.
+    /// A source that goes on growing is then reported again, but not each time,
+    /// unless `unevaluated` says so: then more of them than last time are news.
     /// Sessions left out whole are news when no scan before has read all of them.
     /// Other units the event stands for are news once, as before.
     pub(crate) fn should_emit_unevaluated(
@@ -368,6 +376,16 @@ impl ScanState {
         let units = format!("telltale:unevaluated_units_v1:{notice}:");
         let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
         let known = key(seen, &units);
+        if unevaluated.each {
+            // One key, for how many there were last. A source that was smaller when
+            // it was reported has none yet.
+            let counts = format!("telltale:unevaluated_count_v1:{notice}:");
+            let count = format!("{counts}{:020}", unevaluated.units);
+            let last = key(seen, &counts);
+            news |= last.as_ref().is_some_and(|last| *last < count);
+            last.inspect(|last| _ = seen.remove(last));
+            seen.insert(count);
+        }
         if known.as_ref().is_none_or(|known| *known < reached) {
             if let Some(known) = known {
                 seen.remove(&known);

@@ -772,6 +772,10 @@ impl LargeSourceBytes {
             Self(bytes.min(MAX_LARGE_SOURCE_BYTES))
         })
     }
+
+    pub fn bytes(self) -> usize {
+        self.0
+    }
 }
 
 /// Whether [`acquire_large_source`] reads sources of this identity.
@@ -795,7 +799,19 @@ pub struct LargeSource {
     /// Whether something was passed over that fails a smaller source. Units that
     /// are quarantined in a source of any size are not.
     pub read_in_part: bool,
+    /// Whether reading the source again, as it is, may give more of it. What is
+    /// over the size limit stays there.
+    pub may_read_more: bool,
 }
+
+/// Codes of why the end of a large source is missing. Each is the code of its
+/// last [`QuarantinedUnit`].
+#[doc(hidden)]
+pub const MISSING_END_CODES: [&str; 3] = [
+    records::SOURCE_CEILING,
+    records::READ_INTERRUPTED,
+    records::UNFINISHED_RECORD,
+];
 
 /// [`acquire_resolved_source`] for a source over [`MAX_WHOLE_SOURCE_BYTES`], whose
 /// observations are handed to `sink` as they are made.
@@ -824,7 +840,8 @@ pub fn acquire_large_source(
     Ok(LargeSource {
         batch,
         activity_incomplete: missed.activity,
-        read_in_part: missed.records,
+        read_in_part: missed.records || missed.end,
+        may_read_more: missed.records || missed.may_come,
     })
 }
 
@@ -838,6 +855,10 @@ struct Counted<'s> {
 impl ObservationSink for Counted<'_> {
     fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
         self.sink.start(scale, latest);
+    }
+
+    fn stops(&mut self) -> bool {
+        self.sink.stops()
     }
 
     fn take(&mut self, observations: Vec<CanonicalObservationV2>) {

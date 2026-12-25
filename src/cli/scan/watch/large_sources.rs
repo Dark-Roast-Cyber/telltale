@@ -1,19 +1,23 @@
 //! When watch reads a source over 128 MiB again. Reading one takes up to minutes,
 //! an active session changes all the time, and every new session makes a full
-//! scan. So a large source is read again only once it changed, and only after a
-//! wait of several times what its last read took: one that grows steadily then
-//! keeps a fraction of one core busy, whatever its size.
+//! scan. While one is read, watch sees nothing else. So it reads one of them in a
+//! scan, after all others, and then none again before several times what that took:
+//! however many there are and however steadily they grow, together they keep a
+//! fraction of one core busy, and what else changed is scanned in between.
 //!
 //! One that was not read completely is tried again without a change. What made it
 //! fail may last, such as a line that is no JSON, so each time in a row it waits
-//! twice as long as before, up to a limit.
+//! twice as long as before, up to a limit. What lies past the most that is read of
+//! a source is not read by trying again, so a change there is none.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::SystemTime;
 use telltale_detect::v2::RuleV1CompatibilityPlan;
+use telltale_sources::acquisition::{LargeSourceBytes, MAX_WHOLE_SOURCE_BYTES};
 
-/// How many times what the last read took the wait after it is.
-const WAIT_FACTOR: u32 = 3;
+/// How many times what the last read of any took the wait after it is.
+const WAIT_FACTOR: u32 = 4;
 /// How often the wait of a source that is not read completely doubles.
 const MAX_DOUBLINGS: u32 = 5;
 /// Its shortest wait. A read can fail at once.
@@ -23,14 +27,14 @@ const MIN_RETRY_WAIT: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::cli::scan) enum Admission {
     Read,
-    /// It was read completely, and is as it was then.
+    /// It was read as far as it can be, and is as it was then.
     Unchanged,
     /// It changed or was not read completely, and is read once its wait is over.
     Waits,
 }
 
-/// What tells whether a file is as it was. A copy put in its place can have its
-/// size and time, but is another file.
+/// What tells whether what is read of a file is as it was. A copy put in its place
+/// can have its size and time, but is another file.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(in crate::cli::scan) struct Stamp {
     bytes: u64,
@@ -39,76 +43,138 @@ pub(in crate::cli::scan) struct Stamp {
     /// When anything of it changed, which no program sets.
     #[cfg(unix)]
     changed: (i64, i64),
+    /// Of a file with more bytes than are read, in place of all but the identity:
+    /// a hash of the last that are. A session file only grows, and one that is
+    /// written anew has others there.
+    end: Option<[u8; 32]>,
 }
 
 impl Stamp {
-    fn at(path: &Path) -> Self {
+    fn at(path: &Path, most: u64) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let Ok(file) = std::fs::metadata(path) else {
             return Self::default();
         };
+        let identity = crate::file_lock::stable_file_identity(path).ok();
+        if file.len() > most {
+            return Self {
+                bytes: most,
+                identity,
+                end: hash_before(path, most).ok(),
+                ..Self::default()
+            };
+        }
         Self {
             bytes: file.len(),
             modified: file.modified().ok(),
-            identity: crate::file_lock::stable_file_identity(path).ok(),
+            identity,
             #[cfg(unix)]
             changed: (file.ctime(), file.ctime_nsec()),
+            end: None,
         }
     }
 
-    /// The stamp of a file about to be read, or `None` if a change right after it
-    /// could leave the same one: a file system may count time in seconds.
-    pub(in crate::cli::scan) fn before_read(source: &Source) -> Option<Self> {
-        let stamp = Self::at(&source.path);
-        let settled = stamp.modified.is_none_or(|modified| {
+    /// Whether no change right after it could leave the same one: a file system
+    /// may count time in seconds.
+    fn is_settled(&self) -> bool {
+        self.modified.is_none_or(|modified| {
             let age = SystemTime::now().duration_since(modified);
             age.is_ok_and(|age| age > Duration::from_secs(2))
-        });
-        settled.then_some(stamp)
+        })
     }
 }
 
+fn hash_before(path: &Path, end: u64) -> std::io::Result<[u8; 32]> {
+    use std::io::{Read, Seek, SeekFrom};
+    let start = end.saturating_sub(64 * 1024);
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(end - start).read_to_end(&mut bytes)?;
+    Ok(Sha256::digest(bytes).into())
+}
+
 /// The large sources this watch has read, by canonical path.
-#[derive(Default)]
 pub(crate) struct LargeSources {
     read: BTreeMap<PathBuf, LastRead>,
     /// When those are due that are to be read. They are scanned without another
     /// notification.
     waiting: BTreeMap<PathBuf, Instant>,
+    /// Until when none is read again.
+    rests: Option<Instant>,
     /// What they were evaluated with.
     basis: Option<(Arc<RuleV1CompatibilityPlan>, String)>,
+    /// The size over which a source is large, and the most that is read of one.
+    border: u64,
+    most: u64,
+    /// Whether watch is to end.
+    stop: Arc<AtomicBool>,
     reported: bool,
 }
 
 struct LastRead {
     stamp: Option<Stamp>,
-    /// How many times in a row it was not read completely, unchanged.
+    /// How many times in a row another read could give more, unchanged.
     failures: u32,
     ended: Instant,
     took: Duration,
+    result: ReadResult,
 }
 
-impl LastRead {
-    /// When the source at `path` is due; `None` for one with nothing new to read.
-    fn due(&self, path: &Path) -> Option<Instant> {
-        let wait = self.took.saturating_mul(WAIT_FACTOR);
-        if self.stamp != Some(Stamp::at(path)) {
-            return Some(self.ended + wait);
-        }
-        let doublings = self.failures.checked_sub(1)?.min(MAX_DOUBLINGS);
-        Some(self.ended + wait.max(MIN_RETRY_WAIT).saturating_mul(1 << doublings))
-    }
+/// What a read of a large source came to.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::cli::scan) struct ReadResult {
+    /// Whether nothing of it could be read.
+    pub(in crate::cli::scan) failed: bool,
+    /// Whether some of it was not read.
+    pub(in crate::cli::scan) incomplete: bool,
+    /// Whether another read of it, unchanged, may give more.
+    pub(in crate::cli::scan) again: bool,
+    /// The scanner errors it gave.
+    pub(in crate::cli::scan) errors: u64,
 }
 
 impl LargeSources {
-    /// Takes the rules and the allowlist of a scan. When they are others than
-    /// before, every source is read again, each after its wait.
+    pub(super) fn new(stop: Arc<AtomicBool>) -> Self {
+        Self {
+            read: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            rests: None,
+            basis: None,
+            border: MAX_WHOLE_SOURCE_BYTES as u64,
+            most: u64::MAX,
+            stop,
+            reported: false,
+        }
+    }
+
+    /// The same for files of a test: large over `border` bytes, of which at most
+    /// `most` are read.
+    #[cfg(test)]
+    pub(super) fn of_sizes(border: u64, most: u64) -> Self {
+        Self {
+            border,
+            most,
+            ..Self::new(Arc::default())
+        }
+    }
+
+    /// Whether watch is to end, so that no more of them is read.
+    pub(in crate::cli::scan) fn stops(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Takes the rules and the allowlist of a scan, and the most it reads of a
+    /// source. When they are others than before, every source is read again, each
+    /// after its wait.
     pub(in crate::cli::scan) fn evaluate_with(
         &mut self,
         rules: &Arc<RuleV1CompatibilityPlan>,
         allowlist: String,
+        most: LargeSourceBytes,
     ) {
+        self.most = most.bytes() as u64;
         let same = self.basis.as_ref().is_some_and(|(known, suppressed)| {
             Arc::ptr_eq(known, rules) && *suppressed == allowlist
         });
@@ -123,10 +189,16 @@ impl LargeSources {
     }
 
     fn judge(&mut self, path: PathBuf, now: Instant) -> Admission {
-        let Some(last) = self.read.get(&path) else {
+        if !self.read.contains_key(&path) {
             return Admission::Read;
-        };
-        match last.due(&path) {
+        }
+        // One that is no longer large takes no time.
+        if std::fs::metadata(&path).map_or(0, |file| file.len()) <= self.border {
+            self.read.remove(&path);
+            self.waiting.remove(&path);
+            return Admission::Read;
+        }
+        match self.due(&path) {
             Some(due) if due > now => {
                 self.wait(path, due);
                 Admission::Waits
@@ -138,34 +210,86 @@ impl LargeSources {
         }
     }
 
-    /// Notes a read of the source, which `stamp` describes as it was before, and
-    /// whether it was read and evaluated completely.
+    /// When the source at `path` is due, at once if it was never read; `None` for
+    /// one with nothing new to read.
+    fn due(&self, path: &Path) -> Option<Instant> {
+        let Some(last) = self.read.get(path) else {
+            return Some(Instant::now());
+        };
+        let rested = self.rests.unwrap_or(last.ended);
+        if last.stamp != Some(Stamp::at(path, self.most)) {
+            return Some(rested);
+        }
+        let doublings = last.failures.checked_sub(1)?.min(MAX_DOUBLINGS);
+        let wait = last.took.saturating_mul(WAIT_FACTOR).max(MIN_RETRY_WAIT);
+        Some(rested.max(last.ended + wait.saturating_mul(1 << doublings)))
+    }
+
+    /// Keeps the one of `sources` whose last read is longest ago in this scan, one
+    /// never read before all others, and gives the rest, which wait.
+    pub(in crate::cli::scan) fn keep_next(&mut self, sources: &mut Vec<Source>) -> Vec<Source> {
+        sources.sort_by_cached_key(|source| {
+            let last = self.read.get(&canonical(&source.path));
+            let bytes = std::fs::metadata(&source.path).map_or(0, |file| file.len());
+            (last.map(|last| last.ended), bytes)
+        });
+        let rest = sources.split_off(sources.len().min(1));
+        for source in &rest {
+            let path = canonical(&source.path);
+            if let Some(due) = self.due(&path) {
+                self.wait(path, due);
+            }
+        }
+        rest
+    }
+
+    /// What the last read of the source came to, if it was read.
+    pub(in crate::cli::scan) fn last_result(&self, source: &Source) -> Option<ReadResult> {
+        self.read
+            .get(&canonical(&source.path))
+            .map(|last| last.result)
+    }
+
+    /// The stamp of a source about to be read, or `None` if a change right after
+    /// it could leave the same one.
+    pub(in crate::cli::scan) fn before_read(&self, source: &Source) -> Option<Stamp> {
+        Some(Stamp::at(&source.path, self.most)).filter(Stamp::is_settled)
+    }
+
+    /// Notes a read of the source, which `stamp` describes as it was before.
     pub(in crate::cli::scan) fn note_read(
         &mut self,
         source: &Source,
         stamp: Option<Stamp>,
         began: Instant,
         ended: Instant,
-        complete: bool,
+        result: ReadResult,
     ) {
         let path = canonical(&source.path);
         let before = self.read.get(&path);
         let earlier = before.filter(|last| last.stamp == stamp);
+        let failures = 1 + earlier.map_or(0, |last| last.failures);
+        let took = ended.saturating_duration_since(began);
         let last = LastRead {
             stamp,
-            failures: if complete {
-                0
-            } else {
-                1 + earlier.map_or(0, |last| last.failures)
-            },
+            failures: if result.again { failures } else { 0 },
             ended,
-            took: ended.saturating_duration_since(began),
+            took,
+            result,
         };
-        let due = last.due(&path);
         self.read.insert(path.clone(), last);
-        if !complete && let Some(due) = due {
+        let rested = ended + took.saturating_mul(WAIT_FACTOR);
+        self.rests = Some(self.rests.map_or(rested, |rests| rests.max(rested)));
+        if result.again
+            && let Some(due) = self.due(&path)
+        {
             self.wait(path, due);
         }
+    }
+
+    /// Tries a source again later that another process did not let read.
+    pub(in crate::cli::scan) fn put_off(&mut self, source: &Source, now: Instant) {
+        self.wait(canonical(&source.path), now + MIN_RETRY_WAIT);
     }
 
     /// Takes the paths out of `pending` that are not due, so that they alone make
@@ -179,11 +303,12 @@ impl LargeSources {
     }
 
     fn wait(&mut self, path: PathBuf, due: Instant) {
+        let again = self.read.contains_key(&path);
         self.waiting.insert(path, due);
-        if !self.reported {
+        if again && !self.reported {
             self.reported = true;
             eprintln!(
-                "telltale watch: a session over 128 MiB is scanned again, once it changed, after {WAIT_FACTOR} times as long as its last scan took"
+                "telltale watch: a session over 128 MiB is scanned again, once it changed, after {WAIT_FACTOR} times as long as the last scan of such a session took"
             );
         }
     }

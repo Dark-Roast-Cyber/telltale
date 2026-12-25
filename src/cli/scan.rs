@@ -375,14 +375,15 @@ fn run_scan(
 }
 
 /// One part of a scan, see [`parts`]: without `so_far` every selected source but
-/// the large ones, which it leaves to later parts, and with it the large sources
-/// it is given. A part writes its events and saves its state by itself.
+/// the large ones, which it leaves to later parts, and with it the large source
+/// it is given. A part writes its events and saves its state by itself. What is
+/// said of all sources of a client, or of the scan, the last part concerned says.
 fn run_scan_part(
     config: ScanConfig<'_>,
     targets: ScanTargets,
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
-    so_far: Option<&ScanReport>,
+    so_far: Option<parts::SoFar<'_>>,
 ) -> Result<ScanReport, Box<dyn std::error::Error>> {
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
@@ -519,17 +520,23 @@ fn run_scan_part(
     } else {
         Default::default()
     };
-    let mcp_servers = so_far.map_or(&mcp_scan.servers, |report| &report.mcp_servers);
+    let mcp_servers = so_far.map_or(&mcp_scan.servers, |so_far| &so_far.report.mcp_servers);
+    let large_source_bytes = LargeSourceBytes::admitted_by(config.execution.max_source_bytes);
     if let Some(large) = config.large_sources {
         let allowlist = format!("{allowlist:?}");
-        large.borrow_mut().evaluate_with(&rules, allowlist);
+        large
+            .borrow_mut()
+            .evaluate_with(&rules, allowlist, large_source_bytes);
     }
     recorder.enter(ScanPhase::SourceProcessing);
     let mut large_sources = Vec::new();
-    let mut waiting_large_source_count = 0;
+    // Large sources watch does not read now, and whether it will.
+    let mut large_left_out = Vec::new();
     let mut source_admission =
         admission::AdmissionAccounting::new(config.execution.max_source_bytes);
     let mut deferred_clients = BTreeSet::new();
+    let mut outcomes =
+        so_far.map_or_else(Default::default, |so_far| so_far.report.outcomes.clone());
     // Sources in selection order, less any deferred just before acquisition.
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
@@ -537,6 +544,7 @@ fn run_scan_part(
         if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
             source_admission.defer(bytes);
             deferred_clients.insert(source.client);
+            outcomes.undecided.insert(source.client);
             continue;
         }
         if so_far.is_none() && parts::is_large(source) {
@@ -547,8 +555,8 @@ fn run_scan_part(
             });
             match admission {
                 LargeAdmission::Read => large_sources.push(source.clone()),
-                LargeAdmission::Waits => waiting_large_source_count += 1,
-                LargeAdmission::Unchanged => {}
+                LargeAdmission::Waits => large_left_out.push((source.clone(), true)),
+                LargeAdmission::Unchanged => large_left_out.push((source.clone(), false)),
             }
             continue;
         }
@@ -559,9 +567,7 @@ fn run_scan_part(
             canonical::CanonicalProcessingOptions {
                 mcp_servers,
                 risk_thresholds: config.execution.risk_thresholds,
-                large_source_bytes: LargeSourceBytes::admitted_by(
-                    config.execution.max_source_bytes,
-                ),
+                large_source_bytes,
                 dry_run: config.execution.dry_run,
                 backfill: config.backfill,
                 history: config.history,
@@ -592,7 +598,23 @@ fn run_scan_part(
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
-    source_processing.waiting_large_source_count = waiting_large_source_count;
+    // The scanner errors that large sources gave which are not read again now.
+    let mut known_error_count = 0;
+    if let Some(large) = config.large_sources {
+        let mut large = large.borrow_mut();
+        // While one is read watch sees nothing else, so there is one in a scan.
+        let others = large.keep_next(&mut large_sources).into_iter();
+        for (source, waits) in others.map(|source| (source, true)).chain(large_left_out) {
+            source_processing.waiting_large_source_count += usize::from(waits);
+            let Some(last) = large.last_result(&source) else {
+                outcomes.undecided.insert(source.client);
+                continue;
+            };
+            source_processing.large_source_incomplete |= last.incomplete;
+            outcomes.read.push((source.client, last.failed));
+            known_error_count += last.errors;
+        }
+    }
     for (source, result) in admitted.iter().zip(&processed_sources) {
         if let Some(format) = result.unsupported_format {
             source_processing
@@ -629,17 +651,21 @@ fn run_scan_part(
     }
     // Targeted scans see only changed sources. Deferral is neither success
     // nor failure, and neither is a retired format; the outage decision also
-    // needs the deferred client set.
-    let parse_outcomes = if targeted {
-        Vec::new()
+    // needs the clients with a source nothing is known of. A client with large
+    // sources is decided once the last of them was read.
+    let full = so_far.map_or(!targeted, |so_far| !so_far.report.targeted);
+    let later = so_far.map_or(large_sources.as_slice(), |so_far| so_far.later);
+    outcomes.read.extend(
+        admitted
+            .iter()
+            .zip(&processed_sources)
+            .filter(|(_, result)| result.unsupported_format.is_none())
+            .map(|(source, result)| (source.client, result.accounting.is_empty())),
+    );
+    let parse_outcomes = if full {
+        outcomes.decided(so_far.map(|_| sources.as_slice()), later)
     } else {
-        client_parse_outcomes(
-            admitted
-                .iter()
-                .zip(&processed_sources)
-                .filter(|(_, result)| result.unsupported_format.is_none())
-                .map(|(source, result)| (source.client, result.accounting.is_empty())),
-        )
+        Vec::new()
     };
     let policy_accounting = compute_policy_match_accounting(
         policy_active,
@@ -689,7 +715,11 @@ fn run_scan_part(
                 .into_iter()
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
-        let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
+        let unevaluated = Unevaluated::of(
+            &result.quarantined,
+            &result.sessions_left_out,
+            result.large.map(|large| large.unlisted_units),
+        );
         for mut event in result.events {
             if let Some(unevaluated) = &unevaluated
                 && unevaluated.describe(&mut event)
@@ -757,21 +787,25 @@ fn run_scan_part(
     let scanner_error_count = detections
         .iter()
         .filter(|(_, event)| counts_as_scanner_error(event))
-        .count() as u64;
+        .count() as u64
+        + if targeted { 0 } else { known_error_count };
+    let scanner_error_total =
+        scanner_error_count + so_far.map_or(0, |so_far| so_far.report.totals.scanner_error_count);
     // Durable full scans alert only on the first crossing and stay quiet while
     // the pre-dedup count remains above, including when it rises. History,
     // dry-run, and backfill do not record that suppression; targeted scans
-    // neither alert nor touch the latch. Their count is a slice, not the inventory.
+    // neither alert nor touch the latch. Their count is a slice, not the inventory,
+    // as is that of a part before the last.
     let emit_scanner_error_threshold = scanner_error_threshold_should_alert(
         &mut state,
-        scanner_error_count,
+        scanner_error_total,
         op_config.max_scanner_errors,
-        targeted,
+        !full || !later.is_empty(),
         !config.history && !config.execution.dry_run && !config.backfill,
     );
     let operational_alerts = scanner_health_alerts(
         &op_config,
-        scanner_error_count,
+        scanner_error_total,
         scan_duration_ms,
         emit_scanner_error_threshold,
     );
@@ -825,7 +859,7 @@ fn run_scan_part(
     for &(client, selected_sources, all_failed) in &parse_outcomes {
         if !all_failed {
             state.clear_source_outage(client.as_str());
-        } else if !deferred_clients.contains(&client)
+        } else if !outcomes.undecided.contains(&client)
             && (state.enter_source_outage(client.as_str()) || config.backfill)
         {
             outage_alerts.push(source_parse_outage_alert(client, selected_sources));
@@ -882,7 +916,7 @@ fn run_scan_part(
     }
     let emitted_count = emitted_events.len() as u64;
     // The health of a later part is that of the scan so far.
-    let totals = so_far.map(|report| &report.totals);
+    let totals = so_far.map(|so_far| &so_far.report.totals);
     let totals = ScanTotals {
         scan_duration_ms,
         emitted_count,
@@ -891,7 +925,7 @@ fn run_scan_part(
     }
     .after(totals);
     let health = health_event_with_metadata(HealthEventInput {
-        sources: so_far.map_or(&sources, |report| &report.sources),
+        sources: so_far.map_or(&sources, |so_far| &so_far.report.sources),
         source_inventory_change: source_inventory_change.as_ref(),
         scan_duration_ms: totals.scan_duration_ms,
         rule_count,
@@ -1083,6 +1117,7 @@ fn run_scan_part(
     Ok(ScanReport {
         sources,
         large_sources,
+        outcomes,
         mcp_servers,
         totals,
         health,
@@ -1774,6 +1809,8 @@ struct SourceProcessingAccounting {
     failures: BTreeMap<SourceFailureCategory, usize>,
     /// Whether a source over 128 MiB was not read completely.
     large_source_incomplete: bool,
+    /// Whether reading such a source again, unchanged, may give more of it.
+    large_source_may_read_more: bool,
     /// Sources over 128 MiB that `watch` reads later: they changed, or were not
     /// read completely.
     waiting_large_source_count: usize,
@@ -1907,7 +1944,11 @@ fn source_processing_accounting(
         }
         accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
         accounting.process_event_omitted_count += result.process_events_omitted;
-        accounting.large_source_incomplete |= result.large_source_incomplete;
+        if let Some(large) = result.large {
+            accounting.large_source_incomplete |= large.incomplete;
+            accounting.large_source_may_read_more |= large.may_read_more;
+            accounting.quarantined_unit_count += large.unlisted_units;
+        }
         accounting.activity_omitted |= result.activity_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
@@ -2518,7 +2559,10 @@ impl SourceProcessingAccounting {
     }
 
     fn selected_source_coverage(&self) -> &'static str {
-        if self.selected_source_count == 0 {
+        if self.selected_source_count == 0
+            && self.waiting_large_source_count == 0
+            && !self.large_source_incomplete
+        {
             "no_sources"
         } else if self.admission.deferred_source_count > 0
             || self.unsupported_format_source_count > 0
@@ -2529,6 +2573,7 @@ impl SourceProcessingAccounting {
             || self.visibility_limited_source_count > 0
             || self.accounting_partial_source_count > 0
             || self.waiting_large_source_count > 0
+            || self.large_source_incomplete
         {
             "partial"
         } else {
@@ -2684,11 +2729,10 @@ fn diagnostic_warnings(
         ));
     }
 
-    let selected = source_processing.selected_source_count;
     // A deferred source produced no records by policy, not by surprise.
     let admitted = source_processing.admitted_source_count();
     let records = source_processing.parsed_record_count;
-    if selected == 0 {
+    if source_processing.selected_source_coverage() == "no_sources" {
         warnings.push(diagnostic_warning(
             "no_sources_selected",
             "suspicious_zero",

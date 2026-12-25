@@ -1044,12 +1044,14 @@ that stays over the limit stays out of detection.
 The range is 1 to 1073741824 bytes (1 GiB); remove the key from the settings
 files to remove the limit. A file within a limit you set is read whole, so
 1073741824 reads sessions of up to 1 GiB, which takes more memory. Session files
-over 128 MiB are scanned after all others and take minutes: about 5 to 15 minutes
-of CPU and up to 1.75 GiB of memory for 512 MiB of synthetic sessions
+over 128 MiB are scanned after all others and take minutes: about 2 to 15 minutes
+of CPU and up to 2 GiB of memory for 512 MiB of synthetic sessions, and about 30
+minutes for the slowest known, which was made to be slow
 ([large files](embedding.md#large-files)); 134217728 leaves them out. The limit
-covers JSONL sessions, including archived and headless Codex sessions. SQLite
-stores keep their existing handling. This is a file-size check, not a memory ceiling:
-the file may grow after the check, and [memory use](embedding.md#source-size)
+covers every session source that is a JSONL file: Claude, Codex (archived and
+headless sessions too), Copilot session events, OpenClaw JSONL, Qwen and Pi.
+SQLite stores keep their existing handling. This is a file-size check, not a
+memory ceiling: the file may grow after the check, and [memory use](embedding.md#source-size)
 depends on its content. A file whose size cannot be observed follows normal
 acquisition and error reporting.
 
@@ -1106,21 +1108,30 @@ initial scan is always uncounted, even when it also handles a due heartbeat;
 Heartbeat scans use normal persistence; with `--dry-run`, neither events nor
 scanner state are persisted.
 
-Watch scans a session file over 128 MiB at once when it first sees it. After
-that it scans the file again only when it has changed, and only after a wait of
-three times as long as its last scan took. No further change is needed then. A
-session that grows all the time is so scanned about once in four scan times, and
-uses less than a quarter of one core for it, whatever its size.
+Watch scans a session file over 128 MiB when it first sees it. After that it
+scans the file again only when it has changed, and then without a further change.
+It reads one such file in a scan, after all other sources, and what else changed
+is scanned before the next. After each it reads no large file again for four times
+as long as that one took, and then the one read longest ago. However many there
+are and however steadily they grow, watch uses about a fifth of one core for them.
 
-What is written to such a session is reported after up to about five scan times,
-because a line written just after a scan began waits for the next one. Measured
-on synthetic sessions of about 140 MB that grew every second: one dense with
-short records, whose scan took 68 to 86 seconds, was scanned about every 5
-minutes; the longest delay was 7 minutes, and half of the lines were reported
-within 4. For one with few long records, whose scan took under 5 seconds, the
-longest delay was 29 seconds, about six scan times, as
-`watch.min_scan_interval_ms` (10 seconds by default) adds to it. Watch used 17
-to 18% of one core in both.
+While watch reads a large file it scans nothing else. A small session that changes
+in that time is reported after it: mostly after seconds to minutes, and for the
+slowest file of 512 MiB known, which was made to be slow, after about 30 minutes.
+That is no upper limit. A stop signal is also seen only once the file is read. If
+that delay matters more than large files, set
+[`scan.max_source_bytes`](#source-admission) to 134217728 for watch and scan them
+with a scheduled `telltale scan --once`.
+
+What is written to the only large session is reported after up to about six scan
+times, because a line written just after a scan began waits for the next one.
+Measured with four synthetic sessions of 140 MiB that grew all the time: watch used
+19% of one core, and small sessions were reported 0.1 to 1.7 seconds after they
+were written.
+
+Of a file over the most that is read (512 MiB by default), what is written past
+that is not scanned, so watch does not read the file again for it. It reports once
+that the file has grown past the limit.
 
 A scan that failed or read the file in part is tried again without a change,
 after at least a minute. The wait doubles each time in a row, up to 32 times its

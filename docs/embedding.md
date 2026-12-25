@@ -380,7 +380,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   sessions, and while evaluation charges its work budget. One bounded read (a
   session file, or one OpenCode window), discovery, and the projection of
   finished sessions always complete, and a blocked OS read can outlast a
-  deadline.
+  deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+- A batch scans files over 128 MiB last, so a deadline costs the other sources
+  nothing. `scans` and `not_started` keep the order of the input.
 - A stop is not an error. `ControlledScan` holds `scans` (finished sources,
   then at most one interrupted source), `stopped` (`Some(ScanStop)` when the
   batch stopped early, even before its first source) and `not_started`
@@ -557,18 +559,22 @@ What differs from a smaller file:
 - By default at most the first 512 MiB are read. A larger file is then reported
   as read in part, so set the limit to more, up to 1 GiB, if a session grows
   past it. At most 8,388,608 records and as many observations are read.
+- Its evaluation work grows on with its size, by 128 MiB of
+  [charges](#busy-sources) per MiB read, so that its last records are evaluated
+  like its first. The other bounds stay at those of 64 MiB.
 - It is not read whole or not at all. A record that cannot be read, mapped or
   counted is listed in `quarantined()` and the others are evaluated. The codes
   are `unreadable_record` (a line that is not a JSON object the adapter
   accepts, or is over 8 MiB), `source_ceiling_exceeded` (everything from this
   position on was not read), `source_read_interrupted` (reading failed at this
-  position) and those that fail a smaller file. The first 65,536 are listed. A
+  position), `source_ends_unfinished` (the last line is not whole and the file
+  has not changed for 10 minutes) and those that fail a smaller file. The first 65,536 are listed. A
   file with no valid record at all fails. A CLI scan reports the
   `large_source_incomplete` warning for such a file, and
   `--fail-on-source-errors` exits 3.
 - A last line that is still being written, without a line feed and not yet a
-  whole JSON value, is no failure. It is read by a later scan. In a smaller file
-  it fails that scan.
+  whole JSON value, is no failure for the first 10 minutes. It is read by a later
+  scan. In a smaller file it fails that scan.
 - Of more than 4,096 sessions the ones written last are evaluated, as in a
   [smaller source](#busy-sources). At most 65,536 calls and messages of the
   others are listed. The sessions are all counted.
@@ -583,16 +589,31 @@ What differs from a smaller file:
   the process for want of memory, only the large files not yet read are lost. A
   host decides the order itself: scan the large files in calls of their own,
   after the others, or in a process of their own.
+- The names of the files that commands save and run are held in 640 MiB, and
+  process-chain matches up to 2,097,152. Past the first, a name that nothing saved
+  before is not held; past the second, further matches are not. The calls this
+  concerns are listed with `evaluation_capacity_exceeded`. The rules still read
+  them: process chains have room of their own, and are not read any more once that
+  is full, or once the file used up its work and they took half an allowance of it.
 - Memory and time follow the content more than the size. Measured with the
-  release CLI on Linux on synthetic files of 1.06 GB (CPU time, peak memory):
+  release CLI on Linux on synthetic files, of which 500 to 512 MiB were read:
 
-  | File | First 512 MiB (default) | Limit set to 1 GiB |
-  | --- | --- | --- |
-  | Claude, short records | 272 s, 0.8 GiB | 401 s, 1.4 GiB |
-  | OpenClaw, every call matches | 463 s, 1.0 GiB | 526 s, 1.4 GiB |
-  | OpenClaw, calls that form chains | 928 s, 1.75 GiB | not measured |
+  | File | Evaluated / all records | CPU time | Peak memory |
+  | --- | --- | --- | --- |
+  | Claude, calls, results and text | 1,009,068 / 1,009,068 | 93 s | 0.7 GiB |
+  | Claude, short calls | 2,114,825 / 2,114,825 | 339 s | 1.1 GiB |
+  | OpenClaw, every call matches | 3,152,591 / 3,152,591 | 433 s | 1.1 GiB |
+  | OpenClaw, calls that form chains | 2,991,329 / 2,991,329 | 915 s | 1.8 GiB |
+  | Made to be slow: many process chains in every call | 35,544 / 467,063 | 998 s | 1.8 GiB |
+  | Made to be slow: calls with long pipelines | 8,600 / 31,613 | 1,354 s | 0.5 GiB |
+  | Made to be slow: very many file names | 10,293 / 31,605 | 1,765 s | 0.5 GiB |
 
-  Allow 2 GiB for the default limit. Nothing checks how much memory is free.
+  With the limit set to 1 GiB the two OpenClaw files took 702 s and 2.0 GiB, and
+  1,496 s and 3.5 GiB, and were evaluated whole. In each file made to be
+  slow the rules still found an attack in the last record. What was not evaluated
+  there are calls that were not read for process chains. The last file is the
+  slowest known, not an upper limit. Allow 2 GiB for the default limit. Nothing
+  checks how much memory is free.
 - Evidence and context are kept while the file is read only where they may be
   shown. Once more than 65,536 calls or messages match, a match in the middle of
   the file can turn out to be a step of a chain only after its text was let go.

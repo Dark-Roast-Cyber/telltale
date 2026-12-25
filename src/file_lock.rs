@@ -13,9 +13,26 @@ use fs4::{FileExt, TryLockError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-const LOCK_BUSY: &str = "resource busy; retry later";
 #[cfg(windows)]
 pub(crate) const FILE_STREAM_BUFFER_SIZE: usize = 64 * 1024;
+
+/// Another process holds the lock of a file this one needs.
+#[derive(Debug)]
+pub(crate) struct LockBusy;
+
+impl std::fmt::Display for LockBusy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("resource busy; retry later")
+    }
+}
+
+impl std::error::Error for LockBusy {}
+
+/// Whether an operation failed only because another process holds a lock, so
+/// that it can be tried again.
+pub(crate) fn is_lock_busy(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| error.is::<LockBusy>())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FileIdentity {
@@ -127,8 +144,8 @@ impl SidecarLock {
                 lock.verify_target_metadata()?;
                 Ok(lock)
             }
-            Err(TryLockError::WouldBlock) => Err(LOCK_BUSY.into()),
-            Err(TryLockError::Error(error)) if is_busy(&error) => Err(LOCK_BUSY.into()),
+            Err(TryLockError::WouldBlock) => Err(LockBusy.into()),
+            Err(TryLockError::Error(error)) if is_busy(&error) => Err(LockBusy.into()),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
     }

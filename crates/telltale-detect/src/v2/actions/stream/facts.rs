@@ -49,6 +49,11 @@ impl<T> Blocks<T> {
         &mut self.0[index / BLOCK][index % BLOCK]
     }
 
+    /// Every item, whose block is let go once it was read.
+    pub(super) fn into_iter(self) -> impl Iterator<Item = T> {
+        self.0.into_iter().flatten()
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = &T> {
         self.0.iter().flatten()
     }
@@ -266,6 +271,8 @@ pub(super) struct Files {
     /// See [`Runs`].
     pub(super) plain_runs: Blocks<NamedFile>,
     pub(super) runs: Blocks<NamedFile>,
+    /// What they take, and will take once they are linked.
+    pub(super) bytes: usize,
 }
 
 impl Files {

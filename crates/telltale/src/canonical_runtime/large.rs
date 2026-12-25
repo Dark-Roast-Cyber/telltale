@@ -9,14 +9,16 @@ use telltale_sources::acquisition::{
     LatestSessions, MAX_WHOLE_SOURCE_BYTES, ObservationSink, acquire_large_source,
 };
 
-/// Whether the source is over that size now. One that grows past it later is a
-/// failure of this read, as before, and large at the next.
-pub(super) fn is_large(resolved: &Source) -> bool {
+/// Whether the source is one that is read this way, and over that size now. One
+/// that grows past it later is a failure of this read, as before, and large at the
+/// next.
+pub(crate) fn reads_as_it_comes(resolved: &Source) -> bool {
     #[cfg(test)]
     let most = tests::whole_source_bytes().unwrap_or(MAX_WHOLE_SOURCE_BYTES);
     #[cfg(not(test))]
     let most = MAX_WHOLE_SOURCE_BYTES;
-    std::fs::metadata(&resolved.path).is_ok_and(|metadata| metadata.len() > most as u64)
+    reads_large_sources(resolved)
+        && std::fs::metadata(&resolved.path).is_ok_and(|file| file.len() > most as u64)
 }
 
 /// Units of sessions that are not evaluated which a source lists.
@@ -26,8 +28,10 @@ const MAX_LISTED_UNITS: usize = 65_536;
 #[derive(Default)]
 struct LeftOut {
     sessions: SessionsLeftOut,
-    /// The first of their units.
+    /// The first of their units, how many more there are, and the last.
     units: Vec<QuarantinedUnit>,
+    unlisted_units: usize,
+    last: Option<QuarantinedUnit>,
     /// The sessions of which no unit is listed, by the hash of their ID.
     unlisted: HashSet<u64>,
     hasher: RandomState,
@@ -37,28 +41,35 @@ impl LeftOut {
     fn add(&mut self, observation: &CanonicalObservationV2) {
         let ids = &mut self.sessions.ids;
         let id = observation.session_id().map(CorrelationId::value);
+        let unit = window_unit(observation);
+        // The observations of one unit follow each other.
+        let same = |last: &QuarantinedUnit| {
+            last.session_id == unit.session_id
+                && last.native_id == unit.native_id
+                && (!unit.native_id.is_empty() || last.source_sequence == unit.source_sequence)
+        };
+        let new = !self.last.as_ref().is_some_and(same);
+        if new {
+            self.last = Some(unit.clone());
+        }
         if self.units.len() < MAX_LISTED_UNITS {
-            let unit = window_unit(observation);
-            // The observations of one unit follow each other.
-            let same = |last: &QuarantinedUnit| {
-                last.session_id == unit.session_id
-                    && last.native_id == unit.native_id
-                    && (!unit.native_id.is_empty() || last.source_sequence == unit.source_sequence)
-            };
-            if !self.units.last().is_some_and(same) {
+            if new {
                 self.units.push(unit);
             }
             if let Some(id) = id.filter(|id| !ids.contains(*id)) {
                 ids.insert(id.to_owned());
             }
-        } else if let Some(id) = id.filter(|id| !ids.contains(*id)) {
-            self.unlisted.insert(self.hasher.hash_one(id));
+        } else {
+            self.unlisted_units += usize::from(new);
+            if let Some(id) = id.filter(|id| !ids.contains(*id)) {
+                self.unlisted.insert(self.hasher.hash_one(id));
+            }
         }
     }
 
-    fn finish(mut self) -> (SessionsLeftOut, Vec<QuarantinedUnit>) {
+    fn finish(mut self) -> (SessionsLeftOut, Vec<QuarantinedUnit>, usize) {
         self.sessions.unlisted = self.unlisted.len();
-        (self.sessions, self.units)
+        (self.sessions, self.units, self.unlisted_units)
     }
 }
 
@@ -72,6 +83,7 @@ struct Evaluating<'a> {
     left_out: LeftOut,
     /// How many observations came so far.
     taken: i64,
+    stopped: Option<telltale_detect::v2::ScanStop>,
 }
 
 impl ObservationSink for Evaluating<'_> {
@@ -82,6 +94,12 @@ impl ObservationSink for Evaluating<'_> {
             self.work = std::mem::take(&mut self.work).with_control(control.clone());
         }
         self.stream = Some(SourceStream::new(self.source, &self.work));
+    }
+
+    fn stops(&mut self) -> bool {
+        let control = self.control.filter(|_| self.stopped.is_none());
+        self.stopped = control.map_or(self.stopped, |control| control.stop_reason());
+        self.stopped.is_some()
     }
 
     fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
@@ -133,6 +151,7 @@ pub(super) fn process(
         latest: LatestSessions::default(),
         left_out: LeftOut::default(),
         taken: 0,
+        stopped: None,
     };
     let fail = |stage, acquisition, processing| SourceFailure {
         stage,
@@ -147,8 +166,13 @@ pub(super) fn process(
         AcquisitionOptions::new(observed_at),
         context.large_source_bytes,
         &mut sink,
-    )
-    .map_err(|error| fail(FailureStage::Acquisition, Some(error), None))?;
+    );
+    if let Some(stop) = sink.stopped {
+        // No session is finished before the last record was read.
+        let progress = AcquisitionProgress::None;
+        return Ok(stopped_without_findings(stop, progress, context, detailed));
+    }
+    let read = read.map_err(|error| fail(FailureStage::Acquisition, Some(error), None))?;
     let mut batch = read.batch;
     let Evaluating {
         work,
@@ -173,7 +197,7 @@ pub(super) fn process(
                 });
             let mut unevaluated = units.collect::<Vec<_>>();
             unevaluated.dedup();
-            let (sessions_left_out, units) = left_out.finish();
+            let (sessions_left_out, units, unlisted_units) = left_out.finish();
             batch.quarantined.extend(units);
             let evaluated = Evaluated {
                 evaluation: streamed.evaluation,
@@ -191,7 +215,11 @@ pub(super) fn process(
                     .then_some(Err(PolicyMatchAccountingError))
             };
             let mut result = report(source, &batch, context, detailed, &work, evaluated, compare)?;
-            result.large_source_incomplete = read.read_in_part;
+            result.large = Some(LargeSourceReport {
+                incomplete: read.read_in_part,
+                may_read_more: read.may_read_more,
+                unlisted_units: streamed.unlisted_records + unlisted_units,
+            });
             Ok(result)
         });
     let progress = AcquisitionProgress::None;

@@ -39,7 +39,7 @@ use crate::state::ScanState;
 
 mod large_sources;
 pub(crate) use large_sources::LargeSources;
-pub(super) use large_sources::{Admission as LargeAdmission, Stamp};
+pub(super) use large_sources::{Admission as LargeAdmission, ReadResult};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod sqlite_metadata;
 
@@ -461,7 +461,7 @@ pub(crate) fn run_watch(
     #[cfg(target_os = "macos")]
     let mut sqlite_metadata =
         sqlite_metadata::SqliteMetadataWatch::new(&source_index, Instant::now());
-    let large_sources = std::cell::RefCell::new(LargeSources::default());
+    let large_sources = std::cell::RefCell::new(LargeSources::new(shutdown.clone()));
     let scan_config = ScanConfig {
         execution: config.execution,
         history: false,

@@ -82,7 +82,7 @@ impl SourceBounds {
     pub(crate) fn new(scale: SourceScale) -> Self {
         let compatibility_bytes = scale.apply(MAX_COMPATIBILITY_RETAINED_BYTES);
         Self {
-            work: scale.apply(MAX_EVALUATION_BYTE_VISITS),
+            work: scale.apply_to_work(MAX_EVALUATION_BYTE_VISITS),
             observation_work: MAX_EVALUATION_BYTE_VISITS / 32,
             observations: scale.apply(MAX_SOURCE_OBSERVATIONS),
             canonical_retained: scale.apply(MAX_CANONICAL_RETAINED_BYTES),
@@ -422,6 +422,18 @@ impl RetentionBudget {
             bytes: self.bytes,
             whole: self.whole,
         }
+    }
+
+    /// The work charged so far to both allowances of scoring.
+    pub(crate) fn scoring_work(&self) -> usize {
+        let shared = self.work_bytes.load(Ordering::Relaxed);
+        shared.min(self.bounds.work).saturating_add(self.scoring)
+    }
+
+    /// Whether process chains that took `work` are to leave the rest to the rules:
+    /// once the source ran out of work, when it was half of its allowance.
+    pub(crate) fn chains_took_enough(&self, work: usize) -> bool {
+        self.is_exhausted() && work > self.bounds.work / 2
     }
 
     /// Goes back to what `retained` counted. The work done since stays spent.
