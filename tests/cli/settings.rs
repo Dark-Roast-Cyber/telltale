@@ -454,7 +454,7 @@ fn an_out_of_range_admission_limit_fails_scan_and_watch_before_output() {
     let config_root = temp.path().join("config");
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
-    for value in ["0", "134217729"] {
+    for value in ["0", "1073741825"] {
         settings_file(
             &config_root,
             "50-admission.yaml",
@@ -489,7 +489,7 @@ fn an_out_of_range_admission_limit_fails_scan_and_watch_before_output() {
                 String::from_utf8_lossy(&output.stderr).trim_end(),
                 format!(
                     "invalid scan.max_source_bytes: {value} (settings file 50-admission.yaml); \
-                     expected 1 to 134217728 bytes, or unset for no admission limit"
+                     expected 1 to 1073741824 bytes, or unset for no admission limit"
                 ),
                 "{command:?}"
             );

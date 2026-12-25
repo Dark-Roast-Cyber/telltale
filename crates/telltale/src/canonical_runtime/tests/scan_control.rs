@@ -66,6 +66,7 @@ fn context<'a>(
         baseline_deviation: Default::default(),
         tokenization: None,
         risk_thresholds: Default::default(),
+        large_source_bytes: Default::default(),
     }
 }
 

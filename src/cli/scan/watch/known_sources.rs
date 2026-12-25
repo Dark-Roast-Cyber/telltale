@@ -30,7 +30,7 @@ pub(super) struct Stamp {
 /// A copy put in the place of a file can have its size and time, but is another
 /// file.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct FileStamp {
+pub(super) struct FileStamp {
     path: PathBuf,
     bytes: u64,
     modified: SystemTime,
@@ -76,6 +76,18 @@ impl FileStamp {
     }
 }
 
+/// The files read along with the sources of `client` in `directory`, as they are;
+/// `None` if that cannot be told.
+pub(super) fn stamps_along(client: ClientId, directory: &Path) -> Option<Vec<FileStamp>> {
+    let files = files_read_along(client, directory).ok()?;
+    let mut files = files
+        .iter()
+        .map(|file| FileStamp::of(file).ok()?)
+        .collect::<Option<Vec<_>>>()?;
+    files.sort_unstable_by(|one, other| one.path.cmp(&other.path));
+    Some(files)
+}
+
 /// The files read along with the sources of a client in a directory.
 type Along = BTreeMap<(ClientId, PathBuf), Option<Rc<Vec<FileStamp>>>>;
 
@@ -105,15 +117,7 @@ impl Stamp {
             let directory = path.parent().unwrap_or(path);
             let files = along
                 .entry((source.client, directory.to_path_buf()))
-                .or_insert_with(|| {
-                    let files = files_read_along(source.client, directory).ok()?;
-                    let mut files = files
-                        .iter()
-                        .map(|file| FileStamp::of(file).ok()?)
-                        .collect::<Option<Vec<_>>>()?;
-                    files.sort_unstable_by(|one, other| one.path.cmp(&other.path));
-                    Some(Rc::new(files))
-                });
+                .or_insert_with(|| stamps_along(source.client, directory).map(Rc::new));
             let files = files.as_ref().ok_or(InDoubt)?;
             if !files.is_empty() {
                 stamp.along = Rc::clone(files);

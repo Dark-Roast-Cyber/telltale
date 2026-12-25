@@ -201,6 +201,11 @@ impl ScanState {
             .insert(format!("{HELD_BACK}{fingerprint}"));
     }
 
+    pub(super) fn was_held_back(&self, fingerprint: &str) -> bool {
+        self.seen_detection_fingerprints
+            .contains(&format!("{HELD_BACK}{fingerprint}"))
+    }
+
     /// Once an outbox gave another delivery up, or is not the one of the last scan,
     /// anything reported may be what its sink never got. So nothing is known as
     /// reported any more, and content held back until then is new again. The same

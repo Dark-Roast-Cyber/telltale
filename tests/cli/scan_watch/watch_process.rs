@@ -314,7 +314,8 @@ impl WatchProcess {
             ready: String::new(),
             messages,
         };
-        watch.ready = match ready_rx.recv_timeout(Duration::from_secs(60)) {
+        // An initial scan can read large sessions, on a busy machine.
+        watch.ready = match ready_rx.recv_timeout(Duration::from_secs(300)) {
             Ok(line) => line,
             Err(_) => watch.fail("watch did not report readiness"),
         };

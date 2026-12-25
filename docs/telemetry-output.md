@@ -248,11 +248,18 @@ otherwise ambiguous zero-detection result without exposing session content:
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
-  and is not the one stored in that form) or
+  and is not the one stored in that form), `unreadable_record`,
+  `source_ceiling_exceeded`, `source_read_interrupted`,
+  `source_ends_unfinished` or `missing_records` (parts of a
+  [file over 128 MiB](embedding.md#large-files) that could not be read or are not
+  in it, which can also list a record with an acquisition code) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
   messages it had no evaluation work left for, and for those of the sessions it
   leaves out: of more than 4,096, the ones written last are evaluated. These are
   coordinates only, never content. Quarantine makes `selected_source_coverage` `partial`.
+  `waiting_large_source_count` is present when `watch` left files over
+  128 MiB that changed or were not read completely for a [later scan](install.md#optional-watch-mode), which makes the
+  coverage `partial` too.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
   nothing is derived from the replaced one): a value over its own bound, or
@@ -280,11 +287,20 @@ otherwise ambiguous zero-detection result without exposing session content:
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that
-  is. The event is reported again only when a further session has such units, when
-  their number in the source reaches the next power of two, or when sessions that
-  are left out because the source has more than 4,096 were written to since the
-  last such scan, so that no scan evaluated them. Growth from 17 to 18 units in a
-  session already reported writes no event; the next one comes at 32. Every scan
+  is. In a file over 128 MiB all of them are counted, but only the first 65,536
+  and the first of each other session are listed. Of those listed for another reason
+  at most 65,536 are counted. When the end of such a file was not read, or records
+  are missing in it, the event says so with `reason` evidence,
+  `source_ceiling_exceeded`, `source_read_interrupted`, `source_ends_unfinished` or
+  `missing_records`, and it is reported once for each reason also when an event for
+  other units came before. For such a file the event is reported again
+  whenever the number of units not evaluated, or of those listed for another
+  reason, has grown. For others it is reported again only when a further session
+  has such units, when their number in the source reaches the next power
+  of two, or when sessions that are left out because the source has more than
+  4,096 were written to since the last such scan, so that no scan evaluated
+  them. Growth from 17 to 18 units in a session already reported writes no event;
+  the next one comes at 32. Every scan
   that reads such units shows them in its summary (`quarantined_unit_count`,
   `quarantined_units` and the `evaluation_capacity_exceeded` warning), and `scan
   --once --fail-on-source-errors` exits with status 3 each time. Session files
@@ -427,6 +443,8 @@ otherwise ambiguous zero-detection result without exposing session content:
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
   `source_discovery_degraded`, `source_parse_error_observed`,
+  `large_source_incomplete` (a [file over 128 MiB](embedding.md#large-files) was
+  scanned without a part that could not be read),
   `evaluation_capacity_exceeded`, which reports that at least one unit was
   quarantined with that code, and `source_activity_omitted`, which reports that
   the activity and MCP usage events of at least one source could not be built.
@@ -719,7 +737,9 @@ can repeat it, when what it rests on is not known in full:
   next scan then takes no earlier detection as known, of any session, nor any that
   was held back since. It does the same when the outbox was deleted or replaced, or
   cannot be read. If something had been held back, `watch` then reads every session
-  once, even if none changes;
+  once, even if none changes. One over 128 MiB that it has read it reads again only
+  if something of it was held back, and after its
+  [wait](install.md#optional-watch-mode);
 - the state does not know the session. An earlier release reported it, or its entry
   was dropped: scanner state keeps up to 1,024 hashes for a session and 32,768 in
   total, about 1 MiB, and the sessions reported longest ago go first.

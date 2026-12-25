@@ -42,6 +42,9 @@ use crate::state::ScanState;
 
 mod busy;
 mod known_sources;
+mod large_sources;
+pub(crate) use large_sources::LargeSources;
+pub(super) use large_sources::{Admission as LargeAdmission, ReadResult};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod sqlite_metadata;
 
@@ -527,6 +530,7 @@ pub(crate) fn run_watch(
     #[cfg(target_os = "macos")]
     let mut sqlite_metadata =
         sqlite_metadata::SqliteMetadataWatch::new(&source_index, Instant::now());
+    let large_sources = std::cell::RefCell::new(LargeSources::new(shutdown.clone()));
     let scan_config = ScanConfig {
         execution: config.execution,
         history: false,
@@ -535,6 +539,7 @@ pub(crate) fn run_watch(
         max_sources: None,
         // Diagnostics records cover `scan` only.
         diagnostics: None,
+        large_sources: Some(&large_sources),
     };
     let mut remaining = config.trigger.iterations;
     let mut last_scan_completed: Option<Instant> = None;
@@ -613,6 +618,7 @@ pub(crate) fn run_watch(
             if pending.is_empty() && retry.is_some() && !waits() {
                 let free = crate::file_lock::refuse_if_held(config.execution.state_path)
                     .and_then(|()| config.execution.sinks.refuse_if_held());
+                scan_lock.note_saved(config.execution.state_path, Instant::now());
                 scan_lock.attempt(free, Instant::now())?;
                 continue 'watch;
             }
@@ -670,10 +676,15 @@ pub(crate) fn run_watch(
             }
             let now = Instant::now();
             take_due_sqlite_rechecks(&mut sqlite_rechecks, &mut pending, now);
+            large_sources.borrow_mut().take_due(&mut pending, now);
             if !pending.is_empty() && !waits() {
                 break;
             }
-            let wait = next_sqlite_recheck(&sqlite_rechecks).map_or(WATCH_SHUTDOWN_POLL, |due| {
+            let due = next_sqlite_recheck(&sqlite_rechecks)
+                .into_iter()
+                .chain(large_sources.borrow().next_due())
+                .min();
+            let wait = due.map_or(WATCH_SHUTDOWN_POLL, |due| {
                 due.saturating_duration_since(now).min(WATCH_SHUTDOWN_POLL)
             });
             if !inbox.receive(&mut pending, wait)? {
@@ -705,6 +716,9 @@ pub(crate) fn run_watch(
         let heartbeat_scan = heartbeat
             .as_ref()
             .is_some_and(|heartbeat| heartbeat.is_due(unix_ms_now(), Instant::now()));
+        large_sources
+            .borrow_mut()
+            .hold(&mut pending.paths, Instant::now());
         let mut action = pending.scan_action(&source_index);
         if heartbeat_scan {
             action = WatchScanAction::Full;
@@ -740,6 +754,10 @@ pub(crate) fn run_watch(
                         .filter(|path| !unchanged.contains_key(*path))
                         .cloned()
                         .collect();
+                    // A large one that is not due makes no scan here either.
+                    large_sources
+                        .borrow_mut()
+                        .hold(&mut found_changed, Instant::now());
                     if found_changed.is_empty() {
                         // Something else changed, or a source is gone.
                         known.retain(&index);
@@ -779,12 +797,16 @@ pub(crate) fn run_watch(
         sqlite_metadata.before_scan(&targets);
         let scanned_all = matches!(targets, ScanTargets::Full);
         let result = run_scan(scan_config, targets, StateSavePolicy::OnChange);
+        scan_lock.note_saved(config.execution.state_path, Instant::now());
         let Some(result) = scan_lock.attempt(result, Instant::now())? else {
             inbox.check_error()?;
             kept = pending;
             continue;
         };
         let scanned = Instant::now();
+        // It looked at the outbox too, and may have taken longer than the other one
+        // is waited for.
+        delivery_lock.attempt(Ok(()), scanned)?;
         sqlite_rechecks.extend(samples.into_iter().map(|(path, sample)| {
             (
                 path,

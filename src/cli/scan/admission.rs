@@ -65,6 +65,12 @@ impl AdmissionAccounting {
         self.largest_deferred_bytes = self.largest_deferred_bytes.max(bytes);
     }
 
+    pub(super) fn add(&mut self, part: Self) {
+        self.deferred_source_count += part.deferred_source_count;
+        self.deferred_bytes = self.deferred_bytes.saturating_add(part.deferred_bytes);
+        self.largest_deferred_bytes = self.largest_deferred_bytes.max(part.largest_deferred_bytes);
+    }
+
     /// `None` without a limit, so the default summary is unchanged.
     pub(super) fn json(&self) -> Option<serde_json::Value> {
         let limit = self.limit?;

@@ -382,16 +382,24 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   sessions, and while evaluation charges its work budget. One bounded read (a
   session file, or one OpenCode window), discovery, and the projection of
   finished sessions always complete, and a blocked OS read can outlast a
-  deadline.
-- A stop is not an error. `ControlledScan` holds `scans` (finished sources,
-  then at most one interrupted source), `stopped` (`Some(ScanStop)` when the
-  batch stopped early, even before its first source) and `not_started`
+  deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+- A batch scans files over 128 MiB last, so a deadline costs the other sources
+  nothing. `scans` and `not_started` keep the order of the input. Large files are
+  read in that order too, so one that never finishes in time leaves those after it
+  in `not_started` each time. Change their order from call to call, or give such a
+  file a call of its own.
+- A stop is not an error. `ControlledScan` holds `scans` (finished sources and
+  at most one interrupted source, which need not be the last), `stopped`
+  (`Some(ScanStop)` when the batch stopped early, even before its first source) and
+  `not_started`
   (sources nothing was read from, in input order). Option, clock and
   discovery errors are returned before control is checked, and genuine source
   failures are reported as usual.
 - `SourceScan::interruption()` marks an interrupted source. It reports only
   finalized work: sessions evaluated before the stop keep their findings and
-  events, unfinished sessions report nothing, `coverage()` is `Partial`,
+  events, and unfinished sessions report nothing. A [large file](#large-files)
+  stopped while it is read reports nothing, because its sessions are finished only
+  at its end. `coverage()` is `Partial`,
   `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
   (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
   action finding keeps a replay identity, since its uniqueness across the
@@ -470,6 +478,7 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   had [no work left to evaluate](#busy-sources), or whose session is past the
   number evaluated: those were scored in part or not at all, and are listed by
   session and source sequence, without a native ID where the source has none.
+  [Large files](#large-files) have codes of their own.
   Only OpenCode returns progress covering quarantined units; other units in its
   selected window were evaluated. Claude quarantine does not add a progress or
   resume mechanism.
@@ -512,10 +521,9 @@ items and 4 MiB of compatibility text. Limits on one value, such as a record's
 8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows keep
 the floors.
 
-- A larger source keeps the 64 MiB bounds. It is evaluated whole when it fits
-  them and the reader's limits (128 MiB read, 8 MiB per record), and otherwise
-  fails with the same codes as any other source. Windowed evaluation of larger
-  sources is not built.
+- A larger source keeps the 64 MiB bounds. Up to 128 MiB it is read whole, with
+  at most 8 MiB per record, or fails with the same codes as any other source.
+  Beyond that see [large files](#large-files).
 - Cost grows linearly with size. On synthetic sessions it was about 80 byte
   visits per input byte (about 100 with process-chain detections) and 5 MiB/s.
   The whole source is re-evaluated on every scan, so throttle rescans of large,
@@ -542,6 +550,97 @@ the floors.
   is unchanged. If the anchors alone exceed 1 MiB (about 6,000 matched
   occurrences in one session, at about 170 bytes per anchor), the event drops
   anchors together with their evidence, as below.
+
+### Large files
+
+A Claude, Codex, OpenClaw JSONL, Qwen or Pi session file over 128 MiB is
+evaluated while it is read, and its observations are not kept. Rules, scores,
+chains and the evidence shown are decided as for a smaller file, by the same
+code. Copilot session events over 128 MiB still fail. No setting is needed up to
+512 MiB. `PipelineBuilder::max_source_bytes(134_217_728)` keeps the former
+limit: a larger file is then not read and fails with
+`BoundedSourceRead(LimitExceeded)`, as before. In the CLI,
+[`scan.max_source_bytes`](install.md#source-admission) defers it instead.
+
+What differs from a smaller file:
+
+- By default at most the first 512 MiB are read. A larger file is then reported
+  as read in part, so set the limit to more, up to 1 GiB, if a session grows
+  past it. At most 8,388,608 records and as many observations are read.
+- Results Claude Code saved in files of their own count toward that limit and
+  toward the work below. Once the limit is used up, the notice in the session and
+  its preview are evaluated instead of such a file, which is not reported.
+- Its evaluation work grows on with its size, by 128 MiB of
+  [charges](#busy-sources) per MiB read, so that its last records are evaluated
+  like its first. The other bounds stay at those of 64 MiB.
+- It is not read whole or not at all. A record that cannot be read, mapped or
+  counted is listed in `quarantined()` and the others are evaluated. The codes
+  are `unreadable_record` (a line that is not a JSON object the adapter
+  accepts, or is over 8 MiB), `source_ceiling_exceeded` (everything from this
+  position on was not read), `source_read_interrupted` (reading failed at this
+  position), `source_ends_unfinished` (the last line is not whole and the file
+  has not changed for 10 minutes), `missing_records` (below) and those that fail a
+  smaller file. The first 65,536 are listed. A file with no valid record at all
+  fails. A CLI scan reports the `large_source_incomplete` warning for such a file,
+  and `--fail-on-source-errors` exits 3.
+- In a Codex rollout that numbers its records, those after a damaged one are read by
+  the numbers they have, except when the first line, which names the session, is
+  damaged. Then none is, and the file fails. Where a number is not the next one, and
+  the unreadable lines before it do not stand for those between, `missing_records` is
+  listed at that record: lines were deleted or moved. The same goes for a subagent's
+  rollout that ends within the history copied from its parent. A record that repeats
+  a number is not read.
+- A last line that is still being written, without a line feed and not yet a
+  whole JSON value, is no failure for the first 10 minutes. It is read by a later
+  scan. In a smaller file it fails that scan.
+- Of more than 4,096 sessions the ones written last are evaluated, as in a
+  [smaller source](#busy-sources). At most 65,536 calls and messages of the
+  others are listed. The sessions are all counted.
+- Activity accounting that is full, for example with more than 4,096 network
+  hosts, does not fail the source: `omissions().activity` is set, and coverage
+  is `Partial`.
+- Actions have no session-record link, because the
+  [session record reader](#session-records) reads up to 128 MiB.
+- The CLI scan summary has no pre-policy match counts.
+- A CLI scan reads such files last, one after the other and the smallest first,
+  once the events and state of all other sources are written. If the system ends
+  the process for want of memory, only the large files not yet read are lost. A
+  host decides the order itself: scan the large files in calls of their own,
+  after the others, or in a process of their own.
+- The names of the files that commands save and run are held in 640 MiB, with an
+  eighth more for runs of a file saved before, and process-chain matches up to
+  2,097,152. What comes past that is not held, and its calls are listed with
+  `evaluation_capacity_exceeded`. The rules still read them: process chains have
+  room of their own, and are not read any more once that is full, or once the file
+  used up its work and they took half an allowance of it.
+- A file that is held whole keeps up to 4,194,304 process-chain matches and has no
+  such stop. So a session that grows past 128 MiB can lose process chains it had
+  before. The calls they are missing for are listed like the others.
+- Memory and time follow the content more than the size. Measured with the
+  release CLI on Linux on synthetic files, of which 500 to 512 MiB were read:
+
+  | File | Evaluated / all records | CPU time | Peak memory |
+  | --- | --- | --- | --- |
+  | Claude, calls, results and text | 1,009,068 / 1,009,068 | 93 s | 0.7 GiB |
+  | Claude, short calls | 2,114,825 / 2,114,825 | 339 s | 1.1 GiB |
+  | OpenClaw, every call matches | 3,152,591 / 3,152,591 | 433 s | 1.1 GiB |
+  | OpenClaw, calls that form chains | 2,991,329 / 2,991,329 | 915 s | 1.8 GiB |
+  | Made to be slow: many process chains in every call | 35,544 / 467,063 | 998 s | 1.8 GiB |
+  | Made to be slow: calls with long pipelines | 8,600 / 31,613 | 1,354 s | 0.5 GiB |
+  | Made to be slow: very many file names | 10,293 / 31,605 | 1,765 s | 0.5 GiB |
+
+  With the limit set to 1 GiB the two OpenClaw files took 702 s and 2.0 GiB, and
+  1,496 s and 3.5 GiB, and were evaluated whole. In each file made to be
+  slow the rules still found an attack in the last record. What was not evaluated
+  there are calls that were not read for process chains. The last file is the
+  slowest known, not an upper limit. On a busy machine the same file took up to 1.7
+  times as long. Allow 2 GiB for the default limit. Nothing checks how much memory
+  is free.
+- Evidence and context are kept while the file is read only where they may be
+  shown. Once more than 65,536 calls or messages match, a match in the middle of
+  the file can turn out to be a step of a chain only after its text was let go.
+  It is then counted in `omissions()` as left out or shortened. Rules and scores
+  do not depend on it.
 
 ### Busy sources
 
@@ -1942,7 +2041,7 @@ Items behind optional features are classified in
 | Item | Use |
 | --- | --- |
 | `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, `risk_thresholds`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
-| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `risk_thresholds`, `session_scoring`, `build`. See [replacing rule content](#replacing-rule-content). |
+| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `risk_thresholds`, `session_scoring`, `max_source_bytes`, `build`. See [replacing rule content](#replacing-rule-content). |
 | `SessionScoring` | How a session event adds up its matches: `Additive` (default) or `Related`. |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
 | `CompilationError` | Why compilation was rejected: rule content, canonical compilation, bundled content or effective configuration. |

@@ -8,7 +8,7 @@ const LONG: Duration = Duration::from_secs(60);
 const BUSY: &str = "another Telltale process is using";
 
 /// Holds the lock another Telltale process would hold while it uses `target`.
-fn hold(target: &Path) -> fs::File {
+pub(super) fn hold(target: &Path) -> fs::File {
     let mut path = target.as_os_str().to_owned();
     path.push(".lock");
     let mut options = fs::OpenOptions::new();
@@ -76,7 +76,7 @@ impl Store {
     }
 }
 
-fn busy_messages(watch: &WatchProcess) -> usize {
+pub(super) fn busy_messages(watch: &WatchProcess) -> usize {
     let lines = watch.messages.lock().unwrap();
     lines.iter().filter(|line| line.contains(BUSY)).count()
 }

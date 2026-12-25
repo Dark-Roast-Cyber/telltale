@@ -76,6 +76,8 @@ pub(crate) struct ClaudeReader<'a> {
     /// The bytes spilled results may take. Only the second pass reads them:
     /// the transcript is then closed, and its size known.
     spill_budget: Option<usize>,
+    /// The bytes of the spilled results the first pass over a large source found.
+    spilled: u64,
     source_sequence: u64,
 }
 
@@ -85,6 +87,7 @@ impl<'a> ClaudeReader<'a> {
             source,
             access,
             spill_budget: None,
+            spilled: 0,
             source_sequence: 0,
         }
     }
@@ -110,6 +113,8 @@ impl RecordReader for ClaudeReader<'_> {
 
     fn read(&mut self, value: &Value) -> Result<ClaudeNativeRecord, SourceReadError> {
         let source = self.source;
+        let source_sequence = self.source_sequence;
+        self.source_sequence += 1;
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -160,6 +165,18 @@ impl RecordReader for ClaudeReader<'_> {
             session_id.as_deref(),
         ) {
             resolve_spilled_results(source, self.access, session_id, blocks, budget);
+        } else if matches!(self.access, SourceAccess::Large(_))
+            && let (Some(blocks), Some(session_id)) = (&blocks, session_id.as_deref())
+        {
+            let spilled = blocks.iter().filter_map(|block| match block {
+                ClaudeContentBlock::ToolResult { content, .. } => {
+                    spilled_file(source, session_id, content.as_ref()?)
+                }
+                _ => None,
+            });
+            let bytes = spilled.filter_map(|path| Some(std::fs::metadata(path).ok()?.len()));
+            let read = bytes.filter(|bytes| *bytes <= TOOL_RESULT_MAX_TEXT_BYTES as u64);
+            self.spilled = self.spilled.saturating_add(read.sum::<u64>());
         }
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
@@ -168,7 +185,7 @@ impl RecordReader for ClaudeReader<'_> {
         });
         let native = ClaudeNativeRecord {
             attestation: ownership.and_then(|_| claude_attestation(value)),
-            source_sequence: self.source_sequence,
+            source_sequence,
             native_id: value
                 .get("uuid")
                 .and_then(Value::as_str)
@@ -188,7 +205,6 @@ impl RecordReader for ClaudeReader<'_> {
             },
             blocks,
         };
-        self.source_sequence += 1;
         Ok(native)
     }
 
@@ -198,10 +214,16 @@ impl RecordReader for ClaudeReader<'_> {
             SourceAccess::Direct(direct) => direct.limits.bytes,
             SourceAccess::Anchored(anchored) => anchored.max_bytes,
             SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
+            SourceAccess::Large(most) => most.bytes(),
         };
         self.spill_budget = Some(limit.saturating_sub(bytes));
         self.source_sequence = 0;
         Ok(())
+    }
+
+    fn bytes_beside(&self) -> usize {
+        let spilled = usize::try_from(self.spilled).unwrap_or(usize::MAX);
+        spilled.min(self.spill_budget.unwrap_or_default())
     }
 }
 
@@ -793,10 +815,7 @@ fn resolve_spilled_results(
         else {
             continue;
         };
-        let Some(name) = spill_notice_text(content).and_then(spill_file_name) else {
-            continue;
-        };
-        let Some(path) = spill_directory(&source.path, session_id).map(|dir| dir.join(name)) else {
+        let Some(path) = spilled_file(source, session_id, content) else {
             continue;
         };
         let cap = TOOL_RESULT_MAX_TEXT_BYTES.min(*budget);
@@ -805,14 +824,23 @@ fn resolve_spilled_results(
         let bytes = match access {
             SourceAccess::Direct(DirectRead { root, .. }) => confined_file_bytes(root, &path, cap),
             SourceAccess::Anchored(anchored) => anchored_file_bytes(anchored.root, &path, cap),
-            SourceAccess::Resolved => resolved_file_bytes(&path, cap),
+            SourceAccess::Resolved | SourceAccess::Large(_) => resolved_file_bytes(&path, cap),
             SourceAccess::ByName => bounded_file_bytes(&path, cap),
         };
-        if let Some(text) = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
-            *budget -= text.len();
+        let Ok(bytes) = bytes else {
+            continue;
+        };
+        *budget = budget.saturating_sub(bytes.len());
+        if let Ok(text) = String::from_utf8(bytes) {
             *content = Value::String(text);
         }
     }
+}
+
+/// The file a result names that is one spill notice.
+fn spilled_file(source: &Source, session_id: &str, content: &Value) -> Option<PathBuf> {
+    let name = spill_file_name(spill_notice_text(content)?)?;
+    Some(spill_directory(&source.path, session_id)?.join(name))
 }
 
 /// The notice text of a result that is exactly one spill notice: a string, or

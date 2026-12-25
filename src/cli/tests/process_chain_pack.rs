@@ -76,6 +76,7 @@ impl Host {
                     rebuild_baselines: false,
                     max_sources: None,
                     diagnostics: None,
+                    large_sources: None,
                 })?;
             }
             Command::Watch(WatchCommandArgs { execution, .. }) => {

@@ -23,6 +23,7 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: Default::default(),
@@ -65,6 +66,7 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         quarantined: Vec::new(),
         bounded: entries.clone(),
         evidence_matches_omitted: 0,
+        large: None,
         process_events_omitted: 0,
         activity_omitted: false,
         sessions_left_out: Default::default(),
@@ -131,6 +133,7 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
         quarantined: Vec::new(),
         bounded: Vec::new(),
         evidence_matches_omitted: 0,
+        large: None,
         process_events_omitted: 0,
         activity_omitted: false,
         sessions_left_out: Default::default(),
@@ -244,6 +247,17 @@ fn suspicious_zero_warning_predicates_keep_empty_and_dedup_cases_distinct() {
     assert_eq!(
         warning_codes(&diagnostic_warnings(&discovery, &no_sources, &flow, 18)),
         vec!["no_sources_selected"]
+    );
+
+    // A large source that is left for a later scan is one.
+    let waiting = SourceProcessingAccounting {
+        waiting_large_source_count: 1,
+        ..Default::default()
+    };
+    assert_eq!(waiting.selected_source_coverage(), "partial");
+    assert!(
+        !warning_codes(&diagnostic_warnings(&discovery, &waiting, &flow, 18))
+            .contains(&"no_sources_selected")
     );
 
     let empty_sources = SourceProcessingAccounting {
@@ -427,6 +441,7 @@ fn unsupported_format_details_are_capped_and_keep_every_format() {
         quarantined: Vec::new(),
         bounded: Vec::new(),
         evidence_matches_omitted: 0,
+        large: None,
         process_events_omitted: 0,
         activity_omitted: false,
         sessions_left_out: Default::default(),

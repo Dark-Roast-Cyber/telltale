@@ -1,6 +1,9 @@
 //! Which matches add up. The commands are data for the evaluator: no test here
 //! hands one to a shell.
-use super::super::rule_v1::{RuleV1SessionEvaluation, evaluate_rule_v1_session_with_budget};
+use super::super::modifier_link::session_steps;
+use super::super::rule_v1::{
+    HeldObservations, RuleV1SessionEvaluation, evaluate_rule_v1_session_with_budget,
+};
 use super::super::session::RetentionBudget;
 use super::super::{RuleV1CompatibilityPlan, SessionScoring, bundled_plan, compile_rule_v1};
 use super::*;
@@ -123,6 +126,22 @@ fn evaluate(
 ) -> RuleV1SessionEvaluation {
     let records = records.iter().collect::<Vec<_>>();
     evaluate_rule_v1_session_with_budget(plan, &records, &mut RetentionBudget::new()).unwrap()
+}
+
+fn steps_of(
+    export: &RuleV1CompatibilityExport,
+    occurrences: &BTreeMap<String, Vec<usize>>,
+    records: &[&CanonicalObservationV2],
+) -> Steps {
+    let budget = &mut RetentionBudget::new();
+    session_steps(
+        export,
+        None,
+        occurrences,
+        &HeldObservations(records),
+        budget,
+    )
+    .unwrap()
 }
 
 /// `commands` one after another; a number stands for that many ordinary calls.
@@ -388,7 +407,7 @@ fn a_late_result_is_near_both_its_places() {
     let result = records.remove(1);
     records.insert(21, result);
     let records = records.iter().collect::<Vec<_>>();
-    let places = batches(&records, &mut RetentionBudget::new()).unwrap();
+    let places = observed_batches(&records, &mut RetentionBudget::new()).unwrap();
     assert_eq!(places[0], (0, 0));
     let (own, arrived) = places[21];
     assert_eq!(own, 0);
@@ -406,9 +425,9 @@ fn a_search_over_its_bound_fails_whole() {
     let rules = custom_rules(&[("house_policy", "alpha", 40), ("house_policy", "beta", 50)]);
     let found = [("custom.alpha", 0), ("custom.beta", last)];
     let occurrences = found.map(|(id, at)| (id.to_owned(), vec![at])).into();
-    let steps = super::super::modifier_link::session_steps(&rules, &occurrences, &records, budget);
-    let steps = steps.unwrap();
-    let mut search = |work| strongest(&rules, &steps, &[], &records, work, budget);
+    let steps = steps_of(&rules, &occurrences, &records);
+    let places = observed_batches(&records, budget).unwrap();
+    let search = |work| strongest(&rules, &steps, &[], &places, work);
     assert_eq!(search(MAX_WORK).unwrap(), ["custom.beta".to_owned()].into());
     assert!(matches!(search(3), Err(ProcessingError::Bounds)));
 }
@@ -462,11 +481,9 @@ fn the_search_is_charged_for_what_it_reads() {
         let occurrences = occurrences
             .map(|(index, word)| (format!("custom.{word}"), vec![2 * index]))
             .collect();
-        let budget = &mut RetentionBudget::new();
-        let steps =
-            super::super::modifier_link::session_steps(&export, &occurrences, &records, budget);
-        let steps = steps.unwrap();
-        let mut finds = |work| strongest(&export, &steps, &[], &records, work, budget).is_ok();
+        let steps = steps_of(&export, &occurrences, &records);
+        let places = observed_batches(&records, &mut RetentionBudget::new()).unwrap();
+        let finds = |work| strongest(&export, &steps, &[], &places, work).is_ok();
         let (mut fails, mut enough) = (0, MAX_WORK);
         while fails + 1 < enough {
             let work = usize::midpoint(fails, enough);
@@ -515,18 +532,13 @@ telltale:
     let records = records.iter().collect::<Vec<_>>();
     let calls = (0..count).map(|index| 2 * index).collect::<Vec<_>>();
     let occurrences = [("custom.alpha".to_owned(), calls)].into();
-    let steps = super::super::modifier_link::session_steps(
-        export,
-        &occurrences,
-        &records,
-        &mut RetentionBudget::new(),
-    );
+    let steps = steps_of(export, &occurrences, &records);
     let spent = std::sync::Arc::default();
     let mut budget = RetentionBudget::with_work(
         std::sync::Arc::clone(&spent),
         SourceScale::for_source_bytes(0),
     );
-    let found = co_occurrence(export, modifier, &steps.unwrap(), &mut budget).unwrap();
+    let found = co_occurrence(export, modifier, &steps, &mut budget).unwrap();
     assert_eq!(found, [0]);
     assert!(spent.load(Ordering::Relaxed) >= 2 * count);
 }

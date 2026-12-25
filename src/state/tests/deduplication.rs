@@ -1,5 +1,6 @@
 use super::super::Unevaluated;
 use super::*;
+use telltale_sources::acquisition::QuarantinedUnit;
 
 #[test]
 fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
@@ -40,6 +41,26 @@ fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
         std::fs::rename(target, &source.path).unwrap();
         assert_eq!(next_scan.get(&source), valid_hash);
     }
+}
+
+/// A session over 128 MiB is evaluated, so a change to it is a change of its
+/// fingerprint.
+#[test]
+fn a_large_session_is_fingerprinted_by_its_content() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let source = telltale_schema::source::Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: dir.path().join("session.jsonl"),
+    };
+    let mut file = std::fs::File::create(&source.path).unwrap();
+    file.set_len(128 * 1024 * 1024 + 1).unwrap();
+    let before = super::super::source_fingerprint(&source);
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(b"x").unwrap();
+    assert_ne!(super::super::source_fingerprint(&source), before);
 }
 
 #[test]
@@ -385,22 +406,118 @@ fn a_match_hidden_by_the_event_size_is_not_recorded_as_shown() {
     assert!(!emits(&mut state, &trimmed, true, "first"));
 }
 
-/// Units without evaluation work are news for a new session and when their number
-/// reaches a power of two, whatever an older state holds for the source.
-#[test]
-fn unevaluated_units_are_news_by_session_and_power_of_two() {
-    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+fn quarantined_source() -> Source {
+    Source {
         client: telltale_schema::clients::ClientId::Claude,
         kind: telltale_schema::clients::SourceKind::Jsonl,
         source_id: "claude.projects".into(),
         path: "synthetic.jsonl".into(),
-    });
+    }
+}
+
+/// Of a source over 128 MiB each further unit is news, and that its end is missing
+/// is news whatever else was reported of it before.
+#[test]
+fn a_large_source_reports_each_growth_and_a_missing_end() {
+    let unit = |code| {
+        let unit = QuarantinedUnit {
+            session_id: None,
+            native_id: String::new(),
+            source_sequence: 7,
+            code,
+            bound: None,
+        };
+        ("claude.projects".to_owned(), unit)
+    };
+    let mut state = ScanState::default();
+    let mut news = |codes: &[&'static str], unlisted: usize| {
+        let units = codes.iter().map(|code| unit(*code)).collect::<Vec<_>>();
+        let quarantined = units.iter().map(|(_, unit)| unit.clone());
+        let mut event = telltale_core::canonical_runtime::quarantine_event(
+            &quarantined_source(),
+            &quarantined.collect::<Vec<_>>(),
+        );
+        let source = "source".to_owned();
+        match Unevaluated::of(&units, &Default::default(), Some(unlisted)) {
+            Some(unevaluated) => {
+                assert!(unevaluated.describe(&mut event));
+                let mut shown = event.evidence.iter();
+                let shown = shown.find(|item| item.field == "unevaluated_units");
+                let count = (unevaluated.units > 0).then(|| (1 + unlisted).to_string());
+                assert_eq!(shown.map(|item| item.redacted_value.clone()), count);
+                state.should_emit_unevaluated(source, &event, &unevaluated)
+            }
+            None => state.should_emit_detection(source, &event, &BTreeSet::new(), None),
+        }
+    };
+    let bad = "unreadable_record";
+    assert!(news(&[bad], 0));
+    assert!(!news(&[bad], 0));
+    for end in [
+        "source_ceiling_exceeded",
+        "source_read_interrupted",
+        "source_ends_unfinished",
+        "missing_records",
+    ] {
+        assert!(news(&[bad, end], 0), "{end}");
+        assert!(!news(&[bad, end], 0), "{end}");
+    }
+    // More of them than before are new, however many there were.
+    for (units, new) in [(2, true), (2, false), (3, true), (40, true), (41, true)] {
+        assert_eq!(news(&vec![bad; units], 0), new, "{units}");
+    }
+    assert!(!news(&[bad; 41], 0) && !news(&[bad; 5], 0) && news(&[bad; 6], 0));
+    let left = "evaluation_capacity_exceeded";
+    for (unlisted, new) in [
+        (70_000, true),
+        (70_000, false),
+        (70_001, true),
+        (70_002, true),
+        // Another file in its place.
+        (10, false),
+        (11, true),
+    ] {
+        assert_eq!(news(&[left], unlisted), new, "{unlisted}");
+    }
+}
+
+/// A source that had units left out for themselves while it was smaller has its
+/// notice stored without a count. The first line that is not read once it is over
+/// 128 MiB is news all the same.
+#[test]
+fn a_source_that_grew_large_reports_its_first_unread_line() {
+    let unit = |code| {
+        let unit = QuarantinedUnit {
+            session_id: None,
+            native_id: String::new(),
+            source_sequence: 7,
+            code,
+            bound: None,
+        };
+        ("codex.sessions".to_owned(), unit)
+    };
+    let mut state = ScanState::default();
+    let event = telltale_core::canonical_runtime::quarantine_event(&quarantined_source(), &[]);
+    let source = || "source".to_owned();
+    assert!(state.should_emit_detection(source(), &event, &BTreeSet::new(), None));
+    let units = [unit("foreign_thread_item"), unit("unreadable_record")];
+    let unevaluated = Unevaluated::of(&units, &Default::default(), Some(0)).unwrap();
+    assert!(state.should_emit_unevaluated(source(), &event, &unevaluated));
+    assert!(!state.should_emit_unevaluated(source(), &event, &unevaluated));
+}
+
+/// Units without evaluation work are news for a new session and when their number
+/// reaches a power of two, whatever an older state holds for the source.
+#[test]
+fn unevaluated_units_are_news_by_session_and_power_of_two() {
+    let event = telltale_core::canonical_runtime::quarantine_event(&quarantined_source(), &[]);
     let news = |state: &mut ScanState, sessions: &[Option<&str>], units: usize, others: bool| {
         let unevaluated = Unevaluated {
             sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
             sessions_left_out: Default::default(),
             units,
-            others,
+            others: usize::from(others),
+            each: false,
         };
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));
@@ -440,12 +557,7 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
 #[test]
 fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
     use telltale_core::canonical_runtime::SessionsLeftOut;
-    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
-        client: telltale_schema::clients::ClientId::Claude,
-        kind: telltale_schema::clients::SourceKind::Jsonl,
-        source_id: "claude.projects".into(),
-        path: "synthetic.jsonl".into(),
-    });
+    let event = telltale_core::canonical_runtime::quarantine_event(&quarantined_source(), &[]);
     let mut state = ScanState::default();
     // Each source has as many units, so that no power of two is news.
     let mut news = |scored_in_part: &[&str], latest: i64, read: &[(i64, u64)]| {
@@ -456,12 +568,14 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
                 .collect(),
             sessions_left_out: SessionsLeftOut {
                 ids: ["x".to_owned(), "y".to_owned()].into(),
+                unlisted: 0,
                 without_id: 3,
                 latest,
                 read: read.to_vec(),
             },
             units: 9,
-            others: false,
+            others: 0,
+            each: false,
         };
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));

@@ -44,6 +44,7 @@ pub(super) struct CanonicalProcessingResult {
     >,
     /// Source ID and coordinates of units excluded for exceeding a size bound.
     pub quarantined: Vec<(String, QuarantinedUnit)>,
+    pub large: Option<telltale_core::canonical_runtime::LargeSourceReport>,
     /// Source ID and coordinates of units evaluated with replaced tool values.
     pub bounded: Vec<(String, BoundedUnit)>,
     /// Matches whose evidence no detection event shows.
@@ -67,6 +68,7 @@ pub(super) struct CanonicalProcessingResult {
 pub(super) struct CanonicalProcessingOptions<'a> {
     pub mcp_servers: &'a [telltale_core::inventory::McpServerInventory],
     pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    pub large_source_bytes: telltale_sources::acquisition::LargeSourceBytes,
     pub backfill: bool,
     /// Forensic history: read windowed streams (OpenCode v2 stores) from their
     /// earliest entry and drain without a window limit. Scan state is neither
@@ -145,6 +147,7 @@ pub(super) fn process_canonical_source(
         baseline_deviation: processing.baseline_deviation,
         tokenization: processing.tokenization,
         risk_thresholds: processing.risk_thresholds,
+        large_source_bytes: processing.large_source_bytes,
     };
     let process_window = |sqlite| {
         telltale_core::canonical_runtime::process_source(
@@ -394,6 +397,7 @@ impl CanonicalProcessingResult {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
@@ -417,7 +421,10 @@ fn adapt_result(
                 // without an event, those over missing activity, and that over
                 // replaced values.
                 if !result.quarantined.is_empty() {
-                    events.push(telltale_core::canonical_runtime::quarantine_event(source));
+                    events.push(telltale_core::canonical_runtime::quarantine_event(
+                        source,
+                        &result.quarantined,
+                    ));
                 } else if result.omissions.process_events > 0 {
                     events.push(
                         telltale_core::canonical_runtime::omitted_process_events_event(source),
@@ -444,6 +451,7 @@ fn adapt_result(
                 .map(|unit| (source.source_id.clone(), unit))
                 .collect(),
             evidence_matches_omitted: result.omissions.evidence_matches,
+            large: result.large,
             process_events_omitted: result.omissions.process_events,
             activity_omitted: result.omissions.activity,
             sessions_left_out: result.sessions_left_out,
@@ -470,6 +478,7 @@ fn adapt_result(
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),

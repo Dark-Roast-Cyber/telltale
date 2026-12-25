@@ -380,6 +380,7 @@ fn missing_activity_is_an_observed_failure_beside_the_detections() {
     std::fs::write(&source.path, row.to_string()).unwrap();
     for omitted in [false, true] {
         let context = SourceContext {
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &plan("user_context"),
             pre_policy_rules: None,
