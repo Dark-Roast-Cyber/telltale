@@ -110,6 +110,12 @@ impl App {
         self.pages.get_mut()
     }
 
+    /// Sends results from a thread of its own.
+    #[cfg(test)]
+    pub fn ui(&self) -> crate::jobs::UiSender {
+        self.jobs.ui()
+    }
+
     /// Runs `work` off the UI thread, then `done` with its result.
     pub fn spawn<T: Send + 'static>(
         &self,
@@ -300,6 +306,9 @@ impl App {
     }
 
     pub fn receive(&mut self, batch: Batch, tx: &mut Tx) {
+        if batch.blocked && !self.events.blocked && self.events.ready {
+            self.fail(events::BLOCKED, tx);
+        }
         let fresh = self.events.apply(batch);
         let worst = fresh
             .iter()

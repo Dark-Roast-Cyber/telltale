@@ -141,6 +141,15 @@ pub fn failed(k: &Kit, reason: &str) -> El {
     empty(k, "This could not be loaded", reason, Some(retry))
 }
 
+/// Until the event journal has been read.
+pub fn reading_events(app: &App, k: &Kit) -> El {
+    if app.events.blocked {
+        failed(k, crate::events::BLOCKED).key("journal-blocked")
+    } else {
+        loading(k)
+    }
+}
+
 fn centered(content: El) -> El {
     col()
         .w_full()
