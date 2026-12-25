@@ -34,8 +34,10 @@ fn exclusive(environment: &Environment) -> Result<(fs::File, MutexGuard<'static,
     }
     let here = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
     create_private_dir(&environment.user_config).map_err(describe)?;
+    // Windows locks only a file that is open for reading or writing.
     let file = fs::File::options()
         .create(true)
+        .read(true)
         .append(true)
         .open(environment.user_config.join(LOCK))
         .map_err(describe)?;
