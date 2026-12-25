@@ -153,7 +153,9 @@ impl Cli {
         limit: Option<Duration>,
     ) -> io::Result<Output> {
         let started = Instant::now();
-        let mut child = command.spawn()?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| io::Error::other(format!("telltale did not start: {error}")))?;
         let overflow = Cancel::default();
         let stdout = drain(child.stdout.take(), overflow.clone());
         let stderr = drain(child.stderr.take(), overflow.clone());
@@ -404,6 +406,17 @@ mod tests {
         let started = std::time::Instant::now();
         let output = Cli::new(program).run(args, &cancel).unwrap();
         assert!(output.code.is_none() && started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn a_program_that_is_gone_is_named_in_the_error() {
+        let result = Cli::new("/no/such/telltale").run(["x"], &Cancel::default());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .starts_with("telltale did not start")
+        );
     }
 
     #[test]
