@@ -103,6 +103,39 @@ fn reader_work_stays_linear_on_adversarial_text() {
     }
 }
 
+/// What follows a here-document is looked at for a shell, but not all of it for each.
+#[test]
+fn what_a_pipe_after_a_body_leads_to_is_looked_for_near_it() {
+    let work = |text: &str| super::super::super::shell_text::read(text).work;
+    for piece in [
+        "cat <<'|' |\n|\n",
+        "cat <<A |\nA\n",
+        "cat <<A |\n",
+        "cat <<A <<B |\nA\nB\n",
+        "$(cat <<A |\nA)\n",
+    ] {
+        let (small, large) = (piece.repeat(300), piece.repeat(600));
+        assert!(work(&small) <= 80 * small.len(), "{piece:?}");
+        assert!(work(&large) <= 80 * large.len(), "{piece:?}");
+        assert!(work(&large) < 3 * work(&small), "{piece:?}");
+    }
+    // Every one of them stands in front of the same long line.
+    let long = format!("{}{}", "cat <<A |\nA\n".repeat(600), "x ".repeat(100_000));
+    assert!(work(&long) <= 80 * long.len());
+    // Past what it looks at, a shell can follow.
+    let unrun = |rest: &str| {
+        let text = format!("cat <<'A' |\nx\nA\n{rest}");
+        !super::super::super::shell_text::read(&text)
+            .unrun
+            .is_empty()
+    };
+    assert!(unrun("tee n"));
+    assert!(unrun(&format!("{}tee n", "tee n |\n".repeat(10))));
+    assert!(!unrun(&format!("{}tee n", "tee n |\n".repeat(20))));
+    assert!(!unrun(&format!("tee {}", "é".repeat(4_000))));
+    assert!(!unrun("sh"));
+}
+
 /// An opener padded past the longest word the reader classifies still counts.
 #[test]
 fn an_opener_too_long_to_classify_leaves_later_bodies_in_doubt() {

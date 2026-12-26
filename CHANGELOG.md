@@ -113,6 +113,36 @@
   **The native action profile is 21**, so every `semantic_identity` changes once
   (replay identities do not); rebaseline as after a rule change. See
   [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
+- Fixed, detection: printing, copying, packing or encoding a private key or an env file
+  is now an action finding, with programs such as `cp`, `scp`, `tar`, `base64`,
+  `Get-Content` or `python3 -c`. Before, most of them gave only a session event, so
+  hooks and hosts that read actions missed them. Commands that only handle the file
+  (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a program its key are still no
+  read, nor is copying or moving an env file on the same machine. A file also
+  counts when one command of the call names it to another in a list
+  (`ls KEY | xargs base64`, `tar -T`), or in text that a shell or `git` runs
+  (`echo '…' | sh`).
+  A file tool of an MCP server whose name says that it reads, given such a file or a
+  cloud credential file as `path` or `paths`, now gives a session event too; before, a
+  key or an env file read that way gave nothing at all.
+  **Visible change for hooks in enforce mode:** a command that opens a private key
+  (score 55) now asks in Claude Code and Copilot CLI and is denied in Codex, OpenCode
+  and Pi, as `cat` of the key was before. This includes a backup that names the key
+  (`tar`, `rsync`, `cp`) and `ssh-keygen -y`. An env file (35) does not ask by itself.
+  It does count as the first step of `chain.secret_then_network`: an upload or a
+  `POST` that asked before (60) scores 95 within a few calls of such a read, and is
+  then denied in Claude Code and Copilot CLI too. Three such reads within a minute
+  or five commands reach the default window threshold (100), as three `cat .env` did:
+  the third asks, or is denied where the harness cannot ask. See
+  [What counts as reading a credential file](docs/detection-model.md#what-counts-as-reading-a-credential-file).
+- Fixed, detection: `secret.private_key.read` knows the default key names `id_ecdsa`
+  and `id_dsa`, without their `.pub` halves. Session events match them as they match
+  `id_rsa`, also where a command only names or uses the key. Action findings, and so
+  hooks, need a command that opens it. A `.p12` file that is read is now an action
+  finding under any name.
+- Fixed, detection: a letter in the value of a curl option no longer hides that the
+  download is piped to an interpreter, and a file saved to a Windows path links to its
+  run after `cd` to its directory.
 - Fixed, hooks: a stopped call used up the first step of its chain, so the next try
   could get through. After a download, `bash /tmp/i.sh` was stopped, but the stopped
   call counted as the run of that download, so `/tmp/i.sh` was then allowed. The other

@@ -20,7 +20,7 @@ use telltale_rules::{
 };
 use telltale_schema::event::{Evidence, PrivacySanitizer, SanitizationContext, evidence_hash};
 use telltale_schema::observation::{
-    CanonicalObservationV2, JsonValue, ObservationFamily, ObservationStage,
+    CanonicalObservationV2, JsonValue, ObservationBody, ObservationFamily, ObservationStage,
 };
 use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -31,6 +31,7 @@ use super::observation_match::{CompiledObservationMatchDetector, ObservationOutc
 use super::retention::{self, Group, Level, Link, Weight};
 use super::selector::SelectorPresence;
 use super::session::{Account, RetentionBudget};
+use super::tool_arguments;
 use super::types::{
     DetectorIdentity, DetectorKind, EvaluationStatus, FindingMetadata, NonEvaluationReason,
     Severity,
@@ -628,6 +629,20 @@ pub(super) fn read_evidence<T>(
     let resolution = super::SelectorRegistry::new().try_resolve(selector, observation, budget)?;
     match resolution.value() {
         Some(JsonValue::String(value)) => read(value, budget).map(Some),
+        // What no field holds, a rule that matched it took from the arguments.
+        _ if selector == super::SelectorId::CompatFilePath => {
+            let mut paths = given_paths(observation, budget)?;
+            if paths
+                .iter()
+                .any(|path| tool_arguments::names_credentials(path))
+            {
+                paths.retain(|path| tool_arguments::names_credentials(path));
+            }
+            if paths.is_empty() {
+                return Ok(None);
+            }
+            read(&paths.join("\n"), budget).map(Some)
+        }
         _ => Ok(None),
     }
 }
@@ -1999,6 +2014,12 @@ pub(super) fn evaluate_content_matcher(
             SelectorPresence::Absent => {}
         }
     }
+    let given = if reading.given_paths && !fields.iter().any(|(name, _)| *name == "file_path") {
+        given_paths(observation, budget)?
+    } else {
+        Vec::new()
+    };
+    fields.extend(given.iter().map(|paths| ("file_path", paths.as_str())));
     let mut paths = matcher
         .try_matching_fields(&fields, &mut |bytes| budget.charge(bytes))?
         .iter()
@@ -2030,6 +2051,27 @@ pub(super) fn evaluate_content_matcher(
     } else {
         Ok((MatchState::NoMatch, Vec::new()))
     }
+}
+
+/// The files a call without a command is given to read, for the rules
+/// that read them beside the `file_path` field (`SessionReading::given_paths`) and
+/// for what their matches show.
+fn given_paths(
+    observation: &CanonicalObservationV2,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<String>, super::session::ProcessingError> {
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return Ok(Vec::new());
+    };
+    if observation.stage() == ObservationStage::ToolResultReturned {
+        return Ok(Vec::new());
+    }
+    budget.charge(tool_arguments::argument_key_bytes(
+        tool.arguments_or_operands(),
+    ))?;
+    let paths = tool_arguments::tool_read_paths(tool, true);
+    budget.charge(paths.iter().map(String::len).sum())?;
+    Ok(paths)
 }
 
 fn compat_selector(target: &str) -> Result<super::SelectorId, RuleCompileError> {

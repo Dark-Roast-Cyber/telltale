@@ -313,6 +313,34 @@ fn a_large_source_reports_what_one_read_whole_does() {
     assert!(actions > 200, "{actions}");
 }
 
+/// A key file that only the arguments of a file tool name, and one a program opens,
+/// are read and shown the same.
+#[test]
+fn a_large_source_reads_the_paths_a_file_tool_is_given() {
+    let key = "/srv/tls/server-key.pem";
+    let calls = [
+        ("mcp__files__read_file", json!({"path": key})),
+        ("mcp__files__read_many", json!({"paths": ["a.txt", key]})),
+        ("mcp__files__delete_file", json!({"path": key})),
+        ("Bash", json!({"command": format!("base64 {key}")})),
+    ];
+    let lines = (0..40).map(|at| {
+        let (name, input) = &calls[at % calls.len()];
+        let line = json!({"type":"assistant","sessionId":format!("s{}", at % 3),
+            "uuid":format!("u{at}"),"timestamp":format!("2026-12-01T10:00:{at:02}Z"),
+            "message":{"role":"assistant","content":[
+                {"type":"tool_use","id":format!("c{at}"),"name":name,"input":input}]}});
+        format!("{line}\n")
+    });
+    let identity = (ClientId::Claude, "claude.projects");
+    let fixture = fixture(identity, &lines.collect::<String>());
+    for tokenized in [false, true] {
+        assert_eq!(assert_same(&fixture.source, tokenized, "file tools"), 30);
+    }
+    let shown = report(&scan(&fixture.source, true, false, None)).join("\n");
+    assert!(shown.contains("secret.private_key.read") && shown.contains("file_path"));
+}
+
 /// What cannot be read of a large source is reported, and the rest is evaluated.
 #[test]
 fn a_large_source_with_an_unreadable_line_is_partial() {
