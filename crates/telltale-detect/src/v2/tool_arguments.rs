@@ -229,6 +229,9 @@ pub(crate) fn tool_read_paths(tool: &ToolObservation, declared: bool) -> Vec<Str
     if let Some(JsonValue::Array(items)) = object.get("paths") {
         paths.extend(items.iter().filter_map(string).map(str::to_owned));
     }
+    // A search limited to files of one name prints what they hold.
+    let limits = string_arguments(&object, |key| matches!(key, "glob" | "include"));
+    paths.extend(limits.into_iter().filter(|name| !name.contains('*')));
     paths
 }
 
@@ -243,7 +246,7 @@ fn names_no_read(name: &str) -> bool {
     !has(&["read"])
         && has(&[
             "write", "create", "edit", "append", "delete", "remove", "move", "rename", "list",
-            "info", "stat", "exists", "search", "mkdir", "chmod",
+            "info", "stat", "exists", "search", "find", "glob", "mkdir", "chmod",
         ])
 }
 

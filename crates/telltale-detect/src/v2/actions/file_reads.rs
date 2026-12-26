@@ -50,6 +50,19 @@ pub(super) fn runs_script_code(tokens: &[String]) -> bool {
     })
 }
 
+/// The first variable a word names, as `$NAME` or `${NAME}`, with what stands before
+/// and after it.
+pub(super) fn variable(word: &str) -> Option<(&str, &str, &str)> {
+    let (before, rest) = word.split_once('$')?;
+    if let Some(braced) = rest.strip_prefix('{') {
+        let (name, after) = braced.split_once('}')?;
+        return Some((before, name, after));
+    }
+    let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let (name, after) = rest.split_at(end.unwrap_or(rest.len()));
+    Some((before, name, after))
+}
+
 /// The parameters of a stage whose files its program opens.
 pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
     let tokens = joined_script(tokens).unwrap_or(tokens);
@@ -74,7 +87,9 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
         _ => {}
     }
     if matches!(name.as_str(), "grep" | "egrep" | "fgrep" | "rg") {
-        return without_pattern(args);
+        let mut opened = without_pattern(args);
+        opened.retain(|word| !word.starts_with("--exclude"));
+        return opened;
     }
     let mut opened = Vec::new();
     let mut words = words.into_iter().peekable();
@@ -86,7 +101,7 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
         if option == "-x" && matches!(name.as_str(), "zip" | "7z") {
             break;
         }
-        if names_no_input(&name, option) {
+        if names_no_input(&name, option, value.is_some()) {
             if value.is_none() {
                 words.next_if(|next| !next.starts_with('-'));
             }
@@ -122,7 +137,7 @@ fn only_names_files(name: &str) -> bool {
             | "vi" | "vim" | "nvim" | "nano" | "emacs" | "code" | "cursor" | "subl" | "open"
             | "xdg-open"
             // Uses a key, or a name in a repository, without showing the file.
-            | "ssh" | "ssh-add" | "ssh-copy-id" | "git"
+            | "ssh" | "ssh-add" | "ssh-copy-id" | "keychain" | "git"
     )
 }
 
@@ -134,16 +149,23 @@ fn prints_public_key(word: &str) -> bool {
 
 /// Whether what an option of `program` takes is no file it reads for its content:
 /// where it writes, what it leaves out, or the key and settings a client works with.
-fn names_no_input(program: &str, option: &str) -> bool {
+/// A `setting` has its value in the same word, after `=`.
+fn names_no_input(program: &str, option: &str, setting: bool) -> bool {
     let named = option.trim_start_matches('-');
-    if named.len() == option.len() {
-        return program == "dd" && option == "of";
-    }
+    let word = named.len() == option.len();
     let named = named.to_ascii_lowercase();
+    // `NAME=FILE` sets something: where `dd` writes, or a key to work with.
+    if word {
+        return setting && (program == "dd" && option == "of" || named.contains("key"));
+    }
     let holds = |parts: &[&str]| parts.iter().any(|part| named.contains(part));
     match option {
-        "-i" => matches!(program, "scp" | "sftp" | "rsync" | "age" | "rage"),
-        "-o" => true,
+        "-i" => matches!(
+            program,
+            "scp" | "sftp" | "sshfs" | "sshpass" | "autossh" | "age" | "rage"
+        ),
+        "-E" => program == "curl",
+        "-o" | "-K" => true,
         _ => {
             named.starts_with("out")
                 || holds(&["key", "cert", "identity", "env", "exclude"])

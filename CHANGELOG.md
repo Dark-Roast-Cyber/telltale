@@ -122,9 +122,16 @@
   A file tool of an MCP server that is given such a file or a cloud credential file
   as `path` or `paths` now gives a session event too; before, a key or an env file
   read that way gave nothing at all.
-  Hooks in enforce mode now ask before such a read of a private key (score 55), or
-  deny it where the harness cannot ask, as they did for `cat`. See
+  **Visible change for hooks in enforce mode:** a command that opens a private key
+  (score 55) now asks in Claude Code and Copilot CLI and is denied in Codex, OpenCode
+  and Pi, as `cat` of the key was before. This includes a backup that names the key
+  (`tar`, `rsync`, `cp`) and `ssh-keygen -y`. An env file (35) does not ask. See
   [What counts as reading a credential file](docs/detection-model.md#what-counts-as-reading-a-credential-file).
+- Fixed, detection: `secret.private_key.read` knows the default key names `id_ecdsa`
+  and `id_dsa`, without their `.pub` halves. Session events match them as they match
+  `id_rsa`, also where a command only names or uses the key. Action findings, and so
+  hooks, need a command that opens it. A `.p12` file that is read is now an action
+  finding under any name.
 - Fixed, detection: a letter in the value of a curl option no longer hides that the
   download is piped to an interpreter, and a file saved to a Windows path links to its
   run after `cd` to its directory.

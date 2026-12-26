@@ -718,28 +718,62 @@ fn an_encoded_tool_name_is_floored_at_on_unevaluable() {
     );
 }
 
-/// The path of a key file is a read under any name that does not say otherwise, so
-/// its rule stops the call also where an unevaluable one is let through.
+/// The path of a key file is a read under any name that does not say otherwise. So
+/// its rule stops the call under every malformed name too, also where
+/// `on_unevaluable` lets such a name through, and the name is still reported as
+/// malformed and journaled as it came.
 #[test]
 fn a_key_file_is_read_whatever_the_tool_is_called() {
     let path = "/home/synthetic/.ssh/id_ed25519";
-    for (name, input) in [
+    let suffix = "x".repeat(257);
+    for (tool, input) in [
         ("Read", json!({"file_path": path})),
-        ("Read\n", json!({"file_path": path})),
-        (" Read", json!({"file_path": path})),
-        ("Grep\t", json!({"pattern": "BEGIN", "path": path})),
+        ("Grep", json!({"pattern": "BEGIN", "path": path})),
         ("mcp__files__read_file", json!({"path": path})),
     ] {
-        let mut h = Harness::with(|c| c.on_unevaluable = OnError::Allow);
-        let event = Event::ToolRequested(name_call(name, &input));
-        let response = h.runtime.handle(&ctx("PreToolUse"), event);
-        assert_eq!(verdict(&response), Some(Verdict::Deny), "{name:?}");
-        let record = h.records("decision").remove(0);
-        assert_eq!(
-            record["decision"]["rule_ids"],
-            json!(["secret.private_key.read"]),
-            "{name:?}"
-        );
+        let mut names = vec![(tool.to_owned(), false)];
+        for variant in ["\n", "\t", "\r", "\0", suffix.as_str(), " ", "\u{a0}"] {
+            names.push((format!("{tool}{variant}"), true));
+        }
+        names.push((format!(" {tool}"), true));
+        names.push((format!("\u{a0}{tool}\u{a0}"), true));
+        for (name, malformed) in names {
+            for (policy, expect, can_ask) in [
+                ("default/cannot-ask", Verdict::Deny, false),
+                ("default/can-ask", Verdict::Ask, true),
+                ("allow", Verdict::Deny, false),
+            ] {
+                let mut h = Harness::with(|c| {
+                    if policy == "allow" {
+                        c.on_unevaluable = OnError::Allow;
+                    }
+                });
+                let pre = Context {
+                    can_ask,
+                    can_grant: false,
+                    ..ctx("PreToolUse")
+                };
+                let response = h
+                    .runtime
+                    .handle(&pre, Event::ToolRequested(name_call(&name, &input)));
+                let label = format!("{policy}/{:?}", name.chars().take(24).collect::<String>());
+                assert_eq!(verdict(&response), Some(expect), "{label}");
+                let record = h.records("decision").remove(0);
+                assert_eq!(record["decision"]["basis"], "action_score", "{label}");
+                assert_eq!(
+                    record["decision"]["rule_ids"],
+                    json!(["secret.private_key.read"]),
+                    "{label}"
+                );
+                let limits = record["evaluation"]["visibility_limits"].to_string();
+                assert_eq!(limits.contains("tool_name_malformed"), malformed, "{label}");
+                assert_eq!(
+                    record["action"]["tool_name"],
+                    common::telemetry_label(&name),
+                    "{label}"
+                );
+            }
+        }
     }
 }
 

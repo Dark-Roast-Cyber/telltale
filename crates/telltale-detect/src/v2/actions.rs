@@ -806,7 +806,7 @@ pub mod stream;
 const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
 const ENCODED_HOST: &str = r"https?://[A-Za-z0-9-]*[0-9][A-Za-z0-9-]{15,}\.";
 const TO_BASE64: &str = r"(?i)\bToBase64String\s*\(";
-const KEY_FILE: &str = r"(?i)(^|[/\\\s])id_(rsa|ed25519|ecdsa|dsa)($|\s)|(^|[/\\\s])[^\s]*key[^\s]*\.(pem|p12)($|\s)|\*\.(pem|p12)";
+const KEY_FILE: &str = r"(?i)(^|[/\\\s])id_(rsa|ed25519)($|\s)|(^|[/\\\s])[^\s]*key[^\s]*\.(pem|p12)($|\s)|\*\.(pem|p12)";
 const PRIVATE_KEY_BLOCK: &str =
     r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----(?:\s|\\n)+[A-Za-z0-9+/]{16,}";
 const MCP_WORD: &str = r"(?i)\bmcp(?:-scan)?\b";
@@ -1653,6 +1653,7 @@ fn read_view(
             for path in tool_arguments::tool_read_paths(tool, declared) {
                 opened_names.extend(path.split_whitespace().map(str::to_owned));
             }
+            opened_names.extend(opened.iter().cloned());
             out.opened_names = opened_names;
             out.reads_paths |= out.commands.iter().any(|tokens| reads_named_paths(tokens));
             out.put("command", command.clone());
@@ -2609,6 +2610,11 @@ fn native_fields<'a>(
         })? {
             let command = view.text("command");
             selected.push(("command", &command[path.clone()], path.start, None));
+        } else if let Some(path) = opened_by_variable(view, budget, |path, budget| {
+            secret_file_token(path, None, native, budget).map(|token| token.is_some())
+        })? {
+            let command = view.text("command");
+            selected.push(("command", &command[path.clone()], path.start, None));
         }
         return Ok(selected);
     }
@@ -2638,28 +2644,32 @@ fn native_fields<'a>(
             }
             "execution.shell" | "install.package_manager" => None,
             "secret.private_key.read" => {
-                if field == "file_path" && view.reads_paths {
-                    find(&native.key_file, text, budget)?.map(Some)
-                } else if field == "file_path" {
-                    let opened = view.opened_paths.clone();
-                    let hit = find(
-                        &native.key_file,
-                        text.get(opened.clone()).unwrap_or_default(),
-                        budget,
-                    )?;
-                    match hit {
-                        Some(hit) => Some(Some(opened.start + hit.start..opened.start + hit.end)),
-                        None => {
-                            named_token(text, Some(&view.opened_names), budget, |token, budget| {
-                                regex(&native.key_file, token, budget)
-                            })?
-                            .map(Some)
-                        }
+                let key = |path: &str, budget: &mut RetentionBudget| {
+                    // `if=id_rsa`, `--include=id_rsa`.
+                    let value = path.split_once('=').map_or(path, |(_, value)| value);
+                    let file = value.rsplit(['/', '\\']).next().unwrap_or(value);
+                    let file = file.to_ascii_lowercase();
+                    Ok(matches!(file.as_str(), "id_ecdsa" | "id_dsa")
+                        || file.ends_with(".p12")
+                        || regex(&native.key_file, value, budget)?)
+                };
+                if field == "file_path" {
+                    let searched = if view.reads_paths {
+                        0..text.len()
+                    } else {
+                        view.opened_paths.clone()
+                    };
+                    let within = text.get(searched.clone()).unwrap_or_default();
+                    match find(&native.key_file, within, budget)? {
+                        Some(hit) => Some(searched.start + hit.start..searched.start + hit.end),
+                        None => named_token(text, Some(&view.opened_names), budget, key)?,
                     }
+                    .map(Some)
                 } else if field == "command" {
-                    opened_in_code(view, native, budget, |path, budget| {
-                        regex(&native.key_file, path, budget)
-                    })?
+                    match opened_in_code(view, native, budget, key)? {
+                        None => opened_by_variable(view, budget, key)?,
+                        path => path,
+                    }
                     .map(Some)
                 } else if field == "tool_result" {
                     find(&native.private_key_block, text, budget)?.map(Some)
@@ -2754,6 +2764,44 @@ fn opened_in_code(
     for path in file_reads::opened_in_code(&native.opened_in_code, command) {
         if names(&command[path.clone()], budget)? {
             return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the command gives a variable a path that `names` accepts, if a command of
+/// the call opens the file by that variable.
+fn opened_by_variable(
+    view: &ActionView,
+    budget: &mut RetentionBudget,
+    names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+) -> Result<Option<Range<usize>>, ProcessingError> {
+    let mut used = view.opened_names.iter().filter(|name| name.contains('$'));
+    let Some(first) = used.next() else {
+        return Ok(None);
+    };
+    charge_commands(&view.commands, budget)?;
+    let mut given = BTreeMap::new();
+    for word in view.commands.iter().flatten() {
+        if super::http::assignment(word)
+            && let Some((name, value)) = word.split_once('=')
+            && !given.contains_key(name)
+            && names(value, budget)?
+        {
+            given.insert(name, value);
+        }
+    }
+    for opened in std::iter::once(first).chain(used) {
+        if let Some((before, name, after)) = file_reads::variable(opened)
+            && let Some(value) = given.get(name)
+            && names(&format!("{before}{value}{after}"), budget)?
+        {
+            let command = view.text("command");
+            budget.charge(command.len())?;
+            let at = command.find(&format!("{name}=")).unwrap_or(command.len());
+            if let Some(from) = command[at..].find(value) {
+                return Ok(Some(at + from..at + from + value.len()));
+            }
         }
     }
     Ok(None)

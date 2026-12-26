@@ -114,12 +114,19 @@ code such as `python3 -c "open(…)"`. These are no read:
   `sed -i`), or being the target of a copy;
 - naming it: `echo`, `git add`, `--exclude FILE`, a search pattern;
 - handing a client the key or settings it works with (`ssh-add`, `scp -i`, `--key`,
-  `--env-file`). `ssh -i` still counts.
+  `--env-file`). `ssh -i` with `id_rsa` or `id_ed25519` still counts.
+
+A search that is limited to the file by name (`--include=id_rsa`) reads it, and so does
+a command that names it by a variable the same call sets (`K=~/.ssh/id_rsa; cp "$K" x`).
 
 A tool without a command, such as one of an MCP file server, reads the files its `path`
 or `paths` argument names, unless it carries content to write or its name says that it
 lists, moves or changes them. A session event matches the text of a whole command, so it
 also covers commands that only name such a file.
+
+Not covered: a file whose name reaches the program in a list (`tar -T`), a command inside
+an option or piped to a shell as text, code in a here-document, and a copy of the whole
+directory that holds the key.
 
 ## Rule Categories
 

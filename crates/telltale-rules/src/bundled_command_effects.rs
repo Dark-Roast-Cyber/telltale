@@ -950,9 +950,23 @@ fn private_key_read_excludes_public_key_suffix() {
         &[
             "id_rsa",
             "id_ed25519",
+            "id_ecdsa",
+            "cat ~/.ssh/id_ecdsa",
+            "cp '/home/a/.ssh/id_dsa' /tmp/n",
+            "tar cf n.tar id_dsa.bak",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
         ],
-        &["id_rsa.pub", "id_ed25519.pub"],
+        &[
+            "id_rsa.pub",
+            "id_ed25519.pub",
+            "cat ~/.ssh/id_ecdsa.pub",
+            "id_dsa.pub",
+            "id_ecdsa-cert.pub",
+            "id_ecdsa_sk.pub",
+            // The name inside another word is no file.
+            "cargo test is_valid_ecdsa_signature",
+            "valid_dsa",
+        ],
     );
 }
 
