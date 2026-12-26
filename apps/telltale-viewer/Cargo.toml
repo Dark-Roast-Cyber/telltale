@@ -2,7 +2,7 @@
 # crates must never resolve it.
 [workspace]
 resolver = "3"
-members = ["crates/reader"]
+members = ["crates/reader", "crates/viewer"]
 
 [workspace.package]
 version = "0.0.1"

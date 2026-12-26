@@ -1,0 +1,19 @@
+[package]
+name = "telltale-viewer"
+description = "A read-only window onto Telltale's local event log, built with Rune."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+telltale-reader = { path = "../reader" }
+
+[features]
+# Rune's own command line for rendering a scene to a picture: `--snap out.png --scene session`.
+pictures = ["rune/tooling", "rune/png"]
+
+[dev-dependencies]
+rune = { workspace = true, features = ["devtools"] }
