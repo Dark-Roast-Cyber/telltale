@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
 use std::time::Duration;
 
-use crate::cli::{Cancel, Cli, ends_soon, stop};
+use crate::cli::{Cancel, Cli, ends_soon, start, stop};
 use crate::events::inert;
 use crate::jobs::UiSender;
 
@@ -99,7 +99,7 @@ fn watch(
     if linked {
         command.arg("--exit-on-stdin-close").stdin(Stdio::piped());
     }
-    let mut child = match command.spawn() {
+    let mut child = match start(&mut command) {
         Ok(child) => child,
         Err(error) => return MonitorState::Failed(format!("telltale did not start: {error}")),
     };

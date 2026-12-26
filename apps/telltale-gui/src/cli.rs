@@ -5,8 +5,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -153,8 +153,7 @@ impl Cli {
         limit: Option<Duration>,
     ) -> io::Result<Output> {
         let started = Instant::now();
-        let mut child = command
-            .spawn()
+        let mut child = start(&mut command)
             .map_err(|error| io::Error::other(format!("telltale did not start: {error}")))?;
         let overflow = Cancel::default();
         let stdout = drain(child.stdout.take(), overflow.clone());
@@ -222,18 +221,28 @@ fn drain(
 pub fn stop(child: &mut Child) {
     #[cfg(unix)]
     {
-        let asked = Command::new("/bin/kill")
-            .args(["-TERM", &child.id().to_string()])
+        let mut kill = Command::new("/bin/kill");
+        kill.args(["-TERM", &child.id().to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
+            .stderr(Stdio::null());
+        let asked = start(&mut kill)
+            .and_then(|mut kill| kill.wait())
             .is_ok_and(|status| status.success());
         if asked && ends_soon(child) {
             return;
         }
     }
     let _ = child.kill();
+}
+
+/// Starts `command`; every child is started here, one at a time. macOS cannot
+/// create a pipe that is private from the first moment, so a child started just
+/// then would inherit it, and the pipe's reader would wait for that child too.
+pub fn start(command: &mut Command) -> io::Result<Child> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
 }
 
 /// Waits up to two seconds for `child` to end by itself.
@@ -374,7 +383,7 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cancel, Cli, Output};
+    use super::*;
 
     #[test]
     fn a_failure_is_one_line_without_the_prefix() {
@@ -393,6 +402,51 @@ mod tests {
             .run(["$(id)", "a b; c"], &Cancel::default())
             .unwrap();
         assert_eq!(output.stdout, "$(id) a b; c\n");
+    }
+
+    /// A child that inherits another's pipe holds that command up for as long
+    /// as it runs itself.
+    #[cfg(unix)]
+    #[test]
+    fn commands_started_at_once_do_not_wait_for_each_other() {
+        let stop = Cancel::default();
+        let slow = Cli::new("/bin/sleep").stopped_by(stop.clone());
+        let longest = std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..12 {
+                        scope.spawn(|| slow.run(["30"], &Cancel::default()));
+                    }
+                });
+            }
+            let quick = (0..8).map(|_| {
+                scope.spawn(|| {
+                    let echo = Cli::new("/bin/echo");
+                    let took = (0..12).map(|_| {
+                        let started = Instant::now();
+                        let limit = Some(Duration::from_secs(5));
+                        echo.finish(echo.command(["a"]), &Cancel::default(), limit)
+                            .unwrap();
+                        started.elapsed()
+                    });
+                    took.max().unwrap()
+                })
+            });
+            let quick: Vec<_> = quick.collect();
+            // Ends what is held up, so that a failure is told and not waited for.
+            scope.spawn(|| {
+                let started = Instant::now();
+                while !stop.is_cancelled() && started.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(POLL);
+                }
+                stop.cancel();
+            });
+            let took = quick.into_iter().map(|thread| thread.join());
+            let longest = took.map(|took| took.unwrap_or(Duration::MAX)).max();
+            stop.cancel();
+            longest.unwrap()
+        });
+        assert!(longest < Duration::from_secs(8), "{longest:?}");
     }
 
     #[test]
