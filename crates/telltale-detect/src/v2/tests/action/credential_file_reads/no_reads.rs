@@ -230,6 +230,7 @@ fn options_say_which_files_are_no_input() {
             "perl -0777ne 'print' FILE",
             "perl -lane 'print' FILE",
             "zip -x '*.log' -r a.zip FILE",
+            "zip -r a.zip /srv/nginx FILE",
             "tar --append -f a.tar FILE",
             "tar czf a.tgz --exclude-vcs FILE",
             "7z u a.7z FILE",
@@ -249,6 +250,7 @@ fn options_say_which_files_are_no_input() {
         true,
     );
     for command in [
+        "zip -r /tmp/a.zip /etc/nginx server-key.pem",
         "cp -vt /srv/backup server-key.pem",
         "mv -ft /srv/backup server-key.pem",
         "install -m 600 -t /srv server-key.pem",
@@ -258,6 +260,45 @@ fn options_say_which_files_are_no_input() {
     ] {
         assert!(action_reads(command, KEY), "{command}");
     }
+}
+
+/// The value of a long option of a search is neither its pattern nor a file.
+#[test]
+fn a_search_option_with_a_value_moves_neither_pattern_nor_file() {
+    let search = |program: &str, options: &[&str]| {
+        for option in options {
+            let command = format!("{program} {option} id_ecdsa src");
+            assert!(!action_reads(&command, KEY), "{command}");
+            let command = format!("{program} {option} BEGIN ~/.ssh/id_ecdsa");
+            assert!(action_reads(&command, KEY), "{command}");
+        }
+    };
+    search(
+        "rg",
+        &[
+            "--max-depth 3",
+            "--color never",
+            "--sort path",
+            "--max-columns 200",
+            "--threads 4",
+            "--replace x",
+            "--type-not js",
+            "--engine auto",
+            "--sort=path",
+            "--hidden",
+        ],
+    );
+    search(
+        "grep",
+        &[
+            "--max-count 3",
+            "--color",
+            "--color=never",
+            "--binary-files text",
+            "-r",
+        ],
+    );
+    assert!(action_reads("rg id_rsa src", KEY));
 }
 
 /// A copy that stays on this machine is setup work to an env file and a read of a

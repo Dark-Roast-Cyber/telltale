@@ -115,7 +115,8 @@ read, for example:
 - looking at the file from outside (`ls`, `stat`, `test -f`, `chmod`, `sha256sum`, `diff`);
 - writing, making, unpacking, removing or editing it (`> FILE`, `rm`, `ssh-keygen -t`,
   `tar x`, `sed -i`), or being the target of a copy;
-- naming it: `echo`, `git add`, `--exclude FILE`, a search pattern;
+- naming it: `echo`, `git add`, `--exclude FILE`, a search pattern. `grep` and `rg` with
+  `id_rsa` or `id_ed25519` anywhere in the command still count;
 - handing a program the key or settings it works with (`ssh-add`, `scp -i`, `--key`,
   `--env-file`). `ssh -i` with `id_rsa` or `id_ed25519` still counts.
 

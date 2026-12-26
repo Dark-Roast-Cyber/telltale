@@ -513,6 +513,7 @@ fn long_calls_leave_work_for_those_after_them() {
         let options = "-4 ".repeat(size / 6);
         format!("ssh {options}h 'a b;{}'", "a;".repeat(size / 4))
     };
+    let pipes = |size: usize| "cat <<'|' |\n|\n".repeat(size / 14);
     let used = |commands: &[String]| {
         let work = EvaluationWorkBudget::default();
         let calls = commands.iter().enumerate();
@@ -545,6 +546,7 @@ fn long_calls_leave_work_for_those_after_them() {
         ("variable", &variable as &dyn Fn(usize) -> String, 62_000),
         ("launched", &launched, 62_000),
         ("direct", &direct, 62_000),
+        ("pipes", &pipes, 56_000),
     ] {
         let mut size = 2_000;
         while 2 * size <= most {

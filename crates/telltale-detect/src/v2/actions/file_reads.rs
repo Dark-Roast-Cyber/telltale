@@ -161,12 +161,23 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
     opened
 }
 
+/// Long options of `rg` with a value, but for those that name files to search.
+const RG_VALUED: &str = "after-context before-context color colors context context-separator \
+    dfa-size-limit encoding engine field-context-separator field-match-separator file generate \
+    hostname-bin hyperlink-format ignore-file max-columns max-count max-depth max-filesize \
+    maxdepth path-separator pre pre-glob regex-size-limit regexp replace sort sortr threads type \
+    type-add type-clear type-not";
+/// The same of `grep`, whose `--color` takes one only behind `=`.
+const GREP_VALUED: &str = "after-context before-context binary-files context devices directories \
+    exclude exclude-dir exclude-from file group-separator label max-count regexp";
+
 /// The files a search reads: those it is given after its pattern, and those whose name
 /// limits it.
 fn searched(name: &str, words: Vec<&String>) -> Vec<String> {
-    let valued = match name {
-        "rg" => "ABCEMTdefgjmrt",
-        _ => "ABCDdefm",
+    // The options that take a value, which can be the next word.
+    let (valued, long) = match name {
+        "rg" => ("ABCEMTdefgjmrt", RG_VALUED),
+        _ => ("ABCDdefm", GREP_VALUED),
     };
     let mut opened = Vec::new();
     let mut given = Vec::new();
@@ -185,10 +196,7 @@ fn searched(name: &str, words: Vec<&String>) -> Vec<String> {
                 "include" | "glob" | "iglob" => {
                     opened.extend(value.or_else(|| words.next()).cloned())
                 }
-                "regexp" | "file" | "exclude" | "exclude-dir" | "exclude-from" | "type"
-                | "type-not" | "max-count" | "context" | "after-context" | "before-context"
-                    if value.is_none() =>
-                {
+                _ if value.is_none() && long.split_whitespace().any(|long| long == option) => {
                     words.next();
                 }
                 _ => {}
@@ -292,11 +300,14 @@ fn without_outputs(program: &str, words: Vec<&String>) -> Vec<String> {
         };
         // What follows these is left out, up to the next option.
         let left_out = match program {
-            "zip" => option == "--exclude" || (!option.starts_with("--") && option.ends_with('x')),
+            "zip" => {
+                let short = option.starts_with('-') && !option.starts_with("--");
+                option == "--exclude" || (short && option.ends_with('x'))
+            }
             "robocopy" => matches!(&*option.to_ascii_lowercase(), "/xf" | "/xd"),
             _ => false,
         };
-        if left_out && option.starts_with(['-', '/']) {
+        if left_out {
             while words
                 .next_if(|next| !next.starts_with(&option[..1]))
                 .is_some()
