@@ -294,13 +294,15 @@ impl<'a> Told<&'a str> {
 
 /// Whether each record of one session, in its order, is of a call that finished
 /// without an error. A result is of the last call before it with its ID, so a stopped
-/// call whose ID is used again did not finish with the later one. Where two records
-/// ask under one ID, the first is not known to have finished.
+/// call whose ID is used again did not finish with the later one. Where two asked
+/// under one ID before anything returned, neither is known to have finished.
 pub(super) fn finished<K: Ord>(records: impl Iterator<Item = Option<Told<K>>>) -> Vec<bool> {
     /// The last call with an ID.
     struct Last {
         call: usize,
         asked: bool,
+        /// Another call asked under the ID too.
+        shared: bool,
         over: bool,
     }
     let mut last = BTreeMap::<K, Last>::new();
@@ -312,16 +314,18 @@ pub(super) fn finished<K: Ord>(records: impl Iterator<Item = Option<Told<K>>>) -
             Last {
                 call: succeeded.len() - 1,
                 asked: false,
+                shared: false,
                 over: false,
             }
         };
         let last = last.entry(told.id).or_insert_with(|| new(&mut succeeded));
-        if !told.done && (last.over || told.asks && last.asked) {
+        if !told.done && last.over {
             *last = new(&mut succeeded);
         }
+        last.shared |= told.asks && last.asked;
         last.asked |= told.asks;
         last.over |= told.done;
-        succeeded[last.call] |= told.succeeded;
+        succeeded[last.call] |= told.succeeded && !last.shared;
         Some(last.call)
     });
     let calls = calls.collect::<Vec<_>>();

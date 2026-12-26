@@ -222,7 +222,8 @@ pub struct DetailedEvaluationOptions {
     /// The same holds for process chains: a command that matched one before, or
     /// completed a correlation, is reported again unless the same command finished
     /// without an error before it, also as an event of the session. A result is of the
-    /// last call before it with its call ID. Off, a call counts as run.
+    /// last call before it with its call ID, and finishes none where two wait for one.
+    /// Off, a call counts as run.
     pub chains_need_results: bool,
 }
 impl DetailedEvaluationOptions {
