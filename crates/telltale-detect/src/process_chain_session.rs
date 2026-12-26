@@ -4,7 +4,7 @@
 //! or DetectorResult. The canonical adapter supplies the facts required to
 //! suppress repeats and walk compiled correlations, then adapts the decisions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use telltale_rules::process_chain::CompiledProcessChainRules;
@@ -19,6 +19,8 @@ pub(crate) struct ProcessChainSessionConfig {
     pub(crate) suppression_window: Duration,
     pub(crate) max_correlations_per_rule_entity: usize,
     pub(crate) max_correlation_risk_per_entity: u64,
+    /// See [`crate::v2::DetailedEvaluationOptions::chains_need_results`].
+    pub(crate) chains_need_results: bool,
 }
 
 impl Default for ProcessChainSessionConfig {
@@ -27,6 +29,7 @@ impl Default for ProcessChainSessionConfig {
             suppression_window: DEFAULT_SUPPRESSION_WINDOW,
             max_correlations_per_rule_entity: DEFAULT_MAX_CORRELATIONS_PER_RULE_ENTITY,
             max_correlation_risk_per_entity: DEFAULT_MAX_CORRELATION_RISK_PER_ENTITY,
+            chains_need_results: false,
         }
     }
 }
@@ -43,6 +46,20 @@ impl ProcessChainOccurrenceId {
     }
 }
 
+/// A call that may not have run, where a host evaluates calls before they do. Only
+/// one that finished uses up what it matched, and only for the same command: one
+/// that was stopped is tried again, and a user who let one command run said nothing
+/// about the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Attempt {
+    pub(crate) command: CommandDigest,
+    /// It has a result that reports no error.
+    pub(crate) finished: bool,
+}
+
+/// The SHA-256 of the commands of a call.
+pub(crate) type CommandDigest = [u8; 32];
+
 /// The detector-neutral facts needed by repeat/correlation semantics.
 ///
 /// `entity` is already resolved by the caller.  An absent entity or timestamp
@@ -57,6 +74,8 @@ pub(crate) struct ProcessChainSessionCandidate {
     pub(crate) dedupe_key: Arc<str>,
     pub(crate) entity: Option<Arc<str>>,
     pub(crate) occurred_at: Option<OffsetDateTime>,
+    /// Without it the call counts as run.
+    pub(crate) attempt: Option<Attempt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +83,8 @@ pub(crate) struct RepeatSuppression {
     pub(crate) retained: Vec<usize>,
     pub(crate) repeat_counts: BTreeMap<usize, u64>,
     pub(crate) suppressed_count: usize,
+    /// The retained candidates that only an [`Attempt`] keeps from being repeats.
+    pub(crate) repeated: BTreeSet<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +93,8 @@ pub(crate) struct CorrelationDecision {
     pub(crate) candidate_indexes: Vec<usize>,
     pub(crate) effective_score: u64,
     pub(crate) risk_capped: bool,
+    /// Only an [`Attempt`] left the correlation to its last step.
+    pub(crate) repeated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +108,8 @@ struct SuppressionKey {
     rule_id: Arc<str>,
     entity: Arc<str>,
     dedupe_key: Arc<str>,
+    /// The command, of an [`Attempt`].
+    command: Option<CommandDigest>,
 }
 
 /// Apply repeat suppression between atomic occurrences, retain every private
@@ -134,6 +159,9 @@ fn suppress_repeats<E>(
     let mut retained = Vec::with_capacity(candidates.len());
     let mut repeat_counts = BTreeMap::new();
     let mut suppressed_count = 0;
+    // The first of each window, whatever became of its call.
+    let mut firsts = BTreeMap::new();
+    let mut repeated = BTreeSet::new();
 
     for (index, candidate) in candidates.iter().enumerate() {
         charge(
@@ -161,11 +189,21 @@ fn suppress_repeats<E>(
             continue;
         };
 
-        let key = SuppressionKey {
+        let mut key = SuppressionKey {
             rule_id: candidate.rule_id.clone(),
             entity: entity.clone(),
             dedupe_key: candidate.dedupe_key.clone(),
+            command: None,
         };
+        let mut again = false;
+        if let Some(attempt) = candidate.attempt {
+            let first = firsts.get(&key);
+            again = first.is_some_and(|first| timestamp - *first <= window);
+            if !again {
+                firsts.insert(key.clone(), timestamp);
+            }
+            key.command = Some(attempt.command);
+        }
         match anchors.get_mut(&key) {
             Some((anchor_index, anchor_time, count)) if timestamp - *anchor_time <= window => {
                 *count += 1;
@@ -174,7 +212,12 @@ fn suppress_repeats<E>(
                 retained_occurrences.insert(candidate.occurrence_id, false);
             }
             _ => {
-                anchors.insert(key, (index, timestamp, 1));
+                if candidate.attempt.is_none_or(|attempt| attempt.finished) {
+                    anchors.insert(key, (index, timestamp, 1));
+                }
+                if again {
+                    repeated.insert(index);
+                }
                 retained_occurrences.insert(candidate.occurrence_id, true);
                 retained.push(index);
             }
@@ -185,6 +228,7 @@ fn suppress_repeats<E>(
         retained,
         repeat_counts,
         suppressed_count,
+        repeated,
     })
 }
 
@@ -233,19 +277,24 @@ fn correlate_retained<E>(
         for (rule_index, rule) in rules.correlations().iter().enumerate() {
             let sequences =
                 find_sequences(rule, &sequence, max_correlations_per_rule_entity, charge)?;
-            for candidate_indexes in sequences {
+            // Tries of one correlation are measured alike, and take its risk once.
+            let before = entity_risk;
+            for (place, candidate_indexes) in sequences.into_iter().enumerate() {
                 charge(candidate_indexes.len())?;
-                let risk_capped =
-                    entity_risk.saturating_add(rule.score) > max_correlation_risk_per_entity;
+                let last = candidate_indexes.last();
+                let attempt = last.and_then(|last| candidates[*last].attempt);
+                let risk = attempt.map_or(entity_risk, |_| before);
+                let risk_capped = risk.saturating_add(rule.score) > max_correlation_risk_per_entity;
                 let effective_score = if risk_capped { 0 } else { rule.score };
-                if !risk_capped {
-                    entity_risk = entity_risk.saturating_add(rule.score);
+                if !risk_capped && attempt.is_none_or(|attempt| attempt.finished) {
+                    entity_risk = risk.saturating_add(rule.score);
                 }
                 decisions.push(CorrelationDecision {
                     rule_index,
                     candidate_indexes,
                     effective_score,
                     risk_capped,
+                    repeated: attempt.is_some() && place >= max_correlations_per_rule_entity,
                 });
             }
         }
@@ -261,6 +310,7 @@ struct Sequence<'a> {
     kinds: Vec<&'a ProcessChainSessionCandidate>,
     /// The kind at each position.
     kind: Vec<usize>,
+    attempts: Vec<Option<Attempt>>,
 }
 
 impl<'a> Sequence<'a> {
@@ -275,6 +325,7 @@ impl<'a> Sequence<'a> {
             times: Vec::with_capacity(indexes.len()),
             kinds: Vec::new(),
             kind: Vec::with_capacity(indexes.len()),
+            attempts: Vec::with_capacity(indexes.len()),
         };
         for index in indexes {
             let candidate = &candidates[*index];
@@ -284,6 +335,7 @@ impl<'a> Sequence<'a> {
                 sequence.kinds.push(candidate);
                 sequence.kinds.len() - 1
             }));
+            sequence.attempts.push(candidate.attempt);
             // Only timed candidates are grouped by entity.
             sequence
                 .times
@@ -303,6 +355,7 @@ fn names_len(candidate: &ProcessChainSessionCandidate) -> usize {
 
 /// The first `limit` sequences, one per start: from each candidate on, every step
 /// takes the first match after the one before it, within the window of the start.
+/// Every [`Attempt`] ends one, unless the same command ended one before and finished.
 fn find_sequences<E>(
     rule: &telltale_rules::process_chain::CompiledCorrelationRule,
     sequence: &Sequence<'_>,
@@ -331,27 +384,55 @@ fn find_sequences<E>(
         );
     }
     let mut sequences = Vec::new();
+    // Up to where attempts ended a sequence, and what those that finished ran.
+    let mut reached = 0;
+    let mut finished = BTreeSet::new();
+    let mut ended = 0;
     for start in 0..sequence.indexes.len() {
-        if sequences.len() >= limit {
+        if ended >= limit {
             break;
         }
         let mut next = start;
         let mut matched = Vec::with_capacity(steps.len());
-        for positions in &steps {
+        for (step, positions) in steps.iter().enumerate() {
             charge(1)?;
+            let last = step + 1 == steps.len();
+            if last {
+                next = next.max(reached);
+            }
             let after = positions.partition_point(|position| *position < next);
-            let Some(position) = positions.get(after) else {
+            if after == positions.len() {
                 // No later start finds one either.
                 return Ok(sequences);
-            };
-            if sequence.times[*position] - sequence.times[start] > window {
+            }
+            for position in &positions[after..] {
+                if sequence.times[*position] - sequence.times[start] > window {
+                    break;
+                }
+                let attempt = sequence.attempts[*position].filter(|_| last);
+                if let Some(attempt) = attempt {
+                    charge(matched.len())?;
+                    reached = position + 1;
+                    if !finished.contains(&attempt.command) {
+                        let steps = matched.iter().copied();
+                        sequences.push(steps.chain([sequence.indexes[*position]]).collect());
+                    }
+                    if attempt.finished {
+                        finished.insert(attempt.command);
+                    }
+                    continue;
+                }
+                matched.push(sequence.indexes[*position]);
+                next = position + 1;
                 break;
             }
-            matched.push(sequence.indexes[*position]);
-            next = position + 1;
+            if matched.len() <= step {
+                break;
+            }
         }
         if matched.len() == steps.len() {
             sequences.push(matched);
+            ended += 1;
         }
     }
     Ok(sequences)

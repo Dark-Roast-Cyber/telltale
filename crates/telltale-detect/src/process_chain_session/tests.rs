@@ -20,6 +20,7 @@ fn candidate(
         occurred_at: occurred_at.map(|value| {
             OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).unwrap()
         }),
+        attempt: None,
     }
 }
 

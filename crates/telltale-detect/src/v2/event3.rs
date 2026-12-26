@@ -609,17 +609,17 @@ fn source_level(
     retention::fit(&groups, budget.kept_matches())
 }
 
-/// All-or-nothing projection. Optional metadata is caller-attested compatibility
-/// context, not inferred from client labels or arbitrary tool arguments.
-/// Source process name for a process-chain detection whose parent the
-/// command line does not show.
 /// Matcher variants, and their text, that an event shows beside its first match
 /// once a source shows less.
 pub(crate) const MAX_SHOWN_VARIANTS: usize = 64;
 const MAX_SHOWN_VARIANT_BYTES: usize = 16 * 1024;
 
+/// Source process name for a process-chain detection whose parent the
+/// command line does not show.
 const UNKNOWN_SOURCE_PROCESS: &str = "unknown";
 
+/// All-or-nothing projection. Optional metadata is caller-attested compatibility
+/// context, not inferred from client labels or arbitrary tool arguments.
 pub fn project_event3(
     evaluation: &CanonicalSourceEvaluation,
     context: &Event3CompatibilityContext<'_>,

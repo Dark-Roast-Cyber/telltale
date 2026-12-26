@@ -92,6 +92,7 @@ fn tool_derived_matcher_inputs_use_only_canonical_session_scope() {
         &ProcessChainContext::default(),
         0,
         None,
+        false,
         &mut budget,
     )
     .unwrap();

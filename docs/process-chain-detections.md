@@ -239,6 +239,11 @@ Across observations, the session kernel collapses the same rule against the same
 entity and matcher dedupe key inside the suppression window (1 hour by default).
 The retained occurrence projects a `repeat_count` evidence entry.
 
+A host that evaluates calls before they run, as hooks do, sets
+`DetailedEvaluationOptions::chains_need_results`. An occurrence is then a repeat only
+of the same command, and only once a call with it finished without an error. The same
+goes for the call that completes a correlation. Scans do not set the option.
+
 Scanner state separately suppresses replay of an already emitted occurrence.
 For canonical correlations, this identity includes the supporting observation
 and process-step evidence, not the supporting Event 3 IDs in

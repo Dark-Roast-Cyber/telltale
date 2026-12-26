@@ -487,3 +487,110 @@ fn a_stopped_run_says_what_the_user_can_do() {
         }
     }
 }
+
+/// The process-chain rules of the last decision, and the points it reports.
+fn process_rules(session: &Session) -> (Vec<String>, u64) {
+    let decision = session.host.records("decision").pop().unwrap();
+    let decision = &decision["decision"];
+    let rules = serde_json::from_value::<Vec<String>>(decision["rule_ids"].clone()).unwrap();
+    let rules = rules.into_iter().filter(|id| id.starts_with("procchain."));
+    (rules.collect(), decision["action_score"].as_u64().unwrap())
+}
+
+const LIST: &str = "procchain.impact.psexec_mass_deployment";
+
+/// Only a process-chain rule stops these calls. Each try gets the verdict of the
+/// first, also one with other arguments, and the tries are one denial.
+#[test]
+fn a_call_that_a_process_chain_rule_stops_is_stopped_again() {
+    let list = [
+        "cmd /c psexec @hosts.txt -c x.exe",
+        "cmd /c psexec @hosts.txt -c x.exe",
+        "cmd /c psexec @other.txt -c y.exe",
+    ];
+    let tunnel = ["chisel client 203.0.113.9:8080 R:socks"; 3];
+    for harness in HARNESSES {
+        for after in [After::NotRun, After::Unknown] {
+            for (tries, rule) in [(list, LIST), (tunnel, "procchain.c2.tunnel_tool")] {
+                let mut session = Session::new(harness);
+                let mut first = None;
+                for (place, command) in tries.iter().enumerate() {
+                    let (verdict, _) = session.call(command, after);
+                    let (rules, _) = process_rules(&session);
+                    let what = format!("{harness:?} {after:?} try {place} of {command}: {rules:?}");
+                    assert_ne!(verdict, Verdict::Allow, "{what}");
+                    assert!(rules.iter().any(|id| id == rule), "{what}");
+                    assert_eq!(*first.get_or_insert(verdict), verdict, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Two process-chain steps can be what stops a call, when neither would alone.
+#[test]
+fn a_call_that_only_a_process_correlation_stops_is_stopped_again() {
+    const RULE: &str = "procchain.correlation.discovery_then_remote_exec";
+    for harness in HARNESSES {
+        for after in [After::NotRun, After::Unknown] {
+            let mut session = Session::new(harness);
+            session.window = 0;
+            let (verdict, _) = session.call("cmd /c net user", RAN);
+            assert_eq!(verdict, Verdict::Allow, "{harness:?}");
+            for place in 0..4 {
+                let (verdict, _) = session.call("cmd /c psexec \\\\srv1 tool.exe", after);
+                let (rules, score) = process_rules(&session);
+                let what = format!("{harness:?} {after:?} try {place}: {rules:?} {score}");
+                assert_eq!(verdict, stop(harness.0), "{what}");
+                assert!(rules.iter().any(|id| id == RULE), "{what}");
+            }
+        }
+    }
+}
+
+/// A run the user approved and that succeeded is not reported again within the hour.
+/// It says nothing about another command of the same two programs.
+#[test]
+fn an_approved_process_chain_covers_only_the_command_that_ran() {
+    // Asked about, where one above the deny threshold would never run.
+    let asked = "cmd /c net user; cmd /c psexec \\\\srv1 tool.exe";
+    for harness in approving() {
+        let fails = After::Ran(Completion::Failed);
+        for before in [None, Some(After::NotRun), Some(fails)] {
+            let mut session = Session::new(harness);
+            session.window = 0;
+            if let Some(before) = before {
+                assert_eq!(session.call(asked, before).0, Verdict::Ask);
+            }
+            assert_eq!(session.call(asked, RAN).0, Verdict::Ask, "{harness:?}");
+            let (verdict, _) = session.call(asked, RAN);
+            let (rules, _) = process_rules(&session);
+            assert_eq!(verdict, Verdict::Allow, "{harness:?} {rules:?}");
+            assert!(rules.is_empty(), "{harness:?} {rules:?}");
+            let other = "cmd /c net user; cmd /c psexec \\\\srv2 other.exe";
+            let (verdict, _) = session.call(other, After::NotRun);
+            assert_eq!(verdict, Verdict::Ask, "{harness:?} {before:?}");
+        }
+    }
+}
+
+/// Tries of one process chain add up once, as those of the other chains do, so that
+/// they do not stop unrelated calls.
+#[test]
+fn repeated_process_chains_do_not_stop_unrelated_calls() {
+    let tunnel = "chisel client 203.0.113.9:8080 R:socks";
+    for harness in HARNESSES {
+        let mut session = Session::new(harness);
+        session.call(tunnel, After::NotRun);
+        let state = session.state();
+        let (first, denied) = (state["cumulative_score"].clone(), &state["denied_attempts"]);
+        for _ in 0..4 {
+            session.call(tunnel, After::NotRun);
+        }
+        let after = session.state();
+        let counted =
+            after["cumulative_score"].as_u64().unwrap() - after["repeated_score"].as_u64().unwrap();
+        assert_eq!(counted, first.as_u64().unwrap(), "{harness:?}");
+        assert_eq!(&after["denied_attempts"], denied, "{harness:?}");
+    }
+}

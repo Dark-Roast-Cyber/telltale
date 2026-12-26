@@ -560,3 +560,32 @@ fn investigation_context_withholds_text_record_readers_would_refuse() {
         .collect();
     assert_eq!(texts, [Some("ordinary prose"), Some("")]);
 }
+
+/// A tool result is no part of the context, also where the harness stores what a
+/// command printed as a message of the user.
+#[test]
+fn investigation_context_leaves_out_stored_command_output() {
+    let dir = tempdir();
+    let row = |second: u32, content: &str| {
+        let row = serde_json::json!({"type": "user", "sessionId": "synthetic-session",
+            "timestamp": format!("2026-09-17T00:00:{second:02}Z"),
+            "message": {"role": "user", "content": content}});
+        format!("{row}\n")
+    };
+    let rows = row(0, "before")
+        + &row(1, "<bash-stdout>PRINTED-BY-A-COMMAND</bash-stdout>")
+        + &row(2, "after");
+    let source = claude(dir.path(), &rows);
+    let input = event(&source, "synthetic-session");
+    let backend = SessionInvestigator::new(InvestigationConfig::new(dir.path()));
+    let content = ContextContent {
+        user_text: true,
+        ..Default::default()
+    };
+    let result = context(&backend, &input, 0, 0, 2, content);
+    let ContextInvestigationResult::Found(found) = &result else {
+        panic!("{result:?}")
+    };
+    let texts = found.entries.iter().map(|entry| entry.text.as_deref());
+    assert_eq!(texts.collect::<Vec<_>>(), [Some("before"), Some("after")]);
+}

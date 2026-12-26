@@ -337,6 +337,8 @@ second detector or an Event 3 conversion loop.
   result, or one that reports an error, leaves the step for a later call, so a
   stopped call that is tried again completes the chain again. A chain with
   `within_calls` leaves its first step for every call within that distance.
+  Process chains follow the same rule: a repeat within the suppression window, or of
+  a correlation, is reported unless the same command finished without an error before.
   `ActionFinding::repeated_chain_points` is then the part of a score that a host
   leaves out of a session's total, so that repeats count once. The option changes action
   findings only. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
@@ -971,6 +973,24 @@ Three scores exist and must stay distinct: native finding risk
   ambiguous; a later duplicate can withdraw a previously present identity.
   Continuation or coordinate rewrite preserves it only when the preimage and
   source time are preserved. Never invent a substitute.
+- An action of the process-chain pack never has a replay identity. Its delivery key
+  is always the source-bound one, so a copy of it in another source is not recognized.
+- `v1` names how the identity is computed, not how a command is read. It covers the
+  command as the native action profile reads it, so a new profile can give some calls
+  another replay identity without a new version, as profile 6 did for calls with a
+  comment or a here-document. The profile notes below say when that is so. A
+  `delivery_key` also holds `semantic_identity`, which every new profile changes, so
+  this matters only to a host that compares replay identities itself.
+- Only what was read is compared. An action keeps its replay identity where part of
+  the source was left out: older sessions past the limit, observations passed over, the
+  unread end of a file, or rows outside a store window. A candidate there with the same
+  identity has the same source time, call ID and input, so it is almost always a copy of
+  the same call, which this ID is meant to recognize. Such a source often stays partial,
+  and withdrawing the IDs would give every action of it a new `delivery_key` and deliver
+  it again. The cost: two calls without a call ID, alike to the same source time, can
+  count as one when they are never read together. A scan that was stopped, or that ran
+  out of work before it read the actions of all observations, reports no replay
+  identities, because the next complete scan gives them.
 - Always keep the coordinate fallback, bound to exact source identity:
   identical canonical coordinates do not distinguish stores. No universal
   identity across lossy sources is promised.
@@ -1035,7 +1055,8 @@ Three scores exist and must stay distinct: native finding risk
 - Identity grammar: `semantic:v1:sha256:` or `replay:v1:sha256:` followed by 64
   lowercase hex characters. Unknown future versions are contract evolution, not
   permission to invent a substitute. Golden values are pinned by tests and change
-  only with a version bump.
+  only with a version bump or, for a replay identity, where a new native profile
+  reads a command differently.
 
 ### Replacing rule content
 
@@ -1203,7 +1224,9 @@ never reopens a source.
 - `before` and `after` are each at most 32 neighbors.
 - Only enabled user/assistant messages and non-result tool observations at
   proposed, requested, started, or completed stages contribute. The anchor, tool
-  results, imported observations, and unknown bodies are excluded.
+  results, imported observations, and unknown bodies are excluded. The output of a
+  command that Claude Code or Codex stores as a user message is a tool result here
+  too, by the same rule as in [session records](#session-records).
 - Each entry has `offset()`, typed `kind()` (`ActionContextKind`), observed
   `stage()`, optional `occurred_at()` and `tool_name()`, and `redacted_text()`.
   Text is [record text](privacy-model.md#action-and-hooks-record-text), and a
@@ -1755,7 +1778,8 @@ Event 3 object                                -- session events, unchanged
   `replay_identity` when present, otherwise with `source_path_hash`,
   `coordinate` and the canonical finding IDs: equal coordinates distinguish
   neither stores nor the several process-chain actions one tool call can
-  carry. A rules change gives new keys. Never derive a key from Event 3 IDs.
+  carry. Process-chain actions never have a `replay_identity`. A rules change
+  gives new keys. Never derive a key from Event 3 IDs.
 - Delivery aliases: `record.delivery_aliases()` starts with `delivery_key()`
   and, when `replay_identity` is present, adds the source-bound key the action
   has without one. Replay identity can come and go between scans of one store:
@@ -2110,7 +2134,8 @@ separate from same-pass context; `investigate` stays content-free, and neither
   clocks are excluded. It is not authentication or an immutable-history claim,
   and unchecked strings cannot build one.
 - Content switches default to false. Only user/assistant messages, non-result tool
-  observations, and structural entries are kept; tool results, system/developer/
+  observations, and structural entries are kept; tool results (also command output
+  stored as a user message), system/developer/
   tool messages, raw objects, paths, observation IDs, and evidence are excluded.
   Text comes from message content and text parts or canonical tool arguments
   (adapter-searchable arguments as fallback) and is

@@ -239,7 +239,7 @@ impl Fact {
 
     pub(super) fn call(&self) -> Call<NameDigest> {
         match (self.has(Self::TOOL), self.has(Self::CALLED)) {
-            (true, true) => Call::Known(self.call),
+            (true, true) => Call::Known(self.call, self.has(Self::DONE)),
             (true, false) if self.has(Self::RESULT) => Call::Result,
             (true, false) => Call::Tool,
             _ => Call::Other,

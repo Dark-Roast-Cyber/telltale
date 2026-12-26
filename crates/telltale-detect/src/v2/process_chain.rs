@@ -26,8 +26,8 @@ use super::{
     EvaluationStatus, FindingKind, FindingMetadata, Severity,
 };
 use crate::process_chain_session::{
-    CorrelationDecision, ProcessChainOccurrenceId, ProcessChainSessionCandidate,
-    ProcessChainSessionConfig, try_evaluate_process_chain_session,
+    Attempt, CommandDigest, CorrelationDecision, ProcessChainOccurrenceId,
+    ProcessChainSessionCandidate, ProcessChainSessionConfig, try_evaluate_process_chain_session,
 };
 
 const ELIGIBLE_TOOL_STAGES: [ObservationStage; 4] = [
@@ -45,8 +45,15 @@ pub(crate) fn evaluate_tool_process_chains(
     context: &ProcessChainContext,
 ) -> Result<Vec<DetectorResult>, DetectionError> {
     let mut budget = RetentionBudget::new();
-    let matches =
-        evaluate_tool_process_chain_matches(rules, observation, context, 0, None, &mut budget)?;
+    let matches = evaluate_tool_process_chain_matches(
+        rules,
+        observation,
+        context,
+        0,
+        None,
+        false,
+        &mut budget,
+    )?;
     Ok(normalize_atomic_results(
         matches.iter().filter_map(|(_, shown)| shown.as_deref()),
     ))
@@ -65,6 +72,8 @@ pub(crate) struct WorkingMatch {
     command: usize,
     /// Equal matches of the observation after it that are only counted.
     more: usize,
+    /// Whether its call has a result that reports no error, where that counts.
+    finished: bool,
 }
 
 /// What the matches of a command that a session repeats have in common.
@@ -77,9 +86,16 @@ struct MatchKind {
     entity: Option<Arc<str>>,
     severity: Severity,
     score: u64,
+    /// The commands of its call, where only a finished call uses a match up.
+    call: Option<CommandDigest>,
 }
 
 impl WorkingMatch {
+    /// Notes that its call has a result that reports no error.
+    pub(crate) fn finish(&mut self) {
+        self.finished = true;
+    }
+
     /// The place of its observation, and its own among the observation's.
     pub(crate) fn places(&self) -> (usize, usize) {
         (self.observation, self.place)
@@ -111,6 +127,19 @@ impl ShownMatch {
     }
 }
 
+/// How a scan with these options reads the chains of a session.
+pub(crate) fn session_config(
+    config: &crate::process_chain::ProcessChainConfig,
+    detailed: Option<&super::DetailedEvaluationOptions>,
+) -> ProcessChainSessionConfig {
+    ProcessChainSessionConfig {
+        suppression_window: config.suppression_window,
+        max_correlations_per_rule_entity: config.max_correlations_per_rule_entity,
+        max_correlation_risk_per_entity: config.max_correlation_risk_per_entity,
+        chains_need_results: detailed.is_some_and(|options| options.chains_need_results),
+    }
+}
+
 /// Commands in a row with equal matches that session semantics can tell apart: a
 /// sequence takes at most one step from each, from as many starts as it may
 /// report.
@@ -131,6 +160,7 @@ fn evaluate_tool_process_chain_matches(
     context: &ProcessChainContext,
     observation_index: usize,
     wanted: Option<&BTreeSet<usize>>,
+    needs_results: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ChainMatch>, DetectionError> {
     let mut matches = Vec::new();
@@ -147,6 +177,14 @@ fn evaluate_tool_process_chain_matches(
             .charge(command.len().saturating_mul(64))
             .map_err(|_| DetectionError::InvalidBounds)?;
     }
+    let call = needs_results.then(|| {
+        let mut digest = sha2::Sha256::new();
+        for command in command_candidates(observation) {
+            digest.update((command.len() as u64).to_le_bytes());
+            digest.update(command.as_bytes());
+        }
+        digest.finalize().into()
+    });
     let mut place = 0;
     let inputs = command_derived_process_matcher_inputs(observation);
     for (command, process_input) in inputs.into_iter().enumerate() {
@@ -172,12 +210,14 @@ fn evaluate_tool_process_chain_matches(
                     entity: result.session_id().map(Arc::from),
                     severity: result.severity(),
                     score: u64::from(result.risk_points().unwrap_or(0)),
+                    call,
                 }),
                 occurred_at: occurred_at(observation),
                 observation: observation_index,
                 place: at,
                 command,
                 more: 0,
+                finished: false,
             };
             let shown = if wanted.is_none() && budget.chains_limited() {
                 None
@@ -217,6 +257,7 @@ pub(crate) fn shown_matches(
         context,
         observation_index,
         Some(wanted),
+        false,
         budget,
     )
     .map_err(processing_error)?;
@@ -275,6 +316,7 @@ pub(crate) struct MatchReader<'r> {
     rules: &'r CompiledProcessChainRules,
     context: &'r ProcessChainContext,
     copies: usize,
+    needs_results: bool,
     kinds: Kinds,
 }
 
@@ -288,6 +330,7 @@ impl<'r> MatchReader<'r> {
             rules,
             context,
             copies: copies_read(rules, config),
+            needs_results: config.chains_need_results,
             kinds: Kinds::default(),
         }
     }
@@ -313,6 +356,7 @@ impl<'r> MatchReader<'r> {
                     self.context,
                     index,
                     None,
+                    self.needs_results,
                     budget,
                 )
                 .map_err(processing_error)
@@ -364,6 +408,8 @@ struct ChainResult {
     source: ResultSource,
     /// The lowest level a source that shows less shows it at.
     level: Level,
+    /// See [`super::ActionFinding::repeated_chain_points`].
+    repeated: bool,
 }
 
 #[derive(Clone)]
@@ -419,6 +465,10 @@ impl SessionChains {
                     dedupe_key: Arc::clone(&kind.dedupe_key),
                     entity: kind.entity.clone(),
                     occurred_at: matched.occurred_at,
+                    attempt: kind.call.map(|command| Attempt {
+                        command,
+                        finished: matched.finished,
+                    }),
                 })
             })
             .collect::<Result<Vec<_>, ProcessingError>>()?;
@@ -440,6 +490,7 @@ impl SessionChains {
                 _ => results.push(ChainResult {
                     source: ResultSource::Atomic(vec![index]),
                     level: Level::LOWEST,
+                    repeated: semantics.suppression.repeated.contains(&index),
                 }),
             }
         }
@@ -458,6 +509,7 @@ impl SessionChains {
                 results.push(ChainResult {
                     source: ResultSource::Correlation(index),
                     level: Level::LOWEST,
+                    repeated: decision.repeated,
                 });
             }
         }
@@ -533,15 +585,15 @@ impl SessionChains {
             projection.omitted_variants = left_out;
             projection.repeat_count = self.repeat_counts.get(&matches[0]).copied();
             atomic.push(first);
-            levels.insert(key.clone(), result.level);
+            levels.insert(key.clone(), (result.level, result.repeated));
             output.projection.insert(key, projection);
         }
         output.results = normalize_atomic_results(atomic);
-        output.levels = output
+        (output.levels, output.repeated) = output
             .results
             .iter()
             .map(|result| levels[&process_result_key(result)])
-            .collect();
+            .unzip();
         for result in self.results.iter().filter(kept) {
             let ResultSource::Correlation(index) = &result.source else {
                 continue;
@@ -580,6 +632,7 @@ impl SessionChains {
             );
             output.results.push(correlation);
             output.levels.push(result.level);
+            output.repeated.push(result.repeated);
         }
         Ok(output)
     }
@@ -670,7 +723,15 @@ fn rank(
 struct ShownChains {
     results: Vec<DetectorResult>,
     levels: Vec<Level>,
+    repeated: Vec<bool>,
     projection: BTreeMap<ProcessResultKey, ProcessProjection>,
+}
+
+/// The results actions are reported from, and which of them are repeats.
+#[derive(Clone, Copy)]
+pub(crate) struct ReportedChains<'c> {
+    pub(crate) results: &'c [DetectorResult],
+    pub(crate) repeated: &'c [bool],
 }
 
 /// Gives what is reported of the wanted matches of an observation; see
@@ -731,8 +792,12 @@ impl ProcessChainSessionEvaluation {
     pub(crate) fn unevaluated(&self) -> &[usize] {
         &self.unevaluated
     }
-    pub(crate) fn detailed_results(&self) -> &[DetectorResult] {
-        &self.detailed.as_ref().unwrap_or(&self.shown).results
+    pub(crate) fn detailed_results(&self) -> ReportedChains<'_> {
+        let shown = self.detailed.as_ref().unwrap_or(&self.shown);
+        ReportedChains {
+            results: &shown.results,
+            repeated: &shown.repeated,
+        }
     }
 
     #[cfg(test)]
@@ -854,6 +919,16 @@ pub(crate) fn evaluate_tool_process_chain_views(
         match reader.read(observation, observation_index, budget)? {
             Some(found) => matches.extend(found),
             None => output.unevaluated.push(observation_index),
+        }
+    }
+    if config.chains_need_results {
+        let finished = super::actions::succeeded_calls(observations, budget)
+            .map_err(|_| DetectionError::InvalidBounds)?;
+        for (matched, _) in &mut matches {
+            let call = observations[matched.observation].correlation().call_id();
+            if call.is_some_and(|call| finished.contains(call.value())) {
+                matched.finish();
+            }
         }
     }
     let imported = |matched: &WorkingMatch| {

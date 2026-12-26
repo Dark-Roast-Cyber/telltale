@@ -3,6 +3,7 @@ use super::super::report_processes;
 use super::*;
 use crate::v2::SelectorId;
 use crate::v2::modifier_link::Calls;
+use crate::v2::process_chain::ReportedChains;
 use crate::v2::related::batches;
 use crate::v2::rule_v1::{Material, ReadSession, RuleV1MatchEvidence, evidence_from};
 use crate::v2::session::{ProcessRules, SourceSession};
@@ -82,14 +83,17 @@ impl<'s, 'a> View<'s, 'a> {
 
     pub(super) fn report_processes(
         &self,
-        results: &[crate::v2::DetectorResult],
+        chains: ReportedChains<'_>,
         options: &DetailedEvaluationOptions,
         budget: &mut RetentionBudget,
     ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
-        if results.is_empty() {
+        if chains.results.is_empty() {
             return Ok((Vec::new(), 0));
         }
-        let ids = results.iter().flat_map(|result| result.observation_ids());
+        let ids = chains
+            .results
+            .iter()
+            .flat_map(|result| result.observation_ids());
         let ids = ids
             .map(|id| digest_of(id))
             .collect::<Result<HashSet<_>, _>>()?;
@@ -99,7 +103,7 @@ impl<'s, 'a> View<'s, 'a> {
             .collect::<HashMap<_, _>>();
         let place = |id: &str| places.get(&digest_of(id).ok()?).copied();
         let mut session = self;
-        report_processes(results, &place, &mut session, options, budget)
+        report_processes(chains, &place, &mut session, options, budget)
     }
 }
 
@@ -213,11 +217,11 @@ impl SourceSession for View<'_, '_> {
 
     fn process_findings(
         &self,
-        results: &[crate::v2::DetectorResult],
+        chains: ReportedChains<'_>,
         options: &DetailedEvaluationOptions,
         budget: &mut RetentionBudget,
     ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
-        self.report_processes(results, options, budget)
+        self.report_processes(chains, options, budget)
     }
 }
 

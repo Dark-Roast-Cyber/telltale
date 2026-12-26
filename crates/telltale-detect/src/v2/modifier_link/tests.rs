@@ -370,6 +370,48 @@ fn results_and_messages_add_no_distance() {
     );
 }
 
+/// Some models number their calls from the start in every turn. Such a call is one of
+/// its own, neither at the place of the earlier one nor without a distance to it.
+#[test]
+fn a_call_id_used_again_is_a_new_call() {
+    let turn = |id: &str, command: &str, at: usize| {
+        [
+            call(&format!("call-{at}"), command, None, Some(id)),
+            result(&format!("result-{at}"), Some(id)),
+            // A second report of the same result is of the same call.
+            result(&format!("again-{at}"), Some(id)),
+        ]
+    };
+    let session = |turns: &[(&str, &str)]| {
+        let turns = turns.iter().enumerate();
+        turns
+            .flat_map(|(at, (id, command))| turn(id, command, at))
+            .collect::<Vec<_>>()
+    };
+    let ls = ("other", "ls");
+    let apart = session(&[("c", "echo alpha"), ls, ls, ls, ("c", "echo beta")]);
+    assert_eq!(session_chains(&apart), set(&["chain.legacy"]));
+    assert_eq!(action_chains(&apart), [Vec::<String>::new(), Vec::new()]);
+    // At the place of the first call the second step came before the first one.
+    let linked = set(&[
+        "chain.legacy",
+        "chain.ordered",
+        "chain.timed",
+        "chain.unordered",
+    ]);
+    let near = session(&[("c", "ls"), ls, ("d", "echo alpha"), ("c", "echo beta")]);
+    assert_eq!(session_chains(&near), linked);
+    let next = session(&[("c", "echo alpha"), ("c", "echo beta")]);
+    assert_eq!(session_chains(&next), linked);
+    // Calls that have not returned share their place, as parallel ones do.
+    let open = [
+        call("one", "echo alpha", None, Some("c")),
+        call("two", "echo beta", None, Some("c")),
+        result("end", Some("c")),
+    ];
+    assert_eq!(session_chains(&open), linked);
+}
+
 #[test]
 fn action_findings_complete_a_link_once_per_start() {
     let findings = action_chains(&calls(&["echo alpha", "echo beta", "echo beta"]));

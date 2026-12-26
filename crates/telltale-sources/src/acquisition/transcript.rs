@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::{
-    CanonicalObservationV2, ContentPartKind, JsonValue, MessageObservation, MessageRole,
-    ObservationBody,
+    CanonicalObservationV2, ContentPart, ContentPartKind, JsonValue, MessageObservation,
+    MessageRole, ObservationBody,
 };
 use telltale_schema::source::Source;
 
@@ -222,8 +222,8 @@ pub fn message_text(message: &MessageObservation) -> String {
 
 /// Whether a projected user message holds harness output in one of
 /// `elements` (tag names a harness wraps stored output in) rather than only a
-/// prompt. `text` is the message text a transcript shows (text parts joined
-/// by newlines). The rule is applied to it and to the text parts joined with
+/// prompt. The rule is applied to the message text a transcript shows (text parts
+/// joined by newlines) and to the text parts joined with
 /// nothing between them, so a tag split across parts still counts. Without
 /// case, the text is output when a line opens (after leading whitespace,
 /// marks and punctuation: anything before its first letter, digit or `<`)
@@ -236,15 +236,12 @@ pub fn message_text(message: &MessageObservation) -> String {
 /// tag name broken by other characters, an unclosed tag after words on its
 /// line) is a user message, redacted like any other. Which elements a harness
 /// writes is its source module's knowledge.
-pub(crate) fn user_message_holds_element(
-    observation: &CanonicalObservationV2,
-    text: &str,
-    elements: &[&str],
-) -> bool {
-    let ObservationBody::Message(message) = observation.body() else {
-        return false;
-    };
-    if message.role() != Some(MessageRole::User) {
+pub(crate) fn user_message_holds_element(message: &MessageObservation, elements: &[&str]) -> bool {
+    let mut texts = message.content().into_iter();
+    let parts = message.content_parts().iter().map(ContentPart::value);
+    let opens = |value: &JsonValue| matches!(value, JsonValue::String(text) if text.contains('<'));
+    if message.role() != Some(MessageRole::User) || !(texts.any(opens) || parts.clone().any(opens))
+    {
         return false;
     }
     let unseparated: String = message
@@ -256,7 +253,7 @@ pub(crate) fn user_message_holds_element(
             _ => None,
         })
         .collect();
-    holds_element(text, elements) || holds_element(&unseparated, elements)
+    holds_element(&message_text(message), elements) || holds_element(&unseparated, elements)
 }
 
 fn holds_element(text: &str, elements: &[&str]) -> bool {
@@ -329,27 +326,10 @@ pub fn acquire_transcript(
                 position: positions
                     .get(index)
                     .ok_or(AcquisitionError::TranscriptOrderUnavailable)?,
-                harness_output: match observation.body() {
-                    ObservationBody::Message(message) => {
-                        let text = message_text(message);
-                        match source.client {
-                            ClientId::Claude => {
-                                crate::sources::claude::canonical::is_harness_output_message(
-                                    &observation,
-                                    &text,
-                                )
-                            }
-                            ClientId::Codex => {
-                                crate::sources::codex::canonical::is_harness_output_message(
-                                    &observation,
-                                    &text,
-                                )
-                            }
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                },
+                harness_output: matches!(
+                    observation.body(),
+                    ObservationBody::Message(message) if message.is_harness_output()
+                ),
                 injected: injected_text(&injected, &observation),
                 observation,
             })

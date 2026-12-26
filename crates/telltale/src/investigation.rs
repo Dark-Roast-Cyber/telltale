@@ -236,7 +236,7 @@ impl SessionInvestigator {
                     if matches!(
                         message.role(),
                         Some(MessageRole::User | MessageRole::Assistant)
-                    ) => {}
+                    ) && !message.is_harness_output() => {}
                 ObservationBody::Tool(_)
                     if observation.stage() != ObservationStage::ToolResultReturned => {}
                 ObservationBody::Session(_) => {}

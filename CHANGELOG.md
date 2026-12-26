@@ -180,6 +180,24 @@
   `DetailedEvaluationOptions::chains_need_results`; hooks do, so their
   `semantic_identity` changes. Existing session state needs no change. See
   [A stopped call and the next try](docs/hooks/README.md#a-stopped-call-and-the-next-try).
+- Fixed, hooks: a call that only a process-chain rule or correlation stopped, such as
+  one that starts a tunnel, was allowed when it was tried again within the hour. Each
+  try now gets the same verdict, and so does another command of the same two programs
+  after the user approved one. A command that ran without an error is not asked about
+  again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
+- Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
+  different calls could be recorded with the same `coordinate` and finding IDs, and
+  two process-chain actions with the same `delivery_key`. A downstream consumer that
+  delivers once per key then dropped the second. Each journaled call now has an identity
+  of its own.
+- Fixed, detection: where a session numbers its calls from the start in each turn, a call
+  ID used again after its call returned is now a new call for chains with
+  `within_calls`. It counted as the old call before, so steps many calls apart gave a
+  chain and its points, and steps next to each other could give none.
+- Fixed, embedding: with `context.user_text` on, an action's context, and that of
+  `investigate_context`, showed what a command had printed where Claude Code or Codex
+  stores it as a user message. It is a tool result, as in session records, and is left
+  out. Detection reads such messages as before.
 - Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
   same OpenCode stores in `~/.local/share/opencode` as the default root. On
   macOS it skipped that directory without a warning; on every platform it
