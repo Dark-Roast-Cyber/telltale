@@ -533,6 +533,24 @@ fn a_large_source_evaluates_the_sessions_written_last() {
         assert!(left_out.ids.contains("s1"));
         assert_eq!(large.quarantined.len(), 40);
         assert_eq!(large.completion, EvaluationCompletion::VisibilityLimited);
+        // The times come back after an hour. Two such actions that were evaluated
+        // withdraw each other's replay identity, and one left out withdraws none.
+        for result in [&whole, &large] {
+            let mut copies = [0, 0];
+            for action in &result.action_findings {
+                let session = action.session_id().and_then(|id| id.strip_prefix('s'));
+                let Some(at) = session.and_then(|at| at.parse::<usize>().ok()) else {
+                    continue;
+                };
+                let is_left_out = at >= 3_600 && left_out.ids.contains(&format!("s{}", at - 3_600));
+                let is_copied = at >= 3_640 || at + 3_600 < MAX_EVALUATED_SESSIONS + 40;
+                if is_left_out || is_copied {
+                    assert_eq!(action.replay_identity().is_some(), is_left_out, "{at}");
+                    copies[usize::from(is_left_out)] += 1;
+                }
+            }
+            assert!(copies.iter().all(|copies| *copies > 0), "{copies:?}");
+        }
         // Nothing of the source was unreadable.
         let report = large.large.unwrap();
         assert!(!report.incomplete && report.unlisted_units == 0);

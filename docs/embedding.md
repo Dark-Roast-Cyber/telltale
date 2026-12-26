@@ -956,6 +956,16 @@ Three scores exist and must stay distinct: native finding risk
   ambiguous; a later duplicate can withdraw a previously present identity.
   Continuation or coordinate rewrite preserves it only when the preimage and
   source time are preserved. Never invent a substitute.
+- Only what was read is compared. An action keeps its replay identity where part of
+  the source was left out: older sessions past the limit, observations passed over, the
+  unread end of a file, or rows outside a store window. A candidate there with the same
+  identity has the same source time, call ID and input, so it is almost always a copy of
+  the same call, which this ID is meant to recognize. Such a source often stays partial,
+  and withdrawing the IDs would give every action of it a new `delivery_key` and deliver
+  it again. The cost: two calls without a call ID, alike to the same source time, can
+  count as one when they are never read together. A scan that was stopped, or that ran
+  out of work before it read the actions of all observations, reports no replay
+  identities, because the next complete scan gives them.
 - Always keep the coordinate fallback, bound to exact source identity:
   identical canonical coordinates do not distinguish stores. No universal
   identity across lossy sources is promised.
