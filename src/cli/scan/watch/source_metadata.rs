@@ -307,12 +307,12 @@ impl SourceMetadataWatch {
     }
 
     /// The sources that changed since their last sample, of those whose turn it
-    /// is; none before the interval has passed.
-    pub(super) fn poll(&mut self, now: Instant) -> Vec<PathBuf> {
-        if now.duration_since(self.last_sample) < INTERVAL {
+    /// is; none before the interval has passed since the last pass ended. A pass can
+    /// take long, as on a network file system, and must leave time for the rest.
+    pub(super) fn poll(&mut self, clock: impl Fn() -> Instant) -> Vec<PathBuf> {
+        if clock().duration_since(self.last_sample) < INTERVAL {
             return Vec::new();
         }
-        self.last_sample = now;
         let mut stamper = Stamper::default();
         let mut changed = self.stores.next_batch(STORE_BATCH);
         changed.retain(|path| self.stores.renew(path, &mut stamper));
@@ -331,6 +331,7 @@ impl SourceMetadataWatch {
                 changed.push(path);
             }
         }
+        self.last_sample = clock();
         changed
     }
 

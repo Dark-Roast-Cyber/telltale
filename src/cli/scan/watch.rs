@@ -640,7 +640,7 @@ pub(crate) fn run_watch(
             }
             #[cfg(any(target_os = "macos", windows))]
             {
-                pending.paths.extend(source_metadata.poll(Instant::now()));
+                pending.paths.extend(source_metadata.poll(Instant::now));
                 if !pending.is_empty() && !waits() {
                     break;
                 }
@@ -656,7 +656,8 @@ pub(crate) fn run_watch(
             if idle_delivery && last_delivery_completed.elapsed() >= WATCH_DELIVERY_INTERVAL {
                 look |= deliver(&mut delivery_lock)?;
                 last_delivery_completed = Instant::now();
-                continue;
+                // Go on to the notifications: where each turn takes long enough for
+                // the next delivery to be due, they would never be read.
             }
             if look && let Some(is_new) = held_back_is_new(config.execution) {
                 look = false;
@@ -701,7 +702,7 @@ pub(crate) fn run_watch(
         }
         // What changed meanwhile without a notification is read by this scan too.
         #[cfg(any(target_os = "macos", windows))]
-        pending.paths.extend(source_metadata.poll(Instant::now()));
+        pending.paths.extend(source_metadata.poll(Instant::now));
         if shutdown.load(Ordering::SeqCst) {
             break;
         }

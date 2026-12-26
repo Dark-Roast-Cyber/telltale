@@ -45,8 +45,14 @@ fn observes_open_writer_wal_without_notifications_or_reader_sidecars() {
     writer
         .execute("INSERT INTO synthetic VALUES (1)", [])
         .unwrap();
-    assert!(watch.poll(now).is_empty(), "cadence must bound idle work");
-    assert_eq!(watch.poll(now + INTERVAL), std::slice::from_ref(&database));
+    assert!(
+        watch.poll(|| now).is_empty(),
+        "cadence must bound idle work"
+    );
+    assert_eq!(
+        watch.poll(|| now + INTERVAL),
+        std::slice::from_ref(&database)
+    );
     // Windows can set the time of a commit of the same size only later.
     if cfg!(windows) {
         return;
@@ -57,7 +63,7 @@ fn observes_open_writer_wal_without_notifications_or_reader_sidecars() {
     let touched = std::process::Command::new("touch").arg(shm).status();
     assert!(touched.unwrap().success());
     fs::write(root.join("unrelated.db"), b"synthetic").unwrap();
-    assert!(watch.poll(now + INTERVAL * 2).is_empty());
+    assert!(watch.poll(|| now + INTERVAL * 2).is_empty());
     writer
         .execute_batch("PRAGMA wal_checkpoint(RESTART);")
         .unwrap();
@@ -78,7 +84,7 @@ fn observes_open_writer_wal_without_notifications_or_reader_sidecars() {
         wal_before,
         "same-size WAL commits must change metadata"
     );
-    assert_eq!(watch.poll(now + INTERVAL * 3), [database]);
+    assert_eq!(watch.poll(|| now + INTERVAL * 3), [database]);
 }
 
 #[test]
@@ -101,8 +107,11 @@ fn pre_scan_baseline_keeps_same_length_late_writes_and_replacements_visible() {
             fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(2)),
         )
         .unwrap();
-    assert_eq!(watch.poll(now + INTERVAL), std::slice::from_ref(&database));
-    assert!(watch.poll(now + INTERVAL * 2).is_empty());
+    assert_eq!(
+        watch.poll(|| now + INTERVAL),
+        std::slice::from_ref(&database)
+    );
+    assert!(watch.poll(|| now + INTERVAL * 2).is_empty());
     let replacement = root.join("replacement");
     fs::write(&replacement, b"later").unwrap();
     fs::OpenOptions::new()
@@ -114,7 +123,7 @@ fn pre_scan_baseline_keeps_same_length_late_writes_and_replacements_visible() {
         )
         .unwrap();
     fs::rename(replacement, &database).unwrap();
-    assert_eq!(watch.poll(now + INTERVAL * 3), [database]);
+    assert_eq!(watch.poll(|| now + INTERVAL * 3), [database]);
 }
 
 #[test]
@@ -165,17 +174,17 @@ fn sampling_is_round_robin_work_bounded_and_exactly_owned() {
     for path in sources.keys() {
         fs::write(path, b"changed").unwrap();
     }
-    assert_eq!(watch.poll(now + INTERVAL).len(), STORE_BATCH);
-    assert!(watch.poll(now + INTERVAL).is_empty());
-    assert_eq!(watch.poll(now + INTERVAL * 2).len(), 1);
-    assert!(watch.poll(now + INTERVAL * 3).is_empty());
+    assert_eq!(watch.poll(|| now + INTERVAL).len(), STORE_BATCH);
+    assert!(watch.poll(|| now + INTERVAL).is_empty());
+    assert_eq!(watch.poll(|| now + INTERVAL * 2).len(), 1);
+    assert!(watch.poll(|| now + INTERVAL * 3).is_empty());
     let new_path = root.join("new-db");
     fs::write(&new_path, b"synthetic").unwrap();
     let new_index = index(new_path.clone());
     watch.reconcile(&new_index);
-    assert_eq!(watch.poll(now + INTERVAL * 4), [new_path]);
+    assert_eq!(watch.poll(|| now + INTERVAL * 4), [new_path]);
     watch.reconcile(&BTreeMap::new());
-    assert!(watch.poll(now + INTERVAL * 5).is_empty());
+    assert!(watch.poll(|| now + INTERVAL * 5).is_empty());
 }
 
 #[test]
@@ -198,5 +207,5 @@ fn linked_files_and_ancestors_are_unsafe_not_sampled_through() {
     let now = Instant::now();
     let mut watch = SourceMetadataWatch::new(&index(file.clone()), now);
     fs::remove_file(&file).unwrap();
-    assert_eq!(watch.poll(now + INTERVAL), [file]);
+    assert_eq!(watch.poll(|| now + INTERVAL), [file]);
 }
