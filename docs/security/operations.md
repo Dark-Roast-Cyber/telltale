@@ -84,6 +84,12 @@ four together, and let the `Linux release build` CI job build with them. The
 build has no network access and sees the checkout and the crate cache
 read-only.
 
+The release preflight installs the Event 3.0 validator from
+`scripts/event-validator-requirements.txt`, which pins each package by version and
+`sha256`. Dependabot does not update it; its header says how to renew it. A test
+rejects any workflow job that has `id-token: write` and runs `pip install`,
+`cargo install` or the like, also through a Make target or a script.
+
 Dependabot proposes weekly updates for GitHub Actions and Cargo dependencies.
 Review action diffs, tool-version changes, lockfile changes, advisory output,
 and the complete security/release gates before accepting an update. A tool
@@ -109,8 +115,10 @@ The generator invokes locked Cargo metadata twice and compares the exact JSON
 bytes. It also validates the emitted deterministic CycloneDX 1.6 subset,
 including license-choice shape, graph references, component hashes, required
 properties, and serial format. This is not full official CycloneDX schema
-validation. The release preflight uploads and attests that file. After downloading
-the artifacts, the release job runs
+validation. The release preflight generates and uploads that file but cannot sign:
+it runs tools and packages from registries. A separate job, `attest-sbom`, runs
+none, compares the uploaded file with the tagged checkout and lockfile, and
+attests it. After downloading the artifacts, the release job runs
 `scripts/generate-sbom.py --check release-downloads/telltale-sbom.cdx.json`
 against the tagged checkout and lockfile before generating `SHA256SUMS`. It
 then requires the fixed asset, validates its CycloneDX shape through
@@ -120,7 +128,7 @@ attestations remain in place, and the SBOM has its own attestation subject.
 ## Release integrity verification
 
 The tagged release path is ordered as: security gates and SBOM generation in
-preflight; existing format, Clippy, tests, package, public-boundary, and
+preflight; the SBOM attestation, which publication waits for; existing format, Clippy, tests, package, public-boundary, and
 fixture gates; native archive builds, a check that each Linux binary needs at
 most glibc 2.28 or is static musl, and archive attestations; exact artifact
 set validation; SBOM/checksum/manifest validation; then the existing immutable

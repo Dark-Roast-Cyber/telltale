@@ -214,6 +214,74 @@ fn transport_and_item_retries_share_one_attempt_budget() {
     assert_eq!(delivery.attempts, 3);
 }
 
+/// Three events, each sent in a batch of its own.
+fn emit_three_batches(endpoint: &str) -> (Vec<String>, Box<dyn std::error::Error>) {
+    let mut sink = sink_with_attempts(endpoint, 1);
+    sink.max_batch_bytes = 1;
+    let events = [(); 3].map(|()| make_health_event());
+    let ids = events.iter().map(|event| event.event_id.clone()).collect();
+    (ids, emit_events(&sink, &events).unwrap_err())
+}
+
+#[test]
+fn a_rejected_batch_does_not_keep_later_batches_from_the_receiver() {
+    for (rejection, class) in [
+        (
+            bulk_response(&[("one", 400)]),
+            DeliveryErrorClass::SinkApplicationRejected,
+        ),
+        (
+            (413, String::new()),
+            DeliveryErrorClass::HttpStatus { status: 413 },
+        ),
+    ] {
+        let accepted = bulk_response(&[("other", 201)]);
+        // The second rejection is not the one that is told.
+        let last = bulk_response(&[("three", 422)]);
+        let (endpoint, server) = start_mock_elastic_sequence(vec![rejection, accepted, last]);
+        let (ids, error) = emit_three_batches(&endpoint);
+        let sent = server.join().unwrap();
+        assert_eq!(
+            sent.iter()
+                .flat_map(|body| bulk_ids(body))
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert_eq!(delivery_error(&*error).class, class);
+        assert!(!error.to_string().contains("422"), "{error}");
+    }
+}
+
+/// The receiver is gone after its one answer, so a further request would fail in
+/// another way.
+#[test]
+fn any_other_failure_of_a_batch_ends_the_delivery() {
+    let rejected = DeliveryErrorClass::SinkApplicationRejected;
+    for (answer, class) in [
+        (
+            (401, String::new()),
+            DeliveryErrorClass::AuthenticationBlocked { status: 401 },
+        ),
+        (
+            (503, String::new()),
+            DeliveryErrorClass::HttpStatus { status: 503 },
+        ),
+        (
+            (404, String::new()),
+            DeliveryErrorClass::HttpStatus { status: 404 },
+        ),
+        (bulk_response(&[("one", 403)]), rejected),
+        (bulk_response(&[("one", 400), ("two", 403)]), rejected),
+        ((200, "<html>".to_string()), rejected),
+        ((200, r#"{"errors":true}"#.to_string()), rejected),
+    ] {
+        let (endpoint, server) = start_mock_elastic_sequence(vec![answer.clone()]);
+        let (_, error) = emit_three_batches(&endpoint);
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert_eq!(delivery_error(&*error).class, class, "{answer:?}");
+    }
+}
+
 /// Mock Elasticsearch answering one request with the given body.
 fn start_mock_elastic(response_body: impl Into<String>) -> (String, thread::JoinHandle<String>) {
     let response_body = response_body.into();

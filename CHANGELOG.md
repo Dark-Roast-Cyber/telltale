@@ -515,6 +515,25 @@
   `--min-scan-interval-ms`. A new OpenCode store no longer gets a second scan on
   macOS, unless it appears during a scan. See [session files kept
   open](docs/install.md#session-files-kept-open-on-macos-and-windows).
+- Changed, installer: `scripts/install-telltale` needs `mv` of GNU coreutils 9.2 or
+  newer. It now says so before it downloads anything, and names the [manual
+  way](docs/install.md#install-a-linux-archive-by-hand) for older systems, such as
+  AlmaLinux 8 and 9, Debian 11 and 12, and Ubuntu 20.04 and 22.04.
+- Documentation: with the default `retry` settings, durable delivery gives an event up
+  within seconds of a receiver outage. The guide now says so and [recommends
+  settings](docs/telemetry-output.md#how-long-durable-delivery-tries) for longer ones.
+- Fixed, sinks: when a Splunk HEC or Elasticsearch receiver rejected one batch of a
+  best-effort delivery for what it held, the later batches of that scan were not
+  sent. They now are, and the first such error is reported. A failed connection or
+  refused credentials still end the delivery at once.
+- Fixed, watch: on macOS and Windows, a session that was written all the time could
+  keep `telltale watch` from reading a file over 128 MiB whose wait was over, and
+  from looking again at a session store. Both now happen with the next scan.
+- Fixed, watch: a session store that was locked by another program at its last
+  change, or a session file that could not be opened then, was not read before it
+  changed again. `telltale watch` now tries it again [after a
+  minute](docs/install.md#optional-watch-mode), and then ever less often, up to every
+  32 minutes.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

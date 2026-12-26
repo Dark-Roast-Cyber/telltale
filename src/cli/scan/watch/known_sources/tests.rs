@@ -23,6 +23,7 @@ fn read(path: &Path, errors: u64, again: bool) -> ReadSource {
         path: path.to_path_buf(),
         errors,
         again,
+        unreadable: false,
     }
 }
 
@@ -64,7 +65,7 @@ fn only_a_source_that_is_the_same_file_counts_as_unchanged() {
         read(&other, 0, false),
         read(&late, 1, true),
     ];
-    known.note(reads, &taken(all));
+    known.note(reads, &taken(all), Instant::now());
     let errors = BTreeMap::from([(store.clone(), Some(3)), (other.clone(), Some(0))]);
     assert_eq!(known.unchanged(&taken(all)), errors);
 
@@ -206,9 +207,57 @@ fn random_changes(seed: u64) {
             last_read.insert((*path).clone(), content(&index, path));
             sources.iter().map(|_| read(path, 0, false))
         });
-        known.note(reads.collect(), &found);
+        known.note(reads.collect(), &found, Instant::now());
         known.retain(&index);
         // Longer than the clock of the file system takes to go on.
         std::thread::sleep(Duration::from_millis(12));
     }
+}
+
+/// A source that could not be read is queued without a change: a minute later, then
+/// after twice as long each time, and no more often however often it fails. What it
+/// waited is forgotten once it changed or was read. One that failed by what it holds
+/// is not queued.
+#[test]
+fn a_source_that_could_not_be_read_is_tried_again_ever_later() {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().canonicalize().unwrap().join("store.db");
+    std::fs::write(&store, "one").unwrap();
+    let failed = || ReadSource {
+        unreadable: true,
+        ..read(&store, 1, true)
+    };
+    let queued = |known: &mut KnownSources, now| {
+        let mut pending = PendingWatchChanges::default();
+        known.take_due(&mut pending, now);
+        pending.paths.into_iter().collect::<Vec<_>>()
+    };
+    let mut known = KnownSources::default();
+    let mut now = Instant::now();
+    for minutes in [1, 2, 4, 8, 16, 32, 32, 32] {
+        known.note(vec![failed()], &taken(&[&store]), now);
+        assert!(known.unchanged(&taken(&[&store])).is_empty());
+        let due = now + minutes * MINUTE;
+        assert_eq!(known.next_due(), Some(due));
+        assert!(queued(&mut known, due - Duration::from_millis(1)).is_empty());
+        assert_eq!(queued(&mut known, due), std::slice::from_ref(&store));
+        // Once, until that read has ended.
+        assert_eq!(known.next_due(), None);
+        assert!(queued(&mut known, due + 60 * MINUTE).is_empty());
+        now = due;
+    }
+    std::fs::write(&store, "changed").unwrap();
+    known.note(vec![failed()], &taken(&[&store]), now);
+    assert_eq!(known.next_due(), Some(now + MINUTE));
+    for well in [read(&store, 1, true), read(&store, 0, false)] {
+        known.note(vec![failed()], &taken(&[&store]), now);
+        assert!(known.next_due().is_some());
+        known.note(vec![well], &taken(&[&store]), now);
+        assert_eq!(known.next_due(), None);
+    }
+    known.note(vec![failed()], &taken(&[&store]), now);
+    std::fs::remove_file(&store).unwrap();
+    assert!(queued(&mut known, now + MINUTE).is_empty());
+    assert_eq!(known.next_due(), None);
 }

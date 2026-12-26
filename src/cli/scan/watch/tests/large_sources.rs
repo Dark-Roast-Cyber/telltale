@@ -447,3 +447,52 @@ fn a_change_past_the_limit_is_not_read_again() {
     assert_eq!(sources.admit(&large, now), Admission::Waits);
     assert_queued_at(&mut sources, &large, now + 4 * SECOND);
 }
+
+/// Where metadata is polled, a session that is written all the time ends every wait
+/// before what is due is looked at. A large session that is due is read all the same,
+/// in the scan for that change, and no more often than its wait allows. So is a store
+/// that published a commit after its scan.
+#[test]
+fn what_is_due_is_scanned_although_something_else_changes_all_the_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let large = session(root.join("large.jsonl"));
+    let busy = root.join("busy.jsonl");
+    let store = root.join("opencode.db");
+    std::fs::write(root.join("opencode.db-shm"), [1; SQLITE_COMMIT_SAMPLE_LEN]).unwrap();
+    let start = Instant::now();
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
+    let began = read(&mut sources, &large, start, SECOND, true);
+    let recheck = SqliteCommitRecheck {
+        sample: [0; SQLITE_COMMIT_SAMPLE_LEN],
+        scanned: began,
+        next: 0,
+    };
+    let mut rechecks = BTreeMap::from([(store.clone(), recheck)]);
+    grow(&large);
+    let mut grew = true;
+    let (mut large_read, mut store_read) = (Vec::new(), Vec::new());
+    for second in 0..20 {
+        let now = began + second * SECOND;
+        let mut pending = changed(&[&busy]);
+        if std::mem::take(&mut grew) {
+            pending.absorb(&change(large.path.clone()));
+        }
+        let known = &mut KnownSources::default();
+        settle_changes(&mut pending, &mut rechecks, &mut sources, known, now);
+        assert!(pending.paths.contains(&busy));
+        if pending.paths.contains(&store) {
+            store_read.push(second);
+        }
+        if pending.paths.contains(&large.path) {
+            assert_eq!(sources.admit(&large, now), Admission::Read);
+            large_read.push(second);
+            read(&mut sources, &large, now, SECOND, true);
+            grow(&large);
+            grew = true;
+        }
+    }
+    // Each read takes a second, and four times that is waited after it.
+    assert_eq!(large_read, [4, 9, 14, 19]);
+    assert_eq!(store_read, [1]);
+}

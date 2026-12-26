@@ -1059,8 +1059,14 @@ fn installer_requires_no_copy_no_replace_capability_before_installation() {
     ]);
     let output = command.output().unwrap();
     assert!(!output.status.success());
-    assert!(output_text(&output).contains("--no-copy"));
-    assert!(home.join(".telltale-installer.lock").is_dir());
+    // Nothing was downloaded or claimed.
+    assert!(!temp.path().join("curl.log").exists());
+    assert!(!home.join(".telltale-installer.lock").exists());
+    let text = output_text(&output);
+    assert!(text.contains("--no-copy") && text.contains("coreutils 9.2"));
+    assert!(text.contains("docs/install.md#install-a-linux-archive-by-hand"));
+    let install_docs = fs::read_to_string("docs/install.md").unwrap();
+    assert!(install_docs.contains("\n### Install a Linux archive by hand\n"));
     assert!(!home.join(".local").exists());
     assert!(!home.join("bin").exists());
 }

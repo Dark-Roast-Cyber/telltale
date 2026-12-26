@@ -20,6 +20,8 @@ from 0.6.x.
 
 - Rust toolchain with `cargo` when building from source
 - Python 3 for strict release metadata validation by the Linux repository installer
+- GNU coreutils 9.2 or newer for the Linux repository installer; without it,
+  [install the archive by hand](#install-a-linux-archive-by-hand)
 - Local access to the agent session stores you want to scan
 - Optional: a SIEM or log shipper for the generated JSONL event stream
 
@@ -162,6 +164,12 @@ you opt in:
 ./scripts/install-telltale --with-timer
 ```
 
+The installer needs `mv --no-copy`, which GNU coreutils has since 9.2, so that it
+never replaces a file it did not check. It looks for that before any download and
+otherwise ends without a change. AlmaLinux 8 and 9, Debian 11 and 12, Ubuntu 20.04
+and 22.04, and Amazon Linux 2023 have an older one. `mv --version` prints it. Telltale itself does not need it: use
+the [manual way](#install-a-linux-archive-by-hand) there.
+
 The hosted one-line installer is not part of this repository's release cutover;
 use the checked-in script above for a reviewed install. It uses one locked,
 journaled transaction, verifies `SHA256SUMS`, stages the canonical binary, and
@@ -228,6 +236,34 @@ configuration details.
 The release archive does not include the Linux installer script itself. Active
 release assets and units use only the canonical identity; historical migration
 files are not runtime aliases.
+
+### Install a Linux archive by hand
+
+Where the installer does not run, this gives the same binary, checked against the
+published `SHA256SUMS`. Take the version from the
+[releases page](https://github.com/Dark-Roast-Cyber/telltale/releases), and
+`aarch64` for a 64-bit ARM system:
+
+```sh
+(
+  set -e
+  version='v<version>'
+  archive="telltale-$version-x86_64-unknown-linux-gnu.tar.gz"
+  cd "$(mktemp -d)"
+  for file in "$archive" SHA256SUMS; do
+    curl -fsSLO "https://github.com/Dark-Roast-Cyber/telltale/releases/download/$version/$file"
+  done
+  grep -F "  $archive" SHA256SUMS | sha256sum -c -
+  tar xzf "$archive" telltale
+  mkdir -p ~/.local/bin
+  install -m 0755 telltale ~/.local/bin/telltale
+  ~/.local/bin/telltale --version
+)
+```
+
+This has no rollback, and it replaces an earlier `telltale` there. For a schedule,
+follow the [managed service examples](#managed-service-setup-advanced). To update,
+stop a running `telltale watch` or timer first, and repeat these steps.
 
 ### macOS
 
@@ -1143,6 +1179,12 @@ times its first length. Once the file has changed, the usual wait applies, so a
 file that cannot be read does not delay what is written to it. A scan that left out
 damaged records or reached an [evaluation limit](embedding.md#large-files) is not
 repeated until the file or the rules change, as in a smaller file.
+
+A smaller session file or store that could not be read, for example because another
+program kept an OpenCode store locked for longer than the 5 seconds a scan waits, is
+also tried again without a change: after a minute, then after twice as long each time
+in a row, up to 32 minutes. Its error is reported once while it stays as it is. One
+whose content cannot be read is not tried again until it changes.
 
 Every other scan of watch follows the same wait. One that looks for new sessions,
 or that reads every session, leaves out a large file that is not due. It counts it
