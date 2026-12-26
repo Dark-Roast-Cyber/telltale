@@ -73,7 +73,7 @@ A new harness adapter (OpenCode, Cursor, ...) must:
    synthesize `runtime::synthetic_call_id(session, agent, tool, input)`
    (`tth-syn-` prefix) when there is none (Copilot). Keys may repeat: the
    runtime settles them first in, first out (a result goes to a call that was
-   not denied, if one is pending) and keeps journal identities
+   not denied, if there is one) and keeps journal identities
    unique itself. The runtime encodes what reaches the journal
    (`journal::safe_id`, `journal::safe_tool_name`): a key, session ID or
    tool name that is empty, blank, over 256 bytes or has a control

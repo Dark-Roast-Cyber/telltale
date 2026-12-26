@@ -90,10 +90,10 @@ fn found(steps: &[Step], rule: &str) -> Vec<usize> {
     found
 }
 
-/// A result is of the call that asked last under its ID. A stopped call with the same
-/// ID did not finish with it, and is reported again.
+/// A result is of the call that asked last under its ID, and of none for certain where
+/// two wait for one. A stopped call that may not have finished is reported again.
 #[test]
-fn a_result_finishes_only_the_latest_call_with_its_id() {
+fn a_result_finishes_only_the_call_it_is_certainly_of() {
     const RULE: &str = "procchain.c2.tunnel_tool";
     let ok = Some(false);
     let (stopped, other) = (Asks("c", TUNNEL), Asks("c", "ls"));
@@ -129,10 +129,6 @@ fn a_result_finishes_only_the_latest_call_with_its_id() {
             vec![stopped, Returns("c", None), Returns("c", ok), again],
         ),
         (
-            "two records of the call",
-            vec![stopped, stopped, Returns("c", ok), again],
-        ),
-        (
             "a later call with its ID",
             vec![stopped, Returns("c", ok), other, again],
         ),
@@ -140,6 +136,24 @@ fn a_result_finishes_only_the_latest_call_with_its_id() {
         let last = steps.len() - 1;
         assert!(!found(&steps, RULE).contains(&last), "{what}");
     }
+}
+
+/// The stopped call can also be the one that asked last, and its own result can follow
+/// that of the other call.
+#[test]
+fn a_result_finishes_neither_of_two_calls_that_wait_for_one() {
+    const RULE: &str = "procchain.c2.tunnel_tool";
+    let (other, stopped, again) = (Asks("c", "ls"), Asks("c", TUNNEL), Asks("d", TUNNEL));
+    let (ends, fails) = (Returns("c", Some(false)), Returns("c", Some(true)));
+    for results in [vec![ends], vec![ends, fails], vec![fails, ends]] {
+        let steps = [vec![other, stopped], results, vec![again]].concat();
+        assert_eq!(found(&steps, RULE), [1, steps.len() - 1]);
+    }
+    // Two records of one command may be two calls as well.
+    assert_eq!(found(&[stopped, stopped, ends, again], RULE), [0, 1, 3]);
+    // Once something returned, the ID is that of the next call alone.
+    let steps = [other, stopped, ends, fails, stopped, ends, again];
+    assert_eq!(found(&steps, RULE), [1, 4]);
 }
 
 /// The same holds for whether a run uses a download up.

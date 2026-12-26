@@ -377,9 +377,9 @@ impl SessionState {
         }
     }
 
-    /// The oldest provisionally settled call reported under `call_id` by the
-    /// same agent and, when the report carries one, the same turn; with its
-    /// journal ID. Narrower than [`take`](Self::take) because a result for a
+    /// The provisionally settled call a result under `call_id` is of, by the
+    /// same agent and, when the report carries one, the same turn: the oldest
+    /// that was not denied, or else the oldest; with its journal ID. Narrower than [`take`](Self::take) because a result for a
     /// settled call is the exception, and must not be matched across agents
     /// or turns. All three IDs are raw values from the report.
     pub fn take_settled(
@@ -401,17 +401,13 @@ impl SessionState {
     ) -> Option<(String, Settled)> {
         let agent_id = agent_id.map(ledger_identity);
         let prompt_id = prompt_id.map(ledger_identity);
-        let journal_id = self
-            .settled_order
-            .iter()
-            .find(|key| {
-                self.settled.get(*key).is_some_and(|s| {
-                    s.decision.call_id(key) == call_id
-                        && s.decision
-                            .in_scope(agent_id.as_deref(), prompt_id.as_deref())
-                })
-            })?
-            .clone();
+        let settled = self.settled_order.iter().filter_map(|key| {
+            let decision = &self.settled.get(key)?.decision;
+            decision
+                .in_scope(agent_id.as_deref(), prompt_id.as_deref())
+                .then_some((key, decision))
+        });
+        let journal_id = result_owner(settled, call_id)?;
         let settled = self.settled.remove(&journal_id)?;
         self.settled_order.retain(|id| id != &journal_id);
         Some((journal_id, settled))
@@ -437,18 +433,13 @@ impl SessionState {
         self.take_entry(&journal_id).map(|d| (journal_id, d))
     }
 
-    /// The pending call a result under `call_id` is of, in the ledger's form: the
-    /// oldest one that was not denied, as a denied call has no result, or else the
-    /// oldest, which then ran all the same.
+    /// The pending call a result under `call_id`, in the ledger's form, is of; see
+    /// [`result_owner`].
     pub(super) fn take_finished_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
-        let allowed = self.pending_order.iter().find(|key| {
-            let decision = self.pending.get(*key);
-            decision.is_some_and(|d| d.call_id(key) == call_id && !d.was_denied())
-        });
-        match allowed.cloned() {
-            Some(journal_id) => self.take_entry(&journal_id).map(|d| (journal_id, d)),
-            None => self.take_key(call_id),
-        }
+        let pending = self.pending_order.iter();
+        let pending = pending.filter_map(|key| Some((key, self.pending.get(key)?)));
+        let journal_id = result_owner(pending, call_id)?;
+        self.take_entry(&journal_id).map(|d| (journal_id, d))
     }
 
     /// Remove one pending entry by its journal ID.
@@ -457,6 +448,23 @@ impl SessionState {
         self.pending_order.retain(|id| id != journal_id);
         Some(decision)
     }
+}
+
+/// The journal ID of the call a result under `call_id` is of, among `calls` from the
+/// oldest: the first that was not denied, as a denied call has no result, or else the
+/// first, which then ran all the same.
+fn result_owner<'a>(
+    calls: impl Iterator<Item = (&'a String, &'a PendingDecision)>,
+    call_id: &str,
+) -> Option<String> {
+    let mut denied = None;
+    for (journal_id, decision) in calls.filter(|(key, d)| d.call_id(key) == call_id) {
+        if !decision.was_denied() {
+            return Some(journal_id.clone());
+        }
+        denied.get_or_insert(journal_id);
+    }
+    denied.cloned()
 }
 
 /// Exclusive handle on one session's directory. Dropping it releases the lock.

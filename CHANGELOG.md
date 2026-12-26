@@ -187,7 +187,8 @@
   again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
 - Fixed, hooks: where a later call used the call ID of a denied one again, as a model can
   in Codex CLI, its result was recorded for the denied call, as if that had run after
-  all. A result now goes to a call that was not denied, if one waits for it.
+  all. A result now goes to a call that was not denied, if there is one, also when it
+  comes after the end of the turn.
 - Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
   different calls could be recorded with the same `coordinate` and finding IDs, and
   two process-chain actions with the same `delivery_key`. A downstream consumer that

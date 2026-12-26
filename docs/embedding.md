@@ -340,7 +340,8 @@ second detector or an Event 3 conversion loop.
   Process chains follow the same rule: a repeat within the suppression window, or of
   a correlation, is reported unless the same command finished without an error before.
   A result counts for the last call before it with its call ID, so a stopped call does
-  not finish with a later one that uses its ID again.
+  not finish with a later one that uses its ID again. Where two calls ask under one ID
+  before a result comes, neither counts as finished.
   `ActionFinding::repeated_chain_points` is then the part of a score that a host
   leaves out of a session's total, so that repeats count once. The option changes the
   action findings and, with `process_chain`, the session's process-chain events: each
