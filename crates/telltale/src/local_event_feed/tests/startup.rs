@@ -167,3 +167,59 @@ fn api_profile_path_matches_resolver_without_creating_override() {
     assert!(!explicit.exists());
     assert!(!explicit.parent().expect("explicit parent").exists());
 }
+
+/// What a journal holds when it appears is new to a feed that found none before,
+/// so it is no history, whatever the startup position.
+#[test]
+fn startup_after_a_poll_without_a_journal_reads_the_new_one_from_its_start() {
+    let ids = [
+        "telltale-11111111-1111-4111-8111-111111111111",
+        "telltale-12121212-1212-4121-8121-121212121212",
+        "telltale-13131313-1313-4131-8131-131313131313",
+    ];
+    for startup in [
+        StartupMode::End,
+        StartupMode::Recent {
+            max_events: 1,
+            max_bytes: 1024 * 1024,
+        },
+    ] {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("logs").join("events.jsonl");
+        let mut feed = LocalEventFeed::from_path(&path, startup).expect("config");
+        for _ in 0..2 {
+            let missing = feed.poll().expect("missing poll");
+            assert!(has_notice(&missing, FeedNoticeCode::JournalUnavailable));
+            assert!(!missing.caught_up);
+        }
+
+        // Written and rotated between two polls.
+        fs::create_dir(path.parent().expect("parent")).expect("directory appears");
+        fs::write(path.with_file_name("events-2026-01-01.jsonl"), line(ids[0])).expect("rotated");
+        fs::write(&path, line(ids[1])).expect("active");
+        assert_eq!(drain(&mut feed, 4), ids[..2], "{startup:?}");
+
+        append(&path, &line(ids[2]));
+        assert_eq!(drain(&mut feed, 4), ids[2..], "{startup:?}");
+    }
+}
+
+/// A feed that finds a journal at its first poll keeps its startup position, also
+/// where that poll could not tell whether there is one.
+#[test]
+fn startup_end_still_skips_history_after_an_inconclusive_poll() {
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    for index in 0..3 {
+        fs::write(directory.path().join(format!("other-{index}")), []).expect("other file");
+    }
+    let limits = FeedLimits {
+        max_directory_entries: 1,
+        ..FeedLimits::default()
+    };
+    let config = LocalEventFeedConfig::new(&path, StartupMode::End).with_limits(limits);
+    let mut feed = LocalEventFeed::new(config).expect("config");
+    assert!(!feed.poll().expect("bounded poll").caught_up);
+    fs::write(&path, line("telltale-14141414-1414-4141-8141-141414141414")).expect("journal");
+    assert!(event_ids(&feed.poll().expect("poll")).is_empty());
+}

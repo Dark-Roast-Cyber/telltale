@@ -21,7 +21,8 @@ const DEFAULT_MAX_NOTICES: usize = 64;
 /// Bytes read from a journal at once. Each read also checks the file twice.
 const READ_BLOCK_BYTES: usize = 64 * 1024;
 
-/// Startup position for a feed.
+/// Startup position for a feed. It applies to a journal that the first poll
+/// finds: one that appears after a poll that found none is read from its start.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum StartupMode {
     /// Read every discoverable generation, oldest first.
@@ -520,6 +521,9 @@ pub struct LocalEventFeed {
     active_identity: Option<String>,
     recent: Option<RecentState>,
     replacement_notice_pending: bool,
+    /// A poll found no journal, and none was read since. What one holds when it
+    /// appears is new, whatever the startup position.
+    absent: bool,
 }
 
 impl LocalEventFeed {
@@ -543,6 +547,7 @@ impl LocalEventFeed {
             active_identity: None,
             recent: None,
             replacement_notice_pending: false,
+            absent: false,
         })
     }
 
@@ -575,6 +580,7 @@ impl LocalEventFeed {
         if generations.is_empty() {
             context.notices.add(FeedNoticeCode::JournalUnavailable);
             self.reset_waiting_state();
+            self.absent |= !directory_bound_reached;
             return Ok(self.finish(context, false));
         }
 
@@ -614,6 +620,7 @@ impl LocalEventFeed {
                 return Ok(self.finish(context, false));
             }
             self.started = true;
+            self.absent = false;
         }
 
         if self.recent.is_some() {
@@ -1116,7 +1123,12 @@ impl LocalEventFeed {
         generations: &[JournalGeneration],
         context: &mut PollContext,
     ) -> bool {
-        match self.config.startup {
+        let startup = if self.absent {
+            StartupMode::Beginning
+        } else {
+            self.config.startup
+        };
+        match startup {
             StartupMode::Beginning => {
                 for generation in generations {
                     if let Some(cursor) = self.cursors.get_mut(&generation.identity) {

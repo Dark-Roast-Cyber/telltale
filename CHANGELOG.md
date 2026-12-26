@@ -58,6 +58,9 @@
   the clock (`source_position_ahead_of_clock`), because activity until that time
   is not evaluated. `telltale status` lists it in `attention_reasons`. When a store holds nothing as new as its cursor
   (`resume_regressed`), the warning names the cursor reset.
+- Fixed, embedding: `LocalEventFeed` and `HooksRecordFeed` started with `End` or
+  `Recent` no longer skip the first records of a journal that did not exist when
+  they were first polled. It is read from its start.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

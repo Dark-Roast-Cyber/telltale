@@ -57,7 +57,8 @@ with the active records path and `StartupMode::Beginning`, `End`, or
 End starts after the last complete line. Recent searches a bounded suffix
 for the last requested valid records and reports rejected lines it encounters
 in the selected window. If Recent selects nothing, it anchors End to that
-initial snapshot, not a later poll. An incomplete active line is deferred
+initial snapshot, not a later poll. If a poll finds no journal, one that appears
+later is read from its start in every mode. An incomplete active line is deferred
 until its LF arrives, including across a persisted checkpoint.
 
 Poll on the embedding host's cadence. Each batch bounds nonempty complete lines

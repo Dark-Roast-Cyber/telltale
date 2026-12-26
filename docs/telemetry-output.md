@@ -88,7 +88,8 @@ assert!(batch.bytes_read <= 1024 * 1024);
 `Beginning` reads discoverable generations oldest-to-newest. `End` skips
 historical complete lines while retaining the active partial frame, and
 `Recent` is bounded by both event count and bytes; it never searches unbounded
-history for a requested count. Only LF-complete records are parsed through the
+history for a requested count. Both apply to a journal that the first poll finds.
+One that appears after a poll that found none is read from its start. Only LF-complete records are parsed through the
 existing `Event3Record` consumer. Malformed, oversized, partial, replaced,
 truncated, unsafe, and uncertain generations appear as bounded static-code
 notices with no paths, OS text, raw JSON, or evidence. Deduplication retains
