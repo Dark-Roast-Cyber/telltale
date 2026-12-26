@@ -495,6 +495,10 @@
   `--min-scan-interval-ms`. A new OpenCode store no longer gets a second scan on
   macOS, unless it appears during a scan. See [session files kept
   open](docs/install.md#session-files-kept-open-on-macos-and-windows).
+- Fixed, sinks: when a Splunk HEC or Elasticsearch receiver rejected one batch of a
+  best-effort delivery for what it held, the later batches of that scan were not
+  sent. They now are, and the first such error is reported. A failed connection or
+  refused credentials still end the delivery at once.
 - Fixed, watch: on macOS and Windows, a session that was written all the time could
   keep `telltale watch` from reading a file over 128 MiB whose wait was over, and
   from looking again at a session store. Both now happen with the next scan.

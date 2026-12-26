@@ -98,14 +98,24 @@ impl EventSink for SplunkHecHttpSink {
             ("Authorization", auth.as_str()),
             ("X-Splunk-Request-Channel", self.request_channel.as_str()),
         ];
+        let mut rejected = None;
         for range in chunk_segment_ranges(&segments, self.max_batch_bytes) {
             let body = join_segments(&segments[range]);
             // One budget covers transport, HTTP and HEC application failures.
-            self.client
+            let sent = self
+                .client
                 .retry_budget()
-                .retry(|| self.post_once(&headers, &body))?;
+                .retry(|| self.post_once(&headers, &body));
+            match sent {
+                // The next batch holds other events. Any other failure would meet
+                // it too.
+                Err(error) if error.class.is_payload_rejection() => {
+                    rejected.get_or_insert(error);
+                }
+                sent => sent?,
+            }
         }
-        Ok(())
+        rejected.map_or(Ok(()), |error| Err(error.into()))
     }
 
     fn emit_canonical_once(&self, payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {

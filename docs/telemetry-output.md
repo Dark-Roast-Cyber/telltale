@@ -1064,7 +1064,12 @@ budget is exhausted, the failure class is `http_status` with the first such
 item's status. Any other item failure (for example 400, 413, or 422) makes
 the request `sink_application_rejected` after retryable items are retried.
 Both diagnostics keep the failed-item count and status codes and exclude
-response content. Durable single-event sends instead require exactly one
+response content.
+A scan sends its events to a best-effort sink in batches. One that the receiver
+rejects for what it holds (HTTP or item status 400, 413 or 422, or an HEC payload
+rejection) is lost for that sink, but the later ones are still sent, and the first
+such error is reported. Any other failure, such as no connection, exhausted retries
+or refused credentials, ends the delivery and is the one reported. Durable single-event sends instead require exactly one
 `index` item with the matching `_id`, a consistent `errors` flag, and status/result
 `200`/`updated` or `201`/`created` before acknowledgment. Item statuses 408, 429,
 and 5xx use the persisted retry budget; 401/403 block for operator action;

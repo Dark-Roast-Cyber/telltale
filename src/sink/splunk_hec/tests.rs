@@ -475,6 +475,65 @@ fn hec_sends_capped_batches_in_order_and_returns_later_failure() {
     }
 }
 
+/// Three events, each sent in a batch of its own; the first answer decides whether
+/// the others are sent. A receiver that is gone fails a further request in another
+/// way.
+#[test]
+fn only_a_rejected_batch_lets_hec_send_the_later_ones() {
+    use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
+    let accepted = || (200, r#"{"code":0}"#.to_string());
+    let events = [(); 3].map(|()| make_health_event());
+    for (first, class, goes_on) in [
+        (
+            (400, r#"{"code":6}"#),
+            DeliveryErrorClass::HttpStatus { status: 400 },
+            true,
+        ),
+        (
+            (200, r#"{"code":6}"#),
+            DeliveryErrorClass::SinkApplicationRejected,
+            true,
+        ),
+        (
+            (403, r#"{"code":4}"#),
+            DeliveryErrorClass::AuthenticationBlocked { status: 403 },
+            false,
+        ),
+        (
+            (503, r#"{"code":9}"#),
+            DeliveryErrorClass::HttpStatus { status: 503 },
+            false,
+        ),
+        ((0, ""), DeliveryErrorClass::TransportNoResponse, false),
+        (
+            (200, "<html>"),
+            DeliveryErrorClass::SinkResponseBlocked,
+            false,
+        ),
+    ] {
+        let mut responses = vec![(first.0, first.1.to_string())];
+        if goes_on {
+            responses.extend([accepted(), accepted()]);
+        }
+        let (url, server) = mock_responses(responses);
+        let mut sink = fast_sink(url, 1);
+        sink.max_batch_bytes = 1;
+        let error = sink.emit(&events).unwrap_err();
+        let sent = server.join().expect("every batch must be sent");
+        let sent = sent.iter().map(|request| {
+            let request = std::str::from_utf8(request).unwrap();
+            let body = request.split_once("\r\n\r\n").unwrap().1;
+            let envelope: serde_json::Value = serde_json::from_str(body).unwrap();
+            envelope["event"]["event_id"].as_str().unwrap().to_string()
+        });
+        let wanted = events.iter().map(|event| event.event_id.clone());
+        let wanted = wanted.take(if goes_on { 3 } else { 1 });
+        assert_eq!(sent.collect::<Vec<_>>(), wanted.collect::<Vec<_>>());
+        let error = error.downcast_ref::<DeliveryError>().unwrap();
+        assert_eq!(error.class, class);
+    }
+}
+
 #[test]
 fn splunk_hec_non_success_error_excludes_response_body() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("mock hec listener");
