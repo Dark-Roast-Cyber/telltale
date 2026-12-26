@@ -617,7 +617,7 @@ fn name_routed() -> Vec<(&'static str, Value)> {
         ),
         (
             "Grep",
-            json!({"pattern": "BEGIN", "glob": "/home/synthetic/.ssh/id_ed25519"}),
+            json!({"pattern": "/home/synthetic/.ssh/id_ed25519"}),
         ),
         (
             "Write",
@@ -729,6 +729,7 @@ fn a_key_file_is_read_whatever_the_tool_is_called() {
     for (tool, input) in [
         ("Read", json!({"file_path": path})),
         ("Grep", json!({"pattern": "BEGIN", "path": path})),
+        ("Grep", json!({"pattern": "BEGIN", "glob": path})),
         ("mcp__files__read_file", json!({"path": path})),
     ] {
         let mut names = vec![(tool.to_owned(), false)];
