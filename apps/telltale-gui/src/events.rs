@@ -36,8 +36,9 @@ const BATCH_EVENTS: usize = 500;
 const POLL: Duration = Duration::from_secs(1);
 /// Newest findings of its session that a report is compared with.
 const RECENT_REPORTS: usize = 64;
-/// Replaced reports a finding remembers.
-const MAX_EARLIER: usize = 50;
+/// Replaced reports a finding remembers. An open finding is followed by their
+/// ids, so this is more than one stays open for.
+const MAX_EARLIER: usize = 1_000;
 
 /// Severity in rising order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -128,6 +129,18 @@ pub struct Finding {
     pub record: Event3Record,
     /// The reports this one took the place of, oldest first.
     pub earlier: Vec<Report>,
+}
+
+/// The evidence field that names a session step.
+const STEP: &str = "canonical_observation_id";
+
+/// A piece of evidence, for the rule and the session step it belongs to.
+#[derive(PartialEq, Eq)]
+struct Cited<'a> {
+    rule: Option<&'a str>,
+    field: &'a str,
+    value: &'a str,
+    step: Option<&'a str>,
 }
 
 /// An earlier report of a finding.
@@ -236,34 +249,66 @@ impl Finding {
     /// one is worth a row. While a session goes on, Telltale reports its
     /// detection again with everything matched so far.
     ///
-    /// In doubt both stay: a report without observations, or one that no
-    /// longer cites all of the older one's, replaces nothing.
+    /// In doubt both stay: a report that cites no session step, that left out
+    /// any evidence of the older one or that is less severe replaces nothing.
     fn replaces(&self, older: &Self) -> bool {
+        if older.observed > self.observed {
+            return false;
+        }
+        let subject = self.subject();
+        if subject.is_some() && subject == older.subject() {
+            return true;
+        }
         let detections = [self, older]
             .iter()
             .all(|one| matches!(one.record.family(), Event3Family::Detection(_)));
         // One allowlisted rule suppresses a whole report. What a session did
         // since must not hide a finding that nobody allowed.
-        if !detections || (self.suppressed && !older.suppressed) {
-            let subject = self.subject();
-            return subject.is_some() && subject == older.subject();
+        if !detections || (self.suppressed && !older.suppressed) || self.severity < older.severity {
+            return false;
         }
         let (common, other) = (self.record.common(), older.record.common());
-        let mut cited = older.observations().peekable();
+        let (own, cited) = (self.cited(), older.cited());
         common.client == other.client
             && common.session_id == other.session_id
-            && cited.peek().is_some()
+            && cited.iter().any(|evidence| evidence.step.is_some())
             && older.rule_ids.iter().all(|id| self.rule_ids.contains(id))
-            && cited.all(|hash| self.observations().any(|own| own == hash))
+            && cited.iter().all(|evidence| own.contains(evidence))
     }
 
-    /// Hashes of the session steps the finding cites. A step has the same hash
-    /// in every report.
-    fn observations(&self) -> impl Iterator<Item = &str> {
-        let evidence = self.record.common().evidence.iter();
-        evidence
-            .filter(|evidence| evidence.field == "canonical_observation_id")
-            .filter_map(|evidence| evidence.hash.as_deref())
+    /// What the finding cites. Telltale writes each piece of evidence and
+    /// after it the session step it is from, whose hash never changes.
+    fn cited(&self) -> Vec<Cited<'_>> {
+        let mut cited: Vec<Cited<'_>> = Vec::new();
+        let mut waiting = false;
+        for evidence in &self.record.common().evidence {
+            let value = evidence.hash.as_deref();
+            let value = value.unwrap_or(&evidence.redacted_value);
+            let rule = evidence.rule_id.as_deref();
+            match (evidence.field.as_str(), cited.last_mut()) {
+                ("allowlist" | "evidence_omitted", _) => {}
+                (STEP, Some(last)) if waiting && last.rule == rule => {
+                    last.step = Some(value);
+                    waiting = false;
+                }
+                (STEP, _) => cited.push(Cited {
+                    rule,
+                    field: STEP,
+                    value,
+                    step: Some(value),
+                }),
+                (field, _) => {
+                    cited.push(Cited {
+                        rule,
+                        field,
+                        value,
+                        step: None,
+                    });
+                    waiting = true;
+                }
+            }
+        }
+        cited
     }
 
     /// The observations and rules behind the finding. A scan that judges the
@@ -483,7 +528,8 @@ impl Events {
         };
         let siblings = self.sessions.entry(finding.session()).or_default();
         let recent = || siblings.iter().rev().take(RECENT_REPORTS);
-        if recent().any(|other| other.observed > finding.observed && other.replaces(&finding)) {
+        let is_older = |other: &Arc<Finding>| other.observed > finding.observed;
+        if recent().any(|other| is_older(other) && other.replaces(&finding)) {
             return None;
         }
         let replaced: Vec<_> = recent()
@@ -491,11 +537,14 @@ impl Events {
             .map(Arc::clone)
             .collect();
         // A report that adds no rule and is no worse is not news.
-        let known = replaced.iter().any(|older| {
-            older.is_urgent()
-                && older.severity >= finding.severity
-                && older.rule_ids.len() >= finding.rule_ids.len()
-        });
+        let known = !replaced.is_empty()
+            && replaced
+                .iter()
+                .all(|older| older.is_urgent() && older.severity >= finding.severity)
+            && finding
+                .rule_ids
+                .iter()
+                .all(|rule| replaced.iter().any(|older| older.rule_ids.contains(rule)));
         if !replaced.is_empty() {
             let stays =
                 |other: &Arc<Finding>| !replaced.iter().any(|gone| Arc::ptr_eq(gone, other));
@@ -882,6 +931,53 @@ mod tests {
         ]));
         assert_eq!(ids(&events), [id("allowed"), id("urgent")]);
         assert!(events.finding(&id("urgent")).unwrap().is_urgent());
+    }
+
+    #[test]
+    fn a_report_that_left_out_evidence_replaces_nothing() {
+        // Both steps and both rules are still there, but not this pair.
+        let pair = ("network.download", "step 1");
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("all", 30, &[SHELL, pair, DOWNLOAD]),
+            report("less", 20, &[SHELL, DOWNLOAD, UPLOAD]),
+        ]));
+        assert_eq!(ids(&events), [id("less"), id("all")]);
+    }
+
+    #[test]
+    fn a_less_severe_report_does_not_replace_an_urgent_one() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("high", 30, &[SHELL]),
+            report_as("medium", 20, &[SHELL, DOWNLOAD], |event| {
+                event["severity"] = json!("medium");
+            }),
+        ]));
+        assert_eq!(ids(&events), [id("medium"), id("high")]);
+    }
+
+    #[test]
+    fn an_older_report_that_arrives_late_replaces_nothing() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report_as("newer", 10, &[SHELL], testing::suppress),
+            report("older", 20, &[SHELL, DOWNLOAD]),
+        ]));
+        assert_eq!(ids(&events), [id("newer"), id("older")]);
+    }
+
+    #[test]
+    fn a_report_is_news_when_part_of_it_was_suppressed_before() {
+        let other = ("execution.shell", "step 4");
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("urgent", 30, &[SHELL]),
+            report_as("allowed", 20, &[other], testing::suppress),
+        ]));
+        let both = report("both", 10, &[SHELL, other]);
+        assert_eq!(events.apply(batch(vec![both])).len(), 1);
+        assert_eq!(ids(&events), [id("both")]);
     }
 
     #[test]

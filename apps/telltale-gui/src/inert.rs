@@ -1,5 +1,7 @@
 //! Text from a session or another program, made safe to show.
 
+use unicode_general_category::{GeneralCategory, get_general_category};
+
 /// Combining marks shown on one character; more paint over other lines.
 const STACKED_MARKS: usize = 3;
 /// Longest label.
@@ -89,14 +91,10 @@ fn is_invisible(character: char) -> bool {
 }
 
 fn is_combining(character: char) -> bool {
+    use GeneralCategory::{EnclosingMark, NonspacingMark};
     matches!(
-        u32::from(character),
-        0x300..=0x36F
-            | 0x483..=0x489
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x20D0..=0x20FF
-            | 0xFE20..=0xFE2F
+        get_general_category(character),
+        EnclosingMark | NonspacingMark
     )
 }
 
@@ -158,9 +156,13 @@ mod tests {
 
     #[test]
     fn stacked_marks_are_bounded() {
-        let stacked = inert(&format!("a{}", "\u{301}".repeat(50)), 1_000);
-        assert_eq!(stacked.matches('\u{301}').count(), STACKED_MARKS);
-        assert_eq!(stacked.matches(r"\u{301}").count(), 50 - STACKED_MARKS);
+        // Latin, Hebrew, Arabic and Thai marks.
+        for mark in ['\u{301}', '\u{5b0}', '\u{651}', '\u{e49}'] {
+            let stacked = inert(&format!("a{}", mark.to_string().repeat(50)), 1_000);
+            assert_eq!(stacked.matches(mark).count(), STACKED_MARKS);
+            let written = mark.escape_unicode().to_string();
+            assert_eq!(stacked.matches(&written).count(), 50 - STACKED_MARKS);
+        }
     }
 
     #[test]

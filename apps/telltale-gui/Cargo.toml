@@ -30,6 +30,7 @@ telltale-schema = { path = "../../crates/telltale-schema" }
 telltale-sources = { path = "../../crates/telltale-sources" }
 tempfile = "3.14"
 time = { version = "0.3.47", features = ["formatting", "macros", "parsing"] }
+unicode-general-category = "1.1"
 
 [dev-dependencies]
 # The harness adapters, to compare `src/harness.rs` with. Never in the app.

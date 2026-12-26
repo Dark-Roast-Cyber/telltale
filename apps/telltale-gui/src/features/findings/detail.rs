@@ -19,6 +19,7 @@ const MAX_VALUE: usize = 4_000;
 /// Longest evidence value shown before "Details" is opened, so that one value
 /// cannot fill the pane.
 const MAX_EXCERPT: usize = 400;
+const EARLIER_SHOWN: usize = 20;
 /// Evidence shown before "Details" is opened.
 const LEADING_EVIDENCE: usize = 2;
 /// Evidence about Telltale's own record keeping, not about the activity.
@@ -131,8 +132,10 @@ fn evidence<'a>(
     unique.sort_by_key(|evidence| evidence.rule_id.as_deref() != lead);
     let mut more = unique.split_off(LEADING_EVIDENCE.min(unique.len()));
     // "Details" repeats in full what is only an excerpt above it.
-    let is_cut =
-        |evidence: &&&Event3Evidence| evidence.redacted_value.chars().nth(MAX_EXCERPT).is_some();
+    let is_cut = |evidence: &&&Event3Evidence| {
+        let shown = |max_chars| inert(&evidence.redacted_value, max_chars);
+        shown(MAX_EXCERPT) != shown(MAX_VALUE)
+    };
     more.splice(0..0, unique.iter().filter(is_cut).copied());
     (unique, more)
 }
@@ -307,12 +310,13 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
         );
     }
     if !finding.earlier.is_empty() {
-        let reports = finding
-            .earlier
-            .iter()
-            .rev()
-            .map(|report| earlier(k, report));
-        content = content.child(ui::section(k, "Earlier reports", reports));
+        let title = match finding.earlier.len() {
+            count if count > EARLIER_SHOWN => format!("Earlier reports, last {EARLIER_SHOWN}"),
+            _ => "Earlier reports".to_owned(),
+        };
+        let latest = finding.earlier.iter().rev().take(EARLIER_SHOWN);
+        let reports = latest.map(|report| earlier(k, report));
+        content = content.child(ui::section(k, &title, reports));
     }
     let mut list = DescriptionList::new()
         .key("finding-more")

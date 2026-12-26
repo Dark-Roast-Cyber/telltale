@@ -1640,6 +1640,7 @@ dependencies = [
  "telltale-sources",
  "tempfile",
  "time",
+ "unicode-general-category",
  "yaml_serde",
 ]
 
