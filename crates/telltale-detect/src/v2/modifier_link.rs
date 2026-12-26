@@ -1,7 +1,7 @@
 //! Declared chain links: which matched observations a modifier with a `link`
 //! may combine. Session scoring and action findings share this search.
 
-use super::related::ends_call;
+use super::related::{CallState, ends_call};
 use super::session::{ProcessingError, RetentionBudget};
 use std::collections::{BTreeMap, BTreeSet};
 use telltale_rules::{
@@ -219,13 +219,13 @@ pub(super) enum Call<K> {
 }
 
 /// The tool-call position of each observation. A call and its result share a
-/// position through their call ID, which used again after its call was over is a new
-/// call, as in [`super::related::batches`]. A tool record without one starts a new call,
+/// position through their call ID; [`CallState`] tells when one used again is a new
+/// call. A tool record without one starts a new call,
 /// or joins the previous call when it is a result. Messages and other records
 /// take the position of the next call, so they add no distance.
 pub(super) struct Calls<K> {
-    /// The position of each call, and whether it is over.
-    known: BTreeMap<K, (usize, bool)>,
+    /// The position of each call.
+    known: BTreeMap<K, (usize, CallState)>,
     next: usize,
 }
 
@@ -245,12 +245,14 @@ impl<K: Ord> Calls<K> {
         match call {
             Call::Known(id, done) => {
                 let known = self.known.get_mut(&id);
-                if let Some((position, over)) = known.filter(|(_, over)| done || !*over) {
-                    *over |= done;
+                if let Some((position, call)) = known
+                    && let Some(joined) = call.join(done)
+                {
+                    *call = joined;
                     return *position;
                 }
                 *next += 1;
-                self.known.insert(id, (*next - 1, done));
+                self.known.insert(id, (*next - 1, CallState::new(done)));
                 *next - 1
             }
             Call::Result => next.saturating_sub(1),
@@ -261,6 +263,72 @@ impl<K: Ord> Calls<K> {
             Call::Other => *next,
         }
     }
+}
+
+/// What a tool record with a call ID says of its call.
+pub(super) struct Told<K> {
+    pub(super) id: K,
+    /// It is the request.
+    pub(super) asks: bool,
+    /// See [`ends_call`].
+    pub(super) done: bool,
+    /// It is a result that reports no error.
+    pub(super) succeeded: bool,
+}
+
+impl<'a> Told<&'a str> {
+    pub(super) fn of(observation: &'a CanonicalObservationV2) -> Option<Self> {
+        let ObservationBody::Tool(tool) = observation.body() else {
+            return None;
+        };
+        let stage = observation.stage();
+        Some(Self {
+            id: observation.correlation().call_id()?.value(),
+            asks: stage == ObservationStage::ToolRequested,
+            done: ends_call(stage),
+            succeeded: stage == ObservationStage::ToolResultReturned
+                && tool.is_error() == Some(false),
+        })
+    }
+}
+
+/// Whether each record of one session, in its order, is of a call that finished
+/// without an error. A result is of the last call before it with its ID, so a stopped
+/// call whose ID is used again did not finish with the later one. Where two records
+/// ask under one ID, the first is not known to have finished.
+pub(super) fn finished<K: Ord>(records: impl Iterator<Item = Option<Told<K>>>) -> Vec<bool> {
+    /// The last call with an ID.
+    struct Last {
+        call: usize,
+        asked: bool,
+        over: bool,
+    }
+    let mut last = BTreeMap::<K, Last>::new();
+    let mut succeeded = Vec::new();
+    let calls = records.map(|told| {
+        let told = told?;
+        let new = |succeeded: &mut Vec<bool>| {
+            succeeded.push(false);
+            Last {
+                call: succeeded.len() - 1,
+                asked: false,
+                over: false,
+            }
+        };
+        let last = last.entry(told.id).or_insert_with(|| new(&mut succeeded));
+        if !told.done && (last.over || told.asks && last.asked) {
+            *last = new(&mut succeeded);
+        }
+        last.asked |= told.asks;
+        last.over |= told.done;
+        succeeded[last.call] |= told.succeeded;
+        Some(last.call)
+    });
+    let calls = calls.collect::<Vec<_>>();
+    let calls = calls.into_iter();
+    calls
+        .map(|call| call.is_some_and(|call| succeeded[call]))
+        .collect()
 }
 
 /// The positions of these observations of one session; see [`Calls`].

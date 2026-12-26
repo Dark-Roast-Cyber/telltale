@@ -2,6 +2,7 @@
 use self::downloads::Downloads;
 use self::links::{Commands, Execution, Linked, Links, Place};
 use super::Severity;
+use super::modifier_link::Told;
 use super::retention::Weight;
 use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
@@ -220,7 +221,8 @@ pub struct DetailedEvaluationOptions {
     ///
     /// The same holds for process chains: a command that matched one before, or
     /// completed a correlation, is reported again unless the same command finished
-    /// without an error before it. Off, a call counts as run.
+    /// without an error before it, also as an event of the session. A result is of the
+    /// last call before it with its call ID. Off, a call counts as run.
     pub chains_need_results: bool,
 }
 impl DetailedEvaluationOptions {
@@ -3018,23 +3020,17 @@ fn runs_of_downloads<C: Commands>(
     }
     Ok(runs)
 }
-/// The IDs of the calls with a result that reports no error.
-pub(super) fn succeeded_calls<'a>(
-    observations: &[&'a CanonicalObservationV2],
+/// Whether each observation of a session is of a call that finished without an error;
+/// see [`super::modifier_link::finished`].
+pub(super) fn finished_calls(
+    observations: &[&CanonicalObservationV2],
     budget: &mut RetentionBudget,
-) -> Result<BTreeSet<&'a str>, ProcessingError> {
-    let mut calls = BTreeSet::new();
-    for observation in observations {
-        if observation.stage() == ObservationStage::ToolResultReturned
-            && let ObservationBody::Tool(tool) = observation.body()
-            && tool.is_error() == Some(false)
-            && let Some(id) = observation.correlation().call_id()
-        {
-            budget.charge(id.value().len())?;
-            calls.insert(id.value());
-        }
+) -> Result<Vec<bool>, ProcessingError> {
+    let told = observations.iter().map(|observation| Told::of(observation));
+    for told in told.clone().flatten() {
+        budget.charge(told.id.len())?;
     }
-    Ok(calls)
+    Ok(super::modifier_link::finished(told))
 }
 fn linked_score(
     modifier: &RuleV1CompatibilityModifier,
@@ -3370,17 +3366,17 @@ pub(crate) struct RetainedActions {
 
 /// What the chains of a session need to know of all its calls, whichever are read.
 #[derive(Default)]
-pub(crate) struct Calls<'o> {
+pub(crate) struct Calls {
     /// The tool-call position of each observation, for the declared links.
     positions: Vec<usize>,
-    /// The calls with a result that reports no error, where chains need one.
-    succeeded: Option<BTreeSet<&'o str>>,
+    /// Which observations are of a call that finished, where chains need that.
+    finished: Option<Vec<bool>>,
 }
 
 /// The observations of a session to read again, and what is known of every one
 /// ([`ActionEvaluator::calls`]), which none of them pays for.
 #[derive(Clone, Copy)]
-pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls<'s>);
+pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls);
 
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
@@ -3517,15 +3513,15 @@ impl<'a> ActionEvaluator<'a> {
     }
 
     /// What the chains need to know of all calls.
-    pub(crate) fn calls<'o>(
+    pub(crate) fn calls(
         &self,
-        observations: &[&'o CanonicalObservationV2],
+        observations: &[&CanonicalObservationV2],
         budget: &mut RetentionBudget,
-    ) -> Result<Calls<'o>, ProcessingError> {
+    ) -> Result<Calls, ProcessingError> {
         Ok(Calls {
             positions: super::modifier_link::call_positions(observations, budget)?,
-            succeeded: match self.options.chains_need_results {
-                true => Some(succeeded_calls(observations, budget)?),
+            finished: match self.options.chains_need_results {
+                true => Some(finished_calls(observations, budget)?),
                 false => None,
             },
         })
@@ -3620,10 +3616,7 @@ impl<'a> ActionEvaluator<'a> {
             };
             let matched = self.matched(observation, view, budget, tokens)?;
             // Whether a chain this call completes uses its first step up.
-            let uses_up = calls.succeeded.as_ref().is_none_or(|calls| {
-                let call = observation.correlation().call_id();
-                call.is_some_and(|id| calls.contains(id.value()))
-            });
+            let uses_up = calls.finished.as_ref().is_none_or(|calls| calls[index]);
             if let Some(time) = observation.occurred_at() {
                 budget.charge(time.as_str().len())?;
             }

@@ -185,13 +185,16 @@
   try now gets the same verdict, and so does another command of the same two programs
   after the user approved one. A command that ran without an error is not asked about
   again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
+- Fixed, hooks: where a later call used the call ID of a denied one again, as a model can
+  in Codex CLI, its result was recorded for the denied call, as if that had run after
+  all. A result now goes to a call that was not denied, if one waits for it.
 - Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
   different calls could be recorded with the same `coordinate` and finding IDs, and
   two process-chain actions with the same `delivery_key`. A downstream consumer that
   delivers once per key then dropped the second. Each journaled call now has an identity
   of its own.
 - Fixed, detection: where a session numbers its calls from the start in each turn, a call
-  ID used again after its call returned is now a new call for chains with
+  ID used again after its call was asked for and returned is now a new call for chains with
   `within_calls`. It counted as the old call before, so steps many calls apart gave a
   chain and its points, and steps next to each other could give none.
 - Fixed, embedding: with `context.user_text` on, an action's context, and that of

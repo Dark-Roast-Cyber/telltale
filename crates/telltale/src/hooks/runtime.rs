@@ -157,7 +157,8 @@ pub const SYNTHETIC_ID_PREFIX: &str = "tth-syn-";
 /// A stateless correlation key over what both the pre and the post event of
 /// a harness without call IDs carry: session, agent, tool name and the
 /// canonical (sorted-key) JSON of the tool input. Repeats when the same call
-/// repeats; the runtime settles repeated keys first in, first out.
+/// repeats; the runtime settles repeated keys first in, first out, a result for a call
+/// that was not denied before one that was.
 pub fn synthetic_call_id(
     session_id: &str,
     agent_id: Option<&str>,
@@ -615,7 +616,7 @@ fn take_result_owner(
     // Pending calls match before provisionally settled ones: a settled
     // call rarely gets a result, a pending one is waiting for it.
     let key = ledger_identity(call_id);
-    let (journal_id, decision) = match session.state.take_key(&key) {
+    let (journal_id, decision) = match session.state.take_finished_key(&key) {
         Some((journal_id, decision)) => (journal_id, Some(decision)),
         // A batch or turn settled this call before its result arrived
         // (hooks race across processes): correct that record. Only within
