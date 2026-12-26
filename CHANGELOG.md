@@ -58,6 +58,11 @@
   the clock (`source_position_ahead_of_clock`), because activity until that time
   is not evaluated. `telltale status` lists it in `attention_reasons`. When a store holds nothing as new as its cursor
   (`resume_regressed`), the warning names the cursor reset.
+- Fixed, embedding: a first OpenCode scan by `scan_source_detailed_resuming` or
+  `scan_source_resuming_controlled` that costs more than one scan may spend no longer
+  passes messages it did not evaluate. It evaluates the oldest part, and its token
+  continues with the rest, as the CLI does. A host that calls these without ever
+  passing the token on [has to change that](docs/migrations/0.9.0.md#first-opencode-scan-of-an-embedding-host).
 - Fixed, embedding: `LocalEventFeed` and `HooksRecordFeed` started with `End` or
   `Recent` no longer skip the first records of a journal that did not exist when
   they were first polled. It is read from its start.

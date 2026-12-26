@@ -1151,8 +1151,13 @@ impl Pipeline {
     }
 
     /// Detailed scan of one source, resuming a resumable source
-    /// (`opencode.sqlite`) after a prior [`ResumeToken`]. Without a token it is
-    /// the bounded bootstrap read of [`Self::scan_sources_detailed`]. A resumed
+    /// (`opencode.sqlite`) after a prior [`ResumeToken`]. Without a token it
+    /// starts with the bounded bootstrap selection of
+    /// [`Self::scan_sources_detailed`]. Where evaluating that costs more than
+    /// one scan may spend, it evaluates the oldest part that fits, and its
+    /// token continues with the rest; a host that keeps no token calls
+    /// [`Self::scan_sources_detailed`] instead, which reports the whole
+    /// selection as far as it goes. A resumed
     /// read re-reads a fixed overlap before the token's high-water, so expect
     /// repeated actions (dedup with replay identity or coordinates). A resumed
     /// unfinished v2 window instead continues after its raw cut, even below the
@@ -1232,7 +1237,12 @@ impl Pipeline {
             Some(options),
             // A token resumes only its own stream; the other stream reads its
             // bounded bootstrap selection instead of inheriting this position.
-            resumed_from.map(|(descriptor, position)| descriptor.resume(&[position])),
+            // Without one the bootstrap read is explicit, so that a selection
+            // over the work allowance is cut and its token continues there.
+            match resumed_from {
+                Some((descriptor, position)) => Some(descriptor.resume(&[position])),
+                None => resume_descriptor(source).map(|descriptor| descriptor.bootstrap()),
+            },
             (rules, process_rules),
             control,
         );

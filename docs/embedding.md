@@ -1880,6 +1880,10 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
   `canonical_acquisition_failed` code. Mixed scans keep JSONL successes.
 - Without a resume token, an embedded scan evaluates OpenCode's bounded recent
   selection (see [limits](opencode-live-ingestion.md#failure-recovery-and-coverage)).
+  Evaluating it can cost more than one scan may spend. The two methods that take a
+  resume token then evaluate the oldest part that fits, and their token continues
+  with the rest. The others evaluate the selection as far as they can, list the rest in
+  `quarantined()` as `evaluation_capacity_exceeded`, and return a token past it.
   Every successful OpenCode scan reports `coverage() == Some(Partial)`; a
   failed scan reports `None`. Repeated unchanged
   input has stable action semantics with fresh Event 3 IDs and materialization
@@ -1904,6 +1908,11 @@ keeps its token; unfinished overlap can advance its separate continuation withou
 moving that checkpoint. Sources without history to resume from, and every JSONL
 source, return `None`.
 
+- Start with a scan by this method (or `scan_source_resuming_controlled`) and
+  `None`. A token from `scan_sources_detailed`, `scan_root_detailed` or their
+  controlled forms can be past messages that were not evaluated.
+- A host that keeps no token calls `scan_sources_detailed`. A first scan by this method
+  can end before the newest messages, and only its token reads them.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
   findings; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
