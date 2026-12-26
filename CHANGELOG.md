@@ -498,6 +498,11 @@
 - Fixed, watch: on macOS and Windows, a session that was written all the time could
   keep `telltale watch` from reading a file over 128 MiB whose wait was over, and
   from looking again at a session store. Both now happen with the next scan.
+- Fixed, watch: a session store that was locked by another program at its last
+  change, or a session file that could not be opened then, was not read before it
+  changed again. `telltale watch` now tries it again [after a
+  minute](docs/install.md#optional-watch-mode), and then ever less often, up to every
+  32 minutes.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

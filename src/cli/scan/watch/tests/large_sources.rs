@@ -478,7 +478,8 @@ fn what_is_due_is_scanned_although_something_else_changes_all_the_time() {
         if std::mem::take(&mut grew) {
             pending.absorb(&change(large.path.clone()));
         }
-        settle_changes(&mut pending, &mut rechecks, &mut sources, now);
+        let known = &mut KnownSources::default();
+        settle_changes(&mut pending, &mut rechecks, &mut sources, known, now);
         assert!(pending.paths.contains(&busy));
         if pending.paths.contains(&store) {
             store_read.push(second);

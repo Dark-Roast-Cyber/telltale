@@ -27,7 +27,7 @@ const WAIT_FACTOR: u32 = 4;
 /// How often the wait of a source that is not read completely doubles.
 const MAX_DOUBLINGS: u32 = 5;
 /// Its shortest wait. A read can fail at once.
-const MIN_RETRY_WAIT: Duration = Duration::from_secs(60);
+pub(super) const MIN_RETRY_WAIT: Duration = Duration::from_secs(60);
 
 /// What a scan does with a large source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,6 +136,12 @@ pub(crate) struct LargeSources {
     /// Whether watch is to end.
     stop: Arc<AtomicBool>,
     reported: bool,
+}
+
+/// How long to wait before a source is read again that failed this many times in a
+/// row, at least once, of which the first wait is `first`.
+pub(super) fn retry_wait(first: Duration, failures: u32) -> Duration {
+    first.saturating_mul(1 << (failures - 1).min(MAX_DOUBLINGS))
 }
 
 struct LastRead {
@@ -262,9 +268,11 @@ impl LargeSources {
         if last.stamp != Some(Stamp::at(path, last.client, self.most)) {
             return Some(rested);
         }
-        let doublings = last.failures.checked_sub(1)?.min(MAX_DOUBLINGS);
+        if last.failures == 0 {
+            return None;
+        }
         let wait = last.took.saturating_mul(WAIT_FACTOR).max(MIN_RETRY_WAIT);
-        Some(rested.max(last.ended + wait.saturating_mul(1 << doublings)))
+        Some(rested.max(last.ended + retry_wait(wait, last.failures)))
     }
 
     /// Keeps one of `sources` in this scan, and gives the rest, which wait. Those

@@ -678,12 +678,14 @@ pub(crate) fn run_watch(
             let now = Instant::now();
             take_due_sqlite_rechecks(&mut sqlite_rechecks, &mut pending, now);
             large_sources.borrow_mut().take_due(&mut pending, now);
+            known.take_due(&mut pending, now);
             if !pending.is_empty() && !waits() {
                 break;
             }
             let due = next_sqlite_recheck(&sqlite_rechecks)
                 .into_iter()
                 .chain(large_sources.borrow().next_due())
+                .chain(known.next_due())
                 .min();
             let wait = due.map_or(WATCH_SHUTDOWN_POLL, |due| {
                 due.saturating_duration_since(now).min(WATCH_SHUTDOWN_POLL)
@@ -724,6 +726,7 @@ pub(crate) fn run_watch(
             &mut pending,
             &mut sqlite_rechecks,
             &mut large_sources.borrow_mut(),
+            &mut known,
             Instant::now(),
         );
         let mut action = pending.scan_action(&source_index);
@@ -841,7 +844,7 @@ pub(crate) fn run_watch(
             #[cfg(any(target_os = "macos", windows))]
             source_metadata.reconcile(&source_index);
         }
-        known.note(result.reads, &before);
+        known.note(result.reads, &before, scanned);
         known.retain(&source_index);
         // Rules are read for every scan. Others than before may find something in
         // the sources this one left out, and what was held back may be in them.
@@ -1039,10 +1042,12 @@ fn settle_changes(
     pending: &mut PendingWatchChanges,
     rechecks: &mut BTreeMap<PathBuf, SqliteCommitRecheck>,
     large: &mut LargeSources,
+    known: &mut KnownSources,
     now: Instant,
 ) {
     take_due_sqlite_rechecks(rechecks, pending, now);
     large.take_due(pending, now);
+    known.take_due(pending, now);
     large.hold(&mut pending.paths, now);
 }
 

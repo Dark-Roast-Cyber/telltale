@@ -612,6 +612,7 @@ fn run_scan_part(
                 path: canonical_path(&source.path),
                 errors: 0,
                 again: false,
+                unreadable: false,
             });
             continue;
         }
@@ -638,6 +639,7 @@ fn run_scan_part(
                 path: canonical_path(&source.path),
                 errors: 0,
                 again: false,
+                unreadable: false,
             });
             continue;
         }
@@ -723,6 +725,11 @@ fn run_scan_part(
             again: result.failure.is_some()
                 || result.unsupported_format.is_some()
                 || result.progress.is_cut(),
+            unreadable: result
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.acquisition)
+                == Some(telltale_sources::acquisition::AcquisitionError::SourceRead),
         }
     }));
     for (source, result) in admitted.iter().zip(&processed_sources) {
@@ -2786,6 +2793,9 @@ struct ReadSource {
     /// Whether another read can give more though it stays as it is: it failed,
     /// has more than one scan reads, or its format is reported while it is there.
     again: bool,
+    /// Whether it failed by something else than what it holds, such as a lock of
+    /// another program, so that it may be readable later as it is.
+    unreadable: bool,
 }
 
 /// What a scan's findings follow from beside the sources.
