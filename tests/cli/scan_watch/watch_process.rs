@@ -372,3 +372,60 @@ impl Drop for WatchProcess {
         }
     }
 }
+
+/// On every platform: an open input keeps watch running, closing it ends watch
+/// cleanly, and without the flag a closed input changes nothing.
+#[test]
+fn watch_ends_with_its_input_only_when_asked() {
+    use std::io::{BufRead, BufReader};
+    let home = tempfile::tempdir().expect("home");
+    fs::create_dir_all(home.path().join(".codex/sessions")).expect("store");
+    let state = tempfile::tempdir().expect("state");
+    let start = |flags: &[&str], input: Stdio| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["watch", "--client", "codex", "--root"])
+            .arg(home.path())
+            .arg("--state-path")
+            .arg(state.path().join("state.json"))
+            .arg("--log-path")
+            .arg(state.path().join("events.jsonl"))
+            .args(flags)
+            .stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start watch");
+        let mut lines = BufReader::new(child.stderr.take().expect("stderr")).lines();
+        assert!(
+            lines.any(|line| line
+                .expect("stderr line")
+                .starts_with("telltale watch: ready")),
+            "watch ended before it was ready"
+        );
+        (child, lines)
+    };
+
+    let (mut child, _lines) = start(&["--exit-on-stdin-close"], Stdio::piped());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(child.try_wait().expect("poll").is_none(), "input is open");
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("watch outlived its input");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+
+    let (mut child, _lines) = start(&[], Stdio::null());
+    std::thread::sleep(Duration::from_secs(1));
+    let running = child.try_wait().expect("poll").is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(running, "a closed input ended watch without the flag");
+}

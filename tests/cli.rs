@@ -776,6 +776,8 @@ mod claude_code_current_format;
 mod codex_current_format;
 #[path = "cli/codex_message_parts.rs"]
 mod codex_message_parts;
+#[path = "cli/commands.rs"]
+mod commands;
 #[path = "cli/damaged_fields.rs"]
 mod damaged_fields;
 #[path = "cli/damaged_records.rs"]

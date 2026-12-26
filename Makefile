@@ -21,6 +21,7 @@ CARGO_AUDIT_VERSION ?= 0.22.2
 CARGO_DENY_VERSION ?= 0.20.2
 CARGO_SEMVER_CHECKS_VERSION ?= 0.52.0
 RUST_TOOLCHAIN_VERSION ?= 1.99.1
+GUI_MANIFEST = apps/telltale-gui/Cargo.toml
 PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-sources telltale-detect telltale-core telltale-cli
 
 .PHONY: build install uninstall clean test fmt clippy check check-fast ci-local ci-linux-test ci-linux-test-default ci-linux-test-features ci-version-consistency-check event3-contract-check producer-provenance-check local-event-feed-check upstream-formats-check catalog-update harness-drift-check evaluation-check evaluation-report security-tools security-tool-versions security-audit security-deny security-sbom-test workflow-pins-check security-check release-sbom public-push-review release-context-check release-tag-review release-crate-manifest release-artifact-manifest release-canonical-identity-check release-public-docs-check release-fixture-smoke release-preflight release-preflight-ci package-manifest package-verify status logs scan-dry scan help
@@ -29,6 +30,7 @@ PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-source
 .PHONY: session-investigation-check
 .PHONY: hooks-plugin-check
 .PHONY: hooks-progress-update hooks-load-bench hooks-tui-test
+.PHONY: gui-check gui-contract gui-security gui-package
 .PHONY: embedding-contract-check embedding-msrv-check embedding-lock-update
 .PHONY: semver-tools semver-check semver-self-test package-publish-dry-run
 
@@ -212,6 +214,26 @@ workflow-pins-check:
 ## Run all repository-owned security and supply-chain gates
 security-check: security-audit security-deny security-sbom-test workflow-pins-check
 	@echo "Security and supply-chain checks passed."
+
+## Desktop app: format, strict Clippy and tests, always against its own lock file
+gui-check:
+	cargo fmt --manifest-path $(GUI_MANIFEST) --check
+	cargo clippy --locked --manifest-path $(GUI_MANIFEST) --all-targets -- -D warnings
+	cargo test --locked --manifest-path $(GUI_MANIFEST)
+
+## Desktop app: its tests against the telltale CLI built here, in a throwaway home
+gui-contract:
+	cargo build --locked --bin telltale
+	python3 scripts/gui-contract
+
+## Desktop app: advisory, license, source and duplicate gates with its own deny.toml
+gui-security: security-tool-versions
+	cargo audit -D warnings --file apps/telltale-gui/Cargo.lock
+	cargo deny --locked --manifest-path $(GUI_MANIFEST) check all
+
+## Desktop app: build this host's alpha archive in target/gui-package (publishes nothing)
+gui-package:
+	python3 scripts/package-gui $(ARGS)
 
 ## Generate and repeat-verify the deterministic release SBOM
 release-sbom:

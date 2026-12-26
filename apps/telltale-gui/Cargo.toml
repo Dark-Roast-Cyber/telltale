@@ -1,0 +1,47 @@
+# A workspace of its own: Rune is a Git dependency, and the root workspace
+# (published crates, `deny.toml`, `Cargo.lock`) must never resolve it.
+[workspace]
+
+[package]
+name = "telltale-gui"
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Dark Roast Cyber"]
+description = "Optional desktop app for Telltale"
+repository = "https://github.com/Dark-Roast-Cyber/telltale"
+publish = false
+
+[features]
+# Rune's headless flags (`--snap`, `--tree`, `--script`) in release builds.
+# Debug builds always have them.
+tooling = ["rune/tooling"]
+
+[dependencies]
+# Pin every Rune crate to one URL and one `dev` revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["code-editor", "extra-widgets", "menu", "shell-layout", "table"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = { package = "yaml_serde", version = "0.10.7" }
+telltale-core = { path = "../../crates/telltale", default-features = false, features = ["local-event-feed"] }
+telltale-discover = { path = "../../crates/telltale-discover" }
+telltale-schema = { path = "../../crates/telltale-schema" }
+telltale-sources = { path = "../../crates/telltale-sources" }
+tempfile = "3.14"
+time = { version = "0.3.47", features = ["formatting", "macros", "parsing"] }
+unicode-general-category = "1.1"
+
+[dev-dependencies]
+# The harness adapters, to compare `src/harness.rs` with. Never in the app.
+telltale-core = { path = "../../crates/telltale", default-features = false, features = ["hooks"] }
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"

@@ -21,7 +21,7 @@ make security-check
 
 `security-check` verifies the installed versions, runs `cargo audit -D warnings`,
 runs `cargo deny check all`, runs the focused SBOM generator/validator tests,
-and checks every external action in all three public workflows. The audit
+and checks every external action in all public workflows. The audit
 command fetches the RustSec advisory
 database by default; do not use `--no-fetch` or `--stale` for release evidence.
 An unavailable or stale advisory database is a blocked check, not a pass.
@@ -58,6 +58,12 @@ locked members and their graph reason; they do not skip advisory, license, or
 source checks. When Cargo.lock changes, rerun both tools, review every new
 diagnostic, and update only the narrowest documented exception or dependency.
 Never add a blanket advisory ignore.
+
+The optional [desktop app](../gui.md) has its own lock file and
+`apps/telltale-gui/deny.toml`, checked by `make gui-security` in CI's security
+job. That policy allows one Git source, the Rune UI framework, and requires a
+pinned commit. The root policy still allows none, and the release workflow does
+not build or check the app.
 
 ## Pins and automated updates
 

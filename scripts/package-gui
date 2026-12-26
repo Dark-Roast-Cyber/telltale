@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Build telltale-gui and the telltale CLI from this checkout and pack an alpha
+archive for one platform. Nothing is published and no signing identity is used.
+
+  scripts/package-gui [--target TRIPLE] [--out DIR]
+
+Linux gets a .tar.gz, macOS a zipped Telltale.app (ad-hoc signed when packed on
+macOS), Windows a .zip. SHA256SUMS is written beside the archive. The same
+binaries give the same archive bytes. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "apps/telltale-gui"
+APP_ID = "ai.agentarchaeology.telltale-gui"
+# The lowest macOS that `rune bundle` targets by default.
+MACOS_MINIMUM = "13.0"
+LICENSE_NAME = re.compile(r"licen[cs]e|copying|copyright|notice|^ofl", re.IGNORECASE)
+NOT_LICENSE_TEXT = {".rs", ".py", ".toml", ".json", ".yaml", ".yml", ".html", ".svg", ".sh"}
+
+
+def capture(*command: object) -> str:
+    result = subprocess.run([str(part) for part in command], cwd=ROOT, check=True,
+                            stdout=subprocess.PIPE)
+    return result.stdout.decode("utf-8")
+
+
+def metadata(manifest: Path, target: str) -> dict:
+    return json.loads(capture("cargo", "metadata", "--locked", "--format-version", "1",
+                              "--filter-platform", target, "--manifest-path", manifest))
+
+
+def build(manifest: Path, binary: str, target: str, graph: dict) -> Path:
+    # Panic messages name source files; the builder's folders are left out.
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    flags = [f"--remap-path-prefix={path}={name}"
+             for path, name in ((Path.home(), "/home"), (ROOT, "/telltale"), (cargo_home, "/cargo"))]
+    if target.endswith("-windows-msvc"):
+        # As in the release workflow: no Visual C++ runtime to install.
+        flags += ["-C", "target-feature=+crt-static"]
+    env = {name: value for name, value in os.environ.items() if name != "RUSTFLAGS"}
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    subprocess.run(["cargo", "build", "--locked", "--release", "--target", target,
+                    "--manifest-path", str(manifest), "--bin", binary],
+                   cwd=ROOT, env=env, check=True)
+    suffix = ".exe" if "windows" in target else ""
+    return Path(graph["target_directory"]) / target / "release" / (binary + suffix)
+
+
+def linked_packages(graph: dict) -> list[dict]:
+    """Dependencies of the root package that end up in its binary: no dev or
+    build dependencies, and not the root itself."""
+    packages = {package["id"]: package for package in graph["packages"]}
+    nodes = {node["id"]: node for node in graph["resolve"]["nodes"]}
+    root = graph["resolve"]["root"]
+    seen, pending = {root}, [root]
+    while pending:
+        for dependency in nodes[pending.pop()]["deps"]:
+            normal = any(kind["kind"] is None for kind in dependency["dep_kinds"])
+            if normal and dependency["pkg"] not in seen:
+                seen.add(dependency["pkg"])
+                pending.append(dependency["pkg"])
+    return [packages[identity] for identity in seen - {root}]
+
+
+def license_files(package: dict) -> list[Path]:
+    def texts(paths) -> list[Path]:
+        return sorted(path for path in paths
+                      if LICENSE_NAME.search(path.name) and path.is_file()
+                      and path.suffix.lower() not in NOT_LICENSE_TEXT)
+
+    directory = Path(package["manifest_path"]).parent
+    found = texts(directory.rglob("*"))
+    if (package["source"] or "").startswith("git+"):
+        # A Git dependency keeps its licence and notices at the repository root.
+        checkout = next(parent for parent in directory.parents
+                        if (parent / ".cargo-ok").exists() or (parent / ".git").exists())
+        found += texts(checkout.iterdir())
+    return found
+
+
+def third_party_notices(graphs: list[dict]) -> str:
+    packages = {(package["name"], package["version"], package["source"] or ""): package
+                for graph in graphs for package in linked_packages(graph)}
+    index, texts = [], {}
+    for (name, version, _), package in sorted(packages.items()):
+        label = f"{name} {version}"
+        files = license_files(package)
+        note = "" if files else (
+            f"  (no licence text in the package; authors: {', '.join(package['authors']) or 'unnamed'})")
+        index.append(f"{label}  {package['license'] or 'see licence text'}"
+                     f"  {package['repository'] or ''}".rstrip() + note)
+        for path in files:
+            text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
+            users = texts.setdefault(text, [])
+            if label not in users:
+                users.append(label)
+    rule = "=" * 78
+    parts = ["Third-party software in telltale-gui and telltale, from their locked",
+             "dependency graphs. Telltale itself is under Apache-2.0 (LICENSE).", "", *index]
+    for text, users in texts.items():
+        parts += ["", rule, "Applies to: " + ", ".join(users), rule, "", text]
+    return "\n".join(parts) + "\n"
+
+
+def icns() -> bytes:
+    chunks = b""
+    for kind, size in ((b"ic07", 128), (b"ic08", 256), (b"ic09", 512)):
+        image = (APP / f"assets/icon-{size}.png").read_bytes()
+        chunks += kind + struct.pack(">I", len(image) + 8) + image
+    return b"icns" + struct.pack(">I", len(chunks) + 8) + chunks
+
+
+def require_no_console(executable: Path) -> None:
+    data = executable.read_bytes()
+    header = struct.unpack_from("<I", data, 0x3C)[0]
+    subsystem = struct.unpack_from("<H", data, header + 24 + 68)[0]
+    if subsystem != 2:
+        raise SystemExit("telltale-gui.exe would open a console window: "
+                         "src/main.rs needs #![windows_subsystem = \"windows\"] in release builds")
+
+
+def write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def stage_macos(stage: Path, version: str, gui: Path, cli: Path, texts: dict[str, bytes]) -> None:
+    bundle = stage / "Telltale.app"
+    contents = bundle / "Contents"
+    number = version.split("-", 1)[0]
+    write(contents / "Info.plist", plistlib.dumps({
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleExecutable": "telltale-gui",
+        "CFBundleIconFile": "telltale.icns",
+        "CFBundleIdentifier": APP_ID,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Telltale",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": number,
+        "CFBundleVersion": number,
+        "LSMinimumSystemVersion": MACOS_MINIMUM,
+        "NSHighResolutionCapable": True,
+    }))
+    write(contents / "Resources/telltale.icns", icns())
+    for name, data in texts.items():
+        write(contents / "Resources" / name, data)
+    (contents / "MacOS").mkdir()
+    for binary in (gui, cli):
+        shutil.copy(binary, contents / "MacOS" / binary.name)
+    if sys.platform == "darwin":
+        for path in (contents / "MacOS/telltale", bundle):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+
+
+def pack(stage: Path, name: str, archive: Path, stamp: int) -> None:
+    files = sorted(path for path in stage.rglob("*") if path.is_file())
+    members = [(f"{name}/{path.relative_to(stage).as_posix()}", path,
+                0o755 if path.stem in ("telltale", "telltale-gui")
+                and path.suffix in ("", ".exe") else 0o644) for path in files]
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+            for member, path, mode in members:
+                info = zipfile.ZipInfo(member, time.gmtime(stamp)[:6])
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.create_system = 3
+                info.external_attr = (0o100000 | mode) << 16
+                output.writestr(info, path.read_bytes())
+        return
+    with archive.open("wb") as raw, \
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=stamp) as zipped, \
+            tarfile.open(fileobj=zipped, mode="w") as output:
+        for member, path, mode in members:
+            info = tarfile.TarInfo(member)
+            info.size, info.mode, info.mtime = path.stat().st_size, mode, stamp
+            with path.open("rb") as source:
+                output.addfile(info, source)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    host = re.search(r"^host: (.+)$", capture("rustc", "-vV"), re.MULTILINE).group(1).strip()
+    parser.add_argument("--target", default=host, help="Rust target triple (default: this host)")
+    parser.add_argument("--out", type=Path, default=ROOT / "target/gui-package",
+                        help="output directory (default: target/gui-package)")
+    arguments = parser.parse_args()
+    target, out = arguments.target, arguments.out.resolve()
+
+    if capture("git", "status", "--porcelain").strip():
+        print("warning: uncommitted changes; the archive matches no commit", file=sys.stderr)
+    stamp = int(capture("git", "log", "-1", "--format=%ct"))
+
+    gui_manifest, cli_manifest = APP / "Cargo.toml", ROOT / "Cargo.toml"
+    gui_graph, cli_graph = metadata(gui_manifest, target), metadata(cli_manifest, target)
+    version = next(package["version"] for package in gui_graph["packages"]
+                   if package["id"] == gui_graph["resolve"]["root"])
+    gui = build(gui_manifest, "telltale-gui", target, gui_graph)
+    cli = build(cli_manifest, "telltale", target, cli_graph)
+    texts = {"LICENSE": (ROOT / "LICENSE").read_bytes(),
+             "THIRD-PARTY-NOTICES.txt": third_party_notices([gui_graph, cli_graph]).encode()}
+
+    for binary in (gui, cli):
+        if str(Path.home()).encode() in binary.read_bytes():
+            raise SystemExit(f"{binary.name} contains the path of this user's home folder")
+
+    name = f"telltale-gui-{version}-{target}"
+    archive = out / (name + (".tar.gz" if "linux" in target else ".zip"))
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="telltale-gui-") as temporary:
+        stage = Path(temporary)
+        if "apple-darwin" in target:
+            stage_macos(stage, version, gui, cli, texts)
+        else:
+            if "windows" in target:
+                require_no_console(gui)
+            else:
+                assets = APP / "assets"
+                shutil.copy(assets / f"{APP_ID}.desktop", stage)
+                shutil.copy(assets / "icon-256.png", stage / f"{APP_ID}.png")
+            for binary in (gui, cli):
+                shutil.copy(binary, stage)
+            for text, data in texts.items():
+                write(stage / text, data)
+        pack(stage, name, archive, stamp)
+
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (out / "SHA256SUMS").write_bytes(f"{digest}  {archive.name}\n".encode())
+    print(f"{digest}  {archive}")
+
+
+if __name__ == "__main__":
+    main()

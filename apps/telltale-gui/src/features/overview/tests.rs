@@ -1,0 +1,70 @@
+use super::*;
+use crate::app::testing::{app, runtime, settle};
+use crate::events::testing::{batch, detection, id, suppress};
+
+const HOUR: Duration = Duration::hours(1);
+
+#[test]
+fn a_tally_counts_the_window_without_suppressed_findings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), None);
+    app.events.apply(batch(vec![
+        detection("older", "critical", HOUR * 24 * 8, |_| {}),
+        detection("yesterday", "high", HOUR * 30, |_| {}),
+        detection("hidden", "high", HOUR, suppress),
+        detection("today", "low", HOUR, |_| {}),
+    ]));
+    let tally = Tally::of(
+        app.events.findings(),
+        Window::Week,
+        OffsetDateTime::now_utc(),
+    );
+    assert_eq!(tally.severities, [0, 1, 0, 1, 0]);
+    assert_eq!(tally.urgent(), 1);
+    let bar = |urgent, other| Bar { urgent, other };
+    assert_eq!(tally.bars[5..], [bar(1, 0), bar(0, 1)]);
+}
+
+#[test]
+fn a_count_opens_its_findings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), Some("/no/such/telltale"));
+    app.events.apply(batch(vec![
+        detection("one", "high", HOUR, |_| {}),
+        detection("two", "low", HOUR, |_| {}),
+    ]));
+    let mut runtime = runtime(app);
+    let (x, y) = runtime.find("overview-High").unwrap();
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.frame(0.05);
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    for step in 1..5 {
+        runtime.frame(f64::from(step) * 0.1);
+    }
+    assert!(runtime.find(&id("one")).is_some(), "the finding is listed");
+    assert!(runtime.find(&id("two")).is_none(), "the filter is applied");
+}
+
+#[test]
+fn the_list_follows_the_window_with_urgent_findings_first() {
+    let mut events = events::Events::default();
+    events.apply(batch(vec![
+        detection("older", "critical", HOUR * 50, |_| {}),
+        detection("urgent", "high", HOUR * 5, |_| {}),
+        detection("quiet", "critical", HOUR * 2, suppress),
+        detection("newest", "low", HOUR, |_| {}),
+    ]));
+    let now = OffsetDateTime::now_utc();
+    let listed = |window, now| -> Vec<_> {
+        let listed = leading(counted(events.findings(), window, now));
+        listed
+            .iter()
+            .map(|finding| finding.id().to_owned())
+            .collect()
+    };
+    assert_eq!(listed(Window::Day, now), ["urgent", "newest"].map(id));
+    let week = listed(Window::Week, now);
+    assert_eq!(week, ["urgent", "older", "newest"].map(id));
+    assert!(listed(Window::Week, now + Duration::days(20)).is_empty());
+}

@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueHint};
 use serde::Serialize;
 use telltale_core::{
     ClientId, DEFAULT_SESSION_RECORD_MAX_BYTES, DEFAULT_SESSION_RECORD_MAX_RECORDS,
@@ -33,14 +33,14 @@ struct TranscriptArgs {
     /// One supported session source (requires --client and --source-id).
     /// Without --root it is resolved once, then opened without following
     /// links.
-    #[arg(long, requires_all = ["client", "source_id"])]
+    #[arg(long, requires_all = ["client", "source_id"], value_hint = ValueHint::FilePath)]
     source: Option<PathBuf>,
 
     /// Approved discovery root. The source is opened under the root's trust
     /// anchors, refusing links (a --source outside the root: refusing a link
     /// anywhere in its path); without --source, the source holding --session
     /// is found by discovery.
-    #[arg(long, required_unless_present = "source")]
+    #[arg(long, required_unless_present = "source", value_hint = ValueHint::DirPath)]
     root: Option<PathBuf>,
 
     /// Client of the source (claude, codex, copilot, opencode, openclaw, pi, qwen).

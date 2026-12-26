@@ -42,6 +42,8 @@ what works on Linux, macOS and Windows and how each item is verified.
 - **Evaluate before execution.** The separate, experimental
   [Hooks command](docs/hooks/README.md) requires harness setup and runs in
   observe mode by default.
+- **Desktop app (alpha).** An optional [desktop app](docs/gui.md) runs the
+  installed CLI.
 - **Embed.** Use [`telltale-core`](crates/telltale/src/lib.rs) for per-action
   findings and session events. The host owns persistence and delivery; see the
   [embedding contract](docs/embedding.md) for the supported interface and

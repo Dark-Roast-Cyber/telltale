@@ -20,11 +20,13 @@ this repository owns versioned product contracts.
 | Rule quality and categories? | [Detection content standard](detection-content-standard.md), [threat taxonomy](threat-taxonomy.md) |
 | Write, validate, or package a rule? | [Rule format](rule-format.md) (Rule v2, a Sigma profile) |
 | Rule v2 keys, fields, modifiers, and accepted values as data? | [Rule vocabulary](catalog/rule-vocabulary.json), generated from the reader |
+| CLI commands and flags as data, for a program that offers them? | [Command catalog](catalog/README.md#command-catalog), printed by `telltale commands` |
 | Community rules, rule packages, or opting out? | [Install: community rules and rule packages](install.md#community-rules-and-rule-packages) |
 | Which rules stay active? | [Policy modes](policy-modes.md), [policy authoring](agent-policy-authoring.md) |
 | Event 3.0 schema, local output, and sinks? | [Telemetry output](telemetry-output.md) |
 | Rust embedding, action findings, and investigation? | [Embedding](embedding.md), [core package](../crates/telltale/README.md) |
 | Static MCP inventory? | [MCP inventory](mcp-tool-inventory.md) |
+| Optional desktop app? | [Desktop app](gui.md) (alpha) |
 | Pre-execution hooks or enforcement? | [Telltale Hooks](hooks/README.md#detect-only-and-enforce), [hooks threat model](security/hooks-threat-model.md) |
 | Experimental pre-detection tokenization? | [Install](install.md#pre-detection-tokenization-experimental) |
 | Privacy and untrusted evidence? | [Privacy model](privacy-model.md), [threat model](security/threat-model.md) |

@@ -29,3 +29,32 @@ check behavior where coverage exists.
 
 The [tool inventory](../../crates/telltale-discover/README.md) is separate from
 acquisition support.
+
+## Command catalog
+
+`telltale commands` prints the commands of the binary that runs it as one line of
+JSON (`telltale.command_catalog.v1`), so a program can offer them without a list
+of its own. It reads no file and no setting. There is no copy in this directory:
+ask the binary you will run.
+
+Each entry of `commands` is a command you can run: its `path`, one-line `about`,
+`args`, and
+
+- `effect`: `read`, `write` (creates or changes files or stored state, if only
+  with some flags) or `discard` (drops state that cannot be recovered);
+- `run`: `once`, or `long_running` for a command that runs until it is stopped.
+  `scan` is `once`, but repeats when given `--interval-seconds`;
+- `terminal_only`: the command needs a person at a terminal. Show it; do not run it.
+
+An argument is a `flag` or takes a `value`. `long` is its name without the dashes,
+or null for a positional. `value_hint` is `file`, `directory` or null; `choices` is
+empty when any value may be given. Do not show, store or log the value of a
+`sensitive` argument. `conflicts_with` names the `id` of each argument that cannot be
+given with it.
+
+The catalog does not say when one argument needs another, or when one of several is
+required (`scan` needs `--once` or `--interval-seconds`). The command refuses such a
+call and says why.
+
+`telltale hooks` commands are listed in a build with the `hooks` feature, without
+`hook` and `serve`, which harnesses and hooks run themselves.

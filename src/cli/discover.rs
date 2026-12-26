@@ -3,7 +3,7 @@
 //! One independent inventory snapshot is written to stdout, never to the
 //! Event3 journal or scanner state. Clocks and root selection belong to the CLI.
 
-use clap::Args;
+use clap::{Args, ValueHint};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use telltale_discover::inventory::{InventoryContext, InventoryLimits, Platform};
@@ -12,16 +12,16 @@ use telltale_discover::inventory::{InventoryContext, InventoryLimits, Platform};
 pub(super) struct DiscoverArgs {
     /// Home directory to inspect. Defaults to HOME, then USERPROFILE.
     /// An explicit root ignores all ambient root variables.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::DirPath)]
     root: Option<PathBuf>,
     /// Explicit generic data directory; must already exist.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::DirPath)]
     data_root: Option<PathBuf>,
     /// Explicit generic configuration directory; must already exist.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::DirPath)]
     config_root: Option<PathBuf>,
     /// Explicit platform application-data directory; must already exist.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::DirPath)]
     app_data_root: Option<PathBuf>,
     /// Aggregate metadata-operation budget, including root validation.
     #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u32).range(1..=65536))]
