@@ -225,7 +225,9 @@ escaping rules.
   macOS's native notification backend can miss writes to an already-open SQLite
   WAL ([upstream limitation](https://github.com/notify-rs/notify/issues/613)); a
   native experiment observed no raw event for a second committed insert until
-  writer close. On macOS only, watch therefore samples metadata for already-indexed
+  writer close. JSONL session files that stay open have the same gap and
+  [their own sampling](install.md#session-files-kept-open-on-macos-and-windows).
+  On macOS and Windows, watch therefore samples metadata for already-indexed
   `opencode.sqlite` main files and their `-wal` files: up to 64 pairs per second,
   round-robin. Large indexes take proportionally longer for a complete pass.
   Initial indexing and requested scans capture the relevant baselines before
@@ -235,8 +237,9 @@ escaping rules.
   This adds no directory enumeration, new discovery path, SHM/journal sampling or
   scan for unchanged samples of already-indexed stores. Native events still discover new stores, and metadata
   changes use the same targeted-scan, debounce and minimum-interval rules.
-  A newly indexed store gets one conservative extra scan because a post-scan
-  baseline could hide a concurrent commit; that scan can consume an iteration.
+  A store that only the scan itself finds gets one conservative extra scan because
+  a post-scan baseline could hide a concurrent commit; that scan can consume an
+  iteration. One found before the scan has its baseline taken first and gets none.
   Explicit-root aliases with symlinked components remain outside this metadata
   fallback, even where legacy discovery accepts their coordinates. Use a real,
   non-symlinked path for open-WAL monitoring; no-follow checks are not relaxed.

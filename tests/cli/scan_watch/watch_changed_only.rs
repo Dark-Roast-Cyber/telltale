@@ -171,6 +171,34 @@ fn a_new_session_file_is_the_only_one_read() {
     assert_eq!(watched.health().len(), 1);
 }
 
+/// Some harnesses keep a session file open while they write it. macOS tells of
+/// what was written once it is closed, and Windows can wait as long, so watch must
+/// see it without that.
+#[test]
+fn sessions_kept_open_are_read_while_they_are_written() {
+    let mut watched = Watched::start(&[]);
+    let demo = watched.projects().join("demo");
+    let open = |name: &str| {
+        let mut options = fs::OpenOptions::new();
+        let path = demo.join(name);
+        options.create(true).append(true).open(path).unwrap()
+    };
+    let (mut new, mut old) = (open("new.jsonl"), open("old-a.jsonl"));
+    new.write_all(attack("new-1").as_bytes()).unwrap();
+    watched.scans_until(&["new-1"]);
+    new.write_all(attack("new-2").as_bytes()).unwrap();
+    watched.scans_until(&["new-1", "new-2"]);
+    // One that was there before watch started.
+    old.write_all(attack("old-a-2").as_bytes()).unwrap();
+    watched.scans_until(&["new-1", "new-2", "old-a", "old-a-2"]);
+    old.write_all(attack("old-a-3").as_bytes()).unwrap();
+    watched.scans_until(&["new-1", "new-2", "old-a", "old-a-2", "old-a-3"]);
+    // While nothing is written, nothing is read, though both are still open.
+    watched.settle();
+    assert_eq!(watched.settle(), Vec::<Value>::new());
+    drop((new, old));
+}
+
 #[test]
 fn sessions_in_a_new_project_directory_are_found() {
     let mut watched = Watched::start(&[]);
