@@ -202,6 +202,9 @@
   its words or their quoting make it longer than 4 KiB, up to 64 KiB, also in a
   completed item. Before, rules that read only the command missed it. Where a record has no room for it, the omission
   is reported.
+- Changed, embedding: `LocalEventFeed` reads the event log in blocks instead of
+  byte by byte. A 41 MB log read from the beginning took about 50 seconds and
+  now takes less than 2. Records, their order, resume and limits are the same.
 - Fixed, embedding: a session record of a tool result that is a list of blocks
   no longer shows a credential whose name is in one block and whose value is in
   the next. Such a record is now the text of the blocks, then the rest of them
