@@ -5107,6 +5107,8 @@ fn context_text<E>(
     let (kind, text, tool) = match o.body() {
         ObservationBody::Message(message) => {
             let kind = match message.role() {
+                // What a command printed is a tool result, which is never shown.
+                Some(MessageRole::User) if message.is_harness_output() => return Ok(None),
                 Some(MessageRole::User) if options.user_text => "user_message",
                 Some(MessageRole::Assistant) if options.assistant_text => "assistant_message",
                 _ => return Ok(None),

@@ -1187,7 +1187,9 @@ never reopens a source.
 - `before` and `after` are each at most 32 neighbors.
 - Only enabled user/assistant messages and non-result tool observations at
   proposed, requested, started, or completed stages contribute. The anchor, tool
-  results, imported observations, and unknown bodies are excluded.
+  results, imported observations, and unknown bodies are excluded. The output of a
+  command that Claude Code or Codex stores as a user message is a tool result here
+  too, by the same rule as in [session records](#session-records).
 - Each entry has `offset()`, typed `kind()` (`ActionContextKind`), observed
   `stage()`, optional `occurred_at()` and `tool_name()`, and `redacted_text()`.
   Text is [record text](privacy-model.md#action-and-hooks-record-text), and a
@@ -2073,7 +2075,8 @@ separate from same-pass context; `investigate` stays content-free, and neither
   clocks are excluded. It is not authentication or an immutable-history claim,
   and unchecked strings cannot build one.
 - Content switches default to false. Only user/assistant messages, non-result tool
-  observations, and structural entries are kept; tool results, system/developer/
+  observations, and structural entries are kept; tool results (also command output
+  stored as a user message), system/developer/
   tool messages, raw objects, paths, observation IDs, and evidence are excluded.
   Text comes from message content and text parts or canonical tool arguments
   (adapter-searchable arguments as fallback) and is

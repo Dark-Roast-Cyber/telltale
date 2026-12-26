@@ -175,6 +175,10 @@
   two process-chain actions with the same `delivery_key`. A downstream consumer that
   delivers once per key then dropped the second. Each journaled call now has an identity
   of its own.
+- Fixed, embedding: with `context.user_text` on, an action's context, and that of
+  `investigate_context`, showed what a command had printed where Claude Code or Codex
+  stores it as a user message. It is a tool result, as in session records, and is left
+  out. Detection reads such messages as before.
 - Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
   same OpenCode stores in `~/.local/share/opencode` as the default root. On
   macOS it skipped that directory without a warning; on every platform it

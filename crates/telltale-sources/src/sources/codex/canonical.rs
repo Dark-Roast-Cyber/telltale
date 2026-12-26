@@ -15,6 +15,7 @@ use telltale_schema::observation::{
 use telltale_schema::observation::BoundedTarget;
 
 use crate::acquisition::containment::UNUSABLE_RECORD_ID;
+use crate::acquisition::transcript::user_message_holds_element;
 use crate::acquisition::{
     CanonicalError, Reading, RecordProjection, RecordProjector, Retention, SourceRoom, mapping,
     readable_text,
@@ -426,15 +427,11 @@ fn has_tool_context_role(record: &CodexNativeRecord) -> bool {
 /// its output, when it stores the pair as a user message.
 const HARNESS_OUTPUT_ELEMENTS: [&str; 1] = ["user_shell_command"];
 
-/// Whether a projected Codex user message holds harness output rather than
-/// only a prompt: one of [`HARNESS_OUTPUT_ELEMENTS`], by the transcript's
-/// shared element rule. `text` is the message text a transcript shows.
-pub(crate) fn is_harness_output_message(observation: &CanonicalObservationV2, text: &str) -> bool {
-    crate::acquisition::transcript::user_message_holds_element(
-        observation,
-        text,
-        &HARNESS_OUTPUT_ELEMENTS,
-    )
+/// Marks a user message that holds harness output rather than only a prompt: one of
+/// [`HARNESS_OUTPUT_ELEMENTS`], by the shared element rule.
+fn marked(body: MessageObservation) -> MessageObservation {
+    let holds = user_message_holds_element(&body, &HARNESS_OUTPUT_ELEMENTS);
+    body.holding_harness_output(holds)
 }
 
 fn canonical_role(record: &CodexNativeRecord) -> Result<MessageRole, CanonicalError> {
@@ -483,7 +480,7 @@ fn build_message_body(
             body = body.with_content_part(content_part(block, tools)?);
         }
     }
-    Ok(body)
+    Ok(marked(body))
 }
 
 /// Codex writes one text part for each text input of a turn, however many
