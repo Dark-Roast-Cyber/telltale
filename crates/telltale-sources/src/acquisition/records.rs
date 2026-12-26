@@ -677,7 +677,7 @@ pub(super) fn acquire_native_records<R: NativeRecord + Clone>(
     }
     let ambiguous = sessions.ambiguous();
     for record in &records {
-        count(&mut accounting, record, &ambiguous, true)?;
+        count(&mut accounting, record, &ambiguous, false)?;
     }
     if bound > limit {
         room = room_within(limit, room, &mut project, |run| {

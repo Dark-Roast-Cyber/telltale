@@ -9,7 +9,7 @@
 //! entries, so the rows are read with Pi's entry extraction under the OpenClaw
 //! adapter identity and tool table. The `session_id` column is the
 //! source-reported owner of each row; a header naming another session is
-//! conflicting ownership.
+//! conflicting ownership, which leaves out that session and no other.
 //!
 //! Rows of 1 KiB to 4 MiB may be stored as a zstd frame in `event_zstd`
 //! (`src/config/sessions/transcript-payload.ts`). Such a frame is decoded

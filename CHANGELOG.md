@@ -72,6 +72,10 @@
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.
+- Fixed, sources: a session of an OpenClaw agent store whose own entry names another
+  session no longer fails the whole store. It is evaluated under neither and listed in
+  `source_processing.quarantined_units` as `conflicting_session_ids`, and the other
+  sessions are scanned. A strict scan still exits with status 3.
 - Fixed, sources: one line over 8 MiB, or one record that names two sessions, no
   longer fails its whole session file. It is left out and listed in
   `source_processing.quarantined_units` as `unreadable_record` or
