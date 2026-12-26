@@ -1,7 +1,7 @@
 //! Declared chain links: which matched observations a modifier with a `link`
 //! may combine. Session scoring and action findings share this search.
 
-use super::related::ends_call;
+use super::related::{CallState, ends_call};
 use super::session::{ProcessingError, RetentionBudget};
 use std::collections::{BTreeMap, BTreeSet};
 use telltale_rules::{
@@ -219,13 +219,13 @@ pub(super) enum Call<K> {
 }
 
 /// The tool-call position of each observation. A call and its result share a
-/// position through their call ID, which used again after its call was over is a new
-/// call, as in [`super::related::batches`]. A tool record without one starts a new call,
+/// position through their call ID; [`CallState`] tells when one used again is a new
+/// call. A tool record without one starts a new call,
 /// or joins the previous call when it is a result. Messages and other records
 /// take the position of the next call, so they add no distance.
 pub(super) struct Calls<K> {
-    /// The position of each call, and whether it is over.
-    known: BTreeMap<K, (usize, bool)>,
+    /// The position of each call.
+    known: BTreeMap<K, (usize, CallState)>,
     next: usize,
 }
 
@@ -245,12 +245,14 @@ impl<K: Ord> Calls<K> {
         match call {
             Call::Known(id, done) => {
                 let known = self.known.get_mut(&id);
-                if let Some((position, over)) = known.filter(|(_, over)| done || !*over) {
-                    *over |= done;
+                if let Some((position, call)) = known
+                    && let Some(joined) = call.join(done)
+                {
+                    *call = joined;
                     return *position;
                 }
                 *next += 1;
-                self.known.insert(id, (*next - 1, done));
+                self.known.insert(id, (*next - 1, CallState::new(done)));
                 *next - 1
             }
             Call::Result => next.saturating_sub(1),

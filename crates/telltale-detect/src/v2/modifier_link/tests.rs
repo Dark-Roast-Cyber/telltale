@@ -4,7 +4,7 @@ pub(super) mod search_steps;
 use super::super::rule_v1::evaluate_rule_v1_session_with_budget;
 use super::super::session::RetentionBudget;
 use super::super::*;
-use super::SearchWork;
+use super::{SearchWork, call_positions};
 use std::collections::BTreeSet;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::*;
@@ -410,6 +410,40 @@ fn a_call_id_used_again_is_a_new_call() {
         result("end", Some("c")),
     ];
     assert_eq!(session_chains(&open), linked);
+}
+
+/// A source can give a result a time and its request none, or a later one. The request
+/// then comes after the result in the session, and still is of the same call.
+#[test]
+fn a_request_behind_its_own_result_is_of_that_call() {
+    let ls = |id: &str| {
+        let call = call(id, "ls", None, Some(id));
+        [call, result(&format!("{id}-end"), Some(id))]
+    };
+    let mut records = vec![
+        call("first", "echo alpha", None, Some("a")),
+        result("first-end", Some("a")),
+        result("second-end", Some("b")),
+    ];
+    records.extend(["x", "y", "z"].into_iter().flat_map(ls));
+    records.push(call("second", "echo beta", None, Some("b")));
+    let linked = set(&[
+        "chain.legacy",
+        "chain.ordered",
+        "chain.timed",
+        "chain.unordered",
+    ]);
+    assert_eq!(session_chains(&records), linked);
+    // Asked for once more, it is a call of its own.
+    records.push(call("third", "echo gamma", None, Some("b")));
+    let budget = &mut RetentionBudget::new();
+    let places = call_positions(&records.iter().collect::<Vec<_>>(), budget).unwrap();
+    assert_eq!(places[places.len() - 2..], [1, 5]);
+    // Related-step scoring reads the calls alike.
+    let records = records.iter().collect::<Vec<_>>();
+    let batches = crate::v2::related::observed_batches(&records, budget).unwrap();
+    let own = batches.iter().map(|(own, _)| *own).collect::<Vec<_>>();
+    assert_eq!(own[own.len() - 2..], [own[2], own[own.len() - 3] + 1]);
 }
 
 #[test]
