@@ -1,6 +1,7 @@
 //! Declared chain links: which matched observations a modifier with a `link`
 //! may combine. Session scoring and action findings share this search.
 
+use super::related::ends_call;
 use super::session::{ProcessingError, RetentionBudget};
 use std::collections::{BTreeMap, BTreeSet};
 use telltale_rules::{
@@ -207,8 +208,9 @@ fn leave_window(
 
 /// What an observation is among a session's tool calls.
 pub(super) enum Call<K> {
-    /// A tool record of the call with this ID.
-    Known(K),
+    /// A tool record of the call with this ID, and whether it says the call is over;
+    /// see [`ends_call`].
+    Known(K, bool),
     /// A tool record without a call ID: a result, or any other.
     Result,
     Tool,
@@ -217,11 +219,13 @@ pub(super) enum Call<K> {
 }
 
 /// The tool-call position of each observation. A call and its result share a
-/// position through their call ID. A tool record without one starts a new call,
+/// position through their call ID, which used again after its call was over is a new
+/// call, as in [`super::related::batches`]. A tool record without one starts a new call,
 /// or joins the previous call when it is a result. Messages and other records
 /// take the position of the next call, so they add no distance.
 pub(super) struct Calls<K> {
-    known: BTreeMap<K, usize>,
+    /// The position of each call, and whether it is over.
+    known: BTreeMap<K, (usize, bool)>,
     next: usize,
 }
 
@@ -239,10 +243,16 @@ impl<K: Ord> Calls<K> {
     pub(super) fn place(&mut self, call: Call<K>) -> usize {
         let next = &mut self.next;
         match call {
-            Call::Known(id) => *self.known.entry(id).or_insert_with(|| {
+            Call::Known(id, done) => {
+                let known = self.known.get_mut(&id);
+                if let Some((position, over)) = known.filter(|(_, over)| done || !*over) {
+                    *over |= done;
+                    return *position;
+                }
                 *next += 1;
+                self.known.insert(id, (*next - 1, done));
                 *next - 1
-            }),
+            }
             Call::Result => next.saturating_sub(1),
             Call::Tool => {
                 *next += 1;
@@ -265,7 +275,7 @@ pub(super) fn call_positions(
             let call = match (observation.body(), observation.correlation().call_id()) {
                 (ObservationBody::Tool(_), Some(id)) => {
                     budget.charge(id.value().len())?;
-                    Call::Known(id.value())
+                    Call::Known(id.value(), ends_call(observation.stage()))
                 }
                 (ObservationBody::Tool(_), None)
                     if observation.stage() == ObservationStage::ToolResultReturned =>
