@@ -499,6 +499,9 @@
   newer. It now says so before it downloads anything, and names the [manual
   way](docs/install.md#install-a-linux-archive-by-hand) for older systems, such as
   AlmaLinux 8 and 9, Debian 11 and 12, and Ubuntu 20.04 and 22.04.
+- Documentation: with the default `retry` settings, durable delivery gives an event up
+  within seconds of a receiver outage. The guide now says so and [recommends
+  settings](docs/telemetry-output.md#how-long-durable-delivery-tries) for longer ones.
 - Fixed, sinks: when a Splunk HEC or Elasticsearch receiver rejected one batch of a
   best-effort delivery for what it held, the later batches of that scan were not
   sent. They now are, and the first such error is reported. A failed connection or

@@ -827,8 +827,9 @@ can repeat it, when what it rests on is not known in full:
   detection then stays unknown for all sinks, so that this one still gets what it
   missed. With durable delivery the outbox repeats a failed delivery to every
   remote sink, also one given on the command line, so nothing is lost until it
-  gives a delivery up, after the last attempt or because the sink rejected it. The
-  next scan then takes no earlier detection as known, of any session, nor any that
+  gives a delivery up, after the last attempt or because the sink rejected it. With
+  the default settings the last attempt comes [seconds after the
+  first](#how-long-durable-delivery-tries). The next scan then takes no earlier detection as known, of any session, nor any that
   was held back since. It does the same when the outbox was deleted or replaced, or
   cannot be read. If something had been held back, `watch` then reads every session
   once, even if none changes. One over 128 MiB that it has read it reads again only
@@ -1087,6 +1088,41 @@ These local durability statements cover flushed file contents and the
 platform-specific parent-directory behavior above; they are not a claim of
 crash-proof delivery across every filesystem or operating-system failure.
 
+### How long durable delivery tries
+
+**With the default `retry` settings, durable delivery gives an event up within
+seconds of a receiver outage.** The default is 3 attempts, with 500 ms and then 1 s
+between them, or whenever the next scan or the once-per-second delivery of `watch`
+comes. A request that gets no answer adds up to `timeout_ms` to each attempt. No
+connection, a timeout, status 408, 429 or 5xx and a transient HEC code each use up an
+attempt. Refused credentials do not: such an event is `blocked` and waits for you.
+
+An event that is given up counts in `dead_count` and is not sent again.
+`telltale delivery retry-blocked` does not release it: that is only for `blocked`
+events. It stays in the local JSONL, from which you can send it yourself, for example
+with [`telltale export`](#optional-export-and-sink-paths).
+
+If a receiver can be away for longer, set `retry` for each durable sink:
+
+```yaml
+    retry:
+      max_attempts: 17
+      base_delay_ms: 5000
+```
+
+The wait doubles after each attempt, from `base_delay_ms` up to 24 hours. This
+setting covers an outage of about 69 hours, such as a weekend; 16 attempts cover
+about 45 hours, and each further one adds up to a day. Consider before you use it:
+
+- after the receiver is back, an event that waited for long is sent only at its next
+  attempt, which can be up to a day later;
+- waiting events count towards `max_pending_events` and `max_pending_bytes`. A scan
+  whose events no longer fit is refused, so leave room for what comes in during an
+  outage;
+- attempts are made only while `watch` or a scan runs;
+- **use such values with durable delivery only.** A best-effort sink waits between its
+  attempts within the scan, so the scan would stand still for as long.
+
 ### Durable storage boundaries
 
 Durable admission is serialized for cooperating Telltale writers by the private
@@ -1292,7 +1328,8 @@ telltale delivery retry-blocked \
   --sink corp-splunk
 ```
 
-The command updates only blocked rows for the exact sink identity, preserves
+The command updates only blocked rows for the exact sink identity, not events that
+were [given up](#how-long-durable-delivery-tries). It preserves
 attempt and error history, and schedules them immediately. It prints only
 `released_blocked=<count>`; a valid sink with no blocked rows reports zero.
 
