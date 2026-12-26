@@ -299,3 +299,43 @@ fn other_scans_do_not_put_off_a_source_that_could_not_be_read() {
         assert_eq!(known.next_due(), Some(now + MINUTE), "{scan}");
     }
 }
+
+/// Where it cannot be told whether a source is there, as while its directory is not
+/// accessible, its next try is put off by the usual waits and nothing is scanned.
+/// Only one that is gone is given up.
+#[cfg(unix)]
+#[test]
+fn a_source_that_cannot_be_reached_is_tried_later() {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let (project, away) = (root.join("project"), root.join("away"));
+    std::fs::create_dir(&project).unwrap();
+    let store = project.join("store.db");
+    std::fs::write(&store, "one").unwrap();
+    let failed = ReadSource {
+        unreadable: true,
+        ..read(&store, 1, true)
+    };
+    let queued = |known: &mut KnownSources, now| {
+        let mut pending = PendingWatchChanges::default();
+        known.take_due(&mut pending, now);
+        assert!(!pending.saw_rescan && !pending.saw_remove);
+        pending.paths.into_iter().collect::<Vec<_>>()
+    };
+    let mut known = KnownSources::default();
+    let mut now = Instant::now();
+    known.note(vec![failed], &taken(&[&store]), now);
+    now += MINUTE;
+    // A link to itself is an error for every user, also for root.
+    std::fs::rename(&project, &away).unwrap();
+    std::os::unix::fs::symlink(&project, &project).unwrap();
+    for minutes in [2, 4, 8, 16, 32, 32] {
+        assert!(queued(&mut known, now).is_empty());
+        now += minutes * MINUTE;
+        assert_eq!(known.next_due(), Some(now));
+    }
+    std::fs::remove_file(&project).unwrap();
+    std::fs::rename(&away, &project).unwrap();
+    assert_eq!(queued(&mut known, now), std::slice::from_ref(&store));
+}

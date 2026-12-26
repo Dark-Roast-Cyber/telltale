@@ -248,9 +248,18 @@ impl KnownSources {
                 && unreadable.due.is_some_and(|due| due <= now)
             {
                 unreadable.due = None;
-                // One that is gone would be looked for everywhere.
-                if path.exists() {
-                    pending.paths.insert(path.clone());
+                match path.try_exists() {
+                    Ok(true) => {
+                        pending.paths.insert(path.clone());
+                    }
+                    // One that is gone would be looked for everywhere.
+                    Ok(false) => {}
+                    // Its directory may be accessible later. This try failed too.
+                    Err(_) => {
+                        unreadable.failures = unreadable.failures.saturating_add(1);
+                        let wait = retry_wait(MIN_RETRY_WAIT, unreadable.failures);
+                        unreadable.due = Some(now + wait);
+                    }
                 }
             }
         }
