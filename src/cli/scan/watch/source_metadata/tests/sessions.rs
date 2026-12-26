@@ -292,4 +292,8 @@ fn a_checked_directory_vouches_for_no_other() {
     assert_eq!(stamper.stamp(&linked), Stamp::Unsafe);
     assert_eq!(stamper.stamp(&root.join("real/link")), Stamp::Unsafe);
     assert!(matches!(stamper.stamp(paths[1]), Stamp::File { .. }));
+    // What a path shares with the last one is not checked again, but all else is.
+    link_directory(&root.join("real/deep"), &root.join("real/deep-link"));
+    let linked = root.join("real/deep-link/b.jsonl");
+    assert_eq!(stamper.stamp(&linked), Stamp::Unsafe);
 }

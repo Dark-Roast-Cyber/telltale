@@ -39,7 +39,8 @@ enum Stamp {
 }
 
 /// Takes the stamps of one pass. Sources of one directory follow each other, so
-/// its path is checked once for all of them, and again in the next pass.
+/// its path is checked once for all of them, and again in the next pass. Of the
+/// path of the next directory, what it shares with this one is not checked again.
 #[derive(Default)]
 struct Stamper {
     checked: Option<PathBuf>,
@@ -53,12 +54,12 @@ impl Stamper {
             return Stamp::Unsafe;
         };
         if self.checked.as_deref() != Some(parent) {
-            self.checked = None;
+            let checked = self.checked.take().unwrap_or_default();
             let mut ancestor = PathBuf::new();
             for component in parent.components() {
                 ancestor.push(component.as_os_str());
-                if matches!(component, Component::Prefix(_)) {
-                    // A drive or share, which is no directory without its root.
+                // A drive or share is no directory without its root.
+                if matches!(component, Component::Prefix(_)) || checked.starts_with(&ancestor) {
                     continue;
                 }
                 match fs::symlink_metadata(&ancestor) {
@@ -92,7 +93,9 @@ fn file_stamp(path: &Path) -> std::io::Result<Stamp> {
 
 /// Asks the file itself. Its directory entry, which a listing shows, can keep the
 /// old size for as long as a writer has the file open. The handle gives no access
-/// to content and shares everything, so it is in no writer's way.
+/// to content and shares everything, so a writer goes on. Only to put another file
+/// in its place can be refused in the moment that the handle is open, as while any
+/// program reads the file.
 #[cfg(windows)]
 fn file_stamp(path: &Path) -> std::io::Result<Stamp> {
     use std::os::windows::fs::OpenOptionsExt;
