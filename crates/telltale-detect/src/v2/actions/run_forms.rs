@@ -240,6 +240,14 @@ impl<'a> Names<'a> {
             paths.push(normal(&format!("{directory}/{path}")));
         }
         paths.push(path);
+        // Windows takes a name in any letter case.
+        let folded = paths
+            .iter()
+            .filter(|path| is_windows(path) || windows_name(&name));
+        let folded = folded.map(|path| path.to_ascii_lowercase());
+        let folded = folded.collect::<Vec<_>>();
+        paths.extend(folded);
+        paths.dedup();
         Ok(paths)
     }
 
@@ -247,7 +255,7 @@ impl<'a> Names<'a> {
     /// that is longer than a path or than the call has room for. What is filled in
     /// takes from that room also when it is dropped, so the uses of a variable cost
     /// no more than the text they stand in and the room.
-    fn fill(
+    pub(super) fn fill(
         &mut self,
         text: &str,
         budget: &mut RetentionBudget,
@@ -670,12 +678,22 @@ fn rooted(path: &str) -> bool {
 }
 
 /// `path` without empty and `.` steps, and with each `..` taken. One of Windows,
-/// which has a drive or backslashes, takes either separator and any letter case.
+/// which has a drive or backslashes, takes either separator.
 fn normal(path: &str) -> String {
     if path.contains('\\') || is_windows(path) {
-        return without_steps(&path.replace('\\', "/").to_ascii_lowercase());
+        return without_steps(&path.replace('\\', "/"));
     }
     without_steps(path)
+}
+
+/// Whether a name is written for Windows, or is that of a script only it runs.
+fn windows_name(name: &str) -> bool {
+    let end = name.rsplit('.').next().unwrap_or_default();
+    let scripts = ["ps1", "bat", "cmd", "exe"];
+    name.contains('\\')
+        || scripts
+            .iter()
+            .any(|script| end.eq_ignore_ascii_case(script))
 }
 
 /// Whether a path starts with a drive.

@@ -545,13 +545,23 @@ pub fn local_wrapper(word: &str) -> bool {
 /// assignments one passes on (`sudo -u root env A=1 cat`). `None` when the
 /// words end first.
 pub fn wrapped_program(tokens: &[String]) -> Option<usize> {
+    program_past(tokens, Wrapper::local)
+}
+
+/// [`wrapped_program`] past every wrapper, also one that runs its command on another
+/// host, in a container or under a runner (`docker exec web cat`, `uv run cat`).
+pub fn launched_program(tokens: &[String]) -> Option<usize> {
+    program_past(tokens, |_| true)
+}
+
+fn program_past(tokens: &[String], passes: impl Fn(&Wrapper) -> bool) -> Option<usize> {
     let mut index = 0;
     while let Some(token) = tokens.get(index) {
         if assignment(token) {
             index += 1;
             continue;
         }
-        match Wrapper::at(tokens, index).filter(|wrapper| wrapper.local()) {
+        match Wrapper::at(tokens, index).filter(|wrapper| passes(wrapper)) {
             Some(wrapper) => index = wrapper.command(tokens, index)?,
             None => return Some(index),
         }

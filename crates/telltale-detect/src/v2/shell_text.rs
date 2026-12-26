@@ -173,6 +173,9 @@ pub(super) struct ShellText {
     /// Offsets in both texts of the line breaks the reader put inside a line of
     /// the command, where it could no longer tell quote from text.
     pub(super) added_breaks: Vec<usize>,
+    /// Here-document bodies that stay in both texts although no shell on their line
+    /// says that it runs them, as ranges in order.
+    pub(super) unrun: Vec<Range<usize>>,
     /// Bodies written to a file.
     pub(super) authored: String,
     /// Bytes visited, for the caller's work budget.
@@ -207,9 +210,24 @@ impl ShellText {
             .extend(inner.pipes.into_iter().map(|pipe| pipe + base));
         self.added_breaks
             .extend(inner.added_breaks.into_iter().map(|at| at + base));
+        let unrun = inner.unrun.into_iter();
+        self.unrun
+            .extend(unrun.map(|body| body.start + base..body.end + base));
         self.authored.push_str(&inner.authored);
         self.work += inner.work;
     }
+
+    /// Whether the command at `start` stands in a body of [`Self::unrun`].
+    pub(super) fn unrun(&self, start: usize) -> bool {
+        within(&self.unrun, start)
+    }
+}
+
+/// Whether one of `ranges`, which are in order, holds `at`.
+pub(super) fn within(ranges: &[Range<usize>], at: usize) -> bool {
+    let next = ranges.partition_point(|range| range.start <= at);
+    next.checked_sub(1)
+        .is_some_and(|last| at < ranges[last].end)
 }
 
 pub(super) fn read(text: &str) -> ShellText {
@@ -342,6 +360,8 @@ struct Stage {
     document: bool,
     /// A command on this line may run a here-document's text.
     may_run: bool,
+    /// A command on this line that may run it is a shell.
+    by_shell: bool,
     /// `time`, `-p` or `--` came first: a keyword to some shells, a program or
     /// its options to others, so the word after it may be an argument.
     timed: bool,
@@ -368,6 +388,7 @@ impl Stage {
             after_pipe: false,
             document: false,
             may_run: false,
+            by_shell: false,
             timed: false,
             exec: false,
             runs_words: false,
@@ -700,7 +721,7 @@ impl Reader<'_> {
             self.out.code.push('\n');
         }
         let rest = self.text.get(from..).unwrap_or_default();
-        self.read_both(unplaced(rest), rest);
+        self.read_both(unplaced(rest), rest, true);
         self.at = self.bytes.len();
         self.copied = self.bytes.len();
         self.stage = Stage::fresh(self.stage_start, 0);
@@ -854,6 +875,10 @@ impl Reader<'_> {
         let words = &self.words[self.stage.first_word..];
         if self.stage.document && (self.stage.opaque || !stage_reads_data(words)) {
             self.stage.may_run = true;
+            self.stage.by_shell |= words.iter().any(|word| {
+                let name = client_name(word);
+                name == "ssh" || SHELLS.contains(&name.as_str())
+            });
         }
         self.end_frame_command(width);
         self.words.truncate(self.stage.first_word);
@@ -920,6 +945,7 @@ impl Reader<'_> {
         self.stage = Stage {
             document: self.stage.document,
             may_run: self.stage.may_run,
+            by_shell: self.stage.by_shell,
             after_pipe: true,
             ..Stage::fresh(self.stage.scope, self.stage.first_word)
         };
@@ -933,6 +959,7 @@ impl Reader<'_> {
         self.at += width;
         self.stage = Stage {
             may_run: self.stage.may_run,
+            by_shell: self.stage.by_shell,
             ..Stage::fresh(self.stage.scope, self.stage.first_word)
         };
     }
@@ -1446,8 +1473,10 @@ impl Reader<'_> {
             self.out.work += scope.len();
             let commands =
                 self.in_doubt() || self.stage.may_run || continues || self.enclosing_output_runs();
+            // A pipe at the end of the line can lead to one.
+            let shell = self.stage.by_shell || continues;
             for document in &documents {
-                if !self.body(document, commands, writes) {
+                if !self.body(document, commands, writes, shell) {
                     break;
                 }
             }
@@ -1530,7 +1559,7 @@ impl Reader<'_> {
     }
 
     /// Reads one body. False when it has no terminator.
-    fn body(&mut self, document: &HereDocument, commands: bool, writes: bool) -> bool {
+    fn body(&mut self, document: &HereDocument, commands: bool, writes: bool, shell: bool) -> bool {
         let limit = self.limit();
         let start = self.at;
         let in_substitution = matches!(
@@ -1584,7 +1613,7 @@ impl Reader<'_> {
             } else {
                 joined(body)
             };
-            self.read_both(lines, &expanded);
+            self.read_both(lines, &expanded, shell);
         } else {
             if writes {
                 self.out.authored.push_str(body);
@@ -1602,13 +1631,23 @@ impl Reader<'_> {
     /// and both see a lifted substitution's pipes, which are one each. A body inside a
     /// body would double at each level, so past a multiple of the text's length the
     /// lines stand alone, where every separator still splits and field rules read it.
-    fn read_both(&mut self, mut lines: ShellText, text: &str) {
+    fn read_both(&mut self, mut lines: ShellText, text: &str, runs: bool) {
+        let whole = |text: &ShellText| match runs {
+            true => Vec::new(),
+            false => std::iter::once(0..text.code.len() + 1).collect(),
+        };
+        if !runs {
+            lines.unrun = whole(&lines);
+        }
         let read = self.out.code.len() + lines.code.len() + text.len();
         if read > READINGS * self.bytes.len() {
             self.nested(lines);
             return;
         }
-        let lifted = read_at(text, self.nesting + 1, Mode::Body, true);
+        let mut lifted = read_at(text, self.nesting + 1, Mode::Body, true);
+        if !runs {
+            lifted.unrun = whole(&lifted);
+        }
         if !lifted.pipes.is_empty() {
             lines.pipes.clear();
         }

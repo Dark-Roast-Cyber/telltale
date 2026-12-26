@@ -113,21 +113,25 @@
   **The native action profile is 21**, so every `semantic_identity` changes once
   (replay identities do not); rebaseline as after a rule change. See
   [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
-- Fixed, detection: reading a private key or an env file is now an action finding
-  whichever program opens the file, such as `cp`, `scp`, `tar`, `base64`,
-  `Get-Content` or `python3 -c`. Before, most programs gave only a session event, so
+- Fixed, detection: printing, copying, packing or encoding a private key or an env file
+  is now an action finding, with programs such as `cp`, `scp`, `tar`, `base64`,
+  `Get-Content` or `python3 -c`. Before, most of them gave only a session event, so
   hooks and hosts that read actions missed them. Commands that only handle the file
-  (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a client its key are still no
-  read. A file also counts when one command of the call names it to another in a list
+  (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a program its key are still no
+  read, nor is copying or moving an env file on the same machine. A file also
+  counts when one command of the call names it to another in a list
   (`ls KEY | xargs base64`, `tar -T`), or in text that a shell or `git` runs
   (`echo '…' | sh`).
-  A file tool of an MCP server that is given such a file or a cloud credential file
-  as `path` or `paths` now gives a session event too; before, a key or an env file
-  read that way gave nothing at all.
+  A file tool of an MCP server whose name says that it reads, given such a file or a
+  cloud credential file as `path` or `paths`, now gives a session event too; before, a
+  key or an env file read that way gave nothing at all.
   **Visible change for hooks in enforce mode:** a command that opens a private key
   (score 55) now asks in Claude Code and Copilot CLI and is denied in Codex, OpenCode
   and Pi, as `cat` of the key was before. This includes a backup that names the key
-  (`tar`, `rsync`, `cp`) and `ssh-keygen -y`. An env file (35) does not ask. See
+  (`tar`, `rsync`, `cp`) and `ssh-keygen -y`. An env file (35) does not ask by itself.
+  It does count as the first step of `chain.secret_then_network`: an upload or a
+  `POST` that asked before (60) scores 95 within a few calls of such a read, and is
+  then denied in Claude Code and Copilot CLI too. See
   [What counts as reading a credential file](docs/detection-model.md#what-counts-as-reading-a-credential-file).
 - Fixed, detection: `secret.private_key.read` knows the default key names `id_ecdsa`
   and `id_dsa`, without their `.pub` halves. Session events match them as they match

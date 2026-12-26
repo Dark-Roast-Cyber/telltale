@@ -207,13 +207,14 @@ pub(crate) fn tool_written_paths(tool: &ToolObservation, declared: bool) -> Vec<
 
 /// The files a call with no command is given to read, by its file-keyed top-level
 /// arguments: a file-read tool, or one of no known kind, as those of a file
-/// server are. A call that writes them yields nothing, nor does one whose name
-/// says that it handles a file without reading it. Callers charge the argument
-/// bytes before resolution.
+/// server are, whose name says that it reads. A call that writes them yields
+/// nothing. Callers charge the argument bytes before resolution.
 pub(crate) fn tool_read_paths(tool: &ToolObservation, declared: bool) -> Vec<String> {
-    if !matches!(tool_kind(tool, declared), None | Some(ToolKind::FileRead))
-        || tool.name().is_some_and(names_no_read)
-    {
+    let reads = match tool_kind(tool, declared) {
+        None => tool.name().is_some_and(names_a_read),
+        kind => kind == Some(ToolKind::FileRead),
+    };
+    if !reads {
         return Vec::new();
     }
     let Some(object) = argument_object(tool.arguments_or_operands()) else {
@@ -231,23 +232,84 @@ pub(crate) fn tool_read_paths(tool: &ToolObservation, declared: bool) -> Vec<Str
     }
     // A search limited to files of one name prints what they hold.
     let limits = string_arguments(&object, |key| matches!(key, "glob" | "include"));
-    paths.extend(limits.into_iter().filter(|name| !name.contains('*')));
+    paths.extend(limits.into_iter().filter(|name| !name.contains(['*', '!'])));
     paths
 }
 
-/// Whether the words of a tool's name say that it lists, moves or changes the file
-/// it is given, and none that it reads it: `delete_file`, `get_file_info`.
-fn names_no_read(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let has = |words: &[&str]| {
-        name.split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| words.contains(&word))
+/// Whether the words of a tool's name, past its server's, say that it reads the file
+/// it is given: `read_file` and `getContents`, but not `get_file_info`. A name with
+/// blanks around it is malformed and says nothing.
+fn names_a_read(name: &str) -> bool {
+    if name.trim() != name {
+        return false;
+    }
+    let name = name.rsplit("__").next().unwrap_or(name);
+    let mut words = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() && words.ends_with(|c: char| c.is_ascii_lowercase()) {
+            words.push('_');
+        }
+        words.push(letter);
+    }
+    let words = words.to_ascii_lowercase();
+    let has = |listed: &[&str]| {
+        words
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| listed.contains(&word))
     };
-    !has(&["read"])
-        && has(&[
-            "write", "create", "edit", "append", "delete", "remove", "move", "rename", "list",
-            "info", "stat", "exists", "search", "find", "glob", "mkdir", "chmod",
-        ])
+    has(&[
+        "read", "get", "cat", "open", "view", "load", "fetch", "download", "copy", "grep",
+    ]) && !has(&["info", "stat", "status", "metadata", "list"])
+}
+
+/// Whether a command can name a file of the private key or env file rule at all.
+/// Quotes and escapes inside a name do not hide it.
+pub(super) fn may_name_credentials(command: &str) -> bool {
+    let text = command.to_ascii_lowercase().replace(['\'', '"', '\\'], "");
+    let parts = [".pem", ".p12", ".env", "_secrets"];
+    KEYS.iter().chain(&parts).any(|part| text.contains(part))
+}
+
+/// The default names of private keys.
+const KEYS: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+
+/// Whether a path a call is given is one the private key, env file or cloud
+/// credential rule matches, so that evidence leaves out the other files of the call.
+/// The rules' own patterns say the same of a path; a test compares them.
+pub(super) fn names_credentials(path: &str) -> bool {
+    let path = path.to_ascii_lowercase().replace('\\', "/");
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let key = |name: &&str| {
+        path.match_indices(*name).any(|(at, _)| {
+            let after = &path[at + name.len()..];
+            // The newer names count as whole words only.
+            let whole = !path[..at].ends_with(word) && !after.starts_with(|c| word(c) || c == '-');
+            !after.starts_with(".pub") && (whole || KEYS[..2].contains(name))
+        })
+    };
+    let env = |step: &str| {
+        let after = [".env", ".bash_secrets", ".zsh_secrets"];
+        let after = after.iter().find_map(|name| step.strip_prefix(name));
+        after.is_some_and(|after| {
+            let ends = |c: char| c.is_whitespace() || ".,;:".contains(c);
+            after.is_empty() || after.starts_with(ends)
+        })
+    };
+    let cloud = [
+        ".aws/credentials",
+        ".aws/config",
+        ".kube/config",
+        ".docker/config.json",
+        ".azure/accesstokens.json",
+        ".config/gcloud/credentials.db",
+        "/credentials.json",
+        "/service-account.json",
+    ];
+    KEYS.iter().any(key)
+        || path.contains(".pem")
+        || path.contains(".p12")
+        || path.split('/').any(env)
+        || cloud.iter().any(|end| format!("/{path}").ends_with(end))
 }
 
 /// The top-level argument object, from an object or a JSON-encoded object string.

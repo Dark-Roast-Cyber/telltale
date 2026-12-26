@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::file_reads::opened_operands;
+use super::file_reads::{copies_here, opened_operands, prints};
 use super::run_forms::{code, redirections};
 use super::{
     ActionView, ProcessingError, RetentionBudget, input_files, interpreter_place,
@@ -27,8 +27,9 @@ pub(super) fn read(
     view: &mut ActionView,
     budget: &mut RetentionBudget,
 ) -> Result<(), ProcessingError> {
-    let listed = listed_names(view, budget)?;
-    view.opened_names.extend(listed);
+    let [opened, copied] = listed_names(view, budget)?;
+    view.opened.names.extend(opened);
+    view.copied.names.extend(copied);
     let mut room = MAX_TEXT * view.text("command").len();
     let mut seen = BTreeSet::new();
     let mut texts = scripts(view, budget)?;
@@ -39,10 +40,12 @@ pub(super) fn read(
             }
             room -= text.len();
             let inner = script_view(&text, budget)?;
-            let listed = listed_names(&inner, budget)?;
-            view.opened_in_text.extend(listed);
+            let [opened, copied] = listed_names(&inner, budget)?;
+            view.opened.in_text.extend(opened);
+            view.copied.in_text.extend(copied);
             texts.extend(scripts(&inner, budget)?);
-            view.opened_in_text.extend(inner.opened_names);
+            view.opened.in_text.extend(inner.opened.names);
+            view.copied.in_text.extend(inner.copied.names);
         }
     }
     Ok(())
@@ -63,40 +66,50 @@ fn script_view(script: &str, budget: &mut RetentionBudget) -> Result<ActionView,
         .map(|span| (span.start, span.end))
         .collect::<BTreeSet<_>>();
     for (start, end) in spans {
+        if shell.unrun(start) {
+            continue;
+        }
         let stage = &shell.command[start..end];
         budget.charge(4 * stage.len())?;
         let tokens = tokenize(stage);
         let read = tokenize(&without_written(stage));
-        view.opened_names.extend(input_files(stage, &tokens));
-        view.opened_names.extend(opened_operands(&read));
-        for tokens in launched_commands(&tokens, budget)? {
-            view.opened_names.extend(opened_operands(&tokens));
+        view.opened.names.extend(input_files(stage, &tokens));
+        view.open(&read);
+        for tokens in launched_commands(&tokens, budget)?.1 {
+            view.open(&tokens);
         }
         view.stage_spans.push(start..end);
         view.commands.push(tokens);
     }
     view.pipes = [shell.pipes, plain_pipes(&shell.code)];
+    view.unrun = shell.unrun;
     view.put("command", shell.command);
     Ok(view)
 }
 
 /// The files that one command prints or writes the names of and another takes as a
-/// list of files to open, through a pipe or a file of this call.
+/// list of files to open, through a pipe or a file of this call. Those of a list
+/// that is only copied on this machine come second.
 fn listed_names(
     view: &ActionView,
     budget: &mut RetentionBudget,
-) -> Result<Vec<String>, ProcessingError> {
+) -> Result<[Vec<String>; 2], ProcessingError> {
+    let mut copied = true;
     // Where each list is opened, the last command for a file that several take.
     let mut takers = BTreeMap::new();
-    for (stage, tokens) in view.commands.iter().enumerate() {
+    for (stage, tokens) in run(view) {
         if let Some(source) = opened_list(tokens) {
             takers.insert(source, stage);
+            copied &= copies_here(tokens);
         }
     }
     if takers.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
-    let names = |stage: usize| printed_names(&view.commands[stage]);
+    let names = |stage: usize| match view.unrun(view.stage_spans[stage].start) {
+        true => Vec::new(),
+        false => printed_names(&view.commands[stage]),
+    };
     let takes = |tokens: &[String]| opened_list(tokens) == Some("-");
     let prints = |stage: usize, _: &mut RetentionBudget| Ok(!names(stage).is_empty());
     let piped = piped_code(view, false, budget, prints, takes)?;
@@ -111,7 +124,16 @@ fn listed_names(
         budget.charge(name.len())?;
         opened.push(name.clone());
     }
-    Ok(opened)
+    Ok(match copied {
+        true => [Vec::new(), opened],
+        false => [opened, Vec::new()],
+    })
+}
+
+/// The commands of a view that run, by their place in it.
+fn run(view: &ActionView) -> impl Iterator<Item = (usize, &Vec<String>)> {
+    let commands = view.commands.iter().enumerate();
+    commands.filter(|(stage, _)| !view.unrun(view.stage_spans[*stage].start))
 }
 
 /// [`list_source`] of a command that opens the files of its list. `xargs` puts them
@@ -135,7 +157,14 @@ fn opened_list(tokens: &[String]) -> Option<&str> {
 /// Where a command takes a list of files from: the name of a file, or `-` for its
 /// standard input.
 fn list_source(tokens: &[String]) -> Option<&str> {
-    let name = client_name(program(tokens)?);
+    let word = program(tokens)?;
+    let name = client_name(word);
+    let after = tokens
+        .iter()
+        .skip_while(|token| !std::ptr::eq(*token, word));
+    if !prints(&name, &after.skip(1).collect::<Vec<_>>()) {
+        return None;
+    }
     let mut source = None;
     if by_xargs(tokens) || name == "cpio" {
         source = Some("-");
@@ -214,7 +243,8 @@ fn scripts(
     let mut scripts = Vec::new();
     if view.commands.iter().any(|tokens| runs_input(tokens)) {
         let prints = |stage: usize, _: &mut RetentionBudget| {
-            Ok(printed_text(&view.commands[stage]).is_some())
+            let runs = !view.unrun(view.stage_spans[stage].start);
+            Ok(runs && printed_text(&view.commands[stage]).is_some())
         };
         let piped = piped_code(view, false, budget, prints, runs_input)?;
         // Several shells of one pipeline can take the same text.
@@ -222,7 +252,7 @@ fn scripts(
             scripts.extend(printed_text(&view.commands[from]));
         }
     }
-    for tokens in &view.commands {
+    for (_, tokens) in run(view) {
         if let Some((at, text)) = here_string(tokens)
             && runs_input(&tokens[..at])
         {

@@ -9,9 +9,9 @@ fn opened(command: &str) -> (BTreeSet<String>, usize) {
     let before = budget.work_bytes.load(Ordering::Relaxed);
     read(&mut view, &mut budget).expect("within budget");
     let work = budget.work_bytes.load(Ordering::Relaxed) - before;
-    let mut names = view.opened_names;
-    names.extend(view.opened_in_text);
-    (names, work)
+    let files = [view.opened, view.copied].into_iter();
+    let names = files.flat_map(|files| files.names.into_iter().chain(files.in_text));
+    (names.collect(), work)
 }
 
 /// `text` in `echo "…" | sh`, `levels` deep, quoted as a shell takes it.

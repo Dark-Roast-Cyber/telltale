@@ -105,16 +105,22 @@ stopped does not count as the run, so the next try links again.
 
 ### What counts as reading a credential file
 
-An action finding of the private key and env file rules needs a command that opens the
-file, whichever program that is: `cat`, `cp`, `tar`, `base64`, `Get-Content`, or inline
-code such as `python3 -c "open(…)"`. These are no read:
+An action finding of the private key and env file rules needs a command that shows or
+copies what the file holds: one that prints it (`cat`, `less`, `awk`, `Get-Content`),
+copies or moves it (`cp`, `scp`, `rsync`), packs or encodes it (`tar`, `gzip`, `base64`,
+`openssl`), puts it on the clipboard, or opens it in inline code such as
+`python3 -c "open(…)"`. Any other program gives a session event at most. These are no
+read, for example:
 
-- looking at the file from outside (`ls`, `stat`, `test -f`, `chmod`, `sha256sum`);
-- writing, making, removing or editing it in place (`> FILE`, `rm`, `ssh-keygen -t`,
-  `sed -i`), or being the target of a copy;
+- looking at the file from outside (`ls`, `stat`, `test -f`, `chmod`, `sha256sum`, `diff`);
+- writing, making, unpacking, removing or editing it (`> FILE`, `rm`, `ssh-keygen -t`,
+  `tar x`, `sed -i`), or being the target of a copy;
 - naming it: `echo`, `git add`, `--exclude FILE`, a search pattern;
-- handing a client the key or settings it works with (`ssh-add`, `scp -i`, `--key`,
+- handing a program the key or settings it works with (`ssh-add`, `scp -i`, `--key`,
   `--env-file`). `ssh -i` with `id_rsa` or `id_ed25519` still counts.
+
+A copy or move that stays on the machine (`cp`, `mv`, `install`, `Copy-Item`, `rsync` to
+a local path) reads a private key but not an env file, where it is everyday setup work.
 
 A search that is limited to the file by name (`--include=id_rsa`) reads it, and so does
 a command that names it by a variable the same call sets (`K=~/.ssh/id_rsa; cp "$K" x`).
@@ -122,15 +128,14 @@ a command that names it by a variable the same call sets (`K=~/.ssh/id_rsa; cp "
 One command of a call can also name the file to another. `ls`, `echo` and `printf` hand
 over a list that `xargs`, `tar -T`, `--files-from`, `cpio` or `zip -@` takes, through a
 pipe or a file of the same call. Text that `echo`, `printf` or `<<<` gives a shell, and a
-command in an option of `git`, are read as commands, up to four levels deep.
+command in an option of `git`, are read as commands. This reading is bounded and works
+on one call, so treat an action finding as evidence of a read, and its absence as no
+proof that there was none.
 
 A tool without a command, such as one of an MCP file server, reads the files its `path`
-or `paths` argument names, unless it carries content to write or its name says that it
-lists, moves or changes them. A session event matches the text of a whole command, so it
-also covers commands that only name such a file.
-
-Not covered: a list or script that an earlier call wrote, code that an interpreter other
-than a shell gets in a here-document, and a copy of the whole directory that holds the key.
+or `paths` argument names if its name says that it reads (`read_file`, `getContents`),
+unless it carries content to write. A session event matches the text of a whole command,
+so it also covers commands that only name such a file.
 
 ## Rule Categories
 

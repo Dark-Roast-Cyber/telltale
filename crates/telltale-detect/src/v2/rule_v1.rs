@@ -630,9 +630,19 @@ pub(super) fn read_evidence<T>(
     match resolution.value() {
         Some(JsonValue::String(value)) => read(value, budget).map(Some),
         // What no field holds, a rule that matched it took from the arguments.
-        _ if selector == super::SelectorId::CompatFilePath => given_paths(observation, budget)?
-            .map(|paths| read(&paths, budget))
-            .transpose(),
+        _ if selector == super::SelectorId::CompatFilePath => {
+            let mut paths = given_paths(observation, budget)?;
+            if paths
+                .iter()
+                .any(|path| tool_arguments::names_credentials(path))
+            {
+                paths.retain(|path| tool_arguments::names_credentials(path));
+            }
+            if paths.is_empty() {
+                return Ok(None);
+            }
+            read(&paths.join("\n"), budget).map(Some)
+        }
         _ => Ok(None),
     }
 }
@@ -2007,7 +2017,7 @@ pub(super) fn evaluate_content_matcher(
     let given = if reading.given_paths && !fields.iter().any(|(name, _)| *name == "file_path") {
         given_paths(observation, budget)?
     } else {
-        None
+        Vec::new()
     };
     fields.extend(given.iter().map(|paths| ("file_path", paths.as_str())));
     let mut paths = matcher
@@ -2043,25 +2053,25 @@ pub(super) fn evaluate_content_matcher(
     }
 }
 
-/// The files a call without a command is given to read, one a line, for the rules
+/// The files a call without a command is given to read, for the rules
 /// that read them beside the `file_path` field (`SessionReading::given_paths`) and
 /// for what their matches show.
 fn given_paths(
     observation: &CanonicalObservationV2,
     budget: &mut RetentionBudget,
-) -> Result<Option<String>, super::session::ProcessingError> {
+) -> Result<Vec<String>, super::session::ProcessingError> {
     let ObservationBody::Tool(tool) = observation.body() else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if observation.stage() == ObservationStage::ToolResultReturned {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     budget.charge(tool_arguments::argument_key_bytes(
         tool.arguments_or_operands(),
     ))?;
-    let paths = tool_arguments::tool_read_paths(tool, true).join("\n");
-    budget.charge(paths.len())?;
-    Ok((!paths.is_empty()).then_some(paths))
+    let paths = tool_arguments::tool_read_paths(tool, true);
+    budget.charge(paths.iter().map(String::len).sum())?;
+    Ok(paths)
 }
 
 fn compat_selector(target: &str) -> Result<super::SelectorId, RuleCompileError> {

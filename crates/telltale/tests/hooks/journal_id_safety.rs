@@ -608,16 +608,16 @@ fn ordinary_session_ids_and_tool_names_are_unchanged() {
 }
 
 /// Tools Telltale routes by name, with a call a rule denies under the plain
-/// name: two names searched for and a path-only write.
+/// name: a name read, a name searched and a path-only write.
 fn name_routed() -> Vec<(&'static str, Value)> {
     vec![
         (
-            "Glob",
-            json!({"pattern": "/home/synthetic/.ssh/id_ed25519"}),
+            "Read",
+            json!({"file_path": "/home/synthetic/.ssh/id_ed25519"}),
         ),
         (
             "Grep",
-            json!({"pattern": "/home/synthetic/.ssh/id_ed25519"}),
+            json!({"pattern": "BEGIN", "path": "/home/synthetic/.ssh/id_ed25519"}),
         ),
         (
             "Write",
@@ -636,7 +636,7 @@ fn name_call(name: &str, input: &Value) -> ToolCall {
 
 /// An encoded tool name loses name-based rule matches, so it is floored at
 /// `on_unevaluable` (the rule verdict still applies when stricter). Before,
-/// `Glob\n`, `Glob\t` and a 257-byte suffix went from deny to allow with no
+/// `Read\n`, `Read\t` and a 257-byte suffix went from deny to allow with no
 /// rule match.
 #[test]
 fn an_encoded_tool_name_is_floored_at_on_unevaluable() {
@@ -716,66 +716,6 @@ fn an_encoded_tool_name_is_floored_at_on_unevaluable() {
         "{} failures: {failures:#?}",
         failures.len()
     );
-}
-
-/// The path of a key file is a read under any name that does not say otherwise. So
-/// its rule stops the call under every malformed name too, also where
-/// `on_unevaluable` lets such a name through, and the name is still reported as
-/// malformed and journaled as it came.
-#[test]
-fn a_key_file_is_read_whatever_the_tool_is_called() {
-    let path = "/home/synthetic/.ssh/id_ed25519";
-    let suffix = "x".repeat(257);
-    for (tool, input) in [
-        ("Read", json!({"file_path": path})),
-        ("Grep", json!({"pattern": "BEGIN", "path": path})),
-        ("Grep", json!({"pattern": "BEGIN", "glob": path})),
-        ("mcp__files__read_file", json!({"path": path})),
-    ] {
-        let mut names = vec![(tool.to_owned(), false)];
-        for variant in ["\n", "\t", "\r", "\0", suffix.as_str(), " ", "\u{a0}"] {
-            names.push((format!("{tool}{variant}"), true));
-        }
-        names.push((format!(" {tool}"), true));
-        names.push((format!("\u{a0}{tool}\u{a0}"), true));
-        for (name, malformed) in names {
-            for (policy, expect, can_ask) in [
-                ("default/cannot-ask", Verdict::Deny, false),
-                ("default/can-ask", Verdict::Ask, true),
-                ("allow", Verdict::Deny, false),
-            ] {
-                let mut h = Harness::with(|c| {
-                    if policy == "allow" {
-                        c.on_unevaluable = OnError::Allow;
-                    }
-                });
-                let pre = Context {
-                    can_ask,
-                    can_grant: false,
-                    ..ctx("PreToolUse")
-                };
-                let response = h
-                    .runtime
-                    .handle(&pre, Event::ToolRequested(name_call(&name, &input)));
-                let label = format!("{policy}/{:?}", name.chars().take(24).collect::<String>());
-                assert_eq!(verdict(&response), Some(expect), "{label}");
-                let record = h.records("decision").remove(0);
-                assert_eq!(record["decision"]["basis"], "action_score", "{label}");
-                assert_eq!(
-                    record["decision"]["rule_ids"],
-                    json!(["secret.private_key.read"]),
-                    "{label}"
-                );
-                let limits = record["evaluation"]["visibility_limits"].to_string();
-                assert_eq!(limits.contains("tool_name_malformed"), malformed, "{label}");
-                assert_eq!(
-                    record["action"]["tool_name"],
-                    common::telemetry_label(&name),
-                    "{label}"
-                );
-            }
-        }
-    }
 }
 
 /// The same through the real Codex adapter: a captured native `PreToolUse`

@@ -1169,12 +1169,15 @@ struct ActionView {
     /// In a shell call, the parameters whose files a stage may read. One that a
     /// stage only writes, tests for or prints as text is not among them.
     read_operands: Option<BTreeSet<String>>,
-    /// The files the call opens by name, each by its own command or as an argument
-    /// of a call without one. See [`file_reads`].
-    opened_names: BTreeSet<String>,
-    /// The files that commands open which this call hands a shell or `git` as text.
-    /// They stand in the `command` field alone.
-    opened_in_text: BTreeSet<String>,
+    /// The command can name a credential file, so the fields below are read.
+    credentials: bool,
+    /// The files the call opens, for the private key and env file rules.
+    opened: Opened,
+    /// Those a command only copies or moves on this machine, which for an env file is
+    /// setup and no read.
+    copied: Opened,
+    /// Where the `command` field holds text that nothing shows a shell runs.
+    unrun: Vec<Range<usize>>,
     /// How much of `file_path` the arguments of the call name. The words of its
     /// command follow.
     given_paths: usize,
@@ -1196,7 +1199,28 @@ struct ReplayBasis {
     fields: BTreeMap<&'static str, String>,
     recorded_paths: Option<usize>,
 }
+/// Names of files that commands of a call open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Opened {
+    /// As the commands themselves name them.
+    names: BTreeSet<String>,
+    /// As commands in text that a shell or `git` runs name them.
+    in_text: BTreeSet<String>,
+}
+
 impl ActionView {
+    /// Adds the files a command opens.
+    fn open(&mut self, tokens: &[String]) {
+        let files = match file_reads::copies_here(tokens) {
+            true => &mut self.copied,
+            false => &mut self.opened,
+        };
+        files.names.extend(file_reads::opened_operands(tokens));
+    }
+    /// Whether the command at `start` stands in text that nothing shows a shell runs.
+    fn unrun(&self, start: usize) -> bool {
+        super::shell_text::within(&self.unrun, start)
+    }
     fn put(&mut self, field: &'static str, text: String) {
         if !text.is_empty() {
             self.fields
@@ -1554,11 +1578,11 @@ fn read_view(
                 .filter(|span| !spans.contains(span))
                 .collect::<BTreeSet<_>>();
             out.pipes = [shell.pipes, plain_pipes(&shell.code)];
+            out.unrun = shell.unrun;
             let last_pipe = out.pipes.iter().flatten().max().copied();
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
             let last_start = every_span.last().map(|span| span.0);
             let mut operands = BTreeSet::new();
-            let mut opened_names = BTreeSet::new();
             let mut opened = BTreeSet::new();
             // A call's identity holds the plain split of what it recorded, as written.
             // The reader's own stages and a word's other reading only find more in it.
@@ -1568,6 +1592,9 @@ fn read_view(
                 .map(|span| (span.start, span.end))
                 .collect::<BTreeSet<_>>();
             let mut recorded = Vec::new();
+            // Most commands name no credential file, and nothing below looks for one.
+            budget.charge(command.len())?;
+            out.credentials = tool_arguments::may_name_credentials(&command);
             for &(start, end) in &every_span {
                 let stage = &command[start..end];
                 budget.charge(stage.len())?;
@@ -1590,10 +1617,12 @@ fn read_view(
                             last_pipe.is_some_and(|pipe| pipe >= end),
                             last_start.is_some_and(|next| next >= end),
                         ));
-                        opened_names.extend(file_reads::opened_operands(&words));
+                        if out.credentials && !out.unrun(start) {
+                            out.open(&words);
+                        }
                         opened.extend(input_files(reading, &tokens));
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
-                        launched.extend(launched_commands(&tokens, budget)?);
+                        launched.extend(launched_stages(&tokens, budget)?);
                         if index == 0 && split.contains(&(start, end)) {
                             recorded.push(out.commands.len());
                         }
@@ -1616,7 +1645,7 @@ fn read_view(
                     {
                         opened.extend(input_files(stage, &tokens));
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
-                        launched.extend(launched_commands(&tokens, budget)?);
+                        launched.extend(launched_stages(&tokens, budget)?);
                         out.stage_spans.push(start..end);
                         out.commands.push(tokens);
                         if let Some(script) = script {
@@ -1639,7 +1668,9 @@ fn read_view(
                     }
                     for tokens in launched {
                         if !read.contains(&tokens) {
-                            opened_names.extend(file_reads::opened_operands(&tokens));
+                            if out.credentials && !out.unrun(start) {
+                                out.open(&tokens);
+                            }
                             out.stage_spans.push(start..end);
                             out.commands.push(tokens.clone());
                             read.push(tokens);
@@ -1655,10 +1686,12 @@ fn read_view(
                 out.read_operands = Some(operands);
             }
             for path in tool_arguments::tool_read_paths(tool, declared) {
-                opened_names.extend(path.split_whitespace().map(str::to_owned));
+                let names = path.split_whitespace().map(str::to_owned);
+                out.opened.names.extend(names);
             }
-            opened_names.extend(opened.iter().cloned());
-            out.opened_names = opened_names;
+            if out.credentials {
+                out.opened.names.extend(opened.iter().cloned());
+            }
             out.reads_paths |= out.commands.iter().any(|tokens| reads_named_paths(tokens));
             out.put("command", command.clone());
             if shell.code != command {
@@ -1701,7 +1734,9 @@ fn read_view(
                 }
             }
             out.commands = commands;
-            handed_over::read(&mut out, budget)?;
+            if out.credentials {
+                handed_over::read(&mut out, budget)?;
+            }
             // Unlike the session URL selector, command text is also action URL text.
             out.put("url", command);
         }
@@ -1852,14 +1887,14 @@ fn joined_script(tokens: &[String]) -> Option<&[String]> {
 
 /// The commands of the text a wrapper hands to another shell as a quoted word
 /// (`ssh host '…'`, `cmd /c "…"`, `powershell -Command "…"`), read as the shell
-/// reader reads a `bash -c` script. A command sent to another host keeps the
-/// words that send it there in front of it (`ssh host`).
-fn launched_commands(
-    tokens: &[String],
+/// reader reads a `bash -c` script, and the words that send it to another host
+/// (`ssh host`), which a reading of each command keeps in front of it.
+fn launched_commands<'a>(
+    tokens: &'a [String],
     budget: &mut RetentionBudget,
-) -> Result<Vec<Vec<String>>, ProcessingError> {
+) -> Result<(&'a [String], Vec<Vec<String>>), ProcessingError> {
     let Some((kept, script)) = command_effect::launched_script(tokens) else {
-        return Ok(Vec::new());
+        return Ok((&[], Vec::new()));
     };
     budget.charge(script.len())?;
     let shell = super::shell_text::read(&script);
@@ -1877,11 +1912,23 @@ fn launched_commands(
     let mut commands = Vec::new();
     for (start, end) in spans {
         budget.charge(2 * (end - start))?;
-        let mut command = kept.to_vec();
-        command.extend(tokenize(&shell.command[start..end]));
-        commands.push(command);
+        commands.push(tokenize(&shell.command[start..end]));
     }
-    Ok(commands)
+    Ok((kept, commands))
+}
+
+/// The commands a stage launches, each with the words in front of it.
+fn launched_stages(
+    tokens: &[String],
+    budget: &mut RetentionBudget,
+) -> Result<Vec<Vec<String>>, ProcessingError> {
+    let (kept, commands) = launched_commands(tokens, budget)?;
+    let bytes = kept.iter().map(|word| word.len() + 1).sum::<usize>();
+    if bytes > 0 && !commands.is_empty() {
+        budget.charge(bytes.saturating_mul(commands.len()))?;
+    }
+    let whole = |command: Vec<String>| kept.iter().cloned().chain(command).collect();
+    Ok(commands.into_iter().map(whole).collect())
 }
 
 /// A command stage whose parameters name files it reads.
@@ -2595,7 +2642,7 @@ fn native_fields<'a>(
             None
         };
         let named = match named {
-            None => secret_file_token(text, Some(&view.opened_names), native, budget)?,
+            None => secret_file_token(text, Some(&view.opened.names), native, budget)?,
             named => named,
         };
         if let Some(token) = named {
@@ -2610,9 +2657,11 @@ fn native_fields<'a>(
                 offset + token.start,
                 None,
             ));
-        } else if let Some(path) = opened_in_command(view, native, budget, |path, budget| {
-            secret_file_token(path, None, native, budget).map(|token| token.is_some())
-        })? {
+        } else if let Some(path) =
+            opened_in_command(view, &[&view.opened], native, budget, |path, budget| {
+                secret_file_token(path, None, native, budget).map(|token| token.is_some())
+            })?
+        {
             let command = view.text("command");
             selected.push(("command", &command[path.clone()], path.start, None));
         }
@@ -2662,11 +2711,15 @@ fn native_fields<'a>(
                     let within = text.get(searched.clone()).unwrap_or_default();
                     match find(&native.key_file, within, budget)? {
                         Some(hit) => Some(searched.start + hit.start..searched.start + hit.end),
-                        None => named_token(text, Some(&view.opened_names), budget, key)?,
+                        None => match named_token(text, Some(&view.opened.names), budget, key)? {
+                            None => named_token(text, Some(&view.copied.names), budget, key)?,
+                            opened => opened,
+                        },
                     }
                     .map(Some)
                 } else if field == "command" {
-                    opened_in_command(view, native, budget, key)?.map(Some)
+                    let files = [&view.opened, &view.copied];
+                    opened_in_command(view, &files, native, budget, key)?.map(Some)
                 } else if field == "tool_result" {
                     find(&native.private_key_block, text, budget)?.map(Some)
                 } else {
@@ -2748,21 +2801,40 @@ fn named_token(
 /// handed over as text.
 fn opened_in_command(
     view: &ActionView,
+    files: &[&Opened],
     native: &NativePredicates,
     budget: &mut RetentionBudget,
     names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
+    // How many files that the command does not hold as written are looked for in it.
+    const MISSED: usize = 8;
+    if !view.credentials {
+        return Ok(None);
+    }
     if let Some(path) = opened_in_code(view, native, budget, &names)? {
         return Ok(Some(path));
     }
-    if let Some(path) = opened_by_variable(view, budget, &names)? {
-        return Ok(Some(path));
+    let command = view.text("command");
+    let in_text = files.iter().flat_map(|files| &files.in_text);
+    let mut paths = in_text.cloned().collect::<Vec<_>>();
+    let opened = files.iter().flat_map(|files| &files.names);
+    let mut variables = opened.filter(|name| name.contains('$'));
+    if let Some(first) = variables.next() {
+        let spans = &view.stage_spans;
+        let mut known = run_forms::Names::read(&view.commands, command, spans, 0, budget)?;
+        for name in std::iter::once(first).chain(variables) {
+            paths.push(known.fill(name, budget)?);
+        }
     }
-    for name in &view.opened_in_text {
-        if names(name, budget)? {
-            let command = view.text("command");
+    let mut missed = 0;
+    for path in paths {
+        // A value with a blank in it is text.
+        if missed < MISSED && !path.contains(char::is_whitespace) && names(&path, budget)? {
             budget.charge(command.len())?;
-            return Ok(command.find(name).map(|at| at..at + name.len()));
+            if let Some(at) = command.find(&path) {
+                return Ok(Some(at..at + path.len()));
+            }
+            missed += 1;
         }
     }
     Ok(None)
@@ -2776,52 +2848,23 @@ fn opened_in_code(
     budget: &mut RetentionBudget,
     names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
-    let mut commands = view.commands.iter();
-    if !commands.any(|tokens| file_reads::runs_script_code(tokens)) {
-        return Ok(None);
-    }
     let command = view.text("command");
-    budget.charge(command.len())?;
-    for path in file_reads::opened_in_code(&native.opened_in_code, command) {
-        if names(&command[path.clone()], budget)? {
-            return Ok(Some(path));
+    let mut last = None;
+    for (tokens, span) in view.commands.iter().zip(&view.stage_spans) {
+        if !file_reads::runs_script_code(tokens) || view.unrun(span.start) {
+            continue;
         }
-    }
-    Ok(None)
-}
-
-/// Where the command gives a variable a path that `names` accepts, if a command of
-/// the call opens the file by that variable.
-fn opened_by_variable(
-    view: &ActionView,
-    budget: &mut RetentionBudget,
-    names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
-) -> Result<Option<Range<usize>>, ProcessingError> {
-    let mut used = view.opened_names.iter().filter(|name| name.contains('$'));
-    let Some(first) = used.next() else {
-        return Ok(None);
-    };
-    charge_commands(&view.commands, budget)?;
-    let mut given = BTreeMap::new();
-    for word in view.commands.iter().flatten() {
-        if super::http::assignment(word)
-            && let Some((name, value)) = word.split_once('=')
-            && !given.contains_key(name)
-            && names(value, budget)?
-        {
-            given.insert(name, value);
+        // The readings of one stage stand in one place.
+        if last.replace(span) == Some(span) {
+            continue;
         }
-    }
-    for opened in std::iter::once(first).chain(used) {
-        if let Some((before, name, after)) = file_reads::variable(opened)
-            && let Some(value) = given.get(name)
-            && names(&format!("{before}{value}{after}"), budget)?
-        {
-            let command = view.text("command");
-            budget.charge(command.len())?;
-            let at = command.find(&format!("{name}=")).unwrap_or(command.len());
-            if let Some(from) = command[at..].find(value) {
-                return Ok(Some(at + from..at + from + value.len()));
+        budget.charge(span.len())?;
+        for path in file_reads::opened_in_code(&native.opened_in_code, &command[span.clone()]) {
+            if names(
+                &command[span.start + path.start..span.start + path.end],
+                budget,
+            )? {
+                return Ok(Some(span.start + path.start..span.start + path.end));
             }
         }
     }
