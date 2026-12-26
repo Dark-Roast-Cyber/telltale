@@ -495,6 +495,9 @@
   `--min-scan-interval-ms`. A new OpenCode store no longer gets a second scan on
   macOS, unless it appears during a scan. See [session files kept
   open](docs/install.md#session-files-kept-open-on-macos-and-windows).
+- Fixed, watch: on macOS and Windows, a session that was written all the time could
+  keep `telltale watch` from reading a file over 128 MiB whose wait was over, and
+  from looking again at a session store. Both now happen with the next scan.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

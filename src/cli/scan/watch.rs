@@ -720,9 +720,12 @@ pub(crate) fn run_watch(
         let heartbeat_scan = heartbeat
             .as_ref()
             .is_some_and(|heartbeat| heartbeat.is_due(unix_ms_now(), Instant::now()));
-        large_sources
-            .borrow_mut()
-            .hold(&mut pending.paths, Instant::now());
+        settle_changes(
+            &mut pending,
+            &mut sqlite_rechecks,
+            &mut large_sources.borrow_mut(),
+            Instant::now(),
+        );
         let mut action = pending.scan_action(&source_index);
         if heartbeat_scan {
             action = WatchScanAction::Full;
@@ -1027,6 +1030,20 @@ fn take_due_sqlite_rechecks(
             _ => recheck.next < SQLITE_COMMIT_RECHECK_DELAYS.len(),
         }
     });
+}
+
+/// Settles what the next scan is for: what changed and what is due by now, less the
+/// large sources that still wait. The wait for changes can end before it looks at
+/// what is due, each time where a session is written all the time.
+fn settle_changes(
+    pending: &mut PendingWatchChanges,
+    rechecks: &mut BTreeMap<PathBuf, SqliteCommitRecheck>,
+    large: &mut LargeSources,
+    now: Instant,
+) {
+    take_due_sqlite_rechecks(rechecks, pending, now);
+    large.take_due(pending, now);
+    large.hold(&mut pending.paths, now);
 }
 
 fn next_sqlite_recheck(rechecks: &BTreeMap<PathBuf, SqliteCommitRecheck>) -> Option<Instant> {
