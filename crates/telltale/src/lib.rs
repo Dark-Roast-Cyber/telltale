@@ -780,6 +780,28 @@ impl SourceScan {
         self.resume_token.as_ref()
     }
 
+    /// Whether [`Self::resume_token`] is ahead of the host's clock `now`,
+    /// because the store holds a message dated in the future. A scan resumed
+    /// from such a token succeeds and selects nothing that is written before
+    /// that time, so new activity is not evaluated. The CLI warns of the same
+    /// state as `source_position_ahead_of_clock`.
+    ///
+    /// Do not store such a token. Go on with the last one that was not ahead,
+    /// or with none, and tell the operator: the clock or the message is wrong.
+    /// `false` when there is no token.
+    pub fn resume_position_ahead_of(&self, now: std::time::SystemTime) -> bool {
+        let now = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        self.resume_token.as_ref().is_some_and(|token| {
+            resume_descriptor(&self.source).is_some_and(|descriptor| {
+                descriptor.is_ahead_of(token.position.stream, token.position.checkpoint, now)
+            })
+        })
+    }
+
     /// Set when [`ScanControl`] stopped this source before it finished. Only
     /// finalized work is reported: sessions evaluated before the stop keep
     /// their findings and events, unfinished sessions report nothing,

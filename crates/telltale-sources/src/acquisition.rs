@@ -1082,6 +1082,17 @@ impl ResumeDescriptor {
             .map_or(&[], |index| &self.windowed_streams[..index])
     }
 
+    /// Whether a position of `stream` with this checkpoint is further ahead of
+    /// `now_unix_ms` than the overlap of the next read reaches back. That read
+    /// selects nothing written before then. Always `false` for a stream that no
+    /// read resumes.
+    pub fn is_ahead_of(&self, stream: &str, checkpoint: i64, now_unix_ms: u64) -> bool {
+        let reach = i64::try_from(now_unix_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_add(OPENCODE_SQLITE_RESUME_OVERLAP_MS);
+        self.windowed_streams.contains(&stream) && checkpoint > reach
+    }
+
     /// The bounded bootstrap read, for a source without stored positions.
     pub fn bootstrap(&self) -> SourceRead {
         (self.bootstrap)()

@@ -1972,6 +1972,18 @@ source, return `None`.
   and its history gap. Rejection by an older reader during downgrade is not
   permission to discard or rewrite an unfinished token; use the rollback rules
   below.
+- A message dated in the future moves the token to that time. Scans resumed from
+  it succeed and find nothing that is written before then. After each scan, ask
+  `SourceScan::resume_position_ahead_of(SystemTime::now())`. It uses the rule of the
+  CLI warning `source_position_ahead_of_clock`: the token is more than the
+  ten-minute overlap ahead of the given clock. When it is `true`:
+  1. Accept the findings, but do not store the token. Keep the last one that was not
+     ahead, or none, and scan with that again. New messages are then read, and those
+     since that token are read again: deduplicate as above.
+  2. Tell the operator. It ends when the clock is right, or the session with the wrong
+     time is deleted.
+  3. If only a token that is ahead was stored, drop it and scan without one. Messages
+     older than that bounded selection are not evaluated.
 - A token for another source or a non-resumable source returns
   `PipelineError::InvalidResumeToken` before any source I/O.
 

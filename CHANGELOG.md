@@ -58,6 +58,9 @@
   the clock (`source_position_ahead_of_clock`), because activity until that time
   is not evaluated. `telltale status` lists it in `attention_reasons`. When a store holds nothing as new as its cursor
   (`resume_regressed`), the warning names the cursor reset.
+- Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
+  a resume token. A host that stores such a token gets no new findings from that
+  store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.
