@@ -605,33 +605,47 @@ fn a_result_under_the_id_of_a_denied_call_is_not_of_that_call() {
         tool_name: "Bash".to_owned(),
         input: json!({"command": command}),
     };
-    // The one harness that hands on the model's ID, reports results and cannot ask.
-    let mut session = Session::new(("codex-cli", true));
-    session.window = 0;
-    let denied = |session: &mut Session| {
-        let answer = session.send("PreToolUse", Event::ToolRequested(named(tunnel)));
-        let Response::Decision(decision) = answer else {
-            panic!("the call was let through")
-        };
-        assert_eq!(decision.verdict(), Verdict::Deny);
-    };
-    denied(&mut session);
-    session.send("PreToolUse", Event::ToolRequested(named("ls")));
     let finished = |call| Event::ToolFinished {
         call,
         completion: Completion::Completed,
         result_text: "done".to_owned(),
         duration_ms: None,
     };
-    session.send("PostToolUse", finished(named("ls")));
-    let decisions = session.host.records("decision");
-    let outcome = session.host.records("outcome").pop().unwrap();
-    let of = &outcome["outcome"]["decision_record_id"];
-    assert_eq!(of, &decisions[1]["record_id"]);
-    assert_ne!(outcome["outcome"]["enforcement"], "violated");
-    denied(&mut session);
-    // A second result can only be of a denied call, which then ran.
-    session.send("PostToolUse", finished(named(tunnel)));
-    let outcome = session.host.records("outcome").pop().unwrap();
-    assert_eq!(outcome["outcome"]["enforcement"], "violated");
+    // The turn can end before the hook of a result is heard.
+    for turn_ends in [false, true] {
+        // The one harness that hands on the model's ID, reports results and cannot ask.
+        let mut session = Session::new(("codex-cli", true));
+        session.window = 0;
+        let denied = |session: &mut Session| {
+            let answer = session.send("PreToolUse", Event::ToolRequested(named(tunnel)));
+            let Response::Decision(decision) = answer else {
+                panic!("{turn_ends}: the call was let through")
+            };
+            assert_eq!(decision.verdict(), Verdict::Deny, "{turn_ends}");
+        };
+        let outcome = |session: &Session| {
+            let outcome = session.host.records("outcome").pop().unwrap();
+            outcome["outcome"].clone()
+        };
+        denied(&mut session);
+        session.send("PreToolUse", Event::ToolRequested(named("ls")));
+        if turn_ends {
+            session.send("Stop", Event::TurnSettled);
+        }
+        session.send("PostToolUse", finished(named("ls")));
+        let decisions = session.host.records("decision");
+        let of = outcome(&session);
+        assert_eq!(
+            of["decision_record_id"], decisions[1]["record_id"],
+            "{turn_ends}"
+        );
+        assert_ne!(of["enforcement"], "violated", "{turn_ends}");
+        denied(&mut session);
+        // Other results can only be of the denied calls, which then ran.
+        for _ in 0..2 {
+            session.send("PostToolUse", finished(named(tunnel)));
+            let of = outcome(&session);
+            assert_eq!(of["enforcement"], "violated", "{turn_ends}");
+        }
+    }
 }
