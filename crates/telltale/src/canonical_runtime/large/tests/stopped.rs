@@ -127,7 +127,7 @@ fn a_stop_at_any_check_of_a_large_source_costs_the_others_nothing() {
                 continue;
             };
             if first.source != large.source {
-                assert_eq!(batch.not_started, [large.source.clone()]);
+                assert_eq!(batch.not_started, std::slice::from_ref(&large.source));
                 assert_eq!(batch.stopped, Some(stop));
                 continue;
             }
