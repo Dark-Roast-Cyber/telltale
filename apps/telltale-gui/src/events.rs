@@ -251,12 +251,21 @@ impl Finding {
     ///
     /// In doubt both stay: a report that cites no session step, that left out
     /// any evidence of the older one or that is less severe replaces nothing.
+    /// Of two reports with one time, the one read last is later: the journal
+    /// only grows at its end.
     fn replaces(&self, older: &Self) -> bool {
-        if older.observed > self.observed {
+        let (common, other) = (self.record.common(), older.record.common());
+        let cited = older.cited();
+        if older.observed > self.observed
+            || common.client != other.client
+            || common.session_id != other.session_id
+            || cited.iter().all(|evidence| evidence.step.is_none())
+        {
             return false;
         }
-        let subject = self.subject();
-        if subject.is_some() && subject == older.subject() {
+        // The same activity is judged again only after someone changed the
+        // allowlist, a score or a threshold, so the latest verdict stands.
+        if self.is_same_activity(older) {
             return true;
         }
         let detections = [self, older]
@@ -267,12 +276,8 @@ impl Finding {
         if !detections || (self.suppressed && !older.suppressed) || self.severity < older.severity {
             return false;
         }
-        let (common, other) = (self.record.common(), older.record.common());
-        let (own, cited) = (self.cited(), older.cited());
-        common.client == other.client
-            && common.session_id == other.session_id
-            && cited.iter().any(|evidence| evidence.step.is_some())
-            && older.rule_ids.iter().all(|id| self.rule_ids.contains(id))
+        let own = self.cited();
+        older.rule_ids.iter().all(|id| self.rule_ids.contains(id))
             && cited.iter().all(|evidence| own.contains(evidence))
     }
 
@@ -311,28 +316,17 @@ impl Finding {
         cited
     }
 
-    /// The observations and rules behind the finding. A scan that judges the
-    /// same activity again, after an allowlist edit for example, reports it
-    /// under a new event id with the same subject.
-    fn subject(&self) -> Option<Vec<&str>> {
-        let common = self.record.common();
-        let evidence = || {
-            common
-                .evidence
-                .iter()
+    /// Whether both are about exactly the same activity: the same rules and
+    /// evidence, item by item. A suppressed report adds one item to it.
+    fn is_same_activity(&self, other: &Self) -> bool {
+        let evidence = |finding: &'_ Self| -> Vec<_> {
+            let evidence = finding.record.common().evidence.iter();
+            evidence
                 .filter(|evidence| evidence.field != "allowlist")
+                .cloned()
+                .collect()
         };
-        if !evidence().any(|evidence| evidence.field == "canonical_observation_id") {
-            return None;
-        }
-        let hashes = evidence().map(|evidence| evidence.hash.as_deref().unwrap_or_default());
-        Some(
-            [common.client.as_str(), common.session_id.as_str()]
-                .into_iter()
-                .chain(self.rule_ids.iter().map(String::as_str))
-                .chain(hashes)
-                .collect(),
-        )
+        self.rule_ids == other.rule_ids && evidence(self) == evidence(other)
     }
 }
 
@@ -943,6 +937,45 @@ mod tests {
             report("less", 20, &[SHELL, DOWNLOAD, UPLOAD]),
         ]));
         assert_eq!(ids(&events), [id("less"), id("all")]);
+    }
+
+    /// With the evidence and steps in pairs, as Telltale writes them.
+    #[test]
+    fn evidence_belongs_to_its_rule_and_step() {
+        let paired = |name: &str, minutes_ago, pairs: [(&str, &str); 2]| {
+            report_as(name, minutes_ago, &[SHELL, DOWNLOAD], |event| {
+                let item = |rule: &str, field, value: &str| {
+                    json!({"field": field, "redacted_value": value, "rule_id": rule,
+                           "hash": format!("{:064x}", hash(&value))})
+                };
+                let evidence = pairs.iter().flat_map(|(rule, step)| {
+                    let step = item(rule, STEP, step);
+                    [item(rule, "command", "curl a.example"), step]
+                });
+                event["evidence"] = evidence.collect();
+            })
+        };
+        let mut events = Events::default();
+        // The same values in the same order, but the other rule's.
+        events.apply(batch(vec![
+            paired("one", 30, [SHELL, DOWNLOAD]),
+            paired("other", 20, [(DOWNLOAD.0, SHELL.1), (SHELL.0, DOWNLOAD.1)]),
+        ]));
+        assert_eq!(ids(&events), [id("other"), id("one")]);
+        events.apply(batch(vec![paired("again", 10, [SHELL, DOWNLOAD])]));
+        assert_eq!(ids(&events), [id("again"), id("other")]);
+    }
+
+    #[test]
+    fn a_new_score_for_the_same_activity_is_the_one_that_counts() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("high", 30, &[SHELL]),
+            report_as("medium", 20, &[SHELL], |event| {
+                event["severity"] = json!("medium");
+            }),
+        ]));
+        assert_eq!(ids(&events), [id("medium")]);
     }
 
     #[test]
