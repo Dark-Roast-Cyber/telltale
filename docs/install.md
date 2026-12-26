@@ -247,6 +247,7 @@ Or build from source:
 git clone https://github.com/Dark-Roast-Cyber/telltale.git
 cd telltale
 cargo build --release
+mkdir -p ~/.local/bin
 install -m 0755 target/release/telltale ~/.local/bin/telltale
 ```
 
@@ -1169,6 +1170,7 @@ and no others, however many old ones there are. Every session is read, one over
 the rules or the allowlist did:
 
 - by `--initial-scan` and by a due heartbeat;
+- by the first scan for a change when there is no scanner state yet;
 - when it is not known what changed: notifications were lost, or a watched root
   was gone for a while. Watch says so on stderr;
 - after a scan that found other rules or another allowlist than before. An edit

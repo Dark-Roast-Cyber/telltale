@@ -28,8 +28,8 @@ supported**) and its evidence:
 
 | Feature | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| Scan and [watch](install.md#optional-watch-mode) | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane, including a release-build fixture scan. Host: published v0.7.3 `aarch64` archive ran fixture scans, native watch, heartbeat and log rotation on macOS 27.2.1, 2026-11-20 ([record](release-verification-v0.7.3.md#independent-local-macos-evidence)) | Supported. CI: `Windows tests`. Host: published v0.7.3 ZIP passed the native verifier (bundled rules, positive fixture, Event 3.0, provenance) on Windows 11 Pro; the record gives no date ([record](release-verification-v0.7.3.md#independent-local-windows-evidence)). Watch on a real host: not verified |
-| Scheduled scanning | Supported: user systemd timer from `scripts/install-telltale --with-timer`; system timer from the [managed service examples](install.md#managed-service-setup-advanced). CI: `Test` (installer tests are Linux-only). Host: not verified | Supported: [user LaunchAgent](install.md#scheduled-scans-launchagent) from `scripts/telltale-launch-agent`; needs a GUI login session. CI: macOS lane, against the real `gui/<uid>` launchd domain. Host: not verified | Supported: [Scheduled Task](install.md#windows-scheduled-task-example) from `install-telltale.ps1 -WithScheduledTask`, every 30 minutes. CI: `Windows release and lifecycle`. Host: not verified |
+| Scan and [watch](install.md#optional-watch-mode) | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane, including a release-build fixture scan. Host: published v0.7.3 `aarch64` archive ran fixture scans, native watch, heartbeat and log rotation on macOS 27.2.1, 2026-11-20 ([record](release-verification-v0.7.3.md#independent-local-macos-evidence)); source build of `main`, scan and watch with made-up sessions on macOS 27.2.1, 2026-12-26 ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)) | Supported. CI: `Windows tests`. Host: published v0.7.3 ZIP passed the native verifier (bundled rules, positive fixture, Event 3.0, provenance) on Windows 11 Pro; the record gives no date ([record](release-verification-v0.7.3.md#independent-local-windows-evidence)). Source build of `main`, scan and watch with made-up sessions on Windows 11, 2026-12-26 ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)) |
+| Scheduled scanning | Supported: user systemd timer from `scripts/install-telltale --with-timer`; system timer from the [managed service examples](install.md#managed-service-setup-advanced). CI: `Test` (installer tests are Linux-only). Host: not verified | Supported: [user LaunchAgent](install.md#scheduled-scans-launchagent) from `scripts/telltale-launch-agent`; needs a GUI login session. CI: macOS lane, against the real `gui/<uid>` launchd domain. Host: source build of `main` ran at its interval, 2026-12-26 ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)); start at login not verified | Supported: [Scheduled Task](install.md#windows-scheduled-task-example) from `install-telltale.ps1 -WithScheduledTask`, every 30 minutes. CI: `Windows release and lifecycle`. Host: a separately registered task with this interval ran twice by itself, 2026-12-26 ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)); the installer's own option and start at logon not verified |
 | [Session sources and default paths](session-sources.md#host-discovery-candidates) | Supported for all ten source identities (fixture-backed). CI: `Test`. Host: bounded live validation of the OpenCode default store ([record](source-validation-matrix.md#live-validation-status), no date) | Supported (fixture-backed); OpenCode also checks `~/Library/Application Support`. CI: macOS lane. Host: live stores not verified; the v0.7.3 macOS run used synthetic fixtures only | Partial: paths resolve through `USERPROFILE` and `LOCALAPPDATA` ([host root rules](session-sources.md#host-root-rules)). CI: `Windows tests`. Host: bounded live runs for `codex.sessions` and `claude.projects` (2026-10-14), a `pi.sessions` dry run (2026-11-18), and OpenCode Desktop v2.0.24 discovery (2026-10-05; full-store acquisition failed). Other sources: not verified |
 | [Relocation variables](session-sources.md#relocation-variables) | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane. Host: not verified | Supported; `TELLTALE_PROJECT_CONFIG` takes a Windows path list. CI: `Windows tests`. Host: not verified |
 | [Session records](embedding.md#session-records) and [full transcripts](embedding.md#full-transcripts) | Supported. CI: `Test`, including the `opencode-sqlite` slice. Host: not verified | Supported; a root reached through a linked directory such as `/var` is accepted. CI: macOS lane, including the `opencode-sqlite` slice. Host: not verified | Supported. CI: `Windows tests`, including the `opencode-sqlite` slice. Host: not verified |
@@ -40,7 +40,7 @@ supported**) and its evidence:
 | [Hooks state protection](security/hooks-threat-model.md) | Supported: state, journal and telemetry directories `0700`; runtime files opened as regular files only. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Partial: directories get an access control list granting the user, `SYSTEM` and `Administrators`; reparse points are not followed. CI: `Windows tests` against real access control lists in an elevated session; non-elevated paths are untested. Host: not verified |
 | System config root | Supported: `/etc/telltale`. Documented only | Supported: `/etc/telltale`. Documented only | Supported on `main`: [`%ProgramData%\telltale`](install.md#windows-system-config-root), read only when owned and writable only by Administrators, SYSTEM or TrustedInstaller. CI: tested against real access control lists in the Windows lanes. Host: not verified |
 | [MCP inventory](mcp-tool-inventory.md) | Supported: fixed paths under the scan root. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Reads the same root-relative paths. CI: `Windows tests`. Whether harnesses keep their MCP config there on Windows: not verified |
-| Install and uninstall | Partial: [`scripts/install-telltale`](install.md#quick-install-linux) installs a checksum-verified user binary; no uninstall script. CI: `Test` and `Package verification (POSIX sh)`. Host: not verified | Partial: [manual archive or source install](install.md#macos); no installer or uninstaller; `telltale-launch-agent uninstall` removes only the schedule. CI: macOS lane (LaunchAgent). Host: not verified | Supported: [`install-telltale.ps1`](install.md#windows) and [`uninstall-telltale.ps1`](install.md#windows-uninstall-and-explicit-purge) with rollback and explicit purge. CI: `Windows release and lifecycle` regression matrix. Host: not verified |
+| Install and uninstall | Partial: [`scripts/install-telltale`](install.md#quick-install-linux) installs a checksum-verified user binary; no uninstall script. CI: `Test` and `Package verification (POSIX sh)`. Host: not verified | Partial: [manual archive or source install](install.md#macos); no installer or uninstaller; `telltale-launch-agent uninstall` removes only the schedule. CI: macOS lane (LaunchAgent). Host: source install and removal, 2026-12-26 ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)) | Supported: [`install-telltale.ps1`](install.md#windows) and [`uninstall-telltale.ps1`](install.md#windows-uninstall-and-explicit-purge) with rollback and explicit purge. CI: `Windows release and lifecycle` regression matrix. Host: install, uninstall and purge, 2026-12-26 ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)) |
 | Release artifacts | Supported: `x86_64` and `aarch64` `linux-gnu` archives, for glibc 2.28 or newer after v0.8.6 (v0.8.6 needs 2.34). After v0.8.6 also static `linux-musl` archives for Alpine; see [which Linux archive](install.md#which-linux-archive). CI: `Linux release build` builds all four and runs a fixture scan on glibc 2.28 or Alpine; native release verification of v0.7.3 passed on both `linux-gnu` archives ([record](release-verification-v0.7.3.md#github-actions-evidence)). Containers: [Linux archive tests](#linux-archive-tests). Host: not verified | Supported: `x86_64` and `aarch64` archives. CI: native release verification of v0.7.3 passed on both. Host: published v0.7.3 `aarch64` archive, 2026-11-20, 18 of 19 checks. `x86_64` on a real host: not verified | Supported: `x86_64-pc-windows-msvc` ZIP with the MSVC CRT linked statically. CI: native release verification of v0.7.3 passed. Host: v0.7.3 ZIP on Windows 11 Pro (no date); [v0.6.0-rc.3 clean-Windows acceptance](install.md#install-from-a-release-archive). Each candidate still needs [native verification and clean-host qualification](security/operations.md#windows-release-qualification) |
 
 ## Linux archive tests
@@ -89,9 +89,10 @@ models, on development builds.
 - **No Hooks harness run on Windows or macOS.** All end-to-end harness runs so
   far were on Linux x86-64. Windows and macOS have unit and contract tests
   only.
-- **No macOS host validation of 0.8 changes.** The only macOS host record is
-  the v0.7.3 archive. Changes since then, including the LaunchAgent, are
-  CI-tested only.
+- **Real hosts, 2026-12-26:** scan, watch, schedule, install and removal ran on one
+  Mac and one Windows 11 machine from source builds of `main` with made-up sessions
+  ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)). Start at login, a reboot, sleep and published archives after v0.7.3 are not
+  verified on a real host.
 - **Windows durable outbox and Hooks access control lists:** synthetic tests
   only, with no native Windows end-to-end run.
 - **Live session stores:** macOS has no live-store record. On Windows, only
@@ -101,18 +102,16 @@ models, on development builds.
 - **macOS watch:** FSEvents can miss commits to an open SQLite WAL, and lines
   appended to a JSONL session file that its harness keeps open. Watch samples
   the metadata of indexed `opencode.sqlite` stores and JSONL session files
-  instead. For stores this passed a native synthetic run, not a live host
-  ([host root rules](session-sources.md#host-root-rules)). For session files an
-  end-to-end test passed on a
-  [hosted macOS runner](https://github.com/Dark-Roast-Cyber/telltale/actions/runs/51880144219),
-  not on a live host
-  ([files kept open](install.md#session-files-kept-open-on-macos-and-windows)).
+  instead ([host root rules](session-sources.md#host-root-rules),
+  [files kept open](install.md#session-files-kept-open-on-macos-and-windows)). Lines
+  added to files that a writer kept open were all reported on a real Mac, with
+  made-up sessions ([record](https://github.com/Dark-Roast-Cyber/telltale/issues/513#issuecomment-8098137838)).
 - **Windows watch:** Windows can report lines appended to an open file
   [only once they are written to disk](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw).
   Watch samples metadata there as on macOS. A commit that reuses the WAL of an
-  open SQLite store without growing it can still be noticed late. The same
-  end-to-end test passed on a hosted Windows runner in that run, not on a live
-  host.
+  open SQLite store without growing it can still be noticed late. Lines
+  added to files kept open were all reported on a real Windows machine in the same
+  run.
 - **macOS output paths:** output filenames that differ only in non-ASCII
   characters are refused before writes.
 - **Desktop app inventory:** desktop app bundles are probed on Windows only.
