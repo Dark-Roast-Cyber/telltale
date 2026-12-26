@@ -556,7 +556,13 @@ fn opencode_watch_settles_on_older_and_partial_stores() {
                 .expect("watch must report readiness");
             #[cfg(target_os = "linux")]
             wait_for_watch_ready(&mut child, &store);
+            // SQLite writes a commit to the WAL, which watch is told of, before it
+            // publishes it. Scans woken in between look again later, more or fewer
+            // of them as the writer gets on. So watch scans once all of it is there.
+            let lock = watch_busy_lock::hold(&work.join("state.json"));
             writer.execute_batch(write).unwrap();
+            thread::sleep(Duration::from_secs(1));
+            drop(lock);
             let mut summaries = vec![
                 receive
                     .recv_timeout(Duration::from_secs(30))

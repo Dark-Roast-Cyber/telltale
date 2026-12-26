@@ -33,14 +33,14 @@ const MAX_EVIDENCE_TOKENS: usize = 80;
 pub(crate) const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
-const REDACTED_SECRET: &str = "[redacted-secret]";
+pub(crate) const REDACTED_SECRET: &str = "[redacted-secret]";
 const REDACTED_URL: &str = "[redacted-url]";
 const SENSITIVE_PATH: &str = "[sensitive-path]";
 const ENCODED_BLOB: &str = "[encoded-blob]";
 const DIAGNOSTIC_PATH: &str = "<path>";
 /// Every marker the sanitizer writes in place of text. An Event 3 evidence
 /// cut never keeps part of one. None holds `[` or `<` after its first byte.
-const REPLACEMENT_MARKERS: [&str; 13] = [
+pub(crate) const REPLACEMENT_MARKERS: [&str; 13] = [
     REDACTED_SECRET,
     REDACTED_URL,
     SENSITIVE_PATH,
@@ -62,6 +62,18 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("private key block regex")
 });
+
+/// Where redaction finds values in `text` that only a neighbour names, such as
+/// each string of a list that a secret's name holds, however far before it.
+pub(crate) fn named_value_ranges(text: &str) -> Vec<Range<usize>> {
+    neighbour_values::named_values(text)
+}
+
+/// Where redaction finds a private key in `text`: from its first line to its
+/// last, or to the end of a text that lacks it.
+pub(crate) fn private_key_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    PRIVATE_KEY_BLOCK_RE.find_iter(text).map(|key| key.range())
+}
 
 static PRIVATE_KEY_END_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -910,7 +922,7 @@ pub fn redact_sensitive_text(text: &str) -> String {
 
 /// Input processed by [`redact_multiline_bounded`]; longer text is cut with
 /// the fail-closed rule and reported as truncated.
-const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
 /// Newline cuts tried per chunk before the chunk fails closed.
 const MAX_CUT_PROBES: usize = 64;
 /// Bytes the path guard may scan past a cut before treating it as unsafe.
@@ -2375,7 +2387,7 @@ impl EvidenceExcerpt {
     }
 }
 
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+pub(crate) fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index = index.min(text.len());
     while !text.is_char_boundary(index) {
         index -= 1;
@@ -3102,6 +3114,28 @@ pub(crate) fn contains_high_confidence_credential_marker(text: &str) -> bool {
         || HIGH_CONFIDENCE_PRIVATE_KEY_RE.is_match(text)
 }
 
+/// Whether an id holds a credential in a form of its own: a known token, an
+/// assignment, a scheme or a login in a URL. A run of random characters alone is
+/// none, because most ids are one, nor is `sk-` at the end of a word (`task-…`)
+/// or a tool name with the number of its call (`get_token:0`).
+/// [`contains_credential_material`] says yes to both.
+pub(super) fn id_holds_credential(id: &str) -> bool {
+    let counted = |(_, count): &(&str, &str)| {
+        (1..=3).contains(&count.len()) && count.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    let id = id
+        .rsplit_once(':')
+        .filter(counted)
+        .map_or(id, |(name, _)| name);
+    has_credential_form(id)
+        || HIGH_CONFIDENCE_SK_KEY_RE
+            .find_iter(id)
+            .any(|key| !id[..key.start()].ends_with(|before: char| before.is_ascii_alphabetic()))
+        || ESCAPED_CREDENTIAL_RE
+            .captures_iter(id)
+            .any(|captures| is_escaped_credential(id, &captures))
+}
+
 /// Classifies source-controlled credential material before values are admitted
 /// to structured metadata or retained after URL component decoding.
 pub(crate) fn contains_credential_material(text: &str) -> bool {
@@ -3116,7 +3150,18 @@ pub(crate) fn contains_credential_material(text: &str) -> bool {
 /// can take away the start of the next secret (`Bearer`, `-----BEGIN`), while
 /// [`redact_escaped_credentials`] masks such a credential in place.
 fn contains_credential_at_boundary(text: &str) -> bool {
-    contains_high_confidence_credential_marker(text)
+    has_credential_form(text)
+        || HIGH_CONFIDENCE_SK_KEY_RE.is_match(text)
+        || ENCODED_BLOB_RE.is_match(text)
+}
+
+/// Every form but a key marked `sk-`, which ends some words, and an encoded run.
+fn has_credential_form(text: &str) -> bool {
+    HIGH_CONFIDENCE_GH_TOKEN_RE.is_match(text)
+        || HIGH_CONFIDENCE_AKIA_RE.is_match(text)
+        || HIGH_CONFIDENCE_XOX_RE.is_match(text)
+        || HIGH_CONFIDENCE_JWT_RE.is_match(text)
+        || HIGH_CONFIDENCE_PRIVATE_KEY_RE.is_match(text)
         || CREDENTIAL_GH_TOKEN_RE.is_match(text)
         || CREDENTIAL_SK_KEY_RE.is_match(text)
         || CREDENTIAL_AKIA_RE.is_match(text)
@@ -3124,7 +3169,6 @@ fn contains_credential_at_boundary(text: &str) -> bool {
         || CREDENTIAL_VENDOR_TOKEN_RE.is_match(text)
         || CREDENTIAL_JWT_RE.is_match(text)
         || CREDENTIAL_BEARER_RE.is_match(text)
-        || ENCODED_BLOB_RE.is_match(text)
         || contains_secret_assignment(text)
         || contains_url_userinfo(text)
 }

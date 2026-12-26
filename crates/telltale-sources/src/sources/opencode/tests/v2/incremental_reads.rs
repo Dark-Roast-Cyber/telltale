@@ -138,7 +138,7 @@ fn in_place_updates_are_reselected_by_update_coordinate_not_seq() {
 }
 
 #[test]
-fn equal_timestamps_cross_pages_and_late_failures_reject_the_source() {
+fn equal_timestamps_cross_pages_and_a_late_damaged_row_is_left_out() {
     let store = Store::v2();
     for seq in 1..=5 {
         store.message(&format!("msg_{seq}"), seq, T0, user("tie", T0));
@@ -158,7 +158,10 @@ fn equal_timestamps_cross_pages_and_late_failures_reject_the_source() {
         assert!(!truncated);
         assert_eq!(next, None);
         assert_eq!(
-            records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            records
+                .iter()
+                .filter_map(|record| record.seq)
+                .collect::<Vec<_>>(),
             [1, 2, 3, 4, 5],
             "page {page}"
         );
@@ -176,13 +179,19 @@ fn equal_timestamps_cross_pages_and_late_failures_reject_the_source() {
             [T0 + 1],
         )
         .unwrap();
-    assert!(read(10, 2).is_err());
+    let codes = || {
+        let batch = store.acquire_default();
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        (batch.observations.len(), codes.collect::<Vec<_>>())
+    };
+    assert_eq!(read(10, 2).unwrap().0.len(), 6);
+    assert_eq!(codes(), (5, vec!["invalid_native_row"]));
     store
         .connection
         .execute("update session_message set data = '{\"text\":\"t\"}', time_updated = 'late' where id = 'msg_late'", [])
         .unwrap();
-    assert!(read(10, 2).is_err());
-    assert!(store.acquire(OpenCodeSqliteReadOptions::default()).is_err());
+    assert_eq!(read(10, 2).unwrap().0.len(), 5);
+    assert_eq!(codes(), (6, vec!["untimed_native_row"]));
 }
 
 #[test]
@@ -226,9 +235,11 @@ fn read_snapshot_pins_every_page_including_committed_wal_contents() {
     .unwrap();
     assert_eq!(records.len(), 3, "later pages read the pinned snapshot");
     snapshot.commit().unwrap();
+    let batch = store.acquire_default();
+    let codes = batch.quarantined.iter().map(|unit| unit.code);
     assert_eq!(
-        store.acquire(OpenCodeSqliteReadOptions::default()).err(),
-        Some(AcquisitionError::SourceRead),
+        codes.collect::<Vec<_>>(),
+        ["invalid_native_row"; 2],
         "the next extraction sees the committed writer change"
     );
 }

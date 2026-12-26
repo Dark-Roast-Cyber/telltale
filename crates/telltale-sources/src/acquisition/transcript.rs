@@ -3,7 +3,7 @@
 //! the store only grows. Harness knowledge stays in the source modules; this
 //! is the one place that dispatches to them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "opencode-sqlite")]
 use std::path::Path;
 use std::sync::Arc;
@@ -56,6 +56,49 @@ pub struct TranscriptEntry {
     pub observation: CanonicalObservationV2,
     /// The harness stored tool or command output as this user message.
     pub harness_output: bool,
+    /// The harness wrote this user message.
+    pub injected: Option<InjectedText>,
+}
+
+/// How a user-role message is known to be the harness's own text and not the
+/// user's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[doc(hidden)]
+pub enum InjectedText {
+    /// The harness marked the record in a field of its own.
+    Marked,
+    /// The record has no such field, and all its text has a form the harness
+    /// writes. A user can type the same text.
+    TextForm,
+}
+
+/// The injected messages of one read by their record's `source_sequence`.
+pub(super) type InjectedTexts = BTreeMap<u64, InjectedText>;
+
+/// Whether `text`, apart from whitespace around it, starts with `start` and
+/// ends with `end`, in any ASCII case.
+pub(crate) fn wrapped(text: &str, start: &str, end: &str) -> bool {
+    let text = text.trim().as_bytes();
+    text.len() >= start.len() + end.len()
+        && text[..start.len()].eq_ignore_ascii_case(start.as_bytes())
+        && text[text.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+}
+
+/// Whether `content` is text parts alone, at least one, and each matches.
+pub(crate) fn holds_all_text(
+    content: &[serde_json::Value],
+    matches: impl Fn(&str) -> bool,
+) -> bool {
+    !content.is_empty()
+        && content.iter().all(|part| {
+            matches!(
+                part.get("type").and_then(serde_json::Value::as_str),
+                Some("text" | "input_text")
+            ) && part
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(&matches)
+        })
 }
 
 /// The entries of one transcript read.
@@ -143,6 +186,15 @@ impl Default for TranscriptOrderBudget {
     fn default() -> Self {
         Self::new(500_000)
     }
+}
+
+fn injected_text(
+    injected: &InjectedTexts,
+    observation: &CanonicalObservationV2,
+) -> Option<InjectedText> {
+    injected
+        .get(&observation.source().source_sequence()?)
+        .copied()
 }
 
 /// The text a transcript shows for a message: its text parts joined by
@@ -257,6 +309,7 @@ pub fn acquire_transcript(
     ) {
         return store_transcript(source, options, read);
     }
+    let mut injected = InjectedTexts::new();
     let batch = acquire_source_impl(
         source,
         options.with_transcript_positions(&TranscriptOrderBudget::default()),
@@ -264,7 +317,7 @@ pub fn acquire_transcript(
             root: read.root,
             max_bytes: read.max_source_bytes,
         }),
-        None,
+        Some(super::Beside::Injected(&mut injected)),
     )?;
     let positions = batch.transcript_positions;
     let entries = batch
@@ -297,6 +350,7 @@ pub fn acquire_transcript(
                     }
                     _ => false,
                 },
+                injected: injected_text(&injected, &observation),
                 observation,
             })
         })
@@ -429,7 +483,7 @@ fn opencode_rows(
 ) -> Result<StoreWindow, AcquisitionError> {
     use crate::sources::opencode::session_message::{SessionTranscript, read_session_transcript};
     use crate::sources::opencode::session_message_canonical::{
-        RowProjection, SessionMessageProjector,
+        SessionMessageProjector, left_out_kinds,
     };
 
     let rows = match read_session_transcript(
@@ -452,26 +506,25 @@ fn opencode_rows(
     let mut entries = Vec::new();
     let mut quarantined = Vec::new();
     for record in &rows.records {
-        let unit = |code, bound| QuarantinedUnit {
-            session_id: record.session_id.clone(),
-            native_id: record.source_id.clone().unwrap_or_default(),
-            source_sequence: record.seq,
-            code,
-            bound,
-        };
-        match projector.row(record).map_err(super::map_canonical_error)? {
-            RowProjection::Mapped(observations) => {
-                let positions = opencode_row_positions(record.seq, &observations)
-                    .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
-                entries.extend(store_entries(positions, observations));
-            }
-            RowProjection::Quarantined(error) => {
-                quarantined.push(unit(error.code(), error.bound_context()));
-            }
-            RowProjection::OversizedCell => quarantined.push(unit("oversized_native_cell", None)),
-        }
+        let (observations, left_out) = projector.row(record).map_err(super::map_canonical_error)?;
+        quarantined.extend(
+            left_out_kinds(&left_out)
+                .into_iter()
+                .map(|(code, bound)| record.unit(code, bound)),
+        );
+        let positions = record
+            .seq
+            .and_then(|seq| opencode_row_positions(seq, &observations))
+            .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
+        entries.extend(store_entries(
+            positions,
+            observations,
+            &InjectedTexts::new(),
+        ));
     }
-    let more = rows.more.then(|| rows.records.last().map(|last| last.seq));
+    let more = rows
+        .more
+        .then(|| rows.records.last().and_then(|last| last.seq));
     Ok((entries, quarantined, more, rows.bytes))
 }
 
@@ -479,12 +532,14 @@ fn opencode_rows(
 fn store_entries(
     positions: Vec<u64>,
     observations: Vec<CanonicalObservationV2>,
+    injected: &InjectedTexts,
 ) -> impl Iterator<Item = TranscriptEntry> {
     positions
         .into_iter()
         .zip(observations)
         .map(|(position, observation)| TranscriptEntry {
             position,
+            injected: injected_text(injected, &observation),
             observation,
             harness_output: false,
         })
@@ -560,8 +615,7 @@ fn openclaw_rows(
         }
     }
     let mut canonical = PiCanonicalOptions::new(options.observed_at).with_adapter(ADAPTER);
-    canonical.retained_limit = SourceScale::for_source_bytes(window.bytes)
-        .apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES);
+    canonical.room = SourceScale::for_source_bytes(window.bytes).into();
     let projection =
         project_pi_native_records(&records, &canonical).map_err(super::map_canonical_error)?;
     for unit in projection.quarantined {
@@ -578,12 +632,34 @@ fn openclaw_rows(
             bound: unit.bound,
         });
     }
+    for record in &records {
+        // One unit per entry: an entry left out is listed already.
+        let listed = quarantined
+            .iter()
+            .any(|unit| unit.source_sequence == record.source_sequence);
+        quarantined.extend(
+            record
+                .contained
+                .filter(|_| !listed)
+                .map(|code| QuarantinedUnit {
+                    session_id: record.session_id.clone(),
+                    native_id: record.native_id.clone().unwrap_or_default(),
+                    source_sequence: record.source_sequence,
+                    code,
+                    bound: None,
+                }),
+        );
+    }
     // This read numbers each entry by its own `seq`.
     let positions = openclaw_positions(&projection.observations, Some)
         .into_iter()
         .collect::<Option<_>>()
         .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
-    let entries = store_entries(positions, projection.observations).collect();
+    let injected = records
+        .iter()
+        .filter_map(|record| Some((record.source_sequence, record.injected?)))
+        .collect();
+    let entries = store_entries(positions, projection.observations, &injected).collect();
     let more = window.more.then(|| window.rows.last().map(|last| last.seq));
     Ok((entries, quarantined, more, window.bytes))
 }

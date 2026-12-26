@@ -41,44 +41,6 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             "invalid_tool_state",
         ),
         (
-            "executed",
-            assistant(
-                json!([{"type": "tool", "id": "call", "name": "bash", "executed": "yes",
-            "state": {"status": "running", "input": {"command": secret}, "metadata": {}}, "time": {"created": T0}}]),
-                T0,
-            ),
-            "invalid_tool_state",
-        ),
-        (
-            "empty_result",
-            assistant(
-                json!([tool_entry(
-                    "call",
-                    None,
-                    json!({"status": "completed", "input": {}, "content": []}),
-                    json!({"created": T0})
-                )]),
-                T0,
-            ),
-            "invalid_tool_state",
-        ),
-        (
-            "no_tool_id",
-            assistant(
-                json!([{"type": "tool", "name": "bash", "state": {"status": "streaming", "input": secret}, "time": {"created": T0}}]),
-                T0,
-            ),
-            "missing_tool_id",
-        ),
-        (
-            "no_tool_name",
-            assistant(
-                json!([{"type": "tool", "id": "call", "state": {"status": "streaming", "input": secret}, "time": {"created": T0}}]),
-                T0,
-            ),
-            "missing_tool_name",
-        ),
-        (
             "content_type",
             json!({"type": "assistant", "content": secret, "time": {"created": T0}}),
             "invalid_assistant_content",
@@ -107,13 +69,6 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
         assert!(!format!("{error} {error:?}").contains(secret), "{name}");
     }
 
-    let store = Store::v2();
-    store.message("", 1, T0, user(secret, T0));
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "replay_unverifiable"
-    );
-
     for (name, statement) in [
         (
             "not json",
@@ -123,22 +78,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             "array data",
             "insert into session_message values ('m','ses_synthetic','user',1,1,1,'[\"synthetic-secret-marker\"]')",
         ),
-        (
-            "id in data",
-            "insert into session_message values ('m','ses_synthetic','user',1,1,1,'{\"id\":\"other\",\"text\":\"synthetic-secret-marker\"}')",
-        ),
-        (
-            "type in data",
-            "insert into session_message values ('m','ses_synthetic','user',1,1,1,'{\"type\":\"user\",\"text\":\"synthetic-secret-marker\"}')",
-        ),
-        (
-            "text seq",
-            "insert into session_message values ('m','ses_synthetic','user','one',1,1,'{\"text\":\"synthetic-secret-marker\"}')",
-        ),
-        (
-            "negative seq",
-            "insert into session_message values ('m','ses_synthetic','user',-1,1,1,'{\"text\":\"synthetic-secret-marker\"}')",
-        ),
+        // None of the store's last rows has a time.
         (
             "text time",
             "insert into session_message values ('m','ses_synthetic','user',1,1,'late','{\"text\":\"synthetic-secret-marker\"}')",
@@ -152,23 +92,27 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
         store.session("ses_synthetic");
         store.connection.execute(statement, []).unwrap();
         let error = store.acquire_default_error();
-        assert_eq!(error, AcquisitionError::SourceRead, "{name}");
+        assert_eq!(error.code(), "malformed_source", "{name}");
         assert!(!format!("{error} {error:?}").contains(secret), "{name}");
     }
 
-    let store = Store::new(&V2_SCHEMA.replace("NOT NULL", ""));
-    store.session("ses_synthetic");
-    store
-        .connection
-        .execute(
-            "insert into session_message values ('m',null,'user',1,1,1,'{\"text\":\"t\"}')",
-            [],
-        )
-        .unwrap();
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "missing_session_id"
-    );
+    // Without a usable id, session or position a message is still evaluated.
+    for (values, code) in [
+        ("'','ses_synthetic','user',1,1,1", "unusable_record_id"),
+        ("'m',null,'user',1,1,1", "unusable_session_id"),
+        ("'m','ses_synthetic','user','one',1,1", "unusable_sequence"),
+        ("'m','ses_synthetic','user',-1,1,1", "unusable_sequence"),
+    ] {
+        let store = Store::new(&V2_SCHEMA.replace("NOT NULL", ""));
+        store.session("ses_synthetic");
+        let statement =
+            format!("insert into session_message values ({values},'{{\"text\":\"t\"}}')");
+        store.connection.execute(&statement, []).unwrap();
+        let batch = store.acquire_default();
+        assert_eq!(batch.observations.len(), 1, "{values}");
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        assert_eq!(codes.collect::<Vec<_>>(), [code], "{values}");
+    }
 
     let store = Store::new(&V2_SCHEMA.replace(
         "`id` text PRIMARY KEY, `session_id`",
@@ -285,7 +229,7 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
     store.message("msg_ok", 1, T0, user("fits", T0));
     assert_eq!(store.acquire_default().observations.len(), 1);
 
-    // Joined session context is charged on every selected occurrence.
+    // An agent over the cell limit is never loaded and costs only itself.
     store
         .connection
         .execute(
@@ -293,10 +237,10 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
             [],
         )
         .unwrap();
-    assert_eq!(
-        store.acquire_default_error(),
-        AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
-    );
+    let batch = store.acquire_default();
+    assert_eq!(batch.observations.len(), 1);
+    let codes = batch.quarantined.iter().map(|unit| unit.code);
+    assert_eq!(codes.collect::<Vec<_>>(), ["unusable_session_metadata"]);
 
     let store = Store::v2();
     for seq in 1..=3 {

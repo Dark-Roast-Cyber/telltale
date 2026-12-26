@@ -19,7 +19,7 @@ fn long_message_text_is_narrowly_acquired_by_each_json_adapter() {
             kind,
             path: directory.path().join("synthetic-long.log"),
         };
-        for (bytes, accepted) in [(9_000, true), (65_537, false)] {
+        for (bytes, accepted) in [(9_000, true), (200_000, true), (262_145, false)] {
             let text = format!("{}suffix", "x".repeat(bytes - 6));
             let input = format!(
                 "{}\n",
@@ -44,13 +44,17 @@ fn long_message_text_is_narrowly_acquired_by_each_json_adapter() {
                             .iter()
                             .any(|part| part.value() == &JsonValue::string(&text))
                 );
-            } else if matches!(client, ClientId::Claude | ClientId::Codex) {
-                // Claude and Codex quarantine the oversized record by itself.
+            } else {
+                // Every client quarantines the oversized record by itself.
                 let batch = result.unwrap();
                 assert!(batch.observations.is_empty());
-                assert_eq!(batch.quarantined[0].code, "unbounded_value");
-            } else {
-                assert_eq!(result.err().unwrap().code(), "unbounded_value");
+                assert_eq!(batch.quarantined.len(), 1);
+                // It failed a Qwen and an OpenClaw file, so there it is damage.
+                let code = match source.client {
+                    ClientId::Qwen | ClientId::OpenClaw => "unusable_content",
+                    _ => "unbounded_value",
+                };
+                assert_eq!(batch.quarantined[0].code, code);
             }
         }
     }
@@ -104,7 +108,7 @@ fn canonical_collector_checks_source_wide_retention_before_each_push() {
 }
 
 #[test]
-fn long_message_source_batch_retention_failure_is_atomic() {
+fn messages_over_the_retained_budget_are_left_out_alone() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("synthetic-retention.jsonl");
     let record =
@@ -124,34 +128,33 @@ fn long_message_source_batch_retention_failure_is_atomic() {
         let batch = acquire_source(&source, options()).expect("scaled retention");
         assert_eq!(batch.observations.len(), 129);
         assert!(batch.quarantined.is_empty());
-        // At the floor, the source-wide failure is the whole projection's,
-        // not a quarantined unit, so no batch/accounting/progress escapes.
-        let error = match client {
+        // At the floor, what does not fit is left out by itself.
+        let projection = match client {
             ClientId::Claude => {
                 let records =
                     crate::sources::claude::native::extract_claude_native_records(&source).unwrap();
-                map_canonical_error(
-                    project_claude_native_records(
-                        &records,
-                        &ClaudeCanonicalOptions::new(options().observed_at),
-                    )
-                    .expect_err("Claude's source-wide retention failure"),
+                project_claude_native_records(
+                    &records,
+                    &ClaudeCanonicalOptions::new(options().observed_at),
                 )
             }
             _ => {
                 let records =
                     crate::sources::codex::native::extract_codex_native_records(&source).unwrap();
-                map_canonical_error(
-                    project_codex_native_records(
-                        &records,
-                        &CodexCanonicalOptions::new(options().observed_at),
-                    )
-                    .expect_err("Codex's source-wide retention failure"),
+                project_codex_native_records(
+                    &records,
+                    &CodexCanonicalOptions::new(options().observed_at),
                 )
             }
-        };
-        assert_eq!(error.code(), "unbounded_value");
-        assert!(!format!("{error:?} {error}").contains("synthetic"));
+        }
+        .unwrap();
+        let retained = crate::acquisition::retained_bytes(&projection.observations);
+        assert!(retained <= telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES);
+        let left_out = projection.quarantined;
+        assert!(left_out.iter().all(|unit| unit.code == "unbounded_value"));
+        assert!((1..5).contains(&left_out.len()), "{}", left_out.len());
+        assert_eq!(projection.observations.len() + left_out.len(), 129);
+        assert!(!format!("{left_out:?}").contains("synthetic"));
     }
 }
 
@@ -170,7 +173,12 @@ fn copilot_session_events_keep_long_messages_and_quarantine_oversized_ones() {
         kind: SourceKind::Jsonl,
         path: directory.path().join("events.jsonl"),
     };
-    for (bytes, accepted) in [(9_000, true), (65_536, false), (65_537, false)] {
+    for (bytes, accepted) in [
+        (9_000, true),
+        (200_000, true),
+        (262_144, false),
+        (262_145, false),
+    ] {
         let text = format!("{}private-suffix", "x".repeat(bytes - 14));
         let rows = [
             json!({"type":"session.start","id":"start","data":{"sessionId":"synthetic","version":1}}),

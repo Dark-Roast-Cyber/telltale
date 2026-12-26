@@ -1,11 +1,17 @@
 use super::each;
+use crate::acquisition::containment::{
+    COLLIDING_NAMES, MISSING_RECORDS, UNREADABLE_RECORD, UNUSABLE_CALL_ID, UNUSABLE_CONTENT,
+    UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_TOOL_NAME, damage,
+};
 use crate::acquisition::{
     AcquisitionBatch, AcquisitionOptions, AcquisitionProgress, acquire_source,
 };
+use crate::sources::codex::native::UNNUMBERED;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, JsonValue, MessageRole, ObservationBody, ObservationStage,
-    ObservedAt, ToolStatus,
+    BoundDimension, BoundedTarget, CanonicalObservationV2, JsonValue, MessageRole, ObservationBody,
+    ObservationStage, ObservedAt, ToolStatus,
 };
 use telltale_schema::source::Source;
 
@@ -88,8 +94,15 @@ fn world_state(full: bool, state: Value) -> Value {
 }
 
 mod coordinates;
+mod damaged_items;
 mod extension_items;
 mod file_changes;
+mod local_shell;
+mod long_arguments;
+mod mcp_names;
+mod mcp_requests;
+mod mcp_results;
 mod mirror_ownership;
+mod retained_budget;
 mod tool_calls;
 mod world_state;

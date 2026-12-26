@@ -16,7 +16,7 @@ use telltale_schema::source::Source;
 use super::EnvelopeAdapter;
 use super::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use super::native::{EnvelopeRecord, extract_envelope_records};
-use crate::acquisition::CanonicalError;
+use crate::acquisition::{CanonicalError, RecordProjection};
 use crate::source_read::SourceReadError;
 
 pub(crate) const OBSERVED_AT: &str = "2026-09-04T12:00:00Z";
@@ -55,19 +55,26 @@ impl Harness {
         extract_envelope_records(self.adapter, source)
     }
 
-    pub(crate) fn try_project(
-        self,
-        source: &Source,
-    ) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
+    pub(crate) fn try_project(self, source: &Source) -> Result<RecordProjection, CanonicalError> {
         project_envelope_records(
             &self.extract(source).unwrap(),
             &EnvelopeCanonicalOptions::new(self.adapter, ObservedAt::new(OBSERVED_AT).unwrap()),
         )
     }
 
+    /// The failure of a source of which nothing can be read.
+    pub(crate) fn failure(self, source: &Source) -> CanonicalError {
+        let projection = self.try_project(source).unwrap();
+        assert!(projection.observations.is_empty());
+        projection.contained.expect("no record is readable")
+    }
+
     pub(crate) fn project(self, path: std::path::PathBuf) -> Vec<CanonicalObservationV2> {
-        self.try_project(&self.source(path))
-            .expect("canonical observations")
+        let projection = self
+            .try_project(&self.source(path))
+            .expect("canonical observations");
+        assert!(projection.quarantined.is_empty());
+        projection.observations
     }
 
     /// Projects `records` written as one JSONL file.
@@ -75,6 +82,12 @@ impl Harness {
         self,
         records: &[&str],
     ) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
+        let projection = self.try_project_lines(records)?;
+        assert!(projection.quarantined.is_empty());
+        Ok(projection.observations)
+    }
+
+    fn try_project_lines(self, records: &[&str]) -> Result<RecordProjection, CanonicalError> {
         let directory = tempdir().unwrap();
         let path = directory.path().join("records.jsonl");
         fs::write(&path, records.join("\n")).unwrap();
@@ -95,13 +108,13 @@ fn non_object_envelope_is_schema_drift() {
 }
 
 #[test]
-fn malformed_jsonl_is_a_json_read_error() {
+fn a_source_of_no_decodable_line_is_a_read_error() {
     for harness in HARNESSES {
         let source = harness.source(crate::test_fixture_path(
             "parser_maturity/non_discovered/malformed-known-parser.jsonl",
         ));
         let error = harness.extract(&source).err().expect("malformed");
-        assert!(matches!(error, SourceReadError::Json(_)));
+        assert!(matches!(error, SourceReadError::SchemaDrift { .. }));
     }
 }
 
@@ -264,11 +277,17 @@ fn session_meta_does_not_supply_canonical_session_identity() {
         )
         .unwrap();
         let source = harness.source(path.clone());
-        let error = harness
-            .try_project(&source)
-            .expect_err("session meta must not scope the following record");
-        assert_eq!(error.code(), "replay_unverifiable");
-        assert_eq!(harness.extract(&source).unwrap()[1].session_id, None);
+        let projection = harness.try_project(&source).unwrap();
+        assert!(projection.contained.is_none());
+        let [observation] = projection.observations.as_slice() else {
+            panic!("the message is evaluated in a session of its own")
+        };
+        let session = observation.session_id().unwrap().value();
+        assert!(session.starts_with("unusable-session-"));
+        assert_eq!(
+            harness.extract(&source).unwrap()[1].session_id.as_deref(),
+            Some(session)
+        );
     }
 }
 
@@ -313,9 +332,7 @@ fn unknown_canonical_inputs_fail_privately() {
     for harness in HARNESSES {
         let unknown =
             crate::test_fixture_path("parser_maturity/non_discovered/unknown-variant.jsonl");
-        let error = harness
-            .try_project(&harness.source(unknown.clone()))
-            .expect_err("unknown discriminator must fail canonical mapping");
+        let error = harness.failure(&harness.source(unknown.clone()));
         assert_eq!(error.code(), "unknown_discriminator");
         assert!(!error.to_string().contains("Synthetic unknown"));
         assert!(!format!("{error:?}").contains("Synthetic unknown"));
@@ -327,9 +344,7 @@ fn unknown_canonical_inputs_fail_privately() {
             r#"{"payload":{"type":"future_payload_kind","content":"Synthetic payload secret."}}"#,
         )
         .unwrap();
-        let error = harness
-            .try_project(&harness.source(path.clone()))
-            .expect_err("unknown payload discriminator must fail canonical mapping");
+        let error = harness.failure(&harness.source(path.clone()));
         assert_eq!(error.code(), "unknown_discriminator");
         assert!(!error.to_string().contains("Synthetic payload secret"));
         assert!(!format!("{error:?}").contains("payload-unknown.jsonl"));
@@ -341,9 +356,7 @@ fn unknown_canonical_inputs_fail_privately() {
             br#"{"type":"assistant","sessionId":"unknown-block","content":[{"type":"future_block","value":"synthetic payload"}]}"#,
         )
         .unwrap();
-        let error = harness
-            .try_project(&harness.source(path.clone()))
-            .expect_err("unknown content block must fail canonical mapping");
+        let error = harness.failure(&harness.source(path.clone()));
         assert_eq!(error.code(), "unknown_content_block");
         assert!(!error.to_string().contains("synthetic payload"));
     }
@@ -361,7 +374,7 @@ fn source_read_failure_is_distinct() {
         )
         .err()
         .expect("schema drift must remain a source error");
-        assert_eq!(error.code(), "source_read");
+        assert_eq!(error.code(), "malformed_source");
         for rendered in [error.to_string(), format!("{error:?}")] {
             assert!(!rendered.contains("schema-drift.jsonl"));
             assert!(!rendered.contains("Synthetic"));

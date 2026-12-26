@@ -263,9 +263,7 @@ fn payload_message_without_evidence_fails_but_top_level_empty_message_remains_va
             r#"{"content":"Synthetic outer content.","sessionId":"outer-session","payload":{"type":"user","sessionId":"payload-empty-session","name":"x"}}"#,
         )
         .unwrap();
-        let error = harness
-            .try_project(&harness.source(payload_path.clone()))
-            .expect_err("payload message without evidence must fail closed");
+        let error = harness.failure(&harness.source(payload_path.clone()));
         assert_eq!(error.code(), "missing_payload_evidence");
 
         let top_level_path = directory.path().join("top-level-empty.jsonl");

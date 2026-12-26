@@ -2,15 +2,26 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
+use super::same_call::{SameCalls, argument_contributions};
+use crate::acquisition::containment::{
+    UNREADABLE_RECORD, UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, add_code, is_result,
+    is_session_marker, is_type, restore_calls, restore_type,
+};
 use crate::acquisition::{
-    AcquisitionError, RecordReader, SessionMetadata, SourceAccess, session_identity,
+    AcquisitionError, Containment, RecordReader, SessionMetadata, encoded_bound, first_stated_text,
+    stated_session, stated_text,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use crate::source_read::{SourceReadError, collect_string_values, nested_string_field};
+use crate::acquisition::transcript::InjectedText;
+use crate::source_read::{
+    SourceReadError, collect_request_strings, collect_string_values, field_value,
+    nested_string_field,
+};
+use telltale_schema::observation::{JsonValue, LOCAL_MAX_STRING_BYTES};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
@@ -62,17 +73,25 @@ pub(crate) struct CodexToolFields {
     pub(crate) completed_command: bool,
     pub(crate) completed_file_change: bool,
     pub(crate) completed_mcp: bool,
+    /// The raw server and tool name of a completed MCP call.
+    pub(crate) mcp_tool: Option<(String, String)>,
+    /// Whether a completed MCP call is also the only record of its request:
+    /// [`super::same_call`] found no record of the same call.
+    pub(crate) requested_by_item: bool,
+    /// Whether that request is counted with a call record it may be of: they
+    /// agree in the tool or in the arguments, not in both.
+    pub(crate) counted_with_call: bool,
     pub(crate) completed_search: bool,
     /// Whether the record is a `web.run` call: its own `namespace` and `name`
     /// are exactly `web` and `run`, and it has its own `call_id`, not only a
     /// `tool_use_id`.
     pub(crate) web_run_call: bool,
     /// A completed MCP call's serialized structured content beside content:
-    /// its second result, unless [`resolve_completed_duplicates`] finds the
-    /// call's own record or the content stays a string that repeats it.
+    /// its second result, unless [`super::same_call`] finds the
+    /// call's own record or a block still read in the content repeats it.
     pub(crate) structured_text: Option<String>,
-    /// Whether a text content block repeats the structured content as JSON.
-    pub(crate) structured_repeated: bool,
+    /// The content blocks whose text repeats the structured content as JSON.
+    pub(crate) structured_repeated: Vec<usize>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -86,7 +105,11 @@ pub(crate) struct CompletedCoordinates {
 #[derive(Debug, Clone)]
 pub(crate) struct CodexNativeRecord {
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
+    /// What the record is known by: its ordinal, or else a number that no
+    /// ordinal can be.
     pub(crate) source_sequence: u64,
+    /// Where it stands among the others, for their order.
+    pub(crate) place: u64,
     pub(crate) adapter_id: String,
     pub(crate) effective_session_id: Option<String>,
     pub(crate) timestamp: Option<String>,
@@ -111,13 +134,17 @@ pub(crate) struct CodexNativeRecord {
     /// A record this adapter recognizes as a unit but cannot map; projection
     /// quarantines it by itself with this code.
     pub(crate) quarantine: Option<&'static str>,
+    /// The code of what the record is evaluated without.
+    pub(crate) contained: Option<&'static str>,
+    /// Codex wrote this user message.
+    pub(crate) injected: Option<InjectedText>,
 }
 
 #[cfg(test)]
 pub(crate) fn extract_codex_native_records(
     source: &Source,
 ) -> Result<Vec<CodexNativeRecord>, SourceReadError> {
-    crate::acquisition::read_native_records(source, CodexReader::new(source, SourceAccess::ByName))
+    crate::acquisition::read_native_records(source, CodexReader::new(source))
 }
 
 /// Reads one record from each value of a rollout, with what later records
@@ -125,35 +152,42 @@ pub(crate) fn extract_codex_native_records(
 #[derive(Clone)]
 pub(crate) struct CodexReader<'a> {
     source: &'a Source,
-    access: SourceAccess<'a>,
     position: u64,
     ordinals: Ordinals,
+    /// The first session metadata names two sessions, and none after it one: it
+    /// is not known whose the records without one are.
+    unowned: bool,
     inherited_session_id: Option<String>,
     inherited_root_id: Option<String>,
     paginated: bool,
     import_turns: BTreeMap<Option<String>, bool>,
     owner: Option<OwnerKey>,
-    calls: PrecedingCalls,
+    calls: SameCalls,
     completed: CompletedMessages,
     /// Whether `completed` holds the whole rollout: the second pass.
     settled: bool,
+    observed: u64,
+    /// The records whose types were restored, by position.
+    restored: BTreeSet<u64>,
 }
 
 impl<'a> CodexReader<'a> {
-    pub(crate) fn new(source: &'a Source, access: SourceAccess<'a>) -> Self {
+    pub(crate) fn new(source: &'a Source) -> Self {
         Self {
             source,
-            access,
             position: 0,
             ordinals: Ordinals::Unread,
+            unowned: false,
             inherited_session_id: None,
             inherited_root_id: None,
             paginated: false,
             import_turns: BTreeMap::new(),
             owner: None,
-            calls: PrecedingCalls::new(),
+            calls: SameCalls::default(),
             completed: CompletedMessages::default(),
             settled: false,
+            observed: 0,
+            restored: BTreeSet::new(),
         }
     }
 
@@ -169,6 +203,14 @@ impl<'a> CodexReader<'a> {
 impl RecordReader for CodexReader<'_> {
     type Record = CodexNativeRecord;
 
+    fn observe(&mut self, value: &mut Value) {
+        if restore_types(value) {
+            self.restored.insert(self.observed);
+        }
+        self.observed += 1;
+        self.calls.observe(value);
+    }
+
     fn read(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let mut record = self.record(value)?;
         let Some(owner) = record.effective_session_id.as_deref() else {
@@ -182,10 +224,13 @@ impl RecordReader for CodexReader<'_> {
         };
         if self.settled {
             record.mirrored = self.completed.mirrors(owner, &record);
-        } else if let Err(detail) = self.completed.observe(owner, &record) {
-            return Err(self.drift(detail));
+            if self.completed.disagree(owner, &record) {
+                add_code(&mut record.contained, UNUSABLE_RECORD_ID);
+            }
+        } else {
+            self.completed.observe(owner, &record);
         }
-        resolve_completed_duplicates(&mut self.calls, owner, &mut record);
+        self.calls.resolve(self.position, owner, &mut record);
         Ok(record)
     }
 
@@ -197,18 +242,28 @@ impl RecordReader for CodexReader<'_> {
         self.ordinals.ends_in_a_gap()
     }
 
-    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
-        self.ordinals
-            .finish()
-            .map_err(|detail| self.drift(detail))?;
+    /// Every item names the root session, which the start of a rollout tells.
+    fn outside(&self, value: &Value) -> usize {
+        let root = self.inherited_root_id.as_deref();
+        let root = root.filter(|_| codex_discriminator(value) == Some("item_completed"));
+        root.map_or(0, encoded_bound)
+    }
+
+    /// Only the end of a rollout tells which completed MCP items are the one
+    /// record of their request.
+    fn rewind(&mut self, _bytes: usize) -> Result<bool, SourceReadError> {
         let assistant = &mut self.completed.assistant;
         assistant.retain(|_, item| item.completed.is_some());
+        let mut calls = std::mem::take(&mut self.calls);
+        let recount = calls.settle();
         *self = Self {
+            calls,
             completed: std::mem::take(&mut self.completed),
             settled: true,
-            ..Self::new(self.source, self.access)
+            restored: std::mem::take(&mut self.restored),
+            ..Self::new(self.source)
         };
-        Ok(())
+        Ok(recount)
     }
 }
 
@@ -216,55 +271,94 @@ impl CodexReader<'_> {
     fn record(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let position = self.position;
         self.position += 1;
-        let large = matches!(self.access, SourceAccess::Large(_));
-        let (source_sequence, inherited_unit) = self
+        let place = self
             .ordinals
-            .observe(value, position, large)
+            .observe(value, position)
             .map_err(|detail| self.drift(detail))?;
+        let mut record = match self.own_record(value, position, &place) {
+            Ok(record) => record,
+            // The first record says how the others are read, and session
+            // metadata whose they are, unless a record before it does: then they
+            // stay that one's.
+            Err(detail)
+                if position == 0
+                    || value.get("type").and_then(Value::as_str) == Some("session_meta")
+                        && !self.has_owner() =>
+            {
+                return Err(self.drift(detail));
+            }
+            Err(_) => self.left_out(place.sequence, UNREADABLE_RECORD),
+        };
+        // One that is left out already keeps its own code.
+        let is_read = record.quarantine.is_none();
+        if self.unowned && is_read && record.effective_session_id.is_none() {
+            record.attestation = Err(AcquisitionError::ConflictingSessionOwnership);
+        }
+        record.place = place.place;
+        if place.stated_wrong {
+            add_code(&mut record.contained, UNUSABLE_RECORD_ID);
+        }
+        if self.restored.contains(&position) && record.quarantine.is_none() {
+            add_code(&mut record.contained, UNUSABLE_CONTENT);
+        }
+        Ok(record)
+    }
+
+    /// Whether a record before names the session of those after it.
+    fn has_owner(&self) -> bool {
+        let owner = self.inherited_session_id.as_deref();
+        owner.is_some_and(|owner| !is_session_marker(owner))
+    }
+
+    /// A record that is not interpreted, by its place alone.
+    fn left_out(&self, sequence: u64, code: &'static str) -> CodexNativeRecord {
+        CodexNativeRecord {
+            quarantine: Some(code),
+            ..foreign_record(
+                self.source,
+                sequence,
+                self.inherited_session_id.clone(),
+                self.inherited_root_id.clone(),
+                self.paginated,
+                None,
+                None,
+            )
+        }
+    }
+
+    fn own_record(
+        &mut self,
+        value: &Value,
+        position: u64,
+        place: &Place,
+    ) -> Result<CodexNativeRecord, &'static str> {
+        let source_sequence = place.sequence;
+        if place.inherited {
+            // Copied parent model context, never this thread's evidence: it
+            // is not interpreted, changes no ownership state, and each unit is
+            // quarantined by itself under the file's owner. The parent's own
+            // rollout is the one evaluated.
+            return if value.get("type").is_some_and(Value::is_string) {
+                Ok(self.left_out(source_sequence, "foreign_thread_item"))
+            } else {
+                Err("Codex inherited history record requires a typed envelope")
+            };
+        }
+        if !value.is_object() {
+            return Err("JSONL record envelope must be an object");
+        }
         let Self {
             source,
             ordinals,
+            unowned,
             inherited_session_id,
             inherited_root_id,
             paginated,
             import_turns,
             ..
         } = self;
-        if !value.is_object() {
-            return Err(SourceReadError::SchemaDrift {
-                client: source.client,
-                source_id: source.source_id.clone(),
-                detail: "JSONL record envelope must be an object",
-            });
-        }
-
         let record_value = codex_record_value(value);
-        let drift = |detail| SourceReadError::SchemaDrift {
-            client: source.client,
-            source_id: source.source_id.clone(),
-            detail,
-        };
-        if inherited_unit {
-            // Copied parent model context, never this thread's evidence: it
-            // is not interpreted, changes no ownership state, and each unit is
-            // quarantined by itself under the file's owner. The parent's own
-            // rollout is the one evaluated.
-            if !value.get("type").is_some_and(Value::is_string) {
-                return Err(drift(
-                    "Codex inherited history record requires a typed envelope",
-                ));
-            }
-            return Ok(foreign_record(
-                source,
-                source_sequence,
-                inherited_session_id.clone(),
-                inherited_root_id.clone(),
-                *paginated,
-                None,
-                None,
-            ));
-        }
-        let auxiliary = is_codex_auxiliary(value).map_err(drift)?;
+        let auxiliary = is_codex_auxiliary(value)?;
         if !auxiliary && codex_discriminator(value) == Some("item_completed") {
             return completed_record(
                 value,
@@ -273,9 +367,9 @@ impl CodexReader<'_> {
                 inherited_session_id.as_deref(),
                 inherited_root_id.clone(),
                 *paginated,
-            )
-            .map_err(drift);
+            );
         }
+        let mut containment = Containment::default();
         let envelope = codex_envelope(value);
         let semantic_value = codex_semantic_value(value, envelope);
         let response_message = envelope == CodexEnvelope::ResponseItem
@@ -286,7 +380,7 @@ impl CodexReader<'_> {
                 == Some("message");
         // Inter-agent messages persist as their own response item type, not as
         // a misplaced legacy event. That unmapped unit is quarantined by itself
-        // and keeps no content; a nested wrapper still fails the source below.
+        // and keeps no content; a nested wrapper is unreadable below.
         let inter_agent = envelope == CodexEnvelope::ResponseItem
             && value.get("payload").is_some_and(|p| {
                 p.get("type").and_then(Value::as_str) == Some("agent_message")
@@ -299,26 +393,20 @@ impl CodexReader<'_> {
         let web_search = [value, record_value]
             .into_iter()
             .any(|value| codex_discriminator(value) == Some("web_search_call"));
+        let local_shell = !auxiliary
+            && [value, record_value]
+                .into_iter()
+                .any(|value| codex_discriminator(value) == Some("local_shell_call"));
         for (selected, kind, wrapper) in [
             (legacy_message, "agent_message", "event_msg"),
             (web_search, "web_search_call", "response_item"),
         ] {
-            if selected
-                && (value.get("type").and_then(Value::as_str) != Some(wrapper)
-                    || value
-                        .get("payload")
-                        .and_then(|p| p.get("type"))
-                        .and_then(Value::as_str)
-                        != Some(kind)
-                    || value
-                        .get("payload")
-                        .is_some_and(|p| p.get("payload").is_some()))
-            {
-                return Err(drift("Codex activity requires its exact direct wrapper"));
+            if selected && !has_direct_wrapper(value, kind, wrapper) {
+                return Err("Codex activity requires its exact direct wrapper");
             }
         }
         let message_phase = if response_message || legacy_message {
-            optional_string(semantic_value, "phase").map_err(drift)?
+            containment.field(optional_string(semantic_value, "phase"))
         } else {
             None
         };
@@ -336,18 +424,33 @@ impl CodexReader<'_> {
                 .any(|key| p.get(key).is_some_and(|v| !v.is_null()))
                 && !(position == 0 && matches!(ordinals, Ordinals::Native { .. }))
         }) {
-            return Err(drift("Codex inherited history coordinates are unsupported"));
+            return Err("Codex inherited history coordinates are unsupported");
         }
+        let mut root = None;
         let ownership = if let Some(meta) = public_meta {
-            let id = required_string(meta, "id").map_err(drift)?;
-            if let Some(root) = meta.get("session_id").filter(|v| !v.is_null()) {
-                required_string(meta, "session_id").map_err(drift)?;
-                session_identity([root])
-                    .map_err(|_| drift("Codex root session correlation is invalid"))?;
+            let owner = if position == 0 {
+                header_owner(meta)
+            } else {
+                &meta["id"]
+            };
+            if stated_session(owner).is_none() {
+                return Err(COORDINATE_REQUIRED);
             }
-            let owner = Value::String(id.to_owned());
-            session_identity(
-                std::iter::once(&owner)
+            if stated_session(&meta["id"]).is_none() {
+                containment.unusable_session();
+            }
+            // A root session that cannot be one is left out: it links a thread
+            // to its parent and owns nothing here.
+            let mut stated = Containment::default();
+            root = stated
+                .session(meta.get("session_id"))
+                .map_err(|_| COORDINATE_REQUIRED)?
+                .filter(|_| stated.code().is_none());
+            if root.is_none() && meta.get("session_id").is_some_and(|root| !root.is_null()) {
+                containment.unusable_session();
+            }
+            containment.session(
+                std::iter::once(owner)
                     .chain(
                         ["session_id", "sessionID", "sessionId", "thread_id"]
                             .into_iter()
@@ -360,7 +463,7 @@ impl CodexReader<'_> {
                     ),
             )
         } else {
-            session_identity(codex_envelopes(value, semantic_value).into_iter().flat_map(
+            containment.session(codex_envelopes(value, semantic_value).into_iter().flat_map(
                 |envelope| {
                     ["session_id", "sessionID", "sessionId"]
                         .into_iter()
@@ -368,13 +471,23 @@ impl CodexReader<'_> {
                 },
             ))
         };
-        let session_id = ownership.as_ref().ok().cloned().flatten();
+        // An ID that cannot be one takes no record from the file's owner.
+        let replaces = |id: &String| {
+            let before = inherited_session_id.as_deref();
+            !is_session_marker(id) || before.is_none_or(is_session_marker)
+        };
+        let session_id = ownership.as_ref().ok().cloned().flatten().filter(replaces);
         let discriminator = codex_discriminator(record_value).map(ToOwned::to_owned);
         let session_metadata = !auxiliary
             && (discriminator.as_deref() == Some("session_meta")
                 || (discriminator.is_none() && value.get("session_meta").is_some()));
-        let effective_session_id = session_id.clone().or(inherited_session_id.clone());
-        if value.get("type").and_then(Value::as_str) == Some("event_msg")
+        // A record that states two sessions is of neither, nor of the file's owner.
+        let effective_session_id = ownership
+            .is_ok()
+            .then(|| session_id.clone().or(inherited_session_id.clone()))
+            .flatten();
+        if ownership.is_ok()
+            && value.get("type").and_then(Value::as_str) == Some("event_msg")
             && let Some(payload) = value.get("payload")
             && payload.get("type").and_then(Value::as_str) == Some("task_started")
             && let Some(turn) = payload.get("turn_id").and_then(Value::as_str)
@@ -388,32 +501,63 @@ impl CodexReader<'_> {
             .get(&effective_session_id)
             .copied()
             .unwrap_or(false);
-        if response_message || legacy_message || web_search {
-            for envelope in [value, semantic_value] {
-                if let Some(thread) = envelope.get("thread_id")
-                    && (thread.as_str().is_none_or(|id| id.trim().is_empty())
-                        || effective_session_id
-                            .as_deref()
-                            .is_some_and(|owner| thread.as_str() != Some(owner)))
-                {
-                    return Err(drift("Codex raw response has conflicting thread ownership"));
+        let owner = effective_session_id.as_deref();
+        if (response_message || legacy_message || web_search)
+            && names_other_thread([value, semantic_value], owner, !web_search)
+        {
+            return Err("Codex raw response has conflicting thread ownership");
+        }
+        if web_search && names_other_thread([value, semantic_value], owner, true) {
+            containment.unusable_session();
+        }
+        // The same checks, but a call that fails them is left out by itself:
+        // it is no evidence or activity of this thread. One that names no
+        // thread is this one's.
+        if local_shell {
+            let direct = has_direct_wrapper(value, "local_shell_call", "response_item");
+            let code = if !direct {
+                Some("unknown_discriminator")
+            } else if names_other_thread(
+                [value, semantic_value],
+                owner.filter(|owner| !is_session_marker(owner)),
+                false,
+            ) {
+                Some("foreign_thread_item")
+            } else {
+                if names_other_thread([value, semantic_value], owner, true) {
+                    containment.unusable_session();
                 }
+                None
+            };
+            if code.is_some() {
+                return Ok(CodexNativeRecord {
+                    quarantine: code,
+                    ..foreign_record(
+                        source,
+                        source_sequence,
+                        inherited_session_id.clone(),
+                        inherited_root_id.clone(),
+                        *paginated,
+                        None,
+                        semantic_value
+                            .get("call_id")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                    )
+                });
             }
         }
         let response_turn_id = if response_message {
-            raw_message_turn_id(value, semantic_value).map_err(drift)?
+            containment.field(raw_message_turn_id(value, semantic_value))
         } else {
             None
         };
-        let blocks = if legacy_message {
+        let mut blocks = if legacy_message {
             Some(vec![CodexContentBlock::Text {
-                text: Some(
-                    semantic_value
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| drift("Codex agent message must contain string text"))?
-                        .to_owned(),
-                ),
+                text: semantic_value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
             }])
         } else if web_search || inter_agent {
             None
@@ -423,8 +567,10 @@ impl CodexReader<'_> {
                 .flatten()
                 .map(|blocks| blocks.iter().map(codex_content_block).collect())
         };
-        let (tool, quarantine) = if web_search {
-            web_search_fields(semantic_value).map_err(drift)?
+        let (mut tool, quarantine) = if web_search {
+            web_search_fields(semantic_value, &mut containment)
+        } else if local_shell {
+            local_shell_fields(semantic_value, &mut containment)
         } else if auxiliary || legacy_message || inter_agent {
             (
                 CodexToolFields::default(),
@@ -440,12 +586,35 @@ impl CodexReader<'_> {
         } else {
             codex_role(value, semantic_value)
         };
+        // Only a tool record's own fields are a call or result.
+        let own = !blocks.as_ref().is_some_and(|blocks| !blocks.is_empty())
+            && matches!(
+                codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool),
+                RecordKind::ToolCall | RecordKind::ToolResult
+            );
+        contain_tools(&mut containment, &mut blocks, own.then_some(&mut tool));
+        let mut response_id = if web_search {
+            stated_text(semantic_value.get("id"))
+        } else if response_message {
+            semantic_value
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        containment.record_id(&mut response_id);
+        let attestation =
+            ownership.and_then(|_| codex_attestation(value, semantic_value, &mut containment));
         let is_tool_call = !auxiliary
             && codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool)
                 == RecordKind::ToolCall;
         let native = CodexNativeRecord {
-            attestation: ownership.and_then(|_| codex_attestation(value, semantic_value)),
+            attestation,
+            contained: containment.code(),
             source_sequence,
+            place: source_sequence,
             adapter_id: source.source_id.clone(),
             effective_session_id,
             timestamp: nested_string_field(value, "timestamp"),
@@ -466,8 +635,10 @@ impl CodexReader<'_> {
                     .as_ref()
                     .map(collect_string_values)
                     .unwrap_or_default()
+            } else if local_shell {
+                argument_contributions(&tool)
             } else if is_tool_call {
-                collect_string_values(record_value)
+                collect_request_strings(record_value)
             } else {
                 Vec::new()
             },
@@ -475,38 +646,33 @@ impl CodexReader<'_> {
             tool,
             completed: None,
             root_session_id: None,
-            response_id: (response_message || web_search)
-                .then(|| {
-                    semantic_value
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                        .map(ToOwned::to_owned)
-                })
-                .flatten(),
+            response_id,
             response_turn_id,
             paginated: *paginated,
             mirrored: false,
             quarantine,
+            injected: response_message
+                .then(|| super::injected::injected(semantic_value, role.as_deref()))
+                .flatten(),
         };
 
-        if session_metadata
-            && value.get("type").and_then(Value::as_str) == Some("session_meta")
-            && let Some(session_id) = session_id
-        {
-            *inherited_session_id = Some(session_id);
-            *inherited_root_id = public_meta
-                .and_then(|p| p.get("session_id"))
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-                .map(ToOwned::to_owned);
-            *paginated = public_meta.is_some_and(|p| {
-                p.get("history_mode").and_then(Value::as_str) == Some("paginated")
-            });
+        if session_metadata && value.get("type").and_then(Value::as_str) == Some("session_meta") {
+            // Until a record names one session, it is open whose the others are.
+            *unowned |= inherited_session_id.is_none() && native.attestation.is_err();
+            if let Some(session_id) = session_id {
+                *unowned = false;
+                *inherited_session_id = Some(session_id);
+                *inherited_root_id = root;
+                *paginated = public_meta.is_some_and(|p| {
+                    p.get("history_mode").and_then(Value::as_str) == Some("paginated")
+                });
+            }
         }
         Ok(native)
     }
 }
+
+const COORDINATE_REQUIRED: &str = "Codex source coordinates must be nonempty bounded strings";
 
 fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, &'static str> {
     value
@@ -514,10 +680,31 @@ fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, &'static 
         .and_then(Value::as_str)
         .filter(|v| {
             !v.trim().is_empty()
-                && v.len() <= telltale_schema::observation::LOCAL_MAX_STRING_BYTES
+                && v.len() <= LOCAL_MAX_STRING_BYTES
                 && !v.chars().any(char::is_control)
         })
-        .ok_or("Codex source coordinates must be nonempty bounded strings")
+        .ok_or(COORDINATE_REQUIRED)
+}
+
+/// Whether `value` is a `kind` record directly in a `wrapper` envelope.
+fn has_direct_wrapper(value: &Value, kind: &str, wrapper: &str) -> bool {
+    let is = |value: &Value, kind: &str| value.get("type").and_then(Value::as_str) == Some(kind);
+    let payload = value.get("payload");
+    is(value, wrapper) && payload.is_some_and(|p| is(p, kind) && p.get("payload").is_none())
+}
+
+/// Whether an envelope names a thread other than `owner`, or, if that counts too,
+/// none that is a thread id.
+fn names_other_thread(envelopes: [&Value; 2], owner: Option<&str>, unusable: bool) -> bool {
+    envelopes
+        .iter()
+        .filter_map(|envelope| envelope.get("thread_id"))
+        .any(|thread| match stated_session(thread) {
+            Some((thread, usable)) => {
+                (usable || unusable) && owner.is_some_and(|owner| thread != owner)
+            }
+            None => unusable,
+        })
 }
 
 fn optional_string(value: &Value, key: &str) -> Result<Option<String>, &'static str> {
@@ -530,27 +717,60 @@ fn optional_string(value: &Value, key: &str) -> Result<Option<String>, &'static 
 
 fn web_search_fields(
     value: &Value,
-) -> Result<(CodexToolFields, Option<&'static str>), &'static str> {
-    if value.get("id").is_some_and(|id| !id.is_null()) {
-        required_string(value, "id")?;
-    }
+    containment: &mut Containment,
+) -> (CodexToolFields, Option<&'static str>) {
     let mut tool = CodexToolFields {
         name: Some("web_search".to_owned()),
-        status: optional_string(value, "status")?,
+        status: containment.field(optional_string(value, "status")),
         ..CodexToolFields::default()
     };
-    let action = match value.get("action") {
-        None | Some(Value::Null) => return Ok((tool, None)),
-        Some(action) if action.is_object() => action,
-        _ => return Err("Codex web search action must be an object"),
-    };
-    match web_search_action(action, HOSTED_SEARCH_ACTIONS)? {
-        Some(action) => {
-            tool.arguments = Some(action);
-            Ok((tool, None))
+    let action = value.get("action");
+    match web_search_action(action, HOSTED_SEARCH_ACTIONS, containment) {
+        Ok(action) => {
+            tool.arguments = action;
+            (tool, None)
         }
-        None => Ok((tool, Some("unknown_discriminator"))),
+        Err(code) => (tool, Some(code)),
     }
+}
+
+/// A call of the Responses API's own shell tool. It names no tool, so it gets
+/// the name of the tool's type; its arguments are the reported action, whose
+/// `command` is an argv array. Codex writes the output as a
+/// `function_call_output` under the same call id. An action that is no command
+/// quarantines the record by itself.
+fn local_shell_fields(
+    value: &Value,
+    containment: &mut Containment,
+) -> (CodexToolFields, Option<&'static str>) {
+    let mut tool = CodexToolFields {
+        call_id: value
+            .get("call_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        ..CodexToolFields::default()
+    };
+    let unknown = Some("unknown_discriminator");
+    let Some(action) = value.get("action").filter(|action| action.is_object()) else {
+        return (tool, unknown);
+    };
+    match action.get("type").map(Value::as_str) {
+        Some(Some("exec")) => {}
+        Some(Some(_)) => return (tool, unknown),
+        _ => containment.unusable_content(),
+    }
+    let command = match completed_argv(action.get("command"), containment) {
+        Some(Value::Object(mut command)) => command.remove("command"),
+        command => command,
+    };
+    let Some(command) = command else {
+        return (tool, unknown);
+    };
+    let mut action = action.clone();
+    action["command"] = command;
+    tool.name = Some("local_shell".to_owned());
+    tool.arguments = Some(action);
+    (tool, None)
 }
 
 /// The actions of a hosted `web_search_call` and the fields each carries.
@@ -569,36 +789,50 @@ const STANDALONE_SEARCH_ACTIONS: &[(&str, &[&str])] = &[
     ("other", &[]),
 ];
 
-/// The closed fields of a search action of one of `kinds`, or `None` for an
-/// action of another kind. No other member of the action is kept.
+/// The closed fields of a search action of one of `kinds`, or the code of an
+/// action of another kind. No other member of the action is kept. One that
+/// states no kind has the fields of any.
 fn web_search_action(
-    action: &Value,
+    action: Option<&Value>,
     kinds: &[(&str, &[&str])],
+    containment: &mut Containment,
 ) -> Result<Option<Value>, &'static str> {
-    let kind = action
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or("Codex web search action requires a discriminator")?;
-    let Some((_, keys)) = kinds.iter().find(|(name, _)| *name == kind) else {
-        return Ok(None);
-    };
-    let mut fields =
-        serde_json::Map::from_iter([("type".to_owned(), Value::String(kind.to_owned()))]);
-    for &key in *keys {
-        if let Some(value) = action.get(key) {
-            if !value.is_null()
-                && if key == "queries" {
-                    !value
-                        .as_array()
-                        .is_some_and(|items| items.iter().all(Value::is_string))
-                } else {
-                    !value.is_string()
-                }
-            {
-                return Err("Codex web search action field has invalid type");
-            }
-            fields.insert(key.to_owned(), value.clone());
+    let action = match action {
+        None | Some(Value::Null) => return Ok(None),
+        Some(action) if action.is_object() => action,
+        Some(_) => {
+            containment.unusable_content();
+            return Ok(None);
         }
+    };
+    let mut fields = serde_json::Map::new();
+    let keys = match action.get("type").and_then(Value::as_str) {
+        Some(kind) => {
+            fields.insert("type".to_owned(), Value::String(kind.to_owned()));
+            let known = kinds.iter().find(|(name, _)| *name == kind);
+            known.ok_or("unknown_discriminator")?.1
+        }
+        None => {
+            containment.unusable_content();
+            &["query", "queries", "url", "pattern"]
+        }
+    };
+    for &key in keys {
+        let value = match action.get(key) {
+            None => continue,
+            Some(Value::Array(items)) if key == "queries" => {
+                let texts = items.iter().filter(|item| item.is_string());
+                Value::Array(texts.cloned().collect())
+            }
+            Some(value) if value.is_null() || key != "queries" && value.is_string() => {
+                value.clone()
+            }
+            Some(_) => Value::Null,
+        };
+        if Some(&value) != action.get(key) {
+            containment.unusable_content();
+        }
+        fields.insert(key.to_owned(), value);
     }
     Ok(Some(Value::Object(fields)))
 }
@@ -608,19 +842,27 @@ fn web_search_action(
 #[derive(Clone)]
 enum Ordinals {
     Unread,
-    /// No native ordinals, and why one on a later record is refused.
-    Absent(&'static str),
+    /// No native ordinals. A later record with one is damaged, or fails the
+    /// source unless the first is session metadata that declares no inherited history.
+    Absent {
+        refusal: Option<&'static str>,
+    },
     Native {
         /// The ordinals of an inherited subagent prefix, empty without one.
         inherited: Range<u64>,
+        /// The place of the next record: its ordinal, as long as every one
+        /// before it was consecutive.
+        next: Option<u64>,
+        /// The next number of a record without an ordinal.
+        unnumbered: u64,
+        /// The ordinal after the last one read.
         expected: Option<u64>,
-        /// Of a large source, which goes on where they break off.
-        large: Option<LooseOrdinals>,
+        stated: LooseOrdinals,
     },
 }
 
-/// The ordinals of a large source. A damaged record costs only itself, and that
-/// others are missing is said.
+/// The ordinals of the records. A damaged record costs only itself, and that others
+/// are missing is said.
 #[derive(Clone, Default)]
 struct LooseOrdinals {
     /// Those read so far: each run by its start, with its end.
@@ -631,7 +873,7 @@ struct LooseOrdinals {
     after_gap: bool,
 }
 
-/// How often the ordinals of a large source may break off, which bounds what is
+/// How often the ordinals of a source may break off, which bounds what is
 /// held of them.
 const MAX_ORDINAL_RUNS: usize = 1 << 20;
 
@@ -679,16 +921,27 @@ impl LooseOrdinals {
     }
 }
 
+/// Added to the ordinal that a record should have where it states none that is
+/// usable. No ordinal is that high.
+pub(crate) const UNNUMBERED: u64 = 1 << 52;
+
+/// Where a record stands in its rollout.
+struct Place {
+    /// What it is known by, which does not change when a line before it is lost.
+    sequence: u64,
+    /// The order it is written in.
+    place: u64,
+    /// It is a unit of the inherited prefix.
+    inherited: bool,
+    /// It states no usable ordinal, or one that an earlier record has.
+    stated_wrong: bool,
+}
+
 impl Ordinals {
-    /// The record's source sequence, and whether it is an inherited unit. A
-    /// `large` source goes on after an ordinal that is not the next, see
-    /// [`Self::follows_a_gap`].
-    fn observe(
-        &mut self,
-        value: &Value,
-        position: u64,
-        large: bool,
-    ) -> Result<(u64, bool), &'static str> {
+    /// The place of a record. Its ordinal says whether it is of the inherited
+    /// prefix. Where that is wrong its place says so, until a record after the
+    /// prefix came.
+    fn observe(&mut self, value: &Value, position: u64) -> Result<Place, &'static str> {
         let missing = "Codex native ordinal mode requires a u64 ordinal on every record";
         if matches!(self, Self::Unread) {
             let native = native_ordinals(value);
@@ -696,60 +949,100 @@ impl Ordinals {
                 let (inherited, start) = native?;
                 Self::Native {
                     inherited,
+                    next: Some(start),
+                    unnumbered: UNNUMBERED,
                     expected: Some(start),
-                    large: large.then(LooseOrdinals::default),
+                    stated: LooseOrdinals::default(),
                 }
             } else {
-                Self::Absent(native.err().unwrap_or(missing))
+                Self::Absent {
+                    refusal: (!is_own_metadata(value)).then(|| native.err().unwrap_or(missing)),
+                }
             };
         }
         match self {
             Self::Native {
                 inherited,
+                next,
+                unnumbered,
                 expected,
-                large,
+                stated,
             } => {
+                let place = next.ok_or("Codex native ordinals must fit a u64")?;
+                *next = place.checked_add(1);
                 let ordinal = value.get("ordinal").and_then(Value::as_u64);
-                let ordinal = if let Some(large) = large {
-                    large.take(ordinal, *expected, missing)?
-                } else {
-                    ordinal.ok_or(missing)?
-                };
-                if large.is_none() && *expected != Some(ordinal) {
-                    return Err(
-                        "Codex native ordinals must start at the history base and remain consecutive",
-                    );
+                let ordinal = ordinal.filter(|ordinal| *ordinal < UNNUMBERED);
+                let taken = stated.take(ordinal, *expected, missing).ok();
+                if let Some(ordinal) = taken {
+                    *expected = ordinal.checked_add(1);
                 }
-                *expected = ordinal.checked_add(1);
-                Ok((ordinal, inherited.contains(&ordinal)))
+                let sequence = taken.unwrap_or_else(|| {
+                    let lacking = UNNUMBERED.saturating_add(expected.unwrap_or_default());
+                    let sequence = lacking.max(*unnumbered);
+                    *unnumbered = sequence.saturating_add(1);
+                    sequence
+                });
+                let highest = stated.runs.values().next_back();
+                let by_place = inherited.contains(&place);
+                // The prefix is over once a record after it came. One in its place
+                // that states an ordinal of it is still of it: the other was wrong.
+                let is_over = highest.is_some_and(|highest| *highest >= inherited.end);
+                let states_prefix = taken.is_some_and(|ordinal| inherited.contains(&ordinal));
+                let in_prefix = match taken {
+                    Some(_) => states_prefix && (by_place || !is_over),
+                    None => by_place && !is_over,
+                };
+                // The parent's metadata, whatever its ordinal, names no owner of
+                // this file. The first record is that of the thread itself.
+                let metadata = value["type"] == "session_meta" && by_place;
+                Ok(Place {
+                    sequence,
+                    place,
+                    inherited: position > 0 && (in_prefix || metadata),
+                    stated_wrong: taken.is_none() || states_prefix && !in_prefix,
+                })
             }
-            Self::Absent(refusal) if value.get("ordinal").is_some() => Err(refusal),
-            Self::Absent(_) | Self::Unread => Ok((position, false)),
+            Self::Absent {
+                refusal: Some(refusal),
+            } if value.get("ordinal").is_some() => Err(refusal),
+            Self::Absent { .. } | Self::Unread => Ok(Place {
+                sequence: position,
+                place: position,
+                inherited: false,
+                stated_wrong: value.get("ordinal").is_some(),
+            }),
         }
     }
 
-    /// Whether records of a large source are missing before the one read last.
+    /// Whether records are missing before the one read last.
     fn follows_a_gap(&self) -> bool {
-        matches!(self, Self::Native { large: Some(large), .. } if large.after_gap)
+        matches!(self, Self::Native { stated, .. } if stated.after_gap)
     }
 
-    /// Whether a large source ends inside the copied prefix, see [`Self::finish`].
+    /// The harness writes the whole copied prefix before any child record.
     fn ends_in_a_gap(&self) -> bool {
-        matches!(self, Self::Native { large: Some(large), inherited, .. }
-            if large.ends_within(inherited))
+        matches!(self, Self::Native { stated, inherited, .. } if stated.ends_within(inherited))
     }
+}
 
-    /// The harness writes the whole copied prefix before any child record; a
-    /// file that ends inside it is an incomplete initialization.
-    fn finish(&self) -> Result<(), &'static str> {
-        match self {
-            Self::Native {
-                inherited,
-                expected: Some(next),
-                large: None,
-            } if *next < inherited.end => Err("Codex subagent inherited history is incomplete"),
-            _ => Ok(()),
-        }
+/// Whether the first record is session metadata of a rollout that holds no
+/// history but its own.
+fn is_own_metadata(first: &Value) -> bool {
+    first.get("type").and_then(Value::as_str) == Some("session_meta")
+        && first.get("payload").is_some_and(|payload| {
+            payload.is_object()
+                && ["history_base", "subagent_history_start_ordinal"]
+                    .iter()
+                    .all(|key| payload[*key].is_null())
+        })
+}
+
+/// The ID by which the first record of a rollout names its thread: that of the
+/// session where it states none of its own.
+fn header_owner(metadata: &Value) -> &Value {
+    match &metadata["id"] {
+        id if stated_session(id).is_none() => &metadata["session_id"],
+        id => id,
     }
 }
 
@@ -767,7 +1060,7 @@ fn native_ordinals(first: &Value) -> Result<(Range<u64>, u64), &'static str> {
     {
         return Err("Codex native ordinal mode requires exact paginated session metadata first");
     }
-    required_string(metadata, "id")?;
+    stated_session(header_owner(metadata)).ok_or(COORDINATE_REQUIRED)?;
     Ok((
         subagent_inherited_ordinals(metadata)?,
         history_base_end(metadata)?,
@@ -836,6 +1129,50 @@ fn raw_message_turn_id(value: &Value, payload: &Value) -> Result<Option<String>,
     Ok(turn.map(ToOwned::to_owned))
 }
 
+/// Leaves out the call ids and tool names Codex never writes. A call or result
+/// may lack either, as older records do.
+fn contain_tools(
+    containment: &mut Containment,
+    blocks: &mut Option<Vec<CodexContentBlock>>,
+    tool: Option<&mut CodexToolFields>,
+) {
+    for block in blocks.iter_mut().flatten() {
+        match block {
+            CodexContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
+                containment.block_call_id(id);
+                containment.optional_tool_name(name);
+                containment.names(input);
+            }
+            CodexContentBlock::ToolResult {
+                call_id, result, ..
+            } => {
+                containment.block_call_id(call_id);
+                containment.result_names(result);
+            }
+            _ => {}
+        }
+    }
+    if let Some(tool) = tool {
+        containment.optional_call_id(&mut tool.call_id);
+        containment.optional_tool_name(&mut tool.name);
+        contain_names(containment, tool);
+    }
+}
+
+/// An error is read only where no result is.
+fn contain_names(containment: &mut Containment, tool: &mut CodexToolFields) {
+    containment.names(&mut tool.arguments);
+    if tool.result.is_none() {
+        containment.names(&mut tool.error);
+    } else if tool.completed_search {
+        containment.names(&mut tool.result);
+    } else {
+        containment.result_names(&mut tool.result);
+    }
+}
+
 /// A unit that is another thread's, not this file owner's. It is quarantined
 /// by itself under the file's owner and never attributed or projected here.
 fn foreign_record(
@@ -850,6 +1187,7 @@ fn foreign_record(
     CodexNativeRecord {
         attestation: Ok(SessionMetadata::default()),
         source_sequence: sequence,
+        place: sequence,
         adapter_id: source.source_id.clone(),
         effective_session_id: file_owner,
         timestamp: None,
@@ -874,6 +1212,8 @@ fn foreign_record(
         paginated,
         mirrored: false,
         quarantine: Some("foreign_thread_item"),
+        contained: None,
+        injected: None,
     }
 }
 
@@ -899,24 +1239,46 @@ fn completed_record(
         .get("item")
         .filter(|v| v.is_object())
         .ok_or("Codex completed item must be an object")?;
-    let owner = required_string(payload, "thread_id")?;
-    let turn_id = required_string(payload, "turn_id")?.to_owned();
-    let item_id = required_string(item, "id")?.to_owned();
+    let mut containment = Containment::default();
+    let thread = payload.get("thread_id").unwrap_or(&Value::Null);
+    // One that names no usable thread is the file's own, and so is each when the
+    // file's own ID is unknown.
+    let (owner, usable_owner) = match (stated_session(thread), inherited_owner) {
+        (Some(_), Some(owner)) if is_session_marker(owner) => {
+            containment.unusable_session();
+            (owner.to_owned(), false)
+        }
+        (Some((thread, true)), _) => (thread, true),
+        (Some(marker), None) => marker,
+        (_, Some(owner)) => {
+            containment.unusable_session();
+            (owner.to_owned(), false)
+        }
+        (None, None) => return Err(COORDINATE_REQUIRED),
+    };
+    let mut turn_id = required_string(payload, "turn_id")
+        .ok()
+        .map(ToOwned::to_owned);
+    let mut item_id = required_string(item, "id").ok().map(ToOwned::to_owned);
     for envelope in [value, payload, item] {
         for key in ["session_id", "sessionID", "sessionId", "thread_id"] {
-            if let Some(id) = envelope.get(key)
-                && id.as_str() != Some(owner)
-            {
-                return Err("Codex completed item has conflicting owner coordinates");
+            if envelope.get(key).is_some_and(|id| id != thread) {
+                containment.unusable_session();
             }
         }
-        if let Some(turn) = envelope.get("turn_id")
-            && turn.as_str() != Some(&turn_id)
-        {
-            return Err("Codex completed item has conflicting turn coordinates");
-        }
+        turn_id = turn_id.filter(|id| {
+            envelope
+                .get("turn_id")
+                .is_none_or(|turn| turn.as_str() == Some(id))
+        });
     }
-    if let Some(file_owner) = inherited_owner.filter(|id| *id != owner) {
+    containment.record_id(&mut turn_id);
+    containment.record_id(&mut item_id);
+    if turn_id.is_none() || item_id.is_none() {
+        // It repeats no other record then.
+        containment.unusable_record();
+    }
+    if usable_owner && let Some(file_owner) = inherited_owner.filter(|id| **id != owner) {
         // A parent thread's rollout repeats its subagents' completed items.
         return Ok(foreign_record(
             source,
@@ -925,7 +1287,7 @@ fn completed_record(
             root_session_id,
             paginated,
             Some("item_completed"),
-            Some(item_id),
+            item_id,
         ));
     }
     let mut tool = CodexToolFields::default();
@@ -951,12 +1313,10 @@ fn completed_record(
                     break;
                 }
                 text.push(CodexContentBlock::Text {
-                    text: Some(
-                        part.get("text")
-                            .and_then(Value::as_str)
-                            .ok_or("Codex completed text must be a string")?
-                            .to_owned(),
-                    ),
+                    text: part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
                 });
             }
             blocks = quarantine.is_none().then_some(text);
@@ -969,25 +1329,31 @@ fn completed_record(
         Some("Reasoning") => ("reasoning", None, true),
         Some("Plan") => {
             blocks = Some(vec![CodexContentBlock::Text {
-                text: Some(
-                    item.get("text")
-                        .and_then(Value::as_str)
-                        .ok_or("Codex completed plan text must be a string")?
-                        .to_owned(),
-                ),
+                text: item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
             }]);
-            ("plan", Some("assistant"), false)
+            // Only a plan item with its ids is told from a raw record.
+            let kind = if turn_id.is_some() && item_id.is_some() {
+                "plan"
+            } else {
+                "assistant_message"
+            };
+            (kind, Some("assistant"), false)
         }
         // Lifecycle markers: a compaction point and review-mode boundaries.
         Some("ContextCompaction" | "EnteredReviewMode" | "ExitedReviewMode") => {
             ("lifecycle", None, true)
         }
         Some("McpToolCall") => {
-            completed_mcp_tool_call(item, &item_id, &mut tool)?;
+            completed_mcp_tool_call(item, &mut tool, &mut containment);
+            tool.call_id.clone_from(&item_id);
             ("tool_result", None, false)
         }
         Some("Extension") if item.get("kind").and_then(Value::as_str) == Some("web.search") => {
-            quarantine = completed_web_search(item, &item_id, &mut tool)?;
+            quarantine = completed_web_search(item, &mut tool, &mut containment);
+            tool.call_id.clone_from(&item_id);
             ("tool_result", None, false)
         }
         // An extension item of a kind this adapter does not map: a sleep, a
@@ -1005,9 +1371,12 @@ fn completed_record(
                 {
                     Some(status.clone())
                 }
-                _ => return Err("Codex completed file change status is invalid"),
+                _ => {
+                    containment.unusable_content();
+                    None
+                }
             };
-            tool.result = completed_file_change_result(item)?;
+            tool.result = completed_file_change_result(item, &mut containment)?;
             if tool.result.is_none() {
                 quarantine = Some("unsupported_completed_item");
             }
@@ -1016,31 +1385,20 @@ fn completed_record(
             ("tool_result", None, false)
         }
         Some("CommandExecution") => {
-            let argv = item
-                .get("command")
-                .and_then(Value::as_array)
-                .filter(|v| !v.is_empty() && v.iter().all(Value::is_string))
-                .ok_or("Codex completed command requires structured argv")?;
-            let status = item
-                .get("status")
-                .and_then(Value::as_str)
-                .filter(|s| matches!(*s, "completed" | "failed" | "declined"))
-                .ok_or("Codex completed command status is unsupported or nonterminal")?;
+            tool.arguments = completed_argv(item.get("command"), &mut containment);
+            tool.status = terminal_status(item, &["completed", "failed", "declined"]);
+            if tool.status.is_none() {
+                containment.unusable_content();
+            }
             // The output is the direct tool result, so it gets the tool-result
             // text budget; the exit code is its own reported fact.
-            let invalid = "Codex completed command result field has invalid type";
-            let output = match item.get("aggregated_output") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(output)) => Some(Value::String(output.clone())),
-                Some(_) => return Err(invalid),
-            };
-            tool.exit_code = match item.get("exit_code") {
-                None | Some(Value::Null) => None,
-                Some(code) => Some(code.as_i64().ok_or(invalid)?),
-            };
-            tool.arguments = Some(Value::Array(argv.clone()));
-            tool.call_id = Some(item_id.clone());
-            tool.status = Some(status.to_owned());
+            let output = containment.field(optional_string(item, "aggregated_output"));
+            let output = output.map(Value::String);
+            tool.exit_code = item.get("exit_code").and_then(Value::as_i64);
+            if tool.exit_code.is_none() && !item["exit_code"].is_null() {
+                containment.unusable_content();
+            }
+            tool.call_id.clone_from(&item_id);
             tool.result_present = output.is_some();
             tool.result = output;
             tool.completed_command = true;
@@ -1052,15 +1410,14 @@ fn completed_record(
                     {
                         "truncated"
                     }
-                    Some(_) if status != "completed" => "diagnostic_or_capture",
+                    Some(_) if tool.status.as_deref() != Some("completed") => {
+                        "diagnostic_or_capture"
+                    }
                     Some(_) => "capture_completeness_unknown",
                 },
             );
-            tool.cwd = match item.get("cwd") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(v)) => Some(v.clone()),
-                _ => return Err("Codex completed command cwd must be a string"),
-            };
+            let cwd = containment.field(optional_string(item, "cwd"));
+            tool.cwd = containment.bounded_text(cwd);
             ("tool_result", None, false)
         }
         _ => {
@@ -1068,10 +1425,13 @@ fn completed_record(
             ("item_completed", None, false)
         }
     };
-    let attestation = session_identity([&Value::String(owner.to_owned())]).and_then(|_| {
+    if quarantine.is_none() {
+        contain_names(&mut containment, &mut tool);
+    }
+    let attestation = containment.session([thread]).and_then(|_| {
         let mut metadata = SessionMetadata::default();
         for envelope in [value, payload, item] {
-            metadata.merge(&SessionMetadata::from_fields(
+            metadata.merge(&containment.metadata(
                 envelope,
                 &["agent", "agent_nickname"],
                 &["model"],
@@ -1083,8 +1443,9 @@ fn completed_record(
     Ok(CodexNativeRecord {
         attestation,
         source_sequence: sequence,
+        place: sequence,
         adapter_id: source.source_id.clone(),
-        effective_session_id: Some(owner.to_owned()),
+        effective_session_id: Some(owner),
         timestamp: value
             .get("timestamp")
             .and_then(Value::as_str)
@@ -1100,81 +1461,138 @@ fn completed_record(
         blocks,
         tool,
         contribution_strings: Vec::new(),
-        completed: Some(CompletedCoordinates { turn_id, item_id }),
+        completed: turn_id
+            .zip(item_id)
+            .map(|(turn_id, item_id)| CompletedCoordinates { turn_id, item_id }),
         root_session_id,
         response_id: None,
         response_turn_id: None,
         paginated,
         mirrored: false,
         quarantine,
+        contained: containment.code(),
+        // Codex completes a user message item only for a real prompt.
+        injected: None,
     })
 }
 
+/// The words of a command, without what is no word.
+fn completed_argv(argv: Option<&Value>, containment: &mut Containment) -> Option<Value> {
+    let words = match argv {
+        Some(Value::Array(argv)) => {
+            let words: Vec<_> = argv.iter().filter(|word| word.is_string()).collect();
+            if words.len() == argv.len() && !words.is_empty() {
+                return Some(Value::Array(argv.clone()));
+            }
+            words
+        }
+        _ => Vec::new(),
+    };
+    containment.unusable_content();
+    match argv {
+        Some(Value::String(command)) => Some(serde_json::json!({ "command": command })),
+        _ if words.is_empty() => None,
+        _ => Some(words.into_iter().cloned().collect()),
+    }
+}
+
+fn terminal_status(item: &Value, statuses: &[&str]) -> Option<String> {
+    let status = item.get("status").and_then(Value::as_str)?;
+    statuses.contains(&status).then(|| status.to_owned())
+}
+
 /// A completed MCP tool call (`McpToolCallItem`). A paginated rollout persists
-/// it, and it is the only record of a call a code-mode script makes. It maps
-/// to the call's reported result under the server-qualified name Codex gives
-/// MCP tools in hooks (`mcp__<server>__<tool>`), which is never read as a
-/// built-in tool. The result is the content; structured content stands in for
+/// it, and it is the only record of a call a code-mode script makes, which is
+/// why such an item is projected as the call's request too (see
+/// [`super::same_call`]). It maps to the call's reported result
+/// under the server-qualified name Codex gives MCP tools in hooks
+/// (`mcp__<server>__<tool>`), which is never read as a built-in tool. The
+/// result is the content; structured content stands in for
 /// empty content. A direct call's output carries the structured content in
 /// place of the content, so where content does not repeat it as JSON text it
 /// is kept, serialized, as the item's second result, unless the model's own
-/// call precedes the item (see [`resolve_completed_duplicates`]).
+/// call precedes the item (see [`super::same_call`]).
 fn completed_mcp_tool_call(
     item: &Value,
-    item_id: &str,
     tool: &mut CodexToolFields,
-) -> Result<(), &'static str> {
-    let invalid = "Codex completed MCP tool call field has invalid type";
-    let server = required_string(item, "server").map_err(|_| invalid)?;
-    let name = required_string(item, "tool").map_err(|_| invalid)?;
-    tool.status = match item.get("status").and_then(Value::as_str) {
-        Some(status @ ("completed" | "failed")) => Some(status.to_owned()),
-        _ => return Err("Codex completed MCP tool call status is unsupported or nonterminal"),
-    };
-    tool.arguments = match item.get("arguments").ok_or(invalid)? {
-        Value::Null => None,
-        arguments => Some(arguments.clone()),
-    };
+    containment: &mut Containment,
+) {
+    let server = required_string(item, "server").ok();
+    let name = required_string(item, "tool").ok();
+    tool.name = server
+        .zip(name)
+        .map(|(server, name)| format!("mcp__{server}__{name}"));
+    tool.mcp_tool = server
+        .zip(name)
+        .map(|(server, name)| (server.to_owned(), name.to_owned()));
+    if tool.name.is_none() {
+        containment.tool_name(&mut None);
+    }
+    tool.status = terminal_status(item, &["completed", "failed"]);
+    if tool.status.is_none() || item.get("arguments").is_none() {
+        containment.unusable_content();
+    }
+    tool.arguments = item.get("arguments").filter(|v| !v.is_null()).cloned();
+    tool.completed_mcp = true;
+    // A failed call's error is text, as its content is, and is read beside it.
+    let error = item.get("error").filter(|v| !v.is_null()).map(|error| {
+        error
+            .get("message")
+            .filter(|v| v.is_string())
+            .unwrap_or_else(|| {
+                containment.unusable_content();
+                error
+            })
+    });
     if let Some(result) = item.get("result").filter(|v| !v.is_null()) {
-        let content = result
-            .get("content")
-            .and_then(Value::as_array)
-            .ok_or(invalid)?;
         match result.get("isError") {
             None | Some(Value::Null) => {}
             Some(Value::Bool(is_error)) => {
                 tool.is_error = Some(*is_error);
                 tool.is_error_present = true;
             }
-            Some(_) => return Err(invalid),
+            Some(_) => containment.unusable_content(),
         }
+        tool.result_present = true;
+        let error = error.map(|error| match error {
+            Value::String(text) => serde_json::json!({"type": "text", "text": text}),
+            _ => error.clone(),
+        });
+        let Some(content) = result.get("content").and_then(Value::as_array) else {
+            // It is a result, whatever its form.
+            containment.unusable_content();
+            tool.error_present = error.is_some();
+            tool.result = Some(match error {
+                Some(error) => Value::Array(vec![result.clone(), error]),
+                None => result.clone(),
+            });
+            return;
+        };
+        let mut content = content.clone();
+        content.extend(error);
         let structured = result.get("structuredContent").filter(|v| !v.is_null());
         tool.result = Some(match structured {
             Some(structured) if content.is_empty() => structured.clone(),
             _ => Value::Array(content.clone()),
         });
         let serialized = structured.map(Value::to_string);
-        tool.structured_repeated = match (structured, serialized.as_deref()) {
-            (Some(structured), Some(serialized)) => content
-                .iter()
-                .filter_map(|block| block.get("text").and_then(Value::as_str))
-                .any(|text| repeats_structured(text, structured, serialized)),
-            _ => false,
-        };
-        tool.structured_text = serialized.filter(|_| !content.is_empty());
-        tool.result_present = true;
-    }
-    if let Some(error) = item.get("error").filter(|v| !v.is_null()) {
-        if !error.get("message").is_some_and(Value::is_string) {
-            return Err(invalid);
+        if let (Some(structured), Some(serialized)) = (structured, &serialized) {
+            let repeats = |block: &Value| {
+                JsonValue::source_content_block_text(block)
+                    .is_some_and(|text| repeats_structured(text, structured, serialized))
+            };
+            let blocks = content.iter().enumerate();
+            tool.structured_repeated = blocks
+                .filter_map(|(index, block)| repeats(block).then_some(index))
+                .collect();
         }
-        tool.error = Some(error.clone());
+        tool.structured_text = serialized.filter(|_| !content.is_empty());
+    }
+    if let Some(error) = error {
+        tool.result.get_or_insert_with(|| error.clone());
+        tool.result_present = true;
         tool.error_present = true;
     }
-    tool.name = Some(format!("mcp__{server}__{name}"));
-    tool.call_id = Some(item_id.to_owned());
-    tool.completed_mcp = true;
-    Ok(())
 }
 
 /// Whether a content block's text repeats the structured content as JSON.
@@ -1203,46 +1621,41 @@ fn repeats_structured(text: &str, structured: &Value, serialized: &str) -> bool 
 /// Codex also completes it for a search that failed, so it maps to a returned
 /// result with no success claim. Only the action and the results are read;
 /// the display `query` repeats the action. An action of another kind
-/// quarantines the item by itself. See [`resolve_completed_duplicates`] for an
+/// quarantines the item by itself. See [`super::same_call`] for an
 /// item whose call is also in the source.
 fn completed_web_search(
     item: &Value,
-    item_id: &str,
     tool: &mut CodexToolFields,
-) -> Result<Option<&'static str>, &'static str> {
-    let invalid = "Codex completed web search field has invalid type";
-    let arguments = match item.get("action") {
-        None | Some(Value::Null) => None,
-        Some(action) if action.is_object() => {
-            match web_search_action(action, STANDALONE_SEARCH_ACTIONS)? {
-                Some(action) => Some(action),
-                None => return Ok(Some("unknown_discriminator")),
-            }
-        }
-        Some(_) => return Err(invalid),
+    containment: &mut Containment,
+) -> Option<&'static str> {
+    let action = item.get("action");
+    let arguments = match web_search_action(action, STANDALONE_SEARCH_ACTIONS, containment) {
+        Ok(action) => action,
+        Err(code) => return Some(code),
     };
-    let result = match item.get("results") {
-        None | Some(Value::Null) => None,
-        Some(results) if results.is_array() => Some(results.clone()),
-        Some(_) => return Err(invalid),
-    };
+    let result = item.get("results").filter(|v| !v.is_null()).cloned();
+    if result.as_ref().is_some_and(|results| !results.is_array()) {
+        containment.unusable_content();
+    }
     tool.name = Some("web_search".to_owned());
     tool.arguments = arguments;
     tool.result_present = result.is_some();
     tool.result = result;
-    tool.call_id = Some(item_id.to_owned());
     tool.completed_search = true;
-    Ok(None)
+    None
 }
 
 /// The result keeps Codex's map of changes by path when a canonical object
 /// can hold it. Otherwise the changes are listed instead, in the same order,
 /// each entry naming its `path`: when any path is too long for a key (as many
 /// absolute paths are), two paths are equal once normalized (one key would
-/// fail the whole source), or there are more than `LOCAL_MAX_OBJECT_MEMBERS`
+/// lose a change), or there are more than `LOCAL_MAX_OBJECT_MEMBERS`
 /// (32) changes (the map would be replaced). A list holds
 /// `LOCAL_MAX_ARRAY_ITEMS` (64) changes; past that it is replaced and reported.
-fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
+fn completed_file_change_result(
+    item: &Value,
+    containment: &mut Containment,
+) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item
         .get("changes")
@@ -1251,30 +1664,32 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
     let mut admitted = Vec::new();
     let mut unsupported = false;
     for (path, change) in changes {
-        let kind = change.get("type").and_then(Value::as_str).ok_or(invalid)?;
-        let text_key = match kind {
-            "add" | "delete" => "content",
-            "update" => "unified_diff",
-            _ => {
+        let kind = change.get("type").and_then(Value::as_str);
+        let mut fields = serde_json::Map::new();
+        let (keys, required): (&[_], _) = match kind {
+            Some("add" | "delete") => (&["content"], 1),
+            Some("update") => (&["unified_diff", "move_path"], 1),
+            Some(_) => {
                 unsupported = true;
                 continue;
             }
-        };
-        let text = change
-            .get(text_key)
-            .filter(|v| v.is_string())
-            .ok_or(invalid)?;
-        let mut fields = serde_json::Map::from_iter([
-            ("type".to_owned(), Value::String(kind.to_owned())),
-            (text_key.to_owned(), text.clone()),
-        ]);
-        if kind == "update"
-            && let Some(path) = change.get("move_path")
-        {
-            if !path.is_null() && !path.is_string() {
-                return Err(invalid);
+            None => {
+                containment.unusable_content();
+                (&["content", "unified_diff", "move_path"], 0)
             }
-            fields.insert("move_path".to_owned(), path.clone());
+        };
+        fields.extend(kind.map(|kind| ("type".to_owned(), Value::String(kind.to_owned()))));
+        for (index, key) in keys.iter().enumerate() {
+            match change.get(*key) {
+                Some(text @ Value::String(_)) => {
+                    fields.insert((*key).to_owned(), text.clone());
+                }
+                Some(Value::Null) if index >= required => {
+                    fields.insert((*key).to_owned(), Value::Null);
+                }
+                None if index >= required => {}
+                _ => containment.unusable_content(),
+            }
         }
         admitted.push((path, fields));
     }
@@ -1311,7 +1726,8 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
                     !value.is_string()
                 }
             {
-                return Err(invalid);
+                containment.unusable_content();
+                continue;
             }
             result.insert(key.to_owned(), value.clone());
         }
@@ -1322,7 +1738,7 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
 /// The canonical object key for `path`, normalized, if it is admitted as a key
 /// as written and once normalized (normalization can lengthen it).
 fn object_key(path: &str) -> Option<String> {
-    use telltale_schema::observation::{JsonValue, LOCAL_MAX_KEY_BYTES};
+    use telltale_schema::observation::LOCAL_MAX_KEY_BYTES;
     match JsonValue::string(path) {
         JsonValue::String(key)
             if path.len() <= LOCAL_MAX_KEY_BYTES && key.len() <= LOCAL_MAX_KEY_BYTES =>
@@ -1336,9 +1752,9 @@ fn object_key(path: &str) -> Option<String> {
 /// Stands for a session, or for a turn, item or call of one. What is compared
 /// across a rollout is held under such a digest and not under the IDs, which
 /// the rollout chooses and can make long. No two are known to share one.
-type Key = [u8; 32];
+pub(super) type Key = [u8; 32];
 
-fn key(owner: &Key, ids: &[&str]) -> Key {
+pub(super) fn key(owner: &Key, ids: &[&str]) -> Key {
     let mut digest = Sha256::new_with_prefix(owner);
     for id in ids {
         digest.update((id.len() as u64).to_le_bytes());
@@ -1381,41 +1797,53 @@ struct MirroredTexts {
     completed: Option<Key>,
     raw: Option<Key>,
     raw_differ: bool,
+    completed_differ: bool,
 }
 
 impl CompletedMessages {
-    /// Fails once a completed message disagrees with another one of its item
-    /// or with a raw response it mirrors.
-    fn observe(&mut self, owner: &Key, record: &CodexNativeRecord) -> Result<(), &'static str> {
+    fn observe(&mut self, owner: &Key, record: &CodexNativeRecord) {
         if let Some(key) = record.mirror_key(owner) {
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
             item.raw_differ |= item.raw.replace(texts).is_some_and(|raw| raw != texts);
-            return item.check_mirror();
+            return;
         }
-        // A quarantined completed message cannot stand in for its raw mirror.
+        // A completed message that is quarantined, or not all of whose text is
+        // readable, cannot stand in for its raw mirror.
         let (Some(coords), None) = (&record.completed, record.quarantine) else {
-            return Ok(());
+            return;
         };
+        if record.has_unreadable_text() {
+            return;
+        }
         if record.role.as_deref() == Some("assistant")
             && record.discriminator.as_deref() == Some("assistant_message")
         {
             let key = key(owner, &[&coords.turn_id, &coords.item_id]);
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
-            if item
-                .completed
-                .replace(texts)
-                .is_some_and(|previous| previous != texts)
-            {
-                return Err("Codex stable-ID completed messages disagree");
-            }
-            return item.check_mirror();
+            let previous = item.completed.replace(texts);
+            item.completed_differ |= previous.is_some_and(|previous| previous != texts);
+            return;
         }
         if record.role.as_deref() == Some("user") && record.paginated {
             self.user_turns.insert(key(owner, &[&coords.turn_id]));
         }
-        Ok(())
+    }
+
+    /// Whether the messages of the record's item are not one text. Then none
+    /// stands in for another, and each is evaluated.
+    fn disagree(&self, owner: &Key, record: &CodexNativeRecord) -> bool {
+        let completed = record
+            .completed
+            .as_ref()
+            .filter(|_| record.discriminator.as_deref() == Some("assistant_message"))
+            .map(|ids| key(owner, &[&ids.turn_id, &ids.item_id]));
+        record
+            .mirror_key(owner)
+            .or(completed)
+            .and_then(|key| self.assistant.get(&key))
+            .is_some_and(MirroredTexts::disagree)
     }
 
     fn mirrors(&self, owner: &Key, record: &CodexNativeRecord) -> bool {
@@ -1423,7 +1851,8 @@ impl CompletedMessages {
             return false;
         }
         if let Some(key) = record.mirror_key(owner) {
-            return self.assistant.contains_key(&key);
+            let item = self.assistant.get(&key);
+            return item.is_some_and(|item| !item.disagree());
         }
         record.may_be_mirrored()
             && record
@@ -1434,14 +1863,11 @@ impl CompletedMessages {
 }
 
 impl MirroredTexts {
-    fn check_mirror(&self) -> Result<(), &'static str> {
-        if self.completed.is_some()
-            && self.raw.is_some()
-            && (self.raw_differ || self.raw != self.completed)
-        {
-            return Err("Codex stable-ID message mirrors disagree");
-        }
-        Ok(())
+    fn disagree(&self) -> bool {
+        self.completed_differ
+            || self.completed.is_some()
+                && self.raw.is_some()
+                && (self.raw_differ || self.raw != self.completed)
     }
 }
 
@@ -1455,63 +1881,6 @@ fn message_texts_digest(record: &CodexNativeRecord) -> Key {
         }
     }
     digest.finalize().into()
-}
-
-/// A completed standalone search that follows its `web.run` call in the
-/// same session repeats that call: the call record is the request and the
-/// call's output record, when there is one, is its result. Such an item has
-/// been checked like any other and is counted but not projected. Codex writes
-/// the model's call before the tool runs, so the call precedes its item. Only
-/// records before the item decide, matched by the call's own `call_id` and the
-/// item's own `id`: appending to the rollout never changes an earlier item's
-/// decision, and an item whose call appears only after it stays projected. A
-/// search made from a code-mode script has no call record (its item id is the
-/// script's own nested call id), and its item stays the only record of the
-/// search.
-///
-/// The same rule decides a completed MCP call's structured content: the
-/// output of a preceding call of the model carries it, so the item does not;
-/// a script's call has no other record, so its item does. Any earlier
-/// function call with the item's id counts, whatever its name or turn: Codex
-/// gives a script's nested call the id `exec-` and a fresh UUID v4
-/// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
-/// call of the model shares.
-fn resolve_completed_duplicates(
-    calls: &mut PrecedingCalls,
-    owner: &Key,
-    record: &mut CodexNativeRecord,
-) {
-    if record.quarantine.is_some() {
-        return;
-    }
-    let preceding = record
-        .completed
-        .as_ref()
-        .and_then(|completed| calls.get(&key(owner, &[&completed.item_id])));
-    if record.envelope == CodexEnvelope::ResponseItem
-        && record.discriminator.as_deref() == Some("function_call")
-        && let Some(call) = record.tool.call_id.as_deref()
-    {
-        let call = calls.entry(key(owner, &[call])).or_default();
-        if record.tool.web_run_call {
-            call.web_run = true;
-        }
-    } else if record.tool.completed_search && preceding.is_some_and(|call| call.web_run) {
-        record.auxiliary = true;
-        record.tool = CodexToolFields::default();
-    } else if preceding.is_some() {
-        record.tool.structured_text = None;
-    }
-}
-
-/// The function calls read so far, by session and call id.
-type PrecedingCalls = BTreeMap<Key, PrecedingCall>;
-
-/// A `function_call` seen earlier in the session under one call id.
-#[derive(Clone, Debug, Default)]
-struct PrecedingCall {
-    /// Whether any call with this id was `web.run`.
-    web_run: bool,
 }
 
 /// Legacy events have no shared IDs. Pair only an adjacent, ordered per-text
@@ -1560,10 +1929,121 @@ pub(crate) fn legacy_message_group(
     Some((raw, if raw == start { event_end } else { raw + 1 }))
 }
 
-fn codex_attestation(value: &Value, semantic: &Value) -> Result<SessionMetadata, AcquisitionError> {
+/// Whether an item that says it is a message has a text of its own.
+fn is_message_text(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("message" | "agent_message" | "user_message" | "AgentMessage" | "UserMessage")
+    ) && ["content", "message", "text"]
+        .iter()
+        .any(|key| item[*key].is_string() || item[*key].is_array())
+}
+
+/// The type of a response item that holds a call, by its other members. One that
+/// Codex writes for an item with such members stays. `objects` says whether
+/// arguments can be one, and not only their text.
+fn call_type(item: &Value, objects: bool) -> Option<&str> {
+    if is_result(item, "type") || !is_type(item.get("type")) && item.get("output").is_some() {
+        return None;
+    }
+    let stated = item["type"].as_str().filter(|kind| {
+        is_known_codex_discriminator(kind)
+            || matches!(
+                *kind,
+                "function_call" | "function_call_output" | "tool_search_call"
+            )
+    });
+    let named = ["name", "call_id"].iter().any(|key| item[*key].is_string());
+    let holds = |key: &str| item[key].is_string() || objects && item[key].is_object();
+    let shape = if named && holds("arguments") {
+        "function_call"
+    } else if named && holds("input") {
+        "custom_tool_call"
+    } else if matches!(
+        item["action"]["command"],
+        Value::Array(_) | Value::String(_)
+    ) {
+        "local_shell_call"
+    } else {
+        return None;
+    };
+    Some(stated.unwrap_or(shape))
+}
+
+/// Restores the types of a record that holds a call.
+fn restore_types(value: &mut Value) -> bool {
+    // Arguments that are an object are those of a response item of no other known
+    // type. Other records can hold some that are no request.
+    let objects = (value["type"] == "response_item"
+        || !is_type(value.get("type"))
+        || value["type"] == "event_msg" && !is_type(value["payload"].get("type")))
+        && is_codex_auxiliary(value) != Ok(true);
+    let Some(payload) = value.get_mut("payload").filter(|value| value.is_object()) else {
+        let kind = call_type(value, objects).map(str::to_owned);
+        return restore_type(value, "type", kind.as_deref(), &[]);
+    };
+    let mut restored = !is_result(payload, "type")
+        && restore_calls(payload.get_mut("content"), "input", "tool_use");
+    let mut none = Value::Null;
+    let item = payload.get_mut("item").unwrap_or(&mut none);
+    let command = matches!(item["command"], Value::Array(_) | Value::String(_));
+    let mcp = item.get("server").is_some()
+        && item.get("tool").is_some()
+        && (item["server"].is_string() || item["tool"].is_string());
+    let shape = command
+        .then_some("CommandExecution")
+        .or(mcp.then_some("McpToolCall"));
+    // A text is kept, and the call beside it is only listed.
+    if is_message_text(item) {
+        restored |= shape.is_some();
+    } else {
+        restored |= restore_type(item, "type", shape, &[]);
+    }
+    // An item that is a message or a marker is no reason to read another record.
+    let is_other = matches!(
+        item["type"].as_str(),
+        Some(
+            "AgentMessage"
+                | "UserMessage"
+                | "Reasoning"
+                | "Plan"
+                | "ContextCompaction"
+                | "EnteredReviewMode"
+                | "ExitedReviewMode"
+        )
+    );
+    let holds_other = item.is_object() && !is_other;
+    let completed = shape.is_some()
+        || payload["type"] == "item_completed"
+        || holds_other && payload["turn_id"].is_string() && !is_type(payload.get("type"));
+    let kind = if completed {
+        restored |= restore_type(payload, "type", Some("item_completed"), UNFINISHED_ITEMS);
+        "event_msg"
+    } else if let Some(kind) = call_type(payload, objects).map(str::to_owned) {
+        restored |= is_message_text(payload);
+        restored |= restore_type(payload, "type", Some(&kind), &[]);
+        "response_item"
+    } else {
+        return restored;
+    };
+    let others: &[&str] = match kind {
+        "response_item" => &["event_msg"],
+        _ => &[],
+    };
+    restore_type(value, "type", Some(kind), others) | restored
+}
+
+/// Events of an item before its last state, which are no record of a call.
+const UNFINISHED_ITEMS: &[&str] = &["item_started", "item_updated"];
+
+fn codex_attestation(
+    value: &Value,
+    semantic: &Value,
+    containment: &mut Containment,
+) -> Result<SessionMetadata, AcquisitionError> {
     let mut metadata = SessionMetadata::default();
     for envelope in codex_envelopes(value, semantic) {
-        metadata.merge(&SessionMetadata::from_fields(
+        metadata.merge(&containment.metadata(
             envelope,
             &["agent", "agent_nickname"],
             &["model"],
@@ -1652,6 +2132,11 @@ impl CodexNativeRecord {
         Some(key(owner, &ids))
     }
 
+    fn has_unreadable_text(&self) -> bool {
+        let mut blocks = self.blocks.iter().flatten();
+        blocks.any(|part| matches!(part, CodexContentBlock::Text { text: None }))
+    }
+
     fn has_only_message_text(&self) -> bool {
         self.discriminator.as_deref() == Some("message")
             && self.blocks.as_ref().is_some_and(|blocks| {
@@ -1673,6 +2158,9 @@ impl CodexNativeRecord {
         }
         if self.session_metadata {
             return RecordKind::SessionMeta;
+        }
+        if self.tool.requested_by_item && !self.tool.counted_with_call {
+            return RecordKind::ToolCall;
         }
         codex_accounting_kind(
             self.discriminator.as_deref(),
@@ -1730,7 +2218,13 @@ fn codex_accounting_kind(
             .any(|block| matches!(block, CodexContentBlock::ToolUse { .. }))
     }) || matches!(
         discriminator,
-        Some("tool_call" | "function_call" | "custom_tool_call" | "web_search_call")
+        Some(
+            "tool_call"
+                | "function_call"
+                | "custom_tool_call"
+                | "web_search_call"
+                | "local_shell_call"
+        )
     ) {
         return RecordKind::ToolCall;
     }
@@ -1806,6 +2300,7 @@ pub(crate) fn is_known_codex_discriminator(kind: &str) -> bool {
             | "message"
             | "tool_call"
             | "web_search_call"
+            | "local_shell_call"
             | "tool_result"
             | "custom_tool_call"
             | "custom_tool_call_output"
@@ -2001,14 +2496,8 @@ fn codex_content_block(value: &Value) -> CodexContentBlock {
                 .map(ToOwned::to_owned),
         },
         Some("tool_use") => CodexContentBlock::ToolUse {
-            id: object
-                .get("id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
-            name: object
-                .get("name")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
+            id: stated_text(object.get("id")),
+            name: stated_text(object.get("name")),
             input: object.get("input").cloned(),
             input_present: object.contains_key("input"),
         },
@@ -2019,11 +2508,7 @@ fn codex_content_block(value: &Value) -> CodexContentBlock {
                 .or_else(|| object.get("result"))
                 .cloned();
             CodexContentBlock::ToolResult {
-                call_id: object
-                    .get("tool_use_id")
-                    .or_else(|| object.get("call_id"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
+                call_id: stated_text(object.get("tool_use_id").or_else(|| object.get("call_id"))),
                 result_present: result.is_some(),
                 result,
                 is_error: object.get("is_error").and_then(Value::as_bool),
@@ -2059,10 +2544,27 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
     } else {
         value.get("error").cloned()
     };
+    // A record of an older shape holds its command itself. A long one is read as
+    // the argument it is in every later shape, which has room for it.
+    let command = value.get("command").and_then(Value::as_str);
+    let (arguments, command) = match command {
+        Some(text) if text.len() > LOCAL_MAX_STRING_BYTES => {
+            let mut members = match arguments {
+                None => serde_json::Map::new(),
+                Some(Value::Object(members)) if !members.contains_key("command") => members.clone(),
+                Some(arguments) => {
+                    serde_json::Map::from_iter([("arguments".to_owned(), arguments.clone())])
+                }
+            };
+            members.insert("command".to_owned(), Value::String(text.to_owned()));
+            (Some(Value::Object(members)), None)
+        }
+        _ => (arguments.cloned(), command.map(ToOwned::to_owned)),
+    };
     CodexToolFields {
-        name: nested_string_field(value, "tool_name")
-            .or_else(|| nested_string_field(value, "tool"))
-            .or_else(|| nested_string_field(value, "name")),
+        name: first_stated_text(
+            ["tool_name", "tool", "name"].map(|key| stated_text(field_value(value, key))),
+        ),
         namespace: value
             .get("namespace")
             .and_then(Value::as_str)
@@ -2070,12 +2572,8 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
         web_run_call: value.get("namespace").and_then(Value::as_str) == Some("web")
             && value.get("name").and_then(Value::as_str) == Some("run")
             && value.get("call_id").is_some_and(Value::is_string),
-        arguments: arguments.cloned(),
-        call_id: value
-            .get("call_id")
-            .or_else(|| value.get("tool_use_id"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        arguments,
+        call_id: stated_text(value.get("call_id").or_else(|| value.get("tool_use_id"))),
         result_present: result.is_some(),
         result,
         status: state
@@ -2086,10 +2584,7 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
         error,
         is_error: value.get("is_error").and_then(Value::as_bool),
         is_error_present: value.get("is_error").is_some(),
-        command: value
-            .get("command")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        command,
         ..CodexToolFields::default()
     }
 }

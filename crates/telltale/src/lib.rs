@@ -133,8 +133,9 @@ pub use session_records::{
     DEFAULT_SESSION_RECORD_MAX_TOTAL_BYTES, MAX_SESSION_RECORD_BYTES,
     MAX_SESSION_RECORD_MAX_RECORDS, MAX_SESSION_RECORD_MAX_TOTAL_BYTES,
     MAX_SESSION_RECORD_SOURCE_BYTES, MIN_SESSION_RECORD_BYTES, SESSION_RECORD_CURSOR_CHANGED,
-    SessionRecord, SessionRecordContent, SessionRecordKind, SessionRecordOptions,
-    SessionRecordPage, SessionRecordReadError, SessionRecordText, read_session_records,
+    SessionRecord, SessionRecordContent, SessionRecordInjection, SessionRecordKind,
+    SessionRecordOptions, SessionRecordPage, SessionRecordReadError, SessionRecordText,
+    read_session_records,
 };
 
 #[cfg(feature = "hooks-record-feed")]
@@ -581,7 +582,7 @@ impl std::fmt::Display for ResumeTokenError {
 impl std::error::Error for ResumeTokenError {}
 
 /// The selected stream's high-water, never earlier than a token of the same
-/// stream. A token for another stream does not bound the new one; when the
+/// stream or of one it supersedes. Another token does not bound it; when the
 /// selected stream reported nothing yet, the resumed token is returned unchanged.
 fn resume_token(
     source: &Source,
@@ -599,7 +600,9 @@ fn resume_token(
     // Only the checkpoint is clamped. A cut's raw continuation remains in its
     // position, including when it falls inside unfinished overlap below it.
     let prior = resumed_from
-        .filter(|resumed| resumed.stream == stream)
+        .filter(|resumed| {
+            resumed.stream == stream || descriptor.superseded_by(stream).contains(&resumed.stream)
+        })
         .map(|resumed| resumed.checkpoint);
     match high_water.max(prior) {
         Some(checkpoint) => Some(ResumeToken::new(
@@ -742,9 +745,10 @@ impl SourceScan {
     }
 
     /// Native units this successful scan excluded because their own values
-    /// exceed a size bound, or did not evaluate completely because the source
-    /// ran out of evaluation work, by coordinates only. Every other unit was
-    /// evaluated; progress covers these units, so rescanning will not retry
+    /// exceed a size bound or are invalid, or did not evaluate completely because
+    /// the source ran out of evaluation work, by coordinates only. A unit with an
+    /// `unusable_…` code was evaluated without the value the code names (see
+    /// [`QuarantinedUnit::code`]). Every other unit was evaluated; progress covers these units, so rescanning will not retry
     /// them. Empty for failed sources.
     pub fn quarantined(&self) -> &[QuarantinedUnit] {
         &self.quarantined

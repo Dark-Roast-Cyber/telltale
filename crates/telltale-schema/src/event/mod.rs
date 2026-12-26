@@ -43,7 +43,8 @@ pub use identifier::{
     parse_canonical_opaque_identifier, terminal_historical_identifier,
     terminal_historical_product_metadata, terminal_historical_rule_identifier,
     terminal_historical_session_id, terminal_historical_tool_label, terminal_identifier,
-    terminal_product_metadata, terminal_rule_identifier, terminal_session_id, terminal_tool_label,
+    terminal_listed_id, terminal_product_metadata, terminal_rule_identifier, terminal_session_id,
+    terminal_tool_label,
 };
 pub(crate) use identifier::{is_native_rule_identifier, is_terminal_rule_identifier};
 use identifier::{
@@ -61,7 +62,9 @@ pub use redaction::{
     redact_multiline_bounded, redact_multiline_full, redact_sensitive_text,
 };
 pub(crate) use redaction::{
-    contains_credential_material, contains_high_confidence_credential_marker,
+    MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS, contains_credential_material,
+    contains_high_confidence_credential_marker, floor_char_boundary, named_value_ranges,
+    private_key_ranges,
 };
 pub use time::{format_timestamp, parse_event_timestamp};
 

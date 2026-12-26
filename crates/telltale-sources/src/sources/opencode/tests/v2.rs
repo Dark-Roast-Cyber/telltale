@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::native::{SqliteAdmission, on_next_incremental_page};
-use super::super::session_message::extract_incremental_messages;
+use super::super::session_message::{self, IncrementalSelection, OpenCodeSessionMessageRecord};
 use crate::acquisition::{
     AccountingCoverage, AcquisitionBatch, AcquisitionError, AcquisitionOptions,
     AcquisitionProgress, AttestedValue, BoundedReadError, OpenCodeSqliteReadOptions,
     acquire_opencode_sqlite,
 };
+use crate::source_read::SourceReadError;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::observation::{
     BoundDimension, CanonicalObservationV2, CapabilityAvailability, CapabilityId, FactProvenance,
@@ -151,6 +152,26 @@ impl Store {
     }
 }
 
+/// One incremental read of a store without parts.
+fn extract_incremental_messages(
+    conn: &Connection,
+    min_time_updated: i64,
+    limit: i64,
+    page_size: i64,
+    admission: &mut SqliteAdmission,
+    read_bytes: usize,
+) -> Result<(Vec<OpenCodeSessionMessageRecord>, bool, Option<i64>), SourceReadError> {
+    let selection = IncrementalSelection {
+        late: None,
+        min_time_updated,
+        parts_only_below: None,
+        limit,
+        page_size,
+        read_bytes,
+    };
+    session_message::extract_incremental_messages(conn, &selection, admission, &mut Vec::new())
+}
+
 fn source(path: std::path::PathBuf) -> Source {
     Source {
         client: ClientId::OpenCode,
@@ -278,9 +299,12 @@ impl Store {
 }
 
 mod adaptive_windows;
+mod damaged_rows;
 mod incremental_reads;
+mod interleaving;
 mod message_mapping;
 mod quarantine;
+mod session_parts;
 mod shell_execution;
 mod source_rejection;
 mod text_budgets;

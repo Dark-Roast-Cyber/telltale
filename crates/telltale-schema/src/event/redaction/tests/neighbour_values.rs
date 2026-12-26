@@ -640,3 +640,37 @@ fn starts_without_an_end_cost_no_more_than_their_length() {
         assert!(time(128_000).as_secs() < 20, "{piece}");
     }
 }
+
+/// A text can end within a list, or be cut off there: its last string then has no end,
+/// and is a value like those before it.
+#[test]
+fn the_last_string_of_a_list_is_covered_without_its_end() {
+    for text in [
+        "\"password\": [\"Synth01val-9x7Kq2\", \"Synth02val-9x7Kq2",
+        "\"password\": [\n\"Synth02val-9x7Kq2 more",
+        "{\"api_key\": ['Synth01val-9x7Kq2',\n  'Synth02val-9x7Kq2 more words",
+    ] {
+        let shown = redact_multiline_full(text).0;
+        assert!(!shown.contains("Synth"), "{shown}");
+        let other = text.replace("password", "note").replace("api_key", "note");
+        assert!(
+            redact_multiline_full(&other)
+                .0
+                .contains("Synth02val-9x7Kq2")
+        );
+    }
+    for width in 0..40 {
+        let strings = (0..60).map(|index| {
+            let width = 60 + (width * 7 + index * 13) % 180;
+            format!(
+                "\"Synth{index:02}val-9x7Kq2{} more words\",\n",
+                ".".repeat(width)
+            )
+        });
+        let list = strings.collect::<String>();
+        let text = format!("{{\"token\":[\n{list}{}", "y".repeat(9_000));
+        let (shown, cut) = redact_multiline_full(&text);
+        assert!(cut && shown.len() > 1_000);
+        assert!(!shown.contains("Synth"), "{width}");
+    }
+}

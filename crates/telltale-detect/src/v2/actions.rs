@@ -611,7 +611,8 @@ impl SessionRecordLink {
         self.ordinal
     }
     /// The record's key, or `None` when the scan's bound on the text it
-    /// redacts for keys did not hold this call. Equal-looking calls share a
+    /// redacts for keys did not hold this call, or the scan read less of the
+    /// call than the reader does. Equal-looking calls share a
     /// key; the ordinal tells them apart. Without one, nothing shows whether
     /// the store was rewritten since the scan.
     pub fn record_key(&self) -> Option<&str> {
@@ -1378,7 +1379,7 @@ fn read_arguments(
 ) -> Result<ArgumentReading, ProcessingError> {
     let operation = tool.operation().filter(|_| declared);
     let mut reading = ArgumentReading::declared(operation);
-    match tool.arguments() {
+    match tool.arguments_or_operands() {
         Some(JsonValue::Object(input)) => reading.read(input),
         Some(JsonValue::String(text)) => {
             // Some native envelopes carry an encoded object as a string.
@@ -1453,8 +1454,12 @@ fn read_view(
                 return Ok(out);
             }
             if observation.stage() == ObservationStage::ToolResultReturned {
-                if let Some(text) = tool.result().and_then(string).or(tool.searchable_result()) {
-                    out.put("tool_result", text.to_owned());
+                let text = tool.result().and_then(string).or(tool.searchable_result());
+                let text = text.map(Cow::Borrowed);
+                if let Some(text) =
+                    text.or_else(|| super::selector::result_text(tool.result_or_text()?))
+                {
+                    out.put("tool_result", text.into_owned());
                 }
                 return Ok(out);
             }

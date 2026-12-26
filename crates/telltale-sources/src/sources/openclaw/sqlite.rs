@@ -29,12 +29,15 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
+use telltale_schema::observation::CorrelationId;
 use telltale_schema::source::Source;
 
-use crate::acquisition::QuarantinedUnit;
+use crate::acquisition::containment::own_session_marker;
+use crate::acquisition::transcript::InjectedText;
+use crate::acquisition::{QuarantinedUnit, RetainedBound, stated_session};
 use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
@@ -84,6 +87,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// Entry bytes read (`event_json` text or decoded `event_zstd` frames),
     /// which scale the source's bounds.
     pub(crate) bytes: usize,
+    /// At most the retained bytes of what `records` are projected to.
+    pub(crate) retained_bound: usize,
     /// Rows that were not read, by coordinates.
     pub(crate) quarantined: Vec<QuarantinedUnit>,
     /// When asked for, each row's stored `seq`, by the store-wide sequence
@@ -97,6 +102,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// When each row was created, in milliseconds since 1970, by the store-wide
     /// sequence number its entry has here. `None` where the store does not say.
     pub(crate) created_at: Vec<Option<i64>>,
+    /// The position of each row in its session, by the same number.
+    pub(crate) session_positions: Vec<u64>,
 }
 
 struct Row {
@@ -131,13 +138,18 @@ pub(crate) fn extract_openclaw_sqlite_records(
     let mut read = OpenClawSqliteRead {
         records: Vec::new(),
         bytes: 0,
+        retained_bound: 0,
         quarantined: Vec::new(),
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
         unfound_sessions,
         created_at: rows.0.iter().map(|row| row.created_at).collect(),
+        session_positions: Vec::with_capacity(rows.0.len()),
     };
+    let mut retained = RetainedBound::default();
     let mut sequence = 0u64;
     let mut index = 0;
+    // Two stored IDs can be reported as one session, which then holds the rows of both.
+    let mut lengths = HashMap::<String, u64>::new();
     while index < rows.0.len() {
         let session_id = rows.0[index].session_id.clone();
         let end = rows.0[index..]
@@ -153,22 +165,33 @@ pub(crate) fn extract_openclaw_sqlite_records(
                 && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
             stored_seqs.extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
         }
+        let reported = stated_session(&Value::String(session_id.clone()));
+        let reported = reported.map(|(id, _)| id).unwrap_or_default();
+        let reported = CorrelationId::source_reported(&reported)
+            .map_or_else(|_| reported.clone(), |id| id.value().to_owned());
+        let length = lengths.entry(reported).or_default();
+        let before = *length;
+        *length += session.len() as u64;
+        read.session_positions.extend(before..*length);
         let mut values = Vec::new();
         let mut first = sequence;
         for row in session {
             match (&row.event, row.code) {
-                (Some(event), None) => values.push(event.clone()),
+                (Some(event), None) => {
+                    retained.add(event, 0);
+                    values.push(event.clone());
+                }
                 (_, Some(code)) => {
                     // A gap ends one run of entries: the entries around it keep
                     // their own store-wide sequence numbers.
                     read.records.extend(pi_native_records(
-                        source,
                         std::mem::take(&mut values),
                         Some(&session_id),
                         first,
-                    )?);
+                    ));
                     read.quarantined.push(QuarantinedUnit {
-                        session_id: Some(session_id.clone()),
+                        session_id: stated_session(&Value::String(session_id.clone()))
+                            .map(|(id, _)| id),
                         native_id: String::new(),
                         source_sequence: sequence,
                         code,
@@ -181,11 +204,39 @@ pub(crate) fn extract_openclaw_sqlite_records(
             sequence += 1;
         }
         read.records
-            .extend(pi_native_records(source, values, Some(&session_id), first)?);
+            .extend(pi_native_records(values, Some(&session_id), first));
         index = end;
     }
+    for record in &mut read.records {
+        let row = usize::try_from(record.source_sequence).ok();
+        let position = row.and_then(|row| read.session_positions.get(row));
+        record.session_position = position.copied().unwrap_or(record.source_sequence);
+    }
+    mark_repeated_ids(&mut read.records, &read.created_at);
     read.bytes = rows.1;
+    read.retained_bound = retained.bytes();
     Ok(read)
+}
+
+/// Marks every entry whose ID one that was created before it has. A copy can be
+/// in a session that comes first, and must not take the ID from its original.
+fn mark_repeated_ids(records: &mut [PiNativeRecord], created_at: &[Option<i64>]) {
+    let created = |record: &PiNativeRecord| {
+        let row = usize::try_from(record.source_sequence).ok();
+        let created = row.and_then(|row| created_at.get(row).copied().flatten());
+        (created.unwrap_or(i64::MAX), record.source_sequence)
+    };
+    let mut first = HashMap::new();
+    for record in records.iter() {
+        if let Some(id) = &record.native_id {
+            let first = first.entry(id.clone()).or_insert_with(|| created(record));
+            *first = created(record).min(*first);
+        }
+    }
+    for record in records {
+        let first = record.native_id.as_ref().and_then(|id| first.get(id));
+        record.repeats_id = first.is_some_and(|first| *first != created(record));
+    }
 }
 
 /// Whether the store also says when a row was created.
@@ -235,9 +286,15 @@ fn read_rows(
     let mut bytes = 0usize;
     // Decode work of every frame, read or quarantined, within the source bound.
     let mut decode_work = 0usize;
+    let mut names_session = false;
     while let Some(row) = query.next()? {
-        let session_id: String = row.get(0)?;
-        let text: Option<String> = row.get(1)?;
+        let session_id = match row.get_ref(0)? {
+            ValueRef::Text(id) => std::str::from_utf8(id).ok(),
+            _ => None,
+        };
+        let session_id = session_id.filter(|id| !id.trim().is_empty());
+        let session_id = session_id.map(str::to_owned);
+        let text = stored_json(row.get_ref(1)?);
         let has_json: bool = row.get(2)?;
         let frame: Option<Vec<u8>> = row.get(3)?;
         let has_zstd: bool = row.get(4)?;
@@ -252,42 +309,70 @@ fn read_rows(
         let (event, code) = match (text, has_json, frame, has_zstd) {
             (Some(text), true, _, _) => {
                 admit(&mut bytes, text.len())?;
-                (Some(serde_json::from_str::<Value>(&text)?), None)
+                (Some(entry(&text)), None)
             }
             (None, true, _, _) | (_, false, None, true) => (None, Some(OVERSIZED)),
             (_, false, Some(frame), _) => {
                 let (decoded, work) = decode_event(&frame);
                 admit(&mut decode_work, work)?;
                 match decoded {
-                    Ok(entry) => {
-                        admit(&mut bytes, entry.len())?;
-                        (Some(serde_json::from_slice::<Value>(&entry)?), None)
+                    Ok(decoded) => {
+                        admit(&mut bytes, decoded.len())?;
+                        (Some(entry(&decoded)), None)
                     }
                     Err(code) => (None, Some(code)),
                 }
             }
-            (_, false, None, false) => {
-                return Err(SourceReadError::SchemaDrift {
-                    client: source.client,
-                    source_id: source.source_id.clone(),
-                    detail: "transcript event row has neither event_json nor event_zstd",
-                });
-            }
+            (_, false, None, false) => (Some(Value::Null), None),
         };
         let units = telltale_schema::observation::SourceScale::for_source_bytes(bytes)
             .apply(PRODUCTION_NATIVE_UNITS);
         if rows.len() >= units {
             return Err(limit_error());
         }
+        names_session |= session_id.is_some();
         rows.push(Row {
-            session_id,
+            // The row is joined to no other, whatever is stored beside it.
+            session_id: session_id
+                .unwrap_or_else(|| own_session_marker(event.as_ref().unwrap_or(&Value::Null))),
             created_at,
             seq,
             event,
             code,
         });
     }
+    if !rows.is_empty() && !names_session {
+        return Err(SourceReadError::SchemaDrift {
+            client: source.client,
+            source_id: source.source_id.clone(),
+            detail: "no transcript event row names its session",
+        });
+    }
+    // Then the entries are of another form, not some of them damaged.
+    let mut entries = rows.iter().filter_map(|row| row.event.as_ref()).peekable();
+    if entries.peek().is_some() && entries.all(Value::is_null) {
+        return Err(SourceReadError::SchemaDrift {
+            client: source.client,
+            source_id: source.source_id.clone(),
+            detail: "no transcript event row holds a readable entry",
+        });
+    }
     Ok((rows, bytes))
+}
+
+/// What `event_json` holds. A value of another type, or text that is no text, is
+/// read as it is: it costs its own row and not the store.
+fn stored_json(value: ValueRef<'_>) -> Option<Vec<u8>> {
+    match value {
+        ValueRef::Null => None,
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+        ValueRef::Integer(_) | ValueRef::Real(_) => Some(Vec::new()),
+    }
+}
+
+/// The entry a row holds, null for one that is no JSON, which is no entry.
+fn entry(text: &[u8]) -> Value {
+    serde_json::from_slice(text).unwrap_or_default()
 }
 
 /// Adds bytes to a whole-store read total within the source bound.
@@ -351,7 +436,6 @@ pub(crate) fn read_session_transcript(
     check_columns(&snapshot)?;
     let transcript = session_window(
         &snapshot,
-        source,
         session,
         from_seq,
         limit,
@@ -372,7 +456,6 @@ const SESSION_SCAN: &str = "SELECT CASE WHEN octet_length(session_id) > ?1 THEN 
 
 fn session_window(
     snapshot: &Connection,
-    source: &Source,
     session: &str,
     from_seq: u64,
     limit: usize,
@@ -440,7 +523,7 @@ fn session_window(
         // Not reached: a negative `seq` makes the session `Unordered` above.
         let seq = u64::try_from(seq).map_err(|_| std::io::Error::from(ErrorKind::InvalidData))?;
         let length: Option<i64> = row.get(1)?;
-        let text: Option<String> = row.get(2)?;
+        let text = stored_json(row.get_ref(2)?);
         let frame: Option<Vec<u8>> = row.get(3)?;
         let compressed: bool = row.get(4)?;
         let cap = if window.rows.is_empty() {
@@ -458,7 +541,7 @@ fn session_window(
                 window.more = true;
                 break;
             }
-            (Some(_), Some(text), _) => Ok(text.into_bytes()),
+            (Some(_), Some(text), _) => Ok(text),
             // Not reached: a length within the budget is within `load`.
             (Some(_), None, _) => return Err(std::io::Error::from(ErrorKind::InvalidData).into()),
             (None, _, Some(frame)) => {
@@ -473,20 +556,17 @@ fn session_window(
                 }
             }
             (None, _, None) if compressed => Err(OVERSIZED),
-            (None, _, None) => {
-                return Err(SourceReadError::SchemaDrift {
-                    client: source.client,
-                    source_id: source.source_id.clone(),
-                    detail: "transcript event row has neither event_json nor event_zstd",
-                });
-            }
+            (None, _, None) => Ok(Vec::new()),
         };
         let entry = match loaded {
-            Ok(entry) => {
-                window.bytes += entry.len();
-                let value = serde_json::from_slice::<Value>(&entry)?;
-                let mut records = pi_native_records(source, vec![value], Some(&stored), seq)?;
-                Ok(records.pop().expect("one entry maps to one record"))
+            Ok(text) => {
+                window.bytes += text.len();
+                let value = entry(&text);
+                let injected = injected(&value);
+                let mut records = pi_native_records(vec![value], Some(&stored), seq);
+                let mut record = records.pop().expect("one entry maps to one record");
+                record.injected = injected;
+                Ok(record)
             }
             Err(code) => Err(code),
         };
@@ -499,6 +579,16 @@ fn session_window(
         }
     }
     Ok(SessionTranscript::Rows(window))
+}
+
+/// A user message OpenClaw marked as another session's or its own
+/// (`InputProvenance`, src/sessions/input-provenance.ts at b8952d47).
+fn injected(entry: &Value) -> Option<InjectedText> {
+    let message = entry.get("message")?;
+    let kind = message.get("provenance")?.get("kind")?.as_str()?;
+    (message.get("role").and_then(Value::as_str) == Some("user")
+        && matches!(kind, "inter_session" | "internal_system"))
+    .then_some(InjectedText::Marked)
 }
 
 /// A synthetic agent store with the pinned `transcript_events` columns and

@@ -340,8 +340,32 @@ fn detailed_scanning_is_source_selected_session_scoped_and_source_atomic() {
         &[call("valid-prefix", "cat .env")],
     );
     let mut bytes = std::fs::read_to_string(&malformed.path).unwrap();
+    // A line that cannot be read costs only itself, and is reported.
     bytes.push_str("{malformed synthetic json\n");
-    std::fs::write(&malformed.path, bytes).unwrap();
+    std::fs::write(&malformed.path, &bytes).unwrap();
+    let scans = pipeline
+        .scan_sources_detailed(std::slice::from_ref(&malformed), &options())
+        .unwrap();
+    assert!(scans[0].failure().is_none());
+    assert_eq!(scans[0].coverage(), Some(SourceCoverage::Partial));
+    assert_eq!(scans[0].quarantined().len(), 1);
+    assert_eq!(scans[0].action_findings.len(), 1);
+    // One that names two sessions is evaluated under neither, and reported.
+    let two = "{\"type\":\"user\",\"sessionId\":\"malformed\",\"message\":{\"sessionId\":\"other\",\"content\":\"x\"}}\n";
+    bytes.push_str(two);
+    std::fs::write(&malformed.path, &bytes).unwrap();
+    let scans = pipeline
+        .scan_sources_detailed(std::slice::from_ref(&malformed), &options())
+        .unwrap();
+    assert!(scans[0].failure().is_none());
+    let codes = scans[0].quarantined().iter().map(|unit| unit.code);
+    assert_eq!(
+        codes.collect::<Vec<_>>(),
+        ["unreadable_record", "conflicting_session_ids"]
+    );
+    assert_eq!(scans[0].action_findings.len(), 1);
+    // A source without any other record fails whole.
+    std::fs::write(&malformed.path, two).unwrap();
     let scans = pipeline
         .scan_sources_detailed(&[malformed], &options())
         .unwrap();

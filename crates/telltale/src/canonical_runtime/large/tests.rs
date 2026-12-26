@@ -31,7 +31,11 @@ struct Fixture {
     source: Source,
 }
 
-fn fixture((client, source_id): (ClientId, &str), text: &str) -> Fixture {
+mod damaged;
+#[cfg(debug_assertions)]
+mod stopped;
+
+fn fixture((client, source_id): (ClientId, &str), text: &(impl AsRef<[u8]> + ?Sized)) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().canonicalize().unwrap().join("s.jsonl");
     std::fs::write(&path, text).unwrap();
@@ -150,7 +154,8 @@ fn report(result: &Result<SourceResult, SourceFailure>) -> Vec<String> {
         format!("{} {digests:?} {} {shown:?}", m.limited, m.shows_all)
     }));
     lines.push(format!(
-        "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        result.skipped_contributions,
         result.completion,
         result.visibility_limits,
         result.accounting,
@@ -186,12 +191,13 @@ fn same_reports(
 
 #[test]
 fn every_recorded_format_reads_the_same() {
-    let cases =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/upstream_formats/cases");
-    if !cases.is_dir() {
-        // Repository fixtures are absent from the published crate.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // The published crate holds no format cases. In the repository a missing one
+    // fails the test.
+    if !root.join("crates/telltale/Cargo.toml").is_file() {
         return;
     }
+    let cases = root.join("tests/upstream_formats/cases");
     let mut read = 0;
     for (client, source_id) in IDENTITIES {
         for case in std::fs::read_dir(cases.join(client.as_str())).unwrap() {
@@ -313,7 +319,7 @@ fn a_large_source_with_an_unreadable_line_is_partial() {
     for identity in IDENTITIES {
         let text = transcript(identity.0, 40, 1);
         let fixture = fixture(identity, &(text + "{\"type\":\n"));
-        assert!(scan(&fixture.source, false, false, None).is_err());
+        assert_same(&fixture.source, false, &format!("{identity:?}"));
         let result = scan(&fixture.source, true, false, None).unwrap();
         assert!(!result.action_findings.is_empty(), "{identity:?}");
         let codes = result.quarantined.iter().map(|unit| unit.code);
@@ -490,8 +496,11 @@ fn a_large_source_evaluates_the_sessions_written_last() {
         );
         assert!(large.events.len() > 1_000);
         let left_out = &large.sessions_left_out;
-        let without_id = usize::from(identity.0 != ClientId::Claude);
-        assert_eq!((left_out.count(), left_out.without_id), (40, without_id));
+        // A record that states no session has one of its own beside the others.
+        assert_eq!((left_out.count(), left_out.without_id), (40, 0));
+        let own = left_out.ids.iter();
+        let own = own.filter(|id| telltale_sources::acquisition::is_unusable_session(id));
+        assert_eq!(own.count(), usize::from(identity.0 != ClientId::Claude));
         assert!(!left_out.ids.contains("s3") && !left_out.ids.contains("caf\u{e9}8"));
         assert!(left_out.ids.contains("s1"));
         assert_eq!(large.quarantined.len(), 40);

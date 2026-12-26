@@ -34,7 +34,8 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("multiedit", FileWrite)
         .written(&["filePath", "path"])
         .authored(&["newString"])
-        .replaced(&["oldString"]),
+        .replaced(&["oldString"])
+        .session_text(&["oldString", "newString"]),
     ToolSpec::new("patch", FileWrite)
         .patch(&["patchText"])
         .text(&["patchText"]),
@@ -61,4 +62,33 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("opencode_worktree_list", Other),
     ToolSpec::new("opencode_worktree_remove", Other),
     ToolSpec::new("opencode_models", Other),
+    ToolSpec::new("opencode_list_mcp_events", Other),
+    ToolSpec::new("opencode_session_create", Other),
+    ToolSpec::new("opencode_session_prompt", Other),
+    ToolSpec::new("opencode_session_interrupt", Other),
+    ToolSpec::new("opencode_session_search", Other),
+    ToolSpec::new("opencode_session_read", Other),
+    ToolSpec::new("opencode_artifact_create", Other),
+    ToolSpec::new("opencode_artifact_read", Other),
+    ToolSpec::new("opencode_artifact_update", Other),
+    ToolSpec::new("opencode_artifact_delete", Other),
+    ToolSpec::new("automation_create", Other),
+    ToolSpec::new("automation_update", Other),
+    ToolSpec::new("automation_list", Other),
+    ToolSpec::new("automation_pause", Other),
+    ToolSpec::new("automation_resume", Other),
+    ToolSpec::new("automation_delete", Other),
+    ToolSpec::new("machine_list", Other),
+    ToolSpec::new("machine_copy", Other),
+    ToolSpec::new("machine_move", Other),
+    ToolSpec::new("machine_forward", Other),
+    ToolSpec::new("machine_unforward", Other),
+    ToolSpec::new("cd", Other),
+    ToolSpec::new("cancel", Other),
+    ToolSpec::new("wait", Other),
+    ToolSpec::new("classify", Other),
+    ToolSpec::new("request_secret", Other),
+    ToolSpec::new("generate_image", Other),
+    ToolSpec::new("generate_video", Other),
+    ToolSpec::new("structured_output", Other),
 ];

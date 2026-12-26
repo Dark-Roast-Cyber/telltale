@@ -41,7 +41,7 @@ pub(super) enum CursorCommand {
         /// Exact opaque source instance from cursor list; paths are not accepted.
         #[arg(long)]
         source_instance_id: String,
-        /// Exact stored schema: part or session_message. Other schema progress is preserved.
+        /// Exact stored schema: part, session_message or session_part. Other schema progress is preserved.
         #[arg(long)]
         table: String,
         /// Cursor digest from a fresh cursor list. Changed progress is never discarded implicitly.

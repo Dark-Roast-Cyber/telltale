@@ -89,6 +89,44 @@ correlations:
     );
 }
 
+/// A session id may hold spaces or be longer than a detector key.
+#[test]
+fn a_correlation_names_the_session_of_its_calls_whatever_its_id_holds() {
+    let rules = load_default_process_chain_rules().unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for session in ["opaque-session", "a b", &"x".repeat(200)] {
+        let hostname = timed_command(
+            "cmd.exe /c hostname",
+            "named-host",
+            Some(session),
+            Some("2026-09-17T10:00:00Z"),
+        );
+        let account = timed_command(
+            "cmd.exe /c whoami",
+            "named-account",
+            Some(session),
+            Some("2026-09-17T10:01:00Z"),
+        );
+        let evaluation = evaluate_tool_process_chain_session(
+            &rules,
+            &[&hostname, &account],
+            &ProcessChainContext::default(),
+            &ProcessChainSessionConfig::default(),
+        )
+        .unwrap();
+        let correlation = evaluation
+            .results()
+            .iter()
+            .find(|result| result.detector().id().starts_with("procchain.correlation."))
+            .unwrap();
+        // One that is no opaque ID is named by its digest.
+        let named = correlation.session_id().unwrap();
+        assert_eq!(named == session, session == "opaque-session");
+        names.insert(named.to_owned());
+    }
+    assert_eq!(names.len(), 3);
+}
+
 #[test]
 fn occurred_at_orders_candidates_without_observed_at_fallback() {
     let rules = load_default_process_chain_rules().unwrap();

@@ -109,7 +109,8 @@ fn production_jsonl_cli_limit_failure_retains_baseline_and_recovers() {
     let mut file = fs::File::create(&source).unwrap();
     file.write_all(first.as_bytes()).unwrap();
     file.write_all(second.as_bytes()).unwrap();
-    file.write_all(&vec![b' '; 8 * 1024 * 1024 + 1]).unwrap();
+    // More records than are read of a source.
+    file.write_all(&b"{}\n".repeat(100_000)).unwrap();
     let failed = scan();
     assert_eq!(failed["source_processing"]["parse_error_source_count"], 1);
     assert_eq!(failed["source_processing"]["parsed_record_count"], 0);

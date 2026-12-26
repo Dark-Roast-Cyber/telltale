@@ -116,24 +116,25 @@ fn oversized_rows_are_quarantined_without_blinding_the_source() {
     assert_eq!(counts.contributions.tool_calls.get("shell"), Some(&1));
     assert!(counts.contributions.network_hosts.is_empty());
 
-    // Integrity failures are not size failures.
+    // A message of another shape is damage, and hides nothing either.
     store.message(
         "msg_bad",
         4,
         T0 + 4,
         json!({"type": "assistant", "content": "not an array"}),
     );
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "invalid_assistant_content"
-    );
+    let damaged = store.acquire_default();
+    assert_eq!(shape(&damaged), shape(&batch));
+    let units = damaged.quarantined.iter();
+    let codes = units.map(|unit| (unit.code, unit.is_damage()));
+    assert_eq!(codes.collect::<Vec<_>>(), [("unreadable_record", true)]);
 }
 
 /// OpenCode stores the tool name a model requested, even one the canonical
-/// body cannot hold. That row is quarantined like an oversized one instead of
-/// failing the source.
+/// body cannot hold. The call is evaluated without it and listed by a code that
+/// is no damage: the store holds what OpenCode writes.
 #[test]
-fn unrepresentable_tool_names_are_quarantined() {
+fn an_unrepresentable_tool_name_is_left_out_of_its_call() {
     let store = Store::v2();
     store.message(
         "msg_odd",
@@ -156,12 +157,46 @@ fn unrepresentable_tool_names_are_quarantined() {
         panic!("{:?}", batch.quarantined)
     };
     assert_eq!(unit.native_id, "msg_odd");
-    assert_eq!(unit.code, "invalid_body");
+    assert_eq!((unit.code, unit.is_damage()), ("invalid_body", false));
     let ids = shape(&batch)
         .into_iter()
         .map(|(id, ..)| id)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(ids, ["msg_after"].map(str::to_owned).into());
+    assert_eq!(ids, ["msg_after", "msg_odd"].map(str::to_owned).into());
+}
+
+/// A tool input or state of a type OpenCode does not write is one call's own
+/// fault and the rest is read. A request that is a text is evaluated as one.
+#[test]
+fn a_tool_input_of_a_wrong_type_is_quarantined() {
+    for input in [json!("text"), json!(5), json!([1]), Value::Null] {
+        let store = Store::v2();
+        let created = json!({"created": T0});
+        let mut state = json!({"status": "running", "input": input});
+        let entry = tool_entry("call_bad", None, state.clone(), created.clone());
+        store.message("msg_bad", 1, T0 + 1, assistant(json!([entry]), T0));
+        store.message("msg_after", 2, T0 + 2, user("after", T0));
+        let batch = store.acquire_default();
+        let [unit] = batch.quarantined.as_slice() else {
+            panic!("{:?}", batch.quarantined)
+        };
+        assert_eq!(unit.native_id, "msg_bad");
+        assert_eq!(unit.code, "invalid_tool_input");
+        let requests = usize::from(state["input"].is_string());
+        assert_eq!(batch.observations.len(), 1 + requests);
+
+        state["status"] = json!(5);
+        let entry = tool_entry("call_bad", None, state, created);
+        store.message("msg_worse", 3, T0 + 3, assistant(json!([entry]), T0));
+        let batch = store.acquire_default();
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        assert_eq!(
+            codes.collect::<Vec<_>>(),
+            ["invalid_tool_input", "unusable_content"]
+        );
+        assert!(batch.quarantined.iter().all(|unit| unit.is_damage()));
+        assert_eq!(batch.observations.len(), 1 + 2 * requests);
+    }
 }
 
 /// A stored payload over the 8 MiB read cell limit is never loaded. Its row

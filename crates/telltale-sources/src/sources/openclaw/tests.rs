@@ -199,7 +199,9 @@ fn native_record_id_is_used_only_for_message_envelopes() {
         observations[0].source().native_id(),
         Some("message-native-id")
     );
-    assert_eq!(observations[0].session_id(), None);
+    // The message states no session, and the other record does.
+    let session = observations[0].session_id().unwrap().value();
+    assert!(session.starts_with("unusable-session-"));
     assert_eq!(observations[1].source().native_id(), None);
     assert_eq!(
         observations[1].correlation().call_id().unwrap().value(),
@@ -208,7 +210,7 @@ fn native_record_id_is_used_only_for_message_envelopes() {
 }
 
 #[test]
-fn plain_named_archive_with_compressed_bytes_is_a_source_read_failure() {
+fn plain_named_archive_with_compressed_bytes_is_malformed() {
     let temp = tempdir().expect("tempdir");
     let path = temp
         .path()
@@ -224,5 +226,5 @@ fn plain_named_archive_with_compressed_bytes_is_a_source_read_failure() {
     )
     .map(|batch| batch.observations.len())
     .map_err(|error| error.code());
-    assert_eq!(code, Err("source_read"));
+    assert_eq!(code, Err("malformed_source"));
 }

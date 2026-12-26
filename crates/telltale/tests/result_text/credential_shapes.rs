@@ -1,0 +1,460 @@
+//! Every credential shape redaction has a rule for, in a text block beside an
+//! image and in an embedded resource: no record, event or action shows one.
+//! All values are synthetic.
+
+use super::*;
+use telltale_core::{
+    SessionRecordContent, SessionRecordOptions, SessionRecordText, read_session_records,
+};
+use telltale_schema::event::redact_multiline_full;
+
+/// Mixed enough for the rules that ask for it; no part of it is a real value.
+const BODY: &str = "Zq3Wt9LmP2kR7vX4nB8cY1dF6hJ0sA5uE3iO";
+const VALUE: &str = "Synth.val-9x";
+
+/// Each credential as text holds it, with the part no output may show. The
+/// first of each group stands for its rule in texts that take long to read.
+fn shapes() -> Vec<(String, &'static str, bool)> {
+    let mut shapes = Vec::new();
+    for group in [
+        &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"][..],
+        &["github_pat_"],
+        &["sk-", "sk-proj-"],
+        &[
+            "xoxb-", "xoxa-", "xoxc-", "xoxd-", "xoxe-", "xoxp-", "xoxr-", "xoxs-",
+        ],
+        &[
+            "glpat-", "gloas-", "gldt-", "glrt-", "glrtr-", "glcbt-", "glptt-", "glft-", "glimt-",
+            "glagent-", "glwt-", "glsoat-", "glffct-",
+        ],
+        &["hf_", "npm_"],
+        &["Bearer ", "Basic "],
+        // A long encoded run on its own.
+        &[""],
+    ] {
+        for (index, prefix) in group.iter().enumerate() {
+            shapes.push((format!("{prefix}{BODY}"), BODY, index == 0));
+        }
+    }
+    shapes.push(("AKIAZQ3WT9LMP2KR7VX4".to_owned(), "ZQ3WT9LMP2KR7VX4", true));
+    let token = format!("eyJhbGciOiJub25l.{BODY}.synthetic0signature");
+    shapes.push((token, BODY, true));
+    for (index, armor) in [
+        "RSA PRIVATE KEY",
+        "PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = "Kx7Vb.body.Qz4Rt";
+        let block = format!("-----BEGIN {armor}-----\n{body}\n-----END {armor}-----");
+        shapes.push((block, body, index == 0));
+    }
+    // Values only the name before them tells, in each way to write one.
+    let names = [
+        "password",
+        "token",
+        "access_token",
+        "access_key",
+        "api_key",
+        "client_secret",
+        "credential",
+        "credentials",
+        "passwd",
+        "secret",
+        "authorization",
+        "private_key",
+        "DB_PASSWORD",
+    ];
+    for name in names {
+        for text in [
+            format!("{name}={VALUE}"),
+            format!("{name}: {VALUE}"),
+            format!("\"{name}\": \"{VALUE}\""),
+            format!("--{} {VALUE}", name.replace('_', "-")),
+        ] {
+            shapes.push((text, VALUE, name == "password"));
+        }
+    }
+    for url in [
+        format!("https://user:{VALUE}@host.example.invalid/x"),
+        format!("https://host.example.invalid/x?access_token={VALUE}"),
+        format!("https%3A%2F%2Fuser%3A{VALUE}%40host.example.invalid%2Fx"),
+    ] {
+        shapes.push((url, VALUE, true));
+    }
+    shapes
+}
+
+/// JSON text in one line, where each line break and quote is an escape.
+fn escaped(text: &str) -> String {
+    let encoded = Value::from(text).to_string();
+    encoded[1..encoded.len() - 1].to_owned()
+}
+
+/// Up to `length` bytes with `credential` near the start, where evidence shows
+/// text, and starting at each of `places`. Each stands on a line of its own.
+fn text_with(credential: &str, json: bool, places: &[usize], length: usize) -> String {
+    let write = |text: &str| if json { escaped(text) } else { text.to_owned() };
+    let (credential, line, lead, end) = (
+        write(credential),
+        write("synthetic step\n"),
+        write("result-needle\n"),
+        write("\n"),
+    );
+    let mut text = format!("{lead}{credential}{end}");
+    for &place in places {
+        while text.len() + line.len() + lead.len() <= place {
+            text.push_str(&line);
+        }
+        text.extend(std::iter::repeat_n('.', place - lead.len() - text.len()));
+        text.push_str(&lead);
+        text.push_str(&credential);
+        if text.len() + end.len() <= length {
+            text.push_str(&end);
+        }
+    }
+    while text.len() + line.len() <= length {
+        text.push_str(&line);
+    }
+    text
+}
+
+/// Everything a consumer gets of a source: records with whole and with cut
+/// text, events and actions, with the bundled rules and with one that matches
+/// beside each credential. Also whether that one matched text read whole.
+fn outputs(source: &Source, pipelines: &[Pipeline]) -> (String, bool) {
+    let mut output = String::new();
+    let mut read = false;
+    for pipeline in pipelines {
+        let mut scans = pipeline
+            .scan_sources_detailed(
+                std::slice::from_ref(source),
+                &DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
+        let scan = scans.remove(0);
+        assert!(scan.failure().is_none() && scan.quarantined().is_empty());
+        read |= !findings(&scan).0.is_empty() && scan.bounded_units().is_empty();
+        output += &serde_json::to_string(&scan.events).unwrap();
+        output += &format!("{:?}{:?}", scan.action_findings, scan.bounded_units());
+        for finding in &scan.action_findings {
+            output += &format!("{:?}", finding.rule_ids());
+        }
+    }
+    for text in [SessionRecordText::Full, SessionRecordText::Bounded] {
+        let mut options = SessionRecordOptions::default();
+        options.content = SessionRecordContent::all();
+        options.text = text;
+        options.session_id = Some(
+            if source.client == ClientId::OpenCode {
+                "ses_1"
+            } else {
+                SESSION
+            }
+            .to_owned(),
+        );
+        let page = read_session_records(source, &options).unwrap();
+        for record in page.records() {
+            output += record.text();
+            output.push('\n');
+        }
+    }
+    (output, read)
+}
+
+/// Whether `output` shows the value or eight characters of it in a row.
+fn shows(output: &str, secret: &str) -> bool {
+    (0..=secret.len() - 8).any(|at| output.contains(&secret[at..at + 8]))
+}
+
+/// A result, its name in a failure, the value no output may show, and whether
+/// its text is within the bound.
+struct Case {
+    name: String,
+    content: Value,
+    secret: &'static str,
+    read: bool,
+}
+
+/// Checks each result in the first source and in one other, by turns: every
+/// source hands the same text to the same redaction. One thread per source.
+fn check(cases: &[Case]) {
+    let kinds = sources(tempfile::tempdir().unwrap().path(), &json!([])).len();
+    std::thread::scope(|scope| {
+        for kind in 0..kinds {
+            scope.spawn(move || {
+                let pipelines = [synthetic(), Pipeline::builder().build().unwrap()];
+                for (index, case) in cases.iter().enumerate() {
+                    if kind != 0 && kind != 1 + index % (kinds - 1) {
+                        continue;
+                    }
+                    let directory = tempfile::tempdir().unwrap();
+                    let (client, source) = sources(directory.path(), &case.content).remove(kind);
+                    let (output, read) = outputs(&source, &pipelines);
+                    assert!(!shows(&output, case.secret), "{client}: {}", case.name);
+                    // The text was there to be shown.
+                    assert_eq!(read, case.read, "{client}: {}", case.name);
+                }
+            });
+        }
+    });
+}
+
+/// Across the old cut at 4,096 bytes and at the end of the text.
+#[test]
+fn no_shape_beside_an_image_is_shown() {
+    let mut cases = Vec::new();
+    for (credential, secret, _) in shapes() {
+        for json in [false, true] {
+            let length = if json {
+                escaped(&credential).len()
+            } else {
+                credential.len()
+            };
+            let places = [4_096 - length / 2, 5_000 - length];
+            let text = text_with(&credential, json, &places, 5_000);
+            let name = format!("{} json {json}", credential.replace(secret, "…"));
+            cases.push(Case {
+                name,
+                content: json!([text_block(&text), image(), resource(&text)]),
+                secret,
+                read: true,
+            });
+        }
+    }
+    check(&cases);
+}
+
+/// At the end of the longest text that is read, beside what else a call
+/// holds, and across the text bound, where the text is replaced and none of it
+/// is shown.
+#[test]
+fn no_shape_at_the_text_bound_is_shown() {
+    const BOUND: usize = 65_536;
+    const READ: usize = 60_000;
+    let mut cases = Vec::new();
+    for (credential, secret, _) in shapes().into_iter().filter(|shape| shape.2) {
+        for json in [false, true] {
+            let length = if json {
+                escaped(&credential).len()
+            } else {
+                credential.len()
+            };
+            let name = format!("{} json {json}", credential.replace(secret, "…"));
+            let full = text_with(&credential, json, &[READ - length], READ);
+            assert_eq!(full.len(), READ);
+            let over = text_with(&credential, json, &[BOUND - length / 2], BOUND + length);
+            for (place, text) in [("end", full), ("across", over)] {
+                let read = place == "end";
+                cases.push(Case {
+                    name: format!("{name} text {place}"),
+                    content: json!([image(), text_block(&text)]),
+                    secret,
+                    read,
+                });
+                cases.push(Case {
+                    name: format!("{name} resource {place}"),
+                    content: json!([resource(&text), image()]),
+                    secret,
+                    read,
+                });
+            }
+        }
+    }
+    check(&cases);
+}
+
+/// A credential split over two blocks reads as one split by a line break, as
+/// in a result that is text alone: the halves are not joined, each is masked
+/// as far as a rule knows it by itself, and an unnamed rest stays.
+#[test]
+fn a_credential_split_over_two_blocks_reads_as_one_split_over_two_lines() {
+    let pipeline = synthetic();
+    for (first, second, shown) in [
+        (
+            "result-needle ghp_Zq3Wt9LmP2kR7vX4",
+            "nB8cY1dF6hJ0sA5uE3iO",
+            "result-needle [redacted-secret] [encoded-blob]",
+        ),
+        (
+            "result-needle password=",
+            "Synth.val-9x",
+            "result-needle password= [redacted-secret]",
+        ),
+        (
+            "result-needle password=Synth",
+            ".val-9x",
+            "result-needle password=[redacted-secret] .val-9x",
+        ),
+    ] {
+        for blocks in [
+            json!([text_block(first), text_block(second)]),
+            json!([text_block(first), image(), text_block(second)]),
+            json!([text_block(first), resource(second)]),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            for (case, source) in sources(directory.path(), &blocks) {
+                let evidence = findings(&scan(&pipeline, &source, case)).0;
+                assert_eq!(evidence, vec![shown; held(case)], "{case}");
+            }
+        }
+    }
+}
+
+/// A session record of a list result never shows a value that the evidence of
+/// the same result masks, wherever the list splits it.
+#[test]
+fn a_record_masks_what_evidence_masks_of_a_split_credential() {
+    let pipeline = synthetic();
+    let mut options = SessionRecordOptions::default();
+    options.content = SessionRecordContent::all();
+    let mut shown = Vec::new();
+    for (first, second, masked) in [
+        ("result-needle password=", "Synth.val-9x", "Synth.val-9x"),
+        ("result-needle api_key:", "Synth.val-9x", "Synth.val-9x"),
+        (
+            "result-needle Authorization: Bearer",
+            "Synth.val-9x7Kq2",
+            "Synth.val-9x7Kq2",
+        ),
+        ("result-needle password=Synth", ".val-9x", "password=Synth"),
+        ("result-needle --password", "Synth.val-9x", "Synth.val-9x"),
+        (
+            "result-needle -----BEGIN PRIVATE KEY-----",
+            "U3ludGhldGljS2V5Qm9keQ\n-----END PRIVATE KEY-----",
+            "U3ludGhldGljS2V5Qm9keQ",
+        ),
+        (
+            "result-needle ghp_Zq3Wt9LmP2kR7vX4",
+            "nB8cY1dF6hJ0sA5uE3iO",
+            "nB8cY1dF6hJ0sA5uE3iO",
+        ),
+    ] {
+        for (shape, blocks) in [
+            ("text", json!([text_block(first), text_block(second)])),
+            (
+                "image between",
+                json!([text_block(first), image(), text_block(second)]),
+            ),
+            (
+                "resource",
+                json!([text_block(first), image(), resource(second)]),
+            ),
+            (
+                "metadata",
+                json!([{"type": "text", "text": first, "annotations": {"priority": 1}},
+                    image(), text_block(second)]),
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            for (case, source) in sources(directory.path(), &blocks) {
+                let evidence = findings(&scan(&pipeline, &source, case)).0;
+                let opencode = source.client == ClientId::OpenCode;
+                options.session_id = Some(if opencode { "ses_1" } else { SESSION }.to_owned());
+                let page = read_session_records(&source, &options).unwrap();
+                let records = page.records().iter().map(|record| record.text());
+                let records = records.collect::<Vec<_>>().join("\n");
+                assert!(records.contains("result-needle"), "{case} {shape}");
+                if evidence.iter().all(|text| !text.contains(masked)) && records.contains(masked) {
+                    shown.push(format!("{case}: {shape}: {first}"));
+                }
+            }
+        }
+    }
+    assert!(shown.is_empty(), "{} shown: {shown:#?}", shown.len());
+}
+
+/// A name in a text that is left out, and its value at the start of the next:
+/// what redaction hides of the two together is not shown.
+#[test]
+fn no_value_is_shown_whose_name_was_left_out() {
+    let mut cases = Vec::new();
+    for (credential, secret, _) in shapes() {
+        let (name, value) = credential.split_at(credential.find(secret).unwrap());
+        let complete = format!("synthetic step\n{name}\n{value}\nresult-needle");
+        if shows(&redact_multiline_full(&complete).0, secret) {
+            continue;
+        }
+        let long = text_block(&format!("{}{name}", "synthetic step\n".repeat(4_400)));
+        let value = text_block(&format!("{value}\nresult-needle"));
+        let kept = text_block("result-needle");
+        for images in [1, 70] {
+            let mut content = vec![long.clone(), value.clone()];
+            content.extend(vec![image(); images]);
+            content.push(kept.clone());
+            cases.push(Case {
+                name: format!("{name}… beside {images} images"),
+                content: json!(content),
+                secret,
+                read: false,
+            });
+        }
+    }
+    assert!(cases.len() > 20, "{}", cases.len());
+    check(&cases);
+}
+
+/// The same of a value that an item or a member beside it names, in either order
+/// and as far away as redaction looks.
+#[test]
+fn no_value_is_shown_whose_neighbours_name_was_left_out() {
+    const FAKE: &str = "FAKEhunter2value";
+    let mut cases = Vec::new();
+    for (first, second) in [
+        (r#"["x","--password","#, r#""FAKE","db"]"#),
+        (r#"["sshpass","-p","#, r#""FAKE","ssh","h"]"#),
+        ("- name: DB_PASSWORD", "  value: FAKE"),
+        ("- value: 'FAKE two'", "  name: DB_PASSWORD"),
+        (r#"{"password":"#, r#""FAKE"}"#),
+        (r#"{"name":"DB_PASSWORD","#, r#""value":"FAKE"}"#),
+        (r#"{"value":"FAKE","#, r#""name":"DB_PASSWORD"}"#),
+        (r#"{"value":"FAKE","#, r#""key":"DB_PASSWORD"}"#),
+    ] {
+        let [first, second] = [first, second].map(|text| text.replace("FAKE", FAKE));
+        let value_first = first.contains(FAKE);
+        for words in [0, 16, 35, 50, 63] {
+            let members = (0..10).map(|n| format!(r#""n{n}": "{}","#, "words ".repeat(words)));
+            let members = members.collect::<Vec<_>>().join(" ");
+            for near_value in [false, true] {
+                let (mut before, mut after) = (first.clone(), second.clone());
+                if words > 0 && near_value == value_first {
+                    before += &members;
+                } else if words > 0 {
+                    after.insert_str(0, &members);
+                }
+                let complete = format!("{before}\n{after}\nresult-needle");
+                if shows(&redact_multiline_full(&complete).0, FAKE) {
+                    continue;
+                }
+                let long = "synthetic step\n".repeat(4_400);
+                let texts = if value_first {
+                    [
+                        format!("result-needle\n{before}"),
+                        format!("{after}\n{long}"),
+                    ]
+                } else {
+                    [format!("{long}{before}"), format!("{after}\nresult-needle")]
+                };
+                for images in [1, 70] {
+                    let mut content = texts
+                        .iter()
+                        .map(|text| text_block(text))
+                        .collect::<Vec<_>>();
+                    content.extend(vec![image(); images]);
+                    content.push(text_block("result-needle"));
+                    cases.push(Case {
+                        name: format!("{first} {words} words {near_value} beside {images} images"),
+                        content: json!(content),
+                        secret: FAKE,
+                        read: false,
+                    });
+                }
+            }
+        }
+    }
+    assert!(!cases.is_empty());
+    check(&cases);
+}

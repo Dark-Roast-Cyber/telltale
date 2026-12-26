@@ -230,7 +230,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   source count when a backlog was drained in several windows.
   `incomplete_window_source_count` counts sources whose last evaluated window
   was still cut when the scan stopped draining; the next scan continues the
-  backlog. A `--history all` scan adds `"history": "all"`.
+  backlog. It is 0 for a source that failed before a window was evaluated, so it
+  does not show that a backlog is finished: the `source_backlog_unfinished`
+  warning below does. A `--history all` scan adds `"history": "all"`.
   `quarantined_unit_count` counts native units excluded for an oversized or
   invalid value, for an ambiguous session ID or for exceeding evaluation
   capacity, once each even when an
@@ -238,7 +240,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   of them as `{source,
   session_id, native_id, source_sequence, code, bound_category,
   bound_dimension}`, where `code` is `unbounded_value`,
-  `invalid_native_contribution`, `invalid_body` (a value the canonical body
+  `invalid_tool_input` (an OpenCode tool input of a type its status does not
+  allow), `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
   `oversized_native_cell` (a stored payload, or an OpenClaw agent-store zstd
   frame's declared window, declared content size or decoded size, over the
@@ -248,15 +251,61 @@ otherwise ambiguous zero-detection result without exposing session content:
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
-  and is not the one stored in that form), `unreadable_record`,
-  `source_ceiling_exceeded`, `source_read_interrupted`,
-  `source_ends_unfinished` or `missing_records` (parts of a
-  [file over 128 MiB](embedding.md#large-files) that could not be read or are not
-  in it, which can also list a record with an acquisition code) or
+  and is not the one stored in that form), `missing_session_id` (neither the
+  record nor another one of its source states a session, so no event can report
+  it), `conflicting_session_ids` (the record states two sessions, so it is
+  evaluated under neither), `invalid_tool_request` (a call
+  with neither a name nor arguments; the record's other calls are evaluated),
+  `unreadable_record` (a line that is no JSON object or is over 8 MiB, or a record
+  of a shape its harness does not write, of which nothing could be evaluated),
+  `source_ceiling_exceeded` or `source_read_interrupted` (the rest of a
+  [file over 128 MiB](embedding.md#large-files) from there on was not read) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
   messages it had no evaluation work left for, and for those of the sessions it
-  leaves out: of more than 4,096, the ones written last are evaluated. These are
-  coordinates only, never content. Quarantine makes `selected_source_coverage` `partial`.
+  leaves out: of more than 4,096, the ones written last are evaluated.
+  Of a record over a bound or with an unknown content part, the calls, results
+  and text that can be read by themselves are evaluated.
+  A record with a value its harness never writes is listed here too, but it is
+  evaluated without that value. Its `code` names the first one:
+  `unusable_content` (a content part, text or state that cannot be read, or a
+  type or role that is not that of the tool call or result it holds),
+  `unusable_session_id` (in a Codex or Copilot file that names its session it is
+  evaluated in that one; elsewhere its session is named `unusable-session-` and a
+  hash of the stated id, apart from every other session; events show that name as
+  `[session:<hash>]`), `unusable_call_id`
+  (the call and its result are not linked), `unusable_tool_name`,
+  `colliding_names` (names in the arguments or result that are one once
+  Unicode-normalized; that name then holds a list of every value),
+  `unusable_record_id` (it is no identifier, or an earlier record has it too),
+  `missing_records` (a Codex rollout numbers its records, the number of this one
+  is not the next, and the records without a number before it do not stand for
+  those between: lines were deleted or moved. The same goes for a subagent's
+  rollout that ends within the history copied from its parent), or
+  `unusable_session_metadata` (an agent, model or provider). These records, and those listed as `missing_session_id`,
+  `conflicting_session_ids`, `invalid_tool_request`, `invalid_tool_input` (an OpenCode call whose input is
+  no object) or `unreadable_record`, also cause the warning
+  `damaged_records_observed`. Two more kinds of record are evaluated in the same
+  way but are no damage: one with a tool name, or a call ID in a content block,
+  that is only too long is listed as `unbounded_value`, and a Copilot request
+  without a usable ID or name as `invalid_copilot_tool_request`. In a message of
+  a Qwen or OpenClaw JSONL file, and for a tool name there, a value lost to a size
+  bound counts as damage, under the codes above.
+  A source of which no record can be read fails
+  instead. A last line that has no line end and is not complete is still being
+  written: it is not listed, and a later scan reads it.
+  An OpenCode message with parts that cannot be
+  read or evaluated is listed once per reason, under the codes in
+  [message parts](opencode-live-ingestion.md#message-parts), and its other parts
+  are evaluated. A damaged row of an OpenCode store has a code and an ID of
+  [its own](opencode-live-ingestion.md#damaged-rows). An entry with the code
+  `older_messages_not_sampled`, `timestamp_messages_not_named`,
+  `orphaned_native_parts_not_named`, `untimed_native_rows_not_named`,
+  `unread_records_not_named`, `damaged_records_not_named` or `records_not_named`
+  stands for as many messages, parts or records as its `source_sequence` says. The
+  last three are of a file over 128 MiB with more than 65,536 such records. The
+  count adds all of them,
+  and these entries come first in the list. These are coordinates only, never
+  content. Quarantine makes `selected_source_coverage` `partial`.
   `waiting_large_source_count` is present when `watch` left files over
   128 MiB that changed or were not read completely for a [later scan](install.md#optional-watch-mode), which makes the
   coverage `partial` too.
@@ -278,37 +327,53 @@ otherwise ambiguous zero-detection result without exposing session content:
   is `arguments` or `result` (a replaced value) or `searchable_arguments` or
   `searchable_result` (an omitted searchable text) and `dimension` is the
   bound; a count above the
-  distinct units listed means the list was cut. These are coordinates only,
-  never content, and also make `selected_source_coverage` `partial`. Each
+  distinct units listed means the list was cut. In both lists an ID that holds a
+  credential in a recognized form is replaced by a marker with its hash. These
+  are coordinates only, never content, and also make `selected_source_coverage` `partial`. Each
   evaluated window of such a source emits one `scanner_error` with `error`
-  evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
-  a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both. When units were not evaluated for capacity,
-  `canonical_units_quarantined` also has `unevaluated_sessions` and
-  `unevaluated_units` evidence, which count their sessions and them. The event
-  tells that these sessions are partly or wholly unscored, not each unit that
-  is. In a file over 128 MiB all of them are counted, but only the first 65,536
-  and the first of each other session are listed. Of those listed for another reason
-  at most 65,536 are counted. When the end of such a file was not read, or records
-  are missing in it, the event says so with `reason` evidence,
-  `source_ceiling_exceeded`, `source_read_interrupted`, `source_ends_unfinished` or
-  `missing_records`, and it is reported once for each reason also when an event for
-  other units came before. For such a file the event is reported again
-  whenever the number of units not evaluated, or of those listed for another
-  reason, has grown. For others it is reported again only when a further session
-  has such units, when their number in the source reaches the next power
-  of two, or when sessions that are left out because the source has more than
-  4,096 were written to since the last such scan, so that no scan evaluated
-  them. Growth from 17 to 18 units in a session already reported writes no event;
-  the next one comes at 32. Every scan
-  that reads such units shows them in its summary (`quarantined_unit_count`,
-  `quarantined_units` and the `evaluation_capacity_exceeded` warning), and `scan
-  --once --fail-on-source-errors` exits with status 3 each time. Session files
-  are read whole, so that is every scan. An OpenCode store is resumed ten minutes
-  before the last row read, so older rows are shown only by the scan that first
-  read them. The number is that of one scan: a store that gains one such unit
-  per scan in a session already reported stays at 1 and writes only the first
-  event, while the summary and status 3 show each of those scans. The health event's `scanner_error_count`
+  evidence `canonical_values_bounded`, also when it emits
+  `canonical_units_quarantined` or another error. Its `bounded_sessions` and
+  `bounded_units` evidence count the sessions and units with such values in that
+  scan. It is reported again when a further session has some, or when their number
+  in all scans of the source reaches the next power of two. For damaged records, those
+  that cause `damaged_records_observed`, `canonical_units_quarantined` has one
+  `damage` evidence for each `code` among them and `damaged_units` with their
+  number. It is reported again when a source has a further kind of damage, when a
+  further session has a damaged record, or when their number over all scans reaches
+  the next power of two. Records whose session cannot be told count as of one.
+  Above 64 that number is an estimate, and of very many sessions only the first
+  256 are told apart. A source that fails as a whole emits a `scanner_error` with
+  another `error`, such as `canonical_acquisition_failed`. Its
+  `unread_records` evidence is the number of lines or rows that the source holds: of
+  an OpenCode store those written after its cursor, and at most 65,536 of one table.
+  It is reported again when the source was read in between and when that number has
+  reached the next power of two. A failure that says nothing about the content, such
+  as of a locked store or a file that may not be read (`acquisition_code`
+  `source_read`), has no `unread_records` and is reported once. When units were not
+  evaluated for capacity, `canonical_units_quarantined` also has
+  `unevaluated_sessions` and `unevaluated_units` evidence, which count their
+  sessions and them. The event tells that these sessions are partly or wholly
+  unscored, not each unit that is. The event is reported again only when a further
+  session has such units, when their number in all scans of the source reaches the
+  next power of two, or when sessions that are left out because the source has
+  more than 4,096 were written to since the last such scan, so that no scan
+  evaluated them. Growth from 17 to 18 units in a session already reported writes
+  no event; the next one comes at 32. Every scan that reads such units shows them
+  in its summary (`quarantined_unit_count`, `quarantined_units` and the
+  `evaluation_capacity_exceeded` warning), and `scan --once
+  --fail-on-source-errors` exits with status 3 each time. Session files are read
+  whole, so that is every scan. An OpenCode store is resumed ten minutes before
+  the last row read, so older rows are shown only by the scan that first read
+  them. A unit that is read again counts once towards the number in all scans,
+  which is an estimate when there are many, while the counts of the event are
+  those of its scan. In a source with very many such sessions only the first ones
+  are told apart, and only the number of units decides for the others. In a file
+  over 128 MiB all units not evaluated are counted, but only the first 65,536 and the
+  first of each other session are listed. When the end of such a file was not read,
+  `canonical_units_quarantined` says why with `reason` evidence,
+  `source_ceiling_exceeded` or `source_read_interrupted`, and is reported once for
+  each reason, also when it was reported for other units before. The health
+  event's `scanner_error_count`
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.
@@ -342,6 +407,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   argument) that the call does not carry. Both are plain counts across the
   selected sources, never a tool name or argument, and neither changes a
   verdict, score or event.
+  `skipped_activity_facts` counts the activity facts (tool names, path classes,
+  network hosts and call times) left out of the counts baselines are built from,
+  because one is over 4 KiB or holds a control character, or because the source
+  already has 4,096 distinct ones. The records they come from are evaluated.
+  Any skipped fact makes its source's accounting, and so
+  `selected_source_coverage`, partial, replaces no baseline of that source, and
+  changes no exit status.
   When activity or MCP usage events cannot be built at all, the source's
   detections are still reported, with one `scanner_error` whose `error`
   evidence is `canonical_activity_failed`, unless the window already has a
@@ -443,8 +515,14 @@ otherwise ambiguous zero-detection result without exposing session content:
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
   `source_discovery_degraded`, `source_parse_error_observed`,
+  `damaged_records_observed`, which reports that at least one record states no
+  usable session or two of them, or holds a call, ID, name or session value that its
+  harness does not write; the rest of its source is evaluated,
+  `source_mostly_unread`, which reports that more than half of the records of at
+  least one source are such records and could not be read, wholly or in part, as
+  after a change of the harness's format,
   `large_source_incomplete` (a [file over 128 MiB](embedding.md#large-files) was
-  scanned without a part that could not be read),
+  not read to its end),
   `evaluation_capacity_exceeded`, which reports that at least one unit was
   quarantined with that code, and `source_activity_omitted`, which reports that
   the activity and MCP usage events of at least one source could not be built.
@@ -455,6 +533,22 @@ otherwise ambiguous zero-detection result without exposing session content:
   `--fail-on-source-errors`. `unsupported_harness_format`
   (`classification=coverage_limitation`, `basis=source_processing`) reports
   a retired harness format and does not change the exit status either.
+  `source_position_ahead_of_clock` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports a session store whose saved cursor is ahead
+  of the scan's clock, so what is written there until then is not evaluated; see
+  [recovery](opencode-live-ingestion.md#failure-recovery-and-coverage).
+  `scan` and `watch` also print it on stderr, and `telltale status` lists it in
+  `attention_reasons` while it lasts.
+  `source_backlog_unfinished` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports that a selected source has an unfinished
+  backlog: it is read oldest first, and its newer activity has not been
+  evaluated yet. That is a source counted in `incomplete_window_source_count`,
+  or one whose saved backlog this scan failed to continue. Without
+  source failures, its absence is the signal that every selected source was read
+  up to its newest activity. `scan`
+  and `watch` also print it as a warning on stderr, `telltale status` lists it in
+  `attention_reasons` until a scan finishes the backlog, and it does not change
+  the exit status.
   Suspicious
   zero codes are `no_sources_selected`,
   `selected_sources_produced_no_records`,

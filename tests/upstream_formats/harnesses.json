@@ -38,11 +38,11 @@
   "opencode": {
     "client": "opencode",
     "repository": "anomalyco/opencode",
-    "tag": "v2.1.2",
-    "commit": "a517687fde98a7329ada3ae644a01a9fc6c4e99e",
-    "checked": "2026-10-21",
+    "tag": "v2.6.6",
+    "commit": "bd15a6c20e7fc1af357e209f5627f184e644c40c",
+    "checked": "2026-12-23",
     "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
-    "note": "v2.1.2 is a source tag without a GitHub Release record. Database paths and tables are unchanged from v2.0.27, but packages/schema/src/session-message.ts replaces provider replay metadata with native and changes compaction fields; v1 message/part stores are legacy."
+    "note": "session_part holds assistant content beside session_message: the table exists from v2.2.2 (098aa7fd6e02b03d6fc410f0b052038c7d4c5e81), is written on request from v2.2.6 (experimental.part_rows) and by default from v2.4.0 (44aed4fd144611879046ae923c25541f913780ad). v2.6.7 (e78283a2217c8c7501c5b45a4687ab1781f8e8c2) reads and writes the same rows. Older message/part stores are legacy."
   },
   "pi": {
     "client": "pi",

@@ -159,7 +159,8 @@ impl Side {
             .collect()
     }
 
-    /// Scanner state with wall-clock observation times replaced.
+    /// Scanner state with wall-clock observation times replaced, and without what
+    /// comes of the random salt that each state has for the units it counts.
     fn state(&self) -> Value {
         fn normalize(value: &mut Value) {
             match value {
@@ -179,6 +180,15 @@ impl Side {
         let mut state: Value =
             serde_json::from_str(&fs::read_to_string(&self.state).expect("state")).expect("json");
         normalize(&mut state);
+        let salted = ["telltale:unit_salt_v1:", "telltale:reported_units_v1:"];
+        let seen = state["seen_detection_fingerprints"].as_array_mut();
+        for key in seen.expect("fingerprints") {
+            let text = key.as_str().expect("fingerprint");
+            if salted.iter().any(|prefix| text.starts_with(prefix)) {
+                let end = text.rfind(':').expect("prefix") + 1;
+                *key = text[..end].into();
+            }
+        }
         state
     }
 }

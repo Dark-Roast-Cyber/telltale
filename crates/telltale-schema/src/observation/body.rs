@@ -76,10 +76,17 @@ impl ObservationBody {
             Self::Tool(mut body) => {
                 body.arguments = body.arguments.map(JsonValue::canonicalize).transpose()?;
                 body.result = body.result.map(JsonValue::canonicalize).transpose()?;
+                body.operands = body
+                    .operands
+                    .map(|operands| operands.canonicalize().map(Box::new))
+                    .transpose()?;
+                body.result_text = body
+                    .result_text
+                    .map(|text| text.canonicalize().map(Box::new))
+                    .transpose()?;
                 if let Some(operation) = body.operation.take() {
                     let available = body
-                        .arguments
-                        .as_ref()
+                        .arguments_or_operands()
                         .map(JsonValue::encoded_byte_len)
                         .transpose()?
                         .unwrap_or(0);
@@ -461,8 +468,10 @@ pub struct ToolObservation {
     is_error: Option<bool>,
     exit_code: Option<i64>,
     operation: Option<ToolOperation>,
-    argument_text: ArgumentText,
+    argument_text: Box<ArgumentText>,
     bounded_values: Vec<BoundedValue>,
+    operands: Option<Box<JsonValue>>,
+    result_text: Option<Box<JsonValue>>,
 }
 
 impl ToolObservation {
@@ -477,8 +486,10 @@ impl ToolObservation {
             is_error: None,
             exit_code: None,
             operation: None,
-            argument_text: ArgumentText::new(),
+            argument_text: Box::default(),
             bounded_values: Vec::new(),
+            operands: None,
+            result_text: None,
         }
     }
 
@@ -488,17 +499,20 @@ impl ToolObservation {
     }
     pub fn with_arguments(mut self, value: JsonValue) -> Self {
         self.arguments = Some(value);
+        self.operands = None;
         self
     }
     pub fn with_searchable_arguments(
         mut self,
         value: impl AsRef<str>,
     ) -> Result<Self, ObservationError> {
-        self.searchable_arguments = Some(non_empty(value.as_ref(), ValidationCode::InvalidBody)?);
+        let value = super::value::normalizable_arguments(value.as_ref());
+        self.searchable_arguments = Some(non_empty(&value, ValidationCode::InvalidBody)?);
         Ok(self)
     }
     pub fn with_result(mut self, value: JsonValue) -> Self {
         self.result = Some(value);
+        self.result_text = None;
         self
     }
     pub fn with_searchable_result(
@@ -516,6 +530,17 @@ impl ToolObservation {
         value: impl AsRef<str>,
     ) -> Result<Self, ObservationError> {
         self.with_bounded_searchable(BoundedTarget::SearchableArguments, value.as_ref())
+    }
+    /// No searchable text of the `target` that names it, recorded by one entry:
+    /// for a text of `bytes` that the observation has no room for.
+    #[doc(hidden)]
+    pub fn with_omitted_searchable(mut self, target: BoundedTarget, bytes: usize) -> Self {
+        match target {
+            BoundedTarget::SearchableResult => self.searchable_result = None,
+            _ => self.searchable_arguments = None,
+        }
+        let entry = BoundedValue::new(target, "", super::BoundDimension::EncodedBytes, bytes);
+        self.with_bounded_values([entry])
     }
     /// [`Self::with_searchable_result`], except that a text over the bound of
     /// a semantic string is omitted and recorded by one
@@ -598,7 +623,7 @@ impl ToolObservation {
     /// Validation admits declared authored text up to the direct-text budget;
     /// it is not reported by the harness and is no semantic field.
     pub fn with_argument_text(mut self, value: ArgumentText) -> Self {
-        self.argument_text = value;
+        self.argument_text = Box::new(value);
         self
     }
     pub fn argument_text(&self) -> &ArgumentText {
@@ -609,50 +634,162 @@ impl ToolObservation {
     /// stays sorted and unique; validation checks that each entry names a
     /// replacement present in the field. Set the field first: when the two
     /// fields' entries together exceed the cap, the field with more entries
-    /// (ties: the arguments) is replaced whole and recorded by one entry.
+    /// (ties: the arguments) is replaced whole and recorded by one entry. The
+    /// call keeps the operands of such arguments
+    /// ([`Self::arguments_or_operands`]).
     pub fn with_bounded_values(mut self, values: impl IntoIterator<Item = BoundedValue>) -> Self {
         self.bounded_values.extend(values);
         super::value::cap_tool_values(
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
+            &self.argument_text,
+            &mut self.operands,
         );
         self
+    }
+    /// When a bounded conversion of `source` replaced the arguments whole, keep
+    /// the operands `source` holds within the ordinary bounds, so what else a
+    /// call carries cannot hide what it does. `source` is the arguments as the
+    /// harness sent them: an object, or the text of an encoded one. Set the
+    /// declaration and the replacements first; other arguments keep nothing.
+    pub fn with_operands_of(mut self, source: &serde_json::Value) -> Self {
+        let whole = self.arguments == Some(JsonValue::Null)
+            && self
+                .bounded_values
+                .iter()
+                .any(|entry| entry.target() == BoundedTarget::Arguments);
+        if whole {
+            self.operands = super::value::operands_of(
+                &self.argument_text,
+                source,
+                super::SEMANTIC_MAX_TOTAL_BYTES,
+            );
+        }
+        self
+    }
+    /// When a bounded conversion of `source` replaced the result whole, keep
+    /// text of its content blocks ([`JsonValue::content_block_text`]), so the
+    /// number of blocks beside it cannot hide it. Each text is kept whole, in
+    /// order, within the direct text bound and the part of `room` encoded bytes
+    /// the values leave. Half of that goes to texts from the start of the
+    /// list and the rest to texts from its end, so neither end can crowd out
+    /// the other; what is then left goes to the ones between. A text
+    /// that redaction reads otherwise beside a text left out is left out too,
+    /// also from a list that is not replaced whole: it can be the value of a
+    /// secret whose name is gone. Set the arguments and the replacements first.
+    pub fn with_result_text_of(
+        mut self,
+        source: &serde_json::Value,
+        room: usize,
+    ) -> Result<Self, ObservationError> {
+        if let (Some(JsonValue::Array(converted)), Some(blocks)) =
+            (&mut self.result, source.as_array())
+        {
+            let withheld = super::block_text::withheld(converted, blocks);
+            let entries = withheld
+                .into_iter()
+                .filter_map(|index| super::value::withhold_block_text(converted, index))
+                .collect::<Vec<_>>();
+            self = self.with_bounded_values(entries);
+        }
+        let whole = self.result == Some(JsonValue::Null)
+            && self
+                .bounded_values
+                .iter()
+                .any(|entry| entry.target() == BoundedTarget::Result);
+        self.result_text = None;
+        if whole {
+            let mut room = room;
+            // The result itself is a `null` that takes room as well.
+            for held in [self.arguments.as_ref(), self.operands(), self.result()]
+                .into_iter()
+                .flatten()
+            {
+                room = room.saturating_sub(held.encoded_byte_len()?);
+            }
+            self.result_text = source
+                .as_array()
+                .and_then(|blocks| super::block_text::kept_text(blocks, room))
+                .map(Box::new);
+        }
+        Ok(self)
+    }
+    /// The text kept of a result that was replaced whole.
+    pub(crate) fn result_text(&self) -> Option<&JsonValue> {
+        self.result_text.as_deref()
+    }
+    /// The result, or, of a list of content blocks replaced whole, the text the
+    /// call keeps of it, one string. Read what a call returned from this;
+    /// [`Self::result`] is the value reported, which is then `null`.
+    pub fn result_or_text(&self) -> Option<&JsonValue> {
+        self.result_text.as_deref().or(self.result.as_ref())
+    }
+    /// The operands kept of arguments that were replaced whole.
+    pub(crate) fn operands(&self) -> Option<&JsonValue> {
+        self.operands.as_deref()
+    }
+    /// The arguments, or, of arguments replaced whole, the operands the call
+    /// keeps: an object of the members that name its command, its paths and
+    /// URLs, and its declared text, each as sent. Read what a call does from
+    /// this; [`Self::arguments`] is the value reported, which is then `null`.
+    pub fn arguments_or_operands(&self) -> Option<&JsonValue> {
+        self.operands.as_deref().or(self.arguments.as_ref())
     }
     pub fn bounded_values(&self) -> &[BoundedValue] {
         &self.bounded_values
     }
     /// Fit the arguments and result together into the room a bounded
-    /// conversion leaves for them in the observation aggregate, replacing the
-    /// largest top-level values by `null` and recording each replacement as
-    /// the bounded conversions do. For a call whose observation failed its
-    /// aggregate bound although each value was admitted; values that already
-    /// fit are kept as they are.
-    pub fn with_fitted_values(mut self) -> Result<Self, ObservationError> {
+    /// conversion leaves for them in the observation aggregate: a fixed
+    /// allowance, for a call whose room is not known. See
+    /// [`Self::with_values_fitted_to`].
+    pub fn with_fitted_values(self) -> Result<Self, ObservationError> {
+        self.with_values_fitted_to(super::value::BOUNDED_AGGREGATE_BYTES)
+    }
+    /// Fit the arguments and result together into `room` encoded bytes,
+    /// replacing top-level values by `null` and recording each replacement as
+    /// the bounded conversions do. Values the declaration does not name go
+    /// first, the largest of them before the others; then authored text, the
+    /// command and the operands it names. For a call whose observation failed
+    /// its aggregate bound although each value was admitted
+    /// ([`ObservationError::tool_value_room`]); values that already fit are
+    /// kept as they are.
+    pub fn with_values_fitted_to(mut self, room: usize) -> Result<Self, ObservationError> {
         super::value::fit_tool_values(
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
-            false,
+            &self.argument_text,
+            &mut self.operands,
+            Some(room),
         )?;
         Ok(self)
     }
     /// Replace the arguments and the result whole by `null`, each recorded by
     /// one entry for its root: for a call whose observation fails its bounds
-    /// even with its values fitted.
+    /// even with its values fitted. No operand is kept.
     pub fn with_replaced_values(mut self) -> Result<Self, ObservationError> {
         super::value::fit_tool_values(
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
-            true,
+            &self.argument_text,
+            &mut self.operands,
+            None,
         )?;
         Ok(self)
     }
     /// Whether a replacement covers the top-level member `key` of `target`,
     /// so nothing derived from that member (a command or path facet) may be
-    /// built from the source value.
+    /// built from the source value. An operand kept of arguments replaced whole
+    /// is not covered.
     pub fn bounded_member(&self, target: BoundedTarget, key: &str) -> bool {
+        if target == BoundedTarget::Arguments
+            && let Some(JsonValue::Object(operands)) = self.operands()
+            && operands.contains_key(key)
+        {
+            return false;
+        }
         let root = match target {
             BoundedTarget::Arguments => self.arguments.as_ref(),
             BoundedTarget::Result => self.result.as_ref(),

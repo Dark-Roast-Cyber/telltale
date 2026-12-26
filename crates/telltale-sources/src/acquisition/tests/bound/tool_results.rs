@@ -193,8 +193,33 @@ fn claude_tool_result_bounds_replace_values_and_keep_valid_prefix() {
             Some(BoundDimension::StringBytes),
         ),
         (
-            "mixed-keeps-structured-bound",
+            "mixed-text-has-direct-bound",
             json!([{"type":"text","text":"x".repeat(4_097)},null]),
+            Some(JsonValue::array(vec![
+                JsonValue::object([
+                    ("type".to_owned(), JsonValue::string("text")),
+                    ("text".to_owned(), JsonValue::string("x".repeat(4_097))),
+                ])
+                .unwrap(),
+                JsonValue::Null,
+            ])),
+            None,
+        ),
+        (
+            "mixed-text-overflow",
+            json!([{"type":"text","text":"x".repeat(65_537)},null]),
+            None,
+            Some(BoundDimension::StringBytes),
+        ),
+        (
+            "mixed-total-overflow",
+            json!([{"type":"text","text":"x".repeat(65_536)},{"type":"text","text":"x"},null]),
+            None,
+            Some(BoundDimension::EncodedBytes),
+        ),
+        (
+            "mixed-other-text-keeps-structured-bound",
+            json!([{"type":"image","data":"x".repeat(4_097)},null]),
             None,
             Some(BoundDimension::StringBytes),
         ),
@@ -243,5 +268,106 @@ fn claude_tool_result_bounds_replace_values_and_keep_valid_prefix() {
                 "{case}: bounded result changed"
             );
         }
+    }
+}
+
+/// A message's text, a call and a result in one record are each read: a long
+/// argument or result, which its own observation keeps whole or reports, never
+/// takes the message or the source with it.
+#[test]
+fn a_record_mixing_prose_calls_and_long_results_keeps_all_of_them() {
+    const PROSE: &str = "Synthetic prose.";
+    let page = "x".repeat(20_000);
+    let blocks = |result: Value| {
+        json!([
+            {"type":"text","text":PROSE},
+            {"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"synthetic", "note":page}},
+            {"type":"tool_result","tool_use_id":"call-1","content":result},
+        ])
+    };
+    let content = json!([
+        {"type":"text","text":page},
+        {"type":"image","data":"AAAA","mimeType":"image/png"}
+    ]);
+    // Qwen's own parts hold the result as text; the others as blocks.
+    let parts = json!([
+        {"text":PROSE},
+        {"functionCall":{"id":"call-1","name":"Bash","args":{"command":"synthetic", "note":page}}},
+        {"functionResponse":{"id":"call-1","name":"Bash","response":{"output":page}}},
+    ]);
+    for (client, source_id, message) in [
+        (
+            ClientId::Claude,
+            "claude.projects",
+            json!({"content":blocks(content.clone())}),
+        ),
+        (
+            ClientId::Codex,
+            "codex.sessions",
+            json!({"content":blocks(content.clone())}),
+        ),
+        (
+            ClientId::OpenClaw,
+            "openclaw.agents",
+            json!({"content":blocks(content)}),
+        ),
+        (
+            ClientId::Qwen,
+            "qwen.projects",
+            json!({"message":{"role":"model","parts":parts}}),
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let source = Source {
+            client,
+            source_id: source_id.into(),
+            kind: SourceKind::Jsonl,
+            path: directory.path().join("synthetic.jsonl"),
+        };
+        let mut record = message;
+        record["type"] = json!("assistant");
+        record["sessionId"] = json!("synthetic");
+        record["session_id"] = json!("synthetic");
+        let next = json!({"type":"user","sessionId":"synthetic","session_id":"synthetic",
+            "message":{"role":"user","content":"next"}});
+        std::fs::write(&source.path, format!("{record}\n{next}\n")).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        // These readers report an argument replaced in a message as lost.
+        let reports = matches!(client, ClientId::OpenClaw | ClientId::Qwen);
+        let lost = reports.then_some((0, UNUSABLE_CONTENT));
+        assert_eq!(damage(&batch), Vec::from_iter(lost), "{client:?}");
+        assert_eq!(batch.observations.len(), 4, "{client:?}");
+        let mut seen = Vec::new();
+        for observation in &batch.observations[..3] {
+            match observation.body() {
+                ObservationBody::Message(message) => {
+                    let parts = message.content_parts();
+                    assert!(
+                        parts
+                            .iter()
+                            .any(|part| part.value() == &JsonValue::string(PROSE))
+                    );
+                    // The tool parts refer to the call and hold no value of it.
+                    assert!(!format!("{parts:?}").contains("xxxx"), "{client:?}");
+                    seen.push("message");
+                }
+                ObservationBody::Tool(tool) if tool.result().is_some() => {
+                    assert!(format!("{:?}", tool.result()).contains(&page), "{client:?}");
+                    assert!(tool.bounded_values().is_empty(), "{client:?}");
+                    seen.push("result");
+                }
+                ObservationBody::Tool(tool) => {
+                    let Some(JsonValue::Object(arguments)) = tool.arguments() else {
+                        panic!("{client:?}: arguments")
+                    };
+                    assert_eq!(arguments["command"], JsonValue::string("synthetic"));
+                    assert_eq!(tool.bounded_values()[0].pointer(), "/note");
+                    seen.push("call");
+                }
+                _ => panic!("{client:?}"),
+            }
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, ["call", "message", "result"], "{client:?}");
     }
 }

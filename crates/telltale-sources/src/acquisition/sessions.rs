@@ -101,7 +101,8 @@ impl LatestSessions {
             || match observation.session_id() {
                 Some(id) => self.ids.contains(id.value()),
                 None => {
-                    let place = observation.source().source_sequence();
+                    let source = observation.source();
+                    let place = observation.sequence().or(source.source_sequence());
                     self.without_id.is_some_and(|first| place >= Some(first))
                 }
             }

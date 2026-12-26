@@ -471,7 +471,11 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `QuarantinedUnit` coordinates (session, native ID, source sequence, code and,
   when the bound reports one, bound context) without content. A unit is
   excluded for an unsupported shape or an oversized or invalid value of its own.
-  Claude Code and OpenCode v2 support native-unit quarantine; see the source-specific notes in
+  A unit with an `unusable_…` code was evaluated, without the call id, tool name,
+  session id, entry id, model value or content the code names. Of a message over
+  a bound or with an unknown content part, what can be read by itself, such as
+  its tool calls, was evaluated.
+  Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
   [evaluation capacity](#source-size), and any source does for observations it
@@ -495,9 +499,21 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `try_from_source_tool_result_bounded`) return the replaced value with its
   `BoundedValue` list, which the observation emits as `tool.bounded_values`
   only when it is not empty. `ToolObservation::with_fitted_values` replaces
-  the largest values of a converted call's arguments and result until both
-  fit the room the observation leaves them, and `with_replaced_values`
-  replaces both whole; each records its replacements the same way. A
+  values of a converted call's arguments and result until both fit a fixed
+  allowance, `with_values_fitted_to` until they fit the room the observation
+  leaves them (`ObservationError::tool_value_room`), and `with_replaced_values`
+  replaces both whole; each records its replacements the same way. Arguments
+  replaced whole because they hold too many replacements or members are `null` in `tool.arguments`, as before, but the call keeps the
+  members that name its command, paths and URLs and its declared text
+  (`with_operands_of`, `arguments_or_operands`), and rules read those. A
+  result replaced whole that is a list of content blocks is `null` in
+  `tool.result` too, and the call keeps text of its blocks
+  (`with_result_text_of`, `result_or_text`), which rules and session records
+  read. At most 64 KiB of text is kept, less where the observation has less
+  room, each block's text whole or not at all. A rule that finds nothing in it is not evaluated.
+  In any list that lost a text, a text that redaction reads otherwise beside the
+  lost one is left out and recorded too: it can be the value of a secret whose
+  name is gone. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept
@@ -521,9 +537,16 @@ items and 4 MiB of compatibility text. Limits on one value, such as a record's
 8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows keep
 the floors.
 
-- A larger source keeps the 64 MiB bounds. Up to 128 MiB it is read whole, with
-  at most 8 MiB per record, or fails with the same codes as any other source.
-  Beyond that see [large files](#large-files).
+A record, an OpenCode message or a source over its canonical retention is read
+again with less of its calls' values, those of the largest records first: the
+long text of tools that no table lists, and then more where that is not enough.
+Each replacement is recorded and reported as a `BoundedUnit`, and only a record that
+still does not fit is quarantined (`unbounded_value`).
+
+- A larger source keeps the 64 MiB bounds. Up to 128 MiB its observations are
+  held together while it is evaluated. Beyond that see
+  [large files](#large-files). In a source of any size a record over 8 MiB is
+  left out and listed as `unreadable_record`.
 - Cost grows linearly with size. On synthetic sessions it was about 80 byte
   visits per input byte (about 100 with process-chain detections) and 5 MiB/s.
   The whole source is re-evaluated on every scan, so throttle rescans of large,
@@ -532,9 +555,10 @@ the floors.
   source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
   size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
   times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
-  calls). A pipeline evaluates the sources of one call one after another, so
-  these peaks add up only across calls a host runs at once. Peak memory
-  varies with record count and projected text. Measure representative sources
+  calls). A 63 MiB source made of long calls of listed tools peaked at 1.7 GB;
+  long text of other tools took less. A pipeline evaluates the sources of one
+  call one after another, so these peaks add up only across calls a host runs at
+  once. Peak memory varies with record count and projected text. Measure representative sources
   and budget for concurrent scans, or schedule large sources one at a time.
   Standalone `scan` and `watch` can defer JSONL
   sources over a configured file size
@@ -554,9 +578,9 @@ the floors.
 ### Large files
 
 A Claude, Codex, OpenClaw JSONL, Qwen or Pi session file over 128 MiB is
-evaluated while it is read, and its observations are not kept. Rules, scores,
-chains and the evidence shown are decided as for a smaller file, by the same
-code. Copilot session events over 128 MiB still fail. No setting is needed up to
+evaluated while it is read, and its observations are not kept. Damaged records
+are handled, and rules, scores, chains and the evidence shown are decided, as for
+a smaller file and by the same code. Copilot session events over 128 MiB still fail. No setting is needed up to
 512 MiB. `PipelineBuilder::max_source_bytes(134_217_728)` keeps the former
 limit: a larger file is then not read and fails with
 `BoundedSourceRead(LimitExceeded)`, as before. In the CLI,
@@ -572,33 +596,29 @@ What differs from a smaller file:
   its preview are evaluated instead of such a file, which is not reported.
 - Its evaluation work grows on with its size, by 128 MiB of
   [charges](#busy-sources) per MiB read, so that its last records are evaluated
-  like its first. The other bounds stay at those of 64 MiB.
-- It is not read whole or not at all. A record that cannot be read, mapped or
-  counted is listed in `quarantined()` and the others are evaluated. The codes
-  are `unreadable_record` (a line that is not a JSON object the adapter
-  accepts, or is over 8 MiB), `source_ceiling_exceeded` (everything from this
-  position on was not read), `source_read_interrupted` (reading failed at this
-  position), `source_ends_unfinished` (the last line is not whole and the file
-  has not changed for 10 minutes), `missing_records` (below) and those that fail a
-  smaller file. The first 65,536 are listed. A file with no valid record at all
-  fails. A CLI scan reports the `large_source_incomplete` warning for such a file,
-  and `--fail-on-source-errors` exits 3.
-- In a Codex rollout that numbers its records, those after a damaged one are read by
-  the numbers they have, except when the first line, which names the session, is
-  damaged. Then none is, and the file fails. Where a number is not the next one, and
-  the unreadable lines before it do not stand for those between, `missing_records` is
-  listed at that record: lines were deleted or moved. The same goes for a subagent's
-  rollout that ends within the history copied from its parent. A record that repeats
-  a number is not read.
-- A last line that is still being written, without a line feed and not yet a
-  whole JSON value, is no failure for the first 10 minutes. It is read by a later
-  scan. In a smaller file it fails that scan.
+  like its first. The other bounds stay at those of 64 MiB. Actions take from this
+  work while the file is read, so if it runs out, the rules read fewer calls than in
+  a smaller file with the same records. The calls not read are
+  reported.
+- What was read is evaluated also when the rest of the file was not. `quarantined()`
+  then ends with `source_ceiling_exceeded` (everything from this position on was not
+  read) or `source_read_interrupted` (reading failed at this position). A CLI scan
+  reports the `large_source_incomplete` warning for such a file, and
+  `--fail-on-source-errors` exits 3.
+- `quarantined()` lists the first 65,536 records that cannot be read or are damaged.
+  Of those after them it lists the first with each code and the first of each session,
+  up to 4,096 sessions, and counts the others: `unread_records_not_named`,
+  `damaged_records_not_named` and `records_not_named` each stand for as many records
+  as their source sequence says. `bounded_units()` holds those of the first
+  65,536 entries, and the scan summary counts all of them.
+- It is read once, so long text of tools Telltale has no table for is left out while
+  it is read: once half of its evaluation work is used, of every later such call. A
+  smaller file is read again without that text when it leaves no room to evaluate
+  every call. Both list each such call in `bounded_units()`. Commands, patches and
+  other text of listed tools are never left out for that.
 - Of more than 4,096 sessions the ones written last are evaluated, as in a
   [smaller source](#busy-sources). At most 65,536 calls and messages of the
   others are listed. The sessions are all counted.
-- Activity accounting that is full, for example with more than 4,096 network
-  hosts, does not fail the source: `omissions().activity` is set, and coverage
-  is `Partial`.
 - Actions have no session-record link, because the
   [session record reader](#session-records) reads up to 128 MiB.
 - The CLI scan summary has no pre-policy match counts.
@@ -623,9 +643,9 @@ What differs from a smaller file:
   | --- | --- | --- | --- |
   | Claude, calls, results and text | 1,009,068 / 1,009,068 | 93 s | 0.7 GiB |
   | Claude, short calls | 2,114,825 / 2,114,825 | 339 s | 1.1 GiB |
-  | OpenClaw, every call matches | 3,152,591 / 3,152,591 | 433 s | 1.1 GiB |
-  | OpenClaw, calls that form chains | 2,991,329 / 2,991,329 | 915 s | 1.8 GiB |
-  | Made to be slow: many process chains in every call | 35,544 / 467,063 | 998 s | 1.8 GiB |
+  | OpenClaw, every call matches | 3,152,591 / 3,152,591 | 433 s | 1.2 GiB |
+  | OpenClaw, calls that form chains | 2,991,329 / 2,991,329 | 915 s | 1.9 GiB |
+  | Made to be slow: many process chains in every call | 35,544 / 467,063 | 526 s | 1.9 GiB |
   | Made to be slow: calls with long pipelines | 8,600 / 31,613 | 1,354 s | 0.5 GiB |
   | Made to be slow: very many file names | 10,293 / 31,605 | 1,765 s | 0.5 GiB |
 
@@ -702,6 +722,18 @@ from every observation. A source within them is unchanged.
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance.
+- Long text of tools that no table lists: a source that holds arguments of such
+  tools over 4 KiB and has no room to evaluate them is evaluated without them,
+  and only that second reading is reported, so they cost no other call its
+  evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
+  action on one links its record by ordinal alone. Every scan of such a source
+  takes longer by the reading that is not kept. That one may use the whole
+  allowance, or half of it in a source over 32 MiB. When it leaves no room to
+  count the matches that local policy filtered, it is kept and only those counts
+  are unavailable. OpenCode windows always have the
+  whole allowance. One that is too dense without such text as well is read in
+  smaller windows, again with it. Telltale Hooks does not read a journal this
+  way.
 - Sessions: 4,096 sessions of a source are evaluated, those written last: in a
   session file by their last record, in the OpenClaw agent store by the time of
   their last row. A record without a session counts as one, because it is
@@ -1245,7 +1277,7 @@ is written.
 A `SessionRecord` has `ordinal`, terminal `session_id`, `occurred_at` (source
 time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
-`truncated`, `imported`, and `record_key`.
+`truncated`, `imported`, `injected`, and `record_key`.
 
 `SessionRecordOptions`, `SessionRecordContent` and `SessionRecordText` are
 `#[non_exhaustive]`: start from `SessionRecordOptions::default()` or
@@ -1281,10 +1313,16 @@ record's index among the source's readable records; for `opencode.sqlite` and
 that key, which reports a store that was truncated, replaced, or rewritten at
 the cursor. The key covers that one record, as redacted: an upgrade that
 changes redaction can change its key, and so fail a read that resumes from it,
-while its source row is unchanged. A change before the cursor that
+while its source row is unchanged. So can an upgrade that reads more of a record,
+or reads records it left out before: in a JSONL or log source those move the
+ordinals after them. A change before the cursor that
 leaves an equal record at the cursor's ordinal, and a store row added with a
 lower `seq`, are not detected, and continuing does not return what they added.
-Without a key nothing is checked. A caller that reads a store something else
+Without a key nothing is checked. Neither kind of cursor returns text an earlier
+version dropped before it. To recover that text after an upgrade, read the
+affected sessions again from the start without a cursor, and reconcile the
+records you stored, and the action links that name them, by `ordinal` and
+`record_key`. A caller that reads a store something else
 may rewrite starts again from the beginning. One page of a store read per
 session is read in windows, each in its own read transaction, so a page is not
 one snapshot of a store that changes during the read.
@@ -1359,6 +1397,35 @@ also accept text that is not valid JSON. This form is part of the Supported
 session-record contract. `record_key` covers the text, so a change of form
 also changes the keys of those records.
 
+**Tool result text.** The text of a `tool_result` record is the returned
+text. A result that is a list of content blocks is the text of its text blocks
+and embedded text resources in order, each on a new line, then one line of
+canonical JSON for each block that holds anything else, without that text. Any
+other value is canonical JSON.
+
+**Text the harness wrote.** Harnesses put their own text in the user role:
+environment context, project instructions, skill bodies, compaction summaries,
+scheduled prompts, other agents' messages. Such a record keeps its
+`user_message` kind, place, text and `record_key`, and `injected()` says how it
+is known not to be the user's:
+
+| Value | Meaning | Where |
+| --- | --- | --- |
+| `Marked` | The store has a field beside the message that says the harness wrote it, which typed text cannot set. | Codex content kinds, Claude `isMeta` and `isCompactSummary`, Qwen `provenance` and `subtype`, `openclaw.sqlite` `provenance`, Copilot autopilot continuations |
+| `TextForm` | No such field; all of the message's text has a form the harness writes, such as `<environment_context>…</environment_context>`. A user can type the same text. | Codex messages without content kinds, Claude |
+
+Where the harness's field says the user wrote a message, its text is not
+considered, so a typed look-alike is not labelled. A value Telltale does not
+know, and fields that contradict each other or the content shown, give no label.
+`Marked` repeats what the store says and does not authenticate it: whoever can
+write the store can set the field, so do not base a trust decision on it. Treat `TextForm` as a hint:
+fold such a record or show it apart, but do not drop it. `None` means only that
+the store gives no evidence. Any message in `opencode.sqlite`, `pi.sessions` and
+`openclaw.agents` has no label. Neither has the prompt in a Claude subagent
+transcript, which the parent agent usually wrote: do not present the user
+messages of such a transcript as the human user's words. Detection does not read
+the label: rules see injected text like any other user message.
+
 **Imported history.** Records a store holds as history imported from another
 session (for example a Codex turn imported into a rollout) are returned in
 store order like any other, with `imported()` true. The flag is part of
@@ -1418,7 +1485,8 @@ page's cursor after the final page.
   session on its own. Keep one cursor for each.
 - Check `truncated()` on every record and `quarantined_units()` on every page:
   a full transcript can still be cut or leave a record out under the bounds
-  below.
+  below. A record returned without an id or name that cannot be one is counted
+  too.
 - Tool results stay off unless `content.tool_results` is set. Hand-off
   receives redacted text only.
 
@@ -1472,12 +1540,23 @@ JSONL read.
 
 `truncated()` is also true when the source read itself left part of a value
 out: a tool argument or result over a bound of that client's source read is
-replaced before redaction. A tool argument string over 4 KiB is kept whole
-only where the client's tool table declares it as authored text (the shell
-command of `claude.projects` and `pi.sessions`); in `codex.*`,
-`openclaw.agents`, `qwen.projects` and `copilot.session_events` it is replaced
-and the call is marked. A message or tool result over 64 KiB of text is not
-returned at all; it is counted in `quarantined_units()`.
+replaced before redaction. A tool argument string over 4 KiB is kept whole,
+up to 64 KiB for the call, where the client's tool table declares it as
+authored text: shell commands, patches, written and replaced file text,
+notebook and script source, and prompts and messages to other agents. So are the
+words of a completed Codex command. A tool no table lists, such as an MCP
+server's, has every string argument kept that way, since its argument names say
+nothing certain about what they hold. Any
+other argument string over 4 KiB is replaced, also text nested inside an
+argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
+replaced. Where a call's values fit on their own but not together, other
+arguments and the result are given up first, then authored text, then the
+command, and paths and URLs last. A replaced value marks the record. A message
+over 256 KiB is not
+returned at all; it is counted in `quarantined_units()`. The bound is on the
+message as JSON text, where a line break or a quote takes two bytes. Rules read
+messages under the same bound; the session's other records are still evaluated
+and returned.
 
 Each read of a JSONL or log source parses it whole, as above; a cursor only
 decides which records are returned and redacted. Polling an unchanged or
@@ -1828,10 +1907,10 @@ source, return `None`.
   findings; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
 - A token names its coordinate: OpenCode stores issue
-  `resume:v1:opencode.sqlite:session_message:` tokens. After a
+  `resume:v1:opencode.sqlite:session_part:` tokens. After a
   window that was cut (`resume_token()` from a scan whose v2 window did not
   hold the whole selection), they issue
-  `resume:v1:opencode.sqlite:session_message_window:<checkpoint>:<cut>:<binding>`.
+  `resume:v1:opencode.sqlite:session_part_window:<checkpoint>:<cut>:<binding>`.
   Those continue strictly after the raw cut without the overlap, even when the
   cut is below the prior monotone checkpoint. Regression checks still use the
   checkpoint, not the cut. Persisting each token and scanning again drains a
@@ -1840,7 +1919,7 @@ source, return `None`.
   overlap because they do not retain a trustworthy raw cut. Older readers
   reject the new coordinate. A `part` token from a release that read older
   `message`/`part` stores still parses but is not applied: the scan reads the
-  bootstrap selection and returns a `session_message` token. A store without
+  bootstrap selection and returns a `session_part` token. A store without
   the complete v2 schema fails as `UnsupportedSourceSchema`
   (`unsupported_source_schema`) without a token; keep the prior token and scan
   again once the store's schema is complete. An older `message`/`part` store
@@ -1851,6 +1930,14 @@ source, return `None`.
   scan. A host that reports it as a coverage limitation rather than an error
   matches the variant; nothing in the store was read beyond its schema
   catalog.
+- Earlier releases issued `session_message:` and `session_message_window:`
+  tokens of the same form, and did not read message parts. Such a token still
+  resumes. If the store has a `session_part` table, the scan starts at the
+  store's earliest message, reads only messages with parts below the
+  checkpoint's overlap, and keeps the checkpoint. These are the messages earlier
+  releases read as empty. Scan again
+  with each returned token until it is no longer a window token. See
+  [message parts](opencode-live-ingestion.md#message-parts).
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
   must not exceed its checkpoint. For example, checkpoint `0` can have an
@@ -1872,8 +1959,8 @@ source, return `None`.
 
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
-  | `BoundedSourceRead(LimitExceeded)` | One whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No message with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
+  | `BoundedSourceRead(LimitExceeded)` | In a store without a `session_part` table, one whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead; with the table, the messages that do not fit are quarantined and passed), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
+  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows
@@ -1889,7 +1976,8 @@ source, return `None`.
   `PipelineError::InvalidResumeToken` before any source I/O.
 
 **Downgrade:** do not strip `continue_after_time_updated` while leaving
-`draining: true`, or rewrite a `session_message_window:` token into an older
+`draining: true`, or rewrite a `session_message_window:` or
+`session_part_window:` token into an older
 `session_message_drain:` token containing only the checkpoint. Older readers
 then continue strictly after that checkpoint and can skip unfinished overlap.
 Finish the drain with the new reader before downgrading, or restore a coordinated
@@ -2201,6 +2289,7 @@ Items behind optional features are classified in
 | `SessionRecordPage` | One page and its cursor. |
 | `SessionRecord` | One record. |
 | `SessionRecordKind` | What a record is. |
+| `SessionRecordInjection` | How a user message is known to be the harness's own text. |
 | `SessionRecordText` | A record's text, withheld or redacted. |
 | `SessionRecordReadError` | A closed read failure. |
 | `SESSION_RECORD_CURSOR_CHANGED` | The code of a cursor whose record is no longer the one returned. |

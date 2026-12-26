@@ -53,11 +53,15 @@ fn hook_journal_pairs_acquire_and_carry_their_own_identity() {
                         undeclared = undeclared.with_arguments(arguments.clone());
                     }
                     // A name's argument text holds whichever table reads it.
-                    undeclared = undeclared.with_argument_text(tool.argument_text().clone());
-                    let expected = crate::tool_operation::declare(
-                        crate::tool_operation::table(client).unwrap_or(&[]),
-                        undeclared,
+                    let table = crate::tool_operation::table(client).unwrap_or(&[]);
+                    let declared = crate::tool_operation::argument_text(
+                        table,
+                        tool.name(),
+                        crate::tool_operation::ValueBounds::Strict,
                     );
+                    assert_eq!(declared.keys(), tool.argument_text().keys());
+                    undeclared = undeclared.with_argument_text(declared);
+                    let expected = crate::tool_operation::declare(table, undeclared);
                     assert_eq!(hook.body(), &ObservationBody::Tool(expected));
                 }
                 body => assert_eq!(hook.body(), body),
@@ -93,8 +97,11 @@ fn hook_journal_pairs_acquire_and_carry_their_own_identity() {
 fn hook_journal_quarantines_a_call_over_a_value_bound() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("window.jsonl");
-    let call = serde_json::json!({"type":"assistant","sessionId":"synthetic-window","uuid":"a1","timestamp":"2026-11-04T00:00:00.002Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"mcp__synthetic__run","input":{"query":"z ".repeat(2_500),"file_path":"/synthetic/project/notes.txt"}}]}});
-    std::fs::write(&path, format!("{call}\n")).unwrap();
+    let write = |query: serde_json::Value| {
+        let call = serde_json::json!({"type":"assistant","sessionId":"synthetic-window","uuid":"a1","timestamp":"2026-11-04T00:00:00.002Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"mcp__synthetic__run","input":{"query":query,"file_path":"/synthetic/project/notes.txt"}}]}});
+        std::fs::write(&path, format!("{call}\n")).unwrap();
+    };
+    let long = "z ".repeat(2_500);
     let tool_calls = |batch: &super::super::AcquisitionBatch| {
         batch
             .observations
@@ -102,23 +109,79 @@ fn hook_journal_quarantines_a_call_over_a_value_bound() {
             .filter(|observation| matches!(observation.body(), ObservationBody::Tool(_)))
             .count()
     };
-    let session = super::super::acquire_source(
-        &journal_source(ClientId::Claude, "claude.projects", &path),
-        options(),
-    )
-    .unwrap();
-    assert_eq!((session.bounded.len(), session.quarantined.len()), (1, 0));
-    assert_eq!(tool_calls(&session), 1);
-    for &client in ClientId::ALL {
-        let source = journal_source(client, client.hook_journal_source_id(), &path);
-        let journal = super::super::acquire_source(&source, options()).unwrap();
+    // A session read keeps a long text of an undeclared tool, a journal does not.
+    for (query, bounded) in [(serde_json::json!(long), 0), (serde_json::json!([long]), 1)] {
+        write(query);
+        let session = super::super::acquire_source(
+            &journal_source(ClientId::Claude, "claude.projects", &path),
+            options(),
+        )
+        .unwrap();
         assert_eq!(
-            (journal.bounded.len(), journal.quarantined.len()),
-            (0, 1),
-            "{client:?}"
+            (session.bounded.len(), session.quarantined.len()),
+            (bounded, 0)
         );
-        assert_eq!(tool_calls(&journal), 0, "{client:?}");
+        assert_eq!(tool_calls(&session), 1);
+        for &client in ClientId::ALL {
+            let source = journal_source(client, client.hook_journal_source_id(), &path);
+            let journal = super::super::acquire_source(&source, options()).unwrap();
+            assert_eq!(
+                (journal.bounded.len(), journal.quarantined.len()),
+                (0, 1),
+                "{client:?}"
+            );
+            assert_eq!(tool_calls(&journal), 0, "{client:?}");
+        }
     }
+}
+
+/// Two session IDs of a journal that are reported alike are known only after its
+/// records were counted, so they are counted again. That too refuses a call with a
+/// fact that cannot be counted, and a journal with too many of them.
+#[test]
+#[cfg(feature = "hook-journal")]
+fn a_hook_journal_counted_again_still_needs_every_fact() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("window.jsonl");
+    let call = |session: &str, name: &str, url: &str| {
+        serde_json::json!({"type":"assistant","sessionId":session,"uuid":name,
+            "timestamp":"2026-11-04T00:00:00.002Z","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":name,"name":name,"input":{"url":url}}]}})
+        .to_string()
+    };
+    let url = "https://h.example.invalid/a";
+    // The same letter as one character and as two.
+    let alike = [
+        call("caf\u{e9}", "one", url),
+        call("cafe\u{301}", "two", url),
+    ];
+    let source = |client: ClientId, id: &str| journal_source(client, id, &path);
+    let journal = source(ClientId::Claude, ClientId::Claude.hook_journal_source_id());
+    let codes = |batch: &super::super::AcquisitionBatch| {
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        codes.collect::<Vec<_>>()
+    };
+
+    let uncountable = call("s", "three", "https://h\u{1}.example.invalid/a");
+    std::fs::write(&path, [&alike[..], &[uncountable]].concat().join("\n")).unwrap();
+    let batch = super::super::acquire_source(&journal, options()).unwrap();
+    assert_eq!(
+        codes(&batch),
+        ["ambiguous_session_identity", "invalid_native_contribution"]
+    );
+    // A session file only leaves the fact out.
+    let session = source(ClientId::Claude, "claude.projects");
+    let batch = super::super::acquire_source(&session, options()).unwrap();
+    assert_eq!(codes(&batch), ["ambiguous_session_identity"]);
+    assert!(batch.skipped_contributions > 0);
+
+    let many = (0..=crate::acquisition::MAX_CONTRIBUTION_KEYS)
+        .map(|index| call("s", &format!("tool-{index}"), url));
+    let many = alike.iter().cloned().chain(many).collect::<Vec<_>>();
+    std::fs::write(&path, many.join("\n")).unwrap();
+    let error = acquisition_error(super::super::acquire_source(&journal, options()));
+    assert_eq!(error, AcquisitionError::ContributionCapacity);
+    assert!(super::super::acquire_source(&session, options()).is_ok());
 }
 
 #[test]
@@ -168,5 +231,34 @@ fn hook_journal_pairs_refuse_other_clients_kinds_and_bounded_reads() {
                 AcquisitionError::SourceKindMismatch
             );
         }
+    }
+}
+
+/// A journal is read in one way only: none of its calls holds text that a scan
+/// without room for it would read the journal again without.
+#[test]
+#[cfg(feature = "hook-journal")]
+fn no_hook_journal_is_read_with_long_text_of_unlisted_tools() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("window.jsonl");
+    let row = |id: &str, command: &str| {
+        serde_json::json!({"type": "assistant", "uuid": id, "sessionId": "s",
+            "timestamp": "2026-11-20T10:00:01Z", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": "mcp__synthetic__shell",
+                    "input": {"command": command}}]}})
+    };
+    let rows = [row("a1", &"true; ".repeat(1_000)), row("a2", "true")];
+    std::fs::write(&path, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+    let held = |client, source_id| {
+        let source = journal_source(client, source_id, &path);
+        let acquired = super::super::acquire_source(&source, options()).unwrap();
+        assert!(!acquired.observations.is_empty());
+        let held = acquired.observations.iter();
+        held.filter(|call| super::super::holds_unlisted_text(call))
+            .count()
+    };
+    assert_eq!(held(ClientId::Claude, "claude.projects"), 1);
+    for &client in ClientId::ALL {
+        assert_eq!(held(client, client.hook_journal_source_id()), 0);
     }
 }

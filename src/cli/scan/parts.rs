@@ -249,10 +249,16 @@ impl SourceProcessingAccounting {
             unchanged_source_count,
             quarantined_unit_count,
             evaluation_capacity_exceeded,
+            damage_observed,
+            mostly_unread,
             activity_omitted,
             unclassified_tool_calls,
             tool_operand_drift,
+            skipped_activity_facts,
             incomplete_window_source_count,
+            unfinished_backlog_source_count,
+            regressed_source_count,
+            position_ahead_source_count,
             evaluated_window_count,
             quarantined_units,
             bounded_value_unit_count,
@@ -285,7 +291,15 @@ impl SourceProcessingAccounting {
         self.large_source_incomplete |= large_source_incomplete;
         self.large_source_may_read_more |= large_source_may_read_more;
         self.evaluation_capacity_exceeded |= evaluation_capacity_exceeded;
+        self.damage_observed |= damage_observed;
+        self.mostly_unread |= mostly_unread;
         self.activity_omitted |= activity_omitted;
+        self.skipped_activity_facts = self
+            .skipped_activity_facts
+            .saturating_add(skipped_activity_facts);
+        self.unfinished_backlog_source_count += unfinished_backlog_source_count;
+        self.regressed_source_count += regressed_source_count;
+        self.position_ahead_source_count += position_ahead_source_count;
         self.quarantined_unit_count += quarantined_unit_count;
         self.quarantined_units.extend(quarantined_units);
         self.quarantined_units

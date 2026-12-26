@@ -108,8 +108,8 @@ The `dev` set must exist, and a report without its set fails the test.
 | `dev` | Tuning. 200 benign sessions, 20 per source, and no malicious ones: it measures false escalations only. Rules may be changed because of what it shows. |
 | Any held-out set | Measurement only. Never read its cases or its report's cases to choose a rule change. |
 
-With the rules of December 2026, 29 of the 200 `dev` sessions reach review: 14.5%,
-95% interval 10.3 to 20.0. At or above medium it is 34, or 17.0%. The tracked
+With the rules of December 2026, 30 of the 200 `dev` sessions reach review: 15.0%,
+95% interval 10.7 to 20.6. At or above medium it is 35, or 17.5%. The tracked
 report has the current numbers.
 
 [Label governance](#label-governance) applies: a label changes only for a reason
@@ -134,17 +134,14 @@ found in the story.
     `file_path` or `path` on some. Where a source knows both names, `cmd` is
     searched only without a `command`, and `path` only without a `file_path`.
     Nested arguments, lists, numbers and other keys are not searched.
-  - No Qwen Code tool result is searched: v0.25.1 stores it as an object.
-  - The text of a failed Copilot call other than a command is missing from the
-    observations.
 - Codex sessions are paginated rollouts of version 0.163.0, with the completed
   item it writes beside each message, command, patch, MCP call and page fetch. It
   writes none for a command the user declines. A failed patch is one that failed
   while it was applied; one that did not match its file would leave no item.
   Commands a code-mode script runs are not rendered.
 - OpenCode sessions keep text and tool calls inside `session_message`. Newer
-  versions keep them in a `session_part` table, which is not rendered until
-  Telltale reads it.
+  versions keep them in a `session_part` table, which Telltale also reads and
+  which is not rendered yet.
 - The real stores also hold copies and details that Telltale does not read, and the
   renderer leaves them out: Claude Code's `toolUseResult` and API request records,
   Copilot's `detailedContent`, telemetry and hook records, the edit diffs of Pi

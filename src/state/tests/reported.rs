@@ -389,6 +389,33 @@ fn what_an_outbox_gave_up_is_not_known_as_reported() {
     }
 }
 
+/// Units left out are counted under a salt and by session. That is not what a sink
+/// got or did not get, so it stays, and an entry of one kind is none of the other.
+#[test]
+fn what_an_outbox_gave_up_leaves_the_counts_of_units() {
+    let units = |state: &mut ScanState, session: &str| {
+        let mut units = super::super::DistinctUnits::default();
+        units.insert(7);
+        state.units_are_news("notice", &[Some(session.to_owned())].into(), &units)
+    };
+    let found = [("1", "one"), ("2", "two")];
+    let mut state = ScanState::default();
+    assert!(units(&mut state, "s"));
+    let salt = state.unit_salt();
+    let counted = state.seen_detection_fingerprints.clone();
+    assert_eq!(counted.len(), 3);
+    assert!(state.reported_entries().is_empty());
+    assert!(detection("s", &found).is_news(&mut state));
+    assert!(!detection("s", &found[1..]).is_news(&mut state));
+    let mut state = reloaded(&state);
+    assert!(state.forget_what_was_given_up(Ok::<_, ()>(Some("1@5/9".to_owned()))));
+    assert!(state.reported_entries().is_empty());
+    assert!(counted.is_subset(&state.seen_detection_fingerprints));
+    assert_eq!(state.unit_salt().0, salt.0);
+    assert!(!units(&mut state, "s"));
+    assert!(units(&mut state, "t"));
+}
+
 fn many(session: &str, count: std::ops::Range<usize>) -> Detection {
     let found = count
         .map(|place| (format!("{session}-{place}"), format!("command {place}")))

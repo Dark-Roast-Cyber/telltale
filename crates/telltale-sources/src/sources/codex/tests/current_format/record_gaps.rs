@@ -1,3 +1,5 @@
+use telltale_schema::observation::TOOL_RESULT_MAX_TEXT_BYTES;
+
 use super::*;
 
 #[test]
@@ -141,7 +143,7 @@ fn exec_scripts_and_text_array_outputs_keep_the_direct_text_budget() {
 
         // Past the direct-text budget each value is replaced and recorded;
         // both records are admitted and the source reads as partly evaluated.
-        let over = "x".repeat(65_537);
+        let over = "x".repeat(TOOL_RESULT_MAX_TEXT_BYTES + 1);
         let values = vec![
             meta(json!({})),
             json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-b","name":"exec","input":over,"status":"completed"}}),
@@ -252,17 +254,20 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
             malformed.push(wrong_owner);
         }
         for bad in malformed {
-            let error = acquire(source, &[meta(json!({})), user("supported neighbor"), bad])
-                .err()
-                .expect("malformed source must fail");
-            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+            let records = [meta(json!({})), user("supported neighbor"), bad.clone()];
+            let batch = acquire(source, &records).unwrap();
+            let [(2, code)] = damage(&batch)[..] else {
+                panic!("{bad}");
+            };
+            let kept = batch.observations.len() - 1;
+            assert_eq!(kept, usize::from(code != UNREADABLE_RECORD), "{bad}");
         }
         let mut future = search.clone();
         future["payload"]["action"] = json!({"type":"future","query":"PRIVATE"});
         let mut large_search = search;
         large_search["payload"]["action"]["query"] = json!("x".repeat(4097));
         let mut large_plan = plan;
-        large_plan["payload"]["item"]["text"] = json!("x".repeat(65_537));
+        large_plan["payload"]["item"]["text"] = json!("x".repeat(262_145));
         let batch = acquire(
             source,
             &[
@@ -271,7 +276,7 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
                 future,
                 large_search,
                 large_plan,
-                agent_message(&"x".repeat(65_537)),
+                agent_message(&"x".repeat(262_145)),
             ],
         )
         .unwrap();
@@ -317,5 +322,37 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
                 .tool_calls
                 .is_empty()
         );
+    });
+}
+
+/// Codex writes events that name a call and hold its arguments as an object. They
+/// are no request, so none is read as one or listed as damage.
+#[test]
+fn an_event_with_the_arguments_of_a_call_is_no_call() {
+    let arguments = json!({"command": "true"});
+    each(|source| {
+        for (payload, expected) in [
+            (
+                json!({"type": "dynamic_tool_call_response", "call_id": "c", "turn_id": "t",
+                    "tool": "synthetic", "arguments": arguments, "success": true}),
+                (0, 0),
+            ),
+            (
+                json!({"type": "a_later_event", "call_id": "c", "name": "synthetic",
+                    "arguments": arguments}),
+                (0, 0),
+            ),
+            // Its type is damaged, and only the call tells what it is.
+            (
+                json!({"type": 5, "call_id": "c", "name": "synthetic", "arguments": arguments}),
+                (1, 1),
+            ),
+        ] {
+            let event = json!({"type": "event_msg", "payload": payload});
+            let values = numbered(0, vec![meta(json!({})), event]);
+            let batch = acquire(source, &values).unwrap();
+            let damaged = batch.quarantined.iter().filter(|unit| unit.is_damage());
+            assert_eq!((batch.observations.len(), damaged.count()), expected);
+        }
     });
 }

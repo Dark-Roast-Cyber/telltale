@@ -334,6 +334,8 @@ fn a_tool_result_written_beside_its_session_reads_the_session_again() {
     fs::write(results.join("toolu_1.txt"), "synthetic").unwrap();
     // The name of a transcript does not tell which session its records are of.
     watched.scans_until(&["old-a", "old-b"]);
+    // A late notification of the result reads the project again.
+    watched.settle();
     // Windows tells of the directories only now, when nothing in them is new.
     #[cfg(unix)]
     for directory in [results.parent().unwrap(), &results] {
@@ -376,7 +378,13 @@ fn a_rule_change_scans_every_session() {
         fs::write(watched.temp.path().join("file.yaml"), after).unwrap();
         watched.write("demo/newer.jsonl", "newer");
         watched.scans_until(&["new", "newer", "old-a", "old-b"]);
-        assert_eq!(watched.settle(), Vec::<Value>::new());
+        // A late notification of the new session reads that one again.
+        let more = watched.settle();
+        assert!(
+            more.iter()
+                .all(|scan| parsed(std::slice::from_ref(scan)) <= 1),
+            "{more:?}"
+        );
     }
 }
 
@@ -399,6 +407,52 @@ fn a_new_session_does_not_hide_the_errors_of_sessions_left_out() {
     watched.settle();
     assert_eq!(watched.health(), [1]);
     assert_eq!(scan_status(&log, &state)["attention_required"], true);
+}
+
+/// A session with a damaged record and a store with a row that has no time, which
+/// a scan reads each time, are still left out while they do not change. What they
+/// lack stays counted, and neither is reported again.
+#[test]
+fn damaged_sessions_that_do_not_change_are_not_read_again() {
+    let mut watched = Watched::prepared(&["--initial-scan"], |work| {
+        let home = work.join("home");
+        let mut damaged: Value = serde_json::from_str(&attack("damaged")).unwrap();
+        damaged["message"]["content"][0]["id"] = 5.into();
+        let path = home.join(".claude/projects/demo/damaged.jsonl");
+        fs::write(path, format!("{damaged}\n")).unwrap();
+        let store = home.join(".local/share/opencode/opencode.db");
+        let store = rusqlite::Connection::open(store).unwrap();
+        opencode_relocation::append_relocated_opencode(&store, 2);
+        store
+            .execute_batch("update session_message set time_updated = 'x' where seq = 2")
+            .unwrap();
+    });
+    let units = |scan: &Value| {
+        let units = scan["source_processing"]["quarantined_units"].as_array();
+        let codes = units.unwrap().iter().map(|unit| unit["code"].clone());
+        codes.collect::<Vec<_>>()
+    };
+    let first = watched.scans_until(&["damaged", "old-a", "old-b"]);
+    let mut codes = units(first.last().unwrap());
+    codes.sort_by_key(ToString::to_string);
+    assert_eq!(codes, ["untimed_native_row", "unusable_call_id"]);
+    watched.settle();
+    for (name, wanted) in [
+        ("new", &["damaged", "new", "old-a", "old-b"][..]),
+        ("newer", &["damaged", "new", "newer", "old-a", "old-b"]),
+    ] {
+        watched.write(&format!("demo/{name}.jsonl"), name);
+        let mut scans = watched.scans_until(wanted);
+        scans.extend(watched.settle());
+        assert!(scans.iter().all(|scan| units(scan).is_empty()), "{scans:?}");
+        let last = &scans.last().unwrap()["source_processing"];
+        assert!(last["selected_source_count"].as_u64() <= Some(1), "{last}");
+        assert_eq!(watched.reported(), wanted);
+        assert!(watched.health().iter().all(|errors| *errors == 2));
+    }
+    let events = log_events(&watched.temp.path().join("events.jsonl"));
+    let told = events.iter().filter(|e| e["event_type"] == "scanner_error");
+    assert_eq!(told.count(), 2);
 }
 
 /// Where no scan ever told what there is, the first one that is not only for a

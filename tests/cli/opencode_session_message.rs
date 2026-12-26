@@ -276,7 +276,7 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         serde_json::json!({"type":"system"}),
     );
     tx.execute(
-        "UPDATE session_message SET data = 'not-json' WHERE id = 'broken'",
+        "UPDATE session_message SET type = 'synthetic-unknown' WHERE id = 'broken'",
         [],
     )
     .unwrap();
@@ -330,7 +330,7 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
             .len(),
         1
     );
-    assert_eq!(h.cursors()["session_message"], T0 + 1_000_000);
+    assert_eq!(h.cursors()["session_part"], T0 + 1_000_000);
     let saved = fs::read(&h.state).unwrap();
     let mut saved_value: Value = serde_json::from_slice(&saved).unwrap();
     let cursor = saved_value["sqlite_ingestion_cursors"]
@@ -394,7 +394,14 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         summary["source_processing"]["failures"][0]["acquisition_code"],
         "resume_regressed"
     );
-    assert_eq!(h.cursors()["session_message"], T0 + 1_000_000);
+    // The failure repeats until something newer is stored, so it says how to
+    // end it.
+    let stderr = String::from_utf8(regressed.stderr).unwrap();
+    assert!(
+        stderr.contains("(resume_regressed)") && stderr.contains("telltale cursor reset"),
+        "{stderr}"
+    );
+    assert_eq!(h.cursors()["session_part"], T0 + 1_000_000);
     message(
         &writer,
         "prior",
@@ -403,6 +410,12 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         T0 + 1_000_000,
         serde_json::json!({"type":"system"}),
     );
+    writer
+        .execute(
+            "UPDATE session_message SET type = 'system' WHERE id = 'broken'",
+            [],
+        )
+        .unwrap();
     update(
         &writer,
         "broken",
@@ -420,7 +433,7 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
             .iter()
             .any(|event| event["rule_ids"] == serde_json::json!(["synthetic.v2.command"]))
     );
-    assert_eq!(h.cursors()["session_message"], T0 + 1_000_000);
+    assert_eq!(h.cursors()["session_part"], T0 + 1_000_000);
     let complete: Value = serde_json::from_slice(&fs::read(&h.state).unwrap()).unwrap();
     let cursor = complete["sqlite_ingestion_cursors"]
         .as_object()
@@ -430,6 +443,46 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         .unwrap();
     assert!(cursor.get("draining").is_none());
     assert!(cursor.get("continue_after_time_updated").is_none());
+}
+
+/// A stored time ahead of the clock is taken at its word, and what is written
+/// until then is not selected. Every scan says so while it lasts.
+#[test]
+fn a_cursor_ahead_of_the_clock_is_reported() {
+    const CODE: &str = "source_position_ahead_of_clock";
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let warned = || {
+        let output = h.scan();
+        assert!(output.status.success());
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains(h.temp.path().to_str().unwrap()));
+        let coded = summary["diagnostic_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == CODE);
+        assert_eq!(coded, stderr.contains(CODE), "{summary}\n{stderr}");
+        let status = h.telltale("status").output().unwrap();
+        let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+        let reasons = status["attention_reasons"].as_array().unwrap();
+        assert_eq!(
+            coded,
+            reasons.iter().any(|reason| reason == CODE),
+            "{status}"
+        );
+        assert_eq!(status["attention_required"], coded, "{status}");
+        coded
+    };
+    let text = || serde_json::json!({"type": "user", "text": "synthetic", "time": {"created": T0}});
+    message(&writer, "msg_now", "ses", 1, T0, text());
+    assert!(!warned());
+    message(&writer, "msg_far", "ses", 2, 9_000_000_000_000, text());
+    assert!(warned());
+    assert!(warned());
 }
 
 #[test]
@@ -581,8 +634,8 @@ fn opencode_v2_store_detects_resumes_and_recovers_with_its_own_cursor() {
     }
     assert_eq!(
         harness.cursors(),
-        BTreeMap::from([("session_message".to_owned(), T0 + 3)]),
-        "v2 progress stages only the session_message cursor"
+        BTreeMap::from([("session_part".to_owned(), T0 + 3)]),
+        "a v2 scan saves one cursor"
     );
 
     assert_eq!(harness.successful()["emitted_count"], 0);
@@ -609,7 +662,7 @@ fn opencode_v2_store_detects_resumes_and_recovers_with_its_own_cursor() {
     assert_eq!(detections(&events, "synthetic.v2.command"), 1);
     assert_eq!(
         harness.cursors(),
-        BTreeMap::from([("session_message".to_owned(), T0 + HOUR)])
+        BTreeMap::from([("session_part".to_owned(), T0 + HOUR)])
     );
 
     // Required output failure keeps the committed cursor; repair resumes.
@@ -643,7 +696,7 @@ fn opencode_v2_store_detects_resumes_and_recovers_with_its_own_cursor() {
     }
     assert_eq!(
         harness.cursors(),
-        BTreeMap::from([("session_message".to_owned(), T0 + 2 * HOUR)])
+        BTreeMap::from([("session_part".to_owned(), T0 + 2 * HOUR)])
     );
 }
 
@@ -798,7 +851,7 @@ fn an_older_opencode_store_is_reported_unsupported_until_it_migrates() {
         harness.cursors(),
         BTreeMap::from([
             ("part".to_owned(), legacy_high_water),
-            ("session_message".to_owned(), T0),
+            ("session_part".to_owned(), T0),
         ]),
         "the retired cursor is kept and never reused for v2"
     );
@@ -825,7 +878,7 @@ fn an_older_opencode_store_is_reported_unsupported_until_it_migrates() {
         harness.cursors(),
         BTreeMap::from([
             ("part".to_owned(), legacy_high_water),
-            ("session_message".to_owned(), T0),
+            ("session_part".to_owned(), T0),
         ])
     );
 
@@ -866,14 +919,14 @@ fn an_older_opencode_store_is_reported_unsupported_until_it_migrates() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|cursor| cursor["table"] == "session_message")
+        .find(|cursor| cursor["table"] == "session_part")
         .unwrap();
     let reset = telltale()
         .args(["cursor", "reset", "--state-path"])
         .arg(&harness.state)
         .arg("--source-instance-id")
         .arg(cursor["source_instance_id"].as_str().unwrap())
-        .args(["--table", "session_message", "--expect-cursor"])
+        .args(["--table", "session_part", "--expect-cursor"])
         .arg(cursor["cursor_digest"].as_str().unwrap())
         .args(["--accept-history-gap", "--abandon-incomplete-drain"])
         .output()
@@ -1119,7 +1172,7 @@ fn opencode_v2_quarantines_oversized_rows_and_still_detects_the_rest() {
     }
     assert_eq!(
         harness.cursors(),
-        BTreeMap::from([("session_message".to_owned(), T0 + 2)])
+        BTreeMap::from([("session_part".to_owned(), T0 + 2)])
     );
 }
 
@@ -1172,7 +1225,7 @@ fn opencode_v2_backlog_drains_in_windows_within_one_scan() {
     // from the last one's tail are counted again.
     let parsed = processing["parsed_record_count"].as_i64().unwrap();
     assert!((rows * 3 + 1..rows * 6).contains(&parsed), "{processing}");
-    assert_eq!(harness.cursors()["session_message"], T0 + rows * 1_000_000);
+    assert_eq!(harness.cursors()["session_part"], T0 + rows * 1_000_000);
     assert!(
         !fs::read_to_string(&harness.state)
             .unwrap()
@@ -1270,7 +1323,7 @@ fn opencode_v2_windows_shrink_to_fit_bundled_rule_evaluation() {
     // assistant + tool call + tool result per row; overlap rows twice.
     let parsed = processing["parsed_record_count"].as_u64().unwrap();
     assert!((150 * 3..150 * 6).contains(&parsed), "{processing}");
-    assert_eq!(harness.cursors()["session_message"], T0 + 150 * 1_000);
+    assert_eq!(harness.cursors()["session_part"], T0 + 150 * 1_000);
 }
 
 /// Thousands of detections in one window exceed the source's retained
@@ -1330,7 +1383,7 @@ fn opencode_v2_windows_shrink_to_fit_projection_capacity() {
         processing["evaluated_window_count"].as_u64().unwrap() >= 2,
         "one window cannot project every detection: {processing}"
     );
-    assert_eq!(harness.cursors()["session_message"], T0 + rows * 1_000);
+    assert_eq!(harness.cursors()["session_part"], T0 + rows * 1_000);
 }
 
 /// A timestamp group cannot be read in smaller windows. One that matches more
@@ -1407,10 +1460,7 @@ fn opencode_v2_dense_timestamp_group_is_evaluated_with_limited_evidence() {
             .iter()
             .all(|event| event["event_type"] != "scanner_error")
     );
-    assert_eq!(
-        harness.cursors()["session_message"],
-        T0 + (rows + 1) * 1_000
-    );
+    assert_eq!(harness.cursors()["session_part"], T0 + (rows + 1) * 1_000);
 }
 
 /// Shrinking a window must not turn an indivisible timestamp group into an
@@ -1518,10 +1568,7 @@ fn opencode_v2_capacity_quarantines_timestamp_group_and_drains_history() {
         );
     };
     scan(false, &harness.log);
-    assert_eq!(
-        harness.cursors()["session_message"],
-        T0 + (rows + 1) * 1_000
-    );
+    assert_eq!(harness.cursors()["session_part"], T0 + (rows + 1) * 1_000);
     let state = fs::read(&harness.state).unwrap();
     scan(true, &harness.temp.path().join("history.jsonl"));
     assert_eq!(fs::read(&harness.state).unwrap(), state);
@@ -1784,7 +1831,7 @@ fn opencode_v2_row_over_evaluation_capacity_is_quarantined() {
             .any(|event| event["event_type"] == "detection"),
         "the row after it is evaluated"
     );
-    assert_eq!(harness.cursors()["session_message"], T0 + 2_000);
+    assert_eq!(harness.cursors()["session_part"], T0 + 2_000);
 }
 
 /// A bundled two-step correlation whose first step closes one window and whose
@@ -2082,6 +2129,55 @@ fn scanner_errors(events: &[Value]) -> Vec<String> {
         })
         .collect()
 }
+
+/// A store that is read on from where the last scan stopped shows each value left
+/// out in one scan only. They add up over the scans, and a scan that reads a row
+/// again does not count it again.
+#[test]
+fn replaced_values_of_later_scans_add_up() {
+    let harness = Harness::new();
+    let writer = Connection::open(&harness.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let mut reported = Vec::new();
+    for call in 0..6_i64 {
+        message(
+            &writer,
+            &format!("msg_{call}"),
+            "ses",
+            call,
+            T0 + call * 700_000,
+            assistant(bash(
+                &format!("call_{call}"),
+                &"x".repeat(100_000),
+                serde_json::json!({"status": "completed", "content": [{"type": "text", "text": "ok"}]}),
+            )),
+        );
+        for again in [false, true] {
+            let written = harness.log.exists();
+            let before = if written {
+                scanner_errors(&harness.events()).len()
+            } else {
+                0
+            };
+            let summary = harness.successful();
+            let units = &summary["source_processing"]["bounded_value_unit_count"];
+            // The row before the new one is read again, as the last one of a store
+            // always is.
+            let shown = if call > 0 && !again { 2 } else { 1 };
+            assert_eq!(*units, shown, "{call} {again}");
+            if scanner_errors(&harness.events()).len() > before {
+                reported.push((call + 1, again));
+            }
+        }
+    }
+    assert_eq!(reported, [(1, false), (2, false), (4, false)]);
+}
+
+mod opencode_session_parts;
+
+#[path = "opencode_damaged_rows.rs"]
+mod opencode_damaged_rows;
 
 #[path = "repeat_alerts.rs"]
 mod repeat_alerts;

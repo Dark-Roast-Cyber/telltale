@@ -6,9 +6,7 @@ use std::path::Path;
 
 use crate::discovery::discover_sources_best_effort;
 use crate::rules::RuleInputs;
-use telltale_core::canonical_runtime::{
-    SourceContext, SourceFailure, SourceResult, process_source,
-};
+use telltale_core::canonical_runtime::{SourceContext, SourceResult, process_source};
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext, terminal_identifier};
 use telltale_schema::source::Source;
 
@@ -18,10 +16,12 @@ pub(super) type Scoring = (
     telltale_detect::v2::SessionScoring,
 );
 
+/// Evaluates a fixture. One with a damaged record fails: what the rules do not
+/// see of it is a mistake in the fixture, not a gap in the rules.
 pub(super) fn fixture_evaluator(
     rule_set: &crate::rules::CompiledRuleSet,
     (risk_thresholds, scoring): Scoring,
-) -> Result<impl Fn(&Source) -> Result<SourceResult, SourceFailure>, Box<dyn std::error::Error>> {
+) -> Result<impl Fn(&Source) -> Result<SourceResult, String>, Box<dyn std::error::Error>> {
     let rules = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?
         .with_session_scoring(scoring);
     let observed_at = telltale_schema::observation::ObservedAt::new(
@@ -29,7 +29,7 @@ pub(super) fn fixture_evaluator(
     )?;
     let prior = crate::baseline::BaselineSnapshotStore::default();
     Ok(move |source: &Source| {
-        process_source(
+        let result = process_source(
             source,
             observed_at.clone(),
             None,
@@ -45,6 +45,14 @@ pub(super) fn fixture_evaluator(
                 large_source_bytes: Default::default(),
             },
         )
+        .map_err(|error| error.to_string())?;
+        match result.quarantined.iter().find(|unit| unit.is_damage()) {
+            Some(unit) => Err(format!(
+                "record {} is damaged: {}",
+                unit.source_sequence, unit.code
+            )),
+            None => Ok(result),
+        }
     })
 }
 

@@ -5,10 +5,11 @@
 //! steadily they grow and whatever names they get, together they keep a fraction of
 //! one core busy, and what else changed is scanned in between.
 //!
-//! One that was not read completely is tried again without a change. What made it
-//! fail may last, such as a line that is no JSON, so each time in a row it waits
-//! twice as long as before, up to a limit. What lies past the most that is read of
-//! a source is not read by trying again, so a change there is none.
+//! One that failed, or of which reading broke off, is tried again without a change.
+//! What made it fail may last, so each time in a row it waits twice as long as
+//! before, up to a limit. A damaged record stays one, so it is no reason to read the
+//! source again. What lies past the most that is read of a source is not read by
+//! trying again either, so a change there is none.
 //!
 //! `known_sources` tells which of all sources a scan looks at. Of a large one that
 //! it was told to look at once, what is known here decides.

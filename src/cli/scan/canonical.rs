@@ -14,8 +14,8 @@ use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::event::path_hash;
 use telltale_schema::observation::{MAX_CANONICAL_RETAINED_BYTES, ObservedAt};
 use telltale_sources::acquisition::{
-    AcquisitionError, AcquisitionProgress, BoundedUnit, QuarantinedUnit, SourceAccounting,
-    resume_descriptor,
+    AcquisitionError, AcquisitionProgress, BoundedUnit, MISSING_END_CODES, QuarantinedUnit,
+    SourceAccounting, resume_descriptor,
 };
 #[cfg(test)]
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
@@ -47,12 +47,17 @@ pub(super) struct CanonicalProcessingResult {
     pub large: Option<telltale_core::canonical_runtime::LargeSourceReport>,
     /// Source ID and coordinates of units evaluated with replaced tool values.
     pub bounded: Vec<(String, BoundedUnit)>,
+    /// Activity facts left out of the accounting, over all windows.
+    pub skipped_contributions: u64,
     /// Matches whose evidence no detection event shows.
     pub evidence_matches_omitted: usize,
     /// Process-chain detections without an event.
     pub process_events_omitted: usize,
     /// Sessions of which nothing was evaluated, because the source has too many.
     pub sessions_left_out: SessionsLeftOut,
+    /// The position of each row in its session, for a source read whole in which
+    /// `source_sequence` changes.
+    pub session_positions: Option<Vec<u64>>,
     /// Whether the activity and MCP usage events of a window are missing.
     pub activity_omitted: bool,
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
@@ -157,6 +162,8 @@ pub(super) fn process_canonical_source(
             context,
         )
     };
+    #[cfg(test)]
+    let sqlite = sqlite.map(tests::interleaving::first_read);
     let first = process_window(sqlite);
     let mut window_bytes = first.as_ref().ok().and_then(|result| result.window_bytes);
     let mut overlap_from = first
@@ -165,14 +172,16 @@ pub(super) fn process_canonical_source(
         .and_then(|result| result.message_overlap_from);
     let mut result = adapt_result(source, first);
     if let Some(format) = retired_format(&result) {
-        // A store already read in the current format (its windowed stream
-        // has a cursor; the retired `part` stream does not count) that now
+        // A store already read in the current format (a windowed stream has
+        // a cursor; the retired `part` stream does not count) that now
         // looks retired may have been altered to hide its sessions: it fails
         // as an unsupported schema, as before retired formats were reported.
         let read_before = resume_descriptor(source).is_some_and(|descriptor| {
-            state
-                .sqlite_ingestion_cursor_time_updated(source, descriptor.windowed_stream())
-                .is_some()
+            descriptor.windowed_streams().iter().any(|stream| {
+                state
+                    .sqlite_ingestion_cursor_time_updated(source, stream)
+                    .is_some()
+            })
         });
         if !read_before {
             return CanonicalProcessingResult::unsupported(format);
@@ -194,6 +203,10 @@ pub(super) fn process_canonical_source(
     // are released together with the final position, so output gating is
     // unchanged; a later window that fails keeps the earlier windows and
     // their position, and reports the failure.
+    let mut quarantined = ReportedUnits::default();
+    quarantined.add(&result.quarantined, 0, quarantine_key);
+    let mut bounded = ReportedUnits::default();
+    bounded.add(&result.bounded, 0, bounded_key);
     let mut windows = 1;
     let mut fitted = 0;
     while let (Some(options), true, Some(high_water), None) = (
@@ -202,9 +215,11 @@ pub(super) fn process_canonical_source(
         result.progress.high_water(),
         &result.failure,
     ) {
-        if !processing.history && windows >= MAX_DRAIN_WINDOWS_PER_SCAN {
+        if !processing.history && windows >= drain_window_limit() {
             break;
         }
+        #[cfg(test)]
+        tests::interleaving::between_windows();
         windows += 1;
         // A history pass can take long; report progress, never content.
         if processing.history && windows % HISTORY_PROGRESS_WINDOWS == 0 {
@@ -250,16 +265,22 @@ pub(super) fn process_canonical_source(
         // still one excluded unit and needs no second scanner error.
         let next = next.map(|mut next| {
             next.quarantined
-                .retain(|unit| !result.quarantined.iter().any(|(_, seen)| seen == unit));
+                .retain(|unit| !quarantined.contains(&result.quarantined, unit, quarantine_key));
             // Likewise a re-read row with replaced values.
             next.bounded
-                .retain(|unit| !result.bounded.iter().any(|(_, seen)| seen == unit));
+                .retain(|unit| !bounded.contains(&result.bounded, unit, bounded_key));
             next
         });
         let next = adapt_result(source, next);
         result.events.extend(next.events);
+        let earlier = (result.quarantined.len(), result.bounded.len());
         result.quarantined.extend(next.quarantined);
+        quarantined.add(&result.quarantined, earlier.0, quarantine_key);
         result.bounded.extend(next.bounded);
+        bounded.add(&result.bounded, earlier.1, bounded_key);
+        result.skipped_contributions = result
+            .skipped_contributions
+            .saturating_add(next.skipped_contributions);
         result.evidence_matches_omitted += next.evidence_matches_omitted;
         result.process_events_omitted += next.process_events_omitted;
         result.activity_omitted |= next.activity_omitted;
@@ -298,9 +319,51 @@ pub(super) fn process_canonical_source(
     result
 }
 
+/// The units a scan already reported, found by a hash of their coordinates: a
+/// long drain can report many, and each window is compared with all of them.
+#[derive(Default)]
+struct ReportedUnits(std::collections::HashMap<u64, Vec<usize>>);
+
+impl ReportedUnits {
+    /// Remember `units` from index `from` on.
+    fn add<T>(&mut self, units: &[(String, T)], from: usize, key: fn(&T) -> u64) {
+        for (index, (_, unit)) in units.iter().enumerate().skip(from) {
+            self.0.entry(key(unit)).or_default().push(index);
+        }
+    }
+
+    fn contains<T: PartialEq>(&self, units: &[(String, T)], unit: &T, key: fn(&T) -> u64) -> bool {
+        self.0
+            .get(&key(unit))
+            .is_some_and(|places| places.iter().any(|&place| units[place].1 == *unit))
+    }
+}
+
+fn quarantine_key(unit: &QuarantinedUnit) -> u64 {
+    unit_key(&unit.native_id, unit.source_sequence, unit.code)
+}
+
+fn bounded_key(unit: &BoundedUnit) -> u64 {
+    unit_key(&unit.native_id, unit.source_sequence, "")
+}
+
+fn unit_key(native_id: &str, sequence: u64, code: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (native_id, sequence, code).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Cut windows drained by one routine scan; the rest continue
 /// next scan. History mode drains without this limit.
 const MAX_DRAIN_WINDOWS_PER_SCAN: usize = 64;
+
+fn drain_window_limit() -> usize {
+    #[cfg(test)]
+    return tests::interleaving::window_limit();
+    #[cfg(not(test))]
+    MAX_DRAIN_WINDOWS_PER_SCAN
+}
 
 /// Windows between history progress lines on stderr.
 const HISTORY_PROGRESS_WINDOWS: usize = 50;
@@ -396,15 +459,68 @@ impl CanonicalProcessingResult {
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             evidence_matches_omitted: 0,
             large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
+            session_positions: None,
             detection_matches: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
         }
+    }
+}
+
+/// How many records the units are of: one is listed once for each code it has.
+pub(super) fn record_count<'a>(units: impl Iterator<Item = &'a QuarantinedUnit>) -> u64 {
+    let mut records = std::collections::BTreeSet::new();
+    let mut unnamed = 0u64;
+    for unit in units {
+        match unit.stands_for() {
+            Some(count) => unnamed = unnamed.saturating_add(count),
+            None => _ = records.insert((&unit.session_id, &unit.native_id, unit.source_sequence)),
+        }
+    }
+    unnamed.saturating_add(records.len() as u64)
+}
+
+/// Tells what kinds of damage a source's quarantine event stands for, by code,
+/// and in how many records. The kinds, a session that had none so far and the
+/// growth of the number decide whether the event is news.
+fn describe_damage(event: &mut Event, quarantined: &[QuarantinedUnit]) {
+    let damaged = quarantined.iter().filter(|unit| unit.is_damage());
+    let codes = damaged.clone().map(|unit| unit.code);
+    let count = record_count(damaged);
+    if count == 0 {
+        return;
+    }
+    let codes = codes.collect::<std::collections::BTreeSet<_>>();
+    let codes = codes
+        .into_iter()
+        .map(|code| (crate::state::DAMAGE_FIELD, code.to_owned()));
+    let count = (crate::state::DAMAGED_UNITS_FIELD, count.to_string());
+    describe(event, codes.chain([count]));
+}
+
+/// Tells why the end of a source is missing. That is news whatever else was
+/// reported of the source.
+fn describe_missing_end(event: &mut Event, quarantined: &[QuarantinedUnit]) {
+    let has = |code: &&str| quarantined.iter().any(|unit| unit.code == *code);
+    let reasons = MISSING_END_CODES.into_iter().filter(has);
+    let reasons = reasons.map(|code| (crate::state::MISSING_END_FIELD, code.to_owned()));
+    describe(event, reasons);
+}
+
+fn describe(event: &mut Event, evidence: impl Iterator<Item = (&'static str, String)>) {
+    for (field, redacted_value) in evidence {
+        event.evidence.push(telltale_schema::event::Evidence {
+            field: field.to_owned(),
+            redacted_value,
+            hash: None,
+            rule_id: None,
+        });
     }
 }
 
@@ -418,13 +534,13 @@ fn adapt_result(
                 let mut events = result.events;
                 // One scanner error per evaluated window: quarantine, the
                 // stronger condition, takes precedence over process chains
-                // without an event, those over missing activity, and that over
-                // replaced values.
+                // without an event, and those over missing activity. Replaced
+                // values are reported beside it: another reason hides none.
                 if !result.quarantined.is_empty() {
-                    events.push(telltale_core::canonical_runtime::quarantine_event(
-                        source,
-                        &result.quarantined,
-                    ));
+                    let mut event = telltale_core::canonical_runtime::quarantine_event(source);
+                    describe_missing_end(&mut event, &result.quarantined);
+                    describe_damage(&mut event, &result.quarantined);
+                    events.push(event);
                 } else if result.omissions.process_events > 0 {
                     events.push(
                         telltale_core::canonical_runtime::omitted_process_events_event(source),
@@ -433,7 +549,8 @@ fn adapt_result(
                     events.push(telltale_core::canonical_runtime::omitted_activity_event(
                         source,
                     ));
-                } else if !result.bounded.is_empty() {
+                }
+                if !result.bounded.is_empty() {
                     events.push(telltale_core::canonical_runtime::bounded_values_event(
                         source,
                     ));
@@ -455,12 +572,14 @@ fn adapt_result(
             process_events_omitted: result.omissions.process_events,
             activity_omitted: result.omissions.activity,
             sessions_left_out: result.sessions_left_out,
+            session_positions: result.session_positions,
             detection_matches: result.detection_matches,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
             completion: Some(result.completion),
             failure: None,
             accounting: vec![result.accounting],
+            skipped_contributions: result.skipped_contributions,
             baseline_replacement: result.baseline_replacement,
             policy_accounting: result.policy_accounting,
             unsupported_format: None,
@@ -477,11 +596,13 @@ fn adapt_result(
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             evidence_matches_omitted: 0,
             large: None,
             process_events_omitted: 0,
             activity_omitted: false,
             sessions_left_out: SessionsLeftOut::default(),
+            session_positions: None,
             detection_matches: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,

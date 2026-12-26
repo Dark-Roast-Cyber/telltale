@@ -168,10 +168,10 @@ fn a_record_with_two_calls_counts_each_call_by_name() {
     }
 }
 
-/// A rejected label on any call quarantines the whole record before shared
-/// accounting changes, as one on its first call does.
+/// A name accounting cannot hold is left out of the counts and counted as
+/// skipped, by usage and by contributions; the record and its other call stay.
 #[test]
-fn a_rejected_later_call_name_quarantines_the_record() {
+fn a_call_name_accounting_cannot_hold_leaves_the_record() {
     let directory = tempdir().unwrap();
     let source = Source {
         client: ClientId::Claude,
@@ -184,11 +184,21 @@ fn a_rejected_later_call_name_quarantines_the_record() {
         {"type":"tool_use","id":"call-2","name":"read\u{7}","input":{}}]});
     std::fs::write(&source.path, record.to_string()).unwrap();
     let batch = acquire_source(&source, options()).unwrap();
-    assert_eq!(batch.quarantined.len(), 1);
-    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(
+        batch
+            .observations
+            .iter()
+            .filter(|observation| observation.stage()
+                == telltale_schema::observation::ObservationStage::ToolRequested)
+            .count(),
+        2
+    );
+    assert_eq!(batch.skipped_contributions, 2);
+    assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
     let counts = &batch.accounting.sessions[0].counts;
-    assert!(counts.tool_usage.is_empty());
-    assert!(counts.contributions.tool_calls.is_empty());
+    assert_eq!(counts.tool_usage.keys().collect::<Vec<_>>(), ["ls"]);
+    assert_eq!(counts.contributions.tool_calls.len(), 1);
 }
 
 /// A synthetic JSONL source of `client` whose records hold the given calls
@@ -253,12 +263,11 @@ fn calls_source(client: ClientId, records: &[(&[&str], &str)]) -> (tempfile::Tem
 
 const VALID_TIME: &str = "2026-12-02T00:00:01.000Z";
 
-/// A rejected name on any call of a record, or a rejected record time,
-/// quarantines that record alone, in per-record and whole-source adapters
-/// alike: the source is still read, and its other records are counted and
-/// evaluated.
+/// A name on any call of a record, or a record time, that accounting cannot
+/// hold is skipped by itself, in per-record and whole-source adapters alike:
+/// every record is still evaluated, and what can be counted is.
 #[test]
-fn a_rejected_call_label_or_time_quarantines_one_record() {
+fn a_call_label_or_time_accounting_cannot_hold_leaves_every_record() {
     for client in [
         ClientId::Claude,
         ClientId::Codex,
@@ -266,50 +275,57 @@ fn a_rejected_call_label_or_time_quarantines_one_record() {
         ClientId::Qwen,
         ClientId::Pi,
     ] {
-        for (names, time) in [
-            (["ls", "read\u{7}"], VALID_TIME),
-            (["read\u{7}", "ls"], VALID_TIME),
-            (["ls", "read"], "2026-12-02T00:00:01.000Z\u{7}"),
+        // The name is skipped in usage and in contributions; the time once
+        // for each call, whose counts stay.
+        for (names, time, counted) in [
+            (["ls", "read\u{7}"], VALID_TIME, &["ls", "write"][..]),
+            (["read\u{7}", "ls"], VALID_TIME, &["ls", "write"]),
+            (
+                ["ls", "read"],
+                "2026-12-02T00:00:01.000Z\u{7}",
+                &["ls", "read", "write"],
+            ),
         ] {
             let label = format!("{client:?} {names:?} {time:?}");
             let (_directory, source, first) =
                 calls_source(client, &[(&names, time), (&["write"], VALID_TIME)]);
             let batch = acquire_source(&source, options()).unwrap();
-            assert_eq!(batch.quarantined.len(), 1, "{label}");
-            assert_eq!(
-                batch.quarantined[0].code, "invalid_native_contribution",
-                "{label}"
-            );
-            assert_eq!(batch.quarantined[0].source_sequence, first, "{label}");
+            assert!(batch.quarantined.is_empty(), "{label}");
+            assert_eq!(batch.skipped_contributions, 2, "{label}");
             assert_eq!(
                 batch.accounting.coverage,
                 AccountingCoverage::PartialSource,
                 "{label}"
             );
-            assert!(!batch.observations.is_empty(), "{label}");
-            assert!(
-                batch
-                    .observations
-                    .iter()
-                    .all(|observation| observation.source().source_sequence() == Some(first + 1)),
-                "{label}"
-            );
+            let requests = batch
+                .observations
+                .iter()
+                .filter(|observation| {
+                    observation.stage()
+                        == telltale_schema::observation::ObservationStage::ToolRequested
+                })
+                .map(|observation| observation.source().source_sequence().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(requests, [first, first, first + 1], "{label}");
             let counts = &batch.accounting.sessions[0].counts;
             assert_eq!(counts.record_counts.tool_call, 2, "{label}");
             assert_eq!(counts.tool_calls, 3, "{label}");
             let usage = counts
                 .tool_usage
                 .iter()
-                .map(|(name, usage)| (name.as_str(), usage.count))
+                .map(|(name, usage)| {
+                    assert_eq!(usage.count, 1, "{label}");
+                    name.as_str()
+                })
                 .collect::<Vec<_>>();
-            assert_eq!(usage, [("write", 1)], "{label}");
+            assert_eq!(usage, counted, "{label}");
             let contributed = counts
                 .contributions
                 .tool_calls
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            assert_eq!(contributed, ["write"], "{label}");
+            assert_eq!(contributed, counted, "{label}");
         }
     }
 }
@@ -520,17 +536,17 @@ fn native_contribution_failures_stay_private() {
     let text = format!("https://PRIVATE{}", "x".repeat(4096));
     let value = serde_json::json!({"type":"assistant","session_id":"s","content":[{"type":"tool_use","id":"call-a","name":"shell","input":{}}],"sibling_context":text});
     std::fs::write(&source.path, value.to_string()).unwrap();
-    // Claude quarantines the record by itself, as OpenCode v2 does a row; the
-    // source is still evaluated and nothing private is reported.
+    // The long host is skipped alone: the call is evaluated and counted, and
+    // nothing private is reported.
     let batch = acquire_source(&source, options()).unwrap();
-    assert!(batch.observations.is_empty());
-    assert_eq!(batch.quarantined.len(), 1);
-    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
+    assert!(!batch.observations.is_empty());
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(batch.skipped_contributions, 1);
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.native_units, 1);
-    assert!(counts.contributions.tool_calls.is_empty());
-    assert!(counts.tool_usage.is_empty());
-    assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
+    assert_eq!(counts.contributions.tool_calls["shell"], 1);
+    assert!(counts.contributions.network_hosts.is_empty());
+    assert!(!format!("{:?}", batch.accounting).contains("PRIVATE"));
 }
 
 #[test]
@@ -580,19 +596,35 @@ fn multi_record_contribution_budget_is_acquisition_wide() {
         2046
     );
 
-    // Every individual unit is below the bound; only the shared budget fails.
-    let over = format!("{below}{}\n", unit("c", 4092, 4095));
-    std::fs::write(&source.path, &over).unwrap();
+    assert_eq!(batch.skipped_contributions, 0);
     assert_eq!(
-        acquire_source(&source, options()).err().unwrap(),
-        AcquisitionError::ContributionCapacity
+        batch.accounting.coverage,
+        AccountingCoverage::CompleteSource
     );
+
+    // Past the shared budget no new key is counted: two of the third session's
+    // facts have room, the other two are skipped. Every record is evaluated,
+    // and a known fact still counts.
+    let over = format!("{below}{}\n{first}\n", unit("c", 4092, 4095));
+    std::fs::write(&source.path, &over).unwrap();
+    let batch = acquire_source(&source, options()).unwrap();
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(batch.observations.len(), 2 * 5);
+    assert_eq!(batch.skipped_contributions, 2);
+    assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+    let counted = |index: usize| &batch.accounting.sessions[index].counts.contributions;
+    assert_eq!(counted(0).tool_calls["shell"], 3);
+    assert_eq!(counted(2).tool_calls["shell"], 1);
+    assert_eq!(counted(2).network_hosts.len(), 1);
+    let keys: usize = (0..3)
+        .map(|index| counted(index).tool_calls.len() + counted(index).network_hosts.len())
+        .sum();
+    assert_eq!(keys, crate::acquisition::MAX_CONTRIBUTION_KEYS);
 }
 
 #[test]
-fn codex_contribution_preflight_checks_only_tool_calls() {
-    // Only tool calls contribute activity facts, so a tool result whose name
-    // would be rejected as a contribution label must not be quarantined.
+fn a_codex_tool_result_contributes_no_activity_fact() {
+    // Only tool calls contribute, so nothing of this result is skipped.
     let directory = tempdir().unwrap();
     let source = Source {
         client: ClientId::Codex,
@@ -608,6 +640,7 @@ fn codex_contribution_preflight_checks_only_tool_calls() {
     .unwrap();
     let batch = acquire_source(&source, options()).unwrap();
     assert_eq!(batch.quarantined.len(), 0);
+    assert_eq!(batch.skipped_contributions, 0);
     assert_eq!(batch.observations.len(), 1);
 }
 

@@ -82,11 +82,16 @@ fn equivalent_tool_request_and_result_vectors_preserve_linkage_and_values() {
 }
 
 #[test]
-fn missing_call_id_is_absent_or_fails_closed_without_fabrication() {
+fn a_missing_call_id_is_absent_without_fabrication() {
     let (_claude_dir, claude) = project_claude(
         r#"{"type":"assistant","sessionId":"claude-missing-call","message":{"role":"assistant","content":[{"type":"tool_use","name":"shell","input":{"command":"printf synthetic"}}]}}"#,
     );
-    assert_eq!(claude.unwrap_err(), "missing_tool_id");
+    let claude = claude.expect("Claude missing-call vector");
+    let tool = claude
+        .iter()
+        .find(|item| item.kind() == ObservationFamily::Tool)
+        .expect("Claude tool observation");
+    assert_eq!(tool.correlation().call_id(), None);
 
     let (_codex_dir, codex) = project_codex(
         r#"{"type":"assistant","session_id":"codex-missing-call","content":[{"type":"tool_use","name":"shell","input":{"command":"printf synthetic"}}]}"#,

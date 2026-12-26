@@ -446,3 +446,26 @@ fn openclaw_store_under_a_root_is_checked_and_a_linked_root_is_read() {
         Some("non_regular_source")
     );
 }
+
+/// OpenClaw stores who a user-role message came from.
+#[test]
+fn openclaw_provenance_marks_messages_the_user_did_not_write() {
+    use telltale_core::SessionRecordInjection::Marked;
+    let store = Store::new(SCHEMA);
+    let kinds = [
+        ("external_user", None),
+        ("inter_session", Some(Marked)),
+        ("internal_system", Some(Marked)),
+        ("synthetic_unknown", None),
+    ];
+    for (seq, (kind, _)) in (1..).zip(kinds) {
+        let message = json!({"role":"user","content":"Synthetic text.","timestamp":seq,
+            "provenance":{"kind":kind}});
+        store.event(SESSION, seq, &entry(seq, message));
+    }
+    store.user(5, "[Inter-session message] typed by the user");
+    let page = read(&store.source, &options()).unwrap();
+    let labels: Vec<_> = page.records().iter().map(|r| r.injected()).collect();
+    let expected = kinds.iter().map(|(_, label)| *label).chain([None]);
+    assert_eq!(labels, expected.collect::<Vec<_>>());
+}

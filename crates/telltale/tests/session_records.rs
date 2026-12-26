@@ -1336,8 +1336,35 @@ fn long_text(label: &str) -> String {
 #[path = "session_records/action_links.rs"]
 mod action_links;
 
+#[path = "session_records/credential_shapes.rs"]
+mod credential_shapes;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/contained_records.rs"]
+mod contained_records;
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/damaged_fields.rs"]
+mod damaged_fields;
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/unreadable_records.rs"]
+mod unreadable_records;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/every_store.rs"]
+mod every_store;
+
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
+
+#[path = "session_records/injected.rs"]
+mod injected;
+
+#[path = "session_records/long_arguments.rs"]
+mod long_arguments;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/retained_budget.rs"]
+mod retained_budget;
 
 #[path = "session_records/tool_call_text.rs"]
 mod tool_call_text;
@@ -1345,3 +1372,7 @@ mod tool_call_text;
 #[cfg(feature = "opencode-sqlite")]
 #[path = "session_records/openclaw.rs"]
 mod openclaw;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/undeclared_tools.rs"]
+mod undeclared_tools;

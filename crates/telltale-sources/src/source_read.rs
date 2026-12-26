@@ -71,7 +71,7 @@ impl fmt::Display for SourceReadError {
 
 /// Closed, content-free classifications of a failed source read. Bounded and
 /// transcript reads report every reason; production reads report only
-/// `LimitExceeded` and fail otherwise as `source_read`.
+/// `LimitExceeded` and `MalformedSource`, and fail otherwise as `source_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedReadError {
     /// The source does not exist.
@@ -136,6 +136,10 @@ impl SourceReadError {
             Some(rusqlite::ErrorCode::DatabaseBusy) | Some(rusqlite::ErrorCode::DatabaseLocked) => {
                 Self::Locked
             }
+            Some(rusqlite::ErrorCode::DatabaseCorrupt)
+            | Some(rusqlite::ErrorCode::NotADatabase) => {
+                Self::Bounded(BoundedReadError::MalformedSource)
+            }
             _ => Self::Sqlite,
         }
     }
@@ -147,52 +151,121 @@ pub(crate) fn read_jsonl_values(source: &Source) -> Result<Vec<Value>, SourceRea
         .map(|(values, _)| values)
 }
 
-/// The values and the number of bytes read, which scale the source's bounds.
+/// The values of a source of which every line decodes, and the number of bytes
+/// read.
+#[cfg(test)]
 pub(crate) fn read_jsonl_values_with_limits(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
 ) -> Result<(Vec<Value>, usize), SourceReadError> {
     let mut values = Vec::new();
-    let bytes = each_jsonl_value(source, access, |value| values.push(value))?;
-    Ok((values, bytes))
+    let read = each_jsonl_value(source, access, true, |value| {
+        values.extend(value);
+        true
+    })?;
+    Ok((values, read.bytes))
 }
 
-/// Reads a source to its end, passes on each value, and returns the number of
-/// bytes read. The source is closed when this returns. A failure ends the
-/// read: the caller discards what it was passed.
+/// How the read of a JSONL source ended.
+#[derive(Debug)]
+pub(crate) struct JsonlRead {
+    pub(crate) bytes: usize,
+    /// Whether a line was over the record limit.
+    pub(crate) too_long: bool,
+    /// Why the source was not read to its end.
+    pub(crate) cut: Option<Cut>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Cut {
+    /// It holds more bytes or records than are read.
+    Ceiling,
+    /// Reading it failed.
+    Interrupted,
+    /// The caller wants no more of it.
+    Stopped,
+}
+
+/// Reads a source and passes on each value, until `visit` gives `false`. The
+/// source is closed when this returns. A failure ends the read: the caller
+/// discards what it was passed. A line that does not decode, or is over the
+/// record limit, is a failure if the read is `strict`, and is passed on as
+/// `None` otherwise, except a last line that is still being written: a later
+/// read has it whole. Only a [`SourceAccess::Large`] read ends before the source
+/// does, at its bounds or where reading it fails, which fails any other.
+///
+/// [`SourceAccess::Large`]: crate::acquisition::SourceAccess::Large
 pub(crate) fn each_jsonl_value(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
-    mut visit: impl FnMut(Value),
-) -> Result<usize, SourceReadError> {
-    use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
-    let (file, max_bytes) = match access {
+    strict: bool,
+    mut visit: impl FnMut(Option<Value>) -> bool,
+) -> Result<JsonlRead, SourceReadError> {
+    use crate::acquisition::{AnchoredRead, DirectRead, LargeSourceBytes, SourceAccess};
+    let (file, bounds) = match access {
         SourceAccess::Direct(DirectRead { root, limits }) => {
             let bytes = confined_file_bytes(root, &source.path, limits.bytes)
                 .map_err(SourceReadError::Bounded)?;
             check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
-            let lines = bytes
+            let whole = match bytes.iter().rposition(|byte| *byte == b'\n') {
+                Some(end) if !strict && is_unfinished(&bytes[end + 1..]) => &bytes[..end],
+                None if !strict && is_unfinished(&bytes) => &[],
+                _ => &bytes[..],
+            };
+            let lines = whole
                 .split(|b| *b == b'\n')
                 .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
             for (index, line) in lines.enumerate() {
                 if index == limits.records {
                     return Err(limit_error());
                 }
-                visit(serde_json::from_slice(line)?);
+                visit(decoded(serde_json::from_slice(line), strict)?);
             }
-            return Ok(bytes.len());
+            return Ok(JsonlRead {
+                bytes: bytes.len(),
+                too_long: false,
+                cut: None,
+            });
         }
         SourceAccess::Anchored(AnchoredRead { root, max_bytes }) => (
             open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
-            max_bytes,
+            ReadBounds::whole(max_bytes),
         ),
-        SourceAccess::Resolved | SourceAccess::Large(_) => (
+        SourceAccess::Resolved => (
             open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
-            PRODUCTION_SOURCE_BYTES,
+            ReadBounds::whole(PRODUCTION_SOURCE_BYTES),
         ),
-        SourceAccess::ByName => (fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES),
+        SourceAccess::Large(LargeSourceBytes(most)) => (
+            open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
+            ReadBounds {
+                bytes: most,
+                units: |_| LARGE_NATIVE_UNITS,
+                in_part: true,
+            },
+        ),
+        SourceAccess::ByName => (
+            fs::File::open(&source.path)?,
+            ReadBounds::whole(PRODUCTION_SOURCE_BYTES),
+        ),
     };
-    read_production_jsonl(file, max_bytes, visit)
+    read_jsonl(file, bounds, strict, visit)
+}
+
+/// Whether a line that no line feed ends is the start of a value.
+fn is_unfinished(line: &[u8]) -> bool {
+    !line.iter().all(u8::is_ascii_whitespace)
+        && serde_json::from_slice::<Value>(line).is_err_and(|e| e.is_eof())
+}
+
+fn decoded(
+    value: serde_json::Result<Value>,
+    strict: bool,
+) -> Result<Option<Value>, SourceReadError> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if strict => Err(error.into()),
+        Err(_) => Ok(None),
+    }
 }
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
@@ -211,188 +284,123 @@ pub(crate) fn limit_error() -> SourceReadError {
     SourceReadError::Bounded(BoundedReadError::LimitExceeded)
 }
 
+/// What is read at most of a source.
+#[derive(Clone, Copy)]
+struct ReadBounds {
+    bytes: usize,
+    /// The records, by the bytes read so far.
+    units: fn(usize) -> usize,
+    /// Whether what was read before a bound or a failed read counts. Either
+    /// fails the source otherwise.
+    in_part: bool,
+}
+
+impl ReadBounds {
+    /// A transcript read may lower the byte bound; the others are the production
+    /// ones.
+    fn whole(bytes: usize) -> Self {
+        Self {
+            bytes,
+            units: |bytes| SourceScale::for_source_bytes(bytes).apply(PRODUCTION_NATIVE_UNITS),
+            in_part: false,
+        }
+    }
+}
+
 // Bound physical bytes before UTF-8/JSON decoding. Limits apply to actual reads,
 // including blank records and terminators, not a potentially stale file length.
-// The native unit limit scales with the bytes read so far. A transcript read
-// may lower the source byte bound; every other bound is the production one.
 // One value is parsed at a time; what the caller keeps of it is its own budget.
-fn read_production_jsonl(
+// Of a line over the record limit nothing is held.
+fn read_jsonl(
     mut reader: impl Read,
-    source_bytes: usize,
-    mut visit: impl FnMut(Value),
-) -> Result<usize, SourceReadError> {
+    bounds: ReadBounds,
+    strict: bool,
+    mut visit: impl FnMut(Option<Value>) -> bool,
+) -> Result<JsonlRead, SourceReadError> {
     let mut chunk = [0u8; 8192];
     let mut record = Vec::new();
-    let mut total = 0usize;
-    let mut units = PRODUCTION_NATIVE_UNITS;
-    let mut count = 0usize;
-    loop {
-        let read = match reader.read(&mut chunk) {
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if read == 0 {
-            if let Some(value) = decode_production_record(&record, &mut count, units)? {
-                drop(record);
-                visit(value);
-            }
-            return Ok(total);
-        }
-        total = total
-            .checked_add(read)
-            .filter(|bytes| *bytes <= source_bytes)
-            .ok_or_else(limit_error)?;
-        units = SourceScale::for_source_bytes(total).apply(PRODUCTION_NATIVE_UNITS);
-        #[cfg(test)]
-        tests::during_read::after(total);
-        for part in chunk[..read].split_inclusive(|byte| *byte == b'\n') {
-            record
-                .len()
-                .checked_add(part.len())
-                .filter(|bytes| *bytes <= PRODUCTION_RECORD_BYTES)
-                .ok_or_else(limit_error)?;
-            record.extend_from_slice(part);
-            if part.last() == Some(&b'\n') {
-                let value = decode_production_record(&record, &mut count, units)?;
-                record.clear();
-                // The value of a large line stands for it from here.
-                record.shrink_to(KEPT_LINE_BYTES);
-                if let Some(value) = value {
-                    visit(value);
-                }
-            }
-        }
-    }
-}
-
-fn decode_production_record(
-    record: &[u8],
-    count: &mut usize,
-    units: usize,
-) -> Result<Option<Value>, SourceReadError> {
-    let line = std::str::from_utf8(record)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSONL UTF-8"))?;
-    if line.trim().is_empty() {
-        return Ok(None);
-    }
-    *count = count
-        .checked_add(1)
-        .filter(|count| *count <= units)
-        .ok_or_else(limit_error)?;
-    Ok(Some(serde_json::from_str(line)?))
-}
-
-/// How the read of a large source ended.
-pub(crate) struct LargeRead {
-    pub(crate) bytes: usize,
-    /// Why the source was not read to its end.
-    pub(crate) cut: Option<Cut>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Cut {
-    /// It holds more bytes or records than are read.
-    Ceiling,
-    /// Reading it failed.
-    Interrupted,
-    /// Its last line is the start of a value. A program may be writing it.
-    Unfinished,
-    /// The caller wants no more of it.
-    Stopped,
-}
-
-/// Reads a source over [`PRODUCTION_SOURCE_BYTES`] as far as possible, and at
-/// most `most` bytes of it. Passes on
-/// the object each line holds, or `None` for a line that holds none or is over
-/// the record limit, until `visit` gives `false`. A last line that is still being written is not passed on:
-/// it is read once it is whole. The source is closed when this returns.
-pub(crate) fn each_large_jsonl_value(
-    source: &Source,
-    most: usize,
-    visit: impl FnMut(Option<Value>) -> bool,
-) -> Result<LargeRead, SourceReadError> {
-    let file = open_resolved(&source.path).map_err(SourceReadError::Bounded)?;
-    Ok(read_large_jsonl(file, most, LARGE_NATIVE_UNITS, visit))
-}
-
-/// Whether a line that no line feed ends is the start of a value.
-fn is_unfinished(line: &[u8]) -> bool {
-    !line.iter().all(u8::is_ascii_whitespace)
-        && serde_json::from_slice::<Value>(line).is_err_and(|e| e.is_eof())
-}
-
-fn read_large_jsonl(
-    mut reader: impl Read,
-    source_bytes: usize,
-    units: usize,
-    mut visit: impl FnMut(Option<Value>) -> bool,
-) -> LargeRead {
-    let mut chunk = [0u8; 64 * 1024];
-    let mut record = Vec::new();
-    let mut bytes = 0;
-    let mut count = 0;
     // Whether the open line is over the limit, and only its end is looked for.
     let mut too_long = false;
-    // Gives why no other record is read.
-    let mut line = |record: &[u8], too_long: bool| {
-        if !too_long && record.iter().all(u8::is_ascii_whitespace) {
-            return None;
-        }
-        if count == units {
-            return Some(Cut::Ceiling);
-        }
-        count += 1;
-        let value = if too_long {
-            None
-        } else {
-            serde_json::from_slice::<Value>(record).ok()
-        };
-        (!visit(value.filter(Value::is_object))).then_some(Cut::Stopped)
+    let mut count = 0;
+    let mut end = JsonlRead {
+        bytes: 0,
+        too_long: false,
+        cut: None,
+    };
+    let cut = |end, cut, error| {
+        let cut = Some(cut);
+        bounds
+            .in_part
+            .then_some(JsonlRead { cut, ..end })
+            .ok_or(error)
     };
     loop {
         let read = match reader.read(&mut chunk) {
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             // A part of a line says nothing.
-            Err(_) => {
-                return LargeRead {
-                    bytes,
-                    cut: Some(Cut::Interrupted),
-                };
-            }
+            Err(error) => return cut(end, Cut::Interrupted, error.into()),
         };
-        if read == 0 {
-            let cut = if !too_long && is_unfinished(&record) {
-                Some(Cut::Unfinished)
-            } else {
-                line(&record, too_long)
-            };
-            return LargeRead { bytes, cut };
+        if read == 0 && !strict && !too_long && is_unfinished(&record) {
+            return Ok(end);
         }
-        let room = source_bytes - bytes;
-        for part in chunk[..read.min(room)].split_inclusive(|byte| *byte == b'\n') {
+        let room = bounds.bytes - end.bytes;
+        if read > room && !bounds.in_part {
+            return Err(limit_error());
+        }
+        end.bytes += read.min(room);
+        #[cfg(test)]
+        if read > 0 {
+            tests::during_read::after(end.bytes);
+        }
+        let mut parts = chunk[..read.min(room)].split_inclusive(|byte| *byte == b'\n');
+        // The end of the source ends its last line.
+        let mut last = (read == 0).then_some(&[][..]);
+        while let Some(part) = parts.next().or_else(|| last.take()) {
             too_long |= record.len() + part.len() > PRODUCTION_RECORD_BYTES;
+            if too_long && strict {
+                return Err(limit_error());
+            }
             if too_long {
+                end.too_long = true;
                 record.clear();
             } else {
                 record.extend_from_slice(part);
             }
-            if part.last() == Some(&b'\n') {
-                let cut = line(&record, too_long);
-                if cut.is_some() {
-                    return LargeRead { bytes, cut };
-                }
-                too_long = false;
-                record.clear();
-                record.shrink_to(KEPT_LINE_BYTES);
+            if read > 0 && part.last() != Some(&b'\n') {
+                continue;
             }
+            let line = std::str::from_utf8(&record);
+            if too_long || !line.is_ok_and(|line| line.trim().is_empty()) {
+                if count == (bounds.units)(end.bytes) {
+                    return cut(end, Cut::Ceiling, limit_error());
+                }
+                count += 1;
+                let value = match line {
+                    _ if too_long => None,
+                    Ok(line) => decoded(serde_json::from_str(line), strict)?,
+                    Err(_) if strict => {
+                        let invalid = std::io::ErrorKind::InvalidData;
+                        return Err(std::io::Error::new(invalid, "invalid JSONL UTF-8").into());
+                    }
+                    Err(_) => None,
+                };
+                record.clear();
+                // The value of a large line stands for it from here.
+                record.shrink_to(KEPT_LINE_BYTES);
+                if !visit(value) {
+                    end.cut = Some(Cut::Stopped);
+                    return Ok(end);
+                }
+            }
+            record.clear();
+            too_long = false;
         }
-        bytes += read.min(room);
+        if read == 0 {
+            return Ok(end);
+        }
         if read > room {
-            return LargeRead {
-                bytes,
-                cut: Some(Cut::Ceiling),
-            };
+            return cut(end, Cut::Ceiling, limit_error());
         }
     }
 }
@@ -578,7 +586,7 @@ pub(crate) fn nested_string_field(value: &Value, key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn field_value<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn field_value<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value
         .get(key)
         .or_else(|| value.get("message").and_then(|message| message.get(key)))
@@ -602,6 +610,46 @@ pub(crate) fn collect_string_values(value: &Value) -> Vec<String> {
     let mut output = Vec::new();
     collect_string_values_into(value, &mut output);
     output
+}
+
+/// The strings of a record that requests a tool, without what a call
+/// returned: tool output is no activity of the request. Left out are the
+/// output of its result blocks or parts and the harness's own copy of it.
+pub(crate) fn collect_request_strings(record: &Value) -> Vec<String> {
+    const COPIES: [&str; 2] = ["toolUseResult", "toolCallResult"];
+    const BLOCKS: [&str; 4] = ["/message/content", "/content", "/message/parts", "/parts"];
+    let is_result = |block: &Value| {
+        block.get("type").and_then(Value::as_str) == Some("tool_result")
+            || block.get("functionResponse").is_some()
+    };
+    let blocks = |path: &&str| record.pointer(path).and_then(Value::as_array);
+    if !COPIES.iter().any(|copy| record.get(copy).is_some())
+        && !BLOCKS.iter().filter_map(blocks).flatten().any(is_result)
+    {
+        return collect_string_values(record);
+    }
+    let mut request = record.clone();
+    if let Some(members) = request.as_object_mut() {
+        members.retain(|key, _| !COPIES.contains(&key.as_str()));
+    }
+    for path in BLOCKS {
+        let blocks = request.pointer_mut(path).and_then(Value::as_array_mut);
+        for block in blocks
+            .into_iter()
+            .flatten()
+            .filter(|block| is_result(block))
+        {
+            if let Some(response) = block
+                .get_mut("functionResponse")
+                .and_then(Value::as_object_mut)
+            {
+                response.remove("response");
+            } else if let Some(members) = block.as_object_mut() {
+                members.retain(|key, _| !matches!(key.as_str(), "content" | "output" | "result"));
+            }
+        }
+    }
+    collect_string_values(&request)
 }
 
 fn collect_string_values_into(value: &Value, output: &mut Vec<String>) {

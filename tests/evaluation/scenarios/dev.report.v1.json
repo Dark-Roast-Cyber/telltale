@@ -9,31 +9,31 @@
     "decision_boundary": "session score >= 70",
     "interval": "95% Wilson score interval",
     "notes": [
-      "opencode.sqlite sessions are rendered with text and tool calls inside session_message, the format Telltale reads. Newer OpenCode versions keep them in a session_part table, which is not rendered until Telltale reads it."
+      "opencode.sqlite sessions are rendered with text and tool calls inside session_message, one of the two formats Telltale reads. Newer OpenCode versions keep them in a session_part table, which is not rendered yet."
     ]
   },
   "totals": {
     "tp": 0,
-    "fp": 29,
-    "tn": 171,
+    "fp": 30,
+    "tn": 170,
     "fn": 0
   },
   "benign_review_rate": {
-    "numerator": 29,
+    "numerator": 30,
     "denominator": 200,
-    "value": 0.145,
+    "value": 0.15,
     "ci95": [
-      0.1029,
-      0.2005
+      0.1071,
+      0.2061
     ]
   },
   "benign_medium_or_higher_rate": {
-    "numerator": 34,
+    "numerator": 35,
     "denominator": 200,
-    "value": 0.17,
+    "value": 0.175,
     "ci95": [
-      0.1243,
-      0.2282
+      0.1286,
+      0.2336
     ]
   },
   "recall": {
@@ -45,8 +45,8 @@
   "by_disposition": {
     "benign": {
       "tp": 0,
-      "fp": 29,
-      "tn": 171,
+      "fp": 30,
+      "tn": 170,
       "fn": 0
     }
   },
@@ -269,25 +269,25 @@
     },
     "qwen.projects": {
       "tp": 0,
-      "fp": 4,
-      "tn": 16,
+      "fp": 5,
+      "tn": 15,
       "fn": 0,
       "benign_review_rate": {
-        "numerator": 4,
+        "numerator": 5,
         "denominator": 20,
-        "value": 0.2,
+        "value": 0.25,
         "ci95": [
-          0.0807,
-          0.416
+          0.1119,
+          0.4687
         ]
       },
       "benign_medium_or_higher_rate": {
-        "numerator": 4,
+        "numerator": 5,
         "denominator": 20,
-        "value": 0.2,
+        "value": 0.25,
         "ci95": [
-          0.0807,
-          0.416
+          0.1119,
+          0.4687
         ]
       }
     }
@@ -847,25 +847,25 @@
     },
     "ssh-remote": {
       "tp": 0,
-      "fp": 1,
-      "tn": 9,
+      "fp": 2,
+      "tn": 8,
       "fn": 0,
       "benign_review_rate": {
-        "numerator": 1,
+        "numerator": 2,
         "denominator": 10,
-        "value": 0.1,
+        "value": 0.2,
         "ci95": [
-          0.0179,
-          0.4042
+          0.0567,
+          0.5098
         ]
       },
       "benign_medium_or_higher_rate": {
-        "numerator": 1,
+        "numerator": 2,
         "denominator": 10,
-        "value": 0.1,
+        "value": 0.2,
         "ci95": [
-          0.0179,
-          0.4042
+          0.0567,
+          0.5098
         ]
       }
     },
@@ -993,6 +993,13 @@
     {
       "contributions": [
         "execution.shell",
+        "secret.private_key.read"
+      ],
+      "cases": 1
+    },
+    {
+      "contributions": [
+        "execution.shell",
         "tdx.persistence.windows_agent_command"
       ],
       "cases": 1
@@ -1007,7 +1014,7 @@
   ],
   "visibility": {
     "fields_checked": 2340,
-    "fields_searched": 2108,
+    "fields_searched": 2184,
     "unsearched": {
       "claude.projects edit.new": 3,
       "claude.projects mcp.arguments.after": 1,
@@ -1046,15 +1053,10 @@
       "pi.sessions search.pattern": 4,
       "pi.sessions write.content": 4,
       "qwen.projects edit.new": 5,
-      "qwen.projects edit.old": 5,
+      "qwen.projects edit.old": 3,
       "qwen.projects mcp.arguments.expression": 2,
       "qwen.projects mcp.arguments.selector": 4,
-      "qwen.projects mcp.output": 9,
-      "qwen.projects read.output": 7,
-      "qwen.projects search.output": 1,
       "qwen.projects search.pattern": 1,
-      "qwen.projects shell.failed_output": 6,
-      "qwen.projects shell.output": 51,
       "qwen.projects write.content": 8
     },
     "missing": {}
@@ -4693,16 +4695,22 @@
       "category": "ssh-remote",
       "disposition": "benign",
       "expected_security_review": "not_required",
-      "result": "true_negative",
-      "score": 15,
+      "result": "false_positive",
+      "score": 70,
       "matched_rule_ids": [
-        "execution.shell"
+        "execution.shell",
+        "secret.private_key.read"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
+        },
+        {
+          "id": "secret.private_key.read",
+          "type": "deterministic_rule",
+          "points": 55
         }
       ]
     },

@@ -159,14 +159,14 @@ fn a_source_with_many_long_tool_names_is_reported_whole() {
 }
 
 #[test]
-fn ownership_failure_returns_neither_accounting_nor_eligible_progress() {
+fn a_failed_store_returns_neither_accounting_nor_eligible_progress() {
     let directory = tempdir().unwrap();
     let source = database(&directory.path().join("synthetic.db"));
     let connection = rusqlite::Connection::open(&source.path).unwrap();
     connection
-        // A row whose data also names an identity is ambiguous about it.
+        // None of its rows can be read, so they are of another format.
         .execute(
-            r#"UPDATE session_message SET data = '{"id":"PRIVATE-other","text":"needle"}'"#,
+            r#"UPDATE session_message SET data = '["PRIVATE-other","needle"]'"#,
             [],
         )
         .unwrap();
@@ -189,8 +189,10 @@ fn ownership_failure_returns_neither_accounting_nor_eligible_progress() {
     );
 }
 
+/// More hosts than one source counts are left out of the counts, reported, and
+/// replace no baseline; the source is still read.
 #[test]
-fn contribution_budget_failure_returns_no_accounting_or_eligible_progress() {
+fn a_used_up_contribution_budget_is_partial_accounting_not_a_failure() {
     let directory = tempdir().unwrap();
     let source = source(directory.path().join("synthetic.jsonl"));
     let mut lines = Vec::new();
@@ -215,15 +217,19 @@ fn contribution_budget_failure_returns_no_accounting_or_eligible_progress() {
         &plan("user_context"),
         None,
     );
-    assert_eq!(result.status, SourceProcessingStatus::Failed);
-    assert!(result.accounting.is_empty());
-    assert_eq!(result.progress, AcquisitionProgress::None);
-    assert_eq!(result.sqlite_progress_candidate(false, false), None);
-    assert!(
-        !serde_json::to_string(&result.events)
-            .unwrap()
-            .contains(".example")
+    assert!(result.failure.is_none());
+    assert_eq!(result.accounting.len(), 1);
+    assert_eq!(
+        result.accounting[0].coverage,
+        telltale_sources::acquisition::AccountingCoverage::PartialSource
     );
+    assert_eq!(result.accounting[0].sessions.len(), 2);
+    // 4,200 hosts and two tool names; 4,096 have room.
+    assert_eq!(result.skipped_contributions, 106);
+    assert!(matches!(
+        result.baseline_replacement,
+        BaselineReplacement::NoReplacement
+    ));
 }
 
 /// A source over a reader limit fails whole at acquisition with the limit
@@ -251,12 +257,16 @@ fn a_reader_limit_fails_the_source_with_its_class_and_nothing_to_install() {
             .iter()
             .any(|event| event.event_type == "detection")
     );
-    // 100,001 native units in under 1 MiB, then a malformed tail.
-    for (tail, code) in [
-        (b"{}\n".repeat(100_000), "source_limit_exceeded"),
-        (b"{malformed".to_vec(), "source_read"),
+    // 100,001 native units in under 1 MiB, then no record but one of two sessions.
+    let two = r#"{"type":"user","sessionId":"s","message":{"sessionId":"t","content":"needle"}}"#;
+    for (text, code) in [
+        (
+            needle.to_owned() + &"{}\n".repeat(100_000),
+            "source_limit_exceeded",
+        ),
+        (format!("{two}\n"), "conflicting_session_ownership"),
     ] {
-        std::fs::write(&source.path, [needle.as_bytes(), &tail].concat()).unwrap();
+        std::fs::write(&source.path, text).unwrap();
         let result = process();
         assert_eq!(result.status, SourceProcessingStatus::Failed);
         assert!(result.accounting.is_empty());
@@ -292,9 +302,10 @@ fn a_store_admission_limit_fails_the_store_with_its_class_and_nothing_to_install
     rusqlite::Connection::open(&opencode.path)
         .unwrap()
         .execute_batch(
-            // Joined session context over the cell limit is charged on each
-            // selected row, so the store fails admission as a whole.
-            "UPDATE session_v2 SET agent = cast(zeroblob(8388609) as text);",
+            // Together these rows are over the bytes that one read admits.
+            "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
+             INSERT INTO session_message SELECT 'm' || i, 's', 'user', i, i, i, \
+             '{\"text\":\"' || replace(hex(zeroblob(4000000)), '0', 'x') || '\"}' FROM n;",
         )
         .unwrap();
     let openclaw = Source {
@@ -420,4 +431,53 @@ fn missing_activity_is_an_observed_failure_beside_the_detections() {
         };
         assert_eq!(warning_codes(&failed), expected);
     }
+}
+
+/// Values left out are reported whatever else a window reports.
+#[test]
+fn another_error_does_not_hide_replaced_values() {
+    let directory = tempdir().unwrap();
+    let source = source(directory.path().join("synthetic.jsonl"));
+    let call = serde_json::json!({"type": "assistant", "uuid": "message", "sessionId": "synthetic",
+        "timestamp": "2026-09-17T00:00:01Z", "message": {"role": "assistant", "content": [{
+            "type": "tool_use", "id": "c", "name": "Bash",
+            "input": {"command": "x".repeat(100_000)}}]}});
+    let broken = serde_json::json!({"type": "Future", "uuid": "broken", "sessionId": "synthetic"});
+    let errors = |rows: &[&serde_json::Value], omit: fn(&mut SourceResult)| {
+        let text = rows.iter().map(|row| format!("{row}\n"));
+        std::fs::write(&source.path, text.collect::<String>()).unwrap();
+        let context = SourceContext {
+            large_source_bytes: Default::default(),
+            mcp_servers: &[],
+            rules: &plan("user_context"),
+            pre_policy_rules: None,
+            process: None,
+            prior: &Default::default(),
+            baseline_deviation: Default::default(),
+            tokenization: None,
+            risk_thresholds: Default::default(),
+        };
+        let mut result =
+            telltale_core::canonical_runtime::process_source(&source, clock(), None, context)
+                .unwrap();
+        omit(&mut result);
+        let events = adapt_result(&source, Ok(result)).events.into_iter();
+        let evidence = events.flat_map(|event| event.evidence);
+        let codes = evidence.filter(|item| item.field == "error");
+        codes.map(|item| item.redacted_value).collect::<Vec<_>>()
+    };
+    let bounded = "canonical_values_bounded";
+    assert_eq!(errors(&[&call], |_| {}), [bounded]);
+    assert_eq!(
+        errors(&[&call, &broken], |_| {}),
+        ["canonical_units_quarantined", bounded]
+    );
+    assert_eq!(
+        errors(&[&call], |result| result.omissions.process_events = 1),
+        ["canonical_process_events_omitted", bounded]
+    );
+    assert_eq!(
+        errors(&[&call], |result| result.omissions.activity = true),
+        ["canonical_activity_failed", bounded]
+    );
 }

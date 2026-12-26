@@ -9,6 +9,7 @@ struct Store {
     commands: Vec<String>,
     /// Commands of a second session, which comes after the first one.
     other: Vec<String>,
+    tool: &'static str,
 }
 
 struct Scanned {
@@ -60,6 +61,7 @@ impl Store {
             root,
             commands: commands.into_iter().collect(),
             other: Vec::new(),
+            tool: "Bash",
         }
     }
 
@@ -116,7 +118,7 @@ impl Store {
                 let row = serde_json::json!({"type": "assistant", "uuid": format!("call-{index}"),
                     "sessionId": session, "timestamp": time, "message": {
                         "role": "assistant", "content": [{"type": "tool_use",
-                            "id": format!("toolu-{index}"), "name": "Bash",
+                            "id": format!("toolu-{index}"), "name": self.tool,
                             "input": {"command": command}}]}});
                 format!("{row}\n")
             })
@@ -252,6 +254,40 @@ fn a_limited_detection_is_reported_again_exactly_when_its_matches_change() {
     };
     assert_eq!((omitted(detection), whole.omitted_matches()), (0, 0));
     assert!(store.scan().detections().is_empty());
+}
+
+/// Evidence no event shows and activity facts no count holds are two limits of one
+/// source. Each is counted exactly as when the source reaches it alone.
+#[test]
+fn omitted_evidence_and_skipped_activity_facts_are_counted_apart() {
+    // 4,200 hosts, and every call's tool name.
+    let hosts = || {
+        (0..105).map(|call| {
+            let urls = (0..40).map(|host| format!("https://c{call}-h{host}.example.invalid/x"));
+            format!("echo {}", urls.collect::<Vec<_>>().join(" "))
+        })
+    };
+    let uploads = || (0..1_200).map(upload);
+    let skipped = |scan: &Scanned| {
+        scan.summary["source_processing"]["skipped_activity_facts"]
+            .as_u64()
+            .unwrap()
+    };
+    let busy = Store::new(uploads()).scan();
+    let crowded = Store::new(hosts()).scan();
+    assert!(busy.omitted_matches() > 0);
+    assert_eq!((skipped(&busy), crowded.omitted_matches()), (0, 0));
+    // One tool name and 4,095 hosts have room.
+    assert_eq!(skipped(&crowded), 105);
+
+    let both = Store::new(uploads().chain(hosts())).scan();
+    assert_eq!(both.omitted_matches(), busy.omitted_matches());
+    // The uploads take room too, for their host and the path class of their files.
+    assert_eq!(skipped(&both), 107);
+    assert_eq!(both.detections().len(), 1);
+    let processing = &both.summary["source_processing"];
+    assert_eq!(processing["parse_error_source_count"], 0);
+    assert_eq!(processing["accounting_partial_source_count"], 1);
 }
 
 #[test]
@@ -429,6 +465,7 @@ fn process_chains_without_an_event_are_counted_and_reported() {
         root,
         commands: Vec::new(),
         other: Vec::new(),
+        tool: "Bash",
     };
     let log = store.root.join("events.jsonl");
     let output = store.run(None);
@@ -501,6 +538,29 @@ fn a_source_scored_in_part_fails_a_strict_scan() {
         // What was scored is reported either way.
         let log = fs::read_to_string(store.root.join("events.jsonl")).unwrap();
         assert!(log.contains("\"event_type\":\"detection\""));
+    }
+}
+
+/// Long text of a tool that no table lists, where the source has no room for it,
+/// is a replaced value like any other: listed by every scan and no failure.
+#[test]
+fn a_source_read_without_long_tool_text_passes_a_strict_scan_and_says_so() {
+    let rules = many_rules();
+    let long = format!("routine {}", "x ".repeat(28_000));
+    let mut store = Store::new(std::iter::repeat_n(long, 15).chain(["routine step".to_owned()]));
+    store.tool = "mcp__synthetic__shell";
+    let settings = Some(("rules.d/synthetic.yaml", &*rules));
+    for detections in [1, 0] {
+        let scan = store.scan_with(settings);
+        let processing = &scan.summary["source_processing"];
+        assert_eq!(processing["selected_source_coverage"], "partial");
+        assert_eq!(processing["quarantined_unit_count"], 0);
+        assert_eq!(processing["bounded_value_unit_count"], 15);
+        for unit in processing["bounded_value_units"].as_array().unwrap() {
+            assert_eq!(unit["target"], "arguments");
+            assert_eq!(unit["dimension"], "string_bytes");
+        }
+        assert_eq!(scan.detections().len(), detections);
     }
 }
 

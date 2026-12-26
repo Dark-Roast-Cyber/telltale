@@ -1,7 +1,7 @@
 //! Terminal policy for native and historical Event 3.0 identifiers.
 
 use super::inventory::evidence_hash;
-use super::redaction::contains_credential_material;
+use super::redaction::{contains_credential_material, id_holds_credential};
 use crate::clients::ClientId;
 use crate::scoring::is_canonical_contribution_id;
 
@@ -247,6 +247,19 @@ pub fn terminal_session_id(value: &str) -> String {
         return value.to_string();
     }
     opaque_identifier_for_hash_input("session", value, &format!("session-id:v1\0{value}"))
+}
+
+/// An id as the scan summary lists it, for finding the record it names: as
+/// written, or the event marker of `kind` if it holds a credential.
+#[doc(hidden)]
+pub fn terminal_listed_id(kind: &str, value: &str) -> String {
+    if !id_holds_credential(value) {
+        value.to_string()
+    } else if kind == "session" {
+        terminal_session_id(value)
+    } else {
+        opaque_identifier(kind, value)
+    }
 }
 
 pub(super) fn terminal_client_id(value: &str) -> String {

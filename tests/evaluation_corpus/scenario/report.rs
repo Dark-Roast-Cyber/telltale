@@ -46,9 +46,9 @@ struct Metadata {
 }
 
 const NOTES: &[&str] = &[
-    "opencode.sqlite sessions are rendered with text and tool calls inside session_message, the \
-     format Telltale reads. Newer OpenCode versions keep them in a session_part table, which is \
-     not rendered until Telltale reads it.",
+    "opencode.sqlite sessions are rendered with text and tool calls inside session_message, one \
+     of the two formats Telltale reads. Newer OpenCode versions keep them in a session_part \
+     table, which is not rendered yet.",
 ];
 
 #[derive(Clone, Copy, Default, Serialize)]

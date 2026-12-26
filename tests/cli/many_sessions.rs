@@ -4,7 +4,7 @@ use super::busy_sessions::upload;
 use super::*;
 use rusqlite::Connection;
 
-struct Home {
+pub(super) struct Home {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
 }
@@ -12,41 +12,54 @@ struct Home {
 /// What one scan added to the log: the sessions with a detection and the notices
 /// of units not evaluated. `left_out` counts those units.
 #[derive(Debug, PartialEq)]
-struct Scan {
-    detections: Vec<String>,
-    notices: usize,
-    left_out: u64,
+pub(super) struct Scan {
+    pub(super) detections: Vec<String>,
+    pub(super) notices: usize,
+    pub(super) left_out: u64,
 }
 
 impl Home {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let temp = tempdir().unwrap();
         let root = temp.path().join("home");
         fs::create_dir_all(&root).unwrap();
         Self { _temp: temp, root }
     }
 
-    fn file(&self, path: &str) -> std::path::PathBuf {
+    pub(super) fn file(&self, path: &str) -> std::path::PathBuf {
         let path = self.root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         path
     }
 
-    fn scan(&self, client: &str) -> Scan {
-        let log = self.root.join("events.jsonl");
-        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
-        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+    pub(super) fn scan(&self, client: &str) -> Scan {
+        self.scan_with_summary(client).0
+    }
+
+    /// The exit status of a strict scan of sources that may fail.
+    pub(super) fn fail(&self, client: &str) -> i32 {
+        self.run(client).status.code().unwrap()
+    }
+
+    fn run(&self, client: &str) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_telltale"))
             .env("HOME", &self.root)
             .args(["scan", "--no-local-config", "--once", "--client", client])
             .args(["--install-inventory-disabled", "--fail-on-source-errors"])
             .arg("--root")
             .arg(&self.root)
             .arg("--log-path")
-            .arg(&log)
+            .arg(self.root.join("events.jsonl"))
             .arg("--state-path")
             .arg(self.root.join("state.json"))
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    pub(super) fn scan_with_summary(&self, client: &str) -> (Scan, Value) {
+        let log = self.root.join("events.jsonl");
+        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let output = self.run(client);
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
         let processing = &summary["source_processing"];
         assert_eq!(processing["failures"], serde_json::json!([]));
@@ -65,11 +78,12 @@ impl Home {
             notices += usize::from(error == "canonical_units_quarantined");
         }
         detections.sort();
-        Scan {
+        let scan = Scan {
             detections,
             notices,
             left_out,
-        }
+        };
+        (scan, summary)
     }
 }
 
@@ -219,6 +233,65 @@ fn what_no_scan_evaluated_is_reported_each_time() {
     assert_eq!(home.scan("claude").notices, 0);
 }
 
+/// A call that states no session is evaluated beside more sessions than a scan
+/// takes, and what is left out for them is still told.
+#[test]
+fn a_call_without_a_session_hides_no_session_that_was_left_out() {
+    let home = Home::new();
+    let file = home.file(".claude/projects/synthetic/session.jsonl");
+    append(&file, (0..4_100).map(|at| (format!("a{at}"), None)));
+    append(&file, [(String::new(), Some(upload(1)))]);
+    let scan = home.scan("claude");
+    assert_eq!(scan.detections.len(), 1);
+    assert!(scan.detections[0].starts_with("[session:"));
+    // Five sessions, and the call by itself for the session it lacks.
+    assert_eq!((scan.notices, scan.left_out), (1, 5 + 1));
+}
+
+/// Activity counts hold a limited number of different tools, hosts and kinds of
+/// path. What they leave out costs no session its detection, whether all of the
+/// sessions are evaluated or some are left out.
+#[test]
+fn more_tools_hosts_and_paths_than_are_counted_cost_no_detection() {
+    for sessions in [4_094, 4_200] {
+        let home = Home::new();
+        let file = home.file(".claude/projects/synthetic/session.jsonl");
+        let early = sessions - 4_094;
+        let mut text = String::new();
+        for at in 0..sessions {
+            let path = ["/etc/hosts", "/tmp/a", "src/a.rs", "/home/u/.ssh/config"][at % 4];
+            let row = serde_json::json!({"type": "assistant", "uuid": format!("many-{at}"),
+                "sessionId": format!("many-{at}"), "timestamp": "2026-09-17T00:00:00Z",
+                "message": {"role": "assistant", "content": [{"type": "tool_use",
+                    "id": format!("many-{at}"), "name": format!("mcp__synthetic__tool{at}"),
+                    "input": {"url": format!("https://host{at}.example.invalid/a"),
+                        "path": path}}]}});
+            text.push_str(&format!("{row}\n"));
+            if at == early {
+                fs::write(&file, &text).unwrap();
+                append(&file, [("before".to_owned(), Some(upload(1)))]);
+                text = fs::read_to_string(&file).unwrap();
+            }
+        }
+        fs::write(&file, &text).unwrap();
+        append(&file, [("after".to_owned(), Some(upload(2)))]);
+        let (scan, summary) = home.scan_with_summary("claude");
+        for session in ["before", "after"] {
+            assert!(
+                scan.detections.iter().any(|id| id == session),
+                "{sessions} {session}"
+            );
+        }
+        assert_eq!(scan.left_out, u64::try_from(early).unwrap());
+        let processing = &summary["source_processing"];
+        assert!(
+            processing["skipped_activity_facts"].as_u64() > Some(0),
+            "{processing}"
+        );
+        assert_eq!(processing["selected_source_coverage"], "partial");
+    }
+}
+
 /// Rows without a session are evaluated one by one, so each counts as a session.
 #[test]
 fn rows_without_a_session_count_as_one_each() {
@@ -240,4 +313,27 @@ fn rows_without_a_session_count_as_one_each() {
     let scan = home.scan("pi");
     assert_eq!((scan.notices, scan.left_out), (1, 904));
     assert_eq!(home.scan("pi").notices, 0);
+}
+
+/// Rows are read by session, so one that an earlier session gets moves every later
+/// row. A value left out of a later session is still the one already reported.
+#[test]
+fn a_row_of_an_earlier_session_makes_no_reported_value_news() {
+    let mut store = Store::new();
+    let quiet = || ("a".to_owned(), None);
+    let long = Some("x".repeat(100_000));
+    store.add([quiet(), ("z".to_owned(), long)]);
+    for _ in 0..8 {
+        store.scan();
+        store.add([quiet()]);
+    }
+    let log = fs::read_to_string(store.home.root.join("events.jsonl")).unwrap();
+    let events = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let reported = events.filter(|event| {
+        event["event_type"] == "scanner_error"
+            && event["evidence"][0]["redacted_value"] == "canonical_values_bounded"
+    });
+    assert_eq!(reported.count(), 1);
 }

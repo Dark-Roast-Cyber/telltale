@@ -72,7 +72,7 @@ impl Drop for UnreachableHecEndpoint {
     }
 }
 
-fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
+pub(crate) fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("empty-root");
     fs::create_dir_all(&root).expect("empty root");

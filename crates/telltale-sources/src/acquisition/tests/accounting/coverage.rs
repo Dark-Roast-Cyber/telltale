@@ -93,7 +93,7 @@ fn native_count_is_not_observation_count() {
 }
 
 #[test]
-fn exhaustive_file_coverage_is_not_returned_after_a_malformed_tail() {
+fn exhaustive_file_coverage_is_not_returned_beside_a_malformed_line() {
     let directory = tempdir().unwrap();
     let source = Source {
         client: ClientId::Claude,
@@ -110,10 +110,9 @@ fn exhaustive_file_coverage_is_not_returned_after_a_malformed_tail() {
     );
     assert_eq!(complete.accounting.sessions[0].counts.native_units, 2);
     std::fs::write(&source.path, format!("{valid}\n{{malformed-tail")).unwrap();
-    assert!(matches!(
-        acquire_source(&source, options()),
-        Err(AcquisitionError::SourceRead)
-    ));
+    let batch = acquire_source(&source, options()).unwrap();
+    assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+    assert_eq!(batch.quarantined.len(), 1);
 }
 
 #[test]

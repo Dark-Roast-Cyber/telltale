@@ -212,7 +212,7 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
     // is as valid as the others, is not read again. A call updated in place
     // keeps its record, and a new row joins.
     let token = bootstrap.resume_token().unwrap().as_str().to_owned();
-    let position = format!("resume:v1:opencode.sqlite:session_message:{}:", T0 + 3);
+    let position = format!("resume:v1:opencode.sqlite:session_part:{}:", T0 + 3);
     assert!(token.starts_with(&position));
     let settled_twin = [settled("c3", "echo needle twin")];
     store.assistant("ses_a", 900, T0 + HOUR, &settled_twin);
@@ -417,7 +417,7 @@ fn a_scan_that_retries_a_smaller_window_keeps_its_row_budget() {
         store.connection.execute_batch("commit").unwrap();
         let found = resume(&store, &token);
         let cut = found.resume_token().unwrap().as_str().to_owned();
-        assert!(cut.contains(":session_message_window:"), "a smaller window");
+        assert!(cut.contains(":session_part_window:"), "a smaller window");
         assert_eq!(!unlinked(&found, "ses_a"), linked, "{rows}");
     }
 }
@@ -450,7 +450,7 @@ const COORDINATES: [&str; 4] = [
     "obs:v2:sha256:9d76675099b459f91dcfb6befb2ff77537d5ad572d7d38769dc32da12c200150",
     "obs:v2:sha256:6480fe996984252f88dd2f997c8ec833597dd971cab12ec30280c617371b1fbe",
     "obs:v2:sha256:e05df268e88d44896dc7f29cb7aba4398a0dbac6cf73cf5ecd32e5ad7052f605",
-    "obs:v2:sha256:f1233282fc0f9369fffaa3bcaa6f26bde28aa480ce908b6093e4803e0c22c144",
+    "obs:v2:sha256:6f0182c076c7e0375b8d112535920ae7325587cd41ddb696256810dd22f94a27",
 ];
 
 #[test]
@@ -941,4 +941,65 @@ fn a_session_stored_under_another_form_of_its_id_is_not_linked() {
         store.event(session, 3, &request(Some("e3"), &[("c1", "echo needle")]));
         assert_eq!(links(&store.source), [linked], "OpenClaw");
     }
+}
+
+/// Moves every assistant message's inline content to `session_part` rows, the
+/// shape OpenCode writes from v2.4.0.
+fn move_to_parts(store: &Store) {
+    store
+        .connection
+        .execute_batch(
+            "create table session_part (message_id text not null, session_id text not null,
+               ordinal integer not null, type text not null, call_id text, time_created integer not null,
+               time_updated integer not null, data text not null, primary key (message_id, ordinal));
+             insert into session_part select m.id, m.session_id, e.key, json_extract(e.value, '$.type'),
+               json_extract(e.value, '$.id'), m.time_updated, m.time_updated, e.value
+               from session_message m, json_each(m.data, '$.content') e where m.type = 'assistant';
+             update session_message set data = json_set(data, '$.content', json('[]'))
+               where type = 'assistant';",
+        )
+        .unwrap();
+}
+
+/// Transcripts, record keys, cursors and action links do not depend on which
+/// shape holds the content.
+#[test]
+fn opencode_parts_give_the_same_records_and_links_as_inline_content() {
+    let store = opencode();
+    store.prompt("ses_a", 1);
+    store.assistant(
+        "ses_a",
+        2,
+        T0 + 2,
+        &[
+            settled("c1", "echo needle one"),
+            running("c2", "echo needle two"),
+        ],
+    );
+    store.assistant("ses_b", 1, T0 + 3, &[running("c1", "echo needle other")]);
+    let records = || {
+        let mut options = transcript(None);
+        options.session_id = Some("ses_a".to_owned());
+        options.content = SessionRecordContent::all();
+        let page = read(&store.source, &options).unwrap();
+        assert!(page.records().len() >= 5);
+        format!("{:?}", page.records())
+    };
+    let links = |found: &SourceScan| {
+        found
+            .action_findings
+            .iter()
+            .map(|action| (action.stage().as_str(), format!("{:?}", link(action))))
+            .collect::<Vec<_>>()
+    };
+    let inline = (records(), scan(&store.source));
+    move_to_parts(&store);
+    let parts = (records(), scan(&store.source));
+    assert_eq!(parts.0, inline.0);
+    assert!(!links(&inline.1).is_empty());
+    assert_eq!(links(&parts.1), links(&inline.1));
+    assert_eq!(
+        joined_texts(&store.source, &parts.1),
+        joined_texts(&store.source, &inline.1)
+    );
 }

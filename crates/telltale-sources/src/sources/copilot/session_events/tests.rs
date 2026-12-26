@@ -195,7 +195,14 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
         event("injected-skill", "user.message", json!({"source":"skill-pdf","content":"injected skill text"})),
         event("user", "user.message", json!({"content":"same event id, different body"})),
     ]).unwrap();
-    assert_eq!(batch.observations.len(), 2);
+    // Both requests are evaluated, neither joined to the result, and so is an
+    // event with the ID of another.
+    assert_eq!(batch.observations.len(), 4);
+    let calls = batch.observations.iter();
+    let ids = calls
+        .map(|item| item.observation_id())
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), 4);
     assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
     assert_eq!(
         batch.accounting.sessions[0]
@@ -221,14 +228,49 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
             (9, "invalid_copilot_event")
         ]
     );
-    // The duplicate request stays in the call total but adds no usage.
+    // Each request counts, under its own name.
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.tool_calls, 2);
-    assert_eq!(counts.tool_usage["view"].count, 1);
+    assert_eq!(counts.tool_usage["view"].count, 2);
+}
+
+/// Copilot's schema has more events than the result of a tool that name a call and
+/// say how it ended. None of them is damage.
+#[test]
+fn an_event_with_the_fields_of_a_result_is_damage_only_without_a_type() {
+    let approved = json!({"requestId":"r","toolCallId":"c","result":{"kind":"approved"}});
+    let program = json!({"toolCallId":"c","success":true,"result":{"content":"ok"}});
+    let codes = |kind: Value, data: &Value| {
+        let mut asked = event("asked", "", data.clone());
+        asked["type"] = kind;
+        let batch = read(&[header(), asked]).unwrap();
+        assert!(batch.observations.is_empty());
+        let units = batch.quarantined.iter();
+        units
+            .map(|unit| (unit.code, unit.is_damage()))
+            .collect::<Vec<_>>()
+    };
+    for (kind, data) in [
+        ("permission.completed", &approved),
+        ("program.tool_execution_complete", &program),
+    ] {
+        assert_eq!(
+            codes(json!(kind), data),
+            [("unknown_discriminator", false)],
+            "{kind}"
+        );
+        for damaged in [json!(5), json!("x"), json!(" "), Value::Null] {
+            assert_eq!(
+                codes(damaged.clone(), data),
+                [("unusable_content", true)],
+                "{damaged}"
+            );
+        }
+    }
 }
 
 #[test]
-fn a_rejected_request_is_isolated_from_the_other_calls_of_its_event() {
+fn a_call_name_accounting_cannot_hold_leaves_every_call_of_its_event() {
     let batch = read(&[
         header(),
         event("assistant", "assistant.message", json!({
@@ -247,20 +289,14 @@ fn a_rejected_request_is_isolated_from_the_other_calls_of_its_event() {
             .iter()
             .map(|observation| observation.correlation().call_id().unwrap().value())
             .collect::<Vec<_>>(),
-        ["call-a", "call-b"]
+        ["call-a", "call-bad", "call-b"]
     );
-    assert_eq!(
-        batch
-            .quarantined
-            .iter()
-            .map(|unit| (unit.source_sequence, unit.native_id.as_str(), unit.code))
-            .collect::<Vec<_>>(),
-        [(1, "assistant", "invalid_native_contribution")]
-    );
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(batch.skipped_contributions, 2);
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.record_counts.tool_call, 1);
     // Every requested call stays in the per-call total, so attributed MCP
-    // calls never exceed it and the rejected call remains unattributed.
+    // calls never exceed it and the skipped name remains unattributed.
     assert_eq!(counts.tool_calls, 3);
     assert_eq!(
         counts
@@ -315,7 +351,7 @@ fn an_mcp_request_with_replaced_arguments_is_a_call_without_usage_and_still_corr
         event("assistant", "assistant.message", json!({
             "content":"",
             "toolRequests":[{"toolCallId":"call-mcp","name":"docs-echo","type":"function",
-                "arguments":{"text":"n".repeat(5_000)},"mcpServerName":"docs","mcpToolName":"echo"}]
+                "arguments":{"text":["n".repeat(5_000)]},"mcpServerName":"docs","mcpToolName":"echo"}]
         })),
         event("done", "tool.execution_complete", json!({"toolCallId":"call-mcp","success":true,"result":{"content":"echoed"}})),
     ])
@@ -351,10 +387,58 @@ fn an_mcp_request_with_replaced_arguments_is_a_call_without_usage_and_still_corr
 }
 
 #[test]
+fn requests_without_a_usable_id_are_evaluated_and_joined_to_no_result() {
+    let request =
+        |id: Value| json!({"toolCallId":id,"name":"bash","arguments":{"command":"echo synthetic"}});
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests":[request(json!("a/b")), request(json!(5)), request(json!("ok"))]}),
+        ),
+        event("bad", "tool.execution_complete", json!({"toolCallId":"a/b","success":true,"result":{"content":"x"}})),
+        event("good", "tool.execution_complete", json!({"toolCallId":"ok","success":true,"result":{"content":"x"}})),
+    ])
+    .unwrap();
+    let calls: Vec<_> = batch
+        .observations
+        .iter()
+        .map(|unit| {
+            (
+                unit.stage(),
+                unit.correlation().call_id().map(CorrelationId::value),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (ObservationStage::ToolRequested, None),
+            (ObservationStage::ToolRequested, None),
+            (ObservationStage::ToolRequested, Some("ok")),
+            (ObservationStage::ToolResultReturned, Some("ok")),
+        ]
+    );
+    let codes: Vec<_> = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (1, "invalid_copilot_tool_request"),
+            (2, "unlinked_copilot_tool_result")
+        ]
+    );
+}
+
+#[test]
 fn malformed_requests_cost_one_diagnostic_per_event_and_no_evidence() {
     // Requests are counted, never retained: each malformed one only adds to
     // the call total, and the event reports one quarantined unit.
-    let requests = vec![json!({"name":"view"}); 200];
+    let requests = vec![json!({"type":"function"}); 200];
     let batch = read(&[
         header(),
         event(
@@ -507,10 +591,8 @@ fn a_null_agent_id_is_main_agent_evidence() {
 
 #[test]
 fn absent_wrong_version_and_conflicting_session_headers_fail_closed() {
-    assert_eq!(
-        read(&[]).err(),
-        Some(AcquisitionError::UnsupportedSourceSchema)
-    );
+    // Nothing is written yet.
+    assert!(read(&[]).unwrap().observations.is_empty());
     assert_eq!(
         read(&[event(
             "header",
@@ -532,4 +614,80 @@ fn absent_wrong_version_and_conflicting_session_headers_fail_closed() {
         .err(),
         Some(AcquisitionError::ConflictingSessionOwnership)
     );
+}
+
+/// A failed call reports its text as its error's message. It is the call's
+/// result, under the same budget, and changes no status.
+#[test]
+fn a_failed_calls_error_message_is_its_result_text() {
+    let result = |outcome: Value| {
+        let mut completed = json!({"toolCallId":"call-1"});
+        completed
+            .as_object_mut()
+            .unwrap()
+            .extend(outcome.as_object().unwrap().clone());
+        read(&[
+            header(),
+            event(
+                "assistant",
+                "assistant.message",
+                json!({"content":"","toolRequests":[
+                    {"toolCallId":"call-1","name":"view","type":"function","arguments":{}}]}),
+            ),
+            event("done", "tool.execution_complete", completed),
+        ])
+        .unwrap()
+    };
+    let long = "x".repeat(20_000);
+    for (outcome, text, status) in [
+        (
+            json!({"success":false,"error":{"message":"no such file","code":"failure"}}),
+            Some("no such file"),
+            ToolStatus::Failed,
+        ),
+        (
+            json!({"success":false,"error":{"message":long}}),
+            Some(long.as_str()),
+            ToolStatus::Failed,
+        ),
+        (
+            json!({"success":false,"error":{"message":"rejected","code":"denied"}}),
+            Some("rejected"),
+            ToolStatus::Denied,
+        ),
+        (
+            json!({"success":false,"error":{"code":"failure"}}),
+            None,
+            ToolStatus::Failed,
+        ),
+        // Result content is what the model was sent.
+        (
+            json!({"success":false,"result":{"content":"partial"},"error":{"message":"failed"}}),
+            Some("partial"),
+            ToolStatus::Failed,
+        ),
+        (
+            json!({"success":true,"result":null,"error":{"message":"unused"}}),
+            None,
+            ToolStatus::Succeeded,
+        ),
+    ] {
+        let batch = result(outcome);
+        assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+        let observation = batch.observations.last().unwrap();
+        assert_eq!(observation.stage(), ObservationStage::ToolResultReturned);
+        let ObservationBody::Tool(tool) = observation.body() else {
+            panic!("tool result")
+        };
+        assert_eq!(tool.result(), text.map(JsonValue::string).as_ref());
+        assert_eq!(tool.reported_status(), Some(status));
+        assert_eq!(
+            observation.fact_metadata().contains_key("tool.result"),
+            text.is_some()
+        );
+    }
+    // Over the budget the message is replaced and reported, never shortened.
+    let over = json!({"success":false,"error":{"message":"x".repeat(70_000)}});
+    let batch = result(over);
+    assert_eq!(batch.bounded.len(), 1);
 }

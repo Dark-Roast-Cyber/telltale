@@ -7,7 +7,7 @@ use super::*;
 use crate::acquisition::QuarantinedUnit;
 use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalFieldCategory, ContentPartKind, LOCAL_MAX_ARRAY_ITEMS,
-    MessageObservation, MessageRole, SEMANTIC_MAX_TOTAL_BYTES,
+    MESSAGE_MAX_TOTAL_BYTES, MessageObservation, MessageRole,
 };
 
 fn user_parts(parts: Vec<Value>) -> Value {
@@ -100,7 +100,7 @@ fn text_parts_over_the_part_limit_keep_the_message_text_budget() {
     // observation budget is the text as encoded JSON, where each newline
     // joining two parts takes two bytes. This is the longest text it keeps.
     let budget =
-        SEMANTIC_MAX_TOTAL_BYTES - r#""user""#.len() - r#"[{"kind":"text","value":""}]"#.len();
+        MESSAGE_MAX_TOTAL_BYTES - r#""user""#.len() - r#"[{"kind":"text","value":""}]"#.len();
     let newlines = 99;
     each(|source| {
         let at = split(100, budget - newlines);
@@ -122,7 +122,7 @@ fn text_parts_over_the_part_limit_keep_the_message_text_budget() {
         }
 
         // Text past the message text bound itself.
-        let unit = project(source, texts(&split(111, 111_000))).unwrap_err();
+        let unit = project(source, texts(&split(111, 300_000))).unwrap_err();
         assert_eq!(
             bound(&unit),
             ("unbounded_value", parts_bound(BoundDimension::StringBytes))
@@ -131,21 +131,41 @@ fn text_parts_over_the_part_limit_keep_the_message_text_budget() {
 }
 
 #[test]
-fn parts_that_are_not_all_text_keep_the_part_limit() {
+fn a_message_that_does_not_map_as_a_whole_keeps_its_text_and_calls() {
     each(|source| {
-        let mut parts = texts(&split(LOCAL_MAX_ARRAY_ITEMS, 1_000));
-        parts.push(json!({"type":"tool_use","name":"exec","input":{"cmd":"git status"}}));
-        let unit = project(source, parts).unwrap_err();
-        assert_eq!(
-            bound(&unit),
-            ("unbounded_value", parts_bound(BoundDimension::ArrayItems))
-        );
-
-        // A part kind this adapter does not read is quarantined by its kind.
-        let mut parts = texts(&split(LOCAL_MAX_ARRAY_ITEMS, 1_000));
-        parts.push(json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"}));
-        let unit = project(source, parts).unwrap_err();
-        assert_eq!(bound(&unit), ("unknown_content_block", None));
+        let written = split(LOCAL_MAX_ARRAY_ITEMS, 1_000);
+        let too_many = parts_bound(BoundDimension::ArrayItems);
+        for (part, code, observations) in [
+            (
+                json!({"type":"tool_use","name":"exec","input":{"cmd":"git status"}}),
+                ("unbounded_value", too_many),
+                2,
+            ),
+            // A part kind this adapter does not read is reported by its kind.
+            (
+                json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"}),
+                ("unknown_content_block", None),
+                1,
+            ),
+        ] {
+            for at in [0, 30, LOCAL_MAX_ARRAY_ITEMS] {
+                let mut parts = texts(&written);
+                parts.insert(at, part.clone());
+                let batch = acquire(source, &[meta(json!({})), user_parts(parts)]).unwrap();
+                let [unit] = &batch.quarantined[..] else {
+                    panic!("one unit")
+                };
+                assert_eq!(bound(unit), code);
+                assert_eq!(batch.observations.len(), observations);
+                let ObservationBody::Message(message) = batch.observations[0].body() else {
+                    panic!("message")
+                };
+                let [text] = message.content_parts() else {
+                    panic!("one part")
+                };
+                assert_eq!(text.value(), &JsonValue::string(written.join("\n")));
+            }
+        }
     });
 }
 
@@ -181,7 +201,7 @@ fn a_legacy_raw_message_over_the_part_limit_still_stands_for_its_events() {
     };
     each(|source| {
         // Each part fits on its own; joined, the second set is over the text bound.
-        for (parts, fits) in [(parts(0), true), (parts(1_100), false)] {
+        for (parts, fits) in [(parts(0), true), (parts(4_100), false)] {
             let raw = assistant(&parts.iter().map(String::as_str).collect::<Vec<_>>());
             let events = parts.iter().map(|text| agent_message(text));
             for reversed in [false, true] {

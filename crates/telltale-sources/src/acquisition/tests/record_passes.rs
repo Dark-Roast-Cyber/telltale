@@ -1,12 +1,15 @@
 //! A per-record source is read, mapped, counted, projected and accounted in
 //! passes over one read of the file, with one record at a time in memory.
 
+use super::super::containment::{MISSING_RECORDS, UNUSABLE_RECORD_ID, damage};
 use super::super::records::acquire_native_records;
-use super::super::{CanonicalError, RecordProjection, acquire_source, map_canonical_error};
+use super::super::{
+    CanonicalError, RecordProjection, Room, SourceRoom, acquire_source, map_canonical_error,
+};
 use super::*;
 use crate::source_read::PRODUCTION_RECORD_BYTES;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
-use crate::sources::codex::native::extract_codex_native_records;
+use crate::sources::codex::native::{UNNUMBERED, extract_codex_native_records};
 use serde_json::{Value, json};
 use telltale_schema::observation::{CanonicalObservationV2, JsonValue};
 
@@ -19,26 +22,73 @@ fn jsonl_source(client: ClientId, source_id: &str, path: PathBuf) -> Source {
     }
 }
 
-/// An adapter's source, and input that fails counting, projection and
-/// accounting, with the code of each failure.
-type PassFailures = (ClientId, &'static str, [(String, &'static str); 3]);
+/// An adapter's source, and input that fails counting and, where one record can
+/// fail the source later, projection and accounting, with the code of each
+/// failure.
+type PassFailures = (ClientId, &'static str, Vec<(String, &'static str)>);
 
 fn pass_failures() -> Vec<PassFailures> {
+    #[cfg(feature = "hook-journal")]
     let calls = |call: fn(String) -> Value| {
         (0..=crate::acquisition::MAX_CONTRIBUTION_KEYS)
             .map(|index| call(format!("tool-{index}")).to_string())
             .collect::<Vec<_>>()
             .join("\n")
     };
+    #[cfg(feature = "hook-journal")]
     let capacity = "native_contribution_capacity";
     vec![
         (
             ClientId::Claude,
             "claude.projects",
-            [
+            vec![
                 (
-                    json!({"type":"user","sessionId":"a\u{1}b","message":{"role":"user","content":"x"}}).to_string(),
-                    "invalid_session_attestation",
+                    json!({"type":"user","sessionId":"a","message":{"sessionId":"b","role":"user","content":"x"}}).to_string(),
+                    "conflicting_session_ownership",
+                ),
+            ],
+        ),
+        (
+            ClientId::Codex,
+            "codex.sessions",
+            vec![
+                (
+                    json!({"type":"response_item","session_id":"a","payload":{"type":"message","session_id":"b",
+                        "role":"user","content":"x"}}).to_string(),
+                    "conflicting_session_ownership",
+                ),
+            ],
+        ),
+        (
+            ClientId::OpenClaw,
+            "openclaw.agents",
+            vec![
+                (
+                    json!({"type":"user","session_id":"a","message":{"session_id":"b"},"content":"x"}).to_string(),
+                    "conflicting_session_ownership",
+                ),
+            ],
+        ),
+        (
+            ClientId::Pi,
+            "pi.sessions",
+            vec![
+                (
+                    [json!({"type":"session","id":"a"}).to_string(), json!({"type":"session","id":"b"}).to_string()]
+                        .join("\n"),
+                    "conflicting_session_ownership",
+                ),
+            ],
+        ),
+        // Only a hook journal fails on calls that accounting has no room for.
+        #[cfg(feature = "hook-journal")]
+        (
+            ClientId::Claude,
+            ClientId::Claude.hook_journal_source_id(),
+            vec![
+                (
+                    json!({"type":"user","sessionId":"a","message":{"sessionId":"b","role":"user","content":"x"}}).to_string(),
+                    "conflicting_session_ownership",
                 ),
                 (
                     json!({"type":"user","sessionId":"s","message":{"role":"other","content":"x"}}).to_string(),
@@ -51,71 +101,13 @@ fn pass_failures() -> Vec<PassFailures> {
                 ),
             ],
         ),
-        (
-            ClientId::Codex,
-            "codex.sessions",
-            [
-                (
-                    json!({"type":"response_item","session_id":"a","payload":{"type":"message","session_id":"b",
-                        "role":"user","content":"x"}}).to_string(),
-                    "conflicting_session_ownership",
-                ),
-                (
-                    json!({"type":"response_item","session_id":"s","payload":{"type":"message","role":"other",
-                        "content":[{"type":"input_text","text":"x"}]}}).to_string(),
-                    "unsupported_role",
-                ),
-                (
-                    calls(|name| json!({"type":"response_item","session_id":"s","payload":{"type":"function_call",
-                        "name":name,"call_id":name,"arguments":"{}"}})),
-                    capacity,
-                ),
-            ],
-        ),
-        (
-            ClientId::OpenClaw,
-            "openclaw.agents",
-            [
-                (
-                    json!({"type":"user","session_id":"a\u{1}b","content":"x"}).to_string(),
-                    "invalid_session_attestation",
-                ),
-                (
-                    json!({"type":"other","session_id":"s"}).to_string(),
-                    "unknown_discriminator",
-                ),
-                (
-                    calls(|name| json!({"type":"tool_call","session_id":"s","call_id":name,"name":name,
-                        "arguments":{}})),
-                    capacity,
-                ),
-            ],
-        ),
-        (
-            ClientId::Pi,
-            "pi.sessions",
-            [
-                (
-                    json!({"type":"message","message":{"role":"assistant","model":5,"content":"x"}}).to_string(),
-                    "invalid_session_attestation",
-                ),
-                (
-                    json!({"type":"message","message":{"role":"user"}}).to_string(),
-                    "invalid_message",
-                ),
-                (
-                    [json!({"type":"session","id":"s"}).to_string(),
-                    calls(|name| json!({"type":"message","message":{"role":"assistant","content":[
-                        {"type":"toolCall","id":name,"name":name,"arguments":{}}]}}))].join("\n"),
-                    capacity,
-                ),
-            ],
-        ),
     ]
 }
 
 /// The failure of the earliest pass is reported wherever it is in the file:
-/// a later line still decides over an earlier one.
+/// a later line still decides over an earlier one. Only a hook journal fails for
+/// one line that cannot be read; elsewhere it stands beside what is wrong with
+/// the others.
 #[test]
 fn the_earliest_pass_that_fails_is_reported_wherever_its_failure_is() {
     let directory = tempdir().unwrap();
@@ -124,10 +116,11 @@ fn the_earliest_pass_that_fails_is_reported_wherever_its_failure_is() {
     for (client, source_id, failures) in pass_failures() {
         let source = jsonl_source(client, source_id, directory.path().join("synthetic.jsonl"));
         // Reading, then the mapping to native records, come first.
-        let mut passes = vec![
-            (long_line.clone(), "source_limit_exceeded"),
-            ("[]".to_owned(), "source_read"),
-        ];
+        let mut passes = Vec::new();
+        if failures.len() > 1 {
+            passes.push((long_line.clone(), "source_limit_exceeded"));
+            passes.push(("[]".to_owned(), "malformed_source"));
+        }
         passes.extend(failures);
         for (index, (_, code)) in passes.iter().enumerate() {
             // The failures of this pass and every later one, latest first.
@@ -169,9 +162,16 @@ fn codex_call(id: &str) -> Value {
         "arguments":"{}"}})
 }
 
-/// With every retained limit that decides, a run of single records admits and fails exactly
-/// as one projection of the whole rollout, with records that wait for its end
-/// on both sides of the failure.
+fn codex_long_call(id: &str, name: &str, namespace: Option<&str>, bytes: usize) -> Value {
+    let arguments = json!({"command": "x".repeat(bytes), "note": "n".repeat(900)}).to_string();
+    json!({"type":"response_item","payload":{"type":"function_call","name":name,
+        "namespace":namespace,"call_id":id,"arguments":arguments}})
+}
+
+/// With every retained limit that decides, a run of single records keeps, leaves
+/// out and fails exactly what one projection of the whole rollout does, with
+/// records that wait for its end on both sides of the failure and calls whose
+/// values go first.
 #[test]
 fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
     let directory = tempdir().unwrap();
@@ -192,11 +192,13 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         codex_event("four"),
         json!({"type":"response_item","payload":{"type":"unknown_item"}}),
         codex_call("second"),
+        codex_long_call("listed", "shell", None, 3_000),
+        codex_long_call("unlisted", "run", Some("mcp__synthetic"), 6_000),
         codex_event("alone"),
         codex_completed("mirrored", "three"),
         codex_message("last", Some("t"), &["five"]),
     ];
-    // Fails projection with another code than the retained budget does.
+    // Fails projection by itself, unlike the retained budget.
     let fatal = json!({"type":"response_item","payload":{"type":"message","role":"other",
         "content":[{"type":"input_text","text":"x"}]}});
     let mut outcomes = std::collections::BTreeSet::new();
@@ -213,7 +215,11 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         let canonical = CodexCanonicalOptions::new(options().observed_at);
         let project = |limit: usize| {
             let mut canonical = canonical.clone();
-            canonical.retained_limit = limit;
+            canonical.room = SourceRoom {
+                limit,
+                room: Room::first(true),
+                settled: false,
+            };
             project_codex_native_records(&records, &canonical).map_err(map_canonical_error)
         };
         if position.is_none() {
@@ -228,6 +234,7 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
         }
         for &limit in &limits {
             let mut canonical = canonical.clone();
+            // An ID tells what an observation holds.
             let ids = |observations: &[CanonicalObservationV2]| {
                 observations
                     .iter()
@@ -235,27 +242,55 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
                     .collect::<Vec<_>>()
             };
             let expected = project(limit)
-                .map(|whole| ids(&whole.observations))
+                .map(|whole| {
+                    let left_out = whole.quarantined.iter();
+                    let left_out = left_out.map(|unit| (unit.source_sequence, unit.code));
+                    let shorter = whole.bounded.iter().map(|unit| unit.source_sequence);
+                    (
+                        ids(&whole.observations),
+                        left_out.collect::<Vec<_>>(),
+                        shorter.collect::<Vec<_>>(),
+                    )
+                })
                 .map_err(AcquisitionError::code);
+            let room = Room::first(true);
             let mut observations = Vec::new();
             let actual = acquire_native_records(
                 records.clone(),
                 limit,
+                usize::MAX,
+                room,
                 &mut observations,
-                |records, limit| {
-                    canonical.retained_limit = limit;
+                |records, room| {
+                    canonical.room = room;
                     project_codex_native_records(records, &canonical)
                 },
             )
-            .map(|_| ids(&observations))
+            .map(|acquired| {
+                let left_out = acquired.quarantined.iter();
+                let left_out = left_out.map(|unit| (unit.source_sequence, unit.code));
+                let shorter = acquired.bounded.iter().map(|unit| unit.source_sequence);
+                (
+                    ids(&observations),
+                    left_out.collect::<Vec<_>>(),
+                    shorter.collect::<Vec<_>>(),
+                )
+            })
             .map_err(AcquisitionError::code);
             assert_eq!(actual, expected, "fatal at {position:?}, limit {limit}");
-            outcomes.insert(expected.map_or_else(|code| code, |_| "ok"));
+            outcomes.insert(expected.map_or_else(
+                |code| code,
+                |(_, left_out, shorter)| match (left_out.len(), shorter.len()) {
+                    (1, 0) => "whole",
+                    (1, _) => "shorter values",
+                    _ => "records left out",
+                },
+            ));
         }
     }
     assert_eq!(
         outcomes.into_iter().collect::<Vec<_>>(),
-        ["ok", "unbounded_value", "unsupported_role"]
+        ["records left out", "shorter values", "whole"]
     );
 }
 
@@ -319,39 +354,20 @@ fn codex_mirrors_are_found_across_the_whole_rollout_in_source_order() {
     assert_eq!(texts[303], (305, "answer".into()));
     assert!(texts.is_sorted_by_key(|(sequence, _)| *sequence));
 
-    // Without the completed message the raw one stands for its event, and a
-    // disagreeing completed message on the last line fails the source.
+    // Without the completed message the raw one stands for its event, and one
+    // that disagrees on the last line stands for neither.
     lines.pop();
     let texts = message_texts(&write(&lines).unwrap());
     assert_eq!(texts[0], (2, "answer".into()));
     lines.push(codex_completed("mirrored", "another answer"));
-    assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
-
-    // The disagreement is part of reading the rollout, so it also wins over a
-    // record that failed counting or projection before either message.
-    for (failing, code) in [
-        (
-            json!({"type":"response_item","session_id":"a","payload":{"type":"message","session_id":"b"}}),
-            "conflicting_session_ownership",
-        ),
-        (
-            json!({"type":"response_item","payload":{"type":"message","role":"other",
-                "content":[{"type":"input_text","text":"x"}]}}),
-            "unsupported_role",
-        ),
-    ] {
-        let mut lines = vec![
-            lines[0].clone(),
-            failing,
-            codex_message("same", Some("t"), &["a"]),
-            codex_completed("same", "a"),
-        ];
-        assert_eq!(acquisition_error(write(&lines)).code(), code);
-        lines[2] = codex_message("same", Some("t"), &["b"]);
-        assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
-        lines.swap(2, 3);
-        assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
-    }
+    let batch = write(&lines).unwrap();
+    let texts = message_texts(&batch);
+    assert_eq!(texts[0], (2, "answer".into()));
+    assert_eq!(texts.last().unwrap(), &(305, "another answer".into()));
+    assert_eq!(
+        damage(&batch),
+        [(2, UNUSABLE_RECORD_ID), (305, UNUSABLE_RECORD_ID)]
+    );
 }
 
 /// State a rollout carries from line to line, each decided or broken by a
@@ -385,18 +401,24 @@ fn codex_ordinals_and_import_turns_hold_across_the_whole_rollout() {
     };
     let lines = numbered(meta(Value::Null), 200);
     assert_eq!(write(&lines).unwrap().observations.len(), 199);
-    // The last line alone repeats an ordinal, or has none.
+    // The last line alone repeats an ordinal, or has none: it keeps its place,
+    // and is known by a number that is no ordinal.
     for last in [json!(198), Value::Null] {
         let mut lines = lines.clone();
         lines[199]["ordinal"] = last;
-        assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
+        let batch = write(&lines).unwrap();
+        let known = UNNUMBERED + 199;
+        assert_eq!(damage(&batch), [(known, UNUSABLE_RECORD_ID)]);
+        assert_eq!(batch.observations[198].sequence(), Some(199));
     }
     // Only the last line has one.
     let mut lines = lines;
     for line in &mut lines[..199] {
         line.as_object_mut().unwrap().remove("ordinal");
     }
-    assert_eq!(acquisition_error(write(&lines)).code(), "source_read");
+    let batch = write(&lines).unwrap();
+    assert_eq!(damage(&batch), [(199, UNUSABLE_RECORD_ID)]);
+    assert_eq!(batch.observations.len(), 199);
     // An inherited prefix up to its last ordinal, and one the file ends inside.
     let batch = write(&numbered(meta(json!(150)), 200)).unwrap();
     assert_eq!(
@@ -408,10 +430,10 @@ fn codex_ordinals_and_import_turns_hold_across_the_whole_rollout() {
         (batch.quarantined.len(), batch.observations.len()),
         (199, 0)
     );
-    assert_eq!(
-        acquisition_error(write(&numbered(meta(json!(201)), 200))).code(),
-        "source_read"
-    );
+    let batch = write(&numbered(meta(json!(201)), 200)).unwrap();
+    assert!(batch.observations.is_empty());
+    let last = batch.quarantined.last().unwrap();
+    assert_eq!((last.source_sequence, last.code), (200, MISSING_RECORDS));
 
     // An import turn covers every record until the session's next turn.
     let turn =
@@ -483,7 +505,7 @@ fn projections(
     fails_at: Option<usize>,
 ) -> (Result<(), AcquisitionError>, Vec<usize>) {
     use super::super::SourceAccess::ByName;
-    use super::super::records::{NativeRecord, RecordReader, acquire_jsonl_records};
+    use super::super::records::{NativeRecord, RecordReader, SourceReading, acquire_jsonl_records};
     use crate::sources::{claude, codex, envelope, openclaw, pi, qwen};
     fn run<T: RecordReader>(
         source: &Source,
@@ -494,21 +516,28 @@ fn projections(
         T::Record: NativeRecord,
     {
         let mut runs = Vec::new();
-        let result =
-            acquire_jsonl_records(source, ByName, reader, &mut Vec::new(), |records, _| {
-                runs.push(records.len());
-                if fails_at == Some(runs.len()) {
-                    return Err(CanonicalError::Mapping {
-                        code: "synthetic_failure",
-                        detail: "synthetic",
-                    });
-                }
-                Ok(RecordProjection {
-                    observations: Vec::new(),
-                    quarantined: Vec::new(),
-                    bounded: Vec::new(),
-                })
-            });
+        let reading = SourceReading {
+            access: ByName,
+            new_accounting: super::super::AccountingBuilder::default,
+            room: Room::first(true),
+            strict: reader.is_strict(),
+        };
+        let mut taken = Vec::new();
+        let result = acquire_jsonl_records(source, reading, reader, &mut taken, |records, _| {
+            runs.push(records.len());
+            if fails_at == Some(runs.len()) {
+                return Err(CanonicalError::Mapping {
+                    code: "synthetic_failure",
+                    detail: "synthetic",
+                });
+            }
+            Ok(RecordProjection {
+                observations: Vec::new(),
+                quarantined: Vec::new(),
+                bounded: Vec::new(),
+                contained: None,
+            })
+        });
         (result.map(|_| ()), runs)
     }
     let directory = tempdir().unwrap();
@@ -517,23 +546,19 @@ fn projections(
     match client {
         ClientId::Claude => run(
             &source,
-            claude::native::ClaudeReader::new(&source, ByName),
+            claude::native::ClaudeReader::new(&source, ByName, source_id != "claude.projects"),
             fails_at,
         ),
-        ClientId::Codex => run(
-            &source,
-            codex::native::CodexReader::new(&source, ByName),
-            fails_at,
-        ),
-        ClientId::Pi => run(&source, pi::native::PiReader::new(&source), fails_at),
+        ClientId::Codex => run(&source, codex::native::CodexReader::new(&source), fails_at),
+        ClientId::Pi => run(&source, pi::native::PiReader::new(), fails_at),
         ClientId::Qwen => run(
             &source,
-            envelope::native::EnvelopeReader::new(&qwen::native::ADAPTER, &source),
+            envelope::native::EnvelopeReader::new(&qwen::native::ADAPTER),
             fails_at,
         ),
         _ => run(
             &source,
-            envelope::native::EnvelopeReader::new(&openclaw::native::ADAPTER, &source),
+            envelope::native::EnvelopeReader::new(&openclaw::native::ADAPTER),
             fails_at,
         ),
     }
@@ -544,7 +569,8 @@ fn projections(
 /// projection ends the source without being repeated.
 #[test]
 fn nothing_is_projected_before_the_whole_source_is_counted() {
-    for (client, source_id, [counting, ..]) in pass_failures() {
+    for (client, source_id, mut failures) in pass_failures() {
+        let counting = failures.remove(0);
         let valid = match client {
             ClientId::Pi => r#"{"type":"message","message":{"role":"user","content":"x"}}"#,
             ClientId::Codex => {
@@ -561,7 +587,18 @@ fn nothing_is_projected_before_the_whole_source_is_counted() {
         let (result, runs) = projections(client, source_id, &lines, Some(3));
         assert_eq!(result.unwrap_err().code(), "synthetic_failure");
         assert_eq!(runs, [1; 3], "{client:?}");
-        for last in ["{malformed", "[]", &counting.0] {
+        // Only a hook journal fails to be read for one bad line. A second Pi
+        // header leaves open whose every entry is; elsewhere the record that
+        // states two sessions is not projected, and the others are.
+        let journal = source_id != "claude.projects" && client == ClientId::Claude;
+        if !journal && client != ClientId::Pi {
+            lines.push(counting.0);
+            let (_, runs) = projections(client, source_id, &lines, None);
+            assert_eq!(runs, [1; 20], "{client:?}");
+            continue;
+        }
+        let unread = ["{malformed", "[]"].iter().filter(|_| journal);
+        for last in unread.copied().chain([&*counting.0]) {
             lines.push(last.to_owned());
             let (result, runs) = projections(client, source_id, &lines, None);
             assert!(result.is_err());
@@ -569,6 +606,38 @@ fn nothing_is_projected_before_the_whole_source_is_counted() {
             lines.pop();
         }
     }
+}
+
+/// Records are projected one at a time, but whether a source can be read at all
+/// is decided for all of them: one readable record, wherever it is, keeps the
+/// source, and without any the first failure is the source's.
+#[test]
+fn a_source_fails_only_when_none_of_its_records_can_be_read() {
+    let directory = tempdir().unwrap();
+    let source = jsonl_source(
+        ClientId::Claude,
+        "claude.projects",
+        directory.path().join("window.jsonl"),
+    );
+    let unreadable = r#"{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"c"}]}}"#;
+    let readable = r#"{"type":"user","sessionId":"s","message":{"role":"user","content":"x"}}"#;
+    for at in 0..=3 {
+        let mut lines = vec![unreadable; 3];
+        lines.insert(at, readable);
+        std::fs::write(&source.path, lines.join("\n")).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        assert_eq!(batch.observations.len(), 1, "{at}");
+        assert_eq!(batch.quarantined.len(), 3, "{at}");
+        assert!(
+            batch
+                .quarantined
+                .iter()
+                .all(super::super::QuarantinedUnit::is_damage)
+        );
+    }
+    std::fs::write(&source.path, [unreadable; 3].join("\n")).unwrap();
+    let error = acquisition_error(acquire_source(&source, options()));
+    assert_eq!(error.code(), "invalid_tool_request");
 }
 
 /// Only a legacy event and the raw response it repeats decide together, so
@@ -612,7 +681,8 @@ fn a_claude_record_is_the_same_without_its_unmapped_tool_result() {
         json!({"type":"user","sessionId":"s","message":{"role":"user","content":[
             {"type":"tool_result","tool_use_id":"c","content":"mapped"}]}}),
         json!({"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[
-            {"type":"tool_use","id":"c","name":"Bash","input":{"command":"ls"}}]}}),
+            {"type":"tool_use","id":"c","name":"Bash",
+             "input":{"command":"curl https://asked.example.test/"}}]}}),
     ];
     let outcome = |lines: &[Value]| {
         let text = lines.iter().map(|line| format!("{line}\n"));
@@ -630,7 +700,11 @@ fn a_claude_record_is_the_same_without_its_unmapped_tool_result() {
         .counts
         .contributions
         .network_hosts;
-    assert_eq!(hosts.len(), 1, "a call contributes all of its strings");
+    assert_eq!(
+        hosts.keys().map(|host| &**host).collect::<Vec<_>>(),
+        ["asked.example.test"],
+        "a call contributes what it asks for, not what a tool returned"
+    );
 }
 
 /// Which sessions share a reported ID is known only once every record is

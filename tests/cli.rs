@@ -778,16 +778,30 @@ mod codex_current_format;
 mod codex_message_parts;
 #[path = "cli/commands.rs"]
 mod commands;
+#[path = "cli/damaged_fields.rs"]
+mod damaged_fields;
+#[path = "cli/damaged_records.rs"]
+mod damaged_records;
 #[path = "cli/declared_role_scan.rs"]
 mod declared_role_scan;
 #[path = "cli/export.rs"]
 mod export;
+#[path = "cli/injected_messages.rs"]
+mod injected_messages;
 #[path = "cli/investigate_transcript.rs"]
 mod investigate_transcript;
+#[path = "cli/large_damage.rs"]
+mod large_damage;
+#[path = "cli/long_messages.rs"]
+mod long_messages;
+#[path = "cli/long_tool_arguments.rs"]
+mod long_tool_arguments;
 #[path = "cli/many_sessions.rs"]
 mod many_sessions;
 #[path = "cli/migration.rs"]
 mod migration;
+#[path = "cli/unread_sources.rs"]
+mod unread_sources;
 
 #[path = "cli/opencode_large_output.rs"]
 mod opencode_large_output;

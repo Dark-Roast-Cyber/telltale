@@ -16,6 +16,8 @@
 //! Callers must not log these types. Nested types may retain `Debug`
 //! implementations that expose local or sensitive values when logged directly.
 
+pub mod argument_keys;
+mod block_text;
 mod body;
 mod identity;
 mod value;
@@ -44,8 +46,9 @@ pub use value::{
     ArgumentText, BoundedTarget, BoundedValue, JsonValue, LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_DEPTH,
     LOCAL_MAX_ENTRIES, LOCAL_MAX_KEY_BYTES, LOCAL_MAX_OBJECT_MEMBERS, LOCAL_MAX_SEARCHABLE_BYTES,
     LOCAL_MAX_STRING_BYTES, LOCAL_MAX_TOTAL_BYTES, LOCAL_MAX_VALUE_BYTES, LocalEvidence,
-    LocalReference, LocalValue, MESSAGE_MAX_TEXT_BYTES, SEMANTIC_MAX_TOTAL_BYTES, SemanticFacet,
-    TOOL_MAX_BOUNDED_VALUES, TOOL_PATCH_MAX_TEXT_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
+    LocalReference, LocalValue, MESSAGE_MAX_TEXT_BYTES, MESSAGE_MAX_TOTAL_BYTES,
+    SEMANTIC_MAX_TOTAL_BYTES, SemanticFacet, TOOL_MAX_BOUNDED_VALUES, TOOL_PATCH_MAX_TEXT_BYTES,
+    TOOL_RESULT_MAX_TEXT_BYTES, shell_quoted_argv,
 };
 
 pub const OTHER_REGISTRY_VERSION: &str = "other-v1";
@@ -73,6 +76,13 @@ impl SourceScale {
 
     pub fn for_source_bytes(bytes: usize) -> Self {
         Self(bytes)
+    }
+
+    /// Whether more than `bytes` were read from the source, for a number below
+    /// [`MAX_SCALED_SOURCE_BYTES`].
+    #[doc(hidden)]
+    pub fn is_over(self, bytes: usize) -> bool {
+        self.0 > bytes
     }
 
     /// `floor` times the source's MiB, never below `floor`.
@@ -688,6 +698,20 @@ impl SourceProvenance {
         self.identity_source_sequence = Some((namespace, ordinal));
         Ok(self)
     }
+    /// The identity of [`Self::with_identity_source_sequence`] alone, for a source
+    /// whose own sequence of a record can change.
+    #[doc(hidden)]
+    pub fn with_identity_position(
+        self,
+        namespace: impl AsRef<str>,
+        position: u64,
+    ) -> Result<Self, ObservationError> {
+        let source_sequence = self.source_sequence;
+        Ok(Self {
+            source_sequence,
+            ..self.with_identity_source_sequence(namespace, position)?
+        })
+    }
     pub fn with_offset(mut self, value: impl AsRef<str>) -> Result<Self, ObservationError> {
         self.offset = Some(value::opaque_text(
             value.as_ref(),
@@ -1206,6 +1230,7 @@ pub struct ObservationError {
     code: ValidationCode,
     bound_dimension: Option<BoundDimension>,
     bound_category: Option<CanonicalFieldCategory>,
+    tool_value_room: Option<usize>,
 }
 impl ObservationError {
     pub(crate) fn new(code: ValidationCode) -> Self {
@@ -1213,6 +1238,7 @@ impl ObservationError {
             code,
             bound_dimension: None,
             bound_category: None,
+            tool_value_room: None,
         }
     }
     /// An error with `code` and no bound.
@@ -1228,6 +1254,12 @@ impl ObservationError {
     /// The violated bound, for a bound failure.
     pub fn bound_dimension(&self) -> Option<BoundDimension> {
         self.bound_dimension
+    }
+    /// For a tool observation whose fields and facets are over the aggregate
+    /// bound together: the encoded bytes that everything but the arguments and
+    /// the result leaves for those two.
+    pub fn tool_value_room(&self) -> Option<usize> {
+        self.tool_value_room
     }
     /// The violated bound and its field category, when both are known.
     pub fn bound_context(&self) -> Option<CanonicalBoundContext> {
@@ -1938,12 +1970,14 @@ fn validate_semantic_json_bounds(
     let mut retained = 0usize;
     let mut sizes = Vec::new();
     for (path, value) in body.semantic_fields() {
+        // The text of arguments held as a value adds no content.
+        let mut repeated_text = false;
         let bytes = (|| match (body, path.as_str(), &value) {
             (ObservationBody::Message(_), "message.content", JsonValue::String(text)) => {
                 value::bounded_message_text_bytes(text)
             }
-            (ObservationBody::Tool(_), "tool.result", JsonValue::String(text)) => {
-                value::bounded_message_text_bytes(text)
+            (ObservationBody::Tool(_), "tool.result", value) => {
+                value::bounded_tool_result_bytes(value)
             }
             (ObservationBody::Tool(tool), "tool.arguments", value) => {
                 // A replaced declared text field is `null`, not a string.
@@ -1956,6 +1990,12 @@ fn validate_semantic_json_bounds(
                 } else {
                     value::bounded_tool_arguments_bytes(tool.argument_text(), value)
                 }
+            }
+            (ObservationBody::Tool(tool), "tool.searchable_arguments", JsonValue::String(text))
+                if text.len() > LOCAL_MAX_STRING_BYTES && value::is_arguments_text(tool, text) =>
+            {
+                repeated_text = true;
+                value::bounded_tool_text_bytes(text)
             }
             (ObservationBody::Message(message), "message.content_parts", _) => {
                 if message.content_parts().len() > LOCAL_MAX_ARRAY_ITEMS {
@@ -1984,23 +2024,55 @@ fn validate_semantic_json_bounds(
             error.with_bound_category(CanonicalFieldCategory::semantic_field(&path))
         })?;
         let _ = bytes;
-        sizes.push((
-            CanonicalFieldCategory::semantic_field(&path),
-            value.encoded_byte_len()?,
-        ));
+        let encoded = value.encoded_byte_len()?;
+        if repeated_text {
+            retained = retained.saturating_add(encoded);
+            continue;
+        }
+        sizes.push((CanonicalFieldCategory::semantic_field(&path), encoded));
+    }
+    // What a call keeps of arguments replaced whole is no field of its own, but
+    // it is content the observation holds.
+    if let ObservationBody::Tool(tool) = body
+        && let Some(operands) = tool.operands()
+    {
+        let category = CanonicalFieldCategory::ToolArguments;
+        value::bounded_tool_arguments_bytes(&tool.argument_text().lenient(), operands)
+            .map_err(|error| error.with_bound_category(category))?;
+        sizes.push((category, operands.encoded_byte_len()?));
+    }
+    // The same holds of the text kept of a result replaced whole.
+    if let ObservationBody::Tool(tool) = body
+        && let Some(text) = tool.result_text()
+    {
+        let category = CanonicalFieldCategory::ToolResult;
+        value::bounded_tool_result_bytes(text)
+            .map_err(|error| error.with_bound_category(category))?;
+        sizes.push((category, text.encoded_byte_len()?));
     }
     for (name, facet) in facets {
         // A command that is an authored-text argument keeps that budget here,
         // so detection sees the whole command it was parsed from.
         let category = CanonicalFieldCategory::facet(name);
         let command = match (category, body) {
-            (CanonicalFieldCategory::CommandText, ObservationBody::Tool(tool)) => tool
-                .arguments()
-                .and_then(|arguments| value::authored_command(tool.argument_text(), arguments)),
+            (CanonicalFieldCategory::CommandText, ObservationBody::Tool(tool)) => {
+                tool.arguments_or_operands().and_then(|arguments| {
+                    value::authored_command(tool.argument_text(), arguments, facet.value())
+                })
+            }
             _ => None,
         };
-        let bytes = match (command, facet.value()) {
-            (Some(_), JsonValue::String(text)) => value::bounded_message_text_bytes(text),
+        let quoted_argv = |text: &str| {
+            text.len() > LOCAL_MAX_STRING_BYTES
+                && category == CanonicalFieldCategory::CommandText
+                && matches!(body, ObservationBody::Tool(tool)
+                    if tool.arguments_or_operands().is_some_and(|arguments| value::is_quoted_argv(arguments, text)))
+        };
+        let bytes = match (&command, facet.value()) {
+            (Some(_), JsonValue::String(text)) => value::bounded_tool_text_bytes(text),
+            (None, JsonValue::String(text)) if quoted_argv(text) => {
+                value::bounded_tool_text_bytes(text)
+            }
             _ => bounded_semantic_value_bytes(facet.value()),
         }
         .map_err(|error| error.with_bound_category(category))?;
@@ -2010,17 +2082,36 @@ fn validate_semantic_json_bounds(
         // so the observation's aggregate counts it once. Retained bytes still
         // count both copies.
         let repeated = matches!(
-            (command, facet.value()),
-            (Some(command), JsonValue::String(text)) if command == text
+            (&command, facet.value()),
+            (Some(command), JsonValue::String(text)) if command.as_ref() == text.as_str()
         );
         sizes.push((category, if repeated { 0 } else { encoded }));
         retained = retained
             .checked_add(if repeated { encoded } else { 0 })
             .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
     }
-    for (category, bytes) in sizes {
-        total = add_semantic_bytes(total, bytes)
-            .map_err(|error| error.with_bound_category(category))?;
+    let limit = match body {
+        ObservationBody::Message(_) => MESSAGE_MAX_TOTAL_BYTES,
+        _ => SEMANTIC_MAX_TOTAL_BYTES,
+    };
+    for (category, bytes) in &sizes {
+        total = add_semantic_bytes(total, *bytes, limit).map_err(|error| {
+            let mut error = error.with_bound_category(*category);
+            if matches!(body, ObservationBody::Tool(_)) {
+                let rest = sizes
+                    .iter()
+                    .filter(|(category, _)| {
+                        !matches!(
+                            category,
+                            CanonicalFieldCategory::ToolArguments
+                                | CanonicalFieldCategory::ToolResult
+                        )
+                    })
+                    .fold(0usize, |rest, (_, bytes)| rest.saturating_add(*bytes));
+                error.tool_value_room = Some(limit.saturating_sub(rest));
+            }
+            error
+        })?;
     }
     total
         .checked_add(retained)
@@ -2035,10 +2126,10 @@ fn bounded_semantic_value_bytes(value: &JsonValue) -> Result<usize, ObservationE
     Ok(bytes)
 }
 
-fn add_semantic_bytes(total: usize, bytes: usize) -> Result<usize, ObservationError> {
+fn add_semantic_bytes(total: usize, bytes: usize, limit: usize) -> Result<usize, ObservationError> {
     let total = total
         .checked_add(bytes)
-        .filter(|total| *total <= SEMANTIC_MAX_TOTAL_BYTES)
+        .filter(|total| *total <= limit)
         .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
     Ok(total)
 }

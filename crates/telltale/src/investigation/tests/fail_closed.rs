@@ -61,7 +61,13 @@ fn investigation_malformed_depth_and_exact_byte_record_bounds() {
         SessionInvestigator::new(config).investigate(&input),
         InvestigationResult::Found(_)
     ));
-    for payload in ["{\"type\":", "{\"nested\":"] {
+    // Without its line end the line is still being written: nothing is there yet.
+    fs::write(&source.path, "{\"type\":").unwrap();
+    assert_eq!(
+        SessionInvestigator::new(InvestigationConfig::new(dir.path())).investigate(&input),
+        InvestigationResult::SessionUnavailable(SessionUnavailableReason::ExactSessionAbsent)
+    );
+    for payload in ["{\"type\":\n", "{\"nested\":\n"] {
         fs::write(&source.path, payload).unwrap();
         assert_eq!(
             SessionInvestigator::new(InvestigationConfig::new(dir.path())).investigate(&input),

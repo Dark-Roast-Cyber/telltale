@@ -60,12 +60,21 @@ fn until_busy(watched: &mut Watched, times: usize) {
 /// The next scan that reads the large session, and those before it.
 #[track_caller]
 fn until_read(watched: &mut Watched) -> (Vec<Value>, Value) {
+    until(watched, |_, scan| reads_large(scan))
+}
+
+/// The next scan that is `wanted`, and those before it. With heartbeats there is
+/// always another one.
+#[track_caller]
+fn until(watched: &mut Watched, wanted: impl Fn(&Watched, &Value) -> bool) -> (Vec<Value>, Value) {
+    let deadline = Instant::now() + LONG;
     let mut before = Vec::new();
     loop {
         let scan = watched.watch.next_summary(LONG);
-        if reads_large(&scan) {
+        if wanted(watched, &scan) {
             return (before, scan);
         }
+        assert!(Instant::now() < deadline, "no such scan: {scan}");
         before.push(scan);
     }
 }
@@ -176,20 +185,37 @@ fn heartbeats_read_a_large_session_once() {
         assert_eq!(count(&scan, "unchanged_source_count"), 1);
     }
     assert!(health(&watched) > before);
-    // One that was read in part waits for at least a minute, however fast it was read.
-    append(&watched, "{no json\n");
+    let left_out = |watched: &mut Watched, as_what: &str| {
+        let before = health(watched);
+        for _ in 0..3 {
+            let scan = watched.watch.next_summary(LONG);
+            assert!(!reads_large(&scan));
+            assert_eq!(count(&scan, "parse_error_source_count"), 0);
+            assert_eq!(count(&scan, as_what), 1);
+        }
+        assert!(health(watched) > before);
+    };
+    // A line that is no record stays one, so it is no reason to read the file again.
+    append(&watched, &format!("{HARMLESS}{{no json\n"));
     until_read(&mut watched);
-    let before = health(&watched);
-    for _ in 0..3 {
-        let scan = watched.watch.next_summary(LONG);
-        assert!(!reads_large(&scan));
-        assert_eq!(count(&scan, "waiting_large_source_count"), 1);
-    }
-    assert!(health(&watched) > before);
+    left_out(&mut watched, "unchanged_source_count");
+    // One that cannot be read at all is tried again after at least a minute, however
+    // fast it failed.
+    let path = watched.projects().join("demo/big.jsonl");
+    let bytes = fs::metadata(&path).unwrap().len();
+    let large = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    large.set_len(0).unwrap();
+    large.set_len(bytes).unwrap();
+    append(&watched, "\n");
+    until(&mut watched, |_, scan| {
+        count(scan, "parse_error_source_count") == 1
+    });
+    left_out(&mut watched, "waiting_large_source_count");
     // What is written then is read sooner.
     append(&watched, &attack_from("one"));
-    until_read(&mut watched);
-    assert!(watched.reported().contains(&"big".to_owned()));
+    until(&mut watched, |watched, _| {
+        watched.reported().contains(&"big".to_owned())
+    });
 }
 
 /// Rules that change while a large session waits are applied to it when it is read,

@@ -273,14 +273,24 @@ impl<'a> Store<'a> {
         }
     }
 
-    /// The first native records with an unevaluated observation, the first of each
-    /// session after them, and how many more there are.
-    pub(super) fn unevaluated_places(&self, most: usize) -> (Vec<UnevaluatedPlace>, usize) {
-        let (mut places, mut records) = (Vec::new(), self.passed_records);
+    /// How many observations were not evaluated, the first native records they are
+    /// of, the first of each session after them, and how many more there are. Of a
+    /// stopped source only those of its `finished` sessions: a session it did not
+    /// finish reports nothing.
+    pub(super) fn unevaluated(
+        &self,
+        most: usize,
+        finished: Option<&HashSet<u32>>,
+    ) -> (usize, Vec<UnevaluatedPlace>, usize) {
+        let (mut places, mut observations, mut records) = (Vec::new(), 0, 0);
         let mut last = None;
         let mut told = HashSet::new();
         for at in &self.unevaluated {
             let fact = self.facts.get(*at as usize);
+            if finished.is_some_and(|finished| !finished.contains(&fact.session)) {
+                continue;
+            }
+            observations += 1;
             let session = self.sessions.get(fact.session as usize);
             let session = session.and_then(|session| session.id.as_ref());
             if last.replace((session, fact.sequence())) == Some((session, fact.sequence())) {
@@ -296,9 +306,28 @@ impl<'a> Store<'a> {
             }
         }
         let room = most.saturating_sub(places.len());
-        places.extend(self.passed_places.iter().take(room).cloned());
+        let Some(finished) = finished else {
+            places.extend(self.passed_places.iter().take(room).cloned());
+            let unlisted = records + self.passed_records - places.len();
+            return (observations + self.passed_over, places, unlisted);
+        };
+        // Those that were not read at all are known by the ID of their session, and
+        // past the listed ones not at all.
+        let sessions = finished
+            .iter()
+            .map(|number| &self.sessions[*number as usize]);
+        let ids = sessions.filter_map(|session| Some(session.id.as_ref()?.value()));
+        let ids = ids.collect::<HashSet<_>>();
+        let known = |place: &&UnevaluatedPlace| {
+            let id = place.session_id.as_deref();
+            id.is_some_and(|id| ids.contains(id))
+        };
+        let passed = self.passed_places.iter().filter(known);
+        let passed = passed.cloned().collect::<Vec<_>>();
+        let (observations, records) = (observations + passed.len(), records + passed.len());
+        places.extend(passed.into_iter().take(room));
         let unlisted = records - places.len();
-        (places, unlisted)
+        (observations, places, unlisted)
     }
 
     /// Keeps what `view`'s commands do with files, and gives where they pipe a

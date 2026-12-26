@@ -66,7 +66,7 @@ fn bound_error_debug_and_display_are_content_free() {
     // A tool call's over-bound argument is replaced: the record is
     // projected and reported by coordinates, with no content.
     let value = format!("{marker}{}", "x".repeat(4097));
-    let input = serde_json::json!({"type":"tool_call", "session_id":marker, "name":marker, "arguments":{marker:value}});
+    let input = serde_json::json!({"type":"tool_call", "session_id":marker, "name":marker, "arguments":{marker:[value]}});
     let (_directory, source) = temp_source("codex.sessions", SourceKind::Jsonl, &input.to_string());
     let records = super::super::native::extract_codex_native_records(&source).unwrap();
     let projection = project_codex_native_records(&records, &options).unwrap();
@@ -90,7 +90,7 @@ fn bound_error_debug_and_display_are_content_free() {
         assert!(!rendered.contains(marker), "controlled content leaked");
     }
     // Message text over its budget still fails its record.
-    let value = format!("{marker}{}", "x".repeat(65_537));
+    let value = format!("{marker}{}", "x".repeat(262_145));
     let input = serde_json::json!({"type":"user", "session_id":marker, "content":value});
     let (_directory, source) = temp_source("codex.sessions", SourceKind::Jsonl, &input.to_string());
     let records = super::super::native::extract_codex_native_records(&source).unwrap();
@@ -112,6 +112,7 @@ fn bound_error_debug_and_display_are_content_free() {
             source_sequence: 0,
             code: "unbounded_value",
             bound,
+            partial: false,
         }]
     );
     assert_eq!(
@@ -190,17 +191,19 @@ fn direct_source_session_id_is_used_without_filename_identity() {
 }
 
 #[test]
-fn unknown_message_role_fails_closed() {
+fn a_message_of_an_unknown_role_is_not_read_as_one() {
     let (_directory, source) = temp_source(
         "codex.sessions",
         SourceKind::Jsonl,
         r#"{"type":"message","role":"future_role","content":"Synthetic role marker."}"#,
     );
-    let error = project_codex_native_records(
+    let projection = project_codex_native_records(
         &super::super::native::extract_codex_native_records(&source).unwrap(),
         &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
     )
-    .expect_err("unknown role");
+    .unwrap();
+    assert!(projection.observations.is_empty());
+    let error = projection.contained.expect("unknown role");
     assert_eq!(error.code(), "unsupported_role");
     assert!(!error.to_string().contains("Synthetic role marker"));
 }
@@ -528,7 +531,7 @@ fn unknown_and_schema_errors_are_privacy_safe() {
     )
     .err()
     .expect("schema drift");
-    assert_eq!(error.code(), "source_read");
+    assert_eq!(error.code(), "malformed_source");
     for rendered in [error.to_string(), format!("{error:?}")] {
         assert!(!rendered.contains("schema-drift.jsonl"));
         assert!(!rendered.contains("Synthetic"));

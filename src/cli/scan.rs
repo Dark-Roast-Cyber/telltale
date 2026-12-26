@@ -20,7 +20,7 @@ use crate::event::{
     Event, Evidence, HealthEventInput, OperationalAlertConfig, OperationalAlertInput,
     PrivacySanitizer, SanitizationContext, SessionRiskSummaryEventInput, evidence_hash,
     health_event_with_metadata, opaque_identifier, operational_alert_event,
-    sanitize_serialized_event, session_risk_summary_event, terminal_identifier,
+    sanitize_serialized_event, session_risk_summary_event, terminal_identifier, terminal_listed_id,
 };
 use crate::file_lock::validate_runtime_paths;
 use crate::install_inventory::{
@@ -31,7 +31,7 @@ use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
 use crate::state::{
-    ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated,
+    ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated, UnitIdentity,
 };
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
@@ -138,7 +138,7 @@ fn apply_summary_form(summary: &mut serde_json::Value, form: SummaryForm) {
 
 /// The `error` code of the `scanner_error` that marks a source evaluated with
 /// over-bound tool values replaced (`canonical_runtime::bounded_values_event`).
-const BOUNDED_VALUES_SCANNER_ERROR: &str = "canonical_values_bounded";
+const BOUNDED_VALUES_SCANNER_ERROR: &str = telltale_core::canonical_runtime::VALUES_BOUNDED;
 
 /// Whether a candidate event counts toward `scanner_error_count`: the health
 /// count that drives status attention and the `max_scanner_errors` alert.
@@ -788,6 +788,7 @@ fn run_scan_part(
     let mut source_fingerprints = ScanSourceFingerprints::default();
     let mut detection_matches = BTreeMap::new();
     let mut unevaluated_units = BTreeMap::new();
+    let mut unread_records = BTreeMap::new();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -811,6 +812,20 @@ fn run_scan_part(
             ),
             None => {}
         }
+        if result.progress.is_cut() || state.source_backlog_unfinished(source) {
+            source_processing.unfinished_backlog_source_count += 1;
+        }
+        if result
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.acquisition)
+            == Some(telltale_sources::acquisition::AcquisitionError::ResumeRegressed)
+        {
+            source_processing.regressed_source_count += 1;
+        }
+        if state.source_position_ahead_of(source, observed_at_unix_ms) {
+            source_processing.position_ahead_source_count += 1;
+        }
         if let BaselineReplacement::Replace(summaries) = result.baseline_replacement {
             state.record_baseline_source_contribution(
                 source,
@@ -825,12 +840,52 @@ fn run_scan_part(
                 .into_iter()
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
-        let unevaluated = Unevaluated::of(
-            &result.quarantined,
-            &result.sessions_left_out,
-            result.large.map(|large| large.unlisted_units),
-        );
+        let failure = result.failure.as_ref();
+        let unread = failure
+            .filter(|failure| fails_by_content(failure))
+            .map(|_| {
+                let since = result.progress.stream();
+                let since = since
+                    .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream));
+                telltale_sources::acquisition::stored_records(source, since)
+            });
+        if failure.is_none() && result.unsupported_format.is_none() && !config.backfill {
+            state.clear_source_failures(source);
+        }
+        let (mut unevaluated, mut bounded) = (None, None);
+        if !result.quarantined.is_empty() || !result.bounded.is_empty() {
+            let units = UnitIdentity {
+                salt: state.unit_salt(),
+                positions: result.session_positions.as_deref(),
+            };
+            let large = result.large.unwrap_or_default();
+            unevaluated = Unevaluated::of(
+                &result.quarantined,
+                &result.sessions_left_out,
+                &units,
+                large.unlisted_units,
+            );
+            bounded = Unevaluated::bounded(&result.bounded, &units, large.unlisted_bounded);
+        }
         for mut event in result.events {
+            if let Some(unread) = unread
+                && event.event_type == "scanner_error"
+            {
+                if let Some(unread) = unread {
+                    event.evidence.push(telltale_schema::event::Evidence {
+                        field: crate::state::UNREAD_FIELD.to_owned(),
+                        redacted_value: unread.to_string(),
+                        hash: None,
+                        rule_id: None,
+                    });
+                }
+                unread_records.insert(event.event_id.clone(), unread.unwrap_or_default());
+            }
+            if let Some(bounded) = &bounded
+                && bounded.describe_bounded(&mut event)
+            {
+                unevaluated_units.insert(event.event_id.clone(), bounded.clone());
+            }
             if let Some(unevaluated) = &unevaluated
                 && unevaluated.describe(&mut event)
             {
@@ -961,6 +1016,7 @@ fn run_scan_part(
         routine_rules: routine_evidence_rule_ids(&rule_set),
         matches: detection_matches,
         unevaluated: unevaluated_units,
+        unread: unread_records,
     };
     // A sink may not get what is reported here.
     let reported_before = state.reported_entries();
@@ -1343,6 +1399,24 @@ fn report_scan(
         summary["history"] = "all".into();
     }
     apply_summary_form(&mut summary, config.execution.summary);
+    if source_processing.unfinished_backlog_source_count > 0 {
+        eprintln!(
+            "warning: {} session store(s) still have older messages to read; newer activity in them is not evaluated yet. Each scan that uses the same state continues ({BACKLOG_UNFINISHED})",
+            source_processing.unfinished_backlog_source_count
+        );
+    }
+    if source_processing.regressed_source_count > 0 {
+        eprintln!(
+            "warning: {} session store(s) hold nothing as new as the position saved for them, as after a restored or replaced store, and are not read (resume_regressed). Scans continue once something newer is written; to accept the gap, discard the position with `telltale cursor list` and `telltale cursor reset`",
+            source_processing.regressed_source_count
+        );
+    }
+    if source_processing.position_ahead_source_count > 0 {
+        eprintln!(
+            "warning: the position saved for {} session store(s) is ahead of this clock; what is written there before that time is not evaluated. Correct the clock, or delete the session with the wrong time and discard the position with `telltale cursor list` and `telltale cursor reset` ({POSITION_AHEAD})",
+            source_processing.position_ahead_source_count
+        );
+    }
     for line in source_processing.unsupported_formats.operator_lines() {
         eprintln!("warning: {line}");
     }
@@ -1530,8 +1604,41 @@ struct EvidenceIdentity {
     routine_rules: BTreeSet<String>,
     /// Every match behind each detection, by event ID.
     matches: BTreeMap<String, DetectionMatches>,
-    /// The units behind each quarantine event that had no evaluation work left.
+    /// The units behind each quarantine event that had no evaluation work left,
+    /// and those behind each event for replaced values.
     unevaluated: BTreeMap<String, Unevaluated>,
+    /// What the source of each failure event holds.
+    unread: BTreeMap<String, u64>,
+}
+
+/// Whether what a source holds is why it failed. Another failure, such as of a store
+/// that is locked or a file that may not be read, can come and go all day beside a
+/// running harness: it is told once.
+fn fails_by_content(failure: &telltale_core::canonical_runtime::SourceFailure) -> bool {
+    use telltale_core::canonical_runtime::FailureStage;
+    use telltale_sources::acquisition::{AcquisitionError as Error, BoundedReadError};
+    match failure.acquisition {
+        Some(error) => matches!(
+            error,
+            Error::UnsupportedSourceSchema
+                | Error::BoundedSourceRead(
+                    BoundedReadError::LimitExceeded | BoundedReadError::MalformedSource
+                )
+                | Error::InvalidAttestation
+                | Error::ConflictingSessionOwnership
+                | Error::InvalidContribution
+                | Error::ContributionCapacity
+                | Error::AttestationCapacity
+                | Error::AccountingOverflow
+                | Error::CanonicalMapping { .. }
+                | Error::CanonicalValidation { .. }
+                | Error::CanonicalBoundValidation { .. }
+        ),
+        None => matches!(
+            failure.stage,
+            FailureStage::Evaluation | FailureStage::Projection
+        ),
+    }
 }
 
 /// Select in emission order, recording fingerprints only in the in-memory state.
@@ -1572,9 +1679,15 @@ fn select_source_events(
         let matches = evidence.matches.get(&detection.event_id);
         let should_emit = backfill || {
             let source_fingerprint = source_fingerprints.get(&source);
-            match evidence.unevaluated.get(&detection.event_id) {
-                Some(units) => state.should_emit_unevaluated(source_fingerprint, &detection, units),
-                None => state.should_emit_detection(
+            let id = &detection.event_id;
+            match (evidence.unevaluated.get(id), evidence.unread.get(id)) {
+                (_, Some(unread)) => {
+                    state.should_emit_failure(&source, &source_fingerprint, &detection, *unread)
+                }
+                (Some(units), None) => {
+                    state.should_emit_unevaluated(source_fingerprint, &detection, units)
+                }
+                (None, None) => state.should_emit_detection(
                     source_fingerprint,
                     &detection,
                     &evidence.routine_rules,
@@ -1910,11 +2023,19 @@ fn save_sink_failure_episode_latch(state: &ScanState, path: &Path, state_lock: O
 struct StateChangeProbe {
     baseline_snapshots: crate::baseline::BaselineSnapshotStore,
     baseline_source_contributions: BTreeMap<String, crate::state::BaselineSourceContribution>,
-    seen_source_fingerprints: usize,
-    seen_detection_fingerprints: usize,
+    seen_source_fingerprints: u64,
+    seen_detection_fingerprints: u64,
     sqlite_ingestion_cursors: BTreeMap<String, SqliteIngestionCursor>,
     source_observation_keys: BTreeSet<String>,
     install_inventory: Option<(u64, String)>,
+}
+
+/// Stands for all of `keys`: one can replace another, which leaves as many.
+fn digest_of(keys: &BTreeSet<String>) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    keys.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl StateChangeProbe {
@@ -1922,8 +2043,8 @@ impl StateChangeProbe {
         Self {
             baseline_snapshots: state.baseline_snapshots.clone(),
             baseline_source_contributions: state.baseline_source_contributions.clone(),
-            seen_source_fingerprints: state.seen_source_fingerprints.len(),
-            seen_detection_fingerprints: state.seen_detection_fingerprints.len(),
+            seen_source_fingerprints: digest_of(&state.seen_source_fingerprints),
+            seen_detection_fingerprints: digest_of(&state.seen_detection_fingerprints),
             sqlite_ingestion_cursors: state.sqlite_ingestion_cursors.clone(),
             source_observation_keys: state.source_observations.keys().cloned().collect(),
             install_inventory: state
@@ -1936,8 +2057,8 @@ impl StateChangeProbe {
     fn changed(&self, state: &ScanState) -> bool {
         self.baseline_snapshots != state.baseline_snapshots
             || self.baseline_source_contributions != state.baseline_source_contributions
-            || self.seen_source_fingerprints != state.seen_source_fingerprints.len()
-            || self.seen_detection_fingerprints != state.seen_detection_fingerprints.len()
+            || self.seen_source_fingerprints != digest_of(&state.seen_source_fingerprints)
+            || self.seen_detection_fingerprints != digest_of(&state.seen_detection_fingerprints)
             || self.sqlite_ingestion_cursors != state.sqlite_ingestion_cursors
             || self.source_observation_keys
                 != state
@@ -1979,6 +2100,11 @@ struct SourceProcessingAccounting {
     quarantined_unit_count: usize,
     /// Whether some of them were not evaluated for want of capacity.
     evaluation_capacity_exceeded: bool,
+    /// Whether some of them are damage, see [`QuarantinedUnit::is_damage`].
+    damage_observed: bool,
+    /// Whether they left more than half of a source's records unread, wholly or
+    /// in part, see [`QuarantinedUnit::is_unread`].
+    mostly_unread: bool,
     /// Whether a source is reported without its activity and MCP usage events.
     activity_omitted: bool,
     /// Tool requests whose name no source tool table lists and that are not
@@ -1986,10 +2112,21 @@ struct SourceProcessingAccounting {
     /// names. Counts only, never a name or an argument.
     unclassified_tool_calls: u64,
     tool_operand_drift: u64,
+    /// Activity facts left out of the counts baselines are built from. The
+    /// records they come from are evaluated.
+    skipped_activity_facts: u64,
     /// Sources whose last evaluated window was still cut when the scan
     /// stopped draining, at the per-scan window limit or a failed window;
     /// the next scan continues from the advanced cursor.
     incomplete_window_source_count: usize,
+    /// Selected sources whose newest activity is still behind older messages:
+    /// those above, and those whose saved drain this scan could not continue.
+    /// Drives the warning; not a summary field.
+    unfinished_backlog_source_count: usize,
+    /// Sources whose store holds nothing as new as their saved position.
+    regressed_source_count: usize,
+    /// Sources whose saved position is ahead of the scan clock.
+    position_ahead_source_count: usize,
     /// Windows evaluated across all sources; above the parsed source count
     /// when a backlog was drained in several windows.
     evaluated_window_count: usize,
@@ -2026,6 +2163,16 @@ struct SourceFailureCategory {
     bound_dimension: Option<String>,
 }
 
+/// The ids of a listed unit, by which its record can be found, without a
+/// credential one of them holds.
+fn listed_ids(session_id: &Option<String>, native_id: &str) -> (Option<String>, String) {
+    let session_id = session_id.as_deref();
+    (
+        session_id.map(|id| terminal_listed_id("session", id)),
+        terminal_listed_id("source-event", native_id),
+    )
+}
+
 /// Counts each bounded unit once, however many fields, bounds or drain windows
 /// report it, and lists every entry of the first `max_units` units, so a count
 /// above the distinct units listed shows the list was cut.
@@ -2045,10 +2192,11 @@ fn bounded_value_units<'a>(
         );
         units.insert(key);
         if listed.contains(&key) || (listed.len() < max_units && listed.insert(key)) {
+            let (session_id, native_id) = listed_ids(&unit.session_id, &unit.native_id);
             reported.push(serde_json::json!({
                 "source": source_id,
-                "session_id": unit.session_id,
-                "native_id": unit.native_id,
+                "session_id": session_id,
+                "native_id": native_id,
                 "source_sequence": unit.source_sequence,
                 "target": unit.target.as_str(),
                 "dimension": unit.dimension.as_str(),
@@ -2088,6 +2236,31 @@ fn source_processing_accounting(
         results.iter().flat_map(|result| &result.bounded),
         MAX_REPORTED_QUARANTINED_UNITS,
     );
+    // A unit that stands for others comes first, where the bound of the list
+    // does not reach it.
+    accounting.quarantined_units = [true, false]
+        .into_iter()
+        .flat_map(|stands_for_others| {
+            results
+                .iter()
+                .filter(|result| result.unsupported_format.is_none())
+                .flat_map(|result| &result.quarantined)
+                .filter(move |(_, unit)| unit.stands_for().is_some() == stands_for_others)
+        })
+        .take(MAX_REPORTED_QUARANTINED_UNITS)
+        .map(|(source_id, unit)| {
+            let (session_id, native_id) = listed_ids(&unit.session_id, &unit.native_id);
+            serde_json::json!({
+                "source": source_id,
+                "session_id": session_id,
+                "native_id": native_id,
+                "source_sequence": unit.source_sequence,
+                "code": unit.code,
+                "bound_category": unit.bound.map(|bound| format!("{:?}", bound.category)),
+                "bound_dimension": unit.bound.map(|bound| format!("{:?}", bound.dimension)),
+            })
+        })
+        .collect();
     for result in results {
         use telltale_detect::v2::EvaluationCompletion;
         if result.unsupported_format.is_some() {
@@ -2110,26 +2283,19 @@ fn source_processing_accounting(
             accounting.large_source_incomplete |= large.incomplete;
             accounting.large_source_may_read_more |= large.may_read_more;
             accounting.quarantined_unit_count += large.unlisted_units;
+            accounting.bounded_value_unit_count += large.unlisted_bounded;
         }
         accounting.activity_omitted |= result.activity_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
-        for (source_id, unit) in &result.quarantined {
-            accounting.quarantined_unit_count += 1;
+        for (_, unit) in &result.quarantined {
+            accounting.damage_observed |= unit.is_damage();
             accounting.evaluation_capacity_exceeded |=
                 unit.code == telltale_core::canonical_runtime::EVALUATION_CAPACITY_EXCEEDED;
-            if accounting.quarantined_units.len() < MAX_REPORTED_QUARANTINED_UNITS {
-                accounting.quarantined_units.push(serde_json::json!({
-                    "source": source_id,
-                    "session_id": unit.session_id,
-                    "native_id": unit.native_id,
-                    "source_sequence": unit.source_sequence,
-                    "code": unit.code,
-                    "bound_category": unit.bound.map(|bound| format!("{:?}", bound.category)),
-                    "bound_dimension": unit.bound.map(|bound| format!("{:?}", bound.dimension)),
-                }));
-            }
+            accounting.quarantined_unit_count = accounting.quarantined_unit_count.saturating_add(
+                usize::try_from(unit.stands_for().unwrap_or(1)).unwrap_or(usize::MAX),
+            );
         }
         if let Some(failure) = &result.failure {
             let context = failure.acquisition.and_then(|error| error.bound_context());
@@ -2152,6 +2318,9 @@ fn source_processing_accounting(
                 .checked_add(source.tool_table.tool_operand_drift)
                 .ok_or(RiskAccountingError::Overflow)?;
         }
+        accounting.skipped_activity_facts = accounting
+            .skipped_activity_facts
+            .saturating_add(result.skipped_contributions);
         accounting.evaluated_window_count += result.accounting.len();
         if result.accounting.is_empty() {
             accounting.parse_error_source_count += 1;
@@ -2200,9 +2369,16 @@ fn source_processing_accounting(
                 }
             }
         }
-        if accounting.parsed_record_count == prior_record_count {
+        let records = accounting.parsed_record_count - prior_record_count;
+        if records == 0 {
             accounting.empty_source_count += 1;
         }
+        let unread = result
+            .quarantined
+            .iter()
+            .map(|(_, unit)| unit)
+            .filter(|unit| unit.is_unread());
+        accounting.mostly_unread |= canonical::record_count(unread) > records / 2;
     }
 
     Ok(accounting)
@@ -2451,6 +2627,12 @@ pub(crate) fn run_status(
             let mut status =
                 status_json("unavailable", None, 0, log_path, state_path, durable_health);
             status["detection_count"] = serde_json::Value::Null;
+            // The scanner state is known without the journal.
+            let reasons = state_attention_reasons(state_path);
+            if !reasons.is_empty() {
+                status["attention_required"] = true.into();
+                status["attention_reasons"] = reasons.into();
+            }
             status["journal_status"] = serde_json::json!({
                 "availability": "unavailable",
                 "reason": reason,
@@ -2461,6 +2643,20 @@ pub(crate) fn run_status(
     };
     println!("{}", serde_json::to_string(&status)?);
     Ok(())
+}
+
+/// The attention reasons that the scanner state gives.
+fn state_attention_reasons(state_path: &Path) -> Vec<&'static str> {
+    let Ok(state) = ScanState::load_snapshot(state_path) else {
+        return Vec::new();
+    };
+    [
+        (state.has_unfinished_backlog(), BACKLOG_UNFINISHED),
+        (state.has_position_ahead_of(unix_ms_now()), POSITION_AHEAD),
+    ]
+    .into_iter()
+    .filter_map(|(applies, reason)| applies.then_some(reason))
+    .collect()
 }
 
 fn journal_status_json(
@@ -2502,6 +2698,7 @@ fn journal_status_json(
     if scanner_errors == Some(true) {
         native_alert_reasons.insert("scanner_errors");
     }
+    native_alert_reasons.extend(state_attention_reasons(state_path));
     status["attention_required"] = if !native_alert_reasons.is_empty() {
         true.into()
     } else if scanner_errors.is_none() {
@@ -2834,6 +3031,7 @@ impl SourceProcessingAccounting {
             "process_event_omitted_count": self.process_event_omitted_count,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
+            "skipped_activity_facts": self.skipped_activity_facts,
             "unsupported_formats": self.unsupported_formats.json(),
         });
         if let Some(admission) = self.admission.json() {
@@ -2872,6 +3070,12 @@ impl DetectionFlowAccounting {
     }
 }
 
+/// Summary warning and status reason: a source's backlog was cut before its
+/// newest activity.
+const BACKLOG_UNFINISHED: &str = "source_backlog_unfinished";
+/// Diagnostic code of a store whose saved position is ahead of the scan clock.
+const POSITION_AHEAD: &str = "source_position_ahead_of_clock";
+
 fn diagnostic_warnings(
     source_discovery: &SourceDiscoveryAccounting,
     source_processing: &SourceProcessingAccounting,
@@ -2900,6 +3104,20 @@ fn diagnostic_warnings(
     if source_processing.parse_error_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.damage_observed {
+        warnings.push(diagnostic_warning(
+            "damaged_records_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.mostly_unread {
+        warnings.push(diagnostic_warning(
+            "source_mostly_unread",
             "observed_failure",
             "source_processing",
         ));
@@ -2935,6 +3153,20 @@ fn diagnostic_warnings(
     if source_processing.unsupported_formats.count() > 0 {
         warnings.push(diagnostic_warning(
             "unsupported_harness_format",
+            "coverage_limitation",
+            "source_processing",
+        ));
+    }
+    if source_processing.position_ahead_source_count > 0 {
+        warnings.push(diagnostic_warning(
+            POSITION_AHEAD,
+            "coverage_limitation",
+            "source_processing",
+        ));
+    }
+    if source_processing.unfinished_backlog_source_count > 0 {
+        warnings.push(diagnostic_warning(
+            BACKLOG_UNFINISHED,
             "coverage_limitation",
             "source_processing",
         ));

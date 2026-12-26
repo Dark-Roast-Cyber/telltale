@@ -178,7 +178,7 @@ escaping rules.
   nonempty `XDG_DATA_HOME/opencode`, otherwise `~/.local/share/opencode`, on
   every platform. It retains the existing platform `opencode.db` candidates,
   including macOS Application Support and Windows AppData/`.local/share` paths.
-  This follows the pinned CLI's [XDG roots](https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/util/src/global-roots.ts#L4-L18),
+  This follows the pinned CLI's [XDG roots](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/util/src/global-roots.ts#L4-L19),
   without treating Desktop installation metadata as a storage contract.
 - In those OpenCode data directories only, direct-child `opencode.db` and
   `opencode-<channel>.db` files are candidates. A channel is nonempty and contains
@@ -190,7 +190,7 @@ escaping rules.
   candidates; watch registers only validated directories, never a linked default
   directory target. Explicit roots treat links differently, as described below.
   Native filesystem aliases can still be case-insensitive. The pinned
-  [filename resolver](https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/cli/src/database-path.ts#L4-L13)
+  [filename resolver](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/cli/src/database-path.ts#L4-L13)
   sanitizes the baked build channel; setting runtime `OPENCODE_CHANNEL` does not
   change it. Discovery retains every matching store rather than guessing an
   active channel from the scanner's environment.
@@ -287,7 +287,9 @@ is complete or names the continuation (`--after-ordinal N --after-key K`);
 continuation (`--after-ordinal N` alone) when the part of the store one read
 covers holds no matching record, for example before `--since`; follow it to
 reach later records. Records imported from another session are included in
-order with `"imported": true`. Tool results are left out unless
+order with `"imported": true`. A user message the harness wrote itself has
+`"injected": "marked"`, or `"text_form"` when only its text looks like it (see
+[text the harness wrote](embedding.md#session-records)). Tool results are left out unless
 `--include-tool-results` is given. Tool calls include the call's arguments,
 which for a write or patch tool hold the file body or patch text. A JSONL or
 log source is read whole for every page, so memory follows the source's size
@@ -347,8 +349,8 @@ reported. A store altered to look like the older format hides any current
 sessions in it. The report covers that case: it repeats on every full scan and
 alerts once per episode, so the store's presence is never silent. A store
 that scanner state shows was already read in the current format (it holds a
-`session_message` cursor for that store; an older `part` cursor does not
-count) is not trusted to be retired: it fails as `unsupported_source_schema`
+`session_message` or `session_part` cursor for that store; an older `part`
+cursor does not count) is not trusted to be retired: it fails as `unsupported_source_schema`
 on every scan, with a `scanner_error`, an entry in `failures` and exit 3 under
 `--fail-on-source-errors`, and stderr says that it now matches the retired
 format. `telltale cursor reset` for that store discards the cursor, after
@@ -381,6 +383,8 @@ call ID. A `tool.execution_start` is checked against its request's tool name
 and otherwise ignored; a start that names another tool, or no known request,
 is quarantined, and a mismatch leaves that call's later completion unlinked.
 Reported status and text are kept, but denial is not evidence of execution.
+A failed call's text is its `error.message`, read when it has no result
+content.
 MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
 and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
 same file is identified by envelope `agentId`. Its evidence-bearing records
@@ -401,9 +405,8 @@ or detailed results are not mapped. System and reasoning text are ignored.
 The native `permission.requested` and `permission.completed` events are
 quarantined; a denied tool result alone does not reconstruct approvals.
 Each read rebuilds call associations in file order. A request without a
-completion remains a request. A malformed JSON line fails the read under
-the standard JSONL policy; a later scan can retry after Copilot finishes
-writing. Same-file resume was verified; forked and synced history were not.
+completion remains a request. A malformed JSON line is quarantined by itself;
+a last line that Copilot is still writing is read by a later scan. Same-file resume was verified; forked and synced history were not.
 
 ### Copilot CLI qualification gap
 
@@ -470,8 +473,10 @@ Codex adapter notes:
   file's final ordinal. A file may end exactly at its last copied record, and
   a boundary of 1 is an empty prefix, valid even when the file holds only its
   `session_meta`. A larger boundary means the copied prefix was not fully
-  written, and the whole source fails, as it does when the boundary appears on
-  any later record or together with `history_base`.
+  written, which is reported as `missing_records` at the end of the file. The
+  whole source fails when the boundary is no such number or stands together with
+  `history_base`. A later `session_meta` of the subagent's own history that states
+  either of the two is left out by itself as `unreadable_record`.
 - Bookkeeping records are skipped: `token_usage_record`, `compacted`,
   `turn_context`, `world_state`, lifecycle and reasoning `event_msg` payloads
   (including `thread_settings_applied` and `turn_aborted`),
@@ -489,6 +494,18 @@ Codex adapter notes:
   selectors such as `message.user_text` read from separate parts, under the
   same message text budgets. A message with any other part kind keeps the
   part limit.
+- A `local_shell_call`, the Responses API's own shell tool, maps to a requested
+  Tool observation named `local_shell` with its `call_id`: the reported action
+  as arguments, also as JSON text, and its argv as a shell-quoted command. Its
+  `function_call_output` is the result. It is one call beside a completed
+  command with the same id. A value over its bound beside the argv, such as a
+  large `env`, is replaced and reported and leaves the command read. Two `env`
+  names that are one once normalized are listed, each with its value, and a
+  `call_id` that is no usable id is left out of the call and its output. Both are
+  reported as damage, as are words of the argv that are no text; the command is
+  still read. An action of another type or without a command, a call that is not
+  a direct `response_item`, and one that names another `thread_id` are
+  quarantined by themselves. `tool_search_call` and `tool_search_output` stay quarantined.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
   authored-text budget. An all-text `custom_tool_call_output` array is joined
   into one direct result, and a completed command's `aggregated_output` is the
@@ -504,13 +521,30 @@ Codex adapter notes:
   past that the list is replaced and reported. A path or patch over the
   4096-byte string bound is still replaced and reported, and the searchable
   result is left out where it would exceed that bound.
+- A completed item's record holds the ID of the rollout's root session
+  (`session.root_id`). Where a rollout holds more than is kept of it, a record
+  without room for all of its values goes without that ID.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
   reported arguments, the text content as the direct result (structured
   content when there is no content), `isError` and the terminal status. It is
-  the only record of an MCP call a code-mode script makes, and it is
-  evaluated as a result, not as a tool request. For a direct call, Codex
+  the only record of an MCP call a code-mode script makes. When no record
+  of the same call is in the rollout, before or after the item, the item is
+  the call's request as well: a requested Tool observation with that name and
+  call id and the arguments, also as JSON text as a direct call's are, and no
+  status or result; the item's result then does not repeat the arguments, also for a call that failed or that the user rejected,
+  which Codex reports as `failed`. The call then counts as one tool call and
+  one result. The same call means the same id, server, tool and arguments, as
+  Codex names them, also where it ends a name with a hash or cuts it, and
+  parses them
+  ([arguments](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/mcp_tool_call.rs#L146-L167)).
+  An item that agrees with a call under its id only in the arguments, or only
+  in the tool, is a request of its own that counts with that call: a hook can
+  replace a call's arguments before it runs, and only the item then holds what
+  ran. An item that agrees in neither is another call. The timeline links
+  nothing under an id with several requests. A repeated item of one call adds
+  no request. For a direct call, Codex
   returns the structured content to the model in place of the content,
   unless a content item is encrypted
   ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)),
@@ -518,20 +552,21 @@ Codex adapter notes:
   item maps to a second Tool result: the structured content, serialized,
   with the same name, call id and status and no arguments, under its own
   result bound, so the first result keeps its content as before. There is no
-  second result when the content is an exact searchable repeat: the first
-  result stays one string and a text block is the serialized structured
-  content or repeats it as JSON (other text with a `\u` or `\/` escape,
-  outside escaped backslashes, is no repeat). Nor is there one when the model's own function call with
-  the item's id appears earlier in the rollout; a script's nested call has
-  an id of its own (`exec-` and a fresh UUID). As for a web search item, only
-  the records before the item decide.
+  second result when the content is an exact searchable repeat: a text block
+  or embedded text resource still read in the first result is the serialized
+  structured content or repeats it as JSON (other text with a `\u` or `\/`
+  escape, outside escaped backslashes, is no repeat). Nor is there one when the
+  model's own function call for the item appears earlier in the rollout; a
+  script's nested call has an id of its own (`exec-` and a fresh UUID). As for a web search item, only
+  the records before the item decide about this second result.
 - A completed `Extension` item of kind `web.search` is what Codex writes for a
   standalone web search, under the id of the `web.run` call that made it
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the
   same rollout holds:
   - When the model's own `web.run` function call with that call id appears
-    earlier in the rollout, the item repeats it: the call is the request, and
-    the call's own output, when the rollout holds it, is its result. The item
+    earlier in the rollout and the item's action is what Codex reports of it
+    ([action](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L219-L264)),
+    the item repeats it: the call is the request, and the call's own output, when the rollout holds it, is its result. The item
     is checked and counted as a native record but not projected, and it is
     not quarantined. Codex writes the call before the tool runs
     ([dispatch](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/stream_events_utils.rs#L346-L357)), so the call
@@ -539,6 +574,9 @@ Codex adapter notes:
     call's own `call_id` and the item's own `id`; the output does not matter.
     Appending to a rollout therefore never changes an earlier item's
     decision, and an item whose call appears only after it stays projected.
+    A call has one item. A further item under its id, or one of another
+    search, is projected as below but reports no call id. So does a completed
+    command under the id of a call that asked for another one.
   - Otherwise the item is the only record of the search. This is the case for
     a search a code-mode script makes: `web.run` is also a nested script tool
     ([exposure](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L80-L82),
@@ -559,9 +597,9 @@ Codex adapter notes:
     status is `unknown`; an empty `results` array is a result, and no status
     is reported.
 
-  In both cases the item is checked first: one of another shape fails the
-  source, and one with an unknown action is quarantined by itself
-  (`unknown_discriminator`).
+  In both cases the item is checked first: one of another shape
+  (`unreadable_record`) or with an unknown action (`unknown_discriminator`) is
+  quarantined by itself.
 - Completed `Extension` items of the kinds `clock.sleep` and
   `image_gen.generation`, and of any other kind, are not mapped and are
   quarantined by themselves (`unsupported_completed_item`). A
@@ -575,7 +613,16 @@ Codex adapter notes:
   call or result whose only over-bound values are its argument or result
   values is evaluated instead, with those values replaced, and reported by the
   same coordinates as a bounded unit.
-  Coordinate, ownership and wrapper errors still fail the whole source.
+  A call id, tool name or model value that cannot be one is left out of its
+  record and reported the same way. So is an ordinal out of order: the record
+  keeps its place in the file. The whole source still fails where nothing
+  certain says whose its records are: a first record that cannot be read, a later
+  `session_meta` that cannot be read when none before it names a session, and a
+  first `session_meta` that names two sessions when none after it names one. Where
+  the session is known, a later `session_meta` that cannot be read is left out by
+  itself (`unreadable_record`), and the records after it stay in that session. Any
+  other record that names two sessions is left out by itself too
+  (`conflicting_session_ids`).
 - Compressed rollouts are not read. With Codex's opt-in
   `local_thread_store_compression` feature (off by default), rollouts older
   than seven days are rewritten as `.jsonl.zst` under `sessions` and
@@ -598,7 +645,9 @@ OpenCode adapter notes:
   Detailed evidence remains local; canonical limits were not relaxed.
 
 - Telltale reads the OpenCode v2 `session_v2`/`session_message` tables of
-  `opencode.db`. An older store that holds only the `message`/`part` tables is
+  `opencode.db`, and the `session_part` table where OpenCode v2.4.0 and later
+  keep assistant content by default; see
+  [message parts](opencode-live-ingestion.md#message-parts). An older store that holds only the `message`/`part` tables is
   reported as the [retired format](#retired-formats) `opencode_message_part`
   and not read. Any other database without both tables fails as
   `unsupported_source_schema` instead of scanning empty; see
@@ -684,7 +733,8 @@ Claude Code adapter notes:
   from messages; reasoning text is not retained.
 - A message's `tool_use`/`tool_result` part keeps only its call id, name and
   error state. Arguments and results are carried once, on the linked Tool
-  observation. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
+  observation. A record that holds a call and a result counts only the call's
+  own text in activity. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
   `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
   `prompt` get the authored-text budget, and an all-text result array is
   joined into one direct string.
@@ -700,10 +750,11 @@ Claude Code adapter notes:
   tool-result budget and the source's remaining byte budget. Otherwise the
   notice and its preview remain the result, as before. An unresolved spill is
   not yet counted separately in the scan summary.
-- An unknown record type or content block, or a record whose own values
-  exceed a canonical bound, is quarantined by itself and reported by session,
+- An unknown record type or content block, a value of the wrong type, or a
+  record whose own values exceed a canonical bound, is reported by session,
   record `uuid`, sequence and bound, never content; the rest of the
-  transcript is still evaluated and coverage is reported as partial. A tool
+  transcript, and what can be read of that record, is still evaluated and
+  coverage is reported as partial. A tool
   call or result whose only over-bound values are its argument or result
   values is evaluated instead, with those values replaced, and reported by the
   same coordinates as a bounded unit.
@@ -728,7 +779,20 @@ Qwen adapter notes:
 - Current ChatRecord lines (v0.25.1) hold a Gemini `Content` message:
   `parts[].text` is message text, `functionCall` and `functionResponse` parts
   are a tool request and result correlated on their `id`, and `thought` and
-  media parts are dropped. `type: system` records are counted, not projected.
+  media parts are dropped. A `functionResponse` whose `response` is the one
+  member `output`, or `error` for a failure, has that text as its direct
+  result, under the authored-text budget; the harness sets no error state. Any
+  other `response`, a bare string included, keeps the structured bounds.
+- A message part of a tool call or result whose value is over the nested-value
+  bound refers to the call by id and name, so it never costs the message or the
+  session. The call's own observation carries the value under its own bounds.
+  This holds for OpenClaw and Codex records too.
+- `type: system` records are counted, not projected.
+- In `qwen.projects` and the older OpenClaw JSONL transcripts, a record whose
+  own values exceed a canonical bound, such as a message over 256 KiB, or of an
+  unknown shape, is quarantined by itself. What can be read of it, such as its
+  tool calls, and the rest of the session is evaluated and coverage is reported
+  as partial.
 
 Pi adapter notes:
 
@@ -748,9 +812,8 @@ Pi adapter notes:
   (extension context) and `context_edit` (a later rewrite of an earlier
   entry's model context) are skipped as well: the append-only record of what
   was requested and returned is the evidence, not a later view of it.
-- An unknown entry type or role, or an unknown content block, quarantines that
-  entry alone. A content block that is not an object with a string `type`
-  fails the source.
+- An unknown entry type or role quarantines that entry alone. Of an entry with a
+  content block of an unknown or invalid shape the other blocks are evaluated.
 - A tool part in a message carries only the call ID and name; the arguments
   live once, on the tool observation. `bash` and `powershell` commands,
   `write` content and a top-level `edit` `oldText`/`newText` are authored

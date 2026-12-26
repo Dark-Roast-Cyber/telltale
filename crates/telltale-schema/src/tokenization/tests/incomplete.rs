@@ -380,6 +380,7 @@ fn call_at_the_cap() -> CanonicalObservationV2 {
         members.insert(format!("m{index:02}"), "x".repeat(4_097).into());
     }
     members.insert("key".to_owned(), token("Capk").into());
+    members.insert("path".to_owned(), token("Capp").into());
     let (arguments, bounded) = JsonValue::try_from_source_value_bounded(
         BoundedTarget::Arguments,
         &serde_json::Value::Object(members),
@@ -419,6 +420,47 @@ fn call_at_the_cap() -> CanonicalObservationV2 {
     .unwrap()
 }
 
+/// The operands kept of arguments replaced whole are content like any other: a
+/// credential in them is tokenized. The capped call below also withholds them.
+#[test]
+fn operands_kept_of_replaced_arguments_are_tokenized() {
+    let command = format!("run {}", token("Capo"));
+    let mut members = serde_json::Map::new();
+    for index in 0..17 {
+        members.insert(format!("m{index:02}"), "x".repeat(4_097).into());
+    }
+    members.insert("command".to_owned(), command.clone().into());
+    let source_value = serde_json::Value::Object(members);
+    let (arguments, bounded) =
+        JsonValue::try_from_source_value_bounded(BoundedTarget::Arguments, &source_value).unwrap();
+    let tool = ToolObservation::new()
+        .with_name("synthetic_tool")
+        .unwrap()
+        .with_arguments(arguments)
+        .with_bounded_values(bounded)
+        .with_operands_of(&source_value);
+    assert!(format!("{:?}", tool.arguments_or_operands()).contains(&command));
+    let input = [CanonicalObservationV2::builder(
+        ObservationBody::Tool(tool),
+        ObservationStage::ToolRequested,
+        ObservedAt::new(OBSERVED_AT).unwrap(),
+        source("native-operands"),
+    )
+    .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+    .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
+    .build()
+    .unwrap()];
+    let tokenized = run(&input, &config_with(OnIncomplete::Withhold, &[]));
+    let ObservationBody::Tool(tool) = tokenized.observations[0].body() else {
+        unreachable!()
+    };
+    assert_eq!(tool.arguments(), Some(&JsonValue::Null));
+    let shown = format!("{:?}", tool.arguments_or_operands());
+    assert!(shown.contains("run "), "{shown}");
+    assert!(!dump(&tokenized.observations[0]).contains(&token("Capo")));
+    assert!(!shown.contains(&token("Capo")), "{shown}");
+}
+
 #[test]
 fn a_field_the_cap_replaces_is_withheld_with_its_family() {
     let input = [call_at_the_cap()];
@@ -438,11 +480,12 @@ fn a_field_the_cap_replaces_is_withheld_with_its_family() {
     assert!(report.family_withheld(TokenFamily::ToolArguments));
     assert_eq!(report.count(TokenFamily::ToolArguments, Slot::API_KEY), 0);
     assert_eq!(tool.searchable_arguments(), None);
+    assert_eq!(tool.arguments_or_operands(), Some(&JsonValue::Null));
     assert!(tool.operation().unwrap().commands().is_empty());
     assert!(!output.facets().contains_key("command.text"));
     assert!(!output.fact_metadata().contains_key("command.text"));
     assert!(!dump(output).chars().any(is_slot_char), "{}", dump(output));
-    for tag in ["Capk", "Caps", "Capc"] {
+    for tag in ["Capk", "Caps", "Capc", "Capp"] {
         assert!(!dump(output).contains(&token(tag)), "{tag}");
     }
     assert_identity_kept(&input[0], output);

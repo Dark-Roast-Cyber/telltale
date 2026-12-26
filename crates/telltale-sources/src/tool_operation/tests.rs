@@ -1,4 +1,7 @@
 use super::*;
+
+mod hook_journal;
+mod own_text;
 fn tool(name: &str, arguments: serde_json::Value) -> ToolObservation {
     ToolObservation::new()
         .with_name(name)
@@ -20,7 +23,8 @@ fn build_fitted_omits_searchable_text_before_fitting_values() {
         let mut seen = Vec::new();
         let outcome = build_fitted(
             bounds,
-            |error: &&str| *error == "bound",
+            Retention::Full,
+            |error: &&str| (*error == "bound").then_some(ValueBound { room: None }),
             |attempt| {
                 seen.push(attempt);
                 if Some(attempt) == builds {
@@ -82,7 +86,12 @@ fn searchable_text_is_omitted_only_on_a_retry() {
                 "{bounds:?}"
             );
         }
-        for bounds in [ValueBounds::OmitText, ValueBounds::Fit, ValueBounds::Whole] {
+        for bounds in [
+            ValueBounds::OmitText,
+            ValueBounds::FitTo(60_000),
+            ValueBounds::Fit,
+            ValueBounds::Whole,
+        ] {
             let body = with_searchable_text(ToolObservation::new(), target, &text, bounds).unwrap();
             assert_eq!(
                 body.searchable_arguments().or(body.searchable_result()),
@@ -102,6 +111,143 @@ fn searchable_text_is_omitted_only_on_a_retry() {
             assert!(kept.bounded_values().is_empty());
         }
     }
+}
+
+/// A failure that says how much room the values have is fitted to that room,
+/// a bounded number of times; the fixed allowance and the whole replacement
+/// come after it.
+#[test]
+fn build_fitted_fits_to_the_measured_room() {
+    use ValueBounds::{Fit, FitTo, OmitText, Replace, Whole};
+    let mut rooms = [70, 60, 50, 40, 30].into_iter();
+    let mut seen = Vec::new();
+    let outcome = build_fitted(
+        Replace,
+        Retention::Full,
+        |room: &usize| Some(ValueBound { room: Some(*room) }),
+        |attempt| {
+            seen.push(attempt);
+            if attempt == Whole {
+                Ok(attempt)
+            } else {
+                Err(rooms.next().unwrap_or(20))
+            }
+        },
+    );
+    assert_eq!(outcome, Ok(Whole));
+    assert_eq!(
+        seen,
+        [
+            Replace,
+            OmitText,
+            FitTo(60),
+            FitTo(50),
+            FitTo(40),
+            Fit,
+            Whole
+        ]
+    );
+}
+
+/// Every table, by client.
+fn tables() -> Vec<(ClientId, &'static [ToolSpec])> {
+    ClientId::ALL
+        .iter()
+        .filter_map(|client| Some((*client, table(*client)?)))
+        .collect()
+}
+
+/// Text a row reads as a command, a patch, authored or replaced text can be
+/// long, so the row has to declare its key: else the call keeps nothing of it
+/// past the structured string bound.
+#[test]
+fn every_text_a_row_reads_is_declared_as_text() {
+    for (client, table) in tables() {
+        for spec in table {
+            let (text, ..) = spec.text_declaration();
+            for (role, keys) in spec.operand_keys() {
+                if !matches!(role, "command" | "patch" | "authored" | "replaced") {
+                    continue;
+                }
+                for key in keys {
+                    assert!(
+                        text.contains(key),
+                        "{client:?} {}: {role} key {key}",
+                        spec.name()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Adapters read a command from `command` or `cmd`, in an object or in the
+/// object a whole-text argument encodes. Every row's declaration covers each
+/// command it lets them read there: a long one builds, with nothing replaced.
+#[test]
+fn a_long_command_builds_wherever_an_adapter_reads_one() {
+    use telltale_schema::observation::{
+        FactMetadata, Fidelity, IngestionMode, ObservedAt, SemanticFacet, SourceProvenance,
+    };
+    let long = format!("printf '{}'", "synthetic words, ".repeat(2_000));
+    let mut checked = 0;
+    for (client, table) in tables() {
+        for spec in table {
+            let declared = argument_text(table, Some(spec.name()), ValueBounds::Replace);
+            let mut arguments = Vec::new();
+            for key in ["command", "cmd"] {
+                let object = serde_json::json!({ key: long });
+                if declared.whole() {
+                    arguments.push(serde_json::Value::String(object.to_string()));
+                }
+                if declared.keys().iter().any(|declared| declared == key) {
+                    arguments.push(object);
+                }
+            }
+            for arguments in arguments {
+                let body = with_source_arguments(
+                    table,
+                    None,
+                    Some(spec.name()),
+                    ToolObservation::new().with_name(spec.name()).unwrap(),
+                    &arguments,
+                    ValueBounds::Replace,
+                )
+                .unwrap();
+                assert!(body.bounded_values().is_empty());
+                let source = SourceProvenance::new(
+                    IngestionMode::SessionStore,
+                    "synthetic",
+                    "synthetic.source",
+                    Fidelity::PartialStructured,
+                )
+                .unwrap()
+                .with_native_id("synthetic-record")
+                .unwrap();
+                let built = CanonicalObservationV2::builder(
+                    ObservationBody::Tool(body),
+                    ObservationStage::ToolRequested,
+                    ObservedAt::new("2026-11-20T10:00:00Z").unwrap(),
+                    source,
+                )
+                .facet("command.text", SemanticFacet::new(JsonValue::string(&long)))
+                .unwrap()
+                .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+                .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
+                .fact_metadata("command.text", FactMetadata::parsed().unwrap())
+                .build();
+                assert!(
+                    built.is_ok(),
+                    "{client:?} {} {}: {:?}",
+                    spec.name(),
+                    &arguments.to_string()[..16],
+                    built.err()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 40, "{checked}");
 }
 
 type TextRow = (&'static str, &'static [&'static str], bool, bool);
@@ -141,6 +287,7 @@ fn opencode_declares_its_authored_text_arguments() {
         ("shell", &["command"], true, false),
         ("write", &["content"], false, false),
         ("edit", &["oldString", "newString"], false, false),
+        ("multiedit", &["oldString", "newString"], false, false),
         ("patch", &["patchText"], false, false),
         ("apply_patch", &["patchText"], false, true),
         ("task", &["prompt"], false, false),
@@ -164,51 +311,128 @@ fn pi_declares_its_authored_text_arguments() {
 #[test]
 fn codex_declares_its_authored_text_arguments() {
     let expected: &[TextRow] = &[
-        ("apply_patch", &[], true, false),
-        ("exec", &[], true, false),
+        ("shell", &["command"], true, false),
+        ("local_shell", &["command"], true, false),
+        ("shell_command", &["command"], true, false),
+        ("exec_command", &["cmd"], true, false),
+        ("apply_patch", &["input", "command", "patch"], true, false),
+        ("exec", &["command", "cmd"], true, false),
+        ("multi_tool_use.parallel", &["command", "cmd"], true, false),
+        ("spawn_agent", &[], true, false),
+        ("write_stdin", &[], true, false),
+        ("send_input", &[], true, false),
+        ("send_message", &[], true, false),
+        ("followup_task", &[], true, false),
     ];
     assert_eq!(text_rows(codex::tools::TOOLS), expected);
 }
 
-/// Copilot, Qwen and OpenClaw convert their own records with the structured
-/// bounds and declare no text; their hook journals read shared spellings.
 #[test]
-fn copilot_qwen_and_openclaw_declare_no_authored_text() {
-    for table in [
-        copilot::tools::TOOLS,
-        qwen::tools::TOOLS,
-        openclaw::tools::TOOLS,
-    ] {
-        assert!(text_rows(table).is_empty());
-    }
+fn copilot_declares_its_authored_text_arguments() {
+    const FILE: &[&str] = &["file_text", "new_str", "old_str"];
+    let expected: &[TextRow] = &[
+        ("bash", &["command"], false, false),
+        ("Bash", &["command"], false, false),
+        ("create", FILE, false, false),
+        ("Write", FILE, false, false),
+        ("edit", FILE, false, false),
+        ("Edit", FILE, true, false),
+        ("apply_patch", &[], true, false),
+        ("task", &["prompt"], false, false),
+        ("Agent", &["prompt"], false, false),
+    ];
+    assert_eq!(text_rows(copilot::tools::TOOLS), expected);
 }
 
-/// The move from one shared list into the adapters keeps every name's
-/// declaration wherever the name is read, including a hook journal read
-/// with a table that has no row for it. The message tools are new.
+#[test]
+fn openclaw_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("bash", &["command", "cmd"], false, false),
+        ("exec", &["command"], false, false),
+        ("write", &["content"], false, false),
+        ("edit", &["oldText", "newText"], false, false),
+        ("apply_patch", &["input"], false, false),
+    ];
+    assert_eq!(text_rows(openclaw::tools::TOOLS), expected);
+}
+
+#[test]
+fn qwen_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("run_shell_command", &["command"], false, false),
+        ("monitor", &["command"], false, false),
+        ("write_file", &["content"], false, false),
+        ("edit", &["old_string", "new_string"], false, false),
+        ("notebook_edit", &["new_source"], false, false),
+        ("agent", &["prompt"], false, false),
+        ("send_message", &["message"], false, false),
+        ("create_sub_session", &["prompt"], false, false),
+        ("workflow", &["script"], false, false),
+        ("replace", &["old_string", "new_string"], false, false),
+        ("task", &["prompt"], false, false),
+        ("exec", &["source"], false, false),
+    ];
+    assert_eq!(text_rows(qwen::tools::TOOLS), expected);
+}
+
+/// A name's declaration joins every adapter's row of that name, wherever the
+/// name is read, including a hook journal read with a table that has no row
+/// for it. No name loses a key the one former shared list gave it. Only
+/// strictness is not shared.
 #[test]
 fn every_formerly_shared_declaration_holds_for_every_table() {
     let expected: &[TextRow] = &[
-        ("apply_patch", &["patchText"], true, true),
+        (
+            "apply_patch",
+            &["patchText", "input", "command", "patch"],
+            true,
+            true,
+        ),
         ("patch", &["patchText"], false, false),
         ("shell", &["command"], true, false),
-        ("bash", &["command"], false, false),
+        ("bash", &["command", "cmd"], false, false),
         ("powershell", &["command"], false, false),
         ("write", &["content"], false, false),
         (
             "edit",
-            &["oldString", "newString", "oldText", "newText"],
+            &[
+                "oldString",
+                "newString",
+                "oldText",
+                "newText",
+                "old_string",
+                "new_string",
+                "file_text",
+                "new_str",
+                "old_str",
+            ],
             false,
             false,
         ),
         ("execute", &["code"], false, false),
         ("subagent", &["prompt"], false, false),
         ("task", &["prompt"], false, false),
-        ("exec", &[], true, false),
+        ("exec", &["command", "cmd", "source"], true, false),
         ("Bash", &["command"], false, false),
         ("PowerShell", &["command"], false, false),
-        ("Write", &["content"], false, false),
-        ("Edit", &["old_string", "new_string"], false, false),
+        (
+            "Write",
+            &["content", "file_text", "new_str", "old_str"],
+            false,
+            false,
+        ),
+        (
+            "Edit",
+            &[
+                "old_string",
+                "new_string",
+                "file_text",
+                "new_str",
+                "old_str",
+            ],
+            true,
+            false,
+        ),
         ("NotebookEdit", &["new_source"], false, false),
         ("Task", &["prompt"], false, false),
         ("Agent", &["prompt"], false, false),
@@ -218,19 +442,27 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
     for client in ClientId::ALL {
         let own = table(*client).expect("every client has a table");
         for (name, keys, whole, strict) in expected {
-            let declared = argument_text(own, Some(name));
+            let declared = argument_text(own, Some(name), ValueBounds::Replace);
             let mut actual: Vec<&str> = declared.keys().iter().map(String::as_str).collect();
             let mut keys = keys.to_vec();
             actual.sort_unstable();
             keys.sort_unstable();
+            let strict = *strict && *client == ClientId::OpenCode;
             assert_eq!(
                 (actual, declared.whole(), declared.strict()),
-                (keys, *whole, *strict),
+                (keys, *whole, strict),
                 "{client:?} {name}"
             );
         }
         for name in [None, Some("NoSuchTool"), Some("mcp__server__write")] {
-            assert_eq!(argument_text(own, name), ArgumentText::new());
+            assert_eq!(
+                argument_text(own, name, ValueBounds::Replace),
+                ArgumentText::new().with_every_key().with_whole()
+            );
+            assert_eq!(
+                argument_text(own, name, ValueBounds::Strict),
+                ArgumentText::new()
+            );
         }
     }
 }

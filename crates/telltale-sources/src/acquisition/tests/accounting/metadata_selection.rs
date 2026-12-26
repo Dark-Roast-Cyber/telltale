@@ -17,9 +17,16 @@ fn rejected_metadata_is_private_and_conflicts_do_not_retain_candidates() {
     ] {
         let value = serde_json::json!({"type":"user","session_id":"s","content":"synthetic","model":invalid});
         std::fs::write(&source.path, value.to_string()).unwrap();
-        let error = acquire_source(&source, options()).err().unwrap();
-        assert_eq!(error, AcquisitionError::InvalidAttestation);
-        assert!(!format!("{error} {error:?}").contains("PRIVATE"));
+        let batch = acquire_source(&source, options()).unwrap();
+        assert_eq!(batch.observations.len(), 1);
+        assert_eq!(batch.quarantined.len(), 1);
+        assert_eq!(batch.quarantined[0].code, "unusable_session_metadata");
+        assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+        assert_eq!(
+            batch.accounting.sessions[0].metadata.model,
+            AttestedValue::Missing
+        );
+        assert!(!format!("{:?} {:?}", batch.quarantined, batch.accounting).contains("PRIVATE"));
     }
     std::fs::write(&source.path, r#"{"type":"user","session_id":"s","content":"synthetic","model":"PRIVATE-A","message":{"model":"PRIVATE-B"},"agent":"native-agent","input":{"provider":"not-source-metadata"}}"#).unwrap();
     let batch = acquire_source(&source, options()).unwrap();

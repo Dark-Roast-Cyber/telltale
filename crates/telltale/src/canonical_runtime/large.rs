@@ -102,6 +102,13 @@ impl ObservationSink for Evaluating<'_> {
         self.stopped.is_some()
     }
 
+    /// Long text of unlisted tools costs no other call its evaluation: of a source
+    /// held whole it is left out of a second reading, and here, as this source is
+    /// read once, of what comes after half of the allowance is spent.
+    fn holds_unlisted_text(&mut self) -> bool {
+        !self.work.is_half_used()
+    }
+
     fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
         if self.latest.leaves_out() {
             observations.retain(|observation| {
@@ -206,7 +213,6 @@ pub(super) fn process(
                 bounded: std::mem::take(&mut batch.bounded),
                 unevaluated,
                 sessions_left_out,
-                activity_incomplete: read.activity_incomplete,
             };
             // A comparison would need the observations once more.
             let compare = |evaluation: &CanonicalSourceEvaluation| {
@@ -219,6 +225,7 @@ pub(super) fn process(
                 incomplete: read.read_in_part,
                 may_read_more: read.may_read_more,
                 unlisted_units: streamed.unlisted_records + unlisted_units,
+                unlisted_bounded: read.unlisted_bounded,
             });
             Ok(result)
         });

@@ -11,12 +11,13 @@ fn basic_conversation_without_source_session_is_replay_unverifiable() {
         input.replace("\"sessionId\":\"session-a\",", ""),
     )
     .unwrap();
-    let error = project_claude_native_records(
+    let projection = project_claude_native_records(
         &super::super::super::native::extract_claude_native_records(&source).unwrap(),
         &ClaudeCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
     )
-    .unwrap_err();
-    assert_eq!(error.code(), "replay_unverifiable");
+    .unwrap();
+    assert!(projection.observations.is_empty());
+    assert_eq!(projection.contained.unwrap().code(), "replay_unverifiable");
 }
 
 #[test]

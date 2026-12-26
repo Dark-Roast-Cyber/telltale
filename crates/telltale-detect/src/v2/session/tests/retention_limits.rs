@@ -97,6 +97,30 @@ fn event3_occurrence_modifier_copies_are_preflight_charged() {
     ));
 }
 
+/// A caller that reads less of a source out of work learns so after half the
+/// allowance where the source is so large that reading it twice takes long.
+#[test]
+fn only_a_large_source_fails_at_half_its_allowance() {
+    for (bytes, share) in [
+        (0, 1),
+        (WHOLE_ALLOWANCE_BYTES - 1, 1),
+        (WHOLE_ALLOWANCE_BYTES, 1),
+        (WHOLE_ALLOWANCE_BYTES + 1, 2),
+        (MAX_SCALED_SOURCE_BYTES, 2),
+        (usize::MAX, 2),
+    ] {
+        let source = || EvaluationWorkBudget::for_source(SourceScale::for_source_bytes(bytes));
+        let all = SourceBounds::new(SourceScale::for_source_bytes(bytes)).work;
+        let first = source().failing_past_allowance();
+        first.charge(all - all / 2 * (share - 1)).unwrap();
+        assert!(!first.has_failed_past_allowance(), "{bytes}");
+        assert_eq!(first.charge(1), Err(ProcessingError::Bounds), "{bytes}");
+        assert!(first.has_failed_past_allowance(), "{bytes}");
+        // Any other reading has all of it.
+        source().charge(all).unwrap();
+    }
+}
+
 #[test]
 fn source_bounds_are_floors_per_mib_read_up_to_the_ceiling() {
     for bytes in [0, 1, 1024 * 1024] {

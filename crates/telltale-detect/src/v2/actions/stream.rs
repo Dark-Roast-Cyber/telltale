@@ -27,8 +27,8 @@ use crate::v2::rule_v1::{
     RuleTallies, RuleV1SessionEvaluation, ShortHash, Unheld, evidence_material, step_text,
 };
 use crate::v2::session::{
-    CanonicalSourceEvaluation, EvaluationWorkBudget, SessionRead, SessionSummary, SourceIdentity,
-    SourceOutcome, VisibilityLimit, adapter_type, processing_error,
+    CanonicalSessionEvaluation, CanonicalSourceEvaluation, EvaluationWorkBudget, SessionRead,
+    SessionSummary, SourceIdentity, SourceOutcome, VisibilityLimit, adapter_type, processing_error,
 };
 use crate::v2::tokenization::{CompiledTokenization, SourceTokens, TokenizedObservations};
 use std::collections::{HashMap, HashSet};
@@ -89,7 +89,8 @@ pub struct StreamedSource<'a> {
 pub struct StreamedEvaluation {
     pub evaluation: CanonicalSourceEvaluation,
     /// How many observations some rule did not read, because the source ran out
-    /// of work or holds more than is evaluated.
+    /// of work or holds more than is evaluated. Of a stopped source this and what
+    /// follows is only of the sessions it finished.
     pub unevaluated_observations: usize,
     /// The first native records they are of.
     pub unevaluated: Vec<UnevaluatedPlace>,
@@ -234,8 +235,15 @@ impl<'a> SourceStream<'a> {
             return;
         }
         let failed = self.evaluate(&batch).err();
-        // After a stop no session can be finished, and nothing more is read.
+        // After a stop no session can be finished, and nothing more is read. It can
+        // fall between two entries of one observation, so what was read of the
+        // source is let go, and none of it is reported.
         self.stopped = self.budget.check_stop();
+        if self.stopped.is_some() {
+            self.store = Store::new(self.store.rules, &self.limits);
+            self.index = HashMap::new();
+            self.unscoped_limits = Vec::new();
+        }
         self.failed = failed.filter(|_| self.stopped.is_none());
     }
 
@@ -831,6 +839,69 @@ impl<'a> SourceStream<'a> {
         Ok(())
     }
 
+    /// Decides one session and what is reported of it but its action records.
+    fn finish_session(
+        &self,
+        view: &View<'_, 'a>,
+        tallies: RuleTallies,
+        summary: SessionSummary<Order>,
+        input: SessionInput,
+        budget: &mut RetentionBudget,
+    ) -> Result<Finished<'a>, ProcessingError> {
+        let unevaluated = !input.unevaluated.is_empty();
+        let mut decided = self.decide(view, tallies, input, true, budget)?;
+        decided.rules.identify_matches(
+            |index| (view.fact(index).observation_id(), view.fact(index).time()),
+            |index, selector| view.hash(index, selector),
+        );
+        if decided.followed < view.ordered.len() {
+            budget.limit_output();
+        }
+        let read = |index: usize| index < decided.followed && !view.fact(index).has(Fact::UNREAD);
+        let unread = (0..view.ordered.len()).filter(|index| !read(*index));
+        let unread = unread.count();
+        let mut unread_records = 0;
+        if unread > 0 {
+            let matched = decided.rules.occurrences(None).into_iter();
+            unread_records = matched.filter(|index| !read(*index)).count();
+        }
+        if decided
+            .rules
+            .detectors()
+            .iter()
+            .any(|d| d.detector_error_count() != 0)
+        {
+            return Err(ProcessingError::Evaluation);
+        }
+        let (mut findings, mut shortened) = (Vec::new(), 0);
+        if let (Some(options), Some(processes)) = (self.detailed, &decided.processes)
+            && !budget.chains_limited()
+        {
+            let results = processes.detailed_results();
+            match view.report_processes(results, options, budget) {
+                Ok(found) => (findings, shortened) = found,
+                Err(_) if budget.chains_limited() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let unevaluated = unevaluated || !decided.rules.unevaluated().is_empty();
+        let (session, limits) = summary.finish(
+            self.session_read(unevaluated),
+            decided.rules,
+            decided.processes,
+            findings,
+            budget,
+        )?;
+        Ok(Finished {
+            session,
+            limits,
+            acts: decided.acts,
+            shortened,
+            unread,
+            unread_records,
+        })
+    }
+
     /// Decides the source once its last observation was read.
     pub fn finish(mut self) -> Result<StreamedEvaluation, ProcessingError> {
         if !self.batch.is_empty() {
@@ -838,11 +909,6 @@ impl<'a> SourceStream<'a> {
         }
         if let Some(error) = self.failed {
             return Err(error);
-        }
-        if self.stopped.is_some() {
-            // A stop in the middle of a batch leaves matches of observations that
-            // were never placed. No session is finished, so none of it is reported.
-            self.store = Store::new(self.store.rules, &self.limits);
         }
         let timeline = Timeline::of(&self.store);
         self.store.compare_identities()?;
@@ -869,73 +935,32 @@ impl<'a> SourceStream<'a> {
         let mut actions = Vec::new();
         let mut interruption = self.stopped;
         let facts = self.store.facts.iter();
-        let mut unread = facts.filter(|fact| fact.has(Fact::UNREAD)).count();
+        let unscoped = facts.filter(|fact| fact.session == Fact::NO_SESSION);
+        let mut unread = unscoped.filter(|fact| fact.has(Fact::UNREAD)).count();
         let mut unread_records = 0;
         for (view, input) in views.iter().zip(inputs) {
             interruption = interruption.or_else(|| budget.check_stop());
             if interruption.is_some() {
                 break;
             }
-            let unevaluated = !input.unevaluated.is_empty();
-            let tallies = tallies[view.number]
-                .take()
-                .ok_or(ProcessingError::Evaluation)?;
-            let decided = self.decide(view, tallies, input, true, &mut budget);
-            interruption = budget.check_stop();
+            let read = (tallies[view.number].take(), summaries[view.number].take());
+            let (Some(tallies), Some(summary)) = read else {
+                return Err(ProcessingError::Evaluation);
+            };
+            let finished = self.finish_session(view, tallies, summary, input, &mut budget);
+            // Work that was stopped inside the session may have failed or have been
+            // given up. Either way the session is unfinished, and nothing of it is
+            // reported.
+            interruption = budget.stopped();
             if interruption.is_some() {
                 break;
             }
-            let mut decided = decided?;
-            decided.rules.identify_matches(
-                |index| (view.fact(index).observation_id(), view.fact(index).time()),
-                |index, selector| view.hash(index, selector),
-            );
-            let read = |index: usize| !view.fact(index).has(Fact::UNREAD);
-            if decided.followed < view.ordered.len() {
-                budget.limit_output();
-                let rest = decided.followed..view.ordered.len();
-                unread += rest.filter(|index| read(*index)).count();
-            }
-            if unread > 0 {
-                let matched = decided.rules.occurrences(None).into_iter();
-                let missed = matched.filter(|index| *index >= decided.followed || !read(*index));
-                unread_records += missed.count();
-            }
-            if decided
-                .rules
-                .detectors()
-                .iter()
-                .any(|d| d.detector_error_count() != 0)
-            {
-                return Err(ProcessingError::Evaluation);
-            }
-            let mut findings = Vec::new();
-            if let (Some(options), Some(processes)) = (self.detailed, &decided.processes)
-                && !budget.chains_limited()
-            {
-                let results = processes.detailed_results();
-                match view.report_processes(results, options, &mut budget) {
-                    Ok((found, shortened)) => {
-                        findings = found;
-                        outcome.omissions.shortened_action_records += shortened;
-                    }
-                    Err(_) if budget.chains_limited() => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            let summary = summaries[view.number]
-                .take()
-                .ok_or(ProcessingError::Evaluation)?;
-            let unevaluated = unevaluated || !decided.rules.unevaluated().is_empty();
-            let (session, limits) = summary.finish(
-                self.session_read(unevaluated),
-                decided.rules,
-                decided.processes,
-                findings,
-                &mut budget,
-            )?;
-            outcome.add(session, limits);
-            actions.push(decided.acts);
+            let finished = finished?;
+            unread += finished.unread;
+            unread_records += finished.unread_records;
+            outcome.omissions.shortened_action_records += finished.shortened;
+            outcome.add(finished.session, finished.limits);
+            actions.push(finished.acts);
         }
         // Finishing the decided sessions always completes, stopped or not.
         budget.control(None);
@@ -979,10 +1004,9 @@ impl<'a> SourceStream<'a> {
                 },
             )?;
             retained.omitted += unread_records + unread_chains;
-            retained.shortened += views
-                .iter()
-                .map(View::records_missing_context)
-                .sum::<usize>();
+            // The records of a session that a stop interrupted are not reported.
+            let finished = views.iter().take(actions.len());
+            retained.shortened += finished.map(View::records_missing_context).sum::<usize>();
             outcome.keep_actions(retained, (unread > 0).then_some(unread));
         }
         if let Some(stop) = interruption {
@@ -1002,10 +1026,17 @@ impl<'a> SourceStream<'a> {
             interruption,
             Vec::new(),
         );
-        let (unevaluated, unlisted_records) = self.store.unevaluated_places(self.limits.places);
+        let finished = views
+            .iter()
+            .take(actions.len())
+            .map(|view| view.number as u32);
+        let finished = interruption.map(|_| finished.collect::<HashSet<_>>());
+        let places = self.limits.places;
+        let (unevaluated_observations, unevaluated, unlisted_records) =
+            self.store.unevaluated(places, finished.as_ref());
         Ok(StreamedEvaluation {
             evaluation,
-            unevaluated_observations: self.store.unevaluated.len() + self.store.passed_over,
+            unevaluated_observations,
             unevaluated,
             unlisted_records,
         })
@@ -1028,6 +1059,19 @@ struct Decided<'a> {
     /// out of work.
     followed: usize,
     processes: Option<ProcessChainSessionEvaluation>,
+}
+
+/// A session as it is reported.
+struct Finished<'a> {
+    session: CanonicalSessionEvaluation,
+    limits: Vec<VisibilityLimit>,
+    acts: Vec<Act<'a>>,
+    /// How many of its process-chain records were shortened.
+    shortened: usize,
+    /// How many of its observations were not read as actions, and how many of
+    /// those a rule matched.
+    unread: usize,
+    unread_records: usize,
 }
 
 /// An action some rule matched, or that runs a download.

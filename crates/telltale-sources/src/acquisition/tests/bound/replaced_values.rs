@@ -167,7 +167,7 @@ fn replaced_tool_values_admit_the_unit_and_contribute_nothing() {
     let call = |id: &str, value: String| {
         format!(
             "{}\n",
-            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"mcp__synthetic__run","input":{"query":value,"file_path":"/synthetic/project/notes.txt"}}]}})
+            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"mcp__synthetic__run","input":{"query":[value],"file_path":"/synthetic/project/notes.txt"}}]}})
         )
     };
     let neighbour = call(
@@ -225,7 +225,7 @@ fn replaced_tool_values_admit_the_unit_and_contribute_nothing() {
 }
 
 #[test]
-fn replaced_values_keep_the_contribution_label_checks() {
+fn a_name_accounting_cannot_hold_leaves_a_call_with_or_without_replaced_values() {
     let name = "exec\u{1}tool";
     let outcome = |client: ClientId, source_id: &str, input: String| {
         let directory = tempfile::tempdir().unwrap();
@@ -238,8 +238,13 @@ fn replaced_values_keep_the_contribution_label_checks() {
         std::fs::write(&source.path, input).unwrap();
         match acquire_source(&source, options()) {
             Ok(batch) => format!(
-                "ok observations={} quarantined={:?} bounded={}",
-                batch.observations.len(),
+                "ok requests={} quarantined={:?} bounded={}",
+                batch
+                    .observations
+                    .iter()
+                    .filter(|unit| unit.stage()
+                        == telltale_schema::observation::ObservationStage::ToolRequested)
+                    .count(),
                 batch
                     .quarantined
                     .iter()
@@ -253,22 +258,24 @@ fn replaced_values_keep_the_contribution_label_checks() {
     for value in ["small".to_owned(), "z".repeat(5_000)] {
         let claude = format!(
             "{}\n",
-            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_synthetic","name":name,"input":{"note":value}}]}})
+            json!({"type":"assistant","sessionId":"synthetic","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_synthetic","name":name,"input":{"note":[value]}}]}})
         );
         let qwen = format!(
             "{}\n",
-            json!({"type":"tool_call","sessionId":"synthetic","tool_name":name,"arguments":{"note":value}})
+            json!({"type":"tool_call","sessionId":"synthetic","tool_name":name,"arguments":{"note":[value]}})
         );
-        // Per-record and whole-source adapters alike quarantine the call by
-        // itself, with or without a replaced value, and report none of its
-        // values as replaced.
+        // Per-record and whole-source adapters alike evaluate the call, and
+        // report a replaced value.
         for (client, source_id, input) in [
             (ClientId::Claude, "claude.projects", claude),
             (ClientId::Qwen, "qwen.projects", qwen),
         ] {
             assert_eq!(
                 outcome(client, source_id, input),
-                "ok observations=0 quarantined=[\"invalid_native_contribution\"] bounded=0",
+                format!(
+                    "ok requests=1 quarantined=[] bounded={}",
+                    usize::from(value.len() > 4_096)
+                ),
                 "{client:?} {}",
                 value.len()
             );

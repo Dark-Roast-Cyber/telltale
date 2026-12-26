@@ -9,11 +9,14 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::containment::UNUSABLE_CONTENT;
+use crate::acquisition::{
+    CanonicalError, Reading, RecordProjection, RecordProjector, SourceRoom, mapping, readable_text,
+};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_declared_arguments,
-    with_source_result,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare,
+    replaced_arguments, with_source_arguments, with_source_result,
 };
 
 use super::EnvelopeAdapter;
@@ -23,8 +26,7 @@ use super::native::{ContentBlock, EnvelopeRecord, ToolFields, is_known_discrimin
 pub(crate) struct EnvelopeCanonicalOptions {
     pub(crate) adapter: &'static EnvelopeAdapter,
     pub(crate) observed_at: ObservedAt,
-    /// The retained bytes one projection may hold.
-    pub(crate) retained_limit: usize,
+    pub(crate) room: SourceRoom,
 }
 
 impl EnvelopeCanonicalOptions {
@@ -45,20 +47,43 @@ impl EnvelopeCanonicalOptions {
         Self {
             adapter,
             observed_at,
-            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
         }
     }
 }
 
+/// Map each record on its own. A record whose own values exceed a canonical
+/// bound, such as an oversized message, is quarantined so one record cannot
+/// blind the whole session. What of it maps by itself is kept. Conflicting
+/// owners and the source-wide retained budget still fail the source.
 pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
-) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
-    let mut observations = crate::acquisition::CanonicalCollector::limited(options.retained_limit);
-    for record in records {
-        project_record(record, options, &mut observations)?;
+) -> Result<RecordProjection, CanonicalError> {
+    RecordProjector::project(options.room, quarantine_code, false, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |reading, unit| match reading {
+                Reading::Whole => project_record(record, options, unit),
+                Reading::Parts => project_parts(record, options, unit),
+            })?;
+            if repeats_calls(record.discriminator.as_deref(), record.blocks.as_deref()) {
+                projector.replaced_is_lost(record.source_sequence, UNUSABLE_CONTENT);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A value over a bound in a message failed the whole source before records were
+/// contained, so what is lost to one is reported as damage. In a tool record of
+/// its own it was always replaced.
+fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
+    match error {
+        CanonicalError::Observation(error) if error.code() == "unbounded_value" => {
+            Some(UNUSABLE_CONTENT)
+        }
+        _ => None,
     }
-    Ok(observations.finish())
 }
 
 fn project_record(
@@ -116,13 +141,7 @@ fn project_record(
             .discriminator
             .as_deref()
             .is_some_and(is_message_discriminator);
-        let has_message_content = blocks.iter().any(|block| {
-            matches!(
-                block,
-                ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
-            )
-        });
-        let message_required = message_record && (blocks.is_empty() || has_message_content);
+        let message_required = message_record && (blocks.is_empty() || has_message_content(blocks));
         let mut message_emitted = false;
 
         for block in blocks {
@@ -130,13 +149,7 @@ fn project_record(
                 && !message_emitted
                 && !matches!(block, ContentBlock::ToolResult { .. })
             {
-                emit_message_body(
-                    record,
-                    options,
-                    build_message_body(record, options, canonical_role(record)?, blocks)?,
-                    &mut child_ordinal,
-                    observations,
-                )?;
+                emit_message(record, options, blocks, &mut child_ordinal, observations)?;
                 message_emitted = true;
             }
             if let Some((fields, stage)) = block_tool(block)? {
@@ -151,13 +164,7 @@ fn project_record(
             }
         }
         if message_required && !message_emitted {
-            emit_message_body(
-                record,
-                options,
-                build_message_body(record, options, canonical_role(record)?, blocks)?,
-                &mut child_ordinal,
-                observations,
-            )?;
+            emit_message(record, options, blocks, &mut child_ordinal, observations)?;
         }
     } else {
         match record.discriminator.as_deref() {
@@ -167,13 +174,7 @@ fn project_record(
                     && record.blocks.is_none()
                     && !record.tool_calls.is_empty();
                 if !payload_tool_calls_only {
-                    emit_message(
-                        record,
-                        options,
-                        canonical_role(record)?,
-                        &mut child_ordinal,
-                        observations,
-                    )?;
+                    emit_message(record, options, &[], &mut child_ordinal, observations)?;
                 }
             }
             Some("tool_call") => emit_tool(
@@ -192,7 +193,13 @@ fn project_record(
                 &mut child_ordinal,
                 observations,
             )?,
-            Some("tool") => emit_generic_tool(record, options, &mut child_ordinal, observations)?,
+            Some("tool") => emit_generic_tool(
+                record,
+                options,
+                &record.tool,
+                &mut child_ordinal,
+                observations,
+            )?,
             _ => {
                 return Err(mapping(
                     "unsupported_record",
@@ -211,6 +218,81 @@ fn project_record(
             &mut child_ordinal,
             observations,
         )?;
+    }
+    Ok(())
+}
+
+/// Whether the content blocks make a message, not only the results of calls.
+fn has_message_content(blocks: &[ContentBlock]) -> bool {
+    blocks.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
+        )
+    })
+}
+
+/// Whether a record is a message that holds the ids and values of its calls
+/// itself.
+pub(super) fn repeats_calls(discriminator: Option<&str>, blocks: Option<&[ContentBlock]>) -> bool {
+    discriminator.is_some_and(is_message_discriminator) && blocks.is_some_and(has_message_content)
+}
+
+/// The calls and results of a record that map by themselves, and its readable
+/// text where the record tells whose it is.
+fn project_parts(
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
+    observations: &mut crate::acquisition::CanonicalCollector,
+) -> Result<(), CanonicalError> {
+    let kind = record.discriminator.as_deref().unwrap_or_default();
+    let blocks = record.blocks.as_deref().unwrap_or_default();
+    let mut child_ordinal = 0;
+    let text = readable_text(blocks.iter().map(|block| match block {
+        ContentBlock::Text { text } => text.as_deref(),
+        _ => None,
+    }));
+    if is_message_discriminator(kind) {
+        let text = text.map(|text| ContentBlock::Text { text: Some(text) });
+        // Content that is no list is the text itself.
+        if text.is_some() || record.blocks.is_none() && record.message_content.is_some() {
+            let _ = emit_message(
+                record,
+                options,
+                text.as_slice(),
+                &mut child_ordinal,
+                observations,
+            );
+        }
+    }
+    let mut tools = Vec::new();
+    for block in blocks {
+        tools.extend(block_tool(block).ok().flatten());
+    }
+    if record.blocks.is_none() {
+        match kind {
+            "tool_call" => tools.push((record.tool.clone(), ObservationStage::ToolRequested)),
+            "tool_result" => {
+                tools.push((record.tool.clone(), ObservationStage::ToolResultReturned));
+            }
+            "tool" => {
+                let tool = record.tool.clone().with_readable_state();
+                let _ = emit_generic_tool(record, options, &tool, &mut child_ordinal, observations);
+            }
+            _ => {}
+        }
+    }
+    let calls = record.tool_calls.iter().cloned();
+    tools.extend(calls.map(|call| (call, ObservationStage::ToolRequested)));
+    for (fields, stage) in tools {
+        let _ = emit_tool(
+            record,
+            options,
+            fields.with_readable_state(),
+            stage,
+            &mut child_ordinal,
+            observations,
+        );
     }
     Ok(())
 }
@@ -244,10 +326,10 @@ fn canonical_role(record: &EnvelopeRecord) -> Result<MessageRole, CanonicalError
 fn build_message_body(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
-    role: MessageRole,
     blocks: &[ContentBlock],
+    tools: ToolParts,
 ) -> Result<MessageObservation, CanonicalError> {
-    let mut body = MessageObservation::new(role);
+    let mut body = MessageObservation::new(canonical_role(record)?);
     if blocks.is_empty() {
         if let Some(content) = &record.message_content {
             body = body.with_content(JsonValue::try_from_source_message_content(content).map_err(
@@ -259,7 +341,7 @@ fn build_message_body(
             .iter()
             .filter(|block| !matches!(block, ContentBlock::Ignored))
         {
-            body = body.with_content_part(content_part(block, options)?);
+            body = body.with_content_part(content_part(block, options, tools)?);
         }
     }
     Ok(body)
@@ -268,21 +350,32 @@ fn build_message_body(
 fn emit_message(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
-    role: MessageRole,
+    blocks: &[ContentBlock],
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let body = build_message_body(record, options, role, &[])?;
-    emit_message_body(record, options, body, child_ordinal, observations)
+    let has_tool_parts = blocks.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+        )
+    });
+    let observation = build_message_parts(has_tool_parts, observations.retention(), |tools| {
+        build_message(record, options, blocks, *child_ordinal, tools)
+    })?;
+    observations.push(observation)?;
+    *child_ordinal += 1;
+    Ok(())
 }
 
-fn emit_message_body(
+fn build_message(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
-    body: MessageObservation,
-    child_ordinal: &mut usize,
-    observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), CanonicalError> {
+    blocks: &[ContentBlock],
+    child_ordinal: usize,
+    tools: ToolParts,
+) -> Result<CanonicalObservationV2, CanonicalError> {
+    let body = build_message_body(record, options, blocks, tools)?;
     let has_content = body.content().is_some();
     let has_content_parts = !body.content_parts().is_empty();
     let mut builder = common_builder(
@@ -291,7 +384,7 @@ fn emit_message_body(
         ObservationBody::Message(body),
         ObservationStage::MessageObserved,
         None,
-        *child_ordinal,
+        child_ordinal,
     )?;
     for path in [
         Some("message.role"),
@@ -303,14 +396,13 @@ fn emit_message_body(
     {
         builder = builder.fact_metadata(path, FactMetadata::reported()?);
     }
-    observations.push(builder.build()?)?;
-    *child_ordinal += 1;
-    Ok(())
+    Ok(builder.build()?)
 }
 
 fn content_part(
     block: &ContentBlock,
     options: &EnvelopeCanonicalOptions,
+    tools: ToolParts,
 ) -> Result<ContentPart, CanonicalError> {
     let attribute = |error| options.attribute(error, CanonicalFieldCategory::MessageContentParts);
     match block {
@@ -339,7 +431,10 @@ fn content_part(
             if let Some(name) = name {
                 fields.push(("name".to_owned(), JsonValue::string(name)));
             }
-            if *input_present && let Some(input) = input {
+            if tools == ToolParts::Values
+                && *input_present
+                && let Some(input) = input
+            {
                 fields.push((
                     "input".to_owned(),
                     JsonValue::try_from_source_value(input).map_err(attribute)?,
@@ -371,7 +466,10 @@ fn content_part(
                     JsonValue::string(call_id),
                 ));
             }
-            if *result_present && let Some(result) = result {
+            if tools == ToolParts::Values
+                && *result_present
+                && let Some(result) = result
+            {
                 fields.push((
                     "content".to_owned(),
                     JsonValue::try_from_source_value(result).map_err(attribute)?,
@@ -416,6 +514,7 @@ fn block_tool(
             name,
             result,
             result_present,
+            direct_text,
             is_error,
             is_error_present,
         } => Ok(Some((
@@ -424,6 +523,7 @@ fn block_tool(
                 call_id: call_id.clone(),
                 result: result.clone(),
                 result_present: *result_present,
+                direct_text: *direct_text,
                 is_error: *is_error,
                 is_error_present: *is_error_present,
                 ..ToolFields::default()
@@ -441,10 +541,10 @@ fn block_tool(
 fn emit_generic_tool(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
+    fields: &ToolFields,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let fields = &record.tool;
     let has_request = fields.name.is_some() || fields.arguments_present;
     let has_result = fields.result_present || fields.error_present || fields.is_error.is_some();
     if !has_request && !has_result {
@@ -502,7 +602,8 @@ fn emit_tool(
 
     let observation = build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        observations.retention(),
+        CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
             let mut metadata = Vec::new();
@@ -511,8 +612,10 @@ fn emit_tool(
                 metadata.push(("tool.name", FactProvenance::Reported));
             }
             if let Some(arguments) = &fields.arguments {
-                body = with_declared_arguments(
-                    telltale_schema::observation::ArgumentText::new(),
+                body = with_source_arguments(
+                    options.adapter.tools,
+                    None,
+                    fields.name.as_deref(),
                     body,
                     arguments,
                     bounds,
@@ -520,7 +623,12 @@ fn emit_tool(
                 metadata.push(("tool.arguments", FactProvenance::Reported));
             }
             if let Some(result) = result {
-                body = with_source_result(body, result, ResultText::Structured, bounds)?;
+                let text = if fields.direct_text {
+                    ResultText::Direct
+                } else {
+                    ResultText::Structured
+                };
+                body = with_source_result(body, result, text, bounds)?;
                 metadata.push(("tool.result", FactProvenance::Reported));
             }
             if let Some(is_error) = fields.is_error {

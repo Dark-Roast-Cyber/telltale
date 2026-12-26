@@ -513,6 +513,31 @@ fn text_that_does_not_settle_is_read_once() {
     assert_eq!(readings.get(), 2);
 }
 
+/// What such text still shows in an event and in a full transcript: a
+/// credential directly after an escape, which only the last pass masks. What
+/// the other passes mask is masked beside it. A bounded transcript reads its
+/// text again until it settles, or withholds it, so it shows none.
+#[test]
+fn text_that_does_not_settle_shows_only_an_escaped_credential() {
+    let unsettling = UNSETTLING[1];
+    let (_, escaped) = unsettling.rsplit_once(r"x\n").unwrap();
+    let full = |text: &str| redact_multiline_full(text).0;
+    let bounded = |text: &str| redact_multiline_bounded(text, MAX_INPUT_BYTES).0;
+    // In text that settles, every path masks it.
+    for redact in [full, bounded, redact_sensitive_text] {
+        assert_eq!(redact(&format!(r"x\n{escaped}")), r"x\n[redacted-secret]");
+    }
+    // The same credential again, where the plain passes see it start.
+    let beside = format!("{escaped} {unsettling}");
+    for redact in [full, redact_sensitive_text] {
+        let shown = redact(&beside);
+        assert!(shown.starts_with("[redacted-secret] curl "), "{shown}");
+        assert!(shown.ends_with(&format!(r"x\n{escaped}")), "{shown}");
+        assert_eq!(shown.matches(escaped).count(), 1, "{shown}");
+    }
+    assert!(!bounded(&beside).contains(escaped));
+}
+
 /// Joining lines and cutting the end can make the passes read text otherwise.
 /// That alone must not have it read again, or the open quote would take the
 /// command.

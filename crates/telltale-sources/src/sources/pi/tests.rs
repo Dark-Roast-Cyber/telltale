@@ -1,6 +1,7 @@
 //! Pi session acquisition, on synthetic entries shaped like the ones
 //! `@earendil-works/pi-coding-agent` 1.5.2 writes (session format version 3).
 
+use crate::acquisition::containment::{UNUSABLE_CONTENT, damage};
 use crate::acquisition::{
     AccountingCoverage, AcquisitionBatch, AcquisitionError, AcquisitionOptions, AttestedValue,
     acquire_source,
@@ -320,7 +321,12 @@ fn unknown_entries_roles_and_blocks_are_quarantined_alone() {
         ]
     );
     assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
-    assert_eq!(batch.observations.len(), 1);
+    // A call is evaluated whatever the role of its message.
+    let stages = batch.observations.iter().map(|item| item.stage());
+    assert!(stages.eq([
+        ObservationStage::ToolRequested,
+        ObservationStage::MessageObserved
+    ]));
 }
 
 #[test]
@@ -421,7 +427,7 @@ fn conflicting_session_headers_fail_the_source() {
 }
 
 #[test]
-fn malformed_content_blocks_fail_the_source() {
+fn an_entry_of_another_shape_costs_nothing_beside_it() {
     for bad in [
         json!(null),
         json!("text"),
@@ -433,33 +439,33 @@ fn malformed_content_blocks_fail_the_source() {
             entry(
                 "m",
                 None,
-                json!({"role":"assistant","content":[bad],"timestamp":1}),
+                json!({"role":"assistant","content":[bad,{"type":"toolCall","id":"c","name":"bash",
+                    "arguments":{"command":"ls"}}],"timestamp":1}),
             ),
         ];
-        assert_eq!(
-            try_acquire(&lines).err(),
-            Some(AcquisitionError::SourceRead)
-        );
+        let batch = acquire(&lines);
+        assert_eq!(damage(&batch), [(1, UNUSABLE_CONTENT)]);
+        assert_eq!(batch.observations.len(), 1);
+        assert!(batch.observations[0].facets().contains_key("command.text"));
     }
 }
 
 #[test]
-fn non_boolean_error_state_fails_the_source() {
+fn a_result_with_a_non_boolean_error_state_is_evaluated_without_it() {
     let lines = vec![
         header(),
         entry(
             "t",
             None,
             json!({"role":"toolResult","toolCallId":"c","toolName":"bash",
-            "content":[],"isError":"no","timestamp":1}),
+            "content":[{"type":"text","text":"output"}],"isError":"no","timestamp":1}),
         ),
     ];
-    assert!(matches!(
-        try_acquire(&lines),
-        Err(AcquisitionError::CanonicalMapping {
-            code: "invalid_tool_result"
-        })
-    ));
+    let batch = acquire(&lines);
+    assert_eq!(damage(&batch), [(1, UNUSABLE_CONTENT)]);
+    let result = tool(&batch.observations[0]);
+    assert_eq!(result.result(), Some(&JsonValue::string("output")));
+    assert_eq!(result.is_error(), None);
 }
 
 #[test]

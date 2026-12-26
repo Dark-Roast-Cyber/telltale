@@ -3,12 +3,14 @@ use super::*;
 use crate::v2::SessionScoring;
 use crate::v2::event3::{Event3CompatibilityContext, project_event3};
 use crate::v2::session::{
-    CanonicalSessionEvaluation, CanonicalSourceInput, SourceBounds, evaluate_source_tokenized,
+    CanonicalSourceInput, SourceBounds, evaluate_source_tokenized,
     evaluate_source_with_options_and_work_budget, evaluate_source_with_work_budget,
 };
 use telltale_schema::tokenization::{TokenizationConfig, TokenizationSpec, tokenize};
 
 mod limits;
+#[cfg(debug_assertions)]
+mod stops;
 
 const COMMANDS: &[&str] = &[
     "ls -la",

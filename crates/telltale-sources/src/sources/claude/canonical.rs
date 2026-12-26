@@ -13,21 +13,24 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::CanonicalFieldCategory;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{
+    CanonicalError, Reading, RecordProjection, RecordProjector, SourceRoom, mapping, readable_text,
+};
 use crate::tool_operation::{
-    ResultText, ToolSpec, ValueBounds, build_fitted, declare, table, with_source_arguments,
-    with_source_result,
+    ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
+    with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
+
+use crate::acquisition::containment::INVALID_TOOL_REQUEST;
+use crate::sources::tool_correlation;
 
 use super::native::{ClaudeContentBlock, ClaudeNativeRecord, is_known_claude_discriminator};
 
 #[derive(Clone)]
 pub(crate) struct ClaudeCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    /// The retained bytes one projection may hold. Each record of a
-    /// per-record projection keeps the floor as well.
-    pub(crate) retained_limit: usize,
+    pub(crate) room: SourceRoom,
     /// The adapter type and source ID stamped on every observation.
     pub(crate) adapter: (&'static str, &'static str),
     /// The tool table that declares each tool call.
@@ -40,7 +43,7 @@ impl ClaudeCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
             adapter: (
                 NativeSource::CLAUDE_PROJECTS.adapter_type(),
                 NativeSource::CLAUDE_PROJECTS.source_id(),
@@ -79,21 +82,24 @@ impl ClaudeCanonicalOptions {
     }
 }
 
-/// Map each record on its own. A record whose type or content block this
-/// adapter does not know, or whose own values exceed a canonical bound, is
-/// quarantined so one record cannot blind the whole session. Integrity
-/// failures and the source-wide retained budget still fail the source.
+/// Map each record on its own. Of a record that does not map, the calls,
+/// results and text that map by themselves are kept, and it is quarantined, so
+/// one record cannot blind the whole session. Conflicting owners and the
+/// source-wide retained budget still fail the source.
 pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
-    for record in records {
-        projector.record(record.source_sequence, |unit| {
-            project_record(record, options, unit)
-        })?;
-    }
-    Ok(projector.finish())
+    let strict = options.value_bounds == ValueBounds::Strict;
+    RecordProjector::project(options.room, quarantine_code, strict, |projector| {
+        for record in records {
+            projector.record(record.source_sequence, |reading, unit| match reading {
+                Reading::Whole => project_record(record, options, unit),
+                Reading::Parts => project_parts(record, options, unit),
+            })?;
+        }
+        Ok(())
+    })
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
@@ -172,6 +178,15 @@ fn project_record(
 
     if blocks
         .iter()
+        .any(|block| matches!(block, ClaudeContentBlock::Untyped))
+    {
+        return Err(mapping(
+            "invalid_content_block",
+            "Claude content block has no type",
+        ));
+    }
+    if blocks
+        .iter()
         .any(|block| matches!(block, ClaudeContentBlock::Unknown))
     {
         return Err(mapping(
@@ -233,7 +248,9 @@ fn project_record(
                         emit_tool(record, options, block, &mut child_ordinal, observations)?;
                     }
                 }
-                ClaudeContentBlock::Ignored | ClaudeContentBlock::Unknown => unreachable!(),
+                ClaudeContentBlock::Ignored
+                | ClaudeContentBlock::Untyped
+                | ClaudeContentBlock::Unknown => unreachable!(),
             }
         }
         if message_required
@@ -242,6 +259,46 @@ fn project_record(
         {
             emit_message_body(record, options, body, &mut child_ordinal, observations)?;
         }
+    }
+    Ok(())
+}
+
+/// The calls and results of a record that map by themselves, and its readable
+/// text where the record tells whose it is.
+fn project_parts(
+    record: &ClaudeNativeRecord,
+    options: &ClaudeCanonicalOptions,
+    observations: &mut crate::acquisition::CanonicalCollector,
+) -> Result<(), CanonicalError> {
+    let blocks = record.blocks.as_deref().unwrap_or_default();
+    let mut child_ordinal = 0;
+    let text = readable_text(blocks.iter().map(|block| match block {
+        ClaudeContentBlock::Text { text } => text.as_deref(),
+        _ => None,
+    }));
+    if let (Ok(role), Some(_)) = (canonical_role(record), &text) {
+        let text = [ClaudeContentBlock::Text { text }];
+        let _ = emit_message(
+            record,
+            options,
+            role,
+            Some(&text),
+            &mut child_ordinal,
+            observations,
+        );
+    }
+    for block in blocks {
+        let mut block = block.clone();
+        match &mut block {
+            ClaudeContentBlock::ToolUse { .. } => {}
+            ClaudeContentBlock::ToolResult {
+                is_error,
+                is_error_present,
+                ..
+            } => *is_error_present = is_error.is_some(),
+            _ => continue,
+        }
+        let _ = emit_tool(record, options, &block, &mut child_ordinal, observations);
     }
     Ok(())
 }
@@ -308,16 +365,12 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalErro
         // results live once, on the linked tool observation, so a message
         // never repeats them under the tighter nested-value bounds.
         ClaudeContentBlock::ToolUse { id, name, .. } => {
-            let id = id.as_deref().ok_or_else(|| {
-                mapping("missing_tool_id", "tool_use block has no source call id")
-            })?;
-            let name = name
-                .as_deref()
-                .ok_or_else(|| mapping("missing_tool_name", "tool_use block has no tool name"))?;
-            let fields = vec![
-                ("id".to_owned(), JsonValue::string(id)),
-                ("name".to_owned(), JsonValue::string(name)),
-            ];
+            let fields = [("id", id), ("name", name)]
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    Some((key.to_owned(), JsonValue::string(value.as_deref()?)))
+                })
+                .collect::<Vec<_>>();
             Ok(ContentPart::new(
                 ContentPartKind::ToolUse,
                 JsonValue::object(fields)?,
@@ -329,16 +382,16 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalErro
             is_error_present,
             ..
         } => {
-            let tool_use_id = tool_use_id.as_deref().ok_or_else(|| {
-                mapping("missing_tool_id", "tool_result block has no source call id")
-            })?;
             if *is_error_present && is_error.is_none() {
                 return Err(mapping(
                     "invalid_content_block",
                     "tool_result error state is not boolean",
                 ));
             }
-            let mut fields = vec![("tool_use_id".to_owned(), JsonValue::string(tool_use_id))];
+            let mut fields = Vec::new();
+            if let Some(tool_use_id) = tool_use_id {
+                fields.push(("tool_use_id".to_owned(), JsonValue::string(tool_use_id)));
+            }
             if let Some(is_error) = is_error {
                 fields.push(("is_error".to_owned(), JsonValue::Bool(*is_error)));
             }
@@ -347,10 +400,12 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalErro
                 JsonValue::object(fields)?,
             ))
         }
-        ClaudeContentBlock::Ignored | ClaudeContentBlock::Unknown => Err(mapping(
-            "unknown_content_block",
-            "Claude content block type is not supported",
-        )),
+        ClaudeContentBlock::Ignored | ClaudeContentBlock::Untyped | ClaudeContentBlock::Unknown => {
+            Err(mapping(
+                "unknown_content_block",
+                "Claude content block type is not supported",
+            ))
+        }
     }
 }
 
@@ -408,7 +463,8 @@ fn emit_tool(
 ) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         options.value_bounds,
-        CanonicalError::is_value_bound,
+        observations.retention(),
+        CanonicalError::value_bound,
         |bounds| tool_observation(record, options, block, *child_ordinal, bounds),
     )?;
     observations.push(observation)?;
@@ -423,6 +479,7 @@ fn tool_observation(
     child_ordinal: usize,
     bounds: ValueBounds,
 ) -> Result<CanonicalObservationV2, CanonicalError> {
+    let call_id = tool_call_id(block, options)?;
     let ToolBody {
         body,
         facts,
@@ -440,7 +497,7 @@ fn tool_observation(
             ClaudeContentBlock::ToolResult { .. } => ObservationStage::ToolResultReturned,
             _ => unreachable!(),
         },
-        tool_call_id(block)?,
+        call_id,
         child_ordinal,
     )?;
     for (path, provenance) in facts {
@@ -489,16 +546,39 @@ fn tool_body(
 ) -> Result<ToolBody, CanonicalError> {
     match block {
         ClaudeContentBlock::ToolUse { id: _, name, input } => {
-            let name = name
-                .as_deref()
-                .ok_or_else(|| mapping("missing_tool_name", "tool_use block has no tool name"))?;
-            let mut body = ToolObservation::new().with_name(name)?;
-            let mut paths = vec![("tool.name", FactProvenance::Reported)];
+            let mut body = ToolObservation::new();
+            let mut paths = Vec::new();
+            match name {
+                Some(name) => {
+                    body = body.with_name(name)?;
+                    paths.push(("tool.name", FactProvenance::Reported));
+                }
+                None if options.value_bounds == ValueBounds::Strict => {
+                    return Err(mapping(
+                        "missing_tool_name",
+                        "tool_use block has no tool name",
+                    ));
+                }
+                None if input.is_none() => {
+                    return Err(mapping(
+                        INVALID_TOOL_REQUEST,
+                        "tool_use block has no tool name or input",
+                    ));
+                }
+                None => {}
+            }
             let mut facet = None;
             if let Some(input) = input {
-                body = with_source_arguments(options.tools, Some(name), body, input, bounds)?;
+                body = with_source_arguments(
+                    options.tools,
+                    None,
+                    name.as_deref(),
+                    body,
+                    input,
+                    bounds,
+                )?;
                 facet = body
-                    .arguments()
+                    .arguments_or_operands()
                     .and_then(resource_path)
                     .map(ToOwned::to_owned);
                 paths.push(("tool.arguments", FactProvenance::Reported));
@@ -524,13 +604,11 @@ fn tool_body(
             let mut body = ToolObservation::new();
             let mut paths = Vec::new();
             if let Some(content) = content {
-                let joined = joined_text_result(content);
-                body = with_source_result(
-                    body,
-                    joined.as_ref().unwrap_or(content),
-                    ResultText::Direct,
-                    bounds,
-                )?;
+                // Claude Code stores most output as `[{"type":"text","text":...}]`.
+                let joined = content
+                    .as_array()
+                    .and_then(|blocks| joined_texts(blocks, &["text"], "\n"));
+                body = with_joined_result(body, joined.as_ref(), content, bounds)?;
                 paths.push((
                     "tool.result",
                     if joined.is_some() {
@@ -563,16 +641,24 @@ fn tool_body(
     }
 }
 
-fn tool_call_id(block: &ClaudeContentBlock) -> Result<Option<CorrelationIds>, CanonicalError> {
+/// The block's correlation. One without a usable id is linked to nothing,
+/// except in a hook journal, where it fails.
+fn tool_call_id(
+    block: &ClaudeContentBlock,
+    options: &ClaudeCanonicalOptions,
+) -> Result<Option<CorrelationIds>, CanonicalError> {
     let value = match block {
         ClaudeContentBlock::ToolUse { id, .. } => id.as_deref(),
         ClaudeContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.as_deref(),
         _ => None,
+    };
+    if value.is_none() && options.value_bounds == ValueBounds::Strict {
+        return Err(mapping(
+            "missing_tool_id",
+            "tool block has no source call id",
+        ));
     }
-    .ok_or_else(|| mapping("missing_tool_id", "tool block has no source call id"))?;
-    Ok(Some(
-        CorrelationIds::new().with_call_id(CorrelationId::source_reported(value)?),
-    ))
+    tool_correlation(value)
 }
 
 fn common_builder(
@@ -638,23 +724,6 @@ fn resource_path(value: &JsonValue) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-/// Claude Code stores most tool output as `[{"type":"text","text":...}]`.
-/// Join an all-text result into one direct string so it gets the tool-result
-/// text budget; any other shape keeps ordinary structured conversion.
-fn joined_text_result(content: &serde_json::Value) -> Option<serde_json::Value> {
-    let items = content.as_array()?;
-    let texts = items
-        .iter()
-        .map(
-            |item| match item.get("type").and_then(serde_json::Value::as_str) {
-                Some("text") => item.get("text").and_then(serde_json::Value::as_str),
-                _ => None,
-            },
-        )
-        .collect::<Option<Vec<_>>>()?;
-    (!texts.is_empty()).then(|| serde_json::Value::String(texts.join("\n")))
 }
 
 #[cfg(test)]

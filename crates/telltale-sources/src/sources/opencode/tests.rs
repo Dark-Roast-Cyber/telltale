@@ -7,7 +7,8 @@ use crate::source_read::SourceReadError;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 
-use super::native::{OpenCodeSqliteReadOptions, extract_opencode_native_source};
+use super::native::extract_opencode_native_source;
+use crate::acquisition::{OpenCodeSqliteReadOptions, SourceRead};
 
 /// The v2 tables and columns the reader requires, and nothing else.
 const V2_TABLES: &str = "create table session_v2 (id text primary key, agent text, model text);
@@ -15,23 +16,35 @@ const V2_TABLES: &str = "create table session_v2 (id text primary key, agent tex
         time_created integer, time_updated integer, data text);";
 
 fn read(path: std::path::PathBuf) -> Result<usize, SourceReadError> {
-    extract_opencode_native_source(&source(path), OpenCodeSqliteReadOptions::default(), None)
+    let read = SourceRead::new(OpenCodeSqliteReadOptions::default());
+    extract_opencode_native_source(&source(path), read, None)
         .map(|extraction| extraction.records.len())
 }
 
 #[test]
 fn sqlite_errors_keep_locked_distinction_without_raw_diagnostics() {
-    for (code, locked) in [
-        (rusqlite::ffi::SQLITE_BUSY, true),
-        (rusqlite::ffi::SQLITE_LOCKED, true),
-        (rusqlite::ffi::SQLITE_ERROR, false),
+    use crate::acquisition::map_store_read;
+    use rusqlite::ffi;
+
+    let (read, malformed) = ("source_read", "malformed_source");
+    for (code, locked, expected) in [
+        (ffi::SQLITE_BUSY, true, read),
+        (ffi::SQLITE_LOCKED, true, read),
+        (ffi::SQLITE_ERROR, false, read),
+        (ffi::SQLITE_CANTOPEN, false, read),
+        (ffi::SQLITE_PERM, false, read),
+        (ffi::SQLITE_IOERR, false, read),
+        (ffi::SQLITE_PROTOCOL, false, read),
+        (ffi::SQLITE_CORRUPT, false, malformed),
+        (ffi::SQLITE_NOTADB, false, malformed),
     ] {
         let error = SourceReadError::from_sqlite(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(code),
+            ffi::Error::new(code),
             Some("private-path-marker private-SQL-marker".into()),
         ));
         assert_eq!(matches!(error, SourceReadError::Locked), locked);
         assert!(!format!("{error} {error:?}").contains("private-"));
+        assert_eq!(map_store_read(error).code(), expected, "{code}");
     }
 }
 
@@ -50,7 +63,8 @@ fn sqlite_identity_does_not_accept_json_bytes() {
     let path = temp.path().join("not-a-database.db");
     fs::write(&path, b"{\"role\":\"assistant\",\"content\":\"synthetic\"}").expect("fixture");
     let error = read(path).expect_err("json bytes are not sqlite");
-    assert!(matches!(error, SourceReadError::Sqlite));
+    let malformed = crate::source_read::BoundedReadError::MalformedSource;
+    assert!(matches!(error, SourceReadError::Bounded(reason) if reason == malformed));
     assert!(!error.to_string().contains("synthetic"));
 }
 

@@ -101,7 +101,7 @@ fn qwen_function_call_and_response_parts_correlate_on_call_id() {
     let ObservationBody::Tool(result) = tools[1].body() else {
         panic!("expected tool result")
     };
-    assert!(result.result().is_some());
+    assert_eq!(result.result(), Some(&JsonValue::string("README.md")));
     // The tool_result record is a tool fact only, not a user message.
     assert!(
         observations
@@ -144,9 +144,73 @@ fn qwen_unknown_gemini_part_fails_without_guessing() {
             r#"{"uuid":"a1","parentUuid":null,"sessionId":"s-unknown","timestamp":"2026-10-13T00:00:01.000Z","type":"assistant","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"model","parts":[{"executableCode":{"code":"synthetic payload"}}]}}"#,
         ],
     );
-    let error = QWEN
-        .try_project(&QWEN.source(path))
-        .expect_err("an unknown Gemini part must fail canonical mapping");
+    let error = QWEN.failure(&QWEN.source(path));
     assert_eq!(error.code(), "unknown_content_block");
     assert!(!error.to_string().contains("synthetic payload"));
+}
+
+/// A `functionResponse` holds its text as the one member `output` or `error`,
+/// which is the result's direct text under the direct text budget. Any other
+/// response is kept as reported.
+#[test]
+fn qwen_function_response_text_is_the_direct_result() {
+    let long = "x".repeat(20_000);
+    let response = |response: serde_json::Value| {
+        let record = serde_json::json!({"uuid":"t1","parentUuid":null,"sessionId":"s-response",
+            "timestamp":"2026-10-13T00:00:03.000Z","type":"tool_result","version":"0.25.1",
+            "message":{"role":"user","parts":[{"functionResponse":{"id":"call-1",
+                "name":"read_file","response":response}}]}})
+        .to_string();
+        let (_directory, path) = write_chat_records("response.jsonl", &[&record]);
+        let observations = project(path);
+        assert_eq!(observations.len(), 1);
+        let ObservationBody::Tool(tool) = observations[0].body() else {
+            panic!("expected tool result")
+        };
+        assert!(tool.bounded_values().is_empty());
+        // The error text is no reported error state.
+        assert_eq!((tool.is_error(), tool.reported_status()), (None, None));
+        tool.result().unwrap().clone()
+    };
+    for key in ["output", "error"] {
+        for text in ["", "synthetic text", &long] {
+            let member = serde_json::json!({ key: text });
+            assert_eq!(response(member), JsonValue::string(text), "{key}");
+        }
+    }
+    for kept in [
+        serde_json::json!({"output": {"rows": 1}}),
+        serde_json::json!({"output": "synthetic", "extra": "kept"}),
+        serde_json::json!({"content": "synthetic"}),
+        serde_json::json!({}),
+    ] {
+        let expected = JsonValue::try_from_source_value(&kept).unwrap();
+        assert_eq!(response(kept), expected);
+    }
+}
+
+/// Qwen Code writes no bare string response. One is a structured result, so it
+/// keeps the structured bound and is replaced and reported past it.
+#[test]
+fn qwen_bare_string_response_keeps_the_structured_bound() {
+    for (bytes, whole) in [(4_096, true), (4_097, false)] {
+        let text = "x".repeat(bytes);
+        let record = serde_json::json!({"uuid":"t1","parentUuid":null,"sessionId":"s-response",
+            "timestamp":"2026-10-13T00:00:03.000Z","type":"tool_result","version":"0.25.1",
+            "message":{"role":"user","parts":[{"functionResponse":{"id":"call-1",
+                "name":"read_file","response":text}}]}})
+        .to_string();
+        let (_directory, path) = write_chat_records("response.jsonl", &[&record]);
+        let observations = project(path);
+        let ObservationBody::Tool(tool) = observations[0].body() else {
+            panic!("expected tool result")
+        };
+        let expected = if whole {
+            JsonValue::string(&text)
+        } else {
+            JsonValue::Null
+        };
+        assert_eq!(tool.result(), Some(&expected));
+        assert_eq!(tool.bounded_values().len(), usize::from(!whole));
+    }
 }

@@ -1,3 +1,4 @@
+use super::super::containment::damage;
 use super::super::*;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
@@ -41,3 +42,4 @@ mod coverage;
 mod instruction_records;
 mod metadata_ownership;
 mod metadata_selection;
+mod returned_text;

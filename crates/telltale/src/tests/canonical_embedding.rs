@@ -504,7 +504,7 @@ fn canonical_embedding_bound_context_survives_without_event3_changes() {
     let marker = "SYNTHETIC-PRIVATE-BOUND-";
     let prefix =
         serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":"ok"});
-    let rejected = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":format!("{marker}{}", "x".repeat(65_537))});
+    let rejected = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":format!("{marker}{}", "x".repeat(262_145))});
     std::fs::write(&path, format!("{prefix}\n{rejected}\n")).unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     for (source_id, kind) in [
@@ -593,12 +593,8 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
             "unknown_content_block",
         ),
         (
-            serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(65_537)}),
+            serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(262_145)}),
             "unbounded_value",
-        ),
-        (
-            serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]}),
-            "invalid_native_contribution",
         ),
     ] {
         std::fs::write(&source.path, format!("{prefix}\n{excluded}\n")).unwrap();
@@ -642,32 +638,48 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
         assert_eq!(tree_snapshot(dir.path()), before);
     }
 
-    use telltale_sources::acquisition::AcquisitionError;
-    for (invalid, expected) in [
-        (
-            serde_json::json!({"type":"future_record","sessionId":"synthetic","model":123}),
-            AcquisitionError::InvalidAttestation,
-        ),
-        (
-            serde_json::json!({"type":"future_record","sessionId":"synthetic","message":{"sessionId":"different"}}),
-            AcquisitionError::ConflictingSessionOwnership,
-        ),
-        (
-            serde_json::json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":[null]}}),
-            AcquisitionError::SourceRead,
-        ),
-    ] {
-        std::fs::write(&source.path, format!("{prefix}\n{invalid}\n")).unwrap();
-        let failed = pipeline
-            .scan_canonical_sources(std::slice::from_ref(&source), clock())
-            .unwrap();
-        let failed = failed[0].1.as_ref().err().expect(
-            "malformed envelopes and integrity failures are atomic, not NoReplacement success",
-        );
-        assert_eq!(failed.stage, canonical_runtime::FailureStage::Acquisition);
-        assert_eq!(failed.acquisition, Some(expected));
-        assert_eq!(failed.progress, AcquisitionProgress::None);
-    }
+    // A tool name accounting cannot hold is left out of the counts alone.
+    let named = serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]});
+    std::fs::write(&source.path, format!("{prefix}\n{named}\n")).unwrap();
+    let scanned = pipeline.scan_canonical_sources(std::slice::from_ref(&source), clock());
+    let result = scanned.unwrap().remove(0).1.unwrap();
+    assert!(result.quarantined.is_empty());
+    assert_eq!(result.skipped_contributions, 2);
+    assert_eq!(
+        result.accounting.coverage,
+        AccountingCoverage::PartialSource
+    );
+    assert_eq!(
+        result.baseline_replacement,
+        BaselineReplacement::NoReplacement
+    );
+
+    // A record that names two sessions is left out, and fails a source of no other.
+    let invalid = serde_json::json!({"type":"future_record","sessionId":"synthetic","message":{"sessionId":"different"}});
+    std::fs::write(&source.path, format!("{prefix}\n{invalid}\n")).unwrap();
+    let scanned = pipeline.scan_canonical_sources(std::slice::from_ref(&source), clock());
+    let result = scanned.unwrap().remove(0).1.unwrap();
+    let units = result.quarantined.iter();
+    let units = units.map(|unit| (unit.code, unit.session_id.is_some()));
+    assert_eq!(
+        units.collect::<Vec<_>>(),
+        [("conflicting_session_ids", false)]
+    );
+    let coverage = result.accounting.coverage;
+    assert_eq!(coverage, AccountingCoverage::PartialSource);
+    let replacement = result.baseline_replacement;
+    assert_eq!(replacement, BaselineReplacement::NoReplacement);
+    std::fs::write(&source.path, format!("{invalid}\n")).unwrap();
+    let failed = pipeline
+        .scan_canonical_sources(std::slice::from_ref(&source), clock())
+        .unwrap();
+    let failed = failed[0].1.as_ref().err().unwrap();
+    assert_eq!(failed.stage, canonical_runtime::FailureStage::Acquisition);
+    assert_eq!(
+        failed.acquisition,
+        Some(telltale_sources::acquisition::AcquisitionError::ConflictingSessionOwnership)
+    );
+    assert_eq!(failed.progress, AcquisitionProgress::None);
 }
 
 #[test]

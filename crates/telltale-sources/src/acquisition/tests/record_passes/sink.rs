@@ -105,12 +105,13 @@ fn a_sink_takes_the_observations_of_a_batch() {
         let mut told = Told::default();
         let LargeSource {
             batch,
-            activity_incomplete,
             read_in_part,
             may_read_more,
+            unlisted_bounded,
         } = acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told)
             .unwrap();
-        assert!(!activity_incomplete && !read_in_part && !may_read_more);
+        assert!(!read_in_part && !may_read_more && unlisted_bounded == 0);
+        assert_eq!(batch.skipped_contributions, expected.skipped_contributions);
         assert!(batch.observations.is_empty());
         let shown = |observations: &[CanonicalObservationV2]| format!("{observations:?}");
         assert_eq!(
@@ -131,14 +132,20 @@ fn a_sink_takes_the_observations_of_a_batch() {
 
         // What cannot be read is passed over, and the rest is the same.
         let mut broken = lines.iter().map(|l| format!("{l}\n")).collect::<Vec<_>>();
-        broken.insert(2, "{\n".to_owned());
+        // Two Codex messages that decide together stay beside each other.
+        let at = if client == ClientId::Codex { 1 } else { 2 };
+        broken.insert(at, "{\n".to_owned());
         broken.push("[1]\n\n{\"type\":\n".to_owned());
         std::fs::write(&source.path, broken.concat()).unwrap();
-        assert!(acquire_source(&source, options()).is_err());
+        let whole = acquire_source(&source, options()).unwrap();
         let mut told = Told::default();
         let large =
             acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told)
                 .unwrap();
+        assert_eq!(shown(&told.observations), shown(&whole.observations));
+        assert_eq!(large.batch.quarantined, whole.quarantined, "{client:?}");
+        assert_eq!(large.batch.accounting, whole.accounting, "{client:?}");
+        assert!(!large.read_in_part && !large.may_read_more);
         assert_eq!(told.observations.len(), expected.observations.len());
         let text = |o: &CanonicalObservationV2| format!("{:?} {:?}", o.session_id(), o.body());
         for (whole, large) in expected.observations.iter().zip(&told.observations) {
@@ -148,13 +155,24 @@ fn a_sink_takes_the_observations_of_a_batch() {
         let unreadable = unreadable.filter(|unit| unit.code == "unreadable_record");
         let places = unreadable.map(|unit| unit.source_sequence);
         let count = lines.len() as u64;
-        assert_eq!(places.collect::<Vec<_>>(), [2, count + 1, count + 2]);
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [at as u64, count + 1, count + 2]
+        );
         let accounting = large.batch.accounting;
         assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
-        assert_eq!(
-            accounting.sessions, expected.accounting.sessions,
-            "{client:?}"
-        );
+        // Of a file with an owner its damaged lines are the owner's too.
+        let ([session], [clean]) = (&accounting.sessions[..], &expected.accounting.sessions[..])
+        else {
+            panic!("{client:?}: one session")
+        };
+        let owned = matches!(client, ClientId::Codex | ClientId::Pi);
+        let damaged = if owned { 3 } else { 0 };
+        let (counts, clean) = (&session.counts, &clean.counts);
+        assert_eq!(counts.native_units, clean.native_units + damaged);
+        assert_eq!(accounting.unscoped.native_units, 3 - damaged);
+        assert_eq!(counts.tool_calls, clean.tool_calls);
+        assert_eq!(counts.contributions, clean.contributions);
     }
 }
 
@@ -169,26 +187,37 @@ fn a_large_source_without_a_valid_record_fails() {
         let mut told = Told::default();
         let error =
             acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told).err();
-        assert_eq!(error, Some(AcquisitionError::SourceRead));
+        assert_eq!(error.unwrap().code(), "malformed_source");
+        assert_eq!(error, acquire_source(&source, options()).err());
         assert!(told.scale.is_none() && told.observations.is_empty());
     }
 }
 
+/// Reads the lines as a large source, which gives what a source held whole does.
 fn large(client: ClientId, source_id: &str, lines: &[String]) -> (Told, LargeSource) {
     let directory = tempdir().unwrap();
     let path = directory.path().canonicalize().unwrap().join("s.jsonl");
     std::fs::write(&path, lines.join("\n")).unwrap();
     let source = jsonl_source(client, source_id, path);
+    let whole = acquire_source(&source, options()).unwrap();
     let mut told = Told::default();
     let large =
         acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told).unwrap();
+    let batch = &large.batch;
+    assert_eq!(batch.quarantined, whole.quarantined, "{lines:?}");
+    assert_eq!(batch.bounded, whole.bounded, "{lines:?}");
+    assert_eq!(batch.accounting, whole.accounting, "{lines:?}");
+    assert_eq!(batch.skipped_contributions, whole.skipped_contributions);
+    let shown = |observations: &[CanonicalObservationV2]| format!("{observations:?}");
+    assert_eq!(shown(&told.observations), shown(&whole.observations));
+    assert!(!large.read_in_part && !large.may_read_more);
     (told, large)
 }
 
 /// A rollout that numbers its records goes on after one that is damaged, or whose
-/// number is not the next: each is known by the number it has. One that repeats
-/// a number is not read, because two records would be the same one. Where numbers
-/// break off and no unreadable line stands for them, records are missing.
+/// number is not the next: each is known by the number it has, and one that
+/// repeats a number by one that no record has. Where numbers break off and no
+/// unreadable line stands for them, records are missing.
 #[test]
 fn a_large_rollout_goes_on_after_a_wrong_ordinal() {
     let line = |ordinal: u64| {
@@ -205,76 +234,79 @@ fn a_large_rollout_goes_on_after_a_wrong_ordinal() {
         json!({"ordinal":ordinal,"type":"event_msg","payload":{"type":"web_search_call"}})
             .to_string()
     };
-    let (unread, missing) = ("unreadable_record", "missing_records");
+    let (unread, missing) = ("unreadable_record", MISSING_RECORDS);
+    let wrong = UNUSABLE_RECORD_ID;
+    // The number of a record that has none, by the one it should have.
+    let no = |ordinal: u64| UNNUMBERED + ordinal;
     for (rest, units, read) in [
         // In place of a record, and between two.
         (
             vec![line(1), bad("{"), line(3), line(4)],
-            vec![(2, unread)],
+            vec![(no(2), unread)],
             vec![1, 3, 4],
         ),
         (
             vec![line(1), bad("{"), line(2), line(3)],
-            vec![(2, unread)],
+            vec![(no(2), unread)],
             vec![1, 2, 3],
         ),
         (
             vec![line(1), bad("{}"), line(3), line(4)],
-            vec![(2, unread)],
+            vec![(no(2), unread)],
             vec![1, 3, 4],
         ),
         (
             vec![line(1), bad("{}"), line(2), line(3)],
-            vec![(2, unread)],
+            vec![(no(2), unread)],
             vec![1, 2, 3],
         ),
         // Two for two, and one for more than one.
         (
             vec![line(1), bad("{"), bad("{}"), line(4)],
-            vec![(2, unread), (3, unread)],
+            vec![(no(2), unread), (no(3), unread)],
             vec![1, 4],
         ),
         (
             vec![line(1), bad("{"), line(4), line(5)],
-            vec![(2, unread), (3, missing)],
+            vec![(no(2), unread), (4, missing)],
             vec![1, 4, 5],
         ),
         // Deleted, reordered and replayed ones.
         (
             vec![line(1), line(4), line(5)],
-            vec![(2, missing)],
+            vec![(4, missing)],
             vec![1, 4, 5],
         ),
         (
             vec![line(1), line(9), line(2), line(3)],
-            vec![(2, missing), (3, missing)],
+            vec![(9, missing), (2, missing)],
             vec![1, 9, 2, 3],
         ),
         (
             vec![line(1), line(2), line(1), line(3)],
-            vec![(3, unread)],
-            vec![1, 2, 3],
+            vec![(no(3), wrong)],
+            vec![1, 2, no(3), 3],
         ),
         (
             vec![line(5), line(6), line(5), line(7)],
-            vec![(1, missing), (3, unread)],
-            vec![5, 6, 7],
+            vec![(5, missing), (no(7), wrong)],
+            vec![5, 6, no(7), 7],
         ),
         (
             vec![line(u64::MAX), line(1), line(2)],
-            vec![(1, missing), (2, missing)],
-            vec![u64::MAX, 1, 2],
+            vec![(no(1), wrong)],
+            vec![no(1), 1, 2],
         ),
         // A replayed one does not stand for one that is missing.
         (
             vec![line(1), line(2), line(1), line(4)],
-            vec![(3, unread), (4, missing)],
-            vec![1, 2, 4],
+            vec![(no(3), wrong), (4, missing)],
+            vec![1, 2, no(3), 4],
         ),
         // One that cannot be read itself tells that others are missing before it.
         (
             vec![line(1), numbered(4), line(5)],
-            vec![(2, missing), (2, unread)],
+            vec![(4, missing), (4, unread)],
             vec![1, 5],
         ),
     ] {
@@ -283,7 +315,6 @@ fn a_large_rollout_goes_on_after_a_wrong_ordinal() {
         let listed = large.batch.quarantined.iter();
         let listed = listed.map(|unit| (unit.source_sequence, unit.code));
         assert_eq!(listed.collect::<Vec<_>>(), units, "{lines:?}");
-        assert_eq!(large.read_in_part, !units.is_empty());
         let sequences = told.observations.iter();
         let sequences = sequences.map(|o| o.source().source_sequence().unwrap());
         assert_eq!(sequences.collect::<Vec<_>>(), read, "{lines:?}");
@@ -303,14 +334,19 @@ fn a_large_rollout_reports_a_broken_inherited_history() {
     };
     let header = json!({"type":"session_meta","ordinal":0,"payload":{"id":"s",
         "history_mode":"paginated","subagent_history_start_ordinal":3}});
-    let missing = "missing_records";
+    let missing = MISSING_RECORDS;
     for (ordinals, units, read) in [
         (vec![1, 2, 3, 4], vec![], vec![3, 4]),
-        (vec![1, 3, 4], vec![(2, missing)], vec![3, 4]),
+        (vec![1, 3, 4], vec![(3, missing)], vec![3, 4]),
         (
             vec![1, 3, 2, 4],
-            vec![(2, missing), (3, missing), (4, missing)],
-            vec![3, 4],
+            vec![
+                (3, missing),
+                (2, missing),
+                (2, UNUSABLE_RECORD_ID),
+                (4, missing),
+            ],
+            vec![3, 2, 4],
         ),
         // It ends before its own history.
         (vec![1], vec![(2, missing)], vec![]),
@@ -326,7 +362,6 @@ fn a_large_rollout_reports_a_broken_inherited_history() {
         let listed = listed.filter(|unit| unit.code != "foreign_thread_item");
         let listed = listed.map(|unit| (unit.source_sequence, unit.code));
         assert_eq!(listed.collect::<Vec<_>>(), units, "{ordinals:?}");
-        assert_eq!(large.read_in_part, !units.is_empty(), "{ordinals:?}");
         let sequences = told.observations.iter();
         let sequences = sequences.map(|o| o.source().source_sequence().unwrap());
         assert_eq!(sequences.collect::<Vec<_>>(), read, "{ordinals:?}");
@@ -376,11 +411,10 @@ fn a_large_session_and_its_saved_results_share_the_limit() {
     assert_eq!(read(text.len() + 150_000).0, 1);
 }
 
-/// A last line that nothing finishes is reported once nothing wrote to the file for
-/// some time. A file whose time is still to come tells no such time, so it is not
-/// waited for.
+/// The start of a last line is not reported, whatever the time of the file: a later
+/// read has it whole. Neither is it read for a line that is damaged.
 #[test]
-fn an_unfinished_line_is_reported_whatever_the_time_of_the_file() {
+fn an_unfinished_last_line_is_left_for_a_later_read() {
     use std::time::{Duration, SystemTime};
     let directory = tempdir().unwrap();
     let path = directory.path().canonicalize().unwrap().join("s.jsonl");
@@ -389,25 +423,25 @@ fn an_unfinished_line_is_reported_whatever_the_time_of_the_file() {
     let source = jsonl_source(ClientId::Claude, "claude.projects", path.clone());
     let now = SystemTime::now();
     let hour = Duration::from_secs(3_600);
-    for (time, reported) in [(now, false), (now - hour, true), (now + hour, true)] {
+    for time in [now, now - hour, now + hour] {
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
         let mut told = Told::default();
-        let large =
-            acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told);
-        let units = large.unwrap().batch.quarantined;
-        let codes = units.iter().map(|unit| unit.code).collect::<Vec<_>>();
-        let expected: &[&str] = if reported {
-            &["source_ends_unfinished"]
-        } else {
-            &[]
-        };
-        assert_eq!(codes, expected);
+        let most = LargeSourceBytes::default();
+        let large = acquire_large_source(&source, options(), most, &mut told).unwrap();
+        let whole = acquire_source(&source, options()).unwrap();
+        assert!(!large.read_in_part && !large.may_read_more);
+        for batch in [large.batch, whole] {
+            assert!(batch.quarantined.is_empty());
+            let coverage = batch.accounting.coverage;
+            assert_eq!(coverage, AccountingCoverage::CompleteSource);
+        }
+        assert_eq!(told.observations.len(), 1);
     }
 }
 
-/// A record whose session or metadata is refused is withheld by itself, and one
-/// that cannot be mapped too.
+/// A record whose session cannot be one is evaluated under a session of its own,
+/// one that states two sessions is left out, and one that cannot be mapped too.
 #[test]
 fn a_record_that_fails_leaves_the_rest() {
     let user =
@@ -416,6 +450,7 @@ fn a_record_that_fails_leaves_the_rest() {
         user("s", "a"),
         user("bad\u{1}session", "b"),
         json!({"type":"nothing known","session_id":"s","content":"c"}),
+        json!({"type":"user","session_id":"s","sessionID":"t","content":"c"}),
         user("s", "d"),
     ];
     let lines = lines.map(|line| line.to_string());
@@ -423,10 +458,64 @@ fn a_record_that_fails_leaves_the_rest() {
     let codes = large.batch.quarantined.iter().map(|unit| unit.code);
     assert_eq!(
         codes.collect::<Vec<_>>(),
-        ["invalid_session_attestation", "unknown_discriminator"]
+        [
+            "unusable_session_id",
+            "unreadable_record",
+            "conflicting_session_ids"
+        ]
     );
-    assert_eq!(told.observations.len(), 2);
-    assert!(large.read_in_part);
+    assert_eq!(told.observations.len(), 3);
+}
+
+/// Whose the records of a file are has to be known, in a file of any size.
+#[test]
+fn a_file_that_names_no_one_owner_fails_as_a_whole() {
+    let user = codex_message("m", Some("t"), &["a"]);
+    let meta = |id: &str| json!({"type":"session_meta","payload":{"id":id}});
+    let mut two = meta("s");
+    two["session_id"] = json!("other");
+    let entry = json!({"type":"message","message":{"role":"user","content":"a"}});
+    let header = |id: &str| json!({"type":"session","id":id});
+    let (conflict, malformed) = ("conflicting_session_ownership", "malformed_source");
+    let codex = (ClientId::Codex, "codex.sessions");
+    let pi = (ClientId::Pi, "pi.sessions");
+    for ((client, source_id), lines, code) in [
+        (codex, vec![json!("damaged"), user.clone()], malformed),
+        (codex, vec![two.clone(), user.clone()], conflict),
+        (pi, vec![header("s"), entry, header("other")], conflict),
+    ] {
+        let directory = tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap().join("s.jsonl");
+        let lines = lines.iter().map(|line| format!("{line}\n"));
+        std::fs::write(&path, lines.collect::<String>()).unwrap();
+        let source = jsonl_source(client, source_id, path);
+        let whole = acquire_source(&source, options()).err().unwrap();
+        let mut told = Told::default();
+        let most = LargeSourceBytes::default();
+        let large = acquire_large_source(&source, options(), most, &mut told).err();
+        assert_eq!((whole.code(), large), (code, Some(whole)));
+        assert!(told.observations.is_empty());
+    }
+    // Metadata that names one makes up for it, and takes nothing from an owner
+    // that is known.
+    for (lines, read) in [
+        (vec![two.clone(), user.clone(), meta("s"), user.clone()], 1),
+        (vec![meta("s"), user.clone(), two, user], 2),
+    ] {
+        let lines = lines.iter().map(Value::to_string).collect::<Vec<_>>();
+        let (told, large) = large(codex.0, codex.1, &lines);
+        assert_eq!(told.observations.len(), read);
+        for observation in &told.observations {
+            assert_eq!(observation.session_id().unwrap().value(), "s");
+        }
+        let units = large.batch.quarantined;
+        assert_eq!(units.len(), 3 - read);
+        assert!(
+            units
+                .iter()
+                .all(|unit| unit.code == "conflicting_session_ids")
+        );
+    }
 }
 
 /// Accounting holds a number of hosts. A source with more is evaluated all the
@@ -442,7 +531,7 @@ fn full_accounting_leaves_the_observations() {
         .collect::<Vec<_>>();
     let (told, large) = large(ClientId::OpenClaw, "openclaw.agents", &lines);
     assert_eq!(told.observations.len(), lines.len());
-    assert!(large.activity_incomplete && large.batch.quarantined.is_empty());
+    assert!(large.batch.skipped_contributions > 0 && large.batch.quarantined.is_empty());
     assert_eq!(
         large.batch.accounting.coverage,
         AccountingCoverage::PartialSource
@@ -496,32 +585,62 @@ fn a_large_source_is_read_up_to_its_limit() {
     }
 }
 
-/// The start of a record at the end may still be written, so it is said only of a
-/// source nothing wrote to for a while, and read again until then. However many
-/// records are listed before it, the end of a source is.
+/// Of very many damaged records the first are listed and the others counted, but a
+/// kind of damage and a session that come only after them are listed too, and so is
+/// that the source has no end.
 #[test]
-fn a_last_record_that_stays_unfinished_is_reported() {
-    let line = json!({"type":"user","session_id":"s","content":"a"}).to_string();
+fn what_comes_after_very_many_damaged_records_is_told() {
+    let user = |session: &str| json!({"type":"user","session_id":session,"content":"a"});
+    let mut two = user("s");
+    two["sessionID"] = json!("other");
+    let mut unnamed = json!({"type":"tool_call","session_id":"s","call_id":5,"name":"exec",
+        "arguments":{"command":"true"}});
+    let lines = [
+        user("s").to_string() + "\n",
+        "{\n".repeat(65_540),
+        format!("{two}\n{two}\n{unnamed}\n{unnamed}\n"),
+        {
+            unnamed["session_id"] = json!("later");
+            format!("{unnamed}\n{unnamed}\n")
+        },
+        // Reported as the first is, and no damage.
+        format!("{}\n{1}\n{1}\n", user("K"), user("\u{212a}")),
+        user("end").to_string(),
+    ]
+    .concat();
     let directory = tempdir().unwrap();
     let path = directory.path().canonicalize().unwrap().join("s.jsonl");
-    let bad = "{\n".repeat(65_536);
-    for before in ["", bad.as_str()] {
-        std::fs::write(&path, format!("{line}\n{before}{}", &line[..20])).unwrap();
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        for (minutes, reported) in [(0, false), (9, false), (11, true)] {
-            let age = std::time::Duration::from_secs(minutes * 60);
-            file.set_modified(std::time::SystemTime::now() - age)
-                .unwrap();
-            let source = jsonl_source(ClientId::OpenClaw, "openclaw.agents", path.clone());
-            let mut told = Told::default();
-            let most = LargeSourceBytes::default();
-            let large = acquire_large_source(&source, options(), most, &mut told).unwrap();
-            assert_eq!(told.observations.len(), 1);
-            let end = large.batch.quarantined.last();
-            let end = end.filter(|unit| unit.code == "source_ends_unfinished");
-            assert_eq!(end.is_some(), reported, "{minutes}");
-            assert_eq!(large.read_in_part, reported || !before.is_empty());
-            assert_eq!(large.may_read_more, !reported || !before.is_empty());
-        }
-    }
+    std::fs::write(&path, &lines).unwrap();
+    let source = jsonl_source(ClientId::OpenClaw, "openclaw.agents", path);
+    let mut told = Told::default();
+    let most = LargeSourceBytes::admitted_by(Some(lines.len() as u64 - 1));
+    let large = acquire_large_source(&source, options(), most, &mut told).unwrap();
+    let units = large.batch.quarantined;
+    let after = units[65_536..].iter();
+    let after = after.map(|unit| (unit.code, unit.session_id.as_deref(), unit.source_sequence));
+    assert_eq!(
+        after.collect::<Vec<_>>(),
+        [
+            ("conflicting_session_ids", None, 65_541),
+            ("unusable_call_id", Some("s"), 65_543),
+            ("unusable_call_id", Some("later"), 65_545),
+            ("ambiguous_session_identity", Some("\u{212a}"), 65_548),
+            ("damaged_records_not_named", None, 2),
+            ("records_not_named", None, 1),
+            ("unread_records_not_named", None, 5),
+            ("source_ceiling_exceeded", None, 65_550),
+        ]
+    );
+    assert!(
+        units[..65_536]
+            .iter()
+            .all(|u| u.code == "unreadable_record")
+    );
+    let damaged = |unit: &&super::super::super::QuarantinedUnit| unit.is_damage();
+    let counted = units.iter().filter(damaged);
+    let counted = counted
+        .map(|unit| unit.stands_for().unwrap_or(1))
+        .sum::<u64>();
+    assert_eq!(counted, 65_546);
+    assert_eq!(told.observations.len(), 6);
 }
