@@ -224,15 +224,17 @@ pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, Source
 
 /// Needs no column that the `(session_id, message_id, ordinal)` index lacks, so
 /// it reads no part. An ordinal that is none is replaced by the row's number,
-/// past every ordinal.
+/// past every ordinal. Of more than it names, the ones stored last are named: those
+/// that [`orphaned_parts`] looks at.
 const ORPHANS: &str = "with lost as materialized \
-       (select session_id, message_id, \
+       (select rowid as id, session_id, message_id, \
           case when ordinal >= 0 and typeof(ordinal) = 'integer' then ordinal \
              else 4503599627370496 + rowid end as place \
         from session_part p \
         where not exists (select 1 from session_message m where m.id = p.message_id)) \
-     select message_id, session_id, place, 0, count(*) over () from lost \
-     order by 1, 3 limit ?1";
+     select message_id, session_id, place, 0, found from \
+       (select *, count(*) over () as found from lost order by id desc limit ?1) \
+     order by 1, 3";
 
 /// Parts whose message is not in the store, parts of another session and parts
 /// without a time or an ordinal that is read: none of them places its message,

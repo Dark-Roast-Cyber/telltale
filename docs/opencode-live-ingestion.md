@@ -125,7 +125,7 @@ partial:
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
 | `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. A tool call in it is evaluated, whatever type the part states and in the session that it names. |
 | `orphaned_native_part_not_read` | The same, and it was not evaluated: there was no room for it after those stored last, or it holds no valid JSON object. |
-| `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
+| `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names, which are the ones stored last. The unit names none, and its position is how many there are. They were not evaluated. |
 | `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call whose state, or a text, cannot be read. The request of a call with a readable input is evaluated. |
 
 In a message without parts, an entry that cannot be read is listed as

@@ -364,6 +364,13 @@ fn rows_without_a_time_end_no_page() {
     // The ones stored last are evaluated, and the others counted.
     assert_eq!(untimed.len(), 1_000);
     assert_eq!((untimed[0], untimed[999]), ("msg_x300", "msg_x1299"));
+    let not_named = batch
+        .quarantined
+        .iter()
+        .find(|unit| unit.code == "untimed_native_rows_not_named")
+        .unwrap();
+    assert_eq!(not_named.stands_for(), Some(290));
+    assert!(not_named.is_damage() && not_named.is_unread());
     let named = batch.quarantined.iter();
     let named = named
         .filter(|unit| unit.code == "untimed_native_row")

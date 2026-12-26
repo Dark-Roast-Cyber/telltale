@@ -191,7 +191,7 @@ pub struct QuarantinedUnit {
     /// store has parts of and does not hold; a call in such a part is evaluated, and
     /// a part that was not read is `orphaned_native_part_not_read`.
     /// When there are more than are named, `orphaned_native_parts_not_named` has
-    /// no ID and says how many in [`Self::source_sequence`].
+    /// no ID and says how many in [`Self::source_sequence`]; none of those was read.
     /// `older_messages_not_sampled` names the newest message left out of a
     /// bootstrap that ended before its message limit, with how many of that
     /// limit it left out in [`Self::source_sequence`].
@@ -280,7 +280,9 @@ impl QuarantinedUnit {
             self.code,
             INVALID_NATIVE_ROW
                 | UNTIMED_NOT_READ
+                | UNTIMED_NOT_NAMED
                 | ORPHANED_PART_NOT_READ
+                | ORPHANS_NOT_NAMED
                 | MISSING_SESSION_ID
                 | CONFLICTING_SESSION_IDS
                 | UNREAD_NOT_NAMED

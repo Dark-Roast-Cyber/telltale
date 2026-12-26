@@ -646,9 +646,11 @@ fn parts_without_their_message_are_reported() {
         units,
         [
             ("", 2, "orphaned_native_parts_not_named"),
-            ("gone", 0, "orphaned_native_part")
+            ("lost", 0, "orphaned_native_part")
         ]
     );
+    // The one it names is the one it evaluated, which was stored last.
+    assert_eq!(messages(&batch), ["lost", "msg"]);
 }
 
 /// A call stored twice is one call, before OpenCode moves the inline entries

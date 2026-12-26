@@ -171,6 +171,37 @@ fn a_part_without_its_message_is_evaluated_by_what_it_holds() {
     assert_eq!(calls(&batch).len(), 2);
 }
 
+/// When there are more such parts than a read looks at, the ones it names are the ones
+/// it evaluated, and it says that the others were not read.
+#[test]
+fn a_part_that_was_not_looked_at_is_not_named_as_evaluated() {
+    let store = loose_store();
+    for id in ["a", "b", "c", "d", "e"] {
+        let message = format!("'{id}'");
+        add_part(&store, &message, "'ses_synthetic'", "0", "tool", &call(id));
+    }
+    let batch = with_bounds(
+        Bounds {
+            lost: 2,
+            ..PRODUCTION
+        },
+        || store.acquire_default(),
+    );
+    let evaluated = calls(&batch).into_iter().map(|(.., id)| id);
+    let evaluated = evaluated.filter(|id| id != "own").collect::<BTreeSet<_>>();
+    assert_eq!(evaluated, BTreeSet::from(["d".to_owned(), "e".to_owned()]));
+    let named = batch.quarantined.iter();
+    let named = named.filter(|unit| unit.code == "orphaned_native_part");
+    let named = named.map(|unit| unit.native_id.clone());
+    assert_eq!(named.collect::<BTreeSet<_>>(), evaluated);
+    let [unnamed, ..] = batch.quarantined.as_slice() else {
+        panic!("nothing listed")
+    };
+    assert_eq!(unnamed.code, "orphaned_native_parts_not_named");
+    assert_eq!(unnamed.stands_for(), Some(3));
+    assert!(unnamed.is_damage() && unnamed.is_unread());
+}
+
 /// What a row holds beside a call is not hidden by it: neither the text of a user or
 /// of an entry, nor the command of a shell row.
 #[test]
