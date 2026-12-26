@@ -1,14 +1,14 @@
 //! Polls metadata of files that a harness keeps open while it writes them,
 //! because filesystem notifications can miss those writes: macOS FSEvents tells
-//! of changed content when the writer closes the file. These are JSONL session
+//! of changed content when the writer closes the file, and Windows once what was
+//! written reaches the disk or the directory entry. These are JSONL session
 //! files, and admitted store-file databases (exact native sources with a
 //! store-file layout, today OpenCode's) with their WAL.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::ops::Bound::{Excluded, Unbounded};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use telltale_schema::clients::SourceKind;
@@ -57,6 +57,10 @@ impl Stamper {
             let mut ancestor = PathBuf::new();
             for component in parent.components() {
                 ancestor.push(component.as_os_str());
+                if matches!(component, Component::Prefix(_)) {
+                    // A drive or share, which is no directory without its root.
+                    continue;
+                }
                 match fs::symlink_metadata(&ancestor) {
                     Ok(metadata) if metadata.is_dir() => {}
                     Ok(_) => return Stamp::Unsafe,
@@ -65,18 +69,69 @@ impl Stamper {
             }
             self.checked = Some(parent.to_path_buf());
         }
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_file() => Stamp::File {
-                device: metadata.dev(),
-                inode: metadata.ino(),
-                length: metadata.len(),
-                seconds: metadata.mtime(),
-                nanoseconds: metadata.mtime_nsec(),
-            },
-            Ok(_) => Stamp::Unsafe,
-            Err(error) => Stamp::Unavailable(error.kind()),
-        }
+        file_stamp(path).unwrap_or_else(|error| Stamp::Unavailable(error.kind()))
     }
+}
+
+#[cfg(unix)]
+fn file_stamp(path: &Path) -> std::io::Result<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Ok(Stamp::Unsafe);
+    }
+    Ok(Stamp::File {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        length: metadata.len(),
+        seconds: metadata.mtime(),
+        nanoseconds: metadata.mtime_nsec(),
+    })
+}
+
+/// Asks the file itself. Its directory entry, which a listing shows, can keep the
+/// old size for as long as a writer has the file open. The handle gives no access
+/// to content and shares everything, so it is in no writer's way.
+#[cfg(windows)]
+fn file_stamp(path: &Path) -> std::io::Result<Stamp> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    /// The units of 100 nanoseconds in which Windows counts time.
+    const PER_SECOND: u64 = 10_000_000;
+
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` keeps the handle open for the call, and `info` is a writable
+    // structure of the type that the call fills in.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let refused = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE;
+    if info.dwFileAttributes & refused != 0 {
+        return Ok(Stamp::Unsafe);
+    }
+    let whole = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let written = whole(
+        info.ftLastWriteTime.dwHighDateTime,
+        info.ftLastWriteTime.dwLowDateTime,
+    );
+    Ok(Stamp::File {
+        device: info.dwVolumeSerialNumber.into(),
+        inode: whole(info.nFileIndexHigh, info.nFileIndexLow),
+        length: whole(info.nFileSizeHigh, info.nFileSizeLow),
+        seconds: (written / PER_SECOND) as i64,
+        nanoseconds: (written % PER_SECOND * 100) as i64,
+    })
 }
 
 /// A file as it was last seen, with the WAL of a store; `None` for a new one.

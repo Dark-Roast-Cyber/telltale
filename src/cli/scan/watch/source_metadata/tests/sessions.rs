@@ -67,7 +67,10 @@ fn every_line_written_to_a_session_kept_open_is_told_once() {
         assert!(watch.poll(now + INTERVAL * (pass * 2)).is_empty());
     }
     drop(open);
-    assert!(watch.poll(now + INTERVAL * 7).is_empty());
+    // Windows can set the time of the last write only now, which is one more change.
+    if cfg!(not(windows)) {
+        assert!(watch.poll(now + INTERVAL * 7).is_empty());
+    }
 }
 
 #[test]
@@ -221,7 +224,7 @@ fn a_linked_home_is_sampled_where_it_led_and_later_links_are_refused() {
     let real = root.join("real");
     sessions(&real, &["day/s.jsonl".into()]);
     let link = root.join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    link_directory(&real, &link);
     let index = session(&link.join("day/s.jsonl"), SourceKind::Jsonl);
     let path = real.join("day/s.jsonl");
     let now = Instant::now();
@@ -237,16 +240,18 @@ fn a_linked_home_is_sampled_where_it_led_and_later_links_are_refused() {
     });
     assert!(watch.poll(now + INTERVAL * 2).is_empty());
 
+    // Windows renames no directory in which a file is open.
+    drop(open);
     let aside = root.join("aside");
     fs::rename(real.join("day"), &aside).unwrap();
-    std::os::unix::fs::symlink(&aside, real.join("day")).unwrap();
+    link_directory(&aside, &real.join("day"));
     assert_eq!(watch.poll(now + INTERVAL * 3), [path.as_path()]);
     assert_eq!(
         watch.sessions.samples[&path],
         Some((Stamp::Unsafe, None)),
         "a linked directory must not be sampled through"
     );
-    writeln!(open, "{{}}").unwrap();
+    writeln!(writer(&aside.join("s.jsonl")), "{{}}").unwrap();
     assert!(watch.poll(now + INTERVAL * 4).is_empty());
 }
 
@@ -257,7 +262,7 @@ fn a_checked_directory_vouches_for_no_other() {
     let (_temp, root) = root();
     let index = sessions(&root, &["real/a.jsonl".into(), "real/deep/b.jsonl".into()]);
     let paths = index.keys().collect::<Vec<_>>();
-    std::os::unix::fs::symlink(root.join("real/deep"), root.join("real/link")).unwrap();
+    link_directory(&root.join("real/deep"), &root.join("real/link"));
     let mut stamper = Stamper::default();
     assert!(matches!(stamper.stamp(paths[0]), Stamp::File { .. }));
     let linked = root.join("real/link/b.jsonl");

@@ -1213,12 +1213,12 @@ files once, when it starts. Restart it to apply an edit to `settings.d`; a new
 process picks up the change. Rule and allowlist files that were already
 discovered are reread on each scan.
 
-### Session files kept open on macOS
+### Session files kept open on macOS and Windows
 
 macOS reports new content of a file when the program that wrote it closes the
-file, which for a session file can be at the end of the session. On macOS, watch
-therefore also compares the size, modification time and identity of the JSONL
-session files it knows, about once per second:
+file, which for a session file can be at the end of the session. Windows can wait
+as long. On both, watch therefore also compares the size, modification time and
+identity of the JSONL session files it knows, about once per second:
 
 - the 64 that changed last, every time;
 - up to 256 others, in turn. An old session that is taken up again is noticed

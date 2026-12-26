@@ -172,7 +172,8 @@ fn a_new_session_file_is_the_only_one_read() {
 }
 
 /// Some harnesses keep a session file open while they write it. macOS tells of
-/// what was written once it is closed, so watch must see it without that.
+/// what was written once it is closed, and Windows can wait as long, so watch must
+/// see it without that.
 #[test]
 fn sessions_kept_open_are_read_while_they_are_written() {
     let mut watched = Watched::start(&[]);

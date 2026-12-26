@@ -226,8 +226,8 @@ escaping rules.
   WAL ([upstream limitation](https://github.com/notify-rs/notify/issues/613)); a
   native experiment observed no raw event for a second committed insert until
   writer close. JSONL session files that stay open have the same gap and
-  [their own sampling](install.md#session-files-kept-open-on-macos).
-  On macOS only, watch therefore samples metadata for already-indexed
+  [their own sampling](install.md#session-files-kept-open-on-macos-and-windows).
+  On macOS and Windows, watch therefore samples metadata for already-indexed
   `opencode.sqlite` main files and their `-wal` files: up to 64 pairs per second,
   round-robin. Large indexes take proportionally longer for a complete pass.
   Initial indexing and requested scans capture the relevant baselines before

@@ -45,7 +45,7 @@ mod known_sources;
 mod large_sources;
 pub(crate) use large_sources::LargeSources;
 pub(super) use large_sources::{Admission as LargeAdmission, ReadResult};
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod source_metadata;
 
 use busy::Busy;
@@ -518,7 +518,7 @@ pub(crate) fn run_watch(
     let (mut source_index, mut watch_discovery) = discover();
     tell_failure(&watch_discovery);
     let mut known = KnownSources::at_start(&before_watching, stamps(&source_index));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut source_metadata =
         source_metadata::SourceMetadataWatch::new(&source_index, Instant::now());
     let large_sources = std::cell::RefCell::new(LargeSources::new(shutdown.clone()));
@@ -638,7 +638,7 @@ pub(crate) fn run_watch(
             if !pending.is_empty() && !waits() {
                 break;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             {
                 pending.paths.extend(source_metadata.poll(Instant::now()));
                 if !pending.is_empty() && !waits() {
@@ -700,7 +700,7 @@ pub(crate) fn run_watch(
             }
         }
         // What changed meanwhile without a notification is read by this scan too.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         pending.paths.extend(source_metadata.poll(Instant::now()));
         if shutdown.load(Ordering::SeqCst) {
             break;
@@ -732,7 +732,7 @@ pub(crate) fn run_watch(
                 tell_failure(&discovery);
                 let found = stamps(&index);
                 // What is new gets its sample before it is read, below.
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 source_metadata.reconcile(&index);
                 if matches!(action, WatchScanAction::Full) {
                     // Once, however often the scan is tried.
@@ -788,7 +788,7 @@ pub(crate) fn run_watch(
         }
         // Capture before acquisition, never after: a later writer commit must
         // remain a change even if it arrives while this scan is finishing.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         source_metadata.before_scan(&targets);
         let scanned_all = matches!(targets, ScanTargets::Full);
         let result = run_scan(scan_config, targets, StateSavePolicy::OnChange);
@@ -825,7 +825,7 @@ pub(crate) fn run_watch(
         if let Some((sources, discovery)) = result.full_scan_discovery {
             (source_index, watch_discovery) = watch_index_from_sources(sources, discovery);
             sqlite_rechecks.retain(|path, _| is_sqlite(&source_index, path) == Some(true));
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             source_metadata.reconcile(&source_index);
         }
         known.note(result.reads, &before);

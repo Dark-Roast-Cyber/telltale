@@ -106,11 +106,12 @@ models, on development builds.
   end-to-end test passed on a
   [hosted macOS runner](https://github.com/Dark-Roast-Cyber/telltale/actions/runs/51860357340),
   not on a live host
-  ([files kept open](install.md#session-files-kept-open-on-macos)).
+  ([files kept open](install.md#session-files-kept-open-on-macos-and-windows)).
 - **Windows watch:** Windows can report lines appended to an open file
   [only once they are written to disk](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw).
-  Watch does not sample session files there. In the same run, such a line in an
-  open session file stayed unnoticed for five minutes.
+  Watch samples metadata there as on macOS. A commit that reuses the WAL of an
+  open SQLite store without growing it can still be noticed late. No live Windows
+  host has run this.
 - **macOS output paths:** output filenames that differ only in non-ASCII
   characters are refused before writes.
 - **Desktop app inventory:** desktop app bundles are probed on Windows only.
