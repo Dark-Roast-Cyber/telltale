@@ -45,8 +45,8 @@ mod known_sources;
 mod large_sources;
 pub(crate) use large_sources::LargeSources;
 pub(super) use large_sources::{Admission as LargeAdmission, ReadResult};
-#[cfg(any(target_os = "macos", all(test, unix)))]
-mod sqlite_metadata;
+#[cfg(any(target_os = "macos", windows, test))]
+mod source_metadata;
 
 use busy::Busy;
 use known_sources::{KnownSources, SourceIndex, stamps};
@@ -527,9 +527,9 @@ pub(crate) fn run_watch(
     let (mut source_index, mut watch_discovery) = discover();
     tell_failure(&watch_discovery);
     let mut known = KnownSources::at_start(&before_watching, stamps(&source_index));
-    #[cfg(target_os = "macos")]
-    let mut sqlite_metadata =
-        sqlite_metadata::SqliteMetadataWatch::new(&source_index, Instant::now());
+    #[cfg(any(target_os = "macos", windows))]
+    let mut source_metadata =
+        source_metadata::SourceMetadataWatch::new(&source_index, Instant::now());
     let large_sources = std::cell::RefCell::new(LargeSources::new(shutdown.clone()));
     let scan_config = ScanConfig {
         execution: config.execution,
@@ -647,9 +647,9 @@ pub(crate) fn run_watch(
             if !pending.is_empty() && !waits() {
                 break;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             {
-                pending.paths.extend(sqlite_metadata.poll(Instant::now()));
+                pending.paths.extend(source_metadata.poll(Instant::now));
                 if !pending.is_empty() && !waits() {
                     break;
                 }
@@ -665,7 +665,8 @@ pub(crate) fn run_watch(
             if idle_delivery && last_delivery_completed.elapsed() >= WATCH_DELIVERY_INTERVAL {
                 look |= deliver(&mut delivery_lock)?;
                 last_delivery_completed = Instant::now();
-                continue;
+                // Go on to the notifications: where each turn takes long enough for
+                // the next delivery to be due, they would never be read.
             }
             if look && let Some(is_new) = held_back_is_new(config.execution) {
                 look = false;
@@ -708,6 +709,9 @@ pub(crate) fn run_watch(
                 )?;
             }
         }
+        // What changed meanwhile without a notification is read by this scan too.
+        #[cfg(any(target_os = "macos", windows))]
+        pending.paths.extend(source_metadata.poll(Instant::now));
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
@@ -737,6 +741,9 @@ pub(crate) fn run_watch(
                 let (index, discovery) = discover();
                 tell_failure(&discovery);
                 let found = stamps(&index);
+                // What is new gets its sample before it is read, below.
+                #[cfg(any(target_os = "macos", windows))]
+                source_metadata.reconcile(&index);
                 if matches!(action, WatchScanAction::Full) {
                     // Once, however often the scan is tried.
                     if std::mem::take(&mut pending.lost_track) {
@@ -762,8 +769,6 @@ pub(crate) fn run_watch(
                         // Something else changed, or a source is gone.
                         known.retain(&index);
                         (source_index, watch_discovery) = (index, discovery);
-                        #[cfg(target_os = "macos")]
-                        sqlite_metadata.reconcile(&source_index);
                         last_scan_completed = Some(Instant::now());
                         continue;
                     }
@@ -793,8 +798,8 @@ pub(crate) fn run_watch(
         }
         // Capture before acquisition, never after: a later writer commit must
         // remain a change even if it arrives while this scan is finishing.
-        #[cfg(target_os = "macos")]
-        sqlite_metadata.before_scan(&targets);
+        #[cfg(any(target_os = "macos", windows))]
+        source_metadata.before_scan(&targets);
         let scanned_all = matches!(targets, ScanTargets::Full);
         let result = run_scan(scan_config, targets, StateSavePolicy::OnChange);
         scan_lock.note_saved(config.execution.state_path, Instant::now());
@@ -830,8 +835,8 @@ pub(crate) fn run_watch(
         if let Some((sources, discovery)) = result.full_scan_discovery {
             (source_index, watch_discovery) = watch_index_from_sources(sources, discovery);
             sqlite_rechecks.retain(|path, _| is_sqlite(&source_index, path) == Some(true));
-            #[cfg(target_os = "macos")]
-            sqlite_metadata.reconcile(&source_index);
+            #[cfg(any(target_os = "macos", windows))]
+            source_metadata.reconcile(&source_index);
         }
         known.note(result.reads, &before);
         known.retain(&source_index);

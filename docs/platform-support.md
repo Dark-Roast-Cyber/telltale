@@ -98,10 +98,21 @@ models, on development builds.
   Codex, Claude Code, Pi and OpenCode discovery have bounded live runs. The
   OpenClaw stores have no Windows or macOS host validation
   ([boundary](source-validation-matrix.md#openclaw-compatibility-boundary)).
-- **macOS watch:** FSEvents can miss commits to an open SQLite WAL. Watch
-  samples metadata for indexed `opencode.sqlite` stores instead; this passed
-  a native synthetic run, not a live host
-  ([host root rules](session-sources.md#host-root-rules)).
+- **macOS watch:** FSEvents can miss commits to an open SQLite WAL, and lines
+  appended to a JSONL session file that its harness keeps open. Watch samples
+  the metadata of indexed `opencode.sqlite` stores and JSONL session files
+  instead. For stores this passed a native synthetic run, not a live host
+  ([host root rules](session-sources.md#host-root-rules)). For session files an
+  end-to-end test passed on a
+  [hosted macOS runner](https://github.com/Dark-Roast-Cyber/telltale/actions/runs/51880144219),
+  not on a live host
+  ([files kept open](install.md#session-files-kept-open-on-macos-and-windows)).
+- **Windows watch:** Windows can report lines appended to an open file
+  [only once they are written to disk](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw).
+  Watch samples metadata there as on macOS. A commit that reuses the WAL of an
+  open SQLite store without growing it can still be noticed late. The same
+  end-to-end test passed on a hosted Windows runner in that run, not on a live
+  host.
 - **macOS output paths:** output filenames that differ only in non-ASCII
   characters are refused before writes.
 - **Desktop app inventory:** desktop app bundles are probed on Windows only.

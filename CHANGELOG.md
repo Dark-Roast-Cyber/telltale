@@ -456,6 +456,15 @@
   the last attribute change differs. It still refuses a log that was replaced,
   linked, written to or given another owner or mode at that moment, except for a
   write that keeps the length and sets the old time of the last write again.
+- Fixed, watch: on macOS and Windows, `telltale watch` could notice lines
+  appended to a JSONL session file only once the harness closed the file, which
+  can be at the end of the session. It now also compares the metadata of known
+  session files once per second: always for the 64 that changed last, and for up
+  to 256 others in turn. Files that did not change are not read. An open session
+  that is written to all the time is now read again after every
+  `--min-scan-interval-ms`. A new OpenCode store no longer gets a second scan on
+  macOS, unless it appears during a scan. See [session files kept
+  open](docs/install.md#session-files-kept-open-on-macos-and-windows).
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

@@ -1218,6 +1218,25 @@ files once, when it starts. Restart it to apply an edit to `settings.d`; a new
 process picks up the change. Rule and allowlist files that were already
 discovered are reread on each scan.
 
+### Session files kept open on macOS and Windows
+
+macOS reports new content of a file when the program that wrote it closes the
+file, which for a session file can be at the end of the session. Windows can wait
+as long. On both, watch therefore also compares the size, modification time and
+identity of the JSONL session files it knows, about once per second:
+
+- the 64 that changed last, every time;
+- up to 256 others, in turn. An old session that is taken up again is noticed
+  after about one second for every 256 session files there are, and is then one of
+  the 64. It takes longer while a scan runs or where the file system is slow.
+
+A difference starts a scan like any other change, after `--debounce-ms` and
+`--min-scan-interval-ms`. A session over 128 MiB also waits its turn, as
+described above. Files that did not change are not read. Directories are not
+listed for this: a new session file is still found by its notification. The
+numbers are fixed. A session found through a link is compared where the link led
+when watch found it; a link that is put into that path later is not followed.
+
 ## Check Scanner Status
 
 After a scan writes JSONL telemetry, use `telltale status` to review the latest local
