@@ -89,7 +89,8 @@ pub struct StreamedSource<'a> {
 pub struct StreamedEvaluation {
     pub evaluation: CanonicalSourceEvaluation,
     /// How many observations some rule did not read, because the source ran out
-    /// of work or holds more than is evaluated.
+    /// of work or holds more than is evaluated. Of a stopped source this and what
+    /// follows is only of the sessions it finished.
     pub unevaluated_observations: usize,
     /// The first native records they are of.
     pub unevaluated: Vec<UnevaluatedPlace>,
@@ -1003,10 +1004,9 @@ impl<'a> SourceStream<'a> {
                 },
             )?;
             retained.omitted += unread_records + unread_chains;
-            retained.shortened += views
-                .iter()
-                .map(View::records_missing_context)
-                .sum::<usize>();
+            // The records of a session that a stop interrupted are not reported.
+            let finished = views.iter().take(actions.len());
+            retained.shortened += finished.map(View::records_missing_context).sum::<usize>();
             outcome.keep_actions(retained, (unread > 0).then_some(unread));
         }
         if let Some(stop) = interruption {
@@ -1026,10 +1026,17 @@ impl<'a> SourceStream<'a> {
             interruption,
             Vec::new(),
         );
-        let (unevaluated, unlisted_records) = self.store.unevaluated_places(self.limits.places);
+        let finished = views
+            .iter()
+            .take(actions.len())
+            .map(|view| view.number as u32);
+        let finished = interruption.map(|_| finished.collect::<HashSet<_>>());
+        let places = self.limits.places;
+        let (unevaluated_observations, unevaluated, unlisted_records) =
+            self.store.unevaluated(places, finished.as_ref());
         Ok(StreamedEvaluation {
             evaluation,
-            unevaluated_observations: self.store.unevaluated.len() + self.store.passed_over,
+            unevaluated_observations,
             unevaluated,
             unlisted_records,
         })
