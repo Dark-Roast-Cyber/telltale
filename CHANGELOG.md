@@ -6,6 +6,13 @@
 
 ## Unreleased
 
+- Added, experimental: an optional [desktop app](docs/gui.md), `telltale-gui`
+  0.1.0-alpha.1. It has its own version, lock file and dependency policy, and is not
+  part of the CLI, the published crates or the release archives.
+- Improved: the public event feed reads the journal in chunks. A 25 MB journal loads in
+  about a second instead of a minute; limits, order and notices are unchanged.
+- Added: `telltale watch --exit-on-stdin-close` ends when the program that
+  started it closes its input or dies.
 - Added, sources: Claude, Codex, OpenClaw JSONL, Qwen and Pi session files over
   128 MiB are now scanned. Until now such a file failed as a whole, so nothing
   in it was reported. It is evaluated while it is read, with the same rules,
@@ -260,6 +267,10 @@
   is kept, unrefreshed, in the baseline snapshots until `scan
   --rebuild-baselines` drops it. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- Added, CLI: `telltale commands` prints every command and flag as JSON
+  (`telltale.command_catalog.v1`), with whether a command reads, writes or discards
+  state, for a program that offers the CLI's commands. See
+  [Command catalog](docs/catalog/README.md#command-catalog).
 - The `procchain.persistence.cmd_schtasks` and
   `procchain.persistence.powershell_schtasks` process-chain rules now score 23
   with high rule confidence instead of 20 with low, like other rules that

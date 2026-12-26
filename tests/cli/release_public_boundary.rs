@@ -2028,6 +2028,28 @@ fn macos_ci_runs_on_main_and_by_hand_but_not_on_pull_requests() {
     );
 }
 
+/// The desktop app depends on a Git-only framework. It stays out of the root
+/// lock, policy and release workflow, and its own workflow cannot publish.
+#[test]
+fn desktop_app_stays_outside_the_cli_supply_chain_and_release() {
+    let read = |path: &str| fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert!(!read("Cargo.lock").contains("git+"));
+    assert!(read("deny.toml").contains("allow-git = []"));
+    let release = read_release_workflow();
+    assert!(!release.contains("gui"));
+
+    let workflow = workflow_yaml(".github/workflows/gui.yml");
+    let read_only: serde_yaml::Value = serde_yaml::from_str("contents: read").unwrap();
+    assert_eq!(workflow["permissions"], read_only);
+    let jobs = workflow["jobs"].as_mapping().unwrap();
+    assert!(jobs.values().all(|job| job.get("permissions").is_none()));
+    assert_eq!(
+        workflow["jobs"]["gui"]["strategy"]["matrix"]["os"],
+        workflow_yaml(".github/workflows/ci.yml")["jobs"]["embedding-msrv"]["strategy"]["matrix"]["os"],
+        "macOS follows the same policy as ci.yml"
+    );
+}
+
 #[test]
 fn ci_dependency_caches_keep_configuration_identity_and_one_writer() {
     let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
@@ -5441,6 +5463,7 @@ fn public_docs_wording_and_config_are_safe() {
     // Public release workflows do not reference host-only paths
     let release_workflows = [
         ".github/workflows/ci.yml",
+        ".github/workflows/gui.yml",
         ".github/workflows/release.yml",
         ".github/workflows/release-native-verify.yml",
     ];
@@ -5489,6 +5512,7 @@ fn public_text_surfaces() -> Vec<std::path::PathBuf> {
     surfaces.extend(
         [
             ".github/workflows/ci.yml",
+            ".github/workflows/gui.yml",
             ".github/workflows/release.yml",
             ".github/workflows/release-native-verify.yml",
         ]

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Telltale
+Comment=Review risky AI coding-agent activity
+Exec=telltale-gui
+Icon=ai.agentarchaeology.telltale-gui
+Terminal=false
+Categories=System;Security;
+StartupWMClass=ai.agentarchaeology.telltale-gui

@@ -168,15 +168,19 @@ jobs:
           toolchain: 1.99.1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+          # Not ~/.cargo/git: only the desktop app has a Git dependency, and its
+          # clone and checkout take about 1 GB of the shared cache pool.
+          path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-security-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-security-
       - name: Install pinned security tools
         run: make --silent security-tools
       - name: Run repository-owned security gates
         run: make --silent security-check
+      # The app has its own lock file and policy. The release workflow leaves
+      # this out, so the app's dependencies cannot block a CLI release.
+      - name: Run the desktop app's security gates
+        run: make --silent gui-security
 
   package-verify:
     name: Package verification (POSIX sh)

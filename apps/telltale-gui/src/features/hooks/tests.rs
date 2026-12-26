@@ -1,0 +1,182 @@
+#![cfg(unix)]
+use std::path::Path;
+
+use super::*;
+use crate::app::testing;
+
+const STATUS: &str = r#"{"schema":"telltale_hooks.status.v1","configuration":{"origin":null,"valid":true,"error_code":null,"mode":"observe"},"harnesses":[{"name":"claude-code","installed_scopes":["user"],"settings":[{"scope":"user","path_sha256":"a","state":"present"}]},{"name":"new-agent","installed_scopes":[],"settings":[]}],"evaluator":"not_running","telemetry":{"state":"active","complete":true,"last_decision_at":"2026-11-26T12:35:00Z","error_counts":{"payload_invalid_json":2},"rejected_counts":{}}}"#;
+const GRANTS_LIST: &str = r#"{"grants_enabled":true,"root":"/r","grants":[{"id":"g-1","scope":"user","project":null,"harness":"claude-code","tool":"Bash","rule_ids":["a.b"],"created_at":"","from_record":"tth:1"}],"left_out":[]}"#;
+
+/// A stand-in for `telltale` that logs its arguments and reads the mode back
+/// from the file the app writes.
+fn program(root: &Path) -> String {
+    let path = root.join("telltale");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> '{root}/calls'
+grep -qsxF "$*" '{root}/broken' && {{ echo 'it broke' >&2; exit 1; }}
+case "$*" in
+  "hooks status --json") echo '{STATUS}' ;;
+  "hooks harnesses") echo 'claude-code   Claude Code' ;;
+  "hooks grants --json") echo '{GRANTS_LIST}' ;;
+  "config show")
+    mode=observe
+    grep -qs 'mode: enforce' '{root}/config/telltale/settings.d/90-telltale-gui.yaml' && mode=enforce
+    printf '{{"settings":{{"hooks.mode":{{"value":"%s"}},"hooks.grants.enabled":{{"value":true}}}}}}' "$mode" ;;
+esac
+"#,
+        root = root.display()
+    );
+    crate::app::testing::script(&path, &script);
+    path.to_string_lossy().into_owned()
+}
+
+fn opened(root: &Path) -> rune::Runtime<App> {
+    let program = program(root);
+    let mut runtime = testing::runtime(testing::app(root, Some(&program)));
+    runtime.update(|app, tx| app.open("hooks", tx));
+    testing::settle(&mut runtime, |app| {
+        let page = app.page::<Page>();
+        page.names.value.is_some()
+            && page.status.value.is_some()
+            && page.settings.value.is_some()
+            && page.grants.value.is_some()
+    });
+    runtime
+}
+
+fn calls(root: &Path) -> String {
+    std::fs::read_to_string(root.join("calls")).unwrap()
+}
+
+#[test]
+fn enforcing_is_saved_only_after_a_yes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    let file = root
+        .path()
+        .join("config/telltale/settings.d/90-telltale-gui.yaml");
+    runtime.update(|app, _| choose_mode(app, true));
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    assert!(!file.exists() && runtime.state.page::<Page>().saving.is_none());
+    runtime.click("confirm-go");
+    testing::settle(&mut runtime, |app| app.page::<Page>().saving.is_none());
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(saved.contains("hooks:\n  mode: enforce\n"), "{saved}");
+    let page = runtime.state.page::<Page>();
+    assert_eq!(page.value(MODE).and_then(Value::as_str), Some("enforce"));
+    // The hook's own check ran on the staged copy, before the file changed.
+    assert!(calls(root.path()).contains("hooks check --config-dir"));
+}
+
+/// Reads everything again while the commands in `broken` fail.
+fn reread(runtime: &mut rune::Runtime<App>, root: &Path, broken: &str) {
+    std::fs::write(root.join("broken"), broken).unwrap();
+    runtime.update(|app, tx| app.refresh(tx));
+    testing::settle(runtime, |app| {
+        let page = app.page::<Page>();
+        !page.status.is_loading() && !page.settings.is_loading() && !page.grants.is_loading()
+    });
+    // Past the fade of what left the page.
+    for step in 1..=10 {
+        runtime.frame(1.0 + f64::from(step) * 0.2);
+    }
+}
+
+#[test]
+fn a_failed_refresh_takes_back_what_the_page_said_and_offered() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.frame(0.5);
+    assert!(runtime.find(SELF_PROTECTION).is_some() && runtime.find("hooks-retry").is_none());
+
+    reread(&mut runtime, root.path(), "config show\n");
+    assert!(runtime.state.page::<Page>().value(MODE).is_none());
+    assert!(runtime.find("hooks-retry").is_some());
+    assert!(runtime.find(SELF_PROTECTION).is_none() && runtime.find("revoke-g-1").is_none());
+    assert!(runtime.find("mode-enforce").is_none());
+
+    reread(&mut runtime, root.path(), "hooks status --json\n");
+    assert!(runtime.find("retry").is_some() && runtime.find("mode-enforce").is_none());
+
+    reread(&mut runtime, root.path(), "");
+    for key in [SELF_PROTECTION, "revoke-g-1", "mode-enforce"] {
+        assert!(runtime.find(key).is_some(), "{key} is back");
+    }
+}
+
+#[test]
+fn the_mode_claims_nothing_without_working_hooks() {
+    let status = |json: &str| serde_json::from_str::<Status>(json).unwrap();
+    assert!(effect(&status(STATUS), Some(true)).contains("stopped"));
+    for state in ["absent", "altered", "unavailable"] {
+        let without = status(&STATUS.replace("present", state));
+        for enforce in [true, false] {
+            assert!(effect(&without, Some(enforce)).starts_with("Takes effect once"));
+        }
+    }
+    let invalid = status(&STATUS.replace(r#""valid":true"#, r#""valid":false"#));
+    assert_eq!(effect(&invalid, Some(true)), "");
+}
+
+#[test]
+fn a_harness_without_a_name_or_a_guide_is_still_listed() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = opened(root.path());
+    assert!(runtime.find("setup-new-agent").is_some());
+    let page = runtime.state.page::<Page>();
+    assert_eq!(page.name("new-agent"), "new-agent");
+    assert_eq!(page.name("claude-code"), "Claude Code");
+}
+
+#[test]
+fn a_grant_is_revoked_by_its_id_after_a_yes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, _| ask_revoke_for_test(app));
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    assert!(!calls(root.path()).contains("hooks revoke"));
+    runtime.click("confirm-go");
+    let log = root.path().join("calls");
+    testing::settle(&mut runtime, move |_| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("hooks revoke g-1")
+    });
+}
+
+fn ask_revoke_for_test(app: &mut App) {
+    grants::ask_revoke(app, "g-1".into(), "Bash in Claude Code");
+}
+
+#[test]
+fn set_up_passes_the_absolute_program_to_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, _| setup::open(app, "claude-code"));
+    let log = root.path().join("calls");
+    let program = root.path().join("telltale");
+    let expected = format!(
+        "hooks claude-code settings {} hooks claude-code hook",
+        program.display()
+    );
+    testing::settle(&mut runtime, move |_| {
+        std::fs::read_to_string(&log).unwrap().contains(&expected)
+    });
+}
+
+#[test]
+fn a_page_opened_during_a_save_is_read_again_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    runtime.update(|app, tx| {
+        app.open(FEATURE.id, tx);
+        set(app, MODE, "enforce".into());
+        app.open("settings", tx);
+    });
+    // Only the settings page asks for the version, each time it loads.
+    let loads = || calls(root.path()).matches("--version").count();
+    testing::settle(&mut runtime, |_| loads() == 2);
+}
