@@ -119,7 +119,7 @@ impl LocalEventFeedConfig {
 pub enum LocalEventFeedErrorCode {
     /// A limit is zero or out of range.
     InvalidLimit,
-    /// A `Recent` startup limit is zero or exceeds the poll limits.
+    /// A `Recent` startup limit is zero.
     InvalidRecentLimit,
 }
 

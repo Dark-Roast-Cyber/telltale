@@ -464,6 +464,11 @@
   them together. The score of a session can change, usually upward, and a
   session can reach review that did not before. A detection already reported may be
   reported once more after the upgrade with its higher score.
+- Known limit, sources: an OpenClaw agent store with more than 128 MiB of
+  decompressed entries, and a session file with more than 100,000 records per MiB,
+  still fail as a whole, and `scan_root_detailed` and `scan_root_controlled` scan
+  nothing when one directory below the root cannot be read. See
+  [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Known limit, detection: what is evaluated of one source stays limited, and a
   source can still be lost as a whole. A source that exceeds those limits is
   always reported, by an event, in the scan summary and by exit status 3 of `scan

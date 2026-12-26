@@ -25,9 +25,10 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This section classifies the surface on Git `main`, which v0.8.6 published. 0.8.6 makes
-the `telltale_core` crate root the supported API; the
-[0.8.6 migration guide](migrations/0.8.6.md) lists each removed or moved path.
+This section classifies the surface of 0.9.0. Since 0.8.6 the `telltale_core` crate
+root is the supported API; the [0.8.6 migration guide](migrations/0.8.6.md) lists each
+removed or moved path, and the [0.9.0 migration guide](migrations/0.9.0.md) what
+changed after it.
 For the surface published in v0.8.0 through v0.8.5, see the [0.8.0 migration guide](migrations/0.8.0.md)
 and the [changelog](../CHANGELOG.md). The last 0.7 stable, v0.7.5, has a smaller
 surface; see [What published 0.7.5 has](#what-published-075-has).
@@ -523,9 +524,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `SearchableResult`, and a rule condition that reads an omitted searchable
   text is not evaluated for that call (insufficient visibility).
 - `omissions()` counts what a scan matched but does not show, as
-  `OutputOmissions`: `evidence_matches`, `action_records`, `process_events` and
-  `shortened_action_records`, and with `unread_observations` what it did not
-  read for actions. See [busy sources](#busy-sources).
+  `OutputOmissions`: `evidence_matches`, `action_records`, `process_events`,
+  `shortened_action_records` and `unlinked_action_records`. `unread_observations`
+  counts what it did not read for actions, and `activity` tells that activity events
+  are missing. See [busy sources](#busy-sources).
 
 ### Source size
 
@@ -761,6 +763,20 @@ as a whole, with no findings or detections. Beside a source that the
 happens when what is left after the limits above exceeds the source's bounds by
 256 MiB, or, with tokenization on, when tokenizing the source alone uses up its
 work.
+
+Known limits of these:
+
+- An OpenClaw agent store (`openclaw.sqlite`) is read whole. One with more than
+  128 MiB of entries, counted after they are decompressed, fails, and all of its
+  sessions with it. [Large files](#large-files) covers session files, not stores.
+- A session file of up to 128 MiB fails with `BoundedSourceRead(LimitExceeded)` when it
+  holds more than 100,000 records for each MiB read, or more than 100,000 in its first
+  MiB. That takes records of about ten bytes. Blank lines are not records.
+- `scan_root_detailed` and `scan_root_controlled` fail with
+  `PipelineError::Discovery`, and scan nothing, when one directory they look
+  through below the root cannot be read. To scan what can be listed, pass the result of
+  `discover_sources_best_effort` to `scan_sources_detailed`, and report the listing
+  as [incomplete](#scan-methods).
 
 A source that is lost, or evaluated in part, is always reported. Treat it as
 unchecked rather than clean: see
@@ -1092,7 +1108,7 @@ IDs, or paths. `Display` is the code's text.
 | `ExceedsBounds` | more than 1024 text inputs in all, more than 256 rule packages, more than 3725 rules and chain modifiers (with the 371 bundled process-chain rules, a 4096-entry catalog), or more than 256 override entries applied to one rule |
 
 ```rust,no_run
-use telltale_core::{Pipeline, PipelineError, RuleContentError, RuleContentErrorCode};
+use telltale_core::{CompilationError, Pipeline, PipelineError, RuleContentErrorCode};
 
 # let override_yaml = String::new();
 match Pipeline::builder()
@@ -1100,21 +1116,22 @@ match Pipeline::builder()
     .build()
 {
     Ok(pipeline) => { /* compare semantic_provenance, then swap */ }
-    Err(PipelineError::Compilation(cause)) => match cause.downcast_ref::<RuleContentError>() {
-        // Prints "rule_content_unknown_rule_id in Some(\"override:fleet\")".
-        Some(error) if error.code() == RuleContentErrorCode::UnknownRuleId => {
-            eprintln!("{error} in {:?}", error.document())
-        }
-        _ => eprintln!("rule content rejected; keeping the active pipeline"),
-    },
+    // Prints "rule_content_unknown_rule_id in Some(\"override:fleet\")".
+    Err(PipelineError::Compilation(CompilationError::RuleContent(error)))
+        if error.code() == RuleContentErrorCode::UnknownRuleId =>
+    {
+        eprintln!("{error} in {:?}", error.document())
+    }
+    Err(PipelineError::Compilation(cause)) => {
+        eprintln!("{cause}; keeping the active pipeline")
+    }
     Err(other) => eprintln!("{other}"),
 }
 ```
 
-Other `Compilation` causes are untyped, and their text can name rule IDs and
-quote document values: rule packages that parse but conflict, such as two
-with one ID or namespace, and a rule that fails validation when the merged
-content compiles.
+Two rule packages with one ID or namespace fail with `DuplicateId`, without the name
+of an input. The other `Compilation` causes are
+[typed as well](#typed-pipeline-errors). No cause names a rule ID or quotes a document.
 
 Telltale does not fetch, sign, or schedule rule content. Obtaining and
 authenticating documents is the host's job.
@@ -2312,7 +2329,7 @@ Items behind optional features are classified in
 | `SessionRecord` | One record. |
 | `SessionRecordKind` | What a record is. |
 | `SessionRecordInjection` | How a user message is known to be the harness's own text. |
-| `SessionRecordText` | A record's text, withheld or redacted. |
+| `SessionRecordText` | How much of each record's text a page returns: cut to a size, or whole. |
 | `SessionRecordReadError` | A closed read failure. |
 | `SESSION_RECORD_CURSOR_CHANGED` | The code of a cursor whose record is no longer the one returned. |
 | `DEFAULT_SESSION_RECORD_MAX_BYTES` | Default per-record text bound. |

@@ -815,12 +815,16 @@ impl SourceScan {
         self.interruption
     }
 
-    /// What this scan matched but does not show, because the source would
-    /// retain more than its bounds. Every observation was evaluated, and rules,
-    /// scores and chains come from every match. Evidence alone leaves
-    /// completion `Complete`; omitted action records make it
-    /// `VisibilityLimited` ([`VisibilityLimit::ActionRecordsOmitted`]). Empty
-    /// for failed sources.
+    /// What this scan matched but does not show, because the source passed its
+    /// bounds, and how many observations it did not read for actions
+    /// ([`OutputOmissions::unread_observations`]). Rules, scores and chains come
+    /// from every match, also from those not shown. What the rules themselves did
+    /// not read is not here but in [`Self::quarantined`], with the code
+    /// `evaluation_capacity_exceeded`. Evidence alone leaves completion
+    /// `Complete`; omitted action records make it `VisibilityLimited`
+    /// ([`VisibilityLimit::ActionRecordsOmitted`]), and so do omitted process
+    /// events ([`VisibilityLimit::ProcessEventsOmitted`]). Empty for failed
+    /// sources.
     pub fn omissions(&self) -> OutputOmissions {
         self.omissions
     }

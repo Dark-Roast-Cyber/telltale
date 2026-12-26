@@ -71,11 +71,17 @@ watcher, busy-loop, sidecar lock, persistent cursor, database, or outbox access
 is involved.
 
 ```rust,no_run
-use telltale_core::{LocalEventFeed, LocalEventFeedConfig, PathProfile, StartupMode};
+use telltale_core::{
+    LocalEventFeed, LocalEventFeedConfig, PathDefaults, PathProfile, StartupMode,
+};
 
+// The host names the directories; the library reads no environment.
+let mut defaults = PathDefaults::default();
+defaults.home = Some("/home/user".into());
 let config = LocalEventFeedConfig::for_profile(
     PathProfile::User,
     None,
+    &defaults,
     StartupMode::Beginning,
 );
 let mut feed = LocalEventFeed::new(config)?;
