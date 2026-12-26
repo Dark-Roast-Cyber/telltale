@@ -104,7 +104,8 @@ fn url_call(id: &str, name: &str, arguments: serde_json::Value) -> CanonicalObse
     .session_id(CorrelationId::source_reported("synthetic-session").unwrap())
     .capability_context(
         CapabilityContext::new()
-            .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
+            .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported)
+            .with_override(CapabilityId::UserContext, CapabilityAvailability::Supported),
     )
     .fact_metadata("tool.name", FactMetadata::reported().unwrap())
     .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
@@ -530,6 +531,7 @@ mod action_links;
 mod azcopy_uploads;
 mod category_chains;
 mod command_surfaces;
+mod credential_file_reads;
 mod credentials;
 mod custom_rules;
 mod downloads;

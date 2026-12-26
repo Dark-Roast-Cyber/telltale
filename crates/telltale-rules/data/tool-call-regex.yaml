@@ -44,7 +44,7 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern '((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY)'
+        - tool.command|re|i: &pattern '((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY)'
         - tool.arguments|re|i: *pattern
         - tool.path|re|i: *pattern
         - tool.result|re|i: *pattern

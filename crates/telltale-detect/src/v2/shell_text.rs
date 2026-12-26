@@ -173,6 +173,9 @@ pub(super) struct ShellText {
     /// Offsets in both texts of the line breaks the reader put inside a line of
     /// the command, where it could no longer tell quote from text.
     pub(super) added_breaks: Vec<usize>,
+    /// Here-document bodies that stay in both texts although no shell on their line
+    /// says that it runs them, as ranges in order.
+    pub(super) unrun: Vec<Range<usize>>,
     /// Bodies written to a file.
     pub(super) authored: String,
     /// Bytes visited, for the caller's work budget.
@@ -207,9 +210,30 @@ impl ShellText {
             .extend(inner.pipes.into_iter().map(|pipe| pipe + base));
         self.added_breaks
             .extend(inner.added_breaks.into_iter().map(|at| at + base));
+        let unrun = inner.unrun.into_iter();
+        self.unrun
+            .extend(unrun.map(|body| body.start + base..body.end + base));
         self.authored.push_str(&inner.authored);
         self.work += inner.work;
     }
+
+    /// Whether the command at `start` stands in a body of [`Self::unrun`].
+    pub(super) fn unrun(&self, start: usize) -> bool {
+        within(&self.unrun, start)
+    }
+}
+
+/// Whether a word names a program that runs the text it is given as commands.
+fn runs_text(word: &str) -> bool {
+    let name = client_name(word);
+    name == "ssh" || SHELLS.contains(&name.as_str())
+}
+
+/// Whether one of `ranges`, which are in order, holds `at`.
+pub(super) fn within(ranges: &[Range<usize>], at: usize) -> bool {
+    let next = ranges.partition_point(|range| range.start <= at);
+    next.checked_sub(1)
+        .is_some_and(|last| at < ranges[last].end)
 }
 
 pub(super) fn read(text: &str) -> ShellText {
@@ -342,6 +366,8 @@ struct Stage {
     document: bool,
     /// A command on this line may run a here-document's text.
     may_run: bool,
+    /// A command on this line that may run it is a shell.
+    by_shell: bool,
     /// `time`, `-p` or `--` came first: a keyword to some shells, a program or
     /// its options to others, so the word after it may be an argument.
     timed: bool,
@@ -368,6 +394,7 @@ impl Stage {
             after_pipe: false,
             document: false,
             may_run: false,
+            by_shell: false,
             timed: false,
             exec: false,
             runs_words: false,
@@ -449,6 +476,15 @@ struct HereDocument {
     strip_tabs: bool,
     quoted: bool,
     depth: usize,
+}
+
+/// The place of a here-document's body.
+struct FoundBody {
+    end: usize,
+    /// Where the text goes on past its terminator.
+    after: usize,
+    /// Only bash ends the body here.
+    bash_only: bool,
 }
 
 impl HereDocument {
@@ -700,7 +736,7 @@ impl Reader<'_> {
             self.out.code.push('\n');
         }
         let rest = self.text.get(from..).unwrap_or_default();
-        self.read_both(unplaced(rest), rest);
+        self.read_both(unplaced(rest), rest, true);
         self.at = self.bytes.len();
         self.copied = self.bytes.len();
         self.stage = Stage::fresh(self.stage_start, 0);
@@ -854,6 +890,7 @@ impl Reader<'_> {
         let words = &self.words[self.stage.first_word..];
         if self.stage.document && (self.stage.opaque || !stage_reads_data(words)) {
             self.stage.may_run = true;
+            self.stage.by_shell |= words.iter().any(|word| runs_text(word));
         }
         self.end_frame_command(width);
         self.words.truncate(self.stage.first_word);
@@ -920,6 +957,7 @@ impl Reader<'_> {
         self.stage = Stage {
             document: self.stage.document,
             may_run: self.stage.may_run,
+            by_shell: self.stage.by_shell,
             after_pipe: true,
             ..Stage::fresh(self.stage.scope, self.stage.first_word)
         };
@@ -933,6 +971,7 @@ impl Reader<'_> {
         self.at += width;
         self.stage = Stage {
             may_run: self.stage.may_run,
+            by_shell: self.stage.by_shell,
             ..Stage::fresh(self.stage.scope, self.stage.first_word)
         };
     }
@@ -1446,10 +1485,19 @@ impl Reader<'_> {
             self.out.work += scope.len();
             let commands =
                 self.in_doubt() || self.stage.may_run || continues || self.enclosing_output_runs();
+            let mut bodies = Vec::new();
+            let mut after = Some(self.at);
             for document in &documents {
-                if !self.body(document, commands, writes) {
-                    break;
-                }
+                let Some(start) = after else { break };
+                let body = self.find_body(document, start);
+                after = body.as_ref().map(|body| body.after);
+                bodies.push((document, body));
+            }
+            // In doubt a pipe leads to a shell.
+            let shell = self.stage.by_shell
+                || (continues && after.is_none_or(|after| self.leads_to_shell(after)));
+            for (document, body) in bodies {
+                self.body(document, body, [commands, writes, shell]);
             }
         }
         self.stage = Stage::fresh(self.out_at(self.at), self.stage.first_word);
@@ -1458,6 +1506,38 @@ impl Reader<'_> {
             self.flush_deferred();
             self.stage.scope = self.out_at(self.at);
         }
+    }
+
+    /// Whether the command at `at`, which a pipe leads to, or one further down its
+    /// pipeline is a shell. Past what it looks at, one can follow.
+    fn leads_to_shell(&mut self, at: usize) -> bool {
+        const LINES: usize = 16;
+        const BYTES: usize = 4_096;
+        let limit = self.limit();
+        let mut end = limit.min(at + BYTES);
+        while !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut left = self.text.get(at..end).unwrap_or_default();
+        for _ in 0..LINES {
+            let (line, rest) = match left.split_once('\n') {
+                Some(parts) => parts,
+                None if end < limit => return true,
+                None => (left, ""),
+            };
+            self.out.work += line.len() + 1;
+            let mut words = line.split(|c: char| c.is_whitespace() || "|;&(){}'\"".contains(c));
+            if words.any(runs_text) {
+                return true;
+            }
+            let line = line.trim_end();
+            let ends = !line.is_empty() && !line.ends_with(['|', '\\']);
+            if ends || (rest.is_empty() && end == limit) {
+                return false;
+            }
+            left = rest;
+        }
+        true
     }
 
     /// Whether a frame around the current text hands what it prints to
@@ -1529,27 +1609,31 @@ impl Reader<'_> {
         !command_reads_data(words)
     }
 
-    /// Reads one body. False when it has no terminator.
-    fn body(&mut self, document: &HereDocument, commands: bool, writes: bool) -> bool {
+    /// Where the body of `document` that starts at `start` ends, if it has a terminator.
+    fn find_body(&mut self, document: &HereDocument, start: usize) -> Option<FoundBody> {
         let limit = self.limit();
-        let start = self.at;
         let in_substitution = matches!(
             self.frames.last().map(|frame| frame.kind),
             Some(Kind::Substitution { .. })
         );
         let mut line = start;
         let mut found = None;
-        let mut bash_only = false;
         while line < limit {
             let end = self.find(b'\n', line, limit).unwrap_or(limit);
             let text = &self.bytes[line..end];
+            let body = |after, bash_only| {
+                Some(FoundBody {
+                    end: line,
+                    after,
+                    bash_only,
+                })
+            };
             if document.ends(text) {
-                found = Some((line, (end + 1).min(limit)));
+                found = body((end + 1).min(limit), false);
                 break;
             }
             if in_substitution && let Some(length) = document.ends_substitution(text) {
-                found = Some((line, line + length));
-                bash_only = true;
+                found = body(line + length, true);
                 break;
             }
             if !document.quoted && document.continues_into(text) {
@@ -1558,9 +1642,25 @@ impl Reader<'_> {
             line = end + 1;
         }
         self.out.work += line.min(limit) - start;
-        let Some((end, after)) = found else {
+        found
+    }
+
+    /// Reads one body, or all that is left when it has no terminator.
+    fn body(
+        &mut self,
+        document: &HereDocument,
+        found: Option<FoundBody>,
+        [commands, writes, shell]: [bool; 3],
+    ) {
+        let start = self.at;
+        let Some(FoundBody {
+            end,
+            after,
+            bash_only,
+        }) = found
+        else {
             self.leave_unplaced(start);
-            return false;
+            return;
         };
         let text = self.text;
         let body = &text[start..end];
@@ -1584,7 +1684,7 @@ impl Reader<'_> {
             } else {
                 joined(body)
             };
-            self.read_both(lines, &expanded);
+            self.read_both(lines, &expanded, shell);
         } else {
             if writes {
                 self.out.authored.push_str(body);
@@ -1595,20 +1695,29 @@ impl Reader<'_> {
         }
         self.at = after;
         self.copied = after;
-        true
     }
 
     /// Text that may be read as lines or as a body's text: both readings count,
     /// and both see a lifted substitution's pipes, which are one each. A body inside a
     /// body would double at each level, so past a multiple of the text's length the
     /// lines stand alone, where every separator still splits and field rules read it.
-    fn read_both(&mut self, mut lines: ShellText, text: &str) {
+    fn read_both(&mut self, mut lines: ShellText, text: &str, runs: bool) {
+        let whole = |text: &ShellText| match runs {
+            true => Vec::new(),
+            false => std::iter::once(0..text.code.len()).collect(),
+        };
+        if !runs {
+            lines.unrun = whole(&lines);
+        }
         let read = self.out.code.len() + lines.code.len() + text.len();
         if read > READINGS * self.bytes.len() {
             self.nested(lines);
             return;
         }
-        let lifted = read_at(text, self.nesting + 1, Mode::Body, true);
+        let mut lifted = read_at(text, self.nesting + 1, Mode::Body, true);
+        if !runs {
+            lifted.unrun = whole(&lifted);
+        }
         if !lifted.pipes.is_empty() {
             lines.pipes.clear();
         }
