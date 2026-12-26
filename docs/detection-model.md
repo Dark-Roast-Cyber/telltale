@@ -103,6 +103,24 @@ Other ways to run a saved file may not link. In
 [Telltale Hooks](hooks/README.md#a-stopped-call-and-the-next-try) a run that was
 stopped does not count as the run, so the next try links again.
 
+### What counts as reading a credential file
+
+An action finding of the private key and env file rules needs a command that opens the
+file, whichever program that is: `cat`, `cp`, `tar`, `base64`, `Get-Content`, or inline
+code such as `python3 -c "open(…)"`. These are no read:
+
+- looking at the file from outside (`ls`, `stat`, `test -f`, `chmod`, `sha256sum`);
+- writing, making, removing or editing it in place (`> FILE`, `rm`, `ssh-keygen -t`,
+  `sed -i`), or being the target of a copy;
+- naming it: `echo`, `git add`, `--exclude FILE`, a search pattern;
+- handing a client the key or settings it works with (`ssh-add`, `scp -i`, `--key`,
+  `--env-file`). `ssh -i` still counts.
+
+A tool without a command, such as one of an MCP file server, reads the files its `path`
+or `paths` argument names, unless it carries content to write or its name says that it
+lists, moves or changes them. A session event matches the text of a whole command, so it
+also covers commands that only name such a file.
+
 ## Rule Categories
 
 - `secret_access`: `.env`, auth files, SSH keys, cloud credentials, package tokens.

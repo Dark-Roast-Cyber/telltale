@@ -205,6 +205,48 @@ pub(crate) fn tool_written_paths(tool: &ToolObservation, declared: bool) -> Vec<
     paths
 }
 
+/// The files a call with no command is given to read, by its file-keyed top-level
+/// arguments: a file-read tool, or one of no known kind, as those of a file
+/// server are. A call that writes them yields nothing, nor does one whose name
+/// says that it handles a file without reading it. Callers charge the argument
+/// bytes before resolution.
+pub(crate) fn tool_read_paths(tool: &ToolObservation, declared: bool) -> Vec<String> {
+    if !matches!(tool_kind(tool, declared), None | Some(ToolKind::FileRead))
+        || tool.name().is_some_and(names_no_read)
+    {
+        return Vec::new();
+    }
+    let Some(object) = argument_object(tool.arguments_or_operands()) else {
+        return Vec::new();
+    };
+    if object
+        .keys()
+        .any(|key| is_command_argument_key(key) || is_written_content_argument_key(key))
+    {
+        return Vec::new();
+    }
+    let mut paths = string_arguments(&object, is_file_argument_key);
+    if let Some(JsonValue::Array(items)) = object.get("paths") {
+        paths.extend(items.iter().filter_map(string).map(str::to_owned));
+    }
+    paths
+}
+
+/// Whether the words of a tool's name say that it lists, moves or changes the file
+/// it is given, and none that it reads it: `delete_file`, `get_file_info`.
+fn names_no_read(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let has = |words: &[&str]| {
+        name.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| words.contains(&word))
+    };
+    !has(&["read"])
+        && has(&[
+            "write", "create", "edit", "append", "delete", "remove", "move", "rename", "list",
+            "info", "stat", "exists", "search", "mkdir", "chmod",
+        ])
+}
+
 /// The top-level argument object, from an object or a JSON-encoded object string.
 fn argument_object(arguments: Option<&JsonValue>) -> Option<Cow<'_, BTreeMap<String, JsonValue>>> {
     match arguments {

@@ -797,6 +797,7 @@ pub(crate) struct ActionRules {
 }
 
 mod downloads;
+mod file_reads;
 mod links;
 mod run_forms;
 mod selection;
@@ -849,6 +850,7 @@ pub(crate) struct NativePredicates {
     encoded_host: Regex,
     to_base64: Regex,
     key_file: Regex,
+    opened_in_code: Regex,
     private_key_block: Regex,
     mcp_word: Regex,
     mcp_enumeration: Regex,
@@ -874,6 +876,7 @@ impl NativePredicates {
             encoded_host: compile(ENCODED_HOST)?,
             to_base64: compile(TO_BASE64)?,
             key_file: compile(KEY_FILE)?,
+            opened_in_code: compile(file_reads::OPENED_IN_CODE)?,
             private_key_block: compile(PRIVATE_KEY_BLOCK)?,
             mcp_word: compile(MCP_WORD)?,
             mcp_enumeration: compile(MCP_ENUMERATION)?,
@@ -1165,6 +1168,9 @@ struct ActionView {
     /// In a shell call, the parameters whose files a stage may read. One that a
     /// stage only writes, tests for or prints as text is not among them.
     read_operands: Option<BTreeSet<String>>,
+    /// The files the call opens by name, each by its own command or as an argument
+    /// of a call without one. See [`file_reads`].
+    opened_names: BTreeSet<String>,
     /// How much of `file_path` the arguments of the call name. The words of its
     /// command follow.
     given_paths: usize,
@@ -1318,6 +1324,15 @@ fn declaration_adds(
 ) -> bool {
     if tool_arguments::reads_paths(tool, true) != tool_arguments::reads_paths(tool, false)
         || tool_arguments::writes_by_kind(tool, true) != tool_arguments::writes_by_kind(tool, false)
+    {
+        return true;
+    }
+    // The kind also decides which paths are read, where a name says none.
+    if tool
+        .name()
+        .is_some_and(|_| tool_arguments::tool_kind(tool, false).is_none())
+        && tool_arguments::tool_read_paths(tool, true)
+            != tool_arguments::tool_read_paths(tool, false)
     {
         return true;
     }
@@ -1539,6 +1554,7 @@ fn read_view(
             let every_span = spans.union(&inner).copied().collect::<Vec<_>>();
             let last_start = every_span.last().map(|span| span.0);
             let mut operands = BTreeSet::new();
+            let mut opened_names = BTreeSet::new();
             let mut opened = BTreeSet::new();
             // A call's identity holds the plain split of what it recorded, as written.
             // The reader's own stages and a word's other reading only find more in it.
@@ -1562,11 +1578,15 @@ fn read_view(
                     budget.charge(2 * reading.len())?;
                     let tokens = tokenize(reading);
                     if reading.len() == stage.len() || out.commands.last() != Some(&tokens) {
+                        let kept = without_written(reading);
+                        let words = tokenize(&kept);
                         operands.extend(read_operands(
-                            reading,
+                            (&kept, &words),
+                            kept.len() != reading.len(),
                             last_pipe.is_some_and(|pipe| pipe >= end),
                             last_start.is_some_and(|next| next >= end),
                         ));
+                        opened_names.extend(file_reads::opened_operands(&words));
                         opened.extend(input_files(reading, &tokens));
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
                         launched.extend(launched_commands(&tokens, budget)?);
@@ -1615,6 +1635,7 @@ fn read_view(
                     }
                     for tokens in launched {
                         if !read.contains(&tokens) {
+                            opened_names.extend(file_reads::opened_operands(&tokens));
                             out.stage_spans.push(start..end);
                             out.commands.push(tokens.clone());
                             read.push(tokens);
@@ -1629,6 +1650,10 @@ fn read_view(
                 operands.extend(out.text("file_path").split_whitespace().map(str::to_owned));
                 out.read_operands = Some(operands);
             }
+            for path in tool_arguments::tool_read_paths(tool, declared) {
+                opened_names.extend(path.split_whitespace().map(str::to_owned));
+            }
+            out.opened_names = opened_names;
             out.reads_paths |= out.commands.iter().any(|tokens| reads_named_paths(tokens));
             out.put("command", command.clone());
             if shell.code != command {
@@ -1905,11 +1930,16 @@ fn program(tokens: &[String]) -> Option<&String> {
 /// What `echo` prints can still be the list of files another program reads, so
 /// it only counts as text when nothing can take it: no pipe follows it, through
 /// any group that ends in one, and no stage follows the file it writes.
-fn read_operands(stage: &str, pipe_follows: bool, stage_follows: bool) -> Vec<String> {
-    let kept = without_written(stage);
-    let tokens = tokenize(&kept);
-    let writes = kept.len() != stage.len();
-    let program = program(&tokens);
+///
+/// `kept` is the stage without its output redirections, as text and as words, and
+/// `writes` whether it has any.
+fn read_operands(
+    (kept, tokens): (&str, &[String]),
+    writes: bool,
+    pipe_follows: bool,
+    stage_follows: bool,
+) -> Vec<String> {
+    let program = program(tokens);
     let parameters = tokens.get(1..).unwrap_or_default();
     // Past the program, for what names its own parameters by position.
     let own = program
@@ -2265,13 +2295,17 @@ pub(super) struct SessionReading {
     pub(super) command: Option<CommandReading>,
     /// A field it does not read is skipped: neither a match nor unknown.
     pub(super) field: Option<FieldGuard>,
+    /// Where no field gives a `file_path`, it reads the files a call without a
+    /// command is given to read ([`tool_arguments::tool_read_paths`]).
+    pub(super) given_paths: bool,
 }
 
 /// The readings session events of a loaded rule also take, when it is a bundled
 /// rule as shipped that has them: the upload rule takes
 /// [`observation_requests_outbound_transfer`], the download rule
 /// [`observation_fetches_code`], and the registry credential and Git forge
-/// credential store rules [`reads_credential_file_field`]. A custom copy is
+/// credential store rules [`reads_credential_file_field`]. The other credential
+/// file rules read the paths a tool without a command is given. A custom copy is
 /// read by its own patterns alone.
 pub(super) fn session_reading(
     rule: &RuleV1CompatibilityRule,
@@ -2283,16 +2317,22 @@ pub(super) fn session_reading(
             command: Some(CommandReading::OutboundTransfer(
                 native.cloud_credential.clone(),
             )),
-            field: None,
+            ..SessionReading::default()
         },
         "network.download" => SessionReading {
             command: Some(CommandReading::FetchesCode),
-            field: None,
+            ..SessionReading::default()
         },
         "credential.package_registry_read" | "credential.git_forge_harvest" => SessionReading {
-            command: None,
             field: Some(reads_credential_file_field),
+            ..SessionReading::default()
         },
+        "secret.private_key.read" | "secret.env.read" | "credential.cloud_harvest" => {
+            SessionReading {
+                given_paths: true,
+                ..SessionReading::default()
+            }
+        }
         _ => return SessionReading::default(),
     };
     if bundled.applies(rule) == Some(true) {
@@ -2543,10 +2583,16 @@ fn native_fields<'a>(
         // The field joins every stage's parameters and the rule's anchors
         // describe one path, so the matcher reads the counted token alone.
         let text = view.text("file_path");
-        if view.reads_paths
-            && let Some(token) =
-                secret_file_token(text, view.read_operands.as_ref(), native, budget)?
-        {
+        let named = if view.reads_paths {
+            secret_file_token(text, view.read_operands.as_ref(), native, budget)?
+        } else {
+            None
+        };
+        let named = match named {
+            None => secret_file_token(text, Some(&view.opened_names), native, budget)?,
+            named => named,
+        };
+        if let Some(token) = named {
             selected.push(("file_path", &text[token.clone()], token.start, None));
         } else if let Some(opened) = text.get(view.opened_paths.clone())
             && let Some(token) = secret_file_token(opened, None, native, budget)?
@@ -2558,6 +2604,11 @@ fn native_fields<'a>(
                 offset + token.start,
                 None,
             ));
+        } else if let Some(path) = opened_in_code(view, native, budget, |path, budget| {
+            secret_file_token(path, None, native, budget).map(|token| token.is_some())
+        })? {
+            let command = view.text("command");
+            selected.push(("command", &command[path.clone()], path.start, None));
         }
         return Ok(selected);
     }
@@ -2591,12 +2642,25 @@ fn native_fields<'a>(
                     find(&native.key_file, text, budget)?.map(Some)
                 } else if field == "file_path" {
                     let opened = view.opened_paths.clone();
-                    find(
+                    let hit = find(
                         &native.key_file,
                         text.get(opened.clone()).unwrap_or_default(),
                         budget,
-                    )?
-                    .map(|hit| Some(opened.start + hit.start..opened.start + hit.end))
+                    )?;
+                    match hit {
+                        Some(hit) => Some(Some(opened.start + hit.start..opened.start + hit.end)),
+                        None => {
+                            named_token(text, Some(&view.opened_names), budget, |token, budget| {
+                                regex(&native.key_file, token, budget)
+                            })?
+                            .map(Some)
+                        }
+                    }
+                } else if field == "command" {
+                    opened_in_code(view, native, budget, |path, budget| {
+                        regex(&native.key_file, path, budget)
+                    })?
+                    .map(Some)
                 } else if field == "tool_result" {
                     find(&native.private_key_block, text, budget)?.map(Some)
                 } else {
@@ -2644,16 +2708,52 @@ fn secret_file_token(
     native: &NativePredicates,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
+    named_token(text, reads, budget, |token, budget| {
+        Ok(regex(&native.secret_file, token, budget)?
+            && !regex(&native.template_copy, token, budget)?)
+    })
+}
+
+/// The first token of `text` that `names` accepts, among `reads` if given.
+fn named_token(
+    text: &str,
+    reads: Option<&BTreeSet<String>>,
+    budget: &mut RetentionBudget,
+    names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+) -> Result<Option<Range<usize>>, ProcessingError> {
+    if reads.is_some_and(BTreeSet::is_empty) {
+        return Ok(None);
+    }
     budget.charge(text.len())?;
     for token in text.split_whitespace() {
         if reads.is_some_and(|reads| !reads.contains(token)) {
             continue;
         }
-        if regex(&native.secret_file, token, budget)?
-            && !regex(&native.template_copy, token, budget)?
-        {
+        if names(token, budget)? {
             let start = token.as_ptr() as usize - text.as_ptr() as usize;
             return Ok(Some(start..start + token.len()));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the command holds the first path that `names` accepts and that code of an
+/// interpreter in it opens to read.
+fn opened_in_code(
+    view: &ActionView,
+    native: &NativePredicates,
+    budget: &mut RetentionBudget,
+    names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+) -> Result<Option<Range<usize>>, ProcessingError> {
+    let mut commands = view.commands.iter();
+    if !commands.any(|tokens| file_reads::runs_script_code(tokens)) {
+        return Ok(None);
+    }
+    let command = view.text("command");
+    budget.charge(command.len())?;
+    for path in file_reads::opened_in_code(&native.opened_in_code, command) {
+        if names(&command[path.clone()], budget)? {
+            return Ok(Some(path));
         }
     }
     Ok(None)
@@ -4209,20 +4309,28 @@ fn plainer(tokens: &[String]) -> Vec<String> {
             }
             continue;
         }
-        let cluster = word.strip_prefix('-').filter(|_| curl && word.len() > 2);
-        let Some(cluster) = cluster.filter(|cluster| !cluster.starts_with('-')) else {
+        let options = curl_options(word).filter(|_| curl && word.len() > 2);
+        let Some((_, ends)) = options else {
             plain.push(word.clone());
             continue;
         };
-        // The first option that takes a value ends a cluster.
-        let at = cluster.find(|option| "oOAbcCdDeEFHKmPQrtTuUwxXyYz".contains(option));
-        plain.push(match at.map(|at| cluster[at..].split_at(1)) {
-            Some(("O", _)) => "-O".to_owned(),
-            Some(("o", file)) => format!("-o{file}"),
-            _ => "-s".to_owned(),
+        plain.push(match ends.strip_prefix('o') {
+            Some(file) => format!("-o{file}"),
+            None if ends.starts_with('O') => "-O".to_owned(),
+            None => "-s".to_owned(),
         });
     }
     plain
+}
+
+/// A word of short curl options, split before the first that takes a value or, as
+/// `-O`, names the file: a letter in a value is no option.
+fn curl_options(word: &str) -> Option<(&str, &str)> {
+    let cluster = word
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))?;
+    let at = cluster.find(|option| "oOAbcCdDeEFHKmPQrtTuUwxXyYz".contains(option));
+    Some(cluster.split_at(at.unwrap_or(cluster.len())))
 }
 
 /// The file each stage saves a download to, `-` for standard output. A name that
@@ -4252,9 +4360,8 @@ fn downloaded_artifacts(
                             "curl" => {
                                 token.starts_with("--output")
                                     || token.as_str() == "--remote-name"
-                                    || (token.starts_with('-')
-                                        && !token.starts_with("--")
-                                        && token[1..].contains(['o', 'O']))
+                                    || curl_options(token)
+                                        .is_some_and(|(_, ends)| ends.starts_with(['o', 'O']))
                             }
                             "wget" => {
                                 token.starts_with("--output-document")
@@ -4293,11 +4400,9 @@ fn downloaded_artifacts(
                             artifact = Some(path.into());
                             break;
                         }
-                        if token.starts_with('-')
-                            && !token.starts_with("--")
-                            && let Some(position) = token[1..].find('o')
+                        if let Some((_, ends)) = curl_options(token)
+                            && let Some(suffix) = ends.strip_prefix('o')
                         {
-                            let suffix = &token[position + 2..];
                             artifact = if suffix.is_empty() {
                                 next()
                             } else {
@@ -4627,9 +4732,9 @@ fn download_stdout(
                 || token.starts_with("--output")
                 || token == "--head"
                 || token == "--remote-name"
-                || (token.starts_with('-')
-                    && !token.starts_with("--")
-                    && token[1..].contains(['o', 'O', 'I']))
+                || curl_options(token).is_some_and(|(flags, ends)| {
+                    flags.contains('I') || ends.starts_with(['o', 'O'])
+                })
         }))
 }
 /// The plain ways to give an interpreter its code on standard input.

@@ -140,6 +140,9 @@ impl<'a> Names<'a> {
     ) -> Result<(), ProcessingError> {
         let (mut directory, mut until) = (None::<Rc<str>>, usize::MAX);
         let (mut depth, mut at, mut outer) = (0i64, 0, 0);
+        // Where a `cd` to a Windows path stands. Its other reading takes the
+        // backslashes for escapes.
+        let mut windows = None;
         for (tokens, span) in self.commands.iter().zip(spans) {
             for byte in command.as_bytes().get(at..span.start).unwrap_or_default() {
                 depth += i64::from(*byte == b'(') - i64::from(*byte == b')');
@@ -152,7 +155,11 @@ impl<'a> Names<'a> {
                 directory = None;
             }
             self.directories.push(directory.clone());
+            if windows == Some(span) {
+                continue;
+            }
             if let Some(operand) = changes_directory(tokens) {
+                windows = is_windows(operand).then_some(span);
                 let operand = self.fill(operand, budget)?;
                 let from = directory.filter(|_| !rooted(&operand));
                 let to = from.map_or_else(|| operand.clone(), |from| format!("{from}/{operand}"));
@@ -631,7 +638,7 @@ fn changes_directory(tokens: &[String]) -> Option<&str> {
     let word = program(tokens)?;
     let at = tokens.iter().position(|token| std::ptr::eq(token, word))?;
     let word = word.trim_start_matches('(');
-    if !matches!(word, "cd" | "pushd" | "popd") {
+    if !matches!(word, "cd" | "pushd" | "popd" | "Set-Location") {
         return None;
     }
     let mut operands = tokens[at + 1..]
@@ -659,14 +666,26 @@ fn plain(word: &str) -> bool {
 }
 
 fn rooted(path: &str) -> bool {
-    path.starts_with(['/', '~', '\\']) || path.as_bytes().get(1) == Some(&b':')
+    path.starts_with(['/', '~', '\\']) || is_windows(path)
 }
 
-/// `path` without empty and `.` steps, and with each `..` taken.
+/// `path` without empty and `.` steps, and with each `..` taken. One of Windows,
+/// which has a drive or backslashes, takes either separator and any letter case.
 fn normal(path: &str) -> String {
-    if path.contains('\\') || !path.contains('/') {
-        let bare = path.trim_start_matches("./").trim_start_matches(".\\");
-        return bare.to_owned();
+    if path.contains('\\') || is_windows(path) {
+        return without_steps(&path.replace('\\', "/").to_ascii_lowercase());
+    }
+    without_steps(path)
+}
+
+/// Whether a path starts with a drive.
+fn is_windows(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':')
+}
+
+fn without_steps(path: &str) -> String {
+    if !path.contains('/') {
+        return path.to_owned();
     }
     let mut steps = Vec::new();
     for step in path.split('/') {

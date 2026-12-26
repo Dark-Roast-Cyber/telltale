@@ -113,6 +113,21 @@
   **The native action profile is 21**, so every `semantic_identity` changes once
   (replay identities do not); rebaseline as after a rule change. See
   [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
+- Fixed, detection: reading a private key or an env file is now an action finding
+  whichever program opens the file, such as `cp`, `scp`, `tar`, `base64`,
+  `Get-Content` or `python3 -c`. Before, most programs gave only a session event, so
+  hooks and hosts that read actions missed them. Commands that only handle the file
+  (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a client its key are still no
+  read.
+  A file tool of an MCP server that is given such a file or a cloud credential file
+  as `path` or `paths` now gives a session event too; before, a key or an env file
+  read that way gave nothing at all.
+  Hooks in enforce mode now ask before such a read of a private key (score 55), or
+  deny it where the harness cannot ask, as they did for `cat`. See
+  [What counts as reading a credential file](docs/detection-model.md#what-counts-as-reading-a-credential-file).
+- Fixed, detection: a letter in the value of a curl option no longer hides that the
+  download is piped to an interpreter, and a file saved to a Windows path links to its
+  run after `cd` to its directory.
 - Fixed, hooks: a stopped call used up the first step of its chain, so the next try
   could get through. After a download, `bash /tmp/i.sh` was stopped, but the stopped
   call counted as the run of that download, so `/tmp/i.sh` was then allowed. The other

@@ -608,16 +608,16 @@ fn ordinary_session_ids_and_tool_names_are_unchanged() {
 }
 
 /// Tools Telltale routes by name, with a call a rule denies under the plain
-/// name: a name read, a name searched and a path-only write.
+/// name: two names searched for and a path-only write.
 fn name_routed() -> Vec<(&'static str, Value)> {
     vec![
         (
-            "Read",
-            json!({"file_path": "/home/synthetic/.ssh/id_ed25519"}),
+            "Glob",
+            json!({"pattern": "/home/synthetic/.ssh/id_ed25519"}),
         ),
         (
             "Grep",
-            json!({"pattern": "BEGIN", "path": "/home/synthetic/.ssh/id_ed25519"}),
+            json!({"pattern": "BEGIN", "glob": "/home/synthetic/.ssh/id_ed25519"}),
         ),
         (
             "Write",
@@ -636,7 +636,7 @@ fn name_call(name: &str, input: &Value) -> ToolCall {
 
 /// An encoded tool name loses name-based rule matches, so it is floored at
 /// `on_unevaluable` (the rule verdict still applies when stricter). Before,
-/// `Read\n`, `Read\t` and a 257-byte suffix went from deny to allow with no
+/// `Glob\n`, `Glob\t` and a 257-byte suffix went from deny to allow with no
 /// rule match.
 #[test]
 fn an_encoded_tool_name_is_floored_at_on_unevaluable() {
@@ -716,6 +716,31 @@ fn an_encoded_tool_name_is_floored_at_on_unevaluable() {
         "{} failures: {failures:#?}",
         failures.len()
     );
+}
+
+/// The path of a key file is a read under any name that does not say otherwise, so
+/// its rule stops the call also where an unevaluable one is let through.
+#[test]
+fn a_key_file_is_read_whatever_the_tool_is_called() {
+    let path = "/home/synthetic/.ssh/id_ed25519";
+    for (name, input) in [
+        ("Read", json!({"file_path": path})),
+        ("Read\n", json!({"file_path": path})),
+        (" Read", json!({"file_path": path})),
+        ("Grep\t", json!({"pattern": "BEGIN", "path": path})),
+        ("mcp__files__read_file", json!({"path": path})),
+    ] {
+        let mut h = Harness::with(|c| c.on_unevaluable = OnError::Allow);
+        let event = Event::ToolRequested(name_call(name, &input));
+        let response = h.runtime.handle(&ctx("PreToolUse"), event);
+        assert_eq!(verdict(&response), Some(Verdict::Deny), "{name:?}");
+        let record = h.records("decision").remove(0);
+        assert_eq!(
+            record["decision"]["rule_ids"],
+            json!(["secret.private_key.read"]),
+            "{name:?}"
+        );
+    }
 }
 
 /// The same through the real Codex adapter: a captured native `PreToolUse`
