@@ -170,6 +170,11 @@
   try now gets the same verdict, and so does another command of the same two programs
   after the user approved one. A command that ran without an error is not asked about
   again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
+- Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
+  different calls could be recorded with the same `coordinate` and finding IDs, and
+  two process-chain actions with the same `delivery_key`. A downstream consumer that
+  delivers once per key then dropped the second. Each journaled call now has an identity
+  of its own.
 - Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
   same OpenCode stores in `~/.local/share/opencode` as the default root. On
   macOS it skipped that directory without a warning; on every platform it

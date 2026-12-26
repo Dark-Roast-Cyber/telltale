@@ -680,6 +680,9 @@ fn common_builder(
         source_provenance =
             source_provenance.with_identity_source_sequence(session_id, record.source_sequence)?;
     }
+    if let Some(id) = &record.journal_id {
+        source_provenance = source_provenance.with_native_id(id)?;
+    }
     let mut builder = CanonicalObservationV2::builder(
         body,
         stage,

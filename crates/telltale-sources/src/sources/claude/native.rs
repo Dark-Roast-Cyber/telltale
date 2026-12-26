@@ -6,6 +6,7 @@ use crate::acquisition::{
     AcquisitionError, Containment, DirectRead, RecordReader, SessionMetadata, SourceAccess,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +55,8 @@ pub(crate) struct ClaudeNativeRecord {
     pub(crate) source_sequence: u64,
     /// Source-reported record `uuid`, used only to locate a quarantined record.
     pub(crate) native_id: Option<String>,
+    /// What a line of a hook journal is known by, see [`journal_line_id`].
+    pub(crate) journal_id: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) timestamp: Option<String>,
     pub(crate) discriminator: Option<String>,
@@ -81,6 +84,18 @@ pub(crate) fn extract_claude_native_records(
         source,
         ClaudeReader::new(source, SourceAccess::ByName, false),
     )
+}
+
+/// A line of a hook journal, whichever lines a hook reads it with: its place among
+/// them changes from one hook to the next. The `uuid` alone can come back, as the one
+/// of a prompt does once the session's state is lost.
+fn journal_line_id(session: &str, uuid: &str, timestamp: &str) -> String {
+    let mut digest = Sha256::new();
+    for part in [session, uuid, timestamp] {
+        digest.update((part.len() as u64).to_le_bytes());
+        digest.update(part.as_bytes());
+    }
+    format!("line-{}", hex::encode(digest.finalize()))
 }
 
 /// Reads one record from each value; no record depends on another.
@@ -249,16 +264,24 @@ impl RecordReader for ClaudeReader<'_> {
                 .iter()
                 .any(|block| matches!(block, ClaudeContentBlock::ToolUse { .. }))
         });
+        let timestamp = nested_string_field(value, "timestamp");
+        let native_id = value.get("uuid").and_then(Value::as_str);
         let native = ClaudeNativeRecord {
+            journal_id: self
+                .strict
+                .then_some((session_id.as_deref(), native_id, timestamp.as_deref()))
+                .and_then(|known| match known {
+                    (Some(session), Some(uuid), Some(time)) => {
+                        Some(journal_line_id(session, uuid, time))
+                    }
+                    _ => None,
+                }),
             attestation,
             contained: containment.code(),
             source_sequence,
-            native_id: value
-                .get("uuid")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
+            native_id: native_id.map(ToOwned::to_owned),
             session_id,
-            timestamp: nested_string_field(value, "timestamp"),
+            timestamp,
             discriminator: discriminator.map(ToOwned::to_owned),
             is_bookkeeping,
             role: nested_string_field(value, "role"),

@@ -262,3 +262,57 @@ fn no_hook_journal_is_read_with_long_text_of_unlisted_tools() {
         assert_eq!(held(client, client.hook_journal_source_id()), 0);
     }
 }
+
+/// A hook reads the end of its journal, so the place of a line changes. The line stays
+/// the same one, two lines never do, and one that repeats another costs no other line.
+#[test]
+#[cfg(feature = "hook-journal")]
+fn a_hook_journal_line_keeps_its_identity_wherever_it_is_read() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("window.jsonl");
+    let line = |uuid: &str, second: u32, text: &str| {
+        serde_json::json!({"type": "user", "sessionId": "synthetic-window", "uuid": uuid,
+            "timestamp": format!("2026-11-04T00:00:{second:02}.000Z"),
+            "message": {"role": "user", "content": text}})
+    };
+    let read = |lines: &[serde_json::Value]| {
+        let text = lines.iter().map(|line| format!("{line}\n"));
+        std::fs::write(&path, text.collect::<String>()).unwrap();
+        let client = ClientId::Codex;
+        let source = journal_source(client, client.hook_journal_source_id(), &path);
+        let batch = super::super::acquire_source(&source, options()).unwrap();
+        assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+        let ids = batch.observations.iter();
+        ids.map(|observation| observation.observation_id().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // The prompt numbers start again once the session's state is lost.
+    let lines = [
+        line("tth-prompt-0", 1, "one"),
+        line("tth-prompt-1", 2, "two"),
+        line("tth-prompt-0", 3, "three"),
+        line("tth-prompt-1", 4, "four"),
+    ];
+    let whole = read(&lines);
+    assert_eq!(
+        whole
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        4
+    );
+    assert_eq!(read(&lines[1..]), whole[1..]);
+    assert_eq!(read(&lines[3..]), whole[3..]);
+    assert_eq!(read(&[lines[0].clone(), lines[3].clone()])[1], whole[3]);
+
+    let twice = [lines[0].clone(), lines[1].clone(), lines[1].clone()];
+    let twice = read(&twice);
+    assert_eq!(twice[..2], whole[..2]);
+    assert_eq!(
+        twice
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
+}

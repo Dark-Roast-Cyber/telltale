@@ -177,6 +177,11 @@ impl NativeRecord for ClaudeNativeRecord {
     fn native_id(&self) -> String {
         self.native_id.clone().unwrap_or_default()
     }
+
+    /// Only a line of a hook journal has one. It loses nothing without it.
+    fn forget_id(&mut self) -> bool {
+        self.journal_id.take().is_some()
+    }
 }
 
 impl NativeRecord for CodexNativeRecord {
