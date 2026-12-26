@@ -1,0 +1,13 @@
+[package]
+name = "telltale-reader"
+description = "Reads Telltale's local Event 3 log and groups it into findings and sessions. No UI code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+telltale-core.workspace = true
+# The typed views of a record are not re-exported by telltale-core.
+telltale-schema.workspace = true
+time = { version = "0.3", default-features = false, features = ["std", "parsing"] }

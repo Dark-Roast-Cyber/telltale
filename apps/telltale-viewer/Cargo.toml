@@ -1,0 +1,39 @@
+# A workspace of its own: Rune comes from Git, and the root workspace, its lock and its published
+# crates must never resolve it.
+[workspace]
+resolver = "3"
+members = ["crates/reader"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Rune has no tagged release. Both lines must name the same commit.
+#
+# Rune's defaults also bring in video, audio, image decoders, spelling and its developer tools. A
+# viewer for hostile text needs none of them, so this names what it uses.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "accessibility",
+    "a11y-tree",
+    "cpu-boot",          # draws without a GPU
+    "dbus",              # Linux: follow the desktop's light or dark setting
+    "embedded-sans",
+    "layer-effects",
+    "macos-standard-menus",
+    "metal-backend",
+    "partial-damage",
+    "retained-paint",
+    "text-edit",
+    "virtual-list",
+    "x11",
+] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["table"] }
+telltale-core = { path = "../../crates/telltale", features = ["local-event-feed"] }
+telltale-schema = { path = "../../crates/telltale-schema" }
+
+[profile.release]
+lto = "thin"
+strip = true
