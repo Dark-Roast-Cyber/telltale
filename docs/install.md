@@ -1183,8 +1183,9 @@ repeated until the file or the rules change, as in a smaller file.
 A smaller session file or store that could not be read, for example because another
 program kept an OpenCode store locked for longer than the 5 seconds a scan waits, is
 also tried again without a change: after a minute, then after twice as long each time
-in a row, up to 32 minutes. Its error is reported once while it stays as it is. One
-whose content cannot be read is not tried again until it changes.
+in a row, up to 32 minutes. Scans for other changes in between do not put this off.
+Its error is reported once while it stays as it is. One whose content cannot be read
+is not tried again until it changes.
 
 Every other scan of watch follows the same wait. One that looks for new sessions,
 or that reads every session, leaves out a large file that is not due. It counts it

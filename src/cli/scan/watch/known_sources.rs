@@ -158,10 +158,30 @@ struct Known {
 struct Unreadable {
     /// As it was before; `None` if in doubt.
     stamp: Option<Stamp>,
-    /// How many times in a row, unchanged.
+    /// How many tries failed in a row, unchanged.
     failures: u32,
     /// When it is read again without a change; `None` once that is under way.
     due: Option<Instant>,
+}
+
+impl Unreadable {
+    /// After a failed read that ended at `now`. Every scan that looks for something
+    /// new reads the source too. Only a read that was due counts as a try: another
+    /// neither moves the next one nor makes the waits longer.
+    fn after(earlier: Option<Self>, stamp: Option<Stamp>, now: Instant) -> Self {
+        let (same, due) = match earlier {
+            Some(earlier) if earlier.stamp == stamp => (earlier.failures, earlier.due),
+            // It changed, so the waits begin anew, but no later than was planned.
+            Some(earlier) => (0, earlier.due.map(|due| due.min(now + MIN_RETRY_WAIT))),
+            None => (0, None),
+        };
+        let failures = if due.is_some() { same.max(1) } else { same + 1 };
+        Self {
+            stamp,
+            failures,
+            due: due.or_else(|| Some(now + retry_wait(MIN_RETRY_WAIT, failures))),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -207,19 +227,11 @@ impl KnownSources {
         }
         for (path, (errors, again, unreadable)) in files {
             let stamp = before.get(&path).cloned().flatten();
-            let unreadable = unreadable.then(|| {
-                let earlier = self
-                    .0
-                    .get(&path)
-                    .and_then(|known| known.unreadable.as_ref());
-                let earlier = earlier.filter(|earlier| earlier.stamp == stamp);
-                let failures = earlier.map_or(0, |earlier| earlier.failures) + 1;
-                Unreadable {
-                    stamp: stamp.clone(),
-                    failures,
-                    due: Some(now + retry_wait(MIN_RETRY_WAIT, failures)),
-                }
-            });
+            let earlier = self
+                .0
+                .get_mut(&path)
+                .and_then(|known| known.unreadable.take());
+            let unreadable = unreadable.then(|| Unreadable::after(earlier, stamp.clone(), now));
             let known = Known {
                 stamp: stamp.filter(|_| !again),
                 errors: Some(errors),
