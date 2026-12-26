@@ -18,8 +18,8 @@ const DEFAULT_MAX_GENERATIONS: usize = 256;
 const DEFAULT_MAX_RECONCILIATIONS: usize = 16;
 const DEFAULT_MAX_DEDUP_ENTRIES: usize = 256;
 const DEFAULT_MAX_NOTICES: usize = 64;
-/// Journal bytes read at a time.
-const READ_CHUNK_BYTES: u64 = 64 * 1024;
+/// Bytes read from a journal at once. Each read also checks the file twice.
+const READ_BLOCK_BYTES: usize = 64 * 1024;
 
 /// Startup position for a feed.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -263,8 +263,7 @@ pub struct FeedBatch {
     pub records: Vec<Event3Record>,
     /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
-    /// Journal payload bytes consumed in this poll; not a cursor. Bytes read
-    /// ahead when the event limit ends a poll are read again and not counted.
+    /// Journal payload bytes physically read in this poll; not a cursor.
     pub bytes_read: usize,
     /// Whether every currently discoverable eligible record was drained.
     pub caught_up: bool,
@@ -1409,6 +1408,16 @@ struct GenerationOptions<'a> {
     minimum_offset: Option<u64>,
 }
 
+impl GenerationOptions<'_> {
+    fn can_read(&self, context: &mut PollContext) -> bool {
+        if self.scanning_recent {
+            context.can_read_bytes()
+        } else {
+            context.can_read()
+        }
+    }
+}
+
 fn process_generation(
     cursor: &mut Cursor,
     context: &mut PollContext,
@@ -1569,47 +1578,43 @@ fn process_generation(
         }
     }
     let snapshot_length = stop_offset.map_or(length, |stop| length.min(stop));
-    // Bytes from `cursor.offset` on. What a budget leaves over is read again.
-    let mut chunk = Vec::new().into_iter();
-    while cursor.offset < snapshot_length
-        && if options.scanning_recent {
-            context.can_read_bytes()
-        } else {
-            context.can_read()
-        }
-    {
-        if chunk.as_slice().is_empty() {
-            let budget = context.max_bytes.saturating_sub(context.bytes_read) as u64;
-            let wanted = (snapshot_length - cursor.offset)
-                .min(READ_CHUNK_BYTES)
-                .min(budget);
-            chunk = match file.read_at(cursor.offset, wanted as usize) {
-                Ok(bytes) => bytes.into_iter(),
-                Err(_) => {
-                    cursor.unresolved = true;
-                    context.notices.add(FeedNoticeCode::ReadRace);
-                    if !context.reconcile() {
-                        return;
-                    }
-                    break;
+    'blocks: while cursor.offset < snapshot_length && options.can_read(context) {
+        let wanted = usize::try_from(snapshot_length - cursor.offset)
+            .unwrap_or(READ_BLOCK_BYTES)
+            .min(READ_BLOCK_BYTES)
+            .min(context.max_bytes - context.bytes_read);
+        let block = match file.read_at(cursor.offset, wanted) {
+            Ok(block) if block.is_empty() => break,
+            Ok(block) => block,
+            Err(_) => {
+                cursor.unresolved = true;
+                context.notices.add(FeedNoticeCode::ReadRace);
+                if !context.reconcile() {
+                    return;
                 }
-            };
+                break;
+            }
+        };
+        for byte in block {
+            // The poll can reach its record limit inside a block. It reads the rest again next time.
+            if !options.can_read(context) {
+                break 'blocks;
+            }
+            context.bytes_read = context.bytes_read.saturating_add(1);
+            let recent_for_byte = options
+                .recent
+                .as_mut()
+                .map(|(records, max_events)| (&mut **records, *max_events));
+            process_byte(
+                cursor,
+                byte,
+                context,
+                dedup,
+                dedup_order,
+                max_dedup_entries,
+                recent_for_byte,
+            );
         }
-        let Some(byte) = chunk.next() else { break };
-        context.bytes_read = context.bytes_read.saturating_add(1);
-        let recent_for_byte = options
-            .recent
-            .as_mut()
-            .map(|(records, max_events)| (&mut **records, *max_events));
-        process_byte(
-            cursor,
-            byte,
-            context,
-            dedup,
-            dedup_order,
-            max_dedup_entries,
-            recent_for_byte,
-        );
     }
     if cursor.offset < snapshot_length {
         context.budget_exhausted = true;

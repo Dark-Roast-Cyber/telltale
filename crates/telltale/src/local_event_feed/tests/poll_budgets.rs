@@ -167,3 +167,38 @@ fn beginning_event_limit_drains_remaining_records() {
 
     assert_eq!(drain(&mut feed, 16), event_ids);
 }
+
+#[test]
+fn records_split_across_read_blocks_arrive_once_and_in_order() {
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    let ids = (0..400)
+        .map(|index| format!("telltale-66666666-6666-4666-8666-{index:012}"))
+        .collect::<Vec<_>>();
+    let journal = ids.iter().flat_map(|id| line(id)).collect::<Vec<_>>();
+    assert!(journal.len() > 2 * super::super::READ_BLOCK_BYTES);
+    fs::write(&path, &journal).expect("journal");
+    let limits = FeedLimits {
+        max_events_per_poll: 7,
+        ..FeedLimits::default()
+    };
+    let mut feed = LocalEventFeed::new(
+        LocalEventFeedConfig::new(&path, StartupMode::Beginning).with_limits(limits),
+    )
+    .expect("config");
+
+    let mut emitted = Vec::new();
+    let mut bytes_read = 0;
+    for _ in 0..ids.len() {
+        let batch = feed.poll().expect("poll");
+        assert!(batch.records.len() <= 7);
+        emitted.extend(event_ids(&batch));
+        bytes_read += batch.bytes_read;
+        if batch.caught_up {
+            break;
+        }
+    }
+
+    assert_eq!(emitted, ids);
+    assert_eq!(bytes_read, journal.len());
+}

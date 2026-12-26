@@ -133,27 +133,3 @@ fn end_non_active_last_byte_peeks_are_bounded_and_counted() {
     assert!(has_notice(&batch, FeedNoticeCode::NonActivePartialFrame));
     assert!(!batch.caught_up);
 }
-
-#[test]
-fn records_across_read_chunks_arrive_once_and_in_order_under_an_event_budget() {
-    let directory = tempdir().expect("tempdir");
-    let path = directory.path().join("events.jsonl");
-    let ids: Vec<String> = (0..600)
-        .map(|index| format!("telltale-00000000-0000-4000-8000-{index:012x}"))
-        .collect();
-    let contents: Vec<u8> = ids.iter().flat_map(|id| line(id)).collect();
-    assert!(contents.len() as u64 > 3 * super::super::READ_CHUNK_BYTES);
-    fs::write(&path, &contents).expect("journal");
-    let limits = FeedLimits {
-        max_events_per_poll: 7,
-        max_bytes_per_poll: contents.len(),
-        max_dedup_entries: 1,
-        ..FeedLimits::default()
-    };
-    let mut feed = LocalEventFeed::new(
-        LocalEventFeedConfig::new(&path, StartupMode::Beginning).with_limits(limits),
-    )
-    .expect("config");
-
-    assert_eq!(drain(&mut feed, 100), ids);
-}
