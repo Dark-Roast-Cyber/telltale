@@ -261,3 +261,41 @@ fn a_source_that_could_not_be_read_is_tried_again_ever_later() {
     assert!(queued(&mut known, now + MINUTE).is_empty());
     assert_eq!(known.next_due(), None);
 }
+
+/// While a store is locked, every scan for something else reads it too. That is no
+/// try of its own: it neither moves the next one nor makes the wait after it longer.
+/// One that fails for good is still tried ever less often on a busy host.
+#[test]
+fn other_scans_do_not_put_off_a_source_that_could_not_be_read() {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().canonicalize().unwrap().join("store.db");
+    std::fs::write(&store, "one").unwrap();
+    let mut known = KnownSources::default();
+    let fail = |known: &mut KnownSources, now| {
+        let failed = ReadSource {
+            unreadable: true,
+            ..read(&store, 1, true)
+        };
+        known.note(vec![failed], &taken(&[&store]), now);
+    };
+    let mut now = Instant::now();
+    for minutes in [1, 2, 4, 8, 16, 32, 32] {
+        let due = now + minutes * MINUTE;
+        // The first is the change, and later the try that was due.
+        for scan in 0..6 {
+            fail(&mut known, now + scan * Duration::from_secs(9));
+            assert_eq!(known.next_due(), Some(due), "{minutes} {scan}");
+        }
+        let mut pending = PendingWatchChanges::default();
+        known.take_due(&mut pending, due);
+        assert_eq!(pending.paths, BTreeSet::from([store.clone()]));
+        now = due;
+    }
+    // A change begins anew, but one after the other cannot put off the try.
+    for scan in 0..6 {
+        std::fs::write(&store, "more".repeat(scan + 1)).unwrap();
+        fail(&mut known, now + scan as u32 * Duration::from_secs(9));
+        assert_eq!(known.next_due(), Some(now + MINUTE), "{scan}");
+    }
+}
