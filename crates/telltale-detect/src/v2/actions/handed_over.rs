@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::file_reads::{copies_here, opened_operands, prints};
+use super::file_reads::{copies_here, opened_operands, prints, words};
 use super::run_forms::{code, redirections};
 use super::{
     ActionView, ProcessingError, RetentionBudget, input_files, interpreter_place,
@@ -72,7 +72,7 @@ fn script_view(script: &str, budget: &mut RetentionBudget) -> Result<ActionView,
         let stage = &shell.command[start..end];
         budget.charge(4 * stage.len())?;
         let tokens = tokenize(stage);
-        let read = tokenize(&without_written(stage));
+        let read = words(&without_written(stage));
         view.opened.names.extend(input_files(stage, &tokens));
         view.open(&read);
         for tokens in launched_commands(&tokens, budget)?.1 {

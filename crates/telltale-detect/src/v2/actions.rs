@@ -1618,7 +1618,8 @@ fn read_view(
                             last_start.is_some_and(|next| next >= end),
                         ));
                         if out.credentials && !out.unrun(start) {
-                            out.open(&words);
+                            budget.charge(kept.len())?;
+                            out.open(&file_reads::words(&kept));
                         }
                         opened.extend(input_files(reading, &tokens));
                         let script = joined_script(&tokens).map(<[String]>::to_vec);
@@ -1658,22 +1659,22 @@ fn read_view(
                 // stage, once each: a stage inside this one may already be the
                 // shell reader's reading of the same script.
                 if !launched.is_empty() {
-                    let mut read = out.commands[from..].to_vec();
+                    let read = out.commands[from..].iter().cloned();
+                    let mut read = read.collect::<BTreeSet<_>>();
                     for &(inner_start, inner_end) in every_span
                         .iter()
                         .filter(|&&span| start <= span.0 && span.1 <= end && span != (start, end))
                     {
                         budget.charge(2 * (inner_end - inner_start))?;
-                        read.push(tokenize(&command[inner_start..inner_end]));
+                        read.insert(tokenize(&command[inner_start..inner_end]));
                     }
                     for tokens in launched {
-                        if !read.contains(&tokens) {
+                        if read.insert(tokens.clone()) {
                             if out.credentials && !out.unrun(start) {
                                 out.open(&tokens);
                             }
                             out.stage_spans.push(start..end);
-                            out.commands.push(tokens.clone());
-                            read.push(tokens);
+                            out.commands.push(tokens);
                         }
                     }
                 }
@@ -1910,9 +1911,15 @@ fn launched_commands<'a>(
         .map(|span| (span.start, span.end))
         .collect::<BTreeSet<_>>();
     let mut commands = Vec::new();
+    let mut read = BTreeSet::new();
     for (start, end) in spans {
-        budget.charge(2 * (end - start))?;
-        commands.push(tokenize(&shell.command[start..end]));
+        let text = &shell.command[start..end];
+        budget.charge(text.len())?;
+        // One that stands there twice is read once.
+        if read.insert(text) {
+            budget.charge(text.len())?;
+            commands.push(tokenize(text));
+        }
     }
     Ok((kept, commands))
 }

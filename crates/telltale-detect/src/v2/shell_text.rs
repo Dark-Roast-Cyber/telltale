@@ -223,6 +223,12 @@ impl ShellText {
     }
 }
 
+/// Whether a word names a program that runs the text it is given as commands.
+fn runs_text(word: &str) -> bool {
+    let name = client_name(word);
+    name == "ssh" || SHELLS.contains(&name.as_str())
+}
+
 /// Whether one of `ranges`, which are in order, holds `at`.
 pub(super) fn within(ranges: &[Range<usize>], at: usize) -> bool {
     let next = ranges.partition_point(|range| range.start <= at);
@@ -875,10 +881,7 @@ impl Reader<'_> {
         let words = &self.words[self.stage.first_word..];
         if self.stage.document && (self.stage.opaque || !stage_reads_data(words)) {
             self.stage.may_run = true;
-            self.stage.by_shell |= words.iter().any(|word| {
-                let name = client_name(word);
-                name == "ssh" || SHELLS.contains(&name.as_str())
-            });
+            self.stage.by_shell |= words.iter().any(|word| runs_text(word));
         }
         self.end_frame_command(width);
         self.words.truncate(self.stage.first_word);
@@ -1473,8 +1476,7 @@ impl Reader<'_> {
             self.out.work += scope.len();
             let commands =
                 self.in_doubt() || self.stage.may_run || continues || self.enclosing_output_runs();
-            // A pipe at the end of the line can lead to one.
-            let shell = self.stage.by_shell || continues;
+            let shell = self.stage.by_shell || (continues && self.leads_to_shell(&documents));
             for document in &documents {
                 if !self.body(document, commands, writes, shell) {
                     break;
@@ -1487,6 +1489,43 @@ impl Reader<'_> {
             self.flush_deferred();
             self.stage.scope = self.out_at(self.at);
         }
+    }
+
+    /// Whether a pipe at the end of the line that starts `documents` leads, past their
+    /// bodies, to a shell. In doubt it does.
+    fn leads_to_shell(&mut self, documents: &[HereDocument]) -> bool {
+        let limit = self.limit();
+        let mut at = self.at;
+        for document in documents {
+            loop {
+                if at >= limit {
+                    return true;
+                }
+                let end = self.find(b'\n', at, limit).unwrap_or(limit);
+                let line = &self.bytes[at..end];
+                at = end + 1;
+                if document.ends(line) {
+                    break;
+                }
+                if document.ends_substitution(line).is_some() {
+                    return true;
+                }
+            }
+        }
+        let text = self.text;
+        let rest = text.get(at.min(limit)..limit).unwrap_or_default();
+        for line in rest.lines() {
+            self.out.work += line.len() + 1;
+            let mut words = line.split(|c: char| c.is_whitespace() || "|;&(){}'\"".contains(c));
+            if words.any(runs_text) {
+                return true;
+            }
+            let line = line.trim_end();
+            if !line.is_empty() && !line.ends_with(['|', '\\']) {
+                break;
+            }
+        }
+        false
     }
 
     /// Whether a frame around the current text hands what it prints to
@@ -1634,7 +1673,7 @@ impl Reader<'_> {
     fn read_both(&mut self, mut lines: ShellText, text: &str, runs: bool) {
         let whole = |text: &ShellText| match runs {
             true => Vec::new(),
-            false => std::iter::once(0..text.code.len() + 1).collect(),
+            false => std::iter::once(0..text.code.len()).collect(),
         };
         if !runs {
             lines.unrun = whole(&lines);

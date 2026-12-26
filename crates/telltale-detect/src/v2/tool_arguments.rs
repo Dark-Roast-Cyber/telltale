@@ -257,9 +257,14 @@ fn names_a_read(name: &str) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| listed.contains(&word))
     };
-    has(&[
-        "read", "get", "cat", "open", "view", "load", "fetch", "download", "copy", "grep",
-    ]) && !has(&["info", "stat", "status", "metadata", "list"])
+    let files = [
+        "file", "files", "content", "contents", "text", "document", "blob", "raw",
+    ];
+    let reads = [
+        "read", "cat", "open", "view", "load", "fetch", "download", "copy", "grep",
+    ];
+    (has(&reads) || (has(&["get"]) && has(&files)))
+        && !has(&["info", "stat", "status", "metadata", "list"])
 }
 
 /// Whether a command can name a file of the private key or env file rule at all.

@@ -11,7 +11,7 @@ use std::ops::Range;
 use regex::Regex;
 
 use super::run_forms::{redirections, runs_code};
-use super::{joined_script, program, program_words, without_pattern};
+use super::{joined_script, program, program_words, tokenize};
 use crate::v2::http::client_name;
 use crate::v2::shell_text::SHELLS;
 use telltale_rules::command_effect;
@@ -65,6 +65,15 @@ const COPIERS: [&str; 12] = [
 /// Clients that copy files with their verb `cp`.
 const CP_CLIENTS: [&str; 6] = ["docker", "podman", "kubectl", "aws", "gsutil", "gcloud"];
 
+/// The words of a stage, of which an empty one (`grep '' FILE`) stands as its quotes.
+pub(super) fn words(stage: &str) -> Vec<String> {
+    tokenize(
+        &stage
+            .replace(" '' ", " \"''\" ")
+            .replace(" \"\" ", " '\"\"' "),
+    )
+}
+
 /// The program a stage starts, past what launches it, and what it is given.
 fn launched(tokens: &[String]) -> Option<(String, &[String])> {
     let tokens = joined_script(tokens).unwrap_or(tokens);
@@ -79,21 +88,28 @@ pub(super) fn copies_here(tokens: &[String]) -> bool {
         return false;
     };
     // `/dev/stdout`, a share of another host, `host:path`.
-    let leaves = |word: &String| {
-        word.contains("/dev/")
+    let leaves = |(at, word): (usize, &String)| {
+        let value = word.split_once('=').map_or(&**word, |(_, value)| value);
+        let owner = |option: &String| {
+            matches!(
+                &**option,
+                "--chown" | "--chmod" | "--usermap" | "--groupmap"
+            )
+        };
+        let host = |(host, _): (&str, &str)| !host.starts_with('-') && !host.contains('/');
+        value.starts_with("/dev/")
             || word.starts_with("\\\\")
             || word.eq_ignore_ascii_case("-tosession")
-            || (name == "rsync" && !word.starts_with('-'))
-                && word
-                    .split_once(':')
-                    .is_some_and(|(host, _)| !host.contains('/'))
+            || name == "rsync"
+                && word.split_once(':').is_some_and(host)
+                && !(at > 0 && owner(&words[at - 1]))
     };
     let copies = match &*name {
         "dd" => words.iter().any(|word| word.starts_with("of=")),
         "scp" | "sftp" | "rclone" => false,
         name => COPIERS.contains(&name) || matches!(name, "copy-item" | "move-item" | "robocopy"),
     };
-    copies && !words.iter().any(leaves)
+    copies && !words.iter().enumerate().any(leaves)
 }
 
 /// The parameters of a stage whose files its program opens.
@@ -104,19 +120,23 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
     let (mut words, _) = redirections(given);
     // The end of a PowerShell block is no parameter.
     words.retain(|word| *word != "}");
-    if matches!(name.as_str(), "grep" | "egrep" | "fgrep" | "rg") {
-        // The value of an option can read as a file here, but a bare key name is a
-        // word it searches for.
-        let mut opened = without_pattern(given);
-        opened.retain(|word| {
-            !word.starts_with("--exclude")
-                && !(word.starts_with("id_") && !word.contains(['/', '\\', '=']))
-        });
-        return opened;
+    if matches!(&*name, "grep" | "egrep" | "fgrep" | "rg") {
+        return searched(&name, words);
     }
     let verb = words.iter().position(|word| *word == "cp");
     if let Some(verb) = verb.filter(|_| CP_CLIENTS.contains(&name.as_str())) {
         words.drain(..=verb);
+        // These take one source and then the target. Options may follow.
+        let one = matches!(&*name, "docker" | "podman" | "kubectl" | "aws");
+        if one
+            && words
+                .iter()
+                .take_while(|word| !word.starts_with('-'))
+                .count()
+                >= 2
+        {
+            words.truncate(2);
+        }
     } else if !COPIERS.contains(&&*name) && !matches!(&*name, "copy-item" | "move-item") {
         let long = matches!(&*name, "get-content" | "compress-archive" | "ssh-keygen");
         if !(long || READERS.contains(&&*name)) || !prints(&name, &words) {
@@ -126,44 +146,137 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
     }
     // The last parameter is where it writes, unless an option says it.
     let target = |word: &&String| {
-        let option = word.starts_with("--target") || word.starts_with("-t");
-        option || word.to_ascii_lowercase().starts_with("-dest")
+        let short = matches!(&*name, "cp" | "mv" | "install") && !word.starts_with("--");
+        let options = word.strip_prefix('-').filter(|_| short).unwrap_or_default();
+        options.chars().find(|c| "tSmog".contains(*c)) == Some('t')
+            || word.starts_with("--target")
+            || word.to_ascii_lowercase().starts_with("-dest")
     };
-    if !words.iter().any(target) || matches!(&*name, "rsync" | "scp") {
-        let last = words.iter().rposition(|word| !word.starts_with('-'));
-        last.map(|last| words.remove(last));
+    let named = words.iter().any(target);
+    let mut opened = without_outputs(&name, words);
+    if !named {
+        let last = opened.iter().rposition(|word| !word.starts_with('-'));
+        last.map(|last| opened.remove(last));
     }
-    without_outputs(&name, words)
+    opened
+}
+
+/// The files a search reads: those it is given after its pattern, and those whose name
+/// limits it.
+fn searched(name: &str, words: Vec<&String>) -> Vec<String> {
+    let valued = match name {
+        "rg" => "ABCEMTdefgjmrt",
+        _ => "ABCDdefm",
+    };
+    let mut opened = Vec::new();
+    let mut given = Vec::new();
+    let mut pattern = false;
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            given.extend(words.by_ref().cloned());
+        } else if let Some(option) = word.strip_prefix("--") {
+            let (option, value) = match option.split_once('=') {
+                Some((option, _)) => (option, Some(word)),
+                None => (option, None),
+            };
+            pattern |= matches!(option, "regexp" | "file");
+            match option {
+                "include" | "glob" | "iglob" => {
+                    opened.extend(value.or_else(|| words.next()).cloned())
+                }
+                "regexp" | "file" | "exclude" | "exclude-dir" | "exclude-from" | "type"
+                | "type-not" | "max-count" | "context" | "after-context" | "before-context"
+                    if value.is_none() =>
+                {
+                    words.next();
+                }
+                _ => {}
+            }
+        } else if let Some(option) = word.strip_prefix('-').filter(|option| !option.is_empty()) {
+            let Some(at) = option.find(|c| valued.contains(c)) else {
+                continue;
+            };
+            let value = match &option[at + 1..] {
+                "" => words.next().cloned(),
+                value => Some(value.to_owned()),
+            };
+            match &option[at..=at] {
+                "g" => opened.extend(value),
+                "e" | "f" => pattern = true,
+                _ => {}
+            }
+        } else {
+            given.push(word.clone());
+        }
+    }
+    // `!NAME` leaves files out.
+    opened.retain(|word| !word.contains('!'));
+    opened.extend(given.into_iter().skip(usize::from(!pattern)));
+    opened
 }
 
 /// Whether the options of a reader leave its files as they are and show what they
 /// hold: `sed -i` edits them, `tar x` and `ssh-keygen -t` make them.
 pub(super) fn prints(name: &str, words: &[&String]) -> bool {
-    // The letters of each word of short options, which `tar` takes without a dash.
-    let mut clusters = words.iter().enumerate().filter_map(|(at, word)| {
-        let bare = at == 0 && !word.starts_with('-') && name.ends_with("tar");
-        let letters = word.strip_prefix('-').or(bare.then_some(word.as_str()))?;
-        let end = letters.find(|c: char| !c.is_ascii_alphabetic());
-        Some(&letters[..end.unwrap_or(letters.len())])
-    });
+    let has = |listed: &[&str]| words.iter().any(|word| listed.contains(&&***word));
+    // The letters of each word of short options in front of the first one in `end`,
+    // which takes a value.
+    let flags = |end: &'static [char]| {
+        let short = words.iter().filter_map(|word| word.strip_prefix('-'));
+        let short = short.filter(|flags| !flags.starts_with('-'));
+        short.map(move |flags| flags.split(end).next().unwrap_or_default())
+    };
     match name {
+        // Its first word is one of options without a dash too.
         "tar" | "bsdtar" | "gtar" => {
-            words.iter().any(|word| *word == "--create")
-                || clusters.any(|flags| flags.contains(['c', 'r', 'u']) && !flags.contains('x'))
+            let bare = words.first().filter(|word| !word.starts_with('-'));
+            has(&["--create", "--append", "--update"])
+                || bare
+                    .map(|word| &***word)
+                    .into_iter()
+                    .chain(flags(&['f']))
+                    .any(|flags| flags.contains(['c', 'r', 'u']) && !flags.contains('x'))
         }
-        "7z" | "7za" => words.first().is_some_and(|verb| *verb == "a"),
-        "ssh-keygen" => clusters.any(|flags| flags.starts_with(['y', 'e'])),
+        "zip" => !has(&["-d", "--delete"]),
+        "7z" | "7za" => words
+            .first()
+            .is_some_and(|verb| matches!(&***verb, "a" | "u")),
+        "certutil" => words.iter().any(|word| {
+            let verb = word.trim_start_matches(['-', '/']).to_ascii_lowercase();
+            verb != **word && matches!(&*verb, "encode" | "encodehex" | "dump")
+        }),
+        "ssh-keygen" => {
+            flags(&[]).any(|flags| flags.trim_start_matches(['q', 'v']).starts_with(['y', 'e']))
+        }
         "sed" | "gsed" => {
-            !clusters.any(|flags| flags.starts_with('i'))
+            !flags(&['e', 'f', 'l']).any(|flags| flags.contains(['i', 'I']))
                 && !words.iter().any(|word| word.starts_with("--in-place"))
         }
-        // It prints its files with `-n` or `-p`; what follows an `e` is code.
+        "awk" | "gawk" => !words.iter().any(|word| word.ends_with("inplace")),
+        // It prints its files with `-n` or `-p`.
         "perl" => {
-            let flags = clusters.filter_map(|flags| flags.split(['e', 'M', 'I']).next());
-            let flags = flags.collect::<String>();
+            let flags = flags(&['e', 'E', 'F', 'I', 'M', 'm', 'x']).collect::<String>();
             flags.contains(['n', 'p']) && !flags.contains('i')
         }
         _ => true,
+    }
+}
+
+/// The short options of a program whose value is no file that it opens.
+fn valued(program: &str) -> &'static str {
+    match program {
+        "scp" => "DFJPSXcilo",
+        "sftp" => "BDFJPRSXbcilos",
+        "rsync" => "BMTef",
+        "sort" => "STkot",
+        "gpg" | "gpg2" => "Noru",
+        "age" | "rage" => "Rior",
+        "base64" | "base32" | "uuencode" => "bow",
+        "zstd" => "DTo",
+        "less" => "ko",
+        "7z" | "7za" => "ox",
+        _ => "",
     }
 }
 
@@ -177,6 +290,19 @@ fn without_outputs(program: &str, words: Vec<&String>) -> Vec<String> {
             Some((option, _)) => (option, true),
             None => (word.as_str(), false),
         };
+        // What follows these is left out, up to the next option.
+        let left_out = match program {
+            "zip" => option == "--exclude" || (!option.starts_with("--") && option.ends_with('x')),
+            "robocopy" => matches!(&*option.to_ascii_lowercase(), "/xf" | "/xd"),
+            _ => false,
+        };
+        if left_out && option.starts_with(['-', '/']) {
+            while words
+                .next_if(|next| !next.starts_with(&option[..1]))
+                .is_some()
+            {}
+            continue;
+        }
         let Some(named) = option.strip_prefix('-') else {
             // `NAME=FILE` is a setting to all but `dd`.
             if !value || option.contains('/') || (program == "dd" && option == "if") {
@@ -184,23 +310,23 @@ fn without_outputs(program: &str, words: Vec<&String>) -> Vec<String> {
             }
             continue;
         };
-        if option == "-x" && program == "zip" {
-            break;
-        }
+        // The value of a short option is the rest of its word or the next one.
+        let short = Some(named).filter(|named| !named.starts_with('-'));
+        let short = short.and_then(|named| {
+            let at = named.find(|c| valued(program).contains(c))?;
+            Some(at + 1 == named.len())
+        });
         let named = named.trim_start_matches('-').to_ascii_lowercase();
         let holds = |parts: &[&str]| parts.iter().any(|part| named.contains(part));
-        let other = match option {
-            "-i" => matches!(program, "scp" | "sftp" | "age" | "rage"),
-            "-o" => !matches!(program, "od" | "strings" | "hexdump"),
-            _ => {
-                named.starts_with("out")
-                    || named.starts_with("dest")
-                    || holds(&["key", "cert", "identity", "exclude"])
-            }
-        };
-        if !other {
+        let other = named.starts_with("out")
+            || named.starts_with("dest")
+            || named.starts_with("exclude")
+            || holds(&["key", "cert", "identity"]);
+        let flag =
+            named.starts_with("no-") || (named.starts_with("exclude-") && named != "exclude-from");
+        if short.is_none() && !other {
             opened.push(word.clone());
-        } else if !value {
+        } else if !value && short.unwrap_or(!flag) {
             words.next_if(|next| !next.starts_with('-'));
         }
     }

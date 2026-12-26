@@ -131,7 +131,9 @@
   (`tar`, `rsync`, `cp`) and `ssh-keygen -y`. An env file (35) does not ask by itself.
   It does count as the first step of `chain.secret_then_network`: an upload or a
   `POST` that asked before (60) scores 95 within a few calls of such a read, and is
-  then denied in Claude Code and Copilot CLI too. See
+  then denied in Claude Code and Copilot CLI too. Three such reads within a minute
+  or five commands reach the default window threshold (100), as three `cat .env` did:
+  the third asks, or is denied where the harness cannot ask. See
   [What counts as reading a credential file](docs/detection-model.md#what-counts-as-reading-a-credential-file).
 - Fixed, detection: `secret.private_key.read` knows the default key names `id_ecdsa`
   and `id_dsa`, without their `.pub` halves. Session events match them as they match
