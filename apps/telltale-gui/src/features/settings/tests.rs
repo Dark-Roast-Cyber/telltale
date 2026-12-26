@@ -1,0 +1,356 @@
+use std::collections::BTreeSet;
+
+#[cfg(unix)]
+use rune::Runtime;
+use serde_json::json;
+
+use super::data::{SettingsFile, Shown, join, outbox_path};
+use super::*;
+#[cfg(unix)]
+use crate::app::testing::{app, runtime};
+use crate::config::MANAGED;
+
+/// `telltale config show` of 0.8.6, with a settings file that names
+/// `tokenization` so its keys are listed.
+const SAMPLE: &str = include_str!("sample.json");
+
+fn sample() -> Shown {
+    serde_json::from_str(SAMPLE).unwrap()
+}
+
+fn file(name: &str, user: bool, document: Value) -> SettingsFile {
+    SettingsFile {
+        name: name.into(),
+        user,
+        hash: format!("hash of {name}"),
+        document,
+    }
+}
+
+/// The sample with `key` won by `source`.
+fn joined(key: &str, value: Value, origin: &str, source: &str, files: &[SettingsFile]) -> Setting {
+    let mut shown = sample();
+    let setting = shown.settings.get_mut(key).unwrap();
+    setting.value = value;
+    setting.origin = origin.into();
+    setting.source = Some(source.into());
+    let path = |name: &str| (name == "TELLTALE_DIAGNOSTICS_PATH").then(|| "/from/env".to_owned());
+    join(shown, files, &path).remove(key).unwrap()
+}
+
+#[test]
+fn every_known_setting_is_a_real_one() {
+    let shown = sample().settings;
+    let missing: Vec<_> = catalog::KNOWN
+        .iter()
+        .filter(|known| !shown.contains_key(known.key))
+        .map(|known| known.key)
+        .collect();
+    assert!(missing.is_empty(), "no longer in telltale: {missing:?}");
+    let keys: BTreeSet<_> = catalog::KNOWN.iter().map(|known| known.key).collect();
+    assert_eq!(keys.len(), catalog::KNOWN.len(), "a key is listed twice");
+    for known in catalog::KNOWN {
+        let default = &shown[known.key].default;
+        if !known.choices.is_empty() {
+            let is_default = |(id, _): &(&str, &str)| default == id;
+            assert!(known.choices.iter().any(is_default), "{}", known.key);
+        }
+        assert_eq!(known.empty.is_some(), default.is_null(), "{}", known.key);
+    }
+}
+
+/// A new setting needs nothing here, but one that is gone must leave the
+/// catalog. Run by `scripts/gui-contract`.
+#[test]
+#[ignore = "needs a telltale executable in TELLTALE_BIN"]
+fn the_installed_telltale_has_every_setting_the_catalog_describes() {
+    let program = std::env::var("TELLTALE_BIN").unwrap();
+    let output = std::process::Command::new(program)
+        .args(["config", "show"])
+        .output()
+        .unwrap();
+    let live: Shown = serde_json::from_slice(&output.stdout).unwrap();
+    // Left out of `config show` until a file mentions them.
+    let keys = catalog::KNOWN.iter().map(|known| known.key);
+    let gone: Vec<_> = keys
+        .filter(|key| !key.starts_with("tokenization.") && !live.settings.contains_key(*key))
+        .collect();
+    assert!(gone.is_empty(), "{gone:?}");
+}
+
+#[test]
+fn a_setting_this_app_does_not_know_still_appears() {
+    let shown: Shown = serde_json::from_value(json!({"settings": {
+        "hooks.review.idle_timeout_secs": {"value": 120, "default": 60},
+        "sandbox.enabled": {"value": true, "default": false, "origin": "default"},
+        "sandbox.profile.enabled": {"value": true, "default": false},
+    }}))
+    .unwrap();
+    let settings = join(shown, &[], &|_| None);
+    let groups = view::groups(&settings, &[]);
+    let titles: Vec<_> = groups.iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(titles, ["Hooks", "Sandbox"]);
+    let labels: Vec<_> = settings.keys().map(|key| catalog::label(key)).collect();
+    assert_eq!(labels, ["Review idle timeout", "Enabled", "Profile"]);
+    let key = "hooks.review.idle_timeout_secs";
+    let Control::Number {
+        scale: Some(scale),
+        optional: false,
+    } = control(key, &settings[key])
+    else {
+        panic!("a number field");
+    };
+    assert_eq!(scale.suffix, "min");
+}
+
+#[test]
+fn numbers_are_shown_in_a_unit_that_keeps_them_whole() {
+    let shown = |key, value: u64| {
+        let scale = catalog::scale(key, [value]);
+        let field = to_field(&Value::from(value), scale);
+        assert_eq!(from_field(field, scale), Value::from(value));
+        (field.unwrap(), scale.map_or("", |scale| scale.suffix))
+    };
+    assert_eq!(shown("a.max_bytes", 104_857_600), (100.0, "MiB"));
+    assert_eq!(shown("a.max_bytes", 1_000), (1_000.0, "bytes"));
+    assert_eq!(shown("a.wait_ms", 500), (500.0, "ms"));
+    assert_eq!(shown("a.every_seconds", 86_400), (24.0, "hours"));
+    assert_eq!(shown("a.every_seconds", 0), (0.0, "min"));
+    assert_eq!(shown("a.keep", 5), (5.0, ""));
+    let minutes = catalog::scale("a.every_seconds", [60]);
+    assert_eq!(from_field(Some(1.5), minutes), json!(90));
+    assert_eq!(from_field(None, minutes), Value::Null);
+}
+
+#[test]
+fn the_winning_source_decides_what_can_be_changed() {
+    let key = "log_rotation.keep";
+    let set = |keep: u64| json!({"log_rotation": {"keep": keep}});
+    let files = [
+        file("10-fleet.yaml", false, set(7)),
+        file(MANAGED, true, set(9)),
+        file("95-mine.yaml", true, set(11)),
+    ];
+
+    let own = joined(key, json!(9), "settings_file", &files[1].hash, &files[..2]);
+    assert!(own.own && own.lock.is_none() && own.from.is_none());
+    assert_eq!(own.base, json!(7), "what applies without the app's file");
+
+    let earlier = joined(key, json!(7), "settings_file", &files[0].hash, &files[..1]);
+    assert_eq!(earlier.from.as_deref(), Some("10-fleet.yaml"));
+    assert!(earlier.lock.is_none() && earlier.can_reset());
+
+    let later = joined(key, json!(11), "settings_file", &files[2].hash, &files);
+    assert!(later.lock.unwrap().contains("95-mine.yaml"));
+
+    let name = "TELLTALE_LOG_ROTATE_KEEP";
+    let environment = joined(key, json!(3), "environment", name, &files);
+    assert_eq!(environment.lock.unwrap(), format!("Set by {name}"));
+}
+
+#[test]
+fn a_path_is_shown_instead_of_its_hash() {
+    let key = "diagnostics.path";
+    let hash = json!("a".repeat(64));
+    let files = [file(
+        MANAGED,
+        true,
+        json!({"diagnostics": {"path": "/from/file"}}),
+    )];
+    let set = joined(key, hash.clone(), "settings_file", &files[0].hash, &files);
+    assert_eq!(set.value, json!("/from/file"));
+    let set = joined(key, hash, "environment", "TELLTALE_DIAGNOSTICS_PATH", &[]);
+    assert_eq!(set.value, json!("/from/env"));
+}
+
+#[test]
+fn a_search_finds_labels_and_keys() {
+    let settings = join(sample(), &[], &|_| None);
+    let find = |words: &[&str]| -> Vec<String> {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let groups = view::groups(&settings, &words);
+        groups.into_iter().flat_map(|(_, keys)| keys).collect()
+    };
+    assert_eq!(
+        find(&["heartbeat"]),
+        ["events.health_heartbeat_interval_seconds"]
+    );
+    assert_eq!(
+        find(&["hooks", "deny", "session"]),
+        ["hooks.thresholds.session_deny"]
+    );
+    assert!(find(&["no such setting"]).is_empty());
+    assert_eq!(find(&[]).len(), settings.len());
+}
+
+#[test]
+fn the_queue_is_known_only_from_the_delivery_that_applies() {
+    let durable = json!({"delivery": {"policy": "durable", "outbox_path": "/box.sqlite"}});
+    let direct = json!({"delivery": {"policy": "best_effort"}});
+    let other = json!({"sinks": []});
+    let path = |documents: &[&Value]| outbox_path(documents.iter().map(|&value| value.clone()));
+    assert_eq!(path(&[&durable, &other]).as_deref(), Some("/box.sqlite"));
+    assert_eq!(path(&[&durable, &direct]), None);
+    assert_eq!(path(&[&other]), None);
+}
+
+/// A `telltale` that has the sample's settings, refuses `keep: 13` and sets
+/// nothing itself.
+#[cfg(unix)]
+fn fake(root: &std::path::Path) -> String {
+    let shown = root.join("shown.json");
+    std::fs::write(&shown, SAMPLE).unwrap();
+    let program = root.join("telltale");
+    let script = format!(
+        "#!/bin/sh\n\
+         case \"$1 $2\" in\n\
+         'watch '*) echo started >> '{}'; echo 'telltale watch: ready' >&2; exec sleep 60;;\n\
+         'config show') cat '{}';;\n\
+         'config validate')\n\
+         for last; do :; done\n\
+         if grep -qs 'keep: 13' \"$last\"/settings.d/*; then echo 'keep is unlucky' >&2; exit 1; fi\n\
+         echo '{{\"outputs\": {{}}}}';;\n\
+         esac\n",
+        root.join("watches").display(),
+        shown.display()
+    );
+    crate::app::testing::script(&program, &script);
+    program.to_string_lossy().into_owned()
+}
+
+#[cfg(unix)]
+fn loaded(root: &std::path::Path) -> Runtime<App> {
+    let program = fake(root);
+    let mut runtime = runtime(app(root, Some(&program)));
+    runtime.update(|app, tx| app.open("settings", tx));
+    settle(&mut runtime);
+    runtime
+}
+
+#[cfg(unix)]
+fn settle(runtime: &mut Runtime<App>) {
+    crate::app::testing::settle(runtime, |app| {
+        let page = app.page::<Page>();
+        page.saving.is_none() && page.waiting.is_empty() && !page.settings.is_loading()
+    });
+}
+
+#[cfg(unix)]
+fn managed(root: &std::path::Path) -> String {
+    let path = root.join("config/telltale/settings.d").join(MANAGED);
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_saves_only_its_own_key() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    let (x, y) = runtime.find("control-rules.community").unwrap();
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.frame(0.2);
+    settle(&mut runtime);
+    let written = managed(root.path());
+    assert!(
+        written.ends_with("version: 1\nrules:\n  community: false\n"),
+        "{written}"
+    );
+    // The fake still reports the default: the page must say so.
+    let page = runtime.state.page::<Page>();
+    assert!(page.errors["rules.community"].starts_with("Saved, but"));
+    assert_eq!(page.setting("rules.community").unwrap().value, json!(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_change_keeps_the_draft_and_says_why() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    let key = "log_rotation.keep";
+    runtime.update(|app, _| change(app, key, json!(13)));
+    settle(&mut runtime);
+    let page = runtime.state.page::<Page>();
+    assert_eq!(page.drafts[key], json!(13));
+    assert_eq!(page.errors[key], "Keep is unlucky");
+    assert!(managed(root.path()).is_empty());
+    runtime.update(|app, _| undo(app, key));
+    let page = runtime.state.page::<Page>();
+    assert!(page.drafts.is_empty() && page.errors.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_value_that_applies_anyway_is_taken_out_of_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let program = fake(root.path());
+    let app = app(root.path(), Some(&program));
+    let cli = app.cli.clone().unwrap();
+    let save = |value: Value, base: Value| {
+        let key = "hooks.thresholds.session_ask";
+        data::save(&cli, &app.environment, key, &value, &base)
+    };
+    save(json!(120), Value::Null).unwrap();
+    assert!(managed(root.path()).contains("session_ask: 120"));
+    save(Value::Null, Value::Null).unwrap();
+    assert!(!managed(root.path()).contains("hooks"));
+    assert!(
+        save(Value::Null, json!(80)).is_err(),
+        "no file can unset it"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_must_be_complete() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    runtime.update(|app, _| change(app, "hooks.state_dir", json!("~/hooks")));
+    let page = runtime.state.page::<Page>();
+    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+
+    runtime.update(|app, _| retry(app, "hooks.state_dir"));
+    let page = runtime.state.page::<Page>();
+    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+
+    // It also replaces a complete path that still waits for its turn.
+    runtime.update(|app, _| {
+        change(app, "log_rotation.keep", json!(9));
+        change(app, "hooks.state_dir", json!("/full"));
+        change(app, "hooks.state_dir", json!("relative"));
+    });
+    settle(&mut runtime);
+    let written = managed(root.path());
+    assert!(written.contains("keep: 9") && !written.contains("state_dir"));
+
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        page.tab = Tab::Telltale;
+        page.search = TextEdit::new("hooks.state_dir");
+    });
+    runtime.frame(1.0);
+    runtime.frame(2.0);
+    assert!(runtime.find("undo-hooks.state_dir").is_some());
+    assert!(runtime.find("again-hooks.state_dir").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_changes_restart_the_monitor_once() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    let watching = |app: &App| app.monitor.state == crate::monitor::MonitorState::Watching;
+    runtime.update(|app, _| app.start_monitor());
+    crate::app::testing::settle(&mut runtime, watching);
+    runtime.update(|app, _| {
+        change(app, "log_rotation.keep", json!(8));
+        change(app, "events.emit_activity", json!(true));
+    });
+    settle(&mut runtime);
+    let starts = || std::fs::read_to_string(root.path().join("watches")).unwrap();
+    crate::app::testing::settle(&mut runtime, |app| {
+        watching(app) && starts().lines().count() == 2
+    });
+    let written = managed(root.path());
+    assert!(written.contains("keep: 8") && written.contains("emit_activity: true"));
+}

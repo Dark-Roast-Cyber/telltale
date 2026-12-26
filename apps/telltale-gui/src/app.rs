@@ -1,0 +1,1001 @@
+//! App state and the window around the pages.
+
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rune::prefs::Prefs;
+use rune::{
+    AppSpec, Chrome, CloseResponse, ColorScheme, Cx, El, KeyEvent, QuitCleanup, QuitResponse, Tx,
+    col, row, text,
+};
+use rune_kit::shell::{self, PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, Switch, Toast, ToastRegion};
+
+use crate::cli::{Cancel, Catalog, Cli, Output};
+use crate::config;
+use crate::environment::Environment;
+use crate::events::{self, Batch, Events};
+use crate::features::{FEATURES, Feature, Group, Pages};
+use crate::jobs::{Jobs, Load};
+use crate::monitor::{Monitor, MonitorState};
+use crate::ui;
+
+const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
+const NOTICE_SECONDS: f64 = 6.0;
+/// How long quitting lets changes to the configuration finish. Each can take
+/// over a second, and several can wait; the window is already gone.
+const SAVE_WAIT: Duration = Duration::from_secs(10);
+/// A `telltale` that ignores being stopped is ended after two more seconds.
+const QUIT_WAIT: Duration = Duration::from_secs(14);
+
+/// What a confirmed question does.
+pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
+
+/// A question before an action that is hard to undo.
+#[derive(Clone)]
+pub struct Confirm {
+    pub title: String,
+    pub body: String,
+    /// The button that goes ahead, a verb: "Delete".
+    pub action: String,
+    pub danger: bool,
+    pub run: Action,
+}
+
+struct Notice {
+    text: String,
+    error: bool,
+    until: f64,
+}
+
+pub struct App {
+    pub environment: Environment,
+    pub prefs: Prefs,
+    /// `None` when no `telltale` executable was found.
+    pub cli: Option<Cli>,
+    pub catalog: Load<Catalog>,
+    pub events: Events,
+    pub monitor: Monitor,
+    pub scanning: bool,
+    /// The monitor starts again once it has stopped.
+    restarting: bool,
+    /// What has changes that leaving would lose, by name. A page sets and
+    /// clears it; see [`App::leave`].
+    pub unsaved: Option<String>,
+    pages: Pages,
+    current: &'static str,
+    jobs: Jobs,
+    sidebar: PaneState,
+    confirm: Option<Confirm>,
+    notice: Option<Notice>,
+    following: Option<Cancel>,
+    /// Jobs whose result has not been applied, and how many of them change
+    /// files. Quitting waits for them.
+    working: Cell<usize>,
+    saving: Cell<usize>,
+    /// Ends every `telltale` command.
+    stop: Cancel,
+    quitting: Option<QuitCleanup>,
+}
+
+impl App {
+    pub fn new(environment: Environment, prefs: Prefs, cli: Option<Cli>) -> Self {
+        let mut pages = Pages::default();
+        for feature in FEATURES {
+            (feature.init)(&mut pages);
+        }
+        let stop = Cancel::default();
+        Self {
+            environment,
+            prefs,
+            cli: cli.map(|cli| cli.stopped_by(stop.clone())),
+            catalog: Load::default(),
+            events: Events::default(),
+            monitor: Monitor::default(),
+            scanning: false,
+            restarting: false,
+            unsaved: None,
+            pages,
+            current: FEATURES[0].id,
+            jobs: Jobs::new(),
+            sidebar: PaneState::new(208.0).range(180.0, 300.0),
+            confirm: None,
+            notice: None,
+            following: None,
+            working: Cell::default(),
+            saving: Cell::default(),
+            stop,
+            quitting: None,
+        }
+    }
+
+    pub fn page<T: 'static>(&self) -> &T {
+        self.pages.get()
+    }
+
+    pub fn page_mut<T: 'static>(&mut self) -> &mut T {
+        self.pages.get_mut()
+    }
+
+    /// Sends results from a thread of its own.
+    #[cfg(all(test, unix))]
+    pub fn ui(&self) -> crate::jobs::UiSender {
+        self.jobs.ui()
+    }
+
+    /// Runs `work` off the UI thread, then `done` with its result.
+    pub fn spawn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        let ui = self.jobs.ui();
+        let run = move || {
+            let result = work();
+            ui.send(move |app, tx| {
+                app.working.update(|jobs| jobs - 1);
+                done(app, result, tx);
+            });
+        };
+        if rune::task::spawn("telltale job", run).is_ok() {
+            self.working.update(|jobs| jobs + 1);
+        } else {
+            eprintln!("telltale-gui: no thread left for a job");
+        }
+    }
+
+    /// [`Self::spawn`] for work that changes files: quitting lets it finish.
+    pub fn save<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        self.saving.update(|jobs| jobs + 1);
+        let page = self.current;
+        self.spawn(work, move |app, result, tx| {
+            // First, so that a save it starts is counted before this ends.
+            done(app, result, tx);
+            app.saving.update(|jobs| jobs - 1);
+            // A page opened meanwhile may have read the old configuration.
+            if app.current != page {
+                app.refresh(tx);
+            }
+        });
+    }
+
+    /// Runs a `telltale` command, then `done` with its result. Without an
+    /// executable `done` gets an error.
+    pub fn run(
+        &self,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+        done: impl FnOnce(&mut App, Result<Output, String>, &mut Tx) + Send + 'static,
+    ) -> Cancel {
+        let cancel = Cancel::default();
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        let (cli, stop) = (self.cli.clone(), cancel.clone());
+        self.spawn(
+            move || match cli {
+                None => Err("Telltale is not installed.".to_owned()),
+                Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
+            },
+            done,
+        );
+        cancel
+    }
+
+    /// Shows a short message for a few seconds.
+    pub fn notify(&mut self, message: impl Into<String>, tx: &mut Tx) {
+        self.show_notice(message.into(), false, tx);
+    }
+
+    /// Shows a failure for a few seconds.
+    pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
+        self.show_notice(message.into(), true, tx);
+    }
+
+    fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
+        let until = tx.clock() + NOTICE_SECONDS;
+        // It can quote a file name or another program's message.
+        let text = events::inert_line(&text.replace('\n', " "));
+        self.notice = Some(Notice { text, error, until });
+        tx.wake_at(until);
+    }
+
+    pub fn ask(&mut self, confirm: Confirm) {
+        self.confirm = Some(confirm);
+    }
+
+    /// Does `then`, which drops unsaved changes; asks first when there are
+    /// some.
+    pub fn leave(&mut self, tx: &mut Tx, then: impl Fn(&mut App, &mut Tx) + 'static) {
+        let Some(name) = &self.unsaved else {
+            return then(self, tx);
+        };
+        self.ask(Confirm {
+            title: "Discard changes?".into(),
+            body: format!("{name} has changes that are not saved."),
+            action: "Discard".into(),
+            danger: true,
+            run: Rc::new(move |app, tx| {
+                app.unsaved = None;
+                then(app, tx);
+            }),
+        });
+    }
+
+    /// Whether the page is offered: the installed `telltale` has what it
+    /// needs. Until that is known every page is.
+    pub fn available(&self, feature: &Feature) -> bool {
+        self.catalog
+            .value
+            .as_ref()
+            .is_none_or(|catalog| feature.requires.iter().all(|command| catalog.has(command)))
+    }
+
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.prefs
+            .get::<Vec<String>>("hidden_pages")
+            .is_some_and(|hidden| hidden.iter().any(|other| other == id))
+    }
+
+    /// Shows or hides a page in the sidebar.
+    pub fn set_hidden(&mut self, id: &str, hide: bool) {
+        let mut hidden: Vec<String> = self.prefs.get("hidden_pages").unwrap_or_default();
+        hidden.retain(|other| other != id);
+        if hide {
+            hidden.push(id.to_owned());
+        }
+        let _ = self.prefs.set("hidden_pages", &hidden);
+    }
+
+    fn feature(&self) -> &'static Feature {
+        FEATURES
+            .iter()
+            .find(|feature| feature.id == self.current)
+            .unwrap_or(&FEATURES[0])
+    }
+
+    /// Opens the page `id`; an unknown or unavailable one is ignored.
+    pub fn open(&mut self, id: &str, tx: &mut Tx) {
+        let found = FEATURES
+            .iter()
+            .find(|feature| feature.id == id && self.available(feature));
+        match found {
+            Some(feature) if feature.id != self.current => self.leave(tx, |app, tx| {
+                app.current = feature.id;
+                (feature.open)(app, tx);
+            }),
+            Some(_) => self.refresh(tx),
+            None => {}
+        }
+    }
+
+    /// Loads the current page again.
+    pub fn refresh(&mut self, tx: &mut Tx) {
+        (self.feature().open)(self, tx);
+    }
+
+    /// Finds `telltale` again and reloads everything that came from it.
+    pub fn reconnect(&mut self, tx: &mut Tx) {
+        let chosen: Option<String> = self.prefs.get("telltale_path");
+        self.cli = Cli::locate(chosen.map(PathBuf::from).as_deref())
+            .map(|cli| cli.stopped_by(self.stop.clone()));
+        self.load_catalog();
+        self.refresh(tx);
+    }
+
+    fn load_catalog(&mut self) {
+        let ticket = self.catalog.begin();
+        self.run(["commands"], move |app, output, tx| {
+            let result = output.and_then(Output::json);
+            app.catalog.finish(ticket, result);
+            // After the catalog, which says how watch can be started.
+            if app.prefs.get("monitor") == Some(true) {
+                app.start_monitor();
+            }
+            let feature = app.feature();
+            if !app.available(feature) {
+                app.open(FEATURES[0].id, tx);
+            }
+        });
+    }
+
+    /// Starts background reads. Called once, when the window opens.
+    fn start(&mut self) {
+        let cancel = Cancel::default();
+        events::follow(
+            self.environment.log_path.clone(),
+            self.jobs.ui(),
+            cancel.clone(),
+        );
+        self.following = Some(cancel);
+        self.spawn(|| config::sweep(&std::env::temp_dir()), |_, (), _| {});
+        self.load_catalog();
+        self.jobs.ui().send(|app, tx| app.refresh(tx));
+    }
+
+    pub fn receive(&mut self, batch: Batch, tx: &mut Tx) {
+        if batch.blocked && !self.events.blocked && self.events.ready {
+            self.fail(events::BLOCKED, tx);
+        }
+        let fresh = self.events.apply(batch);
+        let worst = fresh
+            .iter()
+            .filter(|finding| finding.is_urgent())
+            .max_by_key(|finding| finding.severity)
+            .map(Arc::clone);
+        if let Some(finding) = worst {
+            let title = finding.title(self.events.rules());
+            self.notify(format!("{}: {title}", finding.severity.label()), tx);
+        }
+    }
+
+    pub fn start_monitor(&mut self) {
+        // An answer that arrives while quitting must not start a new child.
+        if self.quitting.is_some() {
+            return;
+        }
+        // The catalog says how to start watch; its answer starts monitoring.
+        if self.catalog.value.is_none() && self.catalog.is_loading() {
+            return;
+        }
+        if let Some(cli) = self.cli.clone() {
+            let linked = self
+                .catalog
+                .value
+                .as_ref()
+                .is_some_and(|catalog| catalog.accepts(&["watch"], "exit-on-stdin-close"));
+            self.monitor.start(cli, linked, self.jobs.ui());
+        }
+    }
+
+    pub fn toggle_monitor(&mut self) {
+        let on = !self.monitor.is_on();
+        let _ = self.prefs.set("monitor", &on);
+        if on {
+            self.start_monitor();
+        } else {
+            self.monitor.stop();
+        }
+    }
+
+    /// Restarts a running monitor, which reads its configuration when it
+    /// starts. Does nothing when it is off.
+    pub fn restart_monitor(&mut self) {
+        if self.monitor.is_on() {
+            self.monitor.stop();
+            self.restarting = true;
+        }
+    }
+
+    /// Runs one scan now.
+    pub fn scan(&mut self, tx: &mut Tx) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        self.notify("Scanning…", tx);
+        self.run(
+            ["scan", "--once", "--summary", "counts"],
+            |app, output, tx| {
+                app.scanning = false;
+                match output.and_then(Output::text) {
+                    Ok(_) => app.notify("Scan finished.", tx),
+                    Err(error) => app.fail(ui::plain(&error), tx),
+                }
+            },
+        );
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(following) = &self.following {
+            following.cancel();
+        }
+    }
+}
+
+fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    while let Some(apply) = app.jobs.next() {
+        apply(app, tx);
+        changed = true;
+    }
+    let stopped = matches!(
+        app.monitor.state,
+        MonitorState::Off | MonitorState::Failed(_)
+    );
+    if app.restarting && stopped {
+        app.restarting = false;
+        app.start_monitor();
+        changed = true;
+    }
+    if app
+        .notice
+        .as_ref()
+        .is_some_and(|notice| notice.until <= clock)
+    {
+        app.notice = None;
+        changed = true;
+    }
+    if app.quitting.is_some() && app.saving.get() == 0 {
+        app.stop.cancel();
+    }
+    if stopped
+        && app.working.get() == 0
+        && let Some(quitting) = app.quitting.take()
+    {
+        quitting.finish();
+    }
+    changed
+}
+
+/// Closing the window quits. Without a window nothing would call [`poll`],
+/// which ends the wait for running work.
+fn on_close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
+    app.leave(tx, |_, tx| tx.quit());
+    CloseResponse::Defer
+}
+
+fn on_quit_request(app: &mut App, tx: &mut Tx) -> QuitResponse {
+    if app.unsaved.is_none() {
+        return QuitResponse::Quit;
+    }
+    app.leave(tx, |_, tx| tx.quit());
+    QuitResponse::Defer
+}
+
+/// Stops every child; [`poll`] ends the quit once they have ended and the
+/// changes under way are saved.
+fn on_quit(app: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
+    app.restarting = false;
+    let watching = app.monitor.is_on() || app.monitor.state == MonitorState::Stopping;
+    app.monitor.stop();
+    if app.working.get() == 0 && !watching {
+        return;
+    }
+    app.quitting = Some(cleanup);
+    let stop = app.stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(SAVE_WAIT);
+        stop.cancel();
+    });
+}
+
+fn on_key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if shell::is_sidebar_toggle(event) {
+        app.sidebar.toggle();
+        return true;
+    }
+    if event.is_command('r') {
+        app.refresh(tx);
+        return true;
+    }
+    // Command and a digit open the page at that place in the sidebar.
+    let shown: Vec<_> = shown(app).map(|feature| feature.id).collect();
+    for (digit, id) in ('1'..='9').zip(shown) {
+        if event.is_command(digit) {
+            app.open(id, tx);
+            return true;
+        }
+    }
+    false
+}
+
+fn shown(app: &App) -> impl Iterator<Item = &'static Feature> {
+    FEATURES
+        .iter()
+        .copied()
+        .filter(|feature| app.available(feature) && !app.is_hidden(feature.id))
+}
+
+fn sidebar(app: &App, k: &Kit) -> El {
+    let mut sidebar = Sidebar::new().label("Pages").row_gap(2.0);
+    for group in [Group::Monitor, Group::Manage] {
+        if group == Group::Manage {
+            sidebar = sidebar.child(col().h(12.0));
+        }
+        for feature in shown(app).filter(|feature| feature.group == group) {
+            let mut row = SidebarRow::new(feature.title)
+                .icon(feature.icon)
+                .height(32.0)
+                .selected(app.current == feature.id)
+                .on_select(|app: &mut App, tx| app.open(feature.id, tx));
+            if let Some(count) = feature.badge.and_then(|badge| badge(app)) {
+                row = row.detail(count);
+            }
+            sidebar = sidebar.child(row.build(k).key(feature.id));
+        }
+    }
+    sidebar.footer(monitor_switch(app, k)).build(k)
+}
+
+fn monitor_switch(app: &App, k: &Kit) -> El {
+    let status = match &app.monitor.state {
+        _ if app.restarting => "Restarting…",
+        MonitorState::Off => "Off",
+        MonitorState::Starting => "Starting…",
+        MonitorState::Watching => "Watching sessions",
+        MonitorState::Stopping => "Stopping…",
+        MonitorState::Failed(_) => "Stopped with an error",
+    };
+    let failed = matches!(app.monitor.state, MonitorState::Failed(_));
+    let ink = if failed {
+        k.c.danger.fg
+    } else {
+        k.c.text_faint
+    };
+    let mut switch = Switch::new(app.monitor.is_on() || app.restarting)
+        .key("monitor-switch")
+        .label("Live monitoring")
+        .hide_label();
+    if app.cli.is_some() && app.monitor.state != MonitorState::Stopping {
+        switch = switch.on_toggle(App::toggle_monitor);
+    }
+    let caption = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(
+            text("Live monitoring")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(text(status).font(k.ty.small).color(ink).truncate());
+    let caption = match &app.monitor.state {
+        MonitorState::Failed(reason) => caption.help(reason.clone()),
+        _ => caption,
+    };
+    row()
+        .key("monitor")
+        .w_full()
+        .px(8.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(caption)
+        .child(switch.build(k))
+}
+
+/// Shown on every page when there is no `telltale` to run.
+fn not_installed(k: &Kit) -> El {
+    let choose = Button::new("Choose telltale…")
+        .on_press(|app: &mut App, tx: &mut Tx| app.choose_program(tx))
+        .build(k)
+        .key("choose-program");
+    ui::empty(
+        k,
+        "Telltale is not installed",
+        "This app runs the telltale command. Install it, or choose where it is.",
+        Some(choose),
+    )
+}
+
+impl App {
+    /// Asks for the `telltale` executable and uses it from now on.
+    pub fn choose_program(&mut self, tx: &mut Tx) {
+        tx.open_file(
+            rune::FileDialogOptions::default(),
+            |app: &mut App, answer, tx| {
+                let Ok(Some(path)) = answer else { return };
+                if Cli::locate(Some(&path)).is_none() {
+                    app.fail("That file is not a program.", tx);
+                    return;
+                }
+                let _ = app
+                    .prefs
+                    .set("telltale_path", &path.to_string_lossy().into_owned());
+                app.reconnect(tx);
+            },
+        );
+    }
+}
+
+fn view(app: &App, cx: &mut Cx<App>) -> El {
+    // Enter presses what has the focus, as Space does.
+    cx.press_on_return();
+    let dark = match saved_scheme(&app.prefs) {
+        ColorScheme::Light => false,
+        ColorScheme::Dark => true,
+        _ => cx.system_dark(),
+    };
+    let k = &ui::kit(dark).with_text_scale(cx.system_text_scale());
+    let mut layer = Vec::new();
+    let feature = app.feature();
+    let mut toolbar = Toolbar::new().label(feature.title).leading(
+        text(feature.title)
+            .role("heading")
+            .font(k.ty.body_medium)
+            .color(k.c.text_base),
+    );
+    let body = if app.cli.is_none() {
+        not_installed(k)
+    } else {
+        if let Some(actions) = feature.actions {
+            toolbar = toolbar.trailing(actions(app, k, &mut layer));
+        }
+        (feature.view)(app, k, &mut layer)
+    };
+    let main = col()
+        .key(format!("page-{}", feature.id))
+        .w_full()
+        .h_full()
+        .child(body);
+    if let Some(confirm) = &app.confirm {
+        confirm_dialog(confirm, k, &mut layer);
+    }
+    if let Some(notice) = &app.notice {
+        let icon = if notice.error {
+            &rune_kit::glyphs::WARNING
+        } else {
+            &rune_kit::glyphs::INFO
+        };
+        let toast = Toast::new("notice", notice.text.clone())
+            .wrap_title(true)
+            .icon(k, icon)
+            .on_close(|app: &mut App| app.notice = None)
+            .build(k);
+        layer.push(ToastRegion::new().toast(toast).build(k));
+    }
+    let shell = SplitView::new(main)
+        .sidebar(
+            &app.sidebar,
+            |app: &mut App| &mut app.sidebar,
+            sidebar(app, k),
+        )
+        .toolbar(toolbar)
+        .titlebar_inset(cx.titlebar_inset())
+        .main_min_width(420.0)
+        .reduced_motion(cx.is_reduced_motion())
+        .build(k);
+    rune_kit::root(shell, layer)
+}
+
+fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
+    let run = Rc::clone(&confirm.run);
+    let go = Button::new(confirm.action.clone())
+        .variant(if confirm.danger {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Contrast
+        })
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.confirm = None;
+            run(app, tx);
+        })
+        .build(k)
+        .key("confirm-go");
+    let cancel = Button::new("Cancel")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|app: &mut App| app.confirm = None)
+        .build(k)
+        .key("confirm-cancel");
+    Dialog::alert("confirm", events::inert_line(&confirm.title))
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(
+            text(events::inert(&confirm.body, 1000))
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .footer(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(cancel)
+                .child(go),
+        )
+        .on_close(|app: &mut App| app.confirm = None)
+        .build(k, layer);
+}
+
+fn spec() -> AppSpec<App> {
+    fn unused() -> App {
+        unreachable!("the app is built by `with_init`")
+    }
+    AppSpec {
+        min_size: Some((720.0, 480.0)),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        setup: Some(|app, waker| {
+            app.jobs.set_waker(waker);
+            app.start();
+        }),
+        ..AppSpec::new("Telltale", (1080.0, 720.0), unused, view)
+    }
+}
+
+pub fn run() {
+    // Without it the window keeps the platform's default icon.
+    let _ = rune::set_app_icon(include_bytes!("../assets/icon-256.png"));
+    let page = std::env::var("TELLTALE_GUI_PAGE").ok();
+    let scheme = saved_scheme(&Prefs::open(APP_ID));
+    spec()
+        .with_init(move || {
+            let prefs = Prefs::open(APP_ID);
+            let chosen: Option<String> = prefs.get("telltale_path");
+            let cli = Cli::locate(chosen.map(PathBuf::from).as_deref());
+            let mut app = App::new(Environment::from_process(), prefs, cli);
+            // Opens on a page: for screenshots and links from other tools.
+            if let Some(feature) = FEATURES
+                .iter()
+                .find(|feature| Some(feature.id) == page.as_deref())
+            {
+                app.current = feature.id;
+            }
+            app
+        })
+        .app_id(APP_ID)
+        // A page that comes back just as it starts to fade out is scaled for a
+        // moment, and Rune stops a debug build that did not announce scaling.
+        .prewarm_effects(rune::PrewarmEffects::AFFINE)
+        .color_scheme(scheme)
+        .chrome(Chrome {
+            full_size_content: true,
+            traffic_lights: Some((16.0, 18.0)),
+            drag_regions: true,
+        })
+        .on_close_request(on_close_request)
+        .on_quit_request(on_quit_request)
+        .on_quit_cleanup(QUIT_WAIT, on_quit)
+        .run();
+}
+
+/// The light or dark choice that [`apply_scheme`] saved.
+pub fn saved_scheme(prefs: &Prefs) -> ColorScheme {
+    match prefs.get::<String>("appearance").as_deref() {
+        Some("light") => ColorScheme::Light,
+        Some("dark") => ColorScheme::Dark,
+        _ => ColorScheme::System,
+    }
+}
+
+/// Saves a light or dark choice and applies it.
+pub fn apply_scheme(app: &mut App, scheme: ColorScheme, tx: &mut Tx) {
+    let name = match scheme {
+        ColorScheme::Light => "light",
+        ColorScheme::Dark => "dark",
+        _ => "system",
+    };
+    let _ = app.prefs.set("appearance", name);
+    tx.set_color_scheme(scheme);
+}
+
+/// A window-less app for tests.
+#[cfg(test)]
+pub mod testing {
+    use rune::Env;
+
+    use super::*;
+
+    /// Stands in for a telltale that accepts everything. macOS has it only here.
+    #[cfg(unix)]
+    pub const ACCEPTS: &str = "/usr/bin/true";
+
+    /// Makes an executable shell script. Another process writes it: a file
+    /// this one has open for writing is "busy" to a test that forks meanwhile.
+    #[cfg(unix)]
+    pub fn script(path: &std::path::Path, contents: &str) {
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(path)
+            .arg(contents)
+            .status();
+        assert!(written.unwrap().success());
+    }
+
+    /// An app over `root` as the user's home, running `program`.
+    pub fn app(root: &std::path::Path, program: Option<&str>) -> App {
+        let environment = Environment {
+            log_path: root.join("events.jsonl"),
+            system_config: None,
+            user_config: root.join("config/telltale"),
+        };
+        App::new(environment, Prefs::memory(), program.map(Cli::new))
+    }
+
+    pub fn runtime(app: App) -> rune::Runtime<App> {
+        let mut runtime = rune::Runtime::new(app, view, (1080.0, 720.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    /// Applies finished jobs until `done`, or fails after ten seconds.
+    pub fn settle(runtime: &mut rune::Runtime<App>, done: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !done(&runtime.state) {
+            assert!(std::time::Instant::now() < deadline, "the job never ended");
+            std::thread::sleep(Duration::from_millis(10));
+            runtime.update(|app, tx| {
+                poll(app, 0.0, tx);
+            });
+        }
+        runtime.frame(0.1);
+    }
+
+    #[test]
+    fn every_page_draws_before_anything_has_loaded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        for feature in FEATURES {
+            runtime.update(|app, _| app.current = feature.id);
+            runtime.frame(0.1);
+            assert!(runtime.find(&format!("page-{}", feature.id)).is_some());
+        }
+    }
+
+    /// Every file below `folder` with its contents.
+    fn files(folder: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(files(&path));
+            } else if let Ok(contents) = std::fs::read(&path) {
+                found.insert(path, contents);
+            }
+        }
+        found
+    }
+
+    /// Run by `scripts/gui-contract`, in a throwaway home.
+    #[test]
+    #[ignore = "scans the current user's sessions with a real telltale"]
+    fn looking_at_every_page_changes_none_of_telltales_files() {
+        let program = PathBuf::from(std::env::var_os("TELLTALE_BIN").unwrap());
+        let cli = Cli::new(&program);
+        let scan = cli.run(["scan", "--once"], &Cancel::default()).unwrap();
+        assert_eq!(scan.code, Some(0), "{}", scan.stderr);
+        let environment = Environment::from_process();
+        let log = environment.log_path.clone();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let before = files(&home);
+        assert!(before.contains_key(&log) && before.len() > 1);
+        let mut runtime = runtime(App::new(environment, Prefs::memory(), Some(cli)));
+        runtime.update(|app, _| app.start());
+        settle(&mut runtime, |app| app.events.is_shown_whole());
+        assert!(runtime.state.events.findings().len() > 0);
+        for feature in FEATURES {
+            runtime.update(|app, tx| app.open(feature.id, tx));
+            settle(&mut runtime, |app| app.working.get() == 0);
+            runtime.frame(0.5);
+        }
+        assert!(files(&home) == before, "a page changed a file");
+        runtime.state.following.take().unwrap().cancel();
+    }
+
+    #[test]
+    fn a_page_is_hidden_when_telltale_lacks_its_commands() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), None);
+        let feature = Feature {
+            requires: &[&["not", "there"]],
+            ..copy(FEATURES[0])
+        };
+        assert!(app.available(&feature));
+        let ticket = app.catalog.begin();
+        app.catalog.finish(ticket, Ok(Catalog::default()));
+        assert!(!app.available(&feature));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_stops_every_running_command_but_not_a_save() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/bin/sleep")));
+        runtime.update(|app, _| {
+            app.run(["30"], |_, _, _| {});
+            let cli = app.cli.clone().unwrap();
+            let sleep = move |time| cli.run([time], &Cancel::default()).unwrap().code;
+            let read = sleep.clone();
+            app.spawn(move || read("31"), |_, _, _| {});
+            app.save(
+                move || sleep("0.3"),
+                |_, code, _| assert_eq!(code, Some(0), "the save was cut short"),
+            );
+            on_quit(app, QuitCleanup { inner: None }, &mut Tx::default());
+        });
+        settle(&mut runtime, |app| app.working.get() == 0);
+    }
+
+    #[test]
+    fn monitoring_does_not_start_while_quitting() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), Some("/no/such/telltale"));
+        app.quitting = Some(QuitCleanup { inner: None });
+        app.start_monitor();
+        assert_eq!(app.monitor.state, MonitorState::Off);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restarting_the_monitor_stops_it_and_starts_it_again() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let text = "#!/bin/sh\necho start >> \"$(dirname \"$0\")/starts\"\n\
+             echo 'telltale watch: ready, idle' >&2\nexec sleep 60\n";
+        script(&program, text);
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        let watching = |app: &App| app.monitor.state == MonitorState::Watching;
+        // Off stays off.
+        runtime.update(|app, _| app.restart_monitor());
+        assert!(!runtime.state.restarting);
+        runtime.update(|app, _| app.start_monitor());
+        settle(&mut runtime, watching);
+        runtime.update(|app, _| app.restart_monitor());
+        settle(&mut runtime, watching);
+        let starts = std::fs::read_to_string(root.path().join("starts")).unwrap();
+        assert_eq!(starts, "start\nstart\n");
+    }
+
+    #[test]
+    fn only_a_finding_that_counts_is_announced() {
+        use crate::events::testing::{batch, detection, suppress};
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), None);
+        let tx = &mut Tx::default();
+        app.receive(batch(vec![]), tx);
+        let hour = time::Duration::hours(1);
+        app.receive(
+            batch(vec![detection("one", "critical", hour, suppress)]),
+            tx,
+        );
+        assert!(app.notice.is_none());
+        app.receive(batch(vec![detection("two", "critical", hour, |_| {})]), tx);
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn hiding_a_page_is_remembered_and_undone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), None);
+        app.set_hidden("rules", true);
+        app.set_hidden("rules", true);
+        assert!(app.is_hidden("rules") && !shown(&app).any(|feature| feature.id == "rules"));
+        app.set_hidden("rules", false);
+        assert!(!app.is_hidden("rules"));
+    }
+
+    #[test]
+    fn unsaved_changes_are_left_only_when_the_user_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            app.unsaved = Some("a.yaml".into());
+            app.open("rules", tx);
+        });
+        assert_eq!(runtime.state.current, "overview");
+        runtime.click("confirm-cancel");
+        assert!(runtime.state.unsaved.is_some());
+        runtime.update(|app, tx| app.open("rules", tx));
+        runtime.click("confirm-go");
+        assert_eq!(runtime.state.current, "rules");
+        assert!(runtime.state.unsaved.is_none());
+    }
+
+    #[test]
+    fn closing_waits_for_an_answer_about_unsaved_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = app(root.path(), None);
+        let tx = &mut Tx::default();
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert!(app.confirm.is_none());
+        app.unsaved = Some("a.yaml".into());
+        assert_eq!(on_close_request(&mut app, tx), CloseResponse::Defer);
+        assert_eq!(on_quit_request(&mut app, tx), QuitResponse::Defer);
+        assert!(app.confirm.is_some());
+    }
+
+    fn copy(feature: &Feature) -> Feature {
+        Feature { ..*feature }
+    }
+}
