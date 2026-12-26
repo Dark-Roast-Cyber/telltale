@@ -253,10 +253,14 @@ pub(crate) fn user_message_holds_element(message: &MessageObservation, elements:
             _ => None,
         })
         .collect();
-    holds_element(&message_text(message), elements) || holds_element(&unseparated, elements)
+    [message_text(message), unseparated]
+        .iter()
+        .any(|text| holds_element(text, elements, &mut 0))
 }
 
-fn holds_element(text: &str, elements: &[&str]) -> bool {
+/// Whether `text` holds one of `elements`, in time linear in its length. `searched`
+/// counts the bytes read for a closing tag.
+pub(super) fn holds_element(text: &str, elements: &[&str], searched: &mut usize) -> bool {
     let text = text.to_ascii_lowercase();
     elements.iter().any(|element| {
         let open = format!("<{element}");
@@ -269,10 +273,15 @@ fn holds_element(text: &str, elements: &[&str]) -> bool {
             line.trim_start_matches(|lead: char| !lead.is_alphanumeric() && lead != '<')
                 .strip_prefix(&open)
                 .is_some_and(is_open_tag)
-        }) || text.match_indices(&open).any(|(at, _)| {
-            let after = &text[at + open.len()..];
-            is_open_tag(after) && after.contains(&close)
-        })
+        }) || text
+            .match_indices(&open)
+            .map(|(at, _)| &text[at + open.len()..])
+            // What follows a later opening tag also follows the first one.
+            .find(|after| is_open_tag(after))
+            .is_some_and(|after| {
+                *searched += after.len();
+                after.contains(&close)
+            })
     })
 }
 
