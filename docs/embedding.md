@@ -340,8 +340,10 @@ second detector or an Event 3 conversion loop.
   A result counts for the last call before it with its call ID, so a stopped call does
   not finish with a later one that uses its ID again.
   `ActionFinding::repeated_chain_points` is then the part of a score that a host
-  leaves out of a session's total, so that repeats count once. The option changes action
-  findings only. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  leaves out of a session's total, so that repeats count once. The option changes the
+  action findings and, with `process_chain`, the session's process-chain events: each
+  repeat it reports is one more event with the full score of its rule. Other session events
+  and the session's rule score do not change. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work
