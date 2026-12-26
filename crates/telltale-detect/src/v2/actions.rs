@@ -1924,15 +1924,24 @@ fn launched_commands<'a>(
     Ok((kept, commands))
 }
 
-/// The commands a stage launches, each with the words in front of it.
+/// The commands a stage launches, each with the words in front of it. These say that it
+/// runs elsewhere and stand whole in the stage itself, so where all copies of them would
+/// be many times as long as the stage, `ssh host` stands for them.
 fn launched_stages(
     tokens: &[String],
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<String>>, ProcessingError> {
+    const COPIED_LENGTHS: usize = 4;
     let (kept, commands) = launched_commands(tokens, budget)?;
-    let bytes = kept.iter().map(|word| word.len() + 1).sum::<usize>();
-    if bytes > 0 && !commands.is_empty() {
-        budget.charge(bytes.saturating_mul(commands.len()))?;
+    let bytes = |words: &[String]| words.iter().map(|word| word.len() + 1).sum::<usize>();
+    let most = COPIED_LENGTHS * bytes(tokens).max(1_024);
+    let elsewhere = ["ssh".to_owned(), "host".to_owned()];
+    let kept = match bytes(kept).saturating_mul(commands.len()) > most {
+        true => &elsewhere,
+        false => kept,
+    };
+    if !kept.is_empty() && !commands.is_empty() {
+        budget.charge(bytes(kept).saturating_mul(commands.len()))?;
     }
     let whole = |command: Vec<String>| kept.iter().cloned().chain(command).collect();
     Ok(commands.into_iter().map(whole).collect())
