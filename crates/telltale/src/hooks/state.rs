@@ -141,6 +141,11 @@ impl PendingDecision {
         self.returned_verdict.unwrap_or(self.verdict)
     }
 
+    /// Whether the harness was told not to run the call.
+    fn was_denied(&self) -> bool {
+        self.returned && self.effective_verdict() == Verdict::Deny
+    }
+
     /// The correlation key for an entry stored under `key`.
     pub fn call_id<'a>(&'a self, key: &'a str) -> &'a str {
         self.call_id.as_deref().unwrap_or(key)
@@ -430,6 +435,20 @@ impl SessionState {
             })?
             .clone();
         self.take_entry(&journal_id).map(|d| (journal_id, d))
+    }
+
+    /// The pending call a result under `call_id` is of, in the ledger's form: the
+    /// oldest one that was not denied, as a denied call has no result, or else the
+    /// oldest, which then ran all the same.
+    pub(super) fn take_finished_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
+        let allowed = self.pending_order.iter().find(|key| {
+            let decision = self.pending.get(*key);
+            decision.is_some_and(|d| d.call_id(key) == call_id && !d.was_denied())
+        });
+        match allowed.cloned() {
+            Some(journal_id) => self.take_entry(&journal_id).map(|d| (journal_id, d)),
+            None => self.take_key(call_id),
+        }
     }
 
     /// Remove one pending entry by its journal ID.

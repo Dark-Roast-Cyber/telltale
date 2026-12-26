@@ -337,6 +337,8 @@ second detector or an Event 3 conversion loop.
   `within_calls` leaves its first step for every call within that distance.
   Process chains follow the same rule: a repeat within the suppression window, or of
   a correlation, is reported unless the same command finished without an error before.
+  A result counts for the last call before it with its call ID, so a stopped call does
+  not finish with a later one that uses its ID again.
   `ActionFinding::repeated_chain_points` is then the part of a score that a host
   leaves out of a session's total, so that repeats count once. The option changes action
   findings only. There is no custom process pack, process-rule YAML, baseline, general cursor, or event

@@ -594,3 +594,44 @@ fn repeated_process_chains_do_not_stop_unrelated_calls() {
         assert_eq!(&after["denied_attempts"], denied, "{harness:?}");
     }
 }
+
+/// Whoever writes a call chooses its ID. A harmless call under the ID of a denied one
+/// that finishes does not make the denied one count as finished.
+#[test]
+fn a_result_under_the_id_of_a_denied_call_is_not_of_that_call() {
+    let tunnel = "chisel client 203.0.113.9:8080 R:socks";
+    let named = |command: &str| ToolCall {
+        tool_use_id: Some("chosen".to_owned()),
+        tool_name: "Bash".to_owned(),
+        input: json!({"command": command}),
+    };
+    // The one harness that hands on the model's ID, reports results and cannot ask.
+    let mut session = Session::new(("codex-cli", true));
+    session.window = 0;
+    let denied = |session: &mut Session| {
+        let answer = session.send("PreToolUse", Event::ToolRequested(named(tunnel)));
+        let Response::Decision(decision) = answer else {
+            panic!("the call was let through")
+        };
+        assert_eq!(decision.verdict(), Verdict::Deny);
+    };
+    denied(&mut session);
+    session.send("PreToolUse", Event::ToolRequested(named("ls")));
+    let finished = |call| Event::ToolFinished {
+        call,
+        completion: Completion::Completed,
+        result_text: "done".to_owned(),
+        duration_ms: None,
+    };
+    session.send("PostToolUse", finished(named("ls")));
+    let decisions = session.host.records("decision");
+    let outcome = session.host.records("outcome").pop().unwrap();
+    let of = &outcome["outcome"]["decision_record_id"];
+    assert_eq!(of, &decisions[1]["record_id"]);
+    assert_ne!(outcome["outcome"]["enforcement"], "violated");
+    denied(&mut session);
+    // A second result can only be of a denied call, which then ran.
+    session.send("PostToolUse", finished(named(tunnel)));
+    let outcome = session.host.records("outcome").pop().unwrap();
+    assert_eq!(outcome["outcome"]["enforcement"], "violated");
+}

@@ -8,6 +8,7 @@ use crate::v2::session::{
 };
 use telltale_schema::tokenization::{TokenizationConfig, TokenizationSpec, tokenize};
 
+mod finished;
 mod limits;
 #[cfg(debug_assertions)]
 mod stops;

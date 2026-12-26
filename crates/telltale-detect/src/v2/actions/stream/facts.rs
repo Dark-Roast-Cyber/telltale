@@ -5,7 +5,7 @@ use super::super::links::Commands;
 #[cfg(doc)]
 use super::super::run_forms::Runs;
 use super::super::{ActionContextKind, ContextOptions, OffsetDateTime, Rfc3339, context_text};
-use crate::v2::modifier_link::Call;
+use crate::v2::modifier_link::{Call, Told};
 use crate::v2::related::{CallRecord, ends_call};
 use crate::v2::session::{ProcessingError, RetentionBudget};
 use sha2::{Digest, Sha256};
@@ -141,6 +141,8 @@ impl Fact {
     const SUCCEEDED: u16 = 1 << 13;
     /// Its call is over.
     const DONE: u16 = 1 << 14;
+    /// It is the request of its call.
+    const ASKS: u16 = 1 << 15;
 
     pub(super) fn of(
         observation: &CanonicalObservationV2,
@@ -184,6 +186,9 @@ impl Fact {
         }
         if returned {
             fact.flags |= Self::RESULT;
+        }
+        if observation.stage() == ObservationStage::ToolRequested {
+            fact.flags |= Self::ASKS;
         }
         if ends_call(observation.stage()) {
             fact.flags |= Self::DONE;
@@ -232,9 +237,15 @@ impl Fact {
         self.has(Self::CALLED).then_some(self.call)
     }
 
-    /// The ID of the call it reports the success of.
-    pub(super) fn succeeded(&self) -> Option<NameDigest> {
-        self.call_id().filter(|_| self.has(Self::SUCCEEDED))
+    /// What it says of its call, if it is a tool record that names one.
+    pub(super) fn told(&self) -> Option<Told<NameDigest>> {
+        let id = self.call_id().filter(|_| self.has(Self::TOOL))?;
+        Some(Told {
+            id,
+            asks: self.has(Self::ASKS),
+            done: self.has(Self::DONE),
+            succeeded: self.has(Self::SUCCEEDED),
+        })
     }
 
     pub(super) fn call(&self) -> Call<NameDigest> {

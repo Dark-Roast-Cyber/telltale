@@ -752,8 +752,7 @@ impl<'a> SourceStream<'a> {
                 }
                 if let Some(finished) = self.finished_calls(view) {
                     for (matched, _) in &mut matches {
-                        let call = view.fact(matched.places().0).call_id();
-                        if call.is_some_and(|call| finished.contains(&call)) {
+                        if finished[matched.places().0] {
                             matched.finish();
                         }
                     }
@@ -781,12 +780,13 @@ impl<'a> SourceStream<'a> {
         })
     }
 
-    /// The calls with a result that reports no error, where that counts.
-    fn finished_calls(&self, view: &View<'_, 'a>) -> Option<HashSet<NameDigest>> {
+    /// Which observations are of a call that finished without an error, where that
+    /// counts.
+    fn finished_calls(&self, view: &View<'_, 'a>) -> Option<Vec<bool>> {
         let options = self.detailed.filter(|options| options.chains_need_results);
         options.map(|_| {
             let facts = (0..view.ordered.len()).map(|index| view.fact(index));
-            facts.filter_map(Fact::succeeded).collect()
+            crate::v2::modifier_link::finished(facts.map(Fact::told))
         })
     }
 
@@ -806,7 +806,7 @@ impl<'a> SourceStream<'a> {
             evaluator.options,
         );
         let mut calls = crate::v2::modifier_link::Calls::default();
-        let succeeded = self.finished_calls(view);
+        let finished = self.finished_calls(view);
         let nothing = Rc::new(Shape::default());
         for (index, at) in view.ordered.iter().enumerate() {
             *reached = index;
@@ -828,10 +828,7 @@ impl<'a> SourceStream<'a> {
                 call,
                 time: fact.time(),
                 scoped: view.session_id.is_some(),
-                uses_up: succeeded.as_ref().is_none_or(|calls| {
-                    let call = fact.call_id();
-                    call.is_some_and(|call| calls.contains(&call))
-                }),
+                uses_up: finished.as_ref().is_none_or(|calls| calls[index]),
             };
             let commands = FactCommands {
                 at: *at,

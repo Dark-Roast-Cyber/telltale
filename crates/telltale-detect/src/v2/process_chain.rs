@@ -922,11 +922,10 @@ pub(crate) fn evaluate_tool_process_chain_views(
         }
     }
     if config.chains_need_results {
-        let finished = super::actions::succeeded_calls(observations, budget)
+        let finished = super::actions::finished_calls(observations, budget)
             .map_err(|_| DetectionError::InvalidBounds)?;
         for (matched, _) in &mut matches {
-            let call = observations[matched.observation].correlation().call_id();
-            if call.is_some_and(|call| finished.contains(call.value())) {
+            if finished[matched.observation] {
                 matched.finish();
             }
         }
