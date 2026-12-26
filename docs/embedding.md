@@ -956,6 +956,14 @@ Three scores exist and must stay distinct: native finding risk
   ambiguous; a later duplicate can withdraw a previously present identity.
   Continuation or coordinate rewrite preserves it only when the preimage and
   source time are preserved. Never invent a substitute.
+- An action of the process-chain pack never has a replay identity. Its delivery key
+  is always the source-bound one, so a copy of it in another source is not recognized.
+- `v1` names how the identity is computed, not how a command is read. It covers the
+  command as the native action profile reads it, so a new profile can give some calls
+  another replay identity without a new version, as profile 6 did for calls with a
+  comment or a here-document. The profile notes below say when that is so. A
+  `delivery_key` also holds `semantic_identity`, which every new profile changes, so
+  this matters only to a host that compares replay identities itself.
 - Only what was read is compared. An action keeps its replay identity where part of
   the source was left out: older sessions past the limit, observations passed over, the
   unread end of a file, or rows outside a store window. A candidate there with the same
@@ -1030,7 +1038,8 @@ Three scores exist and must stay distinct: native finding risk
 - Identity grammar: `semantic:v1:sha256:` or `replay:v1:sha256:` followed by 64
   lowercase hex characters. Unknown future versions are contract evolution, not
   permission to invent a substitute. Golden values are pinned by tests and change
-  only with a version bump.
+  only with a version bump or, for a replay identity, where a new native profile
+  reads a command differently.
 
 ### Replacing rule content
 
@@ -1751,7 +1760,8 @@ Event 3 object                                -- session events, unchanged
   `replay_identity` when present, otherwise with `source_path_hash`,
   `coordinate` and the canonical finding IDs: equal coordinates distinguish
   neither stores nor the several process-chain actions one tool call can
-  carry. A rules change gives new keys. Never derive a key from Event 3 IDs.
+  carry. Process-chain actions never have a `replay_identity`. A rules change
+  gives new keys. Never derive a key from Event 3 IDs.
 - Delivery aliases: `record.delivery_aliases()` starts with `delivery_key()`
   and, when `replay_identity` is present, adds the source-bound key the action
   has without one. Replay identity can come and go between scans of one store:
