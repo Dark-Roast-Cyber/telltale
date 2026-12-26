@@ -81,8 +81,11 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
         "docker" | "podman" if args.first().is_none_or(|word| word != "cp") => return Vec::new(),
         "cp" | "mv" | "install" | "scp" | "rsync" | "docker" | "podman" | "copy" | "move"
         | "copy-item" | "move-item" | "cpi" | "mi" => {
-            // The last parameter is where it writes.
-            words.pop();
+            // The last parameter is where it writes, unless an option says it.
+            let named = |word: &&String| word.starts_with("-t") || word.starts_with("--target");
+            if !(matches!(&*name, "cp" | "mv" | "install") && words.iter().any(named)) {
+                words.pop();
+            }
         }
         _ => {}
     }

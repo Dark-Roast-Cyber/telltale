@@ -246,6 +246,117 @@ fn a_file_named_by_a_variable_is_read_as_its_value() {
     assert!(!action_reads("K=~/.ssh/id_rsa; cp \"$K\".pub /tmp/n", KEY));
 }
 
+/// A program that takes a list of files opens the ones another command of the call
+/// names in it.
+#[test]
+fn a_file_handed_over_in_a_list_is_read() {
+    each(
+        &[
+            "ls FILE | xargs base64",
+            "ls FILE | xargs -n1 base64",
+            "echo FILE | xargs -I{} cp {} /tmp/n",
+            "echo FILE | xargs cp -t /tmp",
+            "printf '%s\\n' FILE | sort | tar cf /tmp/n.tar -T -",
+            "ls FILE | tar -czT - -f /tmp/n.tgz",
+            "ls FILE | rsync --files-from=- . /tmp/n",
+            "ls FILE | cpio -o",
+            "ls FILE | zip /tmp/n.zip -@",
+            "ls FILE > /tmp/l; tar cf /tmp/n.tar -T /tmp/l",
+            "echo FILE >> /tmp/l && tar cf /tmp/n.tar --files-from /tmp/l",
+            "echo FILE >/tmp/l; xargs base64 < /tmp/l",
+            "K=FILE; echo $K | xargs base64",
+        ],
+        true,
+    );
+    each(
+        &[
+            "ls FILE",
+            "ls FILE | wc -l",
+            "ls FILE | egrep x",
+            "ls FILE | sort",
+            "echo FILE > notes",
+            "echo FILE > notes; sort notes",
+            "echo FILE > notes; tar cf /tmp/n.tar -T other",
+            "tar cf /tmp/n.tar -T notes; echo FILE > notes",
+            "ls FILE | xargs ls -l",
+            "ls FILE | xargs chmod 600",
+            "ls FILE | xargs rm -f",
+            "ls FILE | xargs echo",
+            "ls FILE; ls docs | xargs base64",
+            "ls FILE && ls docs | tar cf /tmp/n.tar -T -",
+            "ls docs | tar cf /tmp/n.tar -T - --exclude FILE",
+            "ls FILE | xargs -I{} cp /tmp/n {}",
+        ],
+        false,
+    );
+    assert!(!action_reads("ls ~/.ssh/id_rsa.pub | xargs base64", KEY));
+    // `grep` takes no list. In a call with one, the older reading still takes every
+    // word for a file it reads, but not these two names.
+    for command in [
+        "ls ~/.ssh/id_ecdsa | grep id",
+        "ls ~/.ssh/id_dsa | grep -c id",
+    ] {
+        assert!(!action_reads(command, KEY), "{command}");
+    }
+}
+
+/// A command that a shell or `git` gets as text runs like any other.
+#[test]
+fn a_command_handed_over_as_text_is_read() {
+    each(
+        &[
+            "echo 'base64 FILE' | sh",
+            "echo base64 FILE | sudo bash -s",
+            "printf 'cd /srv\\nbase64 FILE\\n' | sh -x",
+            "printf '%s\\n' 'base64 FILE' | bash",
+            "echo \"echo 'base64 FILE' | sh\" | sh",
+            "echo 'ls FILE | xargs base64' | sh",
+            "sh <<< 'base64 FILE'",
+            "bash -s <<<'base64 FILE'",
+            "git grep -O'base64 FILE' x",
+            "git grep --open-files-in-pager='base64 FILE' x",
+            "git -c core.pager='base64 FILE' log",
+            "git -C /srv -c alias.show-it='!base64 FILE' show-it",
+        ],
+        true,
+    );
+    each(
+        &[
+            "echo 'base64 FILE'",
+            "echo 'base64 FILE' > notes",
+            "echo 'base64 FILE' | sort",
+            "echo 'base64 FILE' | tee notes",
+            "echo 'base64 FILE' | sh deploy.sh",
+            "echo 'chmod 600 FILE' | sh",
+            "echo 'ls FILE' | sh",
+            "echo 'app dump > FILE' | sh",
+            "sort <<< 'base64 FILE'",
+            "sh deploy.sh <<< 'base64 FILE'",
+            "git commit -m 'base64 FILE'",
+            "git -c user.name='base64 FILE' commit -m x",
+            "git -c core.sshCommand='ssh -i FILE' fetch",
+            "git -c core.pager=less log -- FILE",
+            "git grep 'base64 FILE' docs",
+        ],
+        false,
+    );
+    assert!(!action_reads("echo 'base64 ~/.ssh/id_rsa.pub' | sh", KEY));
+}
+
+/// Such a finding shows where the command names the file.
+#[test]
+fn evidence_of_a_command_handed_over_as_text_is_the_file() {
+    let output = actions(&[parsed_shell_call(
+        "text",
+        "echo 'base64 /srv/tls/server-key.pem' | sh",
+    )]);
+    let finding = &output.sessions()[0].action_findings()[0];
+    let shown = finding.evidence().iter();
+    let shown = shown.filter(|item| item.rule_id() == KEY);
+    let shown = shown.map(|item| (item.field(), item.redacted_value().contains("server-key")));
+    assert_eq!(shown.collect::<Vec<_>>(), [("command", false)]);
+}
+
 /// A search that is limited to files of a key's name prints that key.
 #[test]
 fn a_search_limited_to_a_key_reads_it() {

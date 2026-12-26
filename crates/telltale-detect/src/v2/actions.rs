@@ -798,6 +798,7 @@ pub(crate) struct ActionRules {
 
 mod downloads;
 mod file_reads;
+mod handed_over;
 mod links;
 mod run_forms;
 mod selection;
@@ -1171,6 +1172,9 @@ struct ActionView {
     /// The files the call opens by name, each by its own command or as an argument
     /// of a call without one. See [`file_reads`].
     opened_names: BTreeSet<String>,
+    /// The files that commands open which this call hands a shell or `git` as text.
+    /// They stand in the `command` field alone.
+    opened_in_text: BTreeSet<String>,
     /// How much of `file_path` the arguments of the call name. The words of its
     /// command follow.
     given_paths: usize,
@@ -1697,6 +1701,7 @@ fn read_view(
                 }
             }
             out.commands = commands;
+            handed_over::read(&mut out, budget)?;
             // Unlike the session URL selector, command text is also action URL text.
             out.put("url", command);
         }
@@ -2605,12 +2610,7 @@ fn native_fields<'a>(
                 offset + token.start,
                 None,
             ));
-        } else if let Some(path) = opened_in_code(view, native, budget, |path, budget| {
-            secret_file_token(path, None, native, budget).map(|token| token.is_some())
-        })? {
-            let command = view.text("command");
-            selected.push(("command", &command[path.clone()], path.start, None));
-        } else if let Some(path) = opened_by_variable(view, budget, |path, budget| {
+        } else if let Some(path) = opened_in_command(view, native, budget, |path, budget| {
             secret_file_token(path, None, native, budget).map(|token| token.is_some())
         })? {
             let command = view.text("command");
@@ -2666,11 +2666,7 @@ fn native_fields<'a>(
                     }
                     .map(Some)
                 } else if field == "command" {
-                    match opened_in_code(view, native, budget, key)? {
-                        None => opened_by_variable(view, budget, key)?,
-                        path => path,
-                    }
-                    .map(Some)
+                    opened_in_command(view, native, budget, key)?.map(Some)
                 } else if field == "tool_result" {
                     find(&native.private_key_block, text, budget)?.map(Some)
                 } else {
@@ -2742,6 +2738,31 @@ fn named_token(
         if names(token, budget)? {
             let start = token.as_ptr() as usize - text.as_ptr() as usize;
             return Ok(Some(start..start + token.len()));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the command names a file that `names` accepts and that something inside it
+/// opens: code of an interpreter, a command by a variable, or a command that is
+/// handed over as text.
+fn opened_in_command(
+    view: &ActionView,
+    native: &NativePredicates,
+    budget: &mut RetentionBudget,
+    names: impl Fn(&str, &mut RetentionBudget) -> Result<bool, ProcessingError>,
+) -> Result<Option<Range<usize>>, ProcessingError> {
+    if let Some(path) = opened_in_code(view, native, budget, &names)? {
+        return Ok(Some(path));
+    }
+    if let Some(path) = opened_by_variable(view, budget, &names)? {
+        return Ok(Some(path));
+    }
+    for name in &view.opened_in_text {
+        if names(name, budget)? {
+            let command = view.text("command");
+            budget.charge(command.len())?;
+            return Ok(command.find(name).map(|at| at..at + name.len()));
         }
     }
     Ok(None)

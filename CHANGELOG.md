@@ -118,7 +118,9 @@
   `Get-Content` or `python3 -c`. Before, most programs gave only a session event, so
   hooks and hosts that read actions missed them. Commands that only handle the file
   (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a client its key are still no
-  read.
+  read. A file also counts when one command of the call names it to another in a list
+  (`ls KEY | xargs base64`, `tar -T`), or in text that a shell or `git` runs
+  (`echo '…' | sh`).
   A file tool of an MCP server that is given such a file or a cloud credential file
   as `path` or `paths` now gives a session event too; before, a key or an env file
   read that way gave nothing at all.

@@ -119,14 +119,18 @@ code such as `python3 -c "open(…)"`. These are no read:
 A search that is limited to the file by name (`--include=id_rsa`) reads it, and so does
 a command that names it by a variable the same call sets (`K=~/.ssh/id_rsa; cp "$K" x`).
 
+One command of a call can also name the file to another. `ls`, `echo` and `printf` hand
+over a list that `xargs`, `tar -T`, `--files-from`, `cpio` or `zip -@` takes, through a
+pipe or a file of the same call. Text that `echo`, `printf` or `<<<` gives a shell, and a
+command in an option of `git`, are read as commands, up to four levels deep.
+
 A tool without a command, such as one of an MCP file server, reads the files its `path`
 or `paths` argument names, unless it carries content to write or its name says that it
 lists, moves or changes them. A session event matches the text of a whole command, so it
 also covers commands that only name such a file.
 
-Not covered: a file whose name reaches the program in a list (`tar -T`), a command inside
-an option or piped to a shell as text, code in a here-document, and a copy of the whole
-directory that holds the key.
+Not covered: a list or script that an earlier call wrote, code that an interpreter other
+than a shell gets in a here-document, and a copy of the whole directory that holds the key.
 
 ## Rule Categories
 
