@@ -495,6 +495,10 @@
   `--min-scan-interval-ms`. A new OpenCode store no longer gets a second scan on
   macOS, unless it appears during a scan. See [session files kept
   open](docs/install.md#session-files-kept-open-on-macos-and-windows).
+- Changed, installer: `scripts/install-telltale` needs `mv` of GNU coreutils 9.2 or
+  newer. It now says so before it downloads anything, and names the [manual
+  way](docs/install.md#install-a-linux-archive-by-hand) for older systems, such as
+  AlmaLinux 8 and 9, Debian 11 and 12, and Ubuntu 20.04 and 22.04.
 - Fixed, sinks: when a Splunk HEC or Elasticsearch receiver rejected one batch of a
   best-effort delivery for what it held, the later batches of that scan were not
   sent. They now are, and the first such error is reported. A failed connection or
