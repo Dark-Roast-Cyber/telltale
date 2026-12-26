@@ -17,11 +17,11 @@ use self::view::View;
 use super::links::Links;
 use super::*;
 use crate::process_chain::ProcessChainConfig;
-use crate::process_chain_session::ProcessChainSessionConfig;
 use crate::v2::RuleV1CompatibilityPlan;
 use crate::v2::control::ScanStop;
 use crate::v2::process_chain::{
-    ChainMatch, MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch, shown_matches,
+    ChainMatch, MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch,
+    session_config, shown_matches,
 };
 use crate::v2::rule_v1::{
     RuleTallies, RuleV1SessionEvaluation, ShortHash, Unheld, evidence_material, step_text,
@@ -190,7 +190,7 @@ impl<'a> SourceStream<'a> {
                     .any(|modifier| modifier.link.is_some() && names_shell(modifier)),
             },
             chains: process.map(|(rules, config)| {
-                MatchReader::new(rules, &config.context, &session_config(config))
+                MatchReader::new(rules, &config.context, &session_config(config, detailed))
             }),
             chain_work: 0,
             chains_full: false,
@@ -750,6 +750,14 @@ impl<'a> SourceStream<'a> {
                         *own = shown(matched);
                     }
                 }
+                if let Some(finished) = self.finished_calls(view) {
+                    for (matched, _) in &mut matches {
+                        let call = view.fact(matched.places().0).call_id();
+                        if call.is_some_and(|call| finished.contains(&call)) {
+                            matched.finish();
+                        }
+                    }
+                }
                 let mut chains = ProcessChainSessionEvaluation::unread(Vec::new());
                 budget.whole(|budget| {
                     chains.decide(
@@ -757,7 +765,7 @@ impl<'a> SourceStream<'a> {
                         matches,
                         imports.then_some(&imported),
                         view.session_id.map(CorrelationId::value),
-                        &session_config(config),
+                        &session_config(config, self.detailed),
                         budget,
                     )
                 })?;
@@ -770,6 +778,15 @@ impl<'a> SourceStream<'a> {
             acts,
             followed,
             processes,
+        })
+    }
+
+    /// The calls with a result that reports no error, where that counts.
+    fn finished_calls(&self, view: &View<'_, 'a>) -> Option<HashSet<NameDigest>> {
+        let options = self.detailed.filter(|options| options.chains_need_results);
+        options.map(|_| {
+            let facts = (0..view.ordered.len()).map(|index| view.fact(index));
+            facts.filter_map(Fact::succeeded).collect()
         })
     }
 
@@ -789,10 +806,7 @@ impl<'a> SourceStream<'a> {
             evaluator.options,
         );
         let mut calls = crate::v2::modifier_link::Calls::default();
-        let succeeded = evaluator.options.chains_need_results.then(|| {
-            let facts = (0..view.ordered.len()).map(|index| view.fact(index));
-            facts.filter_map(Fact::succeeded).collect::<HashSet<_>>()
-        });
+        let succeeded = self.finished_calls(view);
         let nothing = Rc::new(Shape::default());
         for (index, at) in view.ordered.iter().enumerate() {
             *reached = index;
@@ -1040,14 +1054,6 @@ impl<'a> SourceStream<'a> {
             unevaluated,
             unlisted_records,
         })
-    }
-}
-
-fn session_config(config: &ProcessChainConfig) -> ProcessChainSessionConfig {
-    ProcessChainSessionConfig {
-        suppression_window: config.suppression_window,
-        max_correlations_per_rule_entity: config.max_correlations_per_rule_entity,
-        max_correlation_risk_per_entity: config.max_correlation_risk_per_entity,
     }
 }
 

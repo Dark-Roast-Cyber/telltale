@@ -165,6 +165,11 @@
   `DetailedEvaluationOptions::chains_need_results`; hooks do, so their
   `semantic_identity` changes. Existing session state needs no change. See
   [A stopped call and the next try](docs/hooks/README.md#a-stopped-call-and-the-next-try).
+- Fixed, hooks: a call that only a process-chain rule or correlation stopped, such as
+  one that starts a tunnel, was allowed when it was tried again within the hour. Each
+  try now gets the same verdict, and so does another command of the same two programs
+  after the user approved one. A command that ran without an error is not asked about
+  again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
 - Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
   same OpenCode stores in `~/.local/share/opencode` as the default root. On
   macOS it skipped that directory without a warning; on every platform it

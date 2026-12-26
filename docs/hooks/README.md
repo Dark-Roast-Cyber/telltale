@@ -575,6 +575,11 @@ bash /tmp/i.sh                    stopped: Claude Code and Copilot CLI ask, the 
 A secret or credential read stays a first step for a limited time, whichever calls after
 it ran.
 
+Process-chain rules name a program and the one that started it, such as a tunnel started
+from a shell. A scan reports such a pair once an hour. In hooks each try is judged, and so
+is another command of the same pair; only the same command, once it ran without an error,
+is not judged by that rule again within the hour.
+
 - **Where the harness asks, an approved run can end it.** Claude Code and Copilot CLI ask
   before the run by default and report that it finished. After a run that succeeded, some
   runs of the file are judged by their own rules again; others can be asked about again

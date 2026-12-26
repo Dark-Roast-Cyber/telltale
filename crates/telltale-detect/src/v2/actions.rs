@@ -217,7 +217,10 @@ pub struct DetailedEvaluationOptions {
     /// A chain with `within_calls` ends by that distance and leaves its first step
     /// for every call within it: one that did run may have been harmless. For hosts
     /// that evaluate calls before they run, where a stopped call is tried again.
-    /// Off, a call counts as run.
+    ///
+    /// The same holds for process chains: a command that matched one before, or
+    /// completed a correlation, is reported again unless the same command finished
+    /// without an error before it. Off, a call counts as run.
     pub chains_need_results: bool,
 }
 impl DetailedEvaluationOptions {
@@ -730,7 +733,9 @@ impl ActionFinding {
     /// call completed already, where
     /// [`DetailedEvaluationOptions::chains_need_results`] left it for this one. A host
     /// that adds up the scores of a session's calls takes them off, so that trying
-    /// one thing again and again does not add up to many. 0 without the option.
+    /// one thing again and again does not add up to many. For a process chain these
+    /// are all points of a repeat that a scan without the option leaves out. 0 without
+    /// the option.
     pub fn repeated_chain_points(&self) -> u64 {
         self.repeated_chain_points
     }
@@ -3014,7 +3019,7 @@ fn runs_of_downloads<C: Commands>(
     Ok(runs)
 }
 /// The IDs of the calls with a result that reports no error.
-fn succeeded_calls<'a>(
+pub(super) fn succeeded_calls<'a>(
     observations: &[&'a CanonicalObservationV2],
     budget: &mut RetentionBudget,
 ) -> Result<BTreeSet<&'a str>, ProcessingError> {
@@ -4132,12 +4137,12 @@ impl<'a> ActionEvaluator<'a> {
 /// None is left out; also returns how many a source over its bounds shows
 /// without the context the caller asked for.
 pub(crate) fn process_findings(
-    results: &[super::DetectorResult],
+    chains: super::process_chain::ReportedChains<'_>,
     observations: &[&CanonicalObservationV2],
     options: &DetailedEvaluationOptions,
     budget: &mut RetentionBudget,
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
-    if results.is_empty() {
+    if chains.results.is_empty() {
         return Ok((Vec::new(), 0));
     }
     let places = observations
@@ -4150,12 +4155,12 @@ pub(crate) fn process_findings(
         texts: &mut NeighborTexts::default(),
     };
     let place = |id: &str| places.get(id).copied();
-    report_processes(results, &place, &mut session, options, budget)
+    report_processes(chains, &place, &mut session, options, budget)
 }
 
 /// [`process_findings`] of a session in which `place` finds observations.
 fn report_processes(
-    results: &[super::DetectorResult],
+    chains: super::process_chain::ReportedChains<'_>,
     place: &dyn Fn(&str) -> Option<usize>,
     session: &mut impl ReportedSession,
     options: &DetailedEvaluationOptions,
@@ -4163,7 +4168,7 @@ fn report_processes(
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
     let mut output = Vec::new();
     let mut shortened = 0;
-    for result in results {
+    for (result, repeated) in chains.results.iter().zip(chains.repeated) {
         let Some(finding) = result.finding().map_err(|_| ProcessingError::Evaluation)? else {
             continue;
         };
@@ -4229,7 +4234,7 @@ fn report_processes(
             rule_ids: vec![rule_id],
             categories: vec![safe_identifier("category", result.category(), budget)?],
             promotion_score: score,
-            repeated_chain_points: 0,
+            repeated_chain_points: if *repeated { score } else { 0 },
             contributions,
             evidence: Vec::new(),
             context,
