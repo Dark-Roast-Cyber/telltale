@@ -2,6 +2,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use telltale_detect::v2::tokenization::CompiledTokenization;
 use telltale_detect::v2::{DetailedEvaluationOptions, ScanControl, VisibilityLimit};
 use telltale_schema::clients::{ClientId, SourceKind};
@@ -347,6 +348,75 @@ fn a_stop_leaves_a_large_source_without_findings() {
         result.accounting.coverage,
         AccountingCoverage::PartialSource
     );
+}
+
+/// A deadline that ends in the middle of a large source leaves that one with the
+/// findings of its finished sessions, or lets it finish, and costs no other source
+/// its time, wherever the caller has them. A later scan with more time reads all of
+/// it again, so what a stop left out is reported late and not lost.
+#[test]
+fn a_deadline_in_a_large_source_costs_the_others_nothing() {
+    use std::time::{Duration, Instant};
+    let large = fixture(IDENTITIES[0], &transcript(ClientId::Claude, 3_000, 1));
+    let small = fixture(IDENTITIES[0], &transcript(ClientId::Claude, 12, 2));
+    let size = std::fs::metadata(&small.source.path).unwrap().len();
+    let sources = [large.source.clone(), small.source.clone()];
+    let pipeline = crate::Pipeline::builder().build().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    // The session and the place of all that is found in a scan.
+    let found = |scan: &crate::SourceScan| {
+        let records = scan.action_records().into_iter();
+        let places = records.map(|act| (act.session_id, act.coordinate, act.timeline_index));
+        places.collect::<BTreeSet<_>>()
+    };
+    WHOLE_SOURCE_BYTES.set(Some(size as usize));
+    let unstopped = crate::Pipeline::builder().build().unwrap();
+    let unstopped = unstopped.scan_sources_detailed(&sources, &options).unwrap();
+    WHOLE_SOURCE_BYTES.set(None);
+    let all = found(&unstopped[0]);
+    let mut deadline = Duration::from_millis(1);
+    let mut interrupted = 0;
+    loop {
+        let control = ScanControl::new().with_deadline(Instant::now() + deadline);
+        WHOLE_SOURCE_BYTES.set(Some(size as usize));
+        let batch = pipeline.scan_sources_controlled(&sources, &options, &control);
+        WHOLE_SOURCE_BYTES.set(None);
+        let batch = batch.unwrap();
+        let started = batch.scans.iter().map(|scan| scan.source.path.clone());
+        let started = started.collect::<Vec<_>>();
+        if started.contains(&large.source.path) {
+            assert_eq!(started, sources.clone().map(|source| source.path));
+            assert!(batch.not_started.is_empty());
+            assert!(!batch.scans[1].action_records().is_empty());
+            let first = &batch.scans[0];
+            assert!(first.failure().is_none());
+            if first.interruption().is_none() {
+                assert!(!all.is_empty() && batch.stopped.is_none());
+                assert_eq!(found(first), all);
+                break;
+            }
+            // It has two sessions. One finished before the stop keeps its findings,
+            // all of them, and the other has none.
+            let part = found(first);
+            let sessions = part.iter().map(|(session, ..)| session);
+            let finished = sessions.collect::<BTreeSet<_>>();
+            assert!(finished.len() < 2);
+            let whole = all
+                .iter()
+                .filter(|(session, ..)| finished.contains(session));
+            assert!(part.iter().eq(whole));
+            let events = first.events.iter().map(|event| Some(&event.session_id));
+            assert!(events.collect::<HashSet<_>>().len() < 2);
+            assert_eq!(part.is_empty(), first.events.is_empty());
+            assert!(first.resume_token().is_none());
+            assert!(batch.stopped.is_some());
+            interrupted += 1;
+        } else {
+            assert_eq!(batch.not_started.first(), Some(&large.source));
+        }
+        deadline = deadline * 5 / 4;
+    }
+    assert!(interrupted > 0);
 }
 
 /// Of a source with too many sessions the same ones are evaluated, and the same
