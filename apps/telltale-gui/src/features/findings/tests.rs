@@ -50,6 +50,93 @@ fn filters_narrow_the_list_and_suppressed_findings_are_hidden_first() {
     assert_eq!(shown(&app)[0], id("newest"));
 }
 
+/// Every text on screen, as a screen reader gets it.
+fn on_screen(runtime: &rune::Runtime<App>) -> Vec<String> {
+    fn walk(node: &rune::rune_json::Value, texts: &mut Vec<String>) {
+        let named = ["name", "value", "description"].into_iter();
+        texts.extend(named.filter_map(|field| Some(node.get(field)?.as_str()?.to_owned())));
+        let children = node
+            .get("children")
+            .and_then(|children| children.as_array());
+        for child in children.into_iter().flatten() {
+            walk(child, texts);
+        }
+    }
+    let mut texts = Vec::new();
+    walk(&runtime.accessibility_json(), &mut texts);
+    texts
+}
+
+#[test]
+fn hostile_text_from_a_real_log_is_written_out_wherever_it_is_shown() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    let mut records = crate::events::testing::growing_sessions();
+    // Names from the log, which appear in other places than the evidence.
+    records.push(detection("named", "high", HOUR, |event| {
+        event["tool_name"] = json!("sh\u{202e}\u{1b}[2Jell");
+        event["session_id"] = json!("s\u{200b}\u{e0041}");
+    }));
+    runtime.update(|app, tx| {
+        app.receive(batch(records), tx);
+        app.open(FEATURE.id, tx);
+        app.page_mut::<Page>().details = true;
+    });
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    let ids: Vec<_> = runtime
+        .state
+        .events
+        .findings()
+        .map(|finding| finding.id().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 7);
+    let mut seen = String::new();
+    for id in ids {
+        runtime.update(|app, _| select(app, Some(id)));
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        for text in on_screen(&runtime) {
+            assert!(!text.contains(crate::inert::misleads), "{text:?}");
+            seen.push_str(&text);
+        }
+    }
+    // It was on screen, not left out.
+    for written in [
+        r"\u{1b}[31mHidden instruction",
+        r"\u{202e}gpj.exe",
+        r"sh\u{202e}\u{1b}[2Jell",
+    ] {
+        assert!(seen.contains(written), "{written}");
+    }
+}
+
+#[test]
+fn an_open_finding_stays_open_when_a_later_report_replaces_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    let mut records = crate::events::testing::growing_sessions();
+    let later = records.split_off(6);
+    let first = records[0].common().event_id.clone();
+    let session = records[0].common().session_id.clone();
+    runtime.update(|app, tx| {
+        app.receive(batch(records), tx);
+        app.open(FEATURE.id, tx);
+        app.page_mut::<Page>().details = true;
+    });
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    runtime.update(|app, _| select(app, Some(first.clone())));
+    runtime.frame(1.0);
+    runtime.update(|app, tx| app.receive(batch(later), tx));
+    runtime.frame(1.0);
+    runtime.frame(1.0);
+    let finding = runtime.state.events.finding(&first).unwrap();
+    assert_ne!(finding.id(), first);
+    assert_eq!(finding.record.common().session_id, session);
+    let texts = on_screen(&runtime);
+    assert!(runtime.find("finding").is_some());
+    assert!(texts.iter().any(|text| text.contains("Earlier reports")));
+}
+
 #[test]
 fn the_badge_counts_urgent_findings_until_the_page_is_opened() {
     let (_root, mut app) = with_findings();

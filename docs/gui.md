@@ -7,6 +7,14 @@ need it, and it is not part of a Telltale release.
 It runs the `telltale` program beside it, or else the one on your `PATH`.
 Archives include a CLI built from the same commit.
 
+The app only reads Telltale's findings and state; just `telltale` itself writes
+them. While a session goes on, Telltale reports it again with everything found so
+far. The app shows the latest report and lists the earlier ones under its details.
+
+In the findings search, every word must match. `session:`, `rule:` and `tool:` look
+at one field, and quotes keep words together: `tool:bash "git push"`. Control and
+hidden characters from a session are written out, such as `\u{202e}`.
+
 The app changes configuration only in your own folder, never the machine-wide
 one, and only after `telltale` accepts the change. A linked file or folder is
 followed, so a configuration kept elsewhere is changed there. Secrets cannot be

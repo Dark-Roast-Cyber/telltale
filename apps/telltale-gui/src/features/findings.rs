@@ -17,12 +17,13 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{Feature, Group, Pages};
 use crate::app::App;
-use crate::events::{self, Events, Finding, Rules, Severity, Window};
+use crate::events::{self, Events, Finding, Severity, Window};
 use crate::harness::agent_name;
 use crate::ui::{self, icons};
 
 mod detail;
 mod export;
+mod search;
 mod suppress;
 
 pub static FEATURE: Feature = Feature {
@@ -156,6 +157,7 @@ impl Page {
         {
             return Rc::clone(shown);
         }
+        let query = search::Query::parse(&key.search);
         let start = self.filter.window.map(Window::start);
         let shown: Shown = events
             .findings()
@@ -168,7 +170,7 @@ impl Page {
                         .client
                         .as_ref()
                         .is_none_or(|client| *client == finding.record.common().client)
-                    && matches(finding, events.rules(), &key.search)
+                    && query.matches(finding, events.rules())
             })
             .map(Arc::clone)
             .collect();
@@ -179,27 +181,6 @@ impl Page {
     fn is_filtered(&self) -> bool {
         self.filter != Filter::default() || !self.search.text.trim().is_empty()
     }
-}
-
-/// Whether any text a person can see on the finding contains `search`.
-fn matches(finding: &Finding, rules: &Rules, search: &str) -> bool {
-    if search.is_empty() {
-        return true;
-    }
-    let common = finding.record.common();
-    let fold = rune_kit::search::Fold::default();
-    let ids = finding.rule_ids.iter();
-    let titles = ids.clone().filter_map(|id| rules.title(id));
-    let evidence = common.evidence.iter();
-    [common.client.as_str(), &common.session_id, &common.event_id]
-        .into_iter()
-        .chain([agent_name(&common.client).as_str()])
-        .chain(finding.tool())
-        .chain(common.model.as_deref())
-        .chain(titles)
-        .chain(ids.chain(&finding.categories).map(String::as_str))
-        .chain(evidence.map(|evidence| evidence.redacted_value.as_str()))
-        .any(|text| fold.contains(text, search))
 }
 
 fn init(pages: &mut Pages) {
@@ -402,6 +383,8 @@ fn list(app: &App, k: &Kit) -> El {
         });
         return ui::empty(k, "No findings match", "Try another word or filter.", clear);
     }
+    let selected = page.selected.as_deref();
+    let selected = selected.and_then(|id| app.events.finding(id));
     let (keys, rows, kit) = (Rc::clone(&shown), Rc::clone(&shown), k.clone());
     let rows = col()
         .key("findings-rows")
@@ -419,7 +402,7 @@ fn list(app: &App, k: &Kit) -> El {
             move |_: &App, index, key| key(keys[index].id()),
             move |app: &App, index| finding_row(app, &kit, &rows[index]),
         )
-        .virtual_selected_row(page.selected.as_deref())
+        .virtual_selected_row(selected.map(|finding| finding.id()))
         // At the top, new findings come into view; further down nothing moves.
         .scroll_anchor_off_top();
     col()
@@ -433,7 +416,8 @@ fn list(app: &App, k: &Kit) -> El {
 }
 
 fn finding_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
-    let selected = app.page::<Page>().selected.as_deref() == Some(finding.id());
+    let selected = app.page::<Page>().selected.as_deref();
+    let selected = selected.is_some_and(|id| finding.is(id));
     let id = finding.id().to_owned();
     let row = ui::finding(k, finding, app.events.rules());
     ui::selectable(k, row, selected)

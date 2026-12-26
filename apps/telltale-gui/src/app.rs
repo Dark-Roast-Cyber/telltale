@@ -200,7 +200,7 @@ impl App {
     fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
         let until = tx.clock() + NOTICE_SECONDS;
         // It can quote a file name or another program's message.
-        let text = events::inert_line(&text);
+        let text = events::inert_line(&text.replace('\n', " "));
         self.notice = Some(Notice { text, error, until });
         tx.wake_at(until);
     }
@@ -831,6 +831,46 @@ pub mod testing {
             runtime.frame(0.1);
             assert!(runtime.find(&format!("page-{}", feature.id)).is_some());
         }
+    }
+
+    /// Every file below `folder` with its contents.
+    fn files(folder: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(files(&path));
+            } else if let Ok(contents) = std::fs::read(&path) {
+                found.insert(path, contents);
+            }
+        }
+        found
+    }
+
+    /// Run by `scripts/gui-contract`, in a throwaway home.
+    #[test]
+    #[ignore = "scans the current user's sessions with a real telltale"]
+    fn looking_at_every_page_changes_none_of_telltales_files() {
+        let program = PathBuf::from(std::env::var_os("TELLTALE_BIN").unwrap());
+        let cli = Cli::new(&program);
+        let scan = cli.run(["scan", "--once"], &Cancel::default()).unwrap();
+        assert_eq!(scan.code, Some(0), "{}", scan.stderr);
+        let environment = Environment::from_process();
+        let log = environment.log_path.clone();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let before = files(&home);
+        assert!(before.contains_key(&log) && before.len() > 1);
+        let mut runtime = runtime(App::new(environment, Prefs::memory(), Some(cli)));
+        runtime.update(|app, _| app.start());
+        settle(&mut runtime, |app| app.events.is_shown_whole());
+        assert!(runtime.state.events.findings().len() > 0);
+        for feature in FEATURES {
+            runtime.update(|app, tx| app.open(feature.id, tx));
+            settle(&mut runtime, |app| app.working.get() == 0);
+            runtime.frame(0.5);
+        }
+        assert!(files(&home) == before, "a page changed a file");
+        runtime.state.following.take().unwrap().cancel();
     }
 
     #[test]

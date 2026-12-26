@@ -115,7 +115,7 @@ fn records_are_shown_and_an_answer_to_a_closed_session_is_dropped() {
     runtime.frame(0.4);
     assert!(runtime.find("session-more").is_some());
     let shown = inert("\u{202e}gnp.exe", MAX_TEXT);
-    assert!(!shown.contains('\u{202e}') && shown.contains("202E"));
+    assert!(!shown.contains('\u{202e}') && shown.contains(r"\u{202e}"));
     runtime.click("session-back");
     runtime.frame(0.6);
     assert!(!runtime.state.page::<Page>().reader.is_open());

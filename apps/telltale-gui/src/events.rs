@@ -24,6 +24,8 @@ use crate::cli::{Cancel, Output};
 use crate::harness::agent_name;
 use crate::jobs::{Load, UiSender};
 
+pub use crate::inert::{inert, inert_line};
+
 /// Most findings kept in memory; older ones stay in the journal.
 pub const MAX_FINDINGS: usize = 5_000;
 /// Shown while [`Events::blocked`].
@@ -32,6 +34,10 @@ const HISTORY_EVENTS: usize = 20_000;
 const HISTORY_BYTES: usize = 32 * 1024 * 1024;
 const BATCH_EVENTS: usize = 500;
 const POLL: Duration = Duration::from_secs(1);
+/// Newest findings of its session that a report is compared with.
+const RECENT_REPORTS: usize = 64;
+/// Replaced reports a finding remembers.
+const MAX_EARLIER: usize = 50;
 
 /// Severity in rising order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -120,6 +126,18 @@ pub struct Finding {
     pub rule_ids: Vec<String>,
     pub categories: Vec<String>,
     pub record: Event3Record,
+    /// The reports this one took the place of, oldest first.
+    pub earlier: Vec<Report>,
+}
+
+/// An earlier report of a finding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub id: String,
+    pub observed: OffsetDateTime,
+    pub suppressed: bool,
+    pub severity: Severity,
+    pub rules: usize,
 }
 
 impl Finding {
@@ -191,6 +209,61 @@ impl Finding {
             Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", inert_line(tool)),
             None => format!("{standing} \u{b7} {client}"),
         }
+    }
+
+    /// Whether `id` is this finding's, or that of a report it replaced.
+    pub fn is(&self, id: &str) -> bool {
+        self.id() == id || self.earlier.iter().any(|report| report.id == id)
+    }
+
+    fn report(&self) -> Report {
+        Report {
+            id: self.id().to_owned(),
+            observed: self.observed,
+            suppressed: self.suppressed,
+            severity: self.severity,
+            rules: self.rule_ids.len(),
+        }
+    }
+
+    /// A hash of the session it is about.
+    fn session(&self) -> u64 {
+        let common = self.record.common();
+        hash(&(&common.client, &common.session_id))
+    }
+
+    /// Whether this later report says all that `older` did, so that only this
+    /// one is worth a row. While a session goes on, Telltale reports its
+    /// detection again with everything matched so far.
+    ///
+    /// In doubt both stay: a report without observations, or one that no
+    /// longer cites all of the older one's, replaces nothing.
+    fn replaces(&self, older: &Self) -> bool {
+        let detections = [self, older]
+            .iter()
+            .all(|one| matches!(one.record.family(), Event3Family::Detection(_)));
+        // One allowlisted rule suppresses a whole report. What a session did
+        // since must not hide a finding that nobody allowed.
+        if !detections || (self.suppressed && !older.suppressed) {
+            let subject = self.subject();
+            return subject.is_some() && subject == older.subject();
+        }
+        let (common, other) = (self.record.common(), older.record.common());
+        let mut cited = older.observations().peekable();
+        common.client == other.client
+            && common.session_id == other.session_id
+            && cited.peek().is_some()
+            && older.rule_ids.iter().all(|id| self.rule_ids.contains(id))
+            && cited.all(|hash| self.observations().any(|own| own == hash))
+    }
+
+    /// Hashes of the session steps the finding cites. A step has the same hash
+    /// in every report.
+    fn observations(&self) -> impl Iterator<Item = &str> {
+        let evidence = self.record.common().evidence.iter();
+        evidence
+            .filter(|evidence| evidence.field == "canonical_observation_id")
+            .filter_map(|evidence| evidence.hash.as_deref())
     }
 
     /// The observations and rules behind the finding. A scan that judges the
@@ -271,53 +344,6 @@ pub fn load_rules(app: &mut App) {
     });
 }
 
-/// Text from a session, made safe to show: a control, invisible or
-/// direction-changing character becomes its visible code, and a very long
-/// value is cut.
-pub fn inert(value: &str, max_chars: usize) -> String {
-    let mut shown = String::with_capacity(value.len().min(max_chars * 4));
-    let mut chars = value.chars();
-    for character in chars.by_ref().take(max_chars) {
-        if character == '\t' {
-            shown.push_str("    ");
-        } else if character != '\n' && (character.is_control() || is_invisible(character)) {
-            shown.push_str(&format!("\u{27e8}{:04X}\u{27e9}", u32::from(character)));
-        } else {
-            shown.push(character);
-        }
-    }
-    let rest = chars.count();
-    if rest > 0 {
-        shown.push_str(&format!("\u{2026} ({rest} more characters)"));
-    }
-    shown
-}
-
-/// [`inert`] for a label: one line, of moderate length.
-pub fn inert_line(value: &str) -> String {
-    inert(value, 300).replace('\n', " ")
-}
-
-fn is_invisible(character: char) -> bool {
-    matches!(
-        u32::from(character),
-        0xAD | 0x34F
-            | 0x61C
-            | 0x115F..=0x1160
-            | 0x17B4..=0x17B5
-            | 0x180B..=0x180F
-            | 0x200B..=0x200F
-            | 0x2028..=0x202E
-            | 0x2060..=0x206F
-            | 0x3164
-            | 0xFE00..=0xFE0F
-            | 0xFEFF
-            | 0xFFA0
-            | 0xFFF0..=0xFFFB
-            | 0xE0000..=0xE0FFF
-    )
-}
-
 /// The scanner's last report about itself.
 #[derive(Clone, Debug)]
 pub struct Health {
@@ -332,9 +358,10 @@ pub struct Health {
 #[derive(Default)]
 pub struct Events {
     findings: VecDeque<Arc<Finding>>,
+    /// Of every finding and of the reports they replaced.
     ids: HashSet<String>,
-    /// The latest finding about each subject, by the subject's hash.
-    subjects: HashMap<u64, Arc<Finding>>,
+    /// The findings of each session, in the order they were read.
+    sessions: HashMap<u64, Vec<Arc<Finding>>>,
     pub rules: Load<Rules>,
     pub health: Option<Health>,
     /// History has been read; what follows is live.
@@ -372,12 +399,13 @@ impl Events {
         self.rules.value.as_ref().unwrap_or(&NONE)
     }
 
+    /// The finding with that id, or the one that replaced it.
     pub fn finding(&self, id: &str) -> Option<&Arc<Finding>> {
-        self.findings.iter().find(|finding| finding.id() == id)
+        self.findings.iter().find(|finding| finding.is(id))
     }
 
-    /// Adds a batch and returns the findings that are new since history was
-    /// read.
+    /// Adds a batch and returns the findings that are news since history was
+    /// read: not those that are only reported again.
     pub fn apply(&mut self, batch: Batch) -> Vec<Arc<Finding>> {
         let mut fresh = Vec::new();
         for record in batch.records {
@@ -443,7 +471,7 @@ impl Events {
         if self.ids.contains(&common.event_id) {
             return None;
         }
-        let finding = Arc::new(Finding {
+        let mut finding = Finding {
             at,
             observed: parse_time(&common.observed_at).unwrap_or(at),
             suppressed: common.tags.iter().any(|tag| tag == "suppressed"),
@@ -451,21 +479,40 @@ impl Events {
             rule_ids,
             categories,
             record,
-        });
-        // The latest verdict on the same activity replaces the earlier one.
-        if let Some(subject) = finding.subject() {
-            let key = hash(&subject);
-            if let Some(earlier) = self.subjects.get(&key)
-                && earlier.subject().as_ref() == Some(&subject)
-            {
-                if earlier.observed > finding.observed {
-                    return None;
-                }
-                self.ids.remove(earlier.id());
-                self.findings.retain(|other| !Arc::ptr_eq(other, earlier));
-            }
-            self.subjects.insert(key, Arc::clone(&finding));
+            earlier: Vec::new(),
+        };
+        let siblings = self.sessions.entry(finding.session()).or_default();
+        let recent = || siblings.iter().rev().take(RECENT_REPORTS);
+        if recent().any(|other| other.observed > finding.observed && other.replaces(&finding)) {
+            return None;
         }
+        let replaced: Vec<_> = recent()
+            .filter(|other| finding.replaces(other))
+            .map(Arc::clone)
+            .collect();
+        // A report that adds no rule and is no worse is not news.
+        let known = replaced.iter().any(|older| {
+            older.is_urgent()
+                && older.severity >= finding.severity
+                && older.rule_ids.len() >= finding.rule_ids.len()
+        });
+        if !replaced.is_empty() {
+            let stays =
+                |other: &Arc<Finding>| !replaced.iter().any(|gone| Arc::ptr_eq(gone, other));
+            siblings.retain(stays);
+            self.findings.retain(stays);
+        }
+        for older in &replaced {
+            finding.earlier.extend(older.earlier.iter().cloned());
+            finding.earlier.push(older.report());
+        }
+        finding.earlier.sort_by_key(|report| report.observed);
+        let extra = finding.earlier.len().saturating_sub(MAX_EARLIER);
+        for report in finding.earlier.drain(..extra) {
+            self.ids.remove(&report.id);
+        }
+        let finding = Arc::new(finding);
+        siblings.push(Arc::clone(&finding));
         self.ids.insert(finding.id().to_owned());
         // Mostly in order: search from the newest end.
         let index = self
@@ -477,17 +524,23 @@ impl Events {
         if self.findings.len() > MAX_FINDINGS
             && let Some(oldest) = self.findings.pop_back()
         {
-            self.ids.remove(oldest.id());
-            if let Some(key) = oldest.subject().map(|subject| hash(&subject))
-                && self
-                    .subjects
-                    .get(&key)
-                    .is_some_and(|latest| Arc::ptr_eq(latest, &oldest))
-            {
-                self.subjects.remove(&key);
+            self.forget(&oldest);
+        }
+        (!known).then_some(finding)
+    }
+
+    fn forget(&mut self, finding: &Arc<Finding>) {
+        self.ids.remove(finding.id());
+        for report in &finding.earlier {
+            self.ids.remove(&report.id);
+        }
+        let session = finding.session();
+        if let Some(siblings) = self.sessions.get_mut(&session) {
+            siblings.retain(|other| !Arc::ptr_eq(other, finding));
+            if siblings.is_empty() {
+                self.sessions.remove(&session);
             }
         }
-        Some(finding)
     }
 }
 
@@ -519,7 +572,8 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
                 .notices
                 .iter()
                 .filter(|notice| {
-                    notice.code == FeedNoticeCode::OversizedFrame
+                    use FeedNoticeCode::{EventIdCollision, OversizedFrame};
+                    matches!(notice.code, OversizedFrame | EventIdCollision)
                         || notice.code.to_string().starts_with("parser_")
                 })
                 .map(|notice| notice.count)
@@ -631,6 +685,15 @@ pub mod testing {
         evidence.push(json!({"field": "allowlist", "redacted_value": "entry"}));
     }
 
+    /// The detections of a log that a real telltale wrote. One session holds
+    /// terminal escapes and hidden characters.
+    pub fn growing_sessions() -> Vec<Event3Record> {
+        include_str!("../tests/growing-sessions.jsonl")
+            .lines()
+            .map(|line| Event3Record::from_json_str(line).unwrap())
+            .collect()
+    }
+
     pub fn batch(records: Vec<Event3Record>) -> Batch {
         Batch {
             records,
@@ -662,7 +725,7 @@ mod tests {
         events.apply(batch(vec![first(), detection("two", "high", HOUR, |_| {})]));
         assert_eq!(events.findings().filter(|one| one.is_urgent()).count(), 2);
         events.apply(batch(vec![later()]));
-        assert!(events.finding(&id("one")).is_none());
+        assert_eq!(events.findings().len(), 2);
         assert!(events.finding(&id("again")).unwrap().suppressed);
         assert!(events.finding(&id("two")).unwrap().is_urgent());
     }
@@ -718,14 +781,151 @@ mod tests {
         assert_eq!(suppressed.title(&rules), "Download, then run");
     }
 
+    const SHELL: (&str, &str) = ("execution.shell", "step 1");
+    const DOWNLOAD: (&str, &str) = ("network.download", "step 2");
+    const UPLOAD: (&str, &str) = ("exfil.outbound_upload", "step 3");
+
+    /// A detection in `session-a`, by the rules and steps in `cited`.
+    fn report(name: &str, minutes_ago: i64, cited: &[(&str, &str)]) -> Event3Record {
+        report_as(name, minutes_ago, cited, |_| {})
+    }
+
+    fn report_as(
+        name: &str,
+        minutes_ago: i64,
+        cited: &[(&str, &str)],
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> Event3Record {
+        let age = time::Duration::minutes(minutes_ago);
+        detection(name, "high", age, |event| {
+            let rules: std::collections::BTreeSet<_> = cited.iter().map(|(rule, _)| rule).collect();
+            event["risk_contributions"][0]["id"] = json!(rules.first().unwrap());
+            event["rule_ids"] = json!(rules);
+            event["evidence"] = cited
+                .iter()
+                .map(|(rule, step)| {
+                    json!({"field": "canonical_observation_id", "redacted_value": "obs",
+                           "rule_id": rule, "hash": format!("{:064x}", hash(step))})
+                })
+                .collect();
+            change(event);
+        })
+    }
+
+    fn ids(events: &Events) -> Vec<&str> {
+        events.findings().map(|finding| finding.id()).collect()
+    }
+
     #[test]
-    fn hidden_characters_become_visible_and_long_values_are_cut() {
+    fn a_session_reported_again_as_it_grows_is_one_finding() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("first", 30, &[SHELL]),
+            report("second", 20, &[SHELL, DOWNLOAD]),
+            report("third", 10, &[SHELL, DOWNLOAD, UPLOAD]),
+        ]));
+        assert_eq!(ids(&events), [id("third")]);
+        // The first id still leads to it, so an open finding stays open.
+        let finding = events.finding(&id("first")).unwrap();
+        assert_eq!(finding.id(), id("third"));
+        let earlier = finding
+            .earlier
+            .iter()
+            .map(|one| (one.id.clone(), one.rules));
         assert_eq!(
-            inert("a\u{202e}b\u{1b}[0m\u{200b}\nc", 100),
-            "a\u{27e8}202E\u{27e9}b\u{27e8}001B\u{27e9}[0m\u{27e8}200B\u{27e9}\nc"
+            earlier.collect::<Vec<_>>(),
+            [(id("first"), 1), (id("second"), 2)]
         );
-        assert_eq!(inert("abcdef", 4), "abcd\u{2026} (2 more characters)");
-        assert_eq!(inert_line("a\nb"), "a b");
+        // A replaced report that is read again does not come back.
+        events.apply(batch(vec![report("first", 30, &[SHELL])]));
+        assert_eq!(ids(&events), [id("third")]);
+    }
+
+    #[test]
+    fn one_report_can_replace_several() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("one", 30, &[SHELL]),
+            report("two", 20, &[DOWNLOAD]),
+            report("both", 10, &[SHELL, DOWNLOAD]),
+        ]));
+        assert_eq!(ids(&events), [id("both")]);
+        assert_eq!(events.findings().next().unwrap().earlier.len(), 2);
+    }
+
+    #[test]
+    fn a_report_replaces_nothing_that_it_does_not_repeat() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("another step", 60, &[("execution.shell", "step 9")]),
+            report("another rule", 50, &[UPLOAD]),
+            report_as("no step", 40, &[SHELL], |event| {
+                event["evidence"] = json!([])
+            }),
+            report_as("another session", 30, &[SHELL], |event| {
+                event["session_id"] = json!("session-b");
+            }),
+            report_as("another agent", 20, &[SHELL], |event| {
+                event["client"] = json!("claude");
+            }),
+            report("latest", 10, &[SHELL, DOWNLOAD]),
+        ]));
+        assert_eq!(events.findings().len(), 6);
+    }
+
+    #[test]
+    fn a_grown_report_that_is_suppressed_does_not_hide_an_urgent_one() {
+        let mut events = Events::default();
+        events.apply(batch(vec![
+            report("urgent", 30, &[UPLOAD]),
+            report_as("allowed", 20, &[SHELL, UPLOAD], testing::suppress),
+        ]));
+        assert_eq!(ids(&events), [id("allowed"), id("urgent")]);
+        assert!(events.finding(&id("urgent")).unwrap().is_urgent());
+    }
+
+    #[test]
+    fn only_a_report_that_says_more_is_news() {
+        let more = ("execution.shell", "step 4");
+        let mut events = Events::default();
+        events.apply(batch(vec![report("first", 30, &[SHELL])]));
+        let same = report("same rule", 20, &[SHELL, more]);
+        assert!(events.apply(batch(vec![same])).is_empty());
+        let news = report("new rule", 10, &[SHELL, more, UPLOAD]);
+        assert_eq!(events.apply(batch(vec![news])).len(), 1);
+        assert_eq!(events.findings().len(), 1);
+    }
+
+    #[test]
+    fn what_is_remembered_of_replaced_reports_is_bounded() {
+        let count = MAX_EARLIER as i64 + 20;
+        let mut events = Events::default();
+        events.apply(batch(
+            (0..count)
+                .map(|index| report(&index.to_string(), count - index, &[SHELL]))
+                .collect(),
+        ));
+        assert_eq!(events.findings().len(), 1);
+        assert_eq!(events.ids.len(), MAX_EARLIER + 1);
+        let last = events.findings.pop_back().unwrap();
+        assert_eq!(last.earlier.len(), MAX_EARLIER);
+        events.forget(&last);
+        assert!(events.ids.is_empty() && events.sessions.is_empty());
+    }
+
+    /// What a real telltale wrote about made-up sessions, scanned three times
+    /// while they grew.
+    #[test]
+    fn a_real_log_of_growing_sessions_has_one_finding_for_each() {
+        let mut events = Events::default();
+        events.apply(batch(testing::growing_sessions()));
+        let sessions: std::collections::BTreeSet<_> = events
+            .findings()
+            .map(|finding| finding.record.common().session_id.as_str())
+            .collect();
+        assert_eq!((events.findings().len(), sessions.len()), (6, 6));
+        let replaced: usize = events.findings().map(|one| one.earlier.len()).sum();
+        assert_eq!(replaced, testing::growing_sessions().len() - 6);
     }
 
     /// The reader waits instead of spinning, and the pages stop loading.

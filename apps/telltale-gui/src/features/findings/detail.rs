@@ -10,7 +10,7 @@ use telltale_schema::event::{Event3Evidence, Event3Family};
 use super::super::rules;
 use super::{Page, export, select, suppress};
 use crate::app::App;
-use crate::events::{Finding, inert, inert_line};
+use crate::events::{Finding, Report, inert, inert_line};
 use crate::harness::agent_name;
 use crate::ui;
 
@@ -306,6 +306,14 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
                 .child(shown_evidence(k, "more-evidence", more, MAX_VALUE)),
         );
     }
+    if !finding.earlier.is_empty() {
+        let reports = finding
+            .earlier
+            .iter()
+            .rev()
+            .map(|report| earlier(k, report));
+        content = content.child(ui::section(k, "Earlier reports", reports));
+    }
     let mut list = DescriptionList::new()
         .key("finding-more")
         .label_width(96.0)
@@ -332,6 +340,27 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
             copyable(k, "copy-finding", "finding id", finding.id()),
         );
     content.child(list.build(k))
+}
+
+/// What Telltale said when the session was shorter: "High · 2 rules".
+fn earlier(k: &Kit, report: &Report) -> El {
+    let standing = if report.suppressed {
+        "Suppressed"
+    } else {
+        report.severity.label()
+    };
+    let rules = match report.rules {
+        1 => "1 rule".to_owned(),
+        count => format!("{count} rules"),
+    };
+    let line = |words: String| text(words).font(k.ty.small).color(k.c.text_muted);
+    row()
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(8.0)
+        .child(line(format!("{standing} \u{b7} {rules}")).grow(1.0))
+        .child(line(ui::local_time(report.observed)))
 }
 
 /// MITRE ATT&CK and ATLAS technique ids.

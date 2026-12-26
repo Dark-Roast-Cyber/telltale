@@ -97,7 +97,7 @@ impl Lines {
     fn push(&mut self, line: &str, indent: usize) -> bool {
         let mut start = self.text.len();
         self.text.extend(std::iter::repeat_n(' ', indent));
-        for c in inert(line, line.len()).chars() {
+        for c in inert(line, usize::MAX).chars() {
             if self.text.len() - start >= MAX_ROW_BYTES {
                 if !self.end_row(start) {
                     return false;
@@ -488,10 +488,13 @@ mod tests {
     #[test]
     fn characters_that_hide_or_reorder_text_are_spelled_out() {
         let shown = Shown::new("a\u{1b}[31m\u{202e}b\u{200b}\r\nc\rd".into(), "\u{7}");
-        assert_eq!(rows(&shown.text), ["a⟨001B⟩[31m⟨202E⟩b⟨200B⟩", "c⟨000D⟩d"]);
-        assert_eq!(rows(&shown.errors), ["⟨0007⟩"]);
+        assert_eq!(
+            rows(&shown.text),
+            [r"a\u{1b}[31m\u{202e}b\u{200b}", r"c\u{d}d"]
+        );
+        assert_eq!(rows(&shown.errors), [r"\u{7}"]);
         let json = Shown::new("{\"k\u{202e}\":\"v\u{85}\"}".into(), "");
-        assert_eq!(labels(&json), ["k⟨202E⟩: \"v⟨0085⟩\""]);
+        assert_eq!(labels(&json), [r#"k\u{202e}: "v\u{85}""#]);
     }
 
     #[test]
