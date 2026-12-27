@@ -639,7 +639,8 @@ with nothing between them, cross the five-command deny threshold.
 - The session's ledger keeps one total per second and one slot per request,
   no further back than the longest window reaches. On read, more than 3600
   totals or 1023 slots, seconds not strictly increasing or ahead of the
-  stored clock, or a slot ID longer than 36 bytes reset the ledger.
+  stored clock, or a slot ID longer than 36 bytes reset the ledger. So does a
+  stored time past the year 9998, which only an edit or damage can leave.
 - `state.json` has a [16 MiB limit](adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size).
   An older build running on the same session writes without this limit.
   If it or a hand edit leaves a larger file, the next hook that opens it

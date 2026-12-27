@@ -252,8 +252,9 @@ session thresholds become rolling windows
    window reaches (at most 3600 totals and 1023 slots). The windows count
    each call's promotion score; the lifetime score counts the same points but
    saturates, so no window exceeds it. On read, too many totals or slots,
-   seconds not strictly increasing or ahead of the stored clock, or a slot
-   ID longer than 36 bytes reset the ledger (`state_corrupt_reset`). These
+   seconds not strictly increasing or ahead of the stored clock, a clock past
+   the year 9998, or a slot ID longer than 36 bytes reset the ledger
+   (`state_corrupt_reset`). These
    checks do not authenticate points, times or record IDs. The clock is
    the wall clock, held at the latest second recorded, and every request and
    result moves it, one that counts nowhere too.

@@ -586,7 +586,7 @@ fn apply_decision(
         &config.thresholds,
     );
     if decision.action_score > 0 {
-        session.state.scored_actions += 1;
+        session.state.scored_actions = session.state.scored_actions.saturating_add(1);
     }
     match decision.outcome.verdict {
         // Denials the harness was given. A verdict that was only recorded
@@ -594,10 +594,12 @@ fn apply_decision(
         // later scored call on a denial that never happened, in the
         // record and, once the mode changes mid-session, for real.
         Verdict::Deny if decision.returned() && !decision.denied_for_repeat => {
-            session.state.denied_attempts += 1;
+            session.state.denied_attempts = session.state.denied_attempts.saturating_add(1);
         }
         Verdict::Deny => {}
-        Verdict::Ask => session.state.asked_attempts += 1,
+        Verdict::Ask => {
+            session.state.asked_attempts = session.state.asked_attempts.saturating_add(1);
+        }
         Verdict::Allow => {}
     }
 }
@@ -1387,7 +1389,8 @@ impl Runtime {
         let mut session = self.open(ctx)?;
         let t = session.state.next_time_ms(now_ms());
         let uuid = format!("tth-prompt-{}", session.state.prompts);
-        session.state.prompts += 1;
+        // Wraps, as the journal line of each prompt needs another number.
+        session.state.prompts = session.state.prompts.wrapping_add(1);
         let bounded = cut_escaped(prompt, self.config.window.max_result_bytes);
         session
             .journal()
@@ -2533,7 +2536,7 @@ impl Runtime {
         session.state.cumulative_score = before.saturating_add(score);
         let repeated = score - evaluation.counted_score;
         session.state.repeated_score = session.state.repeated_score.saturating_add(repeated);
-        session.state.scored_actions += 1;
+        session.state.scored_actions = session.state.scored_actions.saturating_add(1);
         let mut record = self.record(ctx, Kind::ResultFinding);
         record.action = Some(action_of(call));
         record.evaluation = Some(bounded_limits(info));

@@ -33,6 +33,9 @@ pub const MAX_GRANTS: usize = 32;
 /// risk windows (see the full-ledger test). Leave deliberate headroom
 /// for older ledgers and changes to the encoding.
 const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
+/// The latest time a ledger can hold, in Unix milliseconds: the start of the year 9999.
+/// Journal lines state no later year, so this leaves room for the times after it.
+pub(super) const MAX_TIME_MS: i64 = 253_370_764_800_000;
 /// How long a hook waits behind a session's other calls before it gives up with
 /// `state_lock_timeout`. A harness that times a hook out runs the call (fail
 /// open), and the shortest hook timeout installed is 30 s: this, plus the
@@ -711,6 +714,12 @@ impl SessionHandle {
         let state = match read_regular(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<StoredSession<SessionState>>(&bytes) {
+                    Ok(stored)
+                        if stored.state.version == STATE_VERSION
+                            && stored.state.last_time_ms > MAX_TIME_MS =>
+                    {
+                        corrupt()
+                    }
                     Ok(StoredSession {
                         mut state,
                         identity_digests,

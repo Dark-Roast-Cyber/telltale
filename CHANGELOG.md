@@ -217,6 +217,10 @@
   in Codex CLI, its result was recorded for the denied call, as if that had run after
   all. A result now goes to a call that was not denied, if there is one, also when it
   comes after the end of the turn.
+- Fixed, hooks: a session ledger that was damaged or edited to hold an impossible time is
+  now set aside like any other damaged one (`state_corrupt_reset`), and the call is
+  checked. Its times came out as 1970. A count of denied calls at its limit now
+  stays there; it started again from zero, and with it the limit on repeated denials.
 - Fixed, hooks: where two agents of a session, or two turns, used the same call ID, the
   result of one call could be recorded for the other, and a chain could count the wrong
   one as finished. A result, and the end of a batch, now goes only to a call of its own
