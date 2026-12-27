@@ -748,8 +748,10 @@ impl SourceScan {
     /// exceed a size bound or are invalid, or did not evaluate completely because
     /// the source ran out of evaluation work, by coordinates only. A unit with an
     /// `unusable_…` code was evaluated without the value the code names (see
-    /// [`QuarantinedUnit::code`]). Every other unit was evaluated; progress covers these units, so rescanning will not retry
-    /// them. Empty for failed sources.
+    /// [`QuarantinedUnit::code`]). Every other unit was evaluated; progress
+    /// covers these units, so rescanning will not retry them. Empty for failed
+    /// sources. The IDs are as the source wrote them: see [`QuarantinedUnit`]
+    /// before you log them.
     pub fn quarantined(&self) -> &[QuarantinedUnit] {
         &self.quarantined
     }

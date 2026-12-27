@@ -69,6 +69,9 @@
 - Fixed, embedding: `LocalEventFeed` and `HooksRecordFeed` started with `End` or
   `Recent` no longer skip the first records of a journal that did not exist when
   they were first polled. It is read from its start.
+- Fixed, embedding: the `Debug` text of `QuarantinedUnit` and `BoundedUnit` shows a
+  session or native ID that looks like a credential as a marker. The fields are exact as
+  before, and untrusted.
 - Fixed, embedding: a `LocalEventFeed` started with `End` no longer gives the whole
   history when its first poll found the journal but could not read it. It finds its
   start at the next poll that can, and says `startup_boundary_unavailable` until then.

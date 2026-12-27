@@ -487,6 +487,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   session id, entry id, model value or content the code names. Of a message over
   a bound or with an unknown content part, what can be read by itself, such as
   its tool calls, was evaluated.
+  Session and native IDs are exact, so that you can find the unit, and untrusted: a
+  source can write anything into them, also a credential. The `Debug` text of
+  `QuarantinedUnit` and `BoundedUnit` shows an ID that looks like it holds one as a
+  marker such as `[session:…]`. Do not put the fields themselves into logs or a UI.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds

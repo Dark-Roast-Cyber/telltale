@@ -1,8 +1,9 @@
 //! The id of a record, which every observation of it holds.
 
-use super::super::{AcquisitionBatch, acquire_source};
+use super::super::{AcquisitionBatch, BoundedUnit, QuarantinedUnit, acquire_source};
 use super::*;
 use serde_json::{Value, json};
+use telltale_schema::observation::{BoundDimension, BoundedTarget};
 use tempfile::tempdir;
 
 /// The lines of a source with one record that has `id` and many calls, for each reader
@@ -101,5 +102,41 @@ fn a_very_long_record_id_is_not_copied_into_every_observation() {
             _ => "unusable_record_id",
         };
         assert_eq!(codes.collect::<Vec<_>>(), [code], "{client:?}");
+    }
+}
+
+/// A source can write anything into its IDs. `Debug` of a listed unit shows one that
+/// looks like a credential as the marker the scan summary has for it, and the fields
+/// hold it as written.
+#[test]
+fn debug_of_a_listed_unit_shows_no_credential() {
+    let secret = format!("ghp_{}", "A1b2C3d4".repeat(5));
+    for id in [secret.clone(), format!("msg {secret}"), "msg_1".to_owned()] {
+        let quarantined = QuarantinedUnit {
+            session_id: Some(id.clone()),
+            native_id: id.clone(),
+            source_sequence: 7,
+            code: "unreadable_record",
+            bound: None,
+        };
+        let bounded = BoundedUnit {
+            session_id: Some(id.clone()),
+            native_id: id.clone(),
+            source_sequence: 7,
+            target: BoundedTarget::Arguments,
+            dimension: BoundDimension::StringBytes,
+        };
+        let is_plain = id == "msg_1";
+        for (shown, detail) in [
+            (format!("{quarantined:?}"), "unreadable_record"),
+            (format!("{bounded:#?}"), "Arguments"),
+        ] {
+            assert!(!shown.contains(&secret), "{shown}");
+            assert_eq!(shown.matches("msg_1").count(), 2 * usize::from(is_plain));
+            assert_eq!(shown.contains("[session:"), !is_plain, "{shown}");
+            assert_eq!(shown.contains("[source-event:"), !is_plain, "{shown}");
+            assert!(shown.contains(detail) && shown.contains('7'));
+        }
+        assert_eq!((&quarantined.native_id, &bounded.native_id), (&id, &id));
     }
 }
