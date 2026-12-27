@@ -1540,11 +1540,19 @@ fn process_generation(
         }
         stop_offset = Some(*target);
     }
-    let head_changed = match cursor.head.as_ref() {
-        None => match file.read_head(length) {
-            Ok(head) => {
-                cursor.head = Some(head);
-                false
+    let mut head_changed = false;
+    if cursor
+        .head
+        .as_ref()
+        .is_none_or(|head| length >= head.len() as u64)
+    {
+        match file.read_head(length) {
+            // It is short until the file is long enough, and grows with it.
+            Ok(current) => {
+                head_changed = cursor
+                    .head
+                    .replace(current.clone())
+                    .is_some_and(|head| !current.starts_with(&head));
             }
             Err(_) => {
                 cursor.read_failed = true;
@@ -1552,18 +1560,8 @@ fn process_generation(
                 context.reconcile();
                 return;
             }
-        },
-        Some(head) if length >= head.len() as u64 => match file.read_at(0, head.len()) {
-            Ok(current) => current.as_slice() != head.as_slice(),
-            Err(_) => {
-                cursor.read_failed = true;
-                context.notices.add(FeedNoticeCode::ReadRace);
-                context.reconcile();
-                return;
-            }
-        },
-        Some(_) => false,
-    };
+        }
+    }
     if head_changed {
         context.notices.add(FeedNoticeCode::ReplacedGeneration);
         let reset = minimum_offset.unwrap_or(0);
@@ -1577,15 +1575,6 @@ fn process_generation(
         cursor.unresolved = false;
         cursor.partial_reported = false;
         cursor.missing_reported = false;
-        match file.read_head(length) {
-            Ok(head) => cursor.head = Some(head),
-            Err(_) => {
-                cursor.read_failed = true;
-                context.notices.add(FeedNoticeCode::ReadRace);
-                context.reconcile();
-                return;
-            }
-        }
         if reset > 0 {
             set_minimum_boundary(cursor, reset, &mut file, context);
         }
