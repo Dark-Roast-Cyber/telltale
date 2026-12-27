@@ -257,13 +257,13 @@ impl<F: Name> Downloads<F> {
         }
         let Download { plain, keys, .. } = &self.saved[executed.place];
         let plain = plain.as_ref().and_then(|name| self.plain.get_mut(name));
-        let mut set = |places: &mut BTreeSet<usize>| match there {
+        let set = |places: &mut BTreeSet<usize>| match there {
             true => places.insert(executed.place),
             false => places.remove(&executed.place),
         };
-        plain.map(&mut set);
+        plain.map(set);
         for key in keys {
-            self.keys.get_mut(key).map(&mut set);
+            self.keys.get_mut(key).map(set);
         }
     }
 }
