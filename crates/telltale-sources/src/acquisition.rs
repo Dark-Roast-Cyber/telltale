@@ -79,7 +79,7 @@ pub(crate) use records::RetainedBound;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
 use records::{AcquiredRecords, SourceReading, acquire_jsonl_records, acquire_native_records};
-pub(crate) use records::{RecordReader, encoded_bound};
+pub(crate) use records::{RecordReader, encoded_bound, run_bounds};
 pub use sessions::{LatestSessions, MAX_EVALUATED_SESSIONS};
 pub use transcript::{
     InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
