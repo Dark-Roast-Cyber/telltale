@@ -24,6 +24,7 @@ use crate::cli::{Cancel, Output};
 use crate::harness::agent_name;
 use crate::jobs::{Load, UiSender};
 
+use crate::inert::name;
 pub use crate::inert::{inert, inert_line};
 
 /// Most findings kept in memory; older ones stay in the journal.
@@ -219,7 +220,7 @@ impl Finding {
         };
         let client = agent_name(&self.record.common().client);
         match self.tool() {
-            Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", inert_line(tool)),
+            Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", name(tool)),
             None => format!("{standing} \u{b7} {client}"),
         }
     }

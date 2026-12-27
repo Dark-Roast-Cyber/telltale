@@ -20,6 +20,26 @@ pub fn inert_line(value: &str) -> String {
     written_out(value, MAX_LINE, false)
 }
 
+/// [`inert_line`] for a name. Where Telltale put a hash in place of one it does
+/// not know, `[tool:<64 digits>]`, that is "Hidden tool".
+pub fn name(value: &str) -> String {
+    match hidden(value) {
+        Some(kind) => format!("Hidden {kind}"),
+        None => inert_line(value),
+    }
+}
+
+/// The kind of name behind a hash.
+pub fn hidden(value: &str) -> Option<&str> {
+    let (kind, hash) = value
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .split_once(':')?;
+    let is_kind = !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase());
+    let is_hash = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_kind && is_hash).then_some(kind)
+}
+
 fn written_out(value: &str, max_chars: usize, keep_lines: bool) -> String {
     let mut shown = String::with_capacity(value.len().min(max_chars));
     let (mut written, mut marks) = (0, 0);
@@ -107,6 +127,21 @@ pub fn misleads(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_hash_reads_as_a_hidden_name() {
+        let hash = "0a".repeat(32);
+        assert_eq!(name(&format!("[tool:{hash}]")), "Hidden tool");
+        for shown in [
+            "bash".to_owned(),
+            "[tool:bash]".to_owned(),
+            format!("[tool:{hash}] x"),
+            format!("[:{hash}]"),
+            format!("[Run this:{hash}]"),
+        ] {
+            assert_eq!(name(&shown), shown);
+        }
+    }
 
     #[test]
     fn plain_text_is_unchanged() {
