@@ -190,6 +190,21 @@ impl<'a> Sequence<'a> {
         }
         Ok(Some(support))
     }
+
+    /// When a first step was that no link used up.
+    pub(super) fn time(&self, step: usize) -> Option<OffsetDateTime> {
+        self.steps[0].get(&step).copied()
+    }
+
+    /// Uses a first step up.
+    pub(super) fn take(&mut self, step: usize) {
+        self.steps[0].remove(&step);
+    }
+
+    /// Puts back what [`Self::take`] took.
+    pub(super) fn put_back(&mut self, step: usize, time: OffsetDateTime) {
+        self.steps[0].insert(step, time);
+    }
 }
 
 /// Drops the steps before `start`.
@@ -292,11 +307,14 @@ impl<'a> Told<&'a str> {
     }
 }
 
-/// Whether each record of one session, in its order, is of a call that finished
-/// without an error. A result is of the last call before it with its ID, so a stopped
-/// call whose ID is used again did not finish with the later one. Where two asked
-/// under one ID before anything returned, neither is known to have finished.
-pub(super) fn finished<K: Ord>(records: impl Iterator<Item = Option<Told<K>>>) -> Vec<bool> {
+/// Of each record of one session, in its order, where the call it is of finished
+/// without an error: the place of the result that says so, from which on it counts. A
+/// result is of the last call before it with its ID, so a stopped call whose ID is used
+/// again did not finish with the later one. Where two asked under one ID before
+/// anything returned, neither is known to have finished.
+pub(super) fn finished<K: Ord>(
+    records: impl Iterator<Item = Option<Told<K>>>,
+) -> Vec<Option<usize>> {
     /// The last call with an ID.
     struct Last {
         call: usize,
@@ -307,10 +325,10 @@ pub(super) fn finished<K: Ord>(records: impl Iterator<Item = Option<Told<K>>>) -
     }
     let mut last = BTreeMap::<K, Last>::new();
     let mut succeeded = Vec::new();
-    let calls = records.map(|told| {
+    let calls = records.enumerate().map(|(at, told)| {
         let told = told?;
-        let new = |succeeded: &mut Vec<bool>| {
-            succeeded.push(false);
+        let new = |succeeded: &mut Vec<Option<usize>>| {
+            succeeded.push(None);
             Last {
                 call: succeeded.len() - 1,
                 asked: false,
@@ -325,14 +343,14 @@ pub(super) fn finished<K: Ord>(records: impl Iterator<Item = Option<Told<K>>>) -
         last.shared |= told.asks && last.asked;
         last.asked |= told.asks;
         last.over |= told.done;
-        succeeded[last.call] |= told.succeeded && !last.shared;
+        if told.succeeded && !last.shared {
+            succeeded[last.call].get_or_insert(at);
+        }
         Some(last.call)
     });
     let calls = calls.collect::<Vec<_>>();
     let calls = calls.into_iter();
-    calls
-        .map(|call| call.is_some_and(|call| succeeded[call]))
-        .collect()
+    calls.map(|call| succeeded[call?]).collect()
 }
 
 /// The positions of these observations of one session; see [`Calls`].

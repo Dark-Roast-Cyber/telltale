@@ -185,6 +185,8 @@
   try now gets the same verdict, and so does another command of the same two programs
   after the user approved one. A command that ran without an error is not asked about
   again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
+  For an embedding host that sets `chains_need_results`, a result counts only for the
+  calls after it, so of two calls that run at the same time both are reported.
 - Fixed, hooks: where a later call used the call ID of a denied one again, as a model can
   in Codex CLI, its result was recorded for the denied call, as if that had run after
   all. A result now goes to a call that was not denied, if there is one, also when it

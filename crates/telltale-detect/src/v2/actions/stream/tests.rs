@@ -222,6 +222,8 @@ struct Setup {
     config: ProcessChainConfig,
     bounds: SourceBounds,
     scoring: SessionScoring,
+    /// Other rules than the bundled ones.
+    rules: Option<RuleV1CompatibilityPlan>,
 }
 
 impl Setup {
@@ -243,15 +245,19 @@ impl Setup {
             },
             bounds: SourceBounds::new(SourceScale::for_source_bytes(4 << 20)),
             scoring: SessionScoring::Additive,
+            rules: None,
         }
     }
 
-    fn plan(&self) -> &'static RuleV1CompatibilityPlan {
+    fn plan(&self) -> &RuleV1CompatibilityPlan {
         static RELATED: std::sync::LazyLock<RuleV1CompatibilityPlan> =
             std::sync::LazyLock::new(|| {
                 let plan = crate::v2::bundled_plan().clone();
                 plan.with_session_scoring(SessionScoring::Related)
             });
+        if let Some(rules) = &self.rules {
+            return rules;
+        }
         match self.scoring {
             SessionScoring::Related => &RELATED,
             _ => crate::v2::bundled_plan(),

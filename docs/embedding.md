@@ -341,7 +341,9 @@ second detector or an Event 3 conversion loop.
   a correlation, is reported unless the same command finished without an error before.
   A result counts for the last call before it with its call ID, so a stopped call does
   not finish with a later one that uses its ID again. Where two calls ask under one ID
-  before a result comes, neither counts as finished.
+  before a result comes, neither counts as finished. A result also counts only for
+  what comes after it: of two calls with one command that run at the same time, both
+  are reported.
   `ActionFinding::repeated_chain_points` is then the part of a score that a host
   leaves out of a session's total, so that repeats count once. The option changes the
   action findings and, with `process_chain`, the session's process-chain events: each

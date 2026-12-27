@@ -752,9 +752,7 @@ impl<'a> SourceStream<'a> {
                 }
                 if let Some(finished) = self.finished_calls(view) {
                     for (matched, _) in &mut matches {
-                        if finished[matched.places().0] {
-                            matched.finish();
-                        }
+                        matched.finish(finished[matched.places().0]);
                     }
                 }
                 let mut chains = ProcessChainSessionEvaluation::unread(Vec::new());
@@ -780,9 +778,9 @@ impl<'a> SourceStream<'a> {
         })
     }
 
-    /// Which observations are of a call that finished without an error, where that
+    /// Where the call of each observation finished without an error, where that
     /// counts.
-    fn finished_calls(&self, view: &View<'_, 'a>) -> Option<Vec<bool>> {
+    fn finished_calls(&self, view: &View<'_, 'a>) -> Option<Vec<Option<usize>>> {
         let options = self.detailed.filter(|options| options.chains_need_results);
         options.map(|_| {
             let facts = (0..view.ordered.len()).map(|index| view.fact(index));
@@ -828,7 +826,7 @@ impl<'a> SourceStream<'a> {
                 call,
                 time: fact.time(),
                 scoped: view.session_id.is_some(),
-                uses_up: finished.as_ref().is_none_or(|calls| calls[index]),
+                used_from: finished.as_ref().map_or(Some(index), |calls| calls[index]),
             };
             let commands = FactCommands {
                 at: *at,
