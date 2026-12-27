@@ -406,3 +406,40 @@ fn a_delivery_given_up_between_two_parts_is_found_by_the_next_scan() {
         assert_eq!(detections, ["large", "small", "large"]);
     }
 }
+
+/// `telltale status` speaks of the whole scan that wrote the latest health event,
+/// also when each of its parts wrote one, and of no scan before it.
+#[test]
+fn status_tells_what_every_part_of_the_last_scan_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let damaged = |session: &str| attack(session) + "{no json\n";
+    session(directory, "small.jsonl", false, &damaged("small"));
+    session(directory, "large.jsonl", true, &damaged("large"));
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let scan_and_status = || {
+        with_config(directory, &sinks, &rules, None, |config| {
+            run(config, ScanTargets::Full);
+            let (log, state) = (config.execution.log_path, config.execution.state_path);
+            journal_status_json(log, state, serde_json::json!({"mode": "disabled"})).unwrap()
+        })
+    };
+    let health = || logged(directory, "health").len();
+
+    let status = scan_and_status();
+    assert_eq!(health(), 2);
+    let reasons = ["scanner_error_threshold_exceeded", "scanner_errors"];
+    assert_eq!(status["attention_reasons"], serde_json::json!(reasons));
+    assert_eq!(status["detection_count"], 2);
+
+    // Only the large session is news now, and the alert is of an earlier scan.
+    let more = attack("other") + &"{no json\n".repeat(20);
+    session(directory, "large.jsonl", true, &(damaged("large") + &more));
+    let status = scan_and_status();
+    assert_eq!(health(), 3);
+    assert_eq!(
+        status["attention_reasons"],
+        serde_json::json!(["scanner_errors"])
+    );
+    assert_eq!(status["detection_count"], 1);
+}

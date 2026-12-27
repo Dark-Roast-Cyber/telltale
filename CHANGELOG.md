@@ -76,6 +76,9 @@
   warning named the failure.
 - Fixed, watch: a session file over 128 MiB that two clients share, as through a link, is
   read for each of them. Once one had read it, the other took it for unchanged.
+- Fixed, status: `telltale status` no longer forgets the alerts and detections of a scan
+  that went on to read a session file over 128 MiB. The `health` event of such a later
+  part now names the first event of its scan in its evidence `scan_first_event`.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

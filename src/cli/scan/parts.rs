@@ -193,6 +193,83 @@ pub(super) struct ScanReport {
     /// Whether this part found a detection that is held back.
     pub(super) holds_back: bool,
     pub(super) last_health_unix_ms: Option<u64>,
+    /// The ID of the first event that was logged.
+    pub(super) first_event: Option<String>,
+}
+
+/// Evidence of the health event of a later part: the ID of the first event its scan
+/// logged. What was logged from there on is of this scan, whichever part logged it.
+const FIRST_EVENT_FIELD: &str = "scan_first_event";
+
+pub(super) fn first_event_evidence(event_id: &str) -> Evidence {
+    Evidence {
+        field: FIRST_EVENT_FIELD.to_owned(),
+        redacted_value: event_id.to_owned(),
+        hash: None,
+        rule_id: None,
+    }
+}
+
+/// What an event log tells of the last scan that wrote a health event.
+#[derive(Default)]
+pub(super) struct LastScan {
+    pub(super) health: Option<serde_json::Value>,
+    /// The ID of each event since that scan began, or of those since then that are
+    /// still there, and what it is.
+    logged: Vec<(String, Logged)>,
+}
+
+enum Logged {
+    Detection,
+    Alert(&'static str),
+    Other,
+}
+
+impl LastScan {
+    pub(super) fn read(&mut self, record: JsonlEventRecord) {
+        let id = record.value["event_id"].as_str().unwrap_or_default();
+        let id = id.to_owned();
+        if event_record_has_type(&record, "health") {
+            let evidence = record.value["evidence"].as_array();
+            let first = evidence
+                .and_then(|items| items.iter().find(|item| item["field"] == FIRST_EVENT_FIELD))
+                .map(|item| &item["redacted_value"]);
+            match first {
+                // Where it is no longer there, all that is came after it.
+                Some(first) => {
+                    let at = self.logged.iter().position(|(id, _)| *first == **id);
+                    self.logged.drain(..at.unwrap_or(0));
+                }
+                None => self.logged.clear(),
+            }
+            self.health = Some(record.value);
+            self.logged.push((id, Logged::Other));
+        } else if event_record_has_type(&record, "detection") {
+            self.logged.push((id, Logged::Detection));
+        } else if event_record_has_type(&record, "operational_alert") {
+            let reason = operational_alert_reason(&record.value);
+            self.logged.push((id, Logged::Alert(reason)));
+        } else {
+            self.logged.push((id, Logged::Other));
+        }
+    }
+
+    pub(super) fn detection_count(&self) -> usize {
+        let logged = self.logged.iter();
+        logged
+            .filter(|(_, event)| matches!(event, Logged::Detection))
+            .count()
+    }
+
+    pub(super) fn alert_reasons(&self) -> BTreeSet<&'static str> {
+        let logged = self.logged.iter();
+        logged
+            .filter_map(|(_, event)| match event {
+                Logged::Alert(reason) => Some(*reason),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl ScanReport {
@@ -209,6 +286,7 @@ impl ScanReport {
         self.source_processing.add(part.source_processing)?;
         self.detection_flow.add(part.detection_flow);
         self.last_health_unix_ms = part.last_health_unix_ms.max(self.last_health_unix_ms);
+        self.first_event = self.first_event.take().or(part.first_event);
         Ok(())
     }
 }

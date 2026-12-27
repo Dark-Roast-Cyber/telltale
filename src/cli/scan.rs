@@ -1110,7 +1110,7 @@ fn run_scan_part(
         scanner_error_count,
     }
     .after(totals);
-    let health = health_event_with_metadata(HealthEventInput {
+    let mut health = health_event_with_metadata(HealthEventInput {
         sources: so_far.map_or(&sources, |so_far| &so_far.report.sources),
         source_inventory_change: source_inventory_change.as_ref(),
         scan_duration_ms: totals.scan_duration_ms,
@@ -1121,6 +1121,9 @@ fn run_scan_part(
         suppressed_count: totals.suppressed_count,
         scanner_error_count: totals.scanner_error_count,
     });
+    if let Some(first) = so_far.and_then(|so_far| so_far.report.first_event.as_deref()) {
+        health.evidence.push(parts::first_event_evidence(first));
+    }
     if health_emitted {
         emitted_events.insert(0, health.clone());
         // While enabled, any health event restarts the interval. The marker is
@@ -1144,6 +1147,7 @@ fn run_scan_part(
         state.replace_source_observations(&sources, observed_at_unix_ms);
     }
 
+    let mut first_event = emitted_events.first().map(|event| event.event_id.clone());
     let mut sink_failures: Vec<SinkFailure> = Vec::new();
     let mut alert_persistence_error = None;
     let should_save = if config.execution.dry_run || config.history {
@@ -1262,6 +1266,8 @@ fn run_scan_part(
         }
         let selection =
             select_sink_failure_alerts(&state, &sink_failures, observation.honor_open_episode);
+        let first_alert = selection.alerts.first();
+        first_event = first_event.or(first_alert.map(|alert| alert.event_id.clone()));
         let mut alerts_accepted = selection.alerts.is_empty();
         if !selection.alerts.is_empty() {
             let failed_names: Vec<&str> = sink_failures.iter().map(|f| f.name.as_str()).collect();
@@ -1349,6 +1355,7 @@ fn run_scan_part(
         held_back_is_new,
         holds_back: selected.holds_back,
         last_health_unix_ms,
+        first_event,
     })
 }
 
@@ -2674,34 +2681,25 @@ fn journal_status_json(
     if !log_path.exists() {
         return Err(("no_native_health", "no_native_health".into()));
     }
-    let mut native_health = None;
-    let mut native_detections = 0;
-    let mut native_alert_reasons = BTreeSet::new();
+    let mut last = parts::LastScan::default();
     visit_jsonl_records(log_path, |record, _| {
-        if event_record_has_type(&record, "health") {
-            native_health = Some(record.value);
-            native_detections = 0;
-            native_alert_reasons.clear();
-        } else if event_record_has_type(&record, "detection") {
-            native_detections += 1;
-        } else if event_record_has_type(&record, "operational_alert") {
-            native_alert_reasons.insert(operational_alert_reason(&record.value));
-        }
+        last.read(record);
         Ok(())
     })
     .map_err(|error| ("journal_read_failed", error))?;
-    let Some(health) = native_health else {
+    let Some(health) = &last.health else {
         return Err(("no_native_health", "no_native_health".into()));
     };
+    let mut native_alert_reasons = last.alert_reasons();
     let mut status = status_json(
         "ok",
-        Some(&health),
-        native_detections,
+        Some(health),
+        last.detection_count(),
         log_path,
         state_path,
         durable_health,
     );
-    let scanner_errors = scanner_errors_recorded(&health);
+    let scanner_errors = scanner_errors_recorded(health);
     if scanner_errors == Some(true) {
         native_alert_reasons.insert("scanner_errors");
     }

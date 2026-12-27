@@ -766,7 +766,10 @@ Common event types include:
   [liveness heartbeat](#liveness-heartbeat). Its `scanner_error_count` counts
   the scan's `scanner_error` candidates before deduplication, except
   `canonical_values_bounded` (replaced over-bound tool values). For sources a
-  watch scan left out as unchanged, it adds what their last read counted.
+  watch scan left out as unchanged, it adds what their last read counted. A scan
+  that reads session files over 128 MiB can write another one after each. Its counts
+  are of the scan so far. Its evidence `scan_first_event` is the ID of the first event
+  that scan wrote, if there was one: alerts from there on still stand.
 - `scanner_error`: source-acquisition or scan errors that should be visible to operators.
 - `operational_alert`: operator-facing threshold and delivery alerts, including
   `alert_type=sink_delivery_failure` when a configured remote sink (Splunk HEC,

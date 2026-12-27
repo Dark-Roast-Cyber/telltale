@@ -1337,7 +1337,9 @@ number. Any positive count counts as scanner errors, including counts above the
 64-bit range.
 
 These fields describe the scan that wrote the latest health event
-(`last_scan_time`). Scans write health for a newly emitted scanner error, an
+(`last_scan_time`). One that reads session files over 128 MiB can write several, each
+after the events of the last; all alerts and detections of the scan count.
+Scans write health for a newly emitted scanner error, an
 alert, or a source inventory change. Every full `--backfill` scan writes health
 regardless of those triggers. An ordinary full scan also writes an opt-in
 heartbeat when the configured
