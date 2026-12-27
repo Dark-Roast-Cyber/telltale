@@ -102,6 +102,7 @@ pub struct StreamedEvaluation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnevaluatedPlace {
     pub session_id: Option<String>,
+    /// The place its native record is known by in the source.
     pub source_sequence: Option<u64>,
 }
 

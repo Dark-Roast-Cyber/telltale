@@ -294,7 +294,8 @@ impl<'a> Store<'a> {
             observations += 1;
             let session = self.sessions.get(fact.session as usize);
             let session = session.and_then(|session| session.id.as_ref());
-            if last.replace((session, fact.sequence())) == Some((session, fact.sequence())) {
+            let place = Some((session, fact.source_sequence()));
+            if std::mem::replace(&mut last, place) == place {
                 continue;
             }
             records += 1;
@@ -302,7 +303,7 @@ impl<'a> Store<'a> {
             if first || places.len() < most {
                 places.push(UnevaluatedPlace {
                     session_id: session.map(|id| id.value().to_owned()),
-                    source_sequence: fact.sequence(),
+                    source_sequence: fact.source_sequence(),
                 });
             }
         }

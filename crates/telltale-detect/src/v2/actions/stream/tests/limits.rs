@@ -2,6 +2,10 @@
 use super::*;
 use telltale_schema::observation::ArgumentText;
 
+/// How far the place a record is known by is from the one it is ordered by, as after a
+/// wrong ordinal in a Codex rollout.
+const LINES_BEFORE: u64 = 1_000;
+
 /// The call at `at` in a session, as a Claude record gives it.
 fn call(at: usize, command: &str) -> CanonicalObservationV2 {
     call_in("session", at, command)
@@ -44,7 +48,8 @@ fn record_in(
         SourceProvenance::new(mode, "claude_code", "claude.projects", Fidelity::FullNative)
             .unwrap()
             .with_native_id(format!("native-{at}"))
-            .unwrap();
+            .unwrap()
+            .with_source_sequence(LINES_BEFORE + at as u64);
     let reported = || FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap();
     let mut builder = CanonicalObservationV2::builder(
         body,
@@ -473,7 +478,7 @@ fn chains_that_are_not_decided_are_said_to_be_unevaluated() {
         stream.read(observations.clone());
         let streamed = stream.finish().unwrap();
         let named = streamed.unevaluated.iter();
-        let named = named.map(|place| place.source_sequence.unwrap() as usize);
+        let named = named.map(|place| (place.source_sequence.unwrap() - LINES_BEFORE) as usize);
         let named = named.collect::<Vec<_>>();
         assert_eq!(streamed.unlisted_records, 0);
         assert_eq!(streamed.unevaluated_observations, named.len());
@@ -514,4 +519,32 @@ fn chains_that_are_not_decided_are_said_to_be_unevaluated() {
             assert_eq!(completion, crate::v2::EvaluationCompletion::Complete);
         }
     }
+}
+
+/// What was not evaluated is listed by the place of its native record, whether it was
+/// held or passed over.
+#[test]
+fn unevaluated_calls_are_listed_by_their_native_records() {
+    let calls = (0..6).map(|at| call(at, "cmd.exe /c whoami"));
+    let calls = calls.collect::<Vec<_>>();
+    let (setup, instance) = (Setup::new(false), instance());
+    let holding = |limits| {
+        let mut stream = SourceStream::new(setup.source(&instance), &setup.work())
+            .unwrap()
+            .holding(limits);
+        stream.read(calls.clone());
+        let places = stream.finish().unwrap().unevaluated.into_iter();
+        let places = places.map(|place| place.source_sequence.unwrap());
+        places.collect::<Vec<_>>()
+    };
+    let held = HeldLimits {
+        chains: 4,
+        ..HeldLimits::default()
+    };
+    let passed_over = HeldLimits {
+        observations: 4,
+        ..HeldLimits::default()
+    };
+    assert_eq!(holding(passed_over), [LINES_BEFORE + 4, LINES_BEFORE + 5]);
+    assert_eq!(holding(held), [LINES_BEFORE + 4, LINES_BEFORE + 5]);
 }

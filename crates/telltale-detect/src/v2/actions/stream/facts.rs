@@ -109,40 +109,44 @@ pub(super) struct Fact {
     call: NameDigest,
     seconds: i64,
     sequence: u64,
+    /// The place its native record is known by, which it need not be ordered by.
+    native: u64,
     nanos: u32,
     child: u32,
     /// Its session's number, or [`Fact::NO_SESSION`].
     pub(super) session: u32,
-    flags: u16,
+    flags: u32,
 }
 
 impl Fact {
     /// The session of an observation that has none and that nothing matched.
     pub(super) const NO_SESSION: u32 = u32::MAX;
 
-    const PRESENT: u16 = 1;
-    const TIMED: u16 = 1 << 1;
-    const SEQUENCED: u16 = 1 << 2;
-    const TOOL: u16 = 1 << 3;
-    const RESULT: u16 = 1 << 4;
-    const CALLED: u16 = 1 << 5;
-    const REPLAY: u16 = 1 << 6;
-    pub(super) const REPEATED: u16 = 1 << 7;
-    pub(super) const IMPORT: u16 = 1 << 8;
+    const PRESENT: u32 = 1;
+    const TIMED: u32 = 1 << 1;
+    const SEQUENCED: u32 = 1 << 2;
+    const TOOL: u32 = 1 << 3;
+    const RESULT: u32 = 1 << 4;
+    const CALLED: u32 = 1 << 5;
+    const REPLAY: u32 = 1 << 6;
+    pub(super) const REPEATED: u32 = 1 << 7;
+    pub(super) const IMPORT: u32 = 1 << 8;
     /// It holds commands.
-    pub(super) const COMMANDS: u16 = 1 << 9;
+    pub(super) const COMMANDS: u32 = 1 << 9;
     /// One of them pipes a download to an interpreter.
-    pub(super) const PIPED: u16 = 1 << 10;
+    pub(super) const PIPED: u32 = 1 << 10;
     /// It has text a neighbor's record can show.
-    pub(super) const SHOWN: u16 = 1 << 11;
+    pub(super) const SHOWN: u32 = 1 << 11;
     /// The source had no work left to read its action.
-    pub(super) const UNREAD: u16 = 1 << 12;
+    pub(super) const UNREAD: u32 = 1 << 12;
     /// It is a result that reports no error.
-    const SUCCEEDED: u16 = 1 << 13;
+    const SUCCEEDED: u32 = 1 << 13;
     /// Its call is over.
-    const DONE: u16 = 1 << 14;
+    const DONE: u32 = 1 << 14;
     /// It is the request of its call.
-    const ASKS: u16 = 1 << 15;
+    const ASKS: u32 = 1 << 15;
+    /// Its native record has a place.
+    const NATIVE: u32 = 1 << 16;
 
     pub(super) fn of(
         observation: &CanonicalObservationV2,
@@ -154,6 +158,7 @@ impl Fact {
             call: [0; 16],
             seconds: 0,
             sequence: 0,
+            native: 0,
             nanos: 0,
             child: observation.identity_basis().child_ordinal(),
             session,
@@ -172,6 +177,10 @@ impl Fact {
         {
             fact.flags |= Self::SEQUENCED;
             fact.sequence = sequence;
+        }
+        if let Some(place) = observation.source().source_sequence() {
+            fact.flags |= Self::NATIVE;
+            fact.native = place;
         }
         if let Some(call) = observation.correlation().call_id() {
             fact.flags |= Self::CALLED;
@@ -199,11 +208,11 @@ impl Fact {
         Ok(fact)
     }
 
-    pub(super) fn has(&self, flag: u16) -> bool {
+    pub(super) fn has(&self, flag: u32) -> bool {
         self.flags & flag != 0
     }
 
-    pub(super) fn set(&mut self, flag: u16) {
+    pub(super) fn set(&mut self, flag: u32) {
         self.flags |= flag;
     }
 
@@ -217,8 +226,9 @@ impl Fact {
         )
     }
 
-    pub(super) fn sequence(&self) -> Option<u64> {
-        self.has(Self::SEQUENCED).then_some(self.sequence)
+    /// See [`UnevaluatedPlace::source_sequence`].
+    pub(super) fn source_sequence(&self) -> Option<u64> {
+        self.has(Self::NATIVE).then_some(self.native)
     }
 
     pub(super) fn time(&self) -> Option<OffsetDateTime> {
