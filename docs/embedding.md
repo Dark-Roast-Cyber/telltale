@@ -634,7 +634,8 @@ What differs from a smaller file:
   [smaller source](#busy-sources). At most 65,536 calls and messages of the
   others are listed. The sessions are all counted.
 - Actions have no session-record link, because the
-  [session record reader](#session-records) reads up to 128 MiB.
+  [session record reader](#session-records) reads up to 128 MiB. `omissions()` does not
+  count that.
 - The CLI scan summary has no pre-policy match counts.
 - A CLI scan reads such files last, one after the other and the smallest first,
   once the events and state of all other sources are written. If the system ends
@@ -797,7 +798,12 @@ unchecked rather than clean: see
 Activity and MCP usage events, baselines and session-record links are built
 beside the detections and never cost them. `omissions().activity` tells that the
 source's activity and MCP usage events are missing, and
-`omissions().unlinked_action_records` counts actions without a link. Missing
+`omissions().unlinked_action_records` counts the actions of a source whose links could
+not be built. It does not count actions that have no link in the first place: those on a
+separate tool result, of a [large file](#large-files), of a source the session record
+reader does not support, or whose record that reader cannot reach. Every ordinary scan
+can have such actions, so they leave `omissions().is_empty()` true. To find all actions
+without a link, look for `session_record_link()` of `None`. Missing
 activity or more than 4,096 sessions make coverage partial. The activity events
 of a source cover the first 4,096 sessions in it, not the ones evaluated.
 

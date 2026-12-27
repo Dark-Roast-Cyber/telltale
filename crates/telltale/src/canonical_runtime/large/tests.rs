@@ -559,6 +559,10 @@ fn a_large_source_evaluates_the_sessions_written_last() {
         // Nothing of the source was unreadable.
         let report = large.large.unwrap();
         assert!(!report.incomplete && report.unlisted_units == 0);
+        // Its actions have no links, which is no omission.
+        let mut links = large.action_findings.iter();
+        assert!(links.all(|action| action.session_record_link().is_none()));
+        assert_eq!(large.omissions.unlinked_action_records, 0);
         assert_eq!(
             large.baseline_replacement,
             BaselineReplacement::NoReplacement

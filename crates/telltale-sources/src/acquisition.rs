@@ -213,11 +213,11 @@ pub struct QuarantinedUnit {
     /// that states no session has one of its own.
     ///
     /// Of a source over 128 MiB, `source_ceiling_exceeded` and
-    /// `source_read_interrupted` say that its end was not read, and a scan lists them
-    /// last. When there are more
-    /// records than are named, `unread_records_not_named`,
-    /// `damaged_records_not_named` and `records_not_named` have no ID and say how
-    /// many in [`Self::source_sequence`].
+    /// `source_read_interrupted` say that its end was not read, and a scan lists
+    /// them last. When there are more records than are named,
+    /// `unread_records_not_named`, `damaged_records_not_named` and
+    /// `records_not_named` have no ID and say how many in
+    /// [`Self::source_sequence`].
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
