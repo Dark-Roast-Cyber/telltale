@@ -614,7 +614,7 @@ jobs:
         shell: bash
         run: |
           python3 -m venv "${RUNNER_TEMP}/telltale-schema-venv"
-          "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install 'jsonschema[format-nongpl]>=4.18,<5'
+          "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install --require-hashes --only-binary :all: -r scripts/event-validator-requirements.txt
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" scripts/validate-event-jsonl --help >/dev/null
           printf '%s\n' "${RUNNER_TEMP}/telltale-schema-venv/bin" >> "${GITHUB_PATH}"
       # The complete preflight on pushes runs the API check and self-test.
