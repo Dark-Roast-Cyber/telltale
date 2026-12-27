@@ -124,7 +124,8 @@
   `sudo bash -c "$(curl …)"`, links too. Such sessions go from 35 to 70. Hooks in
   enforce mode now ask about these commands, or deny them where the harness cannot
   ask, as they did for `curl … | bash`. Links found before are still found, except to
-  `/dev/null`.
+  `/dev/null`. A variable names the file only where the call can have set it before the
+  run, so `echo F=/tmp/i.sh; bash "$F"` does not link.
   **The native action profile is 21**, so every `semantic_identity` changes once
   (replay identities do not); rebaseline as after a rule change. See
   [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
