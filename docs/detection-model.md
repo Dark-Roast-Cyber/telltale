@@ -91,11 +91,8 @@ that runs it, for a limited time. A file runs when it is
 
 A download that is piped or substituted into an interpreter without being saved is
 read the same way. `sudo`, `env`, `timeout`, `nohup` and other local wrappers may
-stand before it. What stands between them in a pipeline passes the download on, except
-a command that certainly reads only another file (`curl … | cat local.sh | bash`). If
-anything before it could have written that file, as `tar` can, the download still counts.
-Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl -c`, `shellcheck`) does
-not run it.
+stand before it. Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl -c`,
+`shellcheck`) does not run it.
 
 Names that are equal as written link, whatever directory each call works in: the
 records do not say where a session stands. So `curl -O https://…/setup.py` and

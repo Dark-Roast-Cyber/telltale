@@ -4654,7 +4654,7 @@ fn runs_input(tokens: &[String]) -> bool {
 
 /// The stages `feeds` accepts whose output a pipe carries to a program that `takes`
 /// it, each with that program's stage; or the `first` alone. A program further on in
-/// the pipeline takes it too, unless one between them certainly reads only other files.
+/// the pipeline takes it too.
 fn piped_code(
     view: &ActionView,
     first: bool,
@@ -4699,7 +4699,7 @@ fn piped_code(
                     break;
                 }
             }
-            let Some(mut from) = from else {
+            let Some(from) = from else {
                 continue;
             };
             // What a pipeline carries reaches each command in turn, up to the
@@ -4724,17 +4724,7 @@ fn piped_code(
                         return Ok(found);
                     }
                 }
-                let feeds = !first && feeds(to, budget)?;
-                let alone = command[after + 1..right.start].trim().is_empty();
-                if let Some(files) = run_forms::reads_only_files(&tokens).filter(|_| alone)
-                    && run_forms::leave_alone(&view.commands[..to], &files)
-                {
-                    if !feeds {
-                        break;
-                    }
-                    (from, waiting) = (to, Vec::new());
-                }
-                if feeds {
+                if !first && feeds(to, budget)? {
                     waiting.push(to);
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {

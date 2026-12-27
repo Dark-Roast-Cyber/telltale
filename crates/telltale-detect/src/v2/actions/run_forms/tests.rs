@@ -6,7 +6,6 @@ use crate::v2::actions::downloads::{CallFiles, Downloads};
 use crate::v2::actions::view;
 use crate::v2::session::RetentionBudget;
 
-mod pipelines;
 mod variables;
 
 const CHAIN: &str = "chain.download_then_execute";
