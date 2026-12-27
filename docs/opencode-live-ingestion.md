@@ -172,7 +172,7 @@ and place it:
 | `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | Yes, on every scan, for the ones stored last and within the size of a read. Findings are not repeated. |
 | `untimed_native_row_not_read` | The same, and there was no room for it. It hides no other row. | No. |
 | `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. | No. |
-| `unusable_record_id` | Its `id` is no text, empty or over 8 MiB, or holds a line break, a slash, a backslash or `..`. | Yes, under `unusable-record-` and a hash. |
+| `unusable_record_id` | Its `id` is no text, empty or over 8 MiB, or holds a line break, a slash, a backslash, `..`, or text that is not in Unicode NFC. | Yes, under `unusable-record-` and a hash. |
 | `unusable_session_id` | Its `session_id` is no identifier of up to 4,096 bytes. | Yes, in a session `unusable-session-` and a hash of the stated ID, which events show as `[session:<hash>]`. A message that states none, or one that is no text, is alone in its session. |
 | `unusable_sequence` | Its `seq` is no integer from 0. | Yes, placed by its own time. |
 | `unusable_session_metadata` | A session or message states an agent, model or provider that cannot be one: another type, a control character, over 4,096 bytes, or a session model over 8 MiB. | Yes, without that value. |

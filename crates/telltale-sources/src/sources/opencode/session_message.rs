@@ -1560,10 +1560,11 @@ fn select_messages(
 /// form is replaced as well, so none can be the same.
 const ID_SUBSTITUTE: &str = "unusable-record-";
 
-/// The id a row states, if it can be used.
+/// The id a row states, if it can be used. One that is reported in another form than it
+/// is stored in can be that of another message, whether or not a read sees that one.
 fn usable_id(row: &Value) -> Option<&str> {
     let id = row["id"].as_str();
-    id.filter(|id| is_identifier(id) && !id.starts_with(ID_SUBSTITUTE))
+    id.filter(|id| is_reported_as_stored(id) && !id.starts_with(ID_SUBSTITUTE))
 }
 
 /// Decodes a message row, whose assistant content is `parts` and then its
