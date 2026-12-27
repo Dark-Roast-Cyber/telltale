@@ -89,6 +89,8 @@
   file is reported. It was taken for the first one, although it ran at another time.
 - Fixed, `telltale status`: a store in a retired format stays an attention reason when only a
   session over 128 MiB made the scan write a health event.
+- Fixed, `telltale status`: a known error in a session over 128 MiB is counted when the scan
+  wrote its health event before it read that session. A corrected health event follows.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

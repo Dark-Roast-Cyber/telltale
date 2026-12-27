@@ -444,6 +444,43 @@ fn status_tells_what_every_part_of_the_last_scan_found() {
     assert_eq!(status["detection_count"], 1);
 }
 
+/// The first part can write a health event before a large session is read. When that
+/// one still has a known error, which is no news, the last part says so.
+#[test]
+fn a_known_error_of_a_large_session_is_in_the_last_health_event() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    session(directory, "large.jsonl", true, "{no json\n");
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    // The health events of a scan, each by its errors, and what `status` says.
+    let scan = || {
+        let read = || std::fs::read_to_string(directory.join("events.jsonl")).unwrap_or_default();
+        let before = read().len();
+        with_config(directory, &sinks, &rules, None, |config| {
+            run(config, ScanTargets::Full);
+            let (log, state) = (config.execution.log_path, config.execution.state_path);
+            let status = journal_status_json(log, state, serde_json::json!({"mode": "disabled"}));
+            let log = read();
+            let events = log[before..].lines();
+            let events =
+                events.map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+            let health = events.filter(|event| event["event_type"] == "health");
+            let errors = health.map(|event| event["scanner_error_count"].as_u64().unwrap());
+            let errors = errors.collect::<Vec<_>>();
+            (errors, status.unwrap()["attention_reasons"].clone())
+        })
+    };
+    scan();
+    // A new session is an inventory change, so the first part writes one.
+    session(directory, "one.jsonl", false, &attack("one"));
+    assert_eq!(scan(), (vec![0, 1], serde_json::json!(["scanner_errors"])));
+    assert!(scan().0.is_empty());
+    session(directory, "large.jsonl", true, &attack("large"));
+    scan();
+    session(directory, "two.jsonl", false, &attack("two"));
+    assert_eq!(scan(), (vec![0], serde_json::json!([])));
+}
+
 /// A retired store is found by the first part. It is told again after the health event
 /// of a later part, as after any other, where the first wrote none.
 #[test]
