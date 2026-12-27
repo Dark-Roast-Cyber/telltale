@@ -109,7 +109,10 @@ real binaries with stub hooks.
    settles repeated keys first in, first out (pending before provisionally
    settled), but a result goes to a call that was not denied before one that was.
    Both only among the calls of the agent that the report is from and, when it
-   carries one, of its turn. A report without an agent ID is the main agent's. The ledger keeps call, agent and turn IDs and tool names
+   carries one, of its turn. A report without an agent ID is the main agent's.
+   Where the harness itself makes the call ID (Claude Code's `toolu_…`), a report
+   that fits no call of its turn is of the only pending call of its agent with that
+   ID: a prompt sent while a call runs starts the next turn before its result. The ledger keeps call, agent and turn IDs and tool names
    unchanged up to 256 UTF-8 bytes unless they contain a control character
    or have the reserved form: one ASCII space followed by `tth-esc-` and
    32 lowercase hexadecimal digits. Otherwise it stores the first 16 bytes

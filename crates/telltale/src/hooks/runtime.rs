@@ -613,6 +613,24 @@ struct ResultOwner {
     ambiguous: bool,
 }
 
+/// The one pending call of the agent that a report under `call_id` is of though it comes
+/// in another turn, as after a prompt sent while the call ran. Only for an ID that no
+/// other call has.
+fn take_from_other_turn(
+    session: &mut SessionHandle,
+    ctx: &Context,
+    call_id: &str,
+) -> Option<(String, PendingDecision)> {
+    let harness = crate::hooks::harness::Harness::from_name(ctx.harness)?;
+    if !(harness.adapter().is_unique_call_id)(call_id) {
+        return None;
+    }
+    let agent_id = ctx.agent_id.as_deref();
+    session
+        .state
+        .take_only_key(&ledger_identity(call_id), agent_id)
+}
+
 fn take_result_owner(
     session: &mut SessionHandle,
     ctx: &Context,
@@ -623,10 +641,14 @@ fn take_result_owner(
     let mut ambiguous = false;
     // Pending calls match before provisionally settled ones: a settled
     // call rarely gets a result, a pending one is waiting for it. Only within
-    // the same agent and turn: a result never crosses them.
+    // the same agent and turn: a result crosses turns only under an ID that no
+    // other call has.
     let key = ledger_identity(call_id);
     let (agent_id, prompt_id) = (ctx.agent_id.as_deref(), ctx.prompt_id.as_deref());
-    let finished = session.state.take_finished_key(&key, agent_id, prompt_id);
+    let finished = session
+        .state
+        .take_finished_key(&key, agent_id, prompt_id)
+        .or_else(|| take_from_other_turn(session, ctx, call_id));
     let (journal_id, decision) = match finished {
         Some((journal_id, decision)) => (journal_id, Some(decision)),
         // A batch or turn settled this call before its result arrived
@@ -2643,7 +2665,11 @@ impl Runtime {
         for call in calls {
             let (agent_id, prompt_id) = (ctx.agent_id.as_deref(), ctx.prompt_id.as_deref());
             let id = &call.tool_use_id;
-            if let Some((journal_id, decision)) = session.state.take(id, agent_id, prompt_id) {
+            let pending = session
+                .state
+                .take(id, agent_id, prompt_id)
+                .or_else(|| take_from_other_turn(&mut session, ctx, id));
+            if let Some((journal_id, decision)) = pending {
                 let (line, outcome_record_id) = self.settle_without_result(
                     ctx,
                     &mut session,

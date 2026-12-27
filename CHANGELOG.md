@@ -252,7 +252,8 @@
 - Fixed, hooks: where two agents of a session, or two turns, used the same call ID, the
   result of one call could be recorded for the other, and a chain could count the wrong
   one as finished. A result, and the end of a batch, now goes only to a call of its own
-  agent and, where the harness names it, its own turn. A result of none of these is
+  agent and, where the harness names it, its own turn. In Claude Code, a result that
+  comes after the next prompt still goes to its call. A result of none of these is
   recorded without a decision (`no_decision`).
 - Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
   different calls could be recorded with the same `coordinate` and finding IDs, and
@@ -283,8 +284,10 @@
   session and warns on stderr about what it could not read.
 - Fixed, privacy: secrets that only a neighbouring field, list item or line
   names are now masked in events, evidence, action records, hook output and
-  session transcripts. Nothing masked before becomes readable, and detections do
-  not change. Some forms of secrets still stay readable: the
+  session transcripts. Of a value that starts with a blank or a separator, only
+  the first word is masked, which can also be that of a command between two
+  strings. Nothing masked before becomes readable, and detections do not change.
+  Some forms of secrets still stay readable: the
   [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
   recognized and what is not. A finding whose evidence text changes can be
   reported once more after the upgrade. Records stored earlier can still show
