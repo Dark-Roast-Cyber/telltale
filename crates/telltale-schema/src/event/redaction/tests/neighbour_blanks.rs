@@ -77,20 +77,43 @@ fn a_named_value_is_masked_behind_blanks_and_signs() {
     }
 }
 
-/// Of several words the first is masked, and no other text of the object.
+/// Of several words the first is masked, and no other text of the object. An escaped tab
+/// is no blank here: what reads as one item behind it is masked whole. The word is short,
+/// as a long one is an encoded blob together with the `u0020` before it.
 #[test]
 fn only_the_first_word_behind_a_blank_is_masked() {
-    for blank in BLANKS {
-        let value = format!("{blank}{VALUE} second third");
+    for blank in BLANKS.iter().filter(|blank| **blank != r"\t") {
+        let value = format!("{blank}canary1 second third");
         for text in [
             format!(r#"{{"name":"DB_PASSWORD","value":"{value}"}}"#),
             format!(r#"{{"value":"{value}","name":"DB_PASSWORD"}}"#),
         ] {
             let text = format!(r#"{text}, {{"name":"color","value":" blue sky"}}"#);
             for shown in every_path(&text) {
-                assert!(!shown.contains(VALUE), "{text:?} {shown}");
+                assert!(!shown.contains("canary1"), "{text:?} {shown}");
                 assert!(shown.contains("second third"), "{text:?} {shown}");
                 assert!(shown.contains(r#""value":" blue sky""#), "{text:?} {shown}");
+            }
+        }
+    }
+}
+
+/// An item that starts with a sign and holds nothing that starts a command.
+#[test]
+fn one_item_behind_a_sign_is_masked_whole() {
+    for value in [r"\tpw two", "'tis a secret", r"\curl -s host"] {
+        for (named, shown) in [
+            (
+                format!(r#"{{"name":"DB_PASSWORD","value":"{value}"}}"#),
+                r#"{"name":"DB_PASSWORD","value":"[redacted-secret]"}"#,
+            ),
+            (
+                format!(r#"["--password","{value}"]"#),
+                r#"["--password","[redacted-secret]"]"#,
+            ),
+        ] {
+            for path in every_path(&named) {
+                assert_eq!(path, shown, "{named}");
             }
         }
     }

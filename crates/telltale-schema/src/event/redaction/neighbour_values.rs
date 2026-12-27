@@ -21,8 +21,8 @@
 //! It covers the value alone: not a URL in it, and never what follows it. Of a value
 //! without quotes, one that no quote closes, or one that has blanks and reads as a
 //! command ([`is_one_item`]), only the first word is covered, so that quotes built to
-//! be read the wrong way round hide no command between them. Of one that starts with
-//! blanks or signs this is the first word behind them.
+//! be read the wrong way round hide no command between them. Where blanks or signs
+//! come first, this is the first word behind them.
 //!
 //! Evidence joins the lines of a text, and an excerpt is cut out of it. What the lines
 //! told is therefore found first ([`Neighbours::values`]) and covered in the finished
@@ -993,8 +993,7 @@ impl<'a> Tokens<'a> {
     fn covered_text(&self, start: usize, content: Option<&str>) -> Option<Range<usize>> {
         let rest = &self.text[start..];
         let one_word = content.is_some_and(|content| !content.contains(char::is_whitespace));
-        let is_item = |content: &str| is_one_item(content) && !content.starts_with(ends_word);
-        if let Some(content) = content.filter(|content| one_word || is_item(content)) {
+        if let Some(content) = content.filter(|content| one_word || is_one_item(content)) {
             return shows(content, |c| !c.is_whitespace()).then(|| start..start + content.len());
         }
         // Behind a marker the first word is covered already.
