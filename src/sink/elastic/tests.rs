@@ -282,6 +282,37 @@ fn any_other_failure_of_a_batch_ends_the_delivery() {
     }
 }
 
+/// The answer to a retry says nothing of the items that were not sent again.
+#[test]
+fn a_rejected_retry_does_not_hide_why_another_item_failed() {
+    let events = [(); 3].map(|()| make_health_event());
+    let ids = events.each_ref().map(|event| event.event_id.as_str());
+    let segment =
+        super::elastic_bulk_segment(&serde_json::to_vec(&events[0]).unwrap(), "i").unwrap();
+    // Two events fit in a batch, and three do not.
+    let most = 2 * segment.0.len() + segment.0.len() / 2;
+    for (first, sent, class) in [
+        // The credentials would fail the next batch too.
+        (403, 2, DeliveryErrorClass::SinkApplicationRejected),
+        (400, 3, DeliveryErrorClass::HttpStatus { status: 413 }),
+    ] {
+        let answers = [
+            bulk_response(&[(ids[0], first), (ids[1], 429)]),
+            (413, String::new()),
+            bulk_response(&[(ids[2], 201)]),
+        ];
+        let answers = answers.into_iter().take(sent).collect();
+        let (endpoint, server) = start_mock_elastic_sequence(answers);
+        let mut sink = sink_with_attempts(&endpoint, 2);
+        sink.max_batch_bytes = most;
+        let error = emit_events(&sink, &events).unwrap_err();
+        let bodies = server.join().unwrap();
+        assert_eq!(bodies.len(), sent);
+        assert_eq!(bulk_ids(&bodies[0]), ids[..2]);
+        assert_eq!(delivery_error(&*error).class, class, "{error}");
+    }
+}
+
 /// Mock Elasticsearch answering one request with the given body.
 fn start_mock_elastic(response_body: impl Into<String>) -> (String, thread::JoinHandle<String>) {
     let response_body = response_body.into();

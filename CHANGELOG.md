@@ -95,6 +95,8 @@
   whole scan. Each session over 128 MiB could add another 1,000.
 - Fixed, watch: a named pipe in place of the `-shm` file beside a SQLite session store no longer
   keeps `telltale watch` from starting and from stopping. Such a file and a link are not read.
+- Fixed, Elastic delivery: an event refused for its credentials or its index ends the delivery also
+  when the receiver then refuses the retry of other events as too large.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).
