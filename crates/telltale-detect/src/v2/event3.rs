@@ -1316,15 +1316,15 @@ fn shown_matches(event: &Event, rules: &RuleV1SessionEvaluation) -> usize {
         .len()
 }
 
+/// A match with its rule, or a link.
+type ShownId<'a> = (Option<&'a str>, [u8; 16]);
+
 /// What an event shows of the matches and links behind it, in session order, a
 /// match with its rule, and whether that is all of them. It shows a match with all
 /// of its evidence, and a link with a match of each step. A match of the shell rule
 /// counts when it shows a text that no other match shows: of most commands it only
 /// says that a shell ran.
-fn shown_ids<'a>(
-    event: &Event,
-    rules: &'a RuleV1SessionEvaluation,
-) -> (Vec<(Option<&'a str>, [u8; 16])>, bool) {
+fn shown_ids<'a>(event: &Event, rules: &'a RuleV1SessionEvaluation) -> (Vec<ShownId<'a>>, bool) {
     // How many of a match's items the event has, by its rule and observation.
     let mut items = BTreeMap::<_, usize>::new();
     for item in &event.evidence {
