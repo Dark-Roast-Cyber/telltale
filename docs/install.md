@@ -283,6 +283,7 @@ Or build from source:
 git clone https://github.com/Dark-Roast-Cyber/telltale.git
 cd telltale
 cargo build --release
+mkdir -p ~/.local/bin
 install -m 0755 target/release/telltale ~/.local/bin/telltale
 ```
 
