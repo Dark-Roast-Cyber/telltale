@@ -313,6 +313,34 @@ fn a_value_that_an_argument_beside_it_names_is_in_no_output() {
     }
 }
 
+/// The same where the value starts with blanks or a separator, in either order of the
+/// members, in a command, in a short message and in one of more than 64 KiB.
+#[test]
+fn a_named_value_behind_blanks_is_in_no_output() {
+    let long = "words of a text\n".repeat(4_500);
+    for start in [
+        " ", "\t ", "\u{a0}", "\u{3000}", r"\t", r"\n", r"\u0020", ";", " && ",
+    ] {
+        for object in [
+            r#"{"name":"DB_PASSWORD","value":"VALUE two words"}"#,
+            r#"{"value":"VALUE two words","name":"DB_PASSWORD"}"#,
+        ] {
+            let object = object.replace("VALUE", &format!("{start}{VALUE}"));
+            assert_secret_is_masked(&format!("curl -d '{object}' h; {DOWNLOAD}"));
+            for text in [object.clone(), format!("{object}\n{long}{object}\nthe end")] {
+                let body = message("message-a", &text) + &call("a", "Write", json!({"a": text}));
+                for (output, records) in scan_outputs(&body) {
+                    if output.ends_with("session record") {
+                        assert!(!records.is_empty(), "{output}");
+                    }
+                    let shows = records.iter().any(|record| record.contains(VALUE));
+                    assert!(!shows, "{output} shows the value: {object:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A value on the line after `name:`. Session records keep the line break
 /// escaped (`\n`), which the passes read as the name's value, so there, and only
 /// as that, the value on the next line shows.
