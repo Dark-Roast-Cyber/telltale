@@ -1,6 +1,7 @@
 use super::*;
 use crate::cli::scan::watch::LargeSources;
 use crate::file_lock::SidecarLock;
+use crate::sink::http::RetryConfig;
 use crate::sink::{
     DeliveryError, DeliveryErrorClass, EventSink, LocalJsonlSink, RotationConfig, SinkSet,
 };
@@ -362,7 +363,13 @@ fn a_delivery_given_up_between_two_parts_is_found_by_the_next_scan() {
     let directory = directory.path();
     let status = Arc::new(AtomicU16::new(503));
     let mut sinks = log_to(directory, None);
-    sinks.add_best_effort("remote", Box::new(Remote(Arc::clone(&status))));
+    // However long the first scan takes, no 503 is the last one.
+    let retry = RetryConfig {
+        max_attempts: 100,
+        ..RetryConfig::default()
+    };
+    let remote = Remote(Arc::clone(&status));
+    sinks.add_best_effort_with_retry("remote", Box::new(remote), retry);
     sinks.enable_persistent_replay_with_capacity(
         directory.join("outbox/outbox.sqlite"),
         vec!["remote".to_owned()],
