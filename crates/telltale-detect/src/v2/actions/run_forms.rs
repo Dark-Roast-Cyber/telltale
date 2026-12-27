@@ -784,6 +784,38 @@ pub(super) fn reads_only_files(tokens: &[String]) -> Option<Vec<&str>> {
     (reads && files.iter().all(|file| certain(file))).then_some(files)
 }
 
+/// Whether the stages before one that reads `files` certainly wrote none of them. Only
+/// a download that is printed, `cat`, `tee` and `tr` are that certain: others, as `tar`
+/// or `ln`, can write a file they do not name.
+pub(super) fn leave_alone(before: &[Vec<String>], files: &[&str]) -> bool {
+    // Enough for any plain pipeline, and it bounds what is read here.
+    const MOST: usize = 16;
+    let certain = |tokens: &Vec<String>| {
+        let any = |test: &dyn Fn(&str) -> bool| tokens.iter().any(|word| test(word));
+        let known = match program(tokens).map(|word| client_name(word)).as_deref() {
+            Some("cat" | "tee" | "tr") => true,
+            // It may name its file by the response or in a file of options.
+            Some("curl") => !any(&|word| match word.strip_prefix("--") {
+                Some(option) => option.starts_with("re") || option.starts_with("con"),
+                None => word.starts_with('-') && word.contains(['J', 'K', 'O']),
+            }),
+            Some("wget") => any(&|word| word.starts_with('-') && word.ends_with("O-")),
+            _ => false,
+        };
+        known
+            && !any(&|word| {
+                let open = word.contains(['$', '`', '*', '?', '[', '{', '(', '\\']);
+                let word = word.to_ascii_lowercase();
+                (open && !word.contains("://"))
+                    || files.iter().any(|file| {
+                        let name = file.rsplit('/').next().unwrap_or_default();
+                        word.ends_with(&name.to_ascii_lowercase())
+                    })
+            })
+    };
+    before.len() <= MOST && before.iter().all(certain)
+}
+
 /// The operand of a stage that changes the directory; empty for none.
 fn changes_directory(tokens: &[String]) -> Option<&str> {
     let word = program(tokens)?;
