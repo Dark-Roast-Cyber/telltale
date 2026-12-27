@@ -197,6 +197,7 @@ pub(crate) fn try_evaluate_process_chain_session<E>(
         rules,
         config.max_correlations_per_rule_entity,
         config.max_correlation_risk_per_entity,
+        config.suppression_window,
         charge,
     )?;
     Ok(ProcessChainSessionSemantics {
@@ -298,6 +299,7 @@ fn correlate_retained<E>(
     rules: &CompiledProcessChainRules,
     max_correlations_per_rule_entity: usize,
     max_correlation_risk_per_entity: u64,
+    suppression_window: Duration,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Vec<CorrelationDecision>, E> {
     let mut by_entity: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -333,7 +335,7 @@ fn correlate_retained<E>(
         let sequence = Sequence::new(indexes, candidates, charge)?;
         for (rule_index, rule) in rules.correlations().iter().enumerate() {
             let limit = max_correlations_per_rule_entity;
-            let sequences = find_sequences(rule, &sequence, limit, Duration::MAX, charge)?;
+            let sequences = find_sequences(rule, &sequence, limit, suppression_window, charge)?;
             // Tries of one correlation are measured alike, and take its risk once.
             let before = entity_risk;
             for (place, candidate_indexes) in sequences.into_iter().enumerate() {

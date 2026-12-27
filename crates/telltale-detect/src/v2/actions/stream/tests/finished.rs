@@ -259,3 +259,25 @@ fn a_result_counts_only_for_what_comes_after_it() {
         }
     }
 }
+
+/// A command that ended a correlation and finished is no repeat of it for longer than
+/// that of a single match.
+#[test]
+fn a_correlation_repeats_one_for_an_hour() {
+    const RULE: &str = "procchain.correlation.host_then_account_discovery";
+    let ok = Some(false);
+    let (host, whoami) = ("cmd /c hostname", "cmd /c whoami");
+    let steps = [
+        Asks("a", host),
+        Asks("b", whoami),
+        Returns("b", ok),
+        Asks("c", host),
+        Asks("d", whoami),
+    ];
+    let found = |later: usize| {
+        let observations = timed(&steps, |at| if at < 3 { at } else { later + at - 3 });
+        found_of(&observations, RULE)
+    };
+    assert_eq!(found(3_660), [1, 4]);
+    assert_eq!(found(3_000), [1]);
+}
