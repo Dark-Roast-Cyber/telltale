@@ -780,6 +780,20 @@ impl SourceScan {
         self.resume_token.as_ref()
     }
 
+    /// Whether the source holds messages that are newer than what was read so far:
+    /// one scan reads a bounded part of an OpenCode store, the oldest first. The CLI
+    /// warns of the same state as `source_backlog_unfinished`.
+    ///
+    /// Accept the findings, store [`Self::resume_token`], and scan again with it at
+    /// once, without waiting for a change, until this is `false`. A scan that was
+    /// interrupted says what the token it resumed from says. `false` when there is no
+    /// token: a scan that failed ([`Self::failure`]) says nothing of a backlog, so go
+    /// on with the token you have.
+    pub fn backlog_unfinished(&self) -> bool {
+        let token = self.resume_token.as_ref();
+        token.is_some_and(|token| token.position.draining)
+    }
+
     /// Whether [`Self::resume_token`] is ahead of the host's clock `now`,
     /// because the store holds a message dated in the future. A scan resumed
     /// from such a token succeeds and selects nothing that is written before

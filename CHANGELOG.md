@@ -79,6 +79,9 @@
 - Fixed, status: `telltale status` no longer forgets the alerts and detections of a scan
   that went on to read a session file over 128 MiB. The `health` event of such a later
   part now names the first event of its scan in its evidence `scan_first_event`.
+- Added, embedding: `SourceScan::backlog_unfinished` tells a host that an OpenCode store
+  has more to read, so that it scans again at once. The CLI warns of the same with
+  `source_backlog_unfinished`.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

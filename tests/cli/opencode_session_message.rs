@@ -1580,7 +1580,9 @@ fn opencode_v2_capacity_quarantines_timestamp_group_and_drains_history() {
 #[test]
 fn an_embedding_host_drains_a_costly_store_to_the_same_detections_as_the_cli() {
     use std::collections::BTreeSet;
-    use telltale_core::{ClientId, DetailedEvaluationOptions, Pipeline, Source, SourceKind};
+    use telltale_core::{
+        ClientId, DetailedEvaluationOptions, Pipeline, ScanControl, Source, SourceKind,
+    };
     let harness = Harness::new();
     let writer = Connection::open(&harness.database).unwrap();
     writer.execute_batch(SESSION_SCHEMA).unwrap();
@@ -1628,7 +1630,7 @@ fn an_embedding_host_drains_a_costly_store_to_the_same_detections_as_the_cli() {
     let mut token = None;
     let mut host = BTreeSet::new();
     let mut scans = 0;
-    // As documented: until the token is no longer one of a window.
+    // As documented: at once, until the scan says that the backlog is read.
     loop {
         let scan = pipeline
             .scan_source_detailed_resuming(&source, token.as_ref(), &options)
@@ -1641,8 +1643,18 @@ fn an_embedding_host_drains_a_costly_store_to_the_same_detections_as_the_cli() {
         token = scan.resume_token().cloned();
         scans += 1;
         assert!(scans < 30);
-        let token = token.as_ref().unwrap().as_str();
-        if !token.contains(":session_part_window:") {
+        let text = token.as_ref().unwrap().as_str();
+        let window = text.contains(":session_part_window:");
+        assert_eq!(scan.backlog_unfinished(), window);
+        // One that is stopped has as much left as before.
+        let control = ScanControl::new().with_deadline(std::time::Instant::now());
+        let stopped = pipeline
+            .scan_source_resuming_controlled(&source, token.as_ref(), &options, &control)
+            .unwrap();
+        assert!(stopped.interruption().is_some());
+        assert_eq!(stopped.resume_token(), token.as_ref());
+        assert_eq!(stopped.backlog_unfinished(), window);
+        if !scan.backlog_unfinished() {
             break;
         }
     }
@@ -1656,6 +1668,7 @@ fn an_embedding_host_drains_a_costly_store_to_the_same_detections_as_the_cli() {
         .unwrap()
         .remove(0);
     assert!(!stateless.quarantined().is_empty());
+    assert!(!stateless.backlog_unfinished());
     let token = stateless.resume_token().unwrap().as_str();
     assert!(token.contains(&format!(":session_part:{}:", T0 + rows * 1_000)));
 }

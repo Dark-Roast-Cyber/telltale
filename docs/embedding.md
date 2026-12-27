@@ -1970,7 +1970,10 @@ source, return `None`.
   Those continue strictly after the raw cut without the overlap, even when the
   cut is below the prior monotone checkpoint. Regression checks still use the
   checkpoint, not the cut. Persisting each token and scanning again drains a
-  backlog; complete windows return to the overlapping form. Older
+  backlog; complete windows return to the overlapping form. A token is opaque, so do
+  not look into its text: `SourceScan::backlog_unfinished()` is `true` after a window
+  that was cut. Scan again at once then, without waiting for a change. After a failed
+  scan it is `false`, and the last token still says where to go on. Older
   `session_message_drain:` tokens still parse, but replay the checkpoint's
   overlap because they do not retain a trustworthy raw cut. Older readers
   reject the new coordinate. A `part` token from a release that read older
@@ -1992,7 +1995,7 @@ source, return `None`.
   store's earliest message, reads only messages with parts below the
   checkpoint's overlap, and keeps the checkpoint. These are the messages earlier
   releases read as empty. Scan again
-  with each returned token until it is no longer a window token. See
+  with each returned token until `backlog_unfinished()` is `false`. See
   [message parts](opencode-live-ingestion.md#message-parts).
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
@@ -2008,7 +2011,7 @@ source, return `None`.
   identity or source-bound coordinates. Chains whose earlier steps fall before
   the window are not reconstructed.
 - Resumed reads evaluate bounded windows and issue cut tokens until the
-  selection completes.
+  selection completes, which `backlog_unfinished()` tells.
 - These resumed acquisition failures are atomic, with `coverage() == None` and
   no new token. A tokenless bootstrap is a bounded rebaseline with possible
   history gaps, not an overlap-safe rollback:
