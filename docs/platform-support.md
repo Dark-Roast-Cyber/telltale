@@ -1,6 +1,6 @@
 # Platform support
 
-What works on Linux, macOS and Windows on `main` (the 0.8 line), and how each
+What works on Linux, macOS and Windows on `main` (the 0.9 line), and how each
 item is verified. The owning documents linked in each row hold the contract;
 this page only summarizes them. Published 0.7.x releases differ where noted.
 

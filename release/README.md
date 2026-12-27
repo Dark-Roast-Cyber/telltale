@@ -44,5 +44,5 @@ telltale config provenance --no-local-config
 This produces a separate content-integrity manifest, not an Event 3.0 record or
 attestation of individual events.
 
-Explicit Telltale state and historical-event inputs remain outside the active
-release identity and are handled only by their migration commands.
+Telltale does not convert scanner state or events of older formats. See
+[handling older files](https://github.com/Dark-Roast-Cyber/telltale/blob/main/docs/migration-contract.md).

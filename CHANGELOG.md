@@ -13,7 +13,8 @@ What most users notice:
   and sessions with damaged records. What was missed before can be reported now.
 - Hooks in enforce mode ask before, or deny, more commands that open a private key, and
   a stopped command stays stopped when it is tried another way.
-- `telltale watch` reads only new and changed sessions.
+- After a change, `telltale watch` reads only new and changed sessions. **Use
+  `--initial-scan` where it runs as a service.**
 - Linux archives run on glibc 2.28 or newer, and on Alpine.
 
 The Event 3.0 and action record schemas are unchanged.
@@ -356,7 +357,7 @@ The Event 3.0 and action record schemas are unchanged.
   is reported.
 - Changed, embedding: `LocalEventFeed` reads the event log in blocks instead of
   byte by byte. A 41 MB log read from the beginning took about 50 seconds and
-  now takes less than 2. Records, their order, resume and limits are the same.
+  now takes less than 2. Records, their order and resume are the same.
 - Fixed, embedding: a session record of a tool result that is a list of blocks
   no longer shows a credential whose name is in one block and whose value is in
   the next. Such a record is now the text of the blocks, then the rest of them
