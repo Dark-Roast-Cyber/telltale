@@ -1,5 +1,6 @@
 use super::*;
 
+mod archives;
 mod no_reads;
 
 const KEY: &str = "secret.private_key.read";

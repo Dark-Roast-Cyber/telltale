@@ -135,7 +135,8 @@
   `Get-Content` or `python3 -c`. Before, most of them gave only a session event, so
   hooks and hosts that read actions missed them. Commands that only handle the file
   (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a program its key are still no
-  read, nor is copying or moving an env file on the same machine. A file also
+  read, nor is naming it as the archive that `tar -cf` writes, or copying or moving an
+  env file on the same machine. A file also
   counts when one command of the call names it to another in a list
   (`ls KEY | xargs base64`, `tar -T`), or in text that a shell or `git` runs
   (`echo '…' | sh`).

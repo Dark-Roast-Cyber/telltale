@@ -812,7 +812,7 @@ fn variable(after: &str) -> &str {
 }
 
 /// Whether a word is a path as it stands: nothing in it is still to be expanded.
-fn plain(word: &str) -> bool {
+pub(super) fn plain(word: &str) -> bool {
     !word.is_empty() && !word.contains(['$', '`', '*', '?', '%', '(', ')', '{', '['])
 }
 
