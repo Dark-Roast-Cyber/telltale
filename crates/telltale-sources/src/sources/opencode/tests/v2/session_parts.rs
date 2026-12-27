@@ -23,6 +23,7 @@ const MINUTE: i64 = 60_000;
 mod containment;
 mod limits;
 mod orphans;
+mod told_twice;
 
 fn store() -> Store {
     let store = Store::v2();
@@ -259,6 +260,7 @@ fn a_finished_step_is_read_again_by_its_message_row() {
     assert_eq!(
         session_part::late_messages(&store.connection, Late::From(T0 + 4 * HOUR), 10)
             .unwrap()
+            .0
             .into_values()
             .map(|late| late.newest)
             .collect::<Vec<_>>(),
@@ -285,7 +287,8 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
     // Tied with msg_a by its own time, and with msg_d by its part's.
     store.call_message("msg_e", 5, T0 + 40, T0 + 1);
     store.call_message_in("ses_f", "msg_f", 6, T0 + 12, T0 + 41);
-    let late = session_part::late_messages(&store.connection, Late::From(i64::MIN), 10).unwrap();
+    let (late, late_from) =
+        session_part::late_messages(&store.connection, Late::From(i64::MIN), 10).unwrap();
     assert_eq!(late.len(), 3);
     // By rowid, with the row's own time and that of its newest change.
     let stored = [
@@ -301,6 +304,7 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
             &store.connection,
             &IncrementalSelection {
                 late: Some(&late),
+                late_from,
                 min_time_updated,
                 parts_only_below: None,
                 limit,

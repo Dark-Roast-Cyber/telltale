@@ -75,6 +75,12 @@ pub(crate) trait RecordReader: Clone {
         0
     }
 
+    /// Told by the first pass: the most records before or after one that it can
+    /// decide together with.
+    fn most_together(&self) -> usize {
+        0
+    }
+
     /// Whether the source lacks records before the one read last, by the
     /// numbers it gives them. That is listed beside whatever is wrong with it.
     fn follows_a_gap(&self) -> bool {
@@ -144,6 +150,21 @@ pub(crate) trait NativeRecord {
     /// together, though each may be with others.
     fn parts_from(&self, _next: &Self) -> bool {
         false
+    }
+
+    /// How adjacent records of a run are handed over in parts, which gives what the
+    /// whole run gives: the length of each. Those after them stay, unless the run has
+    /// `ended`, because the next records can decide with them.
+    fn run_parts(run: &[Self], ended: bool, _most_together: usize) -> Vec<usize>
+    where
+        Self: Sized,
+    {
+        Vec::from_iter(ended.then_some(run.len()))
+    }
+
+    /// The bytes of text the record holds in a run.
+    fn text_bytes(&self) -> usize {
+        0
     }
 
     /// The session and native ID that locate replaced values.
@@ -225,6 +246,14 @@ impl NativeRecord for CodexNativeRecord {
 
     fn parts_from(&self, next: &Self) -> bool {
         CodexNativeRecord::parts_from(self, next)
+    }
+
+    fn run_parts(run: &[Self], ended: bool, most_together: usize) -> Vec<usize> {
+        CodexNativeRecord::run_parts(run, ended, most_together)
+    }
+
+    fn text_bytes(&self) -> usize {
+        CodexNativeRecord::text_bytes(self)
     }
 }
 
@@ -339,7 +368,9 @@ pub trait ObservationSink {
     /// The admitted observations of one projection, never none.
     fn take(&mut self, observations: Vec<CanonicalObservationV2>);
 
-    /// The source failed, or will: nothing taken is used any more.
+    /// The source failed, or will: nothing taken is used any more. Comes once for
+    /// every failure after [`Self::start`], also where the sink stopped the source, and
+    /// for no other.
     fn discard(&mut self);
 }
 
@@ -377,6 +408,42 @@ pub(super) struct SourceReading<'a> {
     pub(super) room: Room,
     /// Whether every value is kept, so that a source over its budget fails.
     pub(super) strict: bool,
+}
+
+/// What a large source holds of adjacent records that may decide together. Tests lower
+/// the bounds.
+#[derive(Clone, Copy)]
+pub(crate) struct RunBounds {
+    /// The bytes that records may take before they are looked at, and handed over as
+    /// far as they are decided.
+    pub(crate) open: usize,
+    /// The records, and the bytes of their text, that are handed over at once.
+    pub(crate) records: usize,
+    pub(crate) text: usize,
+}
+
+const PRODUCTION_RUN: RunBounds = RunBounds {
+    open: 8 * 1024 * 1024,
+    records: 1_024,
+    text: 1024 * 1024,
+};
+/// About what a record of a run takes beside its text.
+const RUN_RECORD_BYTES: usize = 1_024;
+
+#[cfg(not(test))]
+pub(crate) const fn run_bounds() -> RunBounds {
+    PRODUCTION_RUN
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RUN_BOUNDS: std::cell::Cell<RunBounds> =
+        const { std::cell::Cell::new(PRODUCTION_RUN) };
+}
+
+#[cfg(test)]
+pub(crate) fn run_bounds() -> RunBounds {
+    RUN_BOUNDS.get()
 }
 
 /// Records of a large source that are listed for one reason. A source held whole
@@ -537,6 +604,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let mut run = RecordRun::new(accounting, ambiguous, limit, room, sink, project);
     if large {
         run.large = Some((latest, Listing::default()));
+        run.most_together = reader.most_together();
     }
     let mut records = 0;
     for value in values.into_values() {
@@ -750,6 +818,11 @@ struct RecordRun<'s, R, P> {
     injected: InjectedTexts,
     /// The open run of adjacent records that are projected together.
     run: Vec<R>,
+    /// See [`RecordReader::most_together`].
+    most_together: usize,
+    /// About the bytes that the open run may still grow by before it is handed over
+    /// as far as it is decided.
+    run_room: usize,
     /// Of a large source, whose observations nobody holds, the sessions that are
     /// evaluated and how much is listed.
     large: Option<(LatestSessions, Listing)>,
@@ -793,6 +866,8 @@ where
             bounded: Vec::new(),
             injected: InjectedTexts::new(),
             run: Vec::new(),
+            most_together: 0,
+            run_room: run_bounds().open,
             large: None,
             unowned: None,
             unaccounted: None,
@@ -818,14 +893,49 @@ where
             if self.run.last().is_some_and(|last| last.parts_from(&record)) {
                 self.close_run()?;
             }
+            let bytes = RUN_RECORD_BYTES + record.text_bytes();
             self.run.push(record);
+            // Nobody holds the observations of a large source, so no run is held whole
+            // for them either.
+            if self.large.is_some() {
+                self.run_room = self.run_room.saturating_sub(bytes);
+                if self.run_room == 0 {
+                    self.hand_over_run(false)?;
+                }
+            }
             return Ok(());
         }
         self.close_run()?;
         self.project_records(vec![record])
     }
 
+    /// Projects the open run of a large source in parts, up to its end or as far as
+    /// the records that follow decide nothing.
+    fn hand_over_run(&mut self, ended: bool) -> Result<(), AcquisitionError> {
+        let run = std::mem::take(&mut self.run);
+        let parts = R::run_parts(&run, ended, self.most_together);
+        let mut records = run.into_iter();
+        for (index, length) in parts.into_iter().enumerate() {
+            if index > 0 && self.sink.stops() {
+                return Err(STOPPED);
+            }
+            let part = records.by_ref().take(length).collect();
+            self.project_records(part)?;
+        }
+        self.run.extend(records);
+        // What stays is looked at again, so the more it is the later.
+        let held = self
+            .run
+            .iter()
+            .map(|record| RUN_RECORD_BYTES + record.text_bytes());
+        self.run_room = run_bounds().open.max(held.sum::<usize>() / 4);
+        Ok(())
+    }
+
     fn close_run(&mut self) -> Result<(), AcquisitionError> {
+        if self.large.is_some() && !self.run.is_empty() {
+            return self.hand_over_run(true);
+        }
         let run = std::mem::take(&mut self.run);
         if run.is_empty() {
             return Ok(());

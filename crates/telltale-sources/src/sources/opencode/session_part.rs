@@ -129,12 +129,13 @@ pub(super) struct LateMessage {
 }
 
 /// Messages with a part newer than the message row, by rowid: `limit` in the
-/// order `late` asks for, and all that share the coordinate of the last one.
+/// order `late` asks for, and all that share the coordinate of the last one. Then
+/// the coordinate of the next one after those, if there is one.
 pub(super) fn late_messages(
     conn: &Connection,
     late: Late,
     limit: i64,
-) -> Result<HashMap<i64, LateMessage>, SourceReadError> {
+) -> Result<(HashMap<i64, LateMessage>, Option<i64>), SourceReadError> {
     let (sql, from) = match late {
         Late::From(from) => (late_sql(""), from),
         Late::Newest => (late_sql("desc"), i64::MIN),
@@ -146,13 +147,13 @@ pub(super) fn late_messages(
     while let Some(row) = rows.next()? {
         let newest = row.get(1)?;
         if messages.len() as i64 >= limit && last != Some(newest) {
-            break;
+            return Ok((messages, Some(newest)));
         }
         last = Some(newest);
         let own = row.get(2)?;
         messages.insert(row.get(0)?, LateMessage { own, newest });
     }
-    Ok(messages)
+    Ok((messages, None))
 }
 
 /// The grouping reads each message once, from the `(session_id, type, seq)`
@@ -427,9 +428,13 @@ const UNPLACED_PAYLOAD: &str = "select case when typeof(p.type) = 'text' and oct
      from session_message m cross join session_part p \
      on p.rowid = ?2 and p.message_id = m.id where m.rowid = ?1 limit 1";
 
+/// What a part that says it is reasoning holds.
+const REASONING: &str = "select data from session_part where rowid = ?1";
+
 /// Reads parts by the table's primary key, in the caller's snapshot.
 pub(super) struct PartReader<'conn> {
     outline: Statement<'conn>,
+    reasoning: Statement<'conn>,
     payload: Statement<'conn>,
     unplaced: Statement<'conn>,
 }
@@ -438,6 +443,7 @@ impl<'conn> PartReader<'conn> {
     pub(super) fn new(conn: &'conn Connection) -> Result<Self, SourceReadError> {
         Ok(Self {
             outline: conn.prepare(OUTLINE)?,
+            reasoning: conn.prepare(REASONING)?,
             payload: conn.prepare(PAYLOAD)?,
             unplaced: conn.prepare(UNPLACED_PAYLOAD)?,
         })
@@ -454,6 +460,8 @@ impl<'conn> PartReader<'conn> {
             parts: Vec::new(),
             bytes: 0,
         };
+        // Reasoning is looked at in a room of its own, so it takes none from others.
+        let mut reasoning_room = bounds.message_bytes;
         while let Some(row) = rows.next()? {
             if outline.parts.len() == bounds.message_parts {
                 outline.parts.push(OutlinedPart {
@@ -475,10 +483,22 @@ impl<'conn> PartReader<'conn> {
                 .and_then(|bytes| usize::try_from(bytes).ok());
             let skip = match (bytes, row.get_ref(1)?) {
                 (Some(bytes), kind) => {
-                    if kind == ValueRef::Text(b"reasoning") {
-                        // Recognized; raw reasoning is not retained, so it is
-                        // not loaded either.
-                        Some(OpenCodeAssistantContent::Reasoning)
+                    // Recognized; raw reasoning is not retained, so it is not read
+                    // either. A call is one whatever its part says it is.
+                    let reasoning = if kind != ValueRef::Text(b"reasoning") {
+                        None
+                    } else if bytes > reasoning_room {
+                        Some(OpenCodeAssistantContent::Unread(OVERSIZED))
+                    } else {
+                        reasoning_room -= bytes;
+                        let holds_call =
+                            self.reasoning.query_row([row.get::<_, i64>(4)?], |row| {
+                                Ok(holds_call(row.get_ref(0)?))
+                            })?;
+                        (!holds_call).then_some(OpenCodeAssistantContent::Reasoning)
+                    };
+                    if reasoning.is_some() {
+                        reasoning
                     } else if bytes > bounds.message_bytes - outline.bytes {
                         Some(OpenCodeAssistantContent::Unread(OVERSIZED))
                     } else {
@@ -558,6 +578,14 @@ impl<'conn> PartReader<'conn> {
         }
         Ok(entries)
     }
+}
+
+/// Whether a payload holds a call. One that cannot be decoded shows none.
+fn holds_call(data: ValueRef<'_>) -> bool {
+    let (ValueRef::Text(data) | ValueRef::Blob(data)) = data else {
+        return false;
+    };
+    serde_json::from_slice(data).is_ok_and(|entry| is_call(&entry))
 }
 
 /// A part whose row is damaged: the call it holds, listed under `code`, or

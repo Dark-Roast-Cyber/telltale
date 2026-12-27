@@ -388,6 +388,68 @@ fn late_messages_tied_past_the_row_limit_are_all_read() {
     assert!(read_ids(&batches).contains(&"later".to_owned()));
 }
 
+/// Late messages that the read takes at their own time count toward the row limit of
+/// the search for them. One that the search did not reach is not in the read, so the
+/// read must not say that it was complete.
+#[test]
+fn a_late_message_that_the_search_did_not_reach_is_read_by_the_next_window() {
+    // From one timestamp, with changes after it, and two from before the read, whose
+    // changes are tied.
+    let store = store();
+    let messages = [
+        ("a", 0, 11 * MINUTE),
+        ("b", 0, 12 * MINUTE),
+        ("c", -HOUR, 13 * MINUTE),
+        ("d", -HOUR, 13 * MINUTE),
+    ];
+    for (id, own, newest) in messages {
+        let session = format!("ses_{id}");
+        store.session(&session);
+        store.call_message_in(&session, id, 1, T0 + own, T0 + newest);
+    }
+    let first = store
+        .acquire(OpenCodeSqliteReadOptions {
+            message_min_time_updated: Some(T0),
+            message_limit: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(sorted(&first), ["a", "b"]);
+    assert!(first.progress.is_cut());
+
+    // The read from `T0` on, and every window after it.
+    let drain = |group_rows| {
+        let bounds = Bounds {
+            group_rows,
+            ..PRODUCTION
+        };
+        let mut host = Host {
+            message_limit: Some(1),
+            ..Host::at("session_part", T0 + 10 * MINUTE)
+        };
+        let batches = with_bounds(bounds, || host.drain(&store));
+        assert_eq!(host.saved[0].checkpoint, T0 + 13 * MINUTE);
+        batches
+    };
+    let read = read_ids(&drain(PRODUCTION.group_rows));
+    let read = read.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    assert_eq!(read, BTreeSet::from(["a", "b", "c", "d"]));
+    // What a timestamp has no room for is listed, and nothing else is missing.
+    let batches = drain(1);
+    let read = read_ids(&batches);
+    let read = read.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    assert_eq!(read, BTreeSet::from(["a", "b", "c"]));
+    let listed = batches.iter().flat_map(|batch| &batch.quarantined);
+    let listed = listed.map(|unit| (unit.native_id.as_str(), unit.code));
+    assert_eq!(
+        listed.collect::<Vec<_>>(),
+        [
+            ("b", "timestamp_capacity_exceeded"),
+            ("d", "timestamp_capacity_exceeded")
+        ]
+    );
+}
+
 /// Messages left out for their bytes are not read, but they count toward what
 /// the read knows of the late ones: it ends with their timestamp.
 #[test]
@@ -611,5 +673,82 @@ fn a_part_with_an_ordinal_that_is_never_read_does_not_place_its_message() {
         store.message("msg_other", 0, T0, user("other", T0));
         store.part("msg_other", 0, T0, call("other"));
         assert_eq!(messages(&read()).contains(&"msg_step".to_owned()), found);
+    }
+}
+
+/// Every observation of a message holds its id, so one longer than any is replaced. All
+/// else is as with an ordinary id: its parts are the message's own and no orphans, and
+/// each read, a later one and one after a late part included, holds the same, which has
+/// the same identities.
+#[test]
+fn a_message_with_a_very_long_id_keeps_its_parts_and_its_place() {
+    let read = |id: &str| {
+        let store = store();
+        store.message("msg_0", 1, T0, user("first", T0));
+        store.message(id, 2, T0 + MINUTE, assistant(json!([]), T0));
+        for ordinal in 0..200 {
+            let text = json!({"type": "text", "text": format!("text {ordinal}")});
+            store.part(id, ordinal, T0 + MINUTE, text);
+        }
+        store.part(id, 200, T0 + MINUTE, call("call"));
+        store.message("msg_z", 3, T0 + 2 * MINUTE, user("last", T0));
+        // By what stands for the id, which is the same everywhere.
+        let shown = |batches: &[AcquisitionBatch]| {
+            let mut own = BTreeSet::new();
+            let batches = batches.iter().map(|batch| {
+                let rows = batch.observations.iter().map(|item| {
+                    let native = item.source().native_id().unwrap();
+                    let known = ["msg_0", "msg_z"].contains(&native);
+                    if !known {
+                        own.insert(native.to_owned());
+                    }
+                    let name = if known { native } else { "own" };
+                    let child = item.identity_basis().child_ordinal();
+                    (name.to_owned(), child, item.stage(), item.sequence())
+                });
+                let rows = rows.collect::<Vec<_>>();
+                let codes = quarantine_codes(batch).into_iter();
+                let codes = codes.filter(|code| *code != "unusable_record_id");
+                let place = format!("{:?}", batch.progress);
+                (rows, codes.collect::<Vec<_>>(), place)
+            });
+            let batches = batches.collect::<Vec<_>>();
+            assert!(own.len() <= 1, "{} ids", own.len());
+            (batches, own.pop_first())
+        };
+        let drain = |stream, from, limit| {
+            let host = Host {
+                message_limit: limit,
+                ..Host::at(stream, from)
+            };
+            shown(&{ host }.drain(&store))
+        };
+        let mut reads = vec![shown(&[store.read(store.resume(&[])).unwrap()])];
+        for (from, limit) in [(T0, None), (T0, Some(1)), (T0 + 2 * MINUTE, None)] {
+            reads.push(drain("session_part", from, limit));
+        }
+        // A part that is stored late, and a store that is packed.
+        store.part(id, 201, T0 + HOUR, call("late"));
+        reads.push(drain("session_part", T0 + 2 * MINUTE, None));
+        store
+            .connection
+            .execute_batch("delete from session_message where id = 'msg_0'; vacuum")
+            .unwrap();
+        reads.push(drain("session_part", T0, None));
+        let (reads, own): (Vec<_>, Vec<_>) = reads.into_iter().unzip();
+        let own = own.into_iter().flatten().collect::<BTreeSet<_>>();
+        assert_eq!(own.len(), 1);
+        (reads, own.into_iter().next().unwrap())
+    };
+    let (ordinary, own) = read("msg_own");
+    assert_eq!(own, "msg_own");
+    let calls = |rows: &[(String, u32, ObservationStage, Option<u64>)]| {
+        rows.iter().filter(|row| row.0 == "own").count()
+    };
+    assert!(calls(&ordinary[0][0].0) > 200);
+    for length in [4_097, 1 << 20] {
+        let (reads, own) = read(&"x".repeat(length));
+        assert!(own.starts_with("unusable-record-") && own.len() < 100);
+        assert_eq!(reads, ordinary, "{length}");
     }
 }

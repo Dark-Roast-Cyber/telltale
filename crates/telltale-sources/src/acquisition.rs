@@ -79,7 +79,7 @@ pub(crate) use records::RetainedBound;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
 use records::{AcquiredRecords, SourceReading, acquire_jsonl_records, acquire_native_records};
-pub(crate) use records::{RecordReader, encoded_bound};
+pub(crate) use records::{RecordReader, encoded_bound, run_bounds};
 pub use sessions::{LatestSessions, MAX_EVALUATED_SESSIONS};
 pub use transcript::{
     InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
@@ -1389,8 +1389,13 @@ pub fn acquire_large_source(
         return Err(AcquisitionError::UnsupportedSourceIdentity);
     }
     let mut end = LargeEnd::default();
-    let beside = Beside::Large(sink, &mut end);
-    let batch = acquire_source_impl(source, options, SourceAccess::Large(most), Some(beside))?;
+    let mut sink = Taking {
+        sink,
+        started: false,
+    };
+    let beside = Beside::Large(&mut sink, &mut end);
+    let batch = acquire_source_impl(source, options, SourceAccess::Large(most), Some(beside));
+    let batch = batch.inspect_err(|_| sink.discard())?;
     Ok(LargeSource {
         batch,
         read_in_part: end.cut.is_some(),
@@ -1413,6 +1418,37 @@ enum Beside<'a> {
     Injected(&'a mut transcript::InjectedTexts),
     /// The observations of a large source.
     Large(&'a mut dyn ObservationSink, &'a mut LargeEnd),
+}
+
+/// Discards once, and only what was started.
+struct Taking<'s> {
+    sink: &'s mut dyn ObservationSink,
+    started: bool,
+}
+
+impl ObservationSink for Taking<'_> {
+    fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
+        self.started = true;
+        self.sink.start(scale, latest);
+    }
+
+    fn stops(&mut self) -> bool {
+        self.sink.stops()
+    }
+
+    fn holds_unlisted_text(&mut self) -> bool {
+        self.sink.holds_unlisted_text()
+    }
+
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
+        self.sink.take(observations);
+    }
+
+    fn discard(&mut self) {
+        if std::mem::take(&mut self.started) {
+            self.sink.discard();
+        }
+    }
 }
 
 /// Counts what the tool table says of observations nobody keeps.

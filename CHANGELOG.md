@@ -49,7 +49,10 @@
   `source_processing.quarantined_units` by its place. A message with an invalid
   `id`, `session_id` or `seq` is still evaluated, on its own if it states no
   session, and so are one without a valid time and a tool call in a part whose
-  message is gone. One with invalid `data` is left out. An unusable or
+  message is gone. One with invalid `data` is left out. Two messages with ids that
+  differ only in how they encode an accent no longer fail the store. A message whose
+  `id` is over 4,096 bytes, which every observation of it would repeat, is evaluated
+  under a substitute ID and listed as `unusable_record_id`. An unusable or
   very large agent or model costs that value alone. `scan --once
   --fail-on-source-errors` still exits with status 3 for such a store, with the
   new warning `damaged_records_observed`. The scan still fails when the newest
@@ -329,6 +332,9 @@
 - Fixed, sources: `tool.result` rules now read the tool results of current Qwen
   Code sessions and the error text of failed Copilot calls. A session record of
   a Qwen Code result now holds its text instead of the JSON object around it.
+- Changed, sources: a Copilot event whose `id` is over 4,096 bytes, which every
+  observation of it would repeat, is known by its place in the file instead. It is
+  evaluated and listed as `invalid_copilot_event`.
 - Added, embedding: `SessionRecord::injected()` tells which user messages the
   harness wrote itself, such as environment context, project instructions,
   skill text or compaction summaries, and whether the harness marked them

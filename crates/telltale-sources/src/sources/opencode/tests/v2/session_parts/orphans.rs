@@ -350,3 +350,25 @@ fn a_transcript_shows_calls_beside_texts_wherever_they_are() {
     store.message("msg", 1, T0, assistant(json!(content), T0));
     ordered(&store, 2);
 }
+
+/// Reasoning of any stored type fails no read.
+#[test]
+fn reasoning_that_is_no_text_fails_nothing() {
+    let store = loose_store();
+    let own = store.acquire_default();
+    for (ordinal, data) in ["7", "7.5", "x'ff'", "'{'"].into_iter().enumerate() {
+        store
+            .connection
+            .execute(
+                &format!(
+                    "insert into session_part (message_id, session_id, ordinal, type, time_created, time_updated, data) \
+                     select id, session_id, 1 + {ordinal}, 'reasoning', 0, time_updated, {data} from session_message"
+                ),
+                [],
+            )
+            .unwrap();
+        let batch = store.acquire_default();
+        assert_eq!(shape(&batch), shape(&own));
+        assert!(batch.quarantined.is_empty());
+    }
+}

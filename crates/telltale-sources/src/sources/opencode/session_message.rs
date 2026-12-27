@@ -193,7 +193,7 @@ impl<'conn> MessageReader<'conn> {
     }
 
     /// The message at `rowid`, selected by the coordinate `time_updated`, or
-    /// `None` when `room` refuses its weight. No part payload is loaded before.
+    /// `None` when `room` refuses its weight. No part payload is kept before.
     fn read(
         &mut self,
         (time_updated, rowid): (i64, i64),
@@ -927,7 +927,7 @@ pub(super) fn extract_session_messages(
             )
             .optional()?
             .is_some()
-            || late(Late::From(high_water), 1)?.is_some_and(|late| !late.is_empty());
+            || late(Late::From(high_water), 1)?.is_some_and(|(late, _)| !late.is_empty());
         if !reaches_high_water {
             return Err(SourceReadError::ResumeRegressed);
         }
@@ -936,6 +936,7 @@ pub(super) fn extract_session_messages(
         from.map_or(Late::Newest, Late::From),
         limit.saturating_add(1),
     )?;
+    let (late, late_from) = late.map_or((None, None), |(late, next)| (Some(late), next));
     // Once per scan, not per window. A read that starts at the earliest
     // message looks at every part, a routine one at the last ones.
     let mut notices = if parts && !read.continues {
@@ -953,6 +954,7 @@ pub(super) fn extract_session_messages(
             conn,
             &IncrementalSelection {
                 late: late.as_ref(),
+                late_from,
                 min_time_updated,
                 parts_only_below: read.parts_only_below,
                 limit,
@@ -1444,6 +1446,9 @@ impl LeftOut {
 pub(super) struct IncrementalSelection<'late> {
     /// See [`session_part::late_messages`]; `None` in a store without parts.
     pub(super) late: Option<&'late HashMap<i64, LateMessage>>,
+    /// Where the first late message is that `late` does not hold. Those it holds
+    /// come before that, so a read that ends there has read some.
+    pub(super) late_from: Option<i64>,
     pub(super) min_time_updated: i64,
     /// Below this coordinate only messages with parts are selected.
     pub(super) parts_only_below: Option<i64>,
@@ -1491,6 +1496,9 @@ fn select_messages(
     let mut records: Vec<OpenCodeSessionMessageRecord> = Vec::new();
     let mut read = 0usize;
     while let Some(key) = keys.next()? {
+        if selection.late_from.is_some_and(|late| key.0 >= late) {
+            break;
+        }
         // A reduced evaluation target cannot divide the first timestamp
         // group: the cursor has no within-group coordinate. Keep that group
         // readable up to the unchanged production read budget, so evaluation
@@ -1545,17 +1553,23 @@ fn select_messages(
             None => return Ok((records, true, Some(key.0))),
         }
     }
-    Ok((records, false, None))
+    Ok((records, selection.late_from.is_some(), selection.late_from))
 }
 
 /// Starts what stands for a message id that cannot be used. A stated id of this
 /// form is replaced as well, so none can be the same.
 const ID_SUBSTITUTE: &str = "unusable-record-";
 
-/// The id a row states, if it can be used.
+/// The id a row states, if it can be used. One that is reported in another form than it
+/// is stored in can be that of another message, whether or not a read sees that one. Every
+/// observation of a message holds its id, so one longer than any is replaced too.
 fn usable_id(row: &Value) -> Option<&str> {
     let id = row["id"].as_str();
-    id.filter(|id| is_identifier(id) && !id.starts_with(ID_SUBSTITUTE))
+    id.filter(|id| {
+        id.len() <= LOCAL_MAX_STRING_BYTES
+            && is_reported_as_stored(id)
+            && !id.starts_with(ID_SUBSTITUTE)
+    })
 }
 
 /// Decodes a message row, whose assistant content is `parts` and then its
@@ -1913,8 +1927,9 @@ impl RequestText {
 /// writes calls inline that also have a part, and moving the inline entries
 /// then appends them after the parts, so both can be parts. The call keeps the
 /// place of its first entry, which the move does not change, and the state of
-/// the one that got furthest, or the longer text of two that stream. Entries
-/// that say different things stay apart.
+/// the one that got furthest, or the longer text of two that stream. What that one
+/// does not say of the execution is taken from the other. Entries that say different
+/// things stay apart.
 fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEntry> {
     let mut merged: Vec<OpenCodeAssistantEntry> = Vec::with_capacity(content.len());
     let mut versions: HashMap<String, Vec<(usize, RequestText)>> = HashMap::new();
@@ -1936,17 +1951,22 @@ fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEnt
                     _ => None,
                 });
             if let Some((place, further, known)) = same {
-                let mut contained = tool.contained;
+                let mut other = entry.content;
                 if further {
                     *known = text;
-                    if let OpenCodeAssistantContent::Tool(first) = &merged[place].content {
-                        contained = first.contained;
-                    }
-                    merged[place].content = entry.content;
+                    std::mem::swap(&mut merged[place].content, &mut other);
                 }
-                // What is wrong with either is said of the one that is kept.
-                if let OpenCodeAssistantContent::Tool(kept) = &mut merged[place].content {
-                    contained.inspect(|code| add_code(&mut kept.contained, code));
+                if let (
+                    OpenCodeAssistantContent::Tool(kept),
+                    OpenCodeAssistantContent::Tool(other),
+                ) = (&mut merged[place].content, other)
+                {
+                    // What is wrong with either is said of the one that is kept.
+                    other
+                        .contained
+                        .inspect(|code| add_code(&mut kept.contained, code));
+                    kept.executed = kept.executed.or(other.executed);
+                    kept.ran = kept.ran.take().or(other.ran);
                 }
                 continue;
             }
