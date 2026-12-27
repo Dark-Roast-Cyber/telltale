@@ -15,7 +15,6 @@ mod cover;
 mod declared_values;
 mod neighbour_values;
 mod record_text;
-mod shell_strings;
 mod shown_words;
 use cover::{End, beside_script, carried, cover, cover_values, joined, opened_values};
 use declared_values::{

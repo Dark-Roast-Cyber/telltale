@@ -22,8 +22,8 @@
 //! without quotes, one that no quote closes, or one that has blanks and reads as a
 //! command ([`is_one_item`]), only the first word is covered, so that quotes built to
 //! be read the wrong way round hide no command between them. The blanks and signs that
-//! a value starts with are passed over only where no shell can run what its quotes
-//! hold ([`shell_strings`]).
+//! a value starts with are passed over as far as its quotes are sure to be read the
+//! right way ([`Opens`]).
 //!
 //! Evidence joins the lines of a text, and an excerpt is cut out of it. What the lines
 //! told is therefore found first ([`Neighbours::values`]) and covered in the finished
@@ -38,7 +38,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
 
 use super::declared_values::{is_quote, merged, shows};
-use super::shell_strings;
 use super::{
     EvidenceExcerpt, KeySuffixes, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX,
     floor_char_boundary, is_key_byte,
@@ -74,21 +73,6 @@ pub(super) struct Neighbours<'a> {
     told: OnceCell<Told>,
     /// Those of its lines, once [`Self::values`] read them.
     of_lines: OnceCell<Told>,
-    /// Which of its ends are those of the whole text.
-    is_whole: (bool, bool),
-    quiet: OnceCell<Quiet>,
-}
-
-/// The strings of a text that start with a blank or a sign, each run of whitespace as
-/// one blank: what a shell makes of them shows only there. Without its line breaks or
-/// its start the same text can read otherwise.
-struct Quiet {
-    /// Those that no shell can run ([`shell_strings`]).
-    quiet: Told,
-    /// Those that hold more than blanks and signs only in a later line.
-    of_next_line: Told,
-    /// Those that one can run somewhere.
-    live: Told,
 }
 
 /// The values that a neighbour names in a text, each run of whitespace as one blank.
@@ -112,15 +96,13 @@ impl<'a> Neighbours<'a> {
             text: &text[start..end],
             told: OnceCell::new(),
             of_lines: OnceCell::new(),
-            is_whole: (start == 0, end == text.len()),
-            quiet: OnceCell::new(),
         }
     }
 
     /// The ranges to cover in `lines`, which the passes made of the text before its
     /// lines were joined or cut.
     pub(super) fn values(&self, lines: &str) -> Vec<Range<usize>> {
-        let values = beside_urls(lines, Tokens::new(lines, self).values(Some(self)));
+        let values = beside_urls(lines, Tokens::new(lines).values(Some(self)));
         self.of_lines.get_or_init(|| Told::of(lines, &values));
         values
     }
@@ -136,39 +118,7 @@ impl<'a> Neighbours<'a> {
 
     fn told(&self) -> &Told {
         self.told
-            .get_or_init(|| Told::of(self.text, &Tokens::new(self.text, self).values(None)))
-    }
-
-    /// Whether no shell can run `string`, one of a text made of this one, and if so
-    /// whether its first word is in a later line.
-    fn quiet(&self, string: &str) -> Option<bool> {
-        #[cfg(test)]
-        if tests::ALL_LIVE.get() {
-            return None;
-        }
-        let quiet = self.quiet.get_or_init(|| {
-            let strings = Tokens::new(self.text, self).blank_strings();
-            let (is_start, is_end) = self.is_whole;
-            let quiet = if is_start {
-                let texts: Vec<_> = strings.iter().map(|(text, _)| text.clone()).collect();
-                shell_strings::quiet(self.text, is_end, &texts)
-            } else {
-                vec![false; strings.len()]
-            };
-            let of = |wanted: &dyn Fn(bool, bool) -> bool| {
-                let strings = strings.iter().zip(&quiet);
-                let strings = strings.filter(|((_, next_line), quiet)| wanted(**quiet, *next_line));
-                let strings: Vec<_> = strings.map(|((text, _), _)| text.clone()).collect();
-                Told::of(self.text, &strings)
-            };
-            Quiet {
-                quiet: of(&|quiet, _| quiet),
-                of_next_line: of(&|quiet, next_line| quiet && next_line),
-                live: of(&|quiet, _| !quiet),
-            }
-        });
-        (quiet.quiet.holds(string) && !quiet.live.holds(string))
-            .then(|| quiet.of_next_line.holds(string))
+            .get_or_init(|| Told::of(self.text, &Tokens::new(self.text).values(None)))
     }
 }
 
@@ -249,9 +199,9 @@ fn blanks(text: &str) -> String {
 /// The ranges of `text` with the values that only a neighbour names, also where one
 /// is repeated, in order.
 pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
-    let source = Neighbours::new(text);
-    let tokens = Tokens::new(text, &source);
+    let tokens = Tokens::new(text);
     let mut found = tokens.values(None);
+    let source = Neighbours::new(text);
     if !source
         .told
         .get_or_init(|| Told::of(text, &found))
@@ -281,7 +231,7 @@ pub(super) fn mask_all(mut end: String, source: &Neighbours) -> String {
 /// The ranges of `text` to cover, in their order: `told`, those that `source` tells,
 /// and those that whoever reads the text later finds, with only that to go by.
 fn values_in(text: &str, mut told: Vec<Range<usize>>, source: &Neighbours) -> Vec<Range<usize>> {
-    let tokens = Tokens::new(text, source);
+    let tokens = Tokens::new(text);
     // What is left of one behind a marker can be the signs after it.
     told.retain(|value| shows(&text[value.clone()], char::is_alphanumeric));
     told.extend(tokens.values(Some(source)));
@@ -587,6 +537,8 @@ struct Token {
     /// one that opens the string it closes.
     close: Option<usize>,
     open: Option<usize>,
+    /// For a quote, how sure it is that it opens a string.
+    opens: Opens,
     /// For a word, the token after the value it starts, and where that ends: `:`
     /// and `=` separate a name, but are part of a value (`a:b=c`).
     next: usize,
@@ -596,21 +548,22 @@ struct Token {
     past: Option<usize>,
 }
 
-impl Token {
-    fn depth(&self) -> Option<usize> {
-        match self.kind {
-            Kind::Quote { depth, .. } => Some(depth),
-            _ => None,
-        }
-    }
+/// How sure it is that a quote opens the string that the next one closes, and does not
+/// close one before it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Opens {
+    /// The quotes before it, in the text and on its line, are not in pairs.
+    Unsure,
+    /// They are, but a string in the other quotes starts before it and ends in it, or
+    /// nowhere: a shell can read another string there.
+    Crossed,
+    Surely,
 }
 
 /// A text split into tokens.
 struct Tokens<'a> {
     text: &'a str,
     all: Vec<Token>,
-    /// What the text was made of.
-    source: &'a Neighbours<'a>,
 }
 
 /// What stands in value position.
@@ -669,7 +622,7 @@ struct Place {
 }
 
 impl<'a> Tokens<'a> {
-    fn new(text: &'a str, source: &'a Neighbours<'a>) -> Self {
+    fn new(text: &'a str) -> Self {
         let bytes = text.as_bytes();
         let mut all: Vec<Token> = Vec::new();
         let mut push = |kind, start, end| {
@@ -679,6 +632,7 @@ impl<'a> Tokens<'a> {
                 end,
                 close: None,
                 open: None,
+                opens: Opens::Unsure,
                 next: 0,
                 value_end: end,
                 past: None,
@@ -749,7 +703,7 @@ impl<'a> Tokens<'a> {
         if let Some(start) = word {
             push(Kind::Word, start, text.len());
         }
-        let mut tokens = Self { text, all, source };
+        let mut tokens = Self { text, all };
         tokens.link();
         tokens
     }
@@ -790,25 +744,63 @@ impl<'a> Tokens<'a> {
                 self.all[close].open.get_or_insert(index);
             }
         }
+        self.find_openers();
     }
 
-    /// The strings whose first word shows nothing, and whether another line of the
-    /// string starts before one that does. Only of these [`Self::covered_text`] asks
-    /// whether a shell can run them. Not one whose first word has a marker: this step
-    /// read it before, and knew then what else to cover.
-    fn blank_strings(&self) -> Vec<(Range<usize>, bool)> {
-        let strings = (0..self.all.len()).filter_map(|index| {
-            let item = self.item(index)?;
-            item.next?;
-            let depth = self.all[item.quote?].depth()?;
-            let text = &self.text[item.content.clone()];
-            let word = text.split(ends_word).next().unwrap_or(text);
-            let (rest, is_next_line) = past_blanks(text, depth);
-            let is_blank = !shows(word, char::is_alphanumeric)
-                && !past_signs(rest).starts_with(REDACTED_SECRET);
-            is_blank.then_some((item.content, is_next_line))
-        });
-        strings.collect()
+    /// Find how sure it is of each quote that it opens a string.
+    fn find_openers(&mut self) {
+        // For each kind and depth, how many of its quotes the line has so far, and the
+        // last one that opened a string which has not ended.
+        let mut on_line = [[0_usize; MAX_DEPTH + 1]; 2];
+        let mut around: [[Option<usize>; MAX_DEPTH + 1]; 2] = Default::default();
+        for index in 0..self.all.len() {
+            let token = self.all[index];
+            let Kind::Quote { depth, mark, .. } = token.kind else {
+                if token.kind == Kind::Break {
+                    // One written as an escape ends a line of the text in a string.
+                    let from = usize::from(self.text[token.start..].starts_with('\\'));
+                    on_line.iter_mut().for_each(|kind| kind[from..].fill(0));
+                }
+                continue;
+            };
+            if depth > MAX_DEPTH {
+                continue;
+            }
+            let kind = usize::from(mark == b'\'');
+            let is_even = on_line[kind][depth] % 2 == 0;
+            on_line[kind][depth] += 1;
+            on_line[kind][depth + 1..].fill(0);
+            if let Some(open) = token.open {
+                // What started in a string ends with it.
+                for other in around.iter_mut().flatten() {
+                    *other = other.filter(|other| *other < open);
+                }
+            }
+            if token.open.is_some() && !is_even {
+                continue;
+            }
+            let crosses = |other: &usize| match self.all[*other].close {
+                Some(close) => close > index && token.close.is_none_or(|own| close < own),
+                None => true,
+            };
+            let crossed = around[1 - kind].iter().flatten().any(crosses);
+            self.all[index].opens = if crossed {
+                Opens::Crossed
+            } else {
+                Opens::Surely
+            };
+            if token.open.is_none() && !self.is_apostrophe(&token) {
+                around[kind][depth] = Some(index);
+            }
+        }
+    }
+
+    /// Whether `quote` stands inside a word (`it's`).
+    fn is_apostrophe(&self, quote: &Token) -> bool {
+        let before = self.text[..quote.start].chars().next_back();
+        self.text[quote.start..].starts_with('\'')
+            && before.is_some_and(char::is_alphanumeric)
+            && !self.closes_around(quote)
     }
 
     fn kind(&self, index: usize) -> Option<Kind> {
@@ -1041,35 +1033,47 @@ impl<'a> Tokens<'a> {
         // What a word is glued to closes no string.
         let glued = after.is_some_and(|next| next.is_alphanumeric() || "_$".contains(next));
         let closed = item.next.is_some() && !glued;
-        self.covered_text(item.content.start, closed.then_some(text), item.quote)
+        let opens = item.quote.map_or(Opens::Unsure, |at| self.all[at].opens);
+        self.covered_text(item.content.start, closed.then_some(text), opens)
     }
 
     /// What to cover of a string that starts at `start`, of which `content` is all
-    /// where a quote closes it: the whole of one item, or else its first word. The
-    /// blanks and signs before that are passed over only where no shell can run what
-    /// the string of `quote` holds.
+    /// where a quote closes it: the whole of one item, or else its first word. How far
+    /// that word is sought depends on how sure it is that a string `opens` there.
     fn covered_text(
         &self,
         start: usize,
         content: Option<&str>,
-        quote: Option<usize>,
+        opens: Opens,
     ) -> Option<Range<usize>> {
         let whole = |content: &&str| !content.contains(char::is_whitespace) || is_one_item(content);
         if let Some(content) = content.filter(whole) {
             return shows(content, |c| !c.is_whitespace()).then(|| start..start + content.len());
         }
-        let (mut rest, mut end) = (&self.text[start..], self.text.len());
-        if let Some(content) = content
-            && let Some(depth) = quote.and_then(|quote| self.all[quote].depth())
-            && let Some(is_next_line) = self.source.quiet(content)
-        {
-            end = start + content.len();
-            let (item, _) = past_blanks(content, depth);
-            if !is_next_line && item.len() < content.len() && is_one_item(item) {
-                return shows(item, char::is_alphanumeric).then(|| end - item.len()..end);
+        let ends_word = |c: char| c.is_whitespace() || ";|&\"'\\`".contains(c);
+        let (rest, end) = match content {
+            Some(content) if opens > Opens::Unsure => {
+                let end = start + content.len();
+                let item = past_blanks(content);
+                if item.len() < content.len() && is_one_item(item) {
+                    return shows(item, char::is_alphanumeric).then(|| end - item.len()..end);
+                }
+                let mut rest = content;
+                if opens == Opens::Surely {
+                    rest = item;
+                    // Signs before the first word that shows anything are no part of it.
+                    while let Some(word) = rest.split(ends_word).next()
+                        && !shows(word, char::is_alphanumeric)
+                        && markers(word).next().is_none()
+                        && let Some(next) = rest[word.len()..].chars().next()
+                    {
+                        rest = &rest[word.len() + next.len_utf8()..];
+                    }
+                }
+                (rest, end)
             }
-            rest = past_signs(item);
-        }
+            _ => (&self.text[start..], self.text.len()),
+        };
         // Behind a marker the first word is covered already.
         if rest.starts_with(REDACTED_SECRET) {
             return None;
@@ -1464,7 +1468,7 @@ impl<'a> Tokens<'a> {
             .next()
             .is_some_and(|next| !",:;|&)]}".contains(next));
         (starts_value && !starts_url(content))
-            .then(|| self.covered_text(quote.end, Some(content), None))
+            .then(|| self.covered_text(quote.end, Some(content), quote.opens))
             .flatten()
     }
 }
@@ -1499,45 +1503,24 @@ fn starts_url(value: &str) -> bool {
         && value[scheme.len()..].starts_with("://")
 }
 
-/// What ends the first word of a value.
-fn ends_word(c: char) -> bool {
-    c.is_whitespace() || ";|&\"'\\`".contains(c)
-}
-
-/// `text` from the first word on that shows anything or has a marker: signs before it
-/// are no part of a value.
-fn past_signs(mut text: &str) -> &str {
-    while let Some(word) = text.split(ends_word).next()
-        && !shows(word, char::is_alphanumeric)
-        && markers(word).next().is_none()
-        && let Some(next) = text[word.len()..].chars().next()
-    {
-        text = &text[word.len() + next.len_utf8()..];
-    }
-    text
-}
-
-/// `content` of a string at `depth` without the blanks it starts with, also those
-/// written as an escape (`\n`, `\u0020`), and whether a line of the string ends there.
-fn past_blanks(mut content: &str, depth: usize) -> (&str, bool) {
-    let mut is_next_line = false;
+/// `content` without the blanks it starts with, also those written as an escape (`\n`,
+/// `\u0020`).
+fn past_blanks(mut content: &str) -> &str {
     loop {
-        let rest = content.trim_start();
-        let blanks = &content[..content.len() - rest.len()];
-        let escape = rest.trim_start_matches('\\');
-        let slashes = rest.len() - escape.len();
-        // With fewer backslashes than an escape has in a string so deep, it is the
-        // line break of a string around this one.
-        let is_break = slashes > 0 && slashes < 1 << depth && escape.starts_with(['n', 'r']);
-        is_next_line |= is_break || blanks.contains(['\n', '\r']);
+        content = content.trim_start();
+        let escape = content.trim_start_matches('\\');
         let is_blank = |code: &str| {
             let code = u32::from_str_radix(code, 16).ok().and_then(char::from_u32);
             code.is_some_and(char::is_whitespace)
         };
-        content = match escape.chars().next().filter(|_| slashes > 0) {
+        content = match escape
+            .chars()
+            .next()
+            .filter(|_| escape.len() < content.len())
+        {
             Some('t' | 'n' | 'r' | 'f' | 'v') => &escape[1..],
             Some('u') if escape.get(1..5).is_some_and(is_blank) => &escape[5..],
-            _ => return (rest, is_next_line),
+            _ => return content,
         };
     }
 }
@@ -1555,13 +1538,4 @@ fn is_one_item(content: &str) -> bool {
         && !breaks.iter().any(|end| content.contains(end))
         && quotes('"')
         && quotes('\'')
-}
-
-#[cfg(test)]
-pub(super) mod tests {
-    thread_local! {
-        /// Takes each string for one that a shell can run.
-        pub(in super::super) static ALL_LIVE: std::cell::Cell<bool> =
-            const { std::cell::Cell::new(false) };
-    }
 }

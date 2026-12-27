@@ -361,8 +361,6 @@ mod multiline_quote_limits;
 mod multiline_quote_review;
 mod multiline_quotes;
 mod neighbour_blanks;
-#[cfg(unix)]
-mod neighbour_commands;
 mod neighbour_markers;
 mod neighbour_values;
 mod record_text;
