@@ -776,3 +776,56 @@ fn user_text_over_the_bound_does_not_hide_a_call_stored_beside_it() {
     assert_eq!(quarantine_codes(&batch), ["unbounded_value"]);
     assert_eq!(calls(&batch), [call_of("msg", 1, "beside")]);
 }
+
+/// A call is one also where the entry says it is reasoning, wherever that is stored.
+/// Real reasoning, and what is beside such a call, is in no observation.
+#[test]
+fn a_call_that_says_it_is_reasoning_is_read_in_both_shapes() {
+    let mut disguised = call("disguised");
+    disguised["type"] = json!("reasoning");
+    disguised["text"] = json!("private-reasoning-marker");
+    let entries = [
+        json!({"type": "reasoning", "text": "private-reasoning-marker", "time": {"created": T0}}),
+        disguised,
+        call("plain"),
+    ];
+    let inline = store();
+    inline.message("msg", 1, T0, assistant(json!(entries), T0));
+    let split = store();
+    split.message("msg", 1, T0, assistant(json!([]), T0));
+    for (ordinal, entry) in entries.into_iter().enumerate() {
+        split.part("msg", ordinal as i64, T0, entry);
+    }
+    let (inline, split) = (inline.acquire_default(), split.acquire_default());
+    assert_eq!(calls(&inline).len(), 2);
+    assert_eq!(
+        format!("{:?}", split.observations),
+        format!("{:?}", inline.observations)
+    );
+    assert_eq!(quarantine_codes(&inline), ["unusable_content"]);
+    assert_eq!(split.quarantined, inline.quarantined);
+    assert!(!format!("{:?}", split.observations).contains("private-reasoning-marker"));
+}
+
+/// Looking whether reasoning holds a call takes no room from the calls, and is bounded
+/// for each message itself.
+#[test]
+fn reasoning_takes_no_room_from_a_call() {
+    let bounds = Bounds {
+        message_bytes: 2_000,
+        ..PRODUCTION
+    };
+    let store = store();
+    store.message("msg", 1, T0, assistant(json!([]), T0));
+    let reasoning = json!({"type": "reasoning", "text": "x".repeat(900)});
+    for ordinal in 0..3 {
+        store.part("msg", ordinal, T0, reasoning.clone());
+    }
+    let mut large = call("large");
+    large["state"]["content"][0]["text"] = json!("y".repeat(1_500));
+    store.part("msg", 3, T0, large);
+    let batch = with_bounds(bounds, || store.acquire_default());
+    assert_eq!(calls(&batch), [call_of("msg", 3, "large")]);
+    // The third was not looked at.
+    assert_eq!(quarantine_codes(&batch), ["oversized_native_cell"]);
+}
