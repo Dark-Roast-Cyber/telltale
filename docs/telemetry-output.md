@@ -113,7 +113,11 @@ namespace; external rotation is surfaced as bounded uncertainty. The private
 durable outbox remains a separate delivery mechanism and is not a query API.
 
 For each result, `FeedBatch.bytes_read` is the actual journal payload bytes
-physically read/processed during that poll. It is not a cursor substitute; a
+physically read during that poll, which is at most `max_bytes_per_poll`. The feed reads
+blocks of up to 64 KiB. When `max_events_per_poll` ends a poll within a block, the next
+poll reads the rest of it again and counts it again, so the sum over all polls can exceed
+the size of the journal. Not counted are the first 64 bytes of each file, which the feed
+compares at each poll to recognize it. `bytes_read` is not a cursor substitute; a
 drain-only poll that emits pending records may report zero. `caught_up` means
 the currently discoverable eligible bytes and records were drained consistently
 with the startup floor and a stable observation. It is false when a budget,

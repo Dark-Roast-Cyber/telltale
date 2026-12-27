@@ -76,7 +76,9 @@ returns typed `Event3Record` values without re-redaction. Durable outbox state
 is private and is not exposed by this API.
 
 `FeedBatch.bytes_read` is the actual journal payload bytes physically
-read/processed during that poll. It is not a cursor substitute; a poll that
+read during that poll, at most `max_bytes_per_poll`. When `max_events_per_poll`
+ends a poll within a block, the rest of the block is read and counted again by
+the next one. It is not a cursor substitute; a poll that
 only emits pending records while draining may report zero. `FeedBatch.caught_up`
 means the currently discoverable eligible bytes and records were drained
 consistently with the startup floor and a stable observation. It is false when

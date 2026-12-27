@@ -267,7 +267,10 @@ pub struct FeedBatch {
     pub records: Vec<Event3Record>,
     /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
-    /// Journal payload bytes physically read in this poll; not a cursor.
+    /// Journal payload bytes physically read in this poll; not a cursor. When
+    /// `max_events_per_poll` ends a poll within a block, the next one reads the
+    /// rest of the block again and counts it again. The first 64 bytes of each
+    /// file, by which the feed recognizes it, are not counted.
     pub bytes_read: usize,
     /// Whether every currently discoverable eligible record was drained.
     pub caught_up: bool,
@@ -1333,10 +1336,11 @@ fn validate_config(config: &LocalEventFeedConfig) -> Result<(), LocalEventFeedEr
 /// its start stays pending, and each poll says so.
 fn start_at_end(cursor: &mut Cursor, context: &mut PollContext) {
     if let Err(code) = find_end(cursor, context) {
-        context.notices.add(code);
-        context
-            .notices
-            .add(FeedNoticeCode::StartupBoundaryUnavailable);
+        let unavailable = FeedNoticeCode::StartupBoundaryUnavailable;
+        context.notices.add(unavailable);
+        if code != unavailable {
+            context.notices.add(code);
+        }
     } else {
         cursor.end_pending = false;
     }
@@ -1366,7 +1370,11 @@ fn find_end(cursor: &mut Cursor, context: &mut PollContext) -> Result<(), FeedNo
         }
         return Ok(());
     }
-    let requested = context.max_frame.min(context.max_bytes);
+    if length > 0 && !context.can_read_bytes() {
+        return Err(FeedNoticeCode::StartupBoundaryUnavailable);
+    }
+    let left = context.max_bytes - context.bytes_read;
+    let requested = context.max_frame.min(left);
     let start = length.saturating_sub(requested as u64);
     let bytes = file
         .read_at(start, (length - start) as usize)
@@ -1513,6 +1521,7 @@ fn process_generation(
             && !floor_boundary_reset
         {
             set_minimum_boundary(cursor, minimum, &mut file, context);
+            floor_boundary_reset = true;
         }
         stop_offset = Some(*target);
     }
@@ -1546,12 +1555,12 @@ fn process_generation(
         cursor.frame_start = reset;
         cursor.frame.clear();
         cursor.discarding = false;
-        cursor.skipping_until_lf = false;
         cursor.complete = false;
         cursor.unresolved = false;
         cursor.partial_reported = false;
         cursor.missing_reported = false;
-        if reset > 0 {
+        // Unless this poll has looked at the floor already.
+        if !floor_boundary_reset {
             set_minimum_boundary(cursor, reset, &mut file, context);
         }
     }
@@ -1573,12 +1582,13 @@ fn process_generation(
                 break;
             }
         };
+        context.bytes_read += block.len();
         for byte in block {
             // The poll can reach its record limit inside a block. It reads the rest again next time.
-            if !options.can_read(context) {
+            if !options.scanning_recent && context.records.len() >= context.max_events {
+                context.budget_exhausted = true;
                 break 'blocks;
             }
-            context.bytes_read = context.bytes_read.saturating_add(1);
             let recent_for_byte = options
                 .recent
                 .as_mut()
