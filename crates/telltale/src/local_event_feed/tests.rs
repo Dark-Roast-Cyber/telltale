@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use telltale_schema::event::{Event3ErrorCategory, Event3Record};
-use telltale_sources::journal::{JournalFile, JournalGeneration};
+use telltale_sources::journal::{JournalFile, JournalGeneration, discover_generations};
 use telltale_sources::paths::{PathDefaults, PathProfile, resolve_log_path};
 use tempfile::tempdir;
 

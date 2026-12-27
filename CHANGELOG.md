@@ -69,6 +69,9 @@
 - Fixed, embedding: `LocalEventFeed` and `HooksRecordFeed` started with `End` or
   `Recent` no longer skip the first records of a journal that did not exist when
   they were first polled. It is read from its start.
+- Fixed, embedding: a `LocalEventFeed` started with `End` no longer gives the whole
+  history when its first poll found the journal but could not read it. It finds its
+  start at the next poll that can, and says `startup_boundary_unavailable` until then.
 - Fixed, embedding: a `LocalEventFeed` started with `Recent` no longer stops giving
   records when an archived file ends within a line, or when the journal is cut in place
   to less than it skipped at startup.
