@@ -135,7 +135,7 @@ impl PendingDecision {
         }
     }
 
-    pub(super) fn in_scope(&self, agent_id: Option<&str>, prompt_id: Option<&str>) -> bool {
+    fn in_scope(&self, agent_id: Option<&str>, prompt_id: Option<&str>) -> bool {
         self.agent_id.as_deref() == agent_id
             && (prompt_id.is_none() || self.prompt_id.as_deref() == prompt_id)
     }
@@ -419,33 +419,50 @@ impl SessionState {
         Some((journal_id, settled))
     }
 
-    /// The oldest pending call reported under the raw `call_id` (first in,
-    /// first out when a key repeats), with its journal ID.
-    pub fn take(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
-        self.take_key(&ledger_identity(call_id))
-    }
-
-    /// Like [`Self::take`], with `call_id` already in the ledger's bounded form.
-    pub(super) fn take_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
+    /// The oldest pending call of this agent and turn reported under the raw
+    /// `call_id` (first in, first out when a key repeats), with its journal ID. The
+    /// scope is that of [`Self::take_settled`].
+    pub fn take(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> Option<(String, PendingDecision)> {
+        let call_id = ledger_identity(call_id);
         let journal_id = self
-            .pending_order
-            .iter()
-            .find(|key| {
-                self.pending
-                    .get(*key)
-                    .is_some_and(|d| d.call_id(key) == call_id)
-            })?
-            .clone();
+            .pending_in_scope(agent_id, prompt_id)
+            .find(|(key, decision)| decision.call_id(key) == call_id)
+            .map(|(key, _)| key.clone())?;
         self.take_entry(&journal_id).map(|d| (journal_id, d))
     }
 
-    /// The pending call a result under `call_id`, in the ledger's form, is of; see
-    /// [`result_owner`].
-    pub(super) fn take_finished_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
-        let pending = self.pending_order.iter();
-        let pending = pending.filter_map(|key| Some((key, self.pending.get(key)?)));
-        let journal_id = result_owner(pending, call_id)?;
+    /// The pending call of this agent and turn that a result under `call_id`, in the
+    /// ledger's form, is of; see [`result_owner`].
+    pub(super) fn take_finished_key(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> Option<(String, PendingDecision)> {
+        let journal_id = result_owner(self.pending_in_scope(agent_id, prompt_id), call_id)?;
         self.take_entry(&journal_id).map(|d| (journal_id, d))
+    }
+
+    /// The pending calls of an agent and, where the report names one, a turn, from the
+    /// oldest. Both IDs are raw. No agent ID means the main agent.
+    pub(super) fn pending_in_scope(
+        &self,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> impl Iterator<Item = (&String, &PendingDecision)> {
+        let agent_id = agent_id.map(|id| ledger_identity(id).into_owned());
+        let prompt_id = prompt_id.map(|id| ledger_identity(id).into_owned());
+        self.pending_order.iter().filter_map(move |key| {
+            let decision = self.pending.get(key)?;
+            decision
+                .in_scope(agent_id.as_deref(), prompt_id.as_deref())
+                .then_some((key, decision))
+        })
     }
 
     /// Remove one pending entry by its journal ID.

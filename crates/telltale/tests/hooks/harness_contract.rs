@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use telltale_core::hooks::config::OnError;
 use telltale_core::hooks::harnesses::claude_code;
 use telltale_core::hooks::runtime::{
-    ASK_THROUGH_MODEL_NOTE, Completion, Context, Event, Response, ToolCall, synthetic_call_id,
+    ASK_THROUGH_MODEL_NOTE, Completion, Context, Event, Response, SettledCall, ToolCall,
+    synthetic_call_id,
 };
 use telltale_core::hooks::state::Verdict;
 
@@ -1160,4 +1161,72 @@ fn every_registered_adapter_has_fixtures_and_host_rules() {
             assert!(name.starts_with(adapter.name), "{name}");
         }
     }
+}
+
+/// Agents and turns can use one call ID. What a harness reports of a call is then of
+/// the one that the same agent asked for in the same turn, also where that was denied
+/// and another was not.
+#[test]
+fn a_report_is_of_the_call_of_its_own_agent_and_turn() {
+    let own = codex("", Some("turn-1"), Some("agent-a"));
+    let at = |ctx: &Context, event: &str| Context {
+        hook_event: event.to_owned(),
+        ..ctx.clone()
+    };
+    for other in [
+        codex("", Some("turn-1"), None),
+        codex("", Some("turn-1"), Some("agent-b")),
+        codex("", Some("turn-2"), Some("agent-a")),
+    ] {
+        for batch in [false, true] {
+            let mut h = Harness::new();
+            for (ctx, command) in [(&other, "ls"), (&own, EXFIL)] {
+                let request = Event::ToolRequested(bash("same", command));
+                h.runtime.handle(&at(ctx, "PreToolUse"), request);
+            }
+            let decisions = h.records("decision");
+            let mut report = |ctx: &Context, command: &str| {
+                let event = if batch {
+                    Event::BatchSettled(vec![SettledCall {
+                        tool_use_id: "same".to_owned(),
+                        tool_name: "Bash".to_owned(),
+                        result_text: String::new(),
+                    }])
+                } else {
+                    finished(bash("same", command), Completion::Completed, "x")
+                };
+                h.runtime.handle(&at(ctx, "PostToolUse"), event);
+                h.records("outcome")
+            };
+            // One of neither is of no call that is known.
+            let neither = codex("", Some("turn-3"), Some("agent-c"));
+            let before = report(&neither, "ls");
+            assert!(
+                before
+                    .iter()
+                    .all(|o| o["outcome"]["enforcement"] == "no_decision"),
+                "{batch} {other:?}"
+            );
+            for (ctx, command, decision) in [(&own, EXFIL, 1), (&other, "ls", 0)] {
+                let outcomes = report(ctx, command);
+                assert_eq!(
+                    outcomes.last().unwrap()["outcome"]["decision_record_id"],
+                    decisions[decision]["record_id"],
+                    "{batch} {other:?}"
+                );
+            }
+        }
+    }
+    // A report that names no turn is of any of its agent.
+    let mut h = Harness::new();
+    let request = Event::ToolRequested(bash("same", "ls"));
+    h.runtime.handle(&at(&own, "PreToolUse"), request);
+    h.runtime.handle(
+        &codex("PostToolUse", None, Some("agent-a")),
+        finished(bash("same", "ls"), Completion::Completed, "x"),
+    );
+    assert_eq!(
+        h.outcome_for("same")["outcome"]["enforcement"],
+        "not_returned"
+    );
 }

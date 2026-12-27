@@ -620,18 +620,16 @@ fn take_result_owner(
     let mut supersedes = None;
     let mut ambiguous = false;
     // Pending calls match before provisionally settled ones: a settled
-    // call rarely gets a result, a pending one is waiting for it.
+    // call rarely gets a result, a pending one is waiting for it. Only within
+    // the same agent and turn: a result never crosses them.
     let key = ledger_identity(call_id);
-    let (journal_id, decision) = match session.state.take_finished_key(&key) {
+    let (agent_id, prompt_id) = (ctx.agent_id.as_deref(), ctx.prompt_id.as_deref());
+    let finished = session.state.take_finished_key(&key, agent_id, prompt_id);
+    let (journal_id, decision) = match finished {
         Some((journal_id, decision)) => (journal_id, Some(decision)),
         // A batch or turn settled this call before its result arrived
-        // (hooks race across processes): correct that record. Only within
-        // the same agent and turn: a result never crosses them.
-        None => match session.state.take_settled_key(
-            &key,
-            ctx.agent_id.as_deref(),
-            ctx.prompt_id.as_deref(),
-        ) {
+        // (hooks race across processes): correct that record.
+        None => match session.state.take_settled_key(&key, agent_id, prompt_id) {
             Some((journal_id, settled)) => {
                 supersedes = Some(settled.outcome_record_id);
                 // A synthetic key names a call shape, not a call. A result
@@ -2640,7 +2638,9 @@ impl Runtime {
         let mut session = self.open(ctx)?;
         let mut settled = Vec::new();
         for call in calls {
-            if let Some((journal_id, decision)) = session.state.take(&call.tool_use_id) {
+            let (agent_id, prompt_id) = (ctx.agent_id.as_deref(), ctx.prompt_id.as_deref());
+            let id = &call.tool_use_id;
+            if let Some((journal_id, decision)) = session.state.take(id, agent_id, prompt_id) {
                 let (line, outcome_record_id) = self.settle_without_result(
                     ctx,
                     &mut session,
@@ -2730,20 +2730,10 @@ impl Runtime {
     /// returned decision explains it, `unknown` otherwise.
     fn turn_settled(&mut self, ctx: &Context) -> Result<Response, &'static str> {
         let mut session = self.open(ctx)?;
-        let agent_id = ctx.agent_id.as_deref().map(ledger_identity);
-        let prompt_id = ctx.prompt_id.as_deref().map(ledger_identity);
         let in_scope: Vec<String> = session
             .state
-            .pending_order
-            .iter()
-            .filter(|key| {
-                session
-                    .state
-                    .pending
-                    .get(*key)
-                    .is_some_and(|d| d.in_scope(agent_id.as_deref(), prompt_id.as_deref()))
-            })
-            .cloned()
+            .pending_in_scope(ctx.agent_id.as_deref(), ctx.prompt_id.as_deref())
+            .map(|(journal_id, _)| journal_id.clone())
             .collect();
         let mut settled = Vec::new();
         for journal_id in in_scope {

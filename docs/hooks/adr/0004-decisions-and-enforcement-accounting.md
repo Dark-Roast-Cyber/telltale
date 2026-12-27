@@ -107,7 +107,9 @@ real binaries with stub hooks.
    call's id; Codex and OpenCode v1 IDs are model-supplied and only unique
    in composite form, which the adapter builds statelessly. The runtime
    settles repeated keys first in, first out (pending before provisionally
-   settled), but a result goes to a call that was not denied before one that was. The ledger keeps call, agent and turn IDs and tool names
+   settled), but a result goes to a call that was not denied before one that was.
+   Both only among the calls of the agent that the report is from and, when it
+   carries one, of its turn. A report without an agent ID is the main agent's. The ledger keeps call, agent and turn IDs and tool names
    unchanged up to 256 UTF-8 bytes unless they contain a control character
    or have the reserved form: one ASCII space followed by `tth-esc-` and
    32 lowercase hexadecimal digits. Otherwise it stores the first 16 bytes
