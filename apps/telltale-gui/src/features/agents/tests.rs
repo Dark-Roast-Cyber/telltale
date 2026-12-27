@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::testing;
+use crate::look;
 
 fn inventory(entries: &[(&str, &str, &str)]) -> Inventory {
     let entries: Vec<_> = entries
@@ -70,6 +71,34 @@ fn every_client_of_telltale_has_a_place_to_look() {
         assert!(!sources.is_empty(), "{}", client.as_str());
         assert!(sources.iter().all(|source| !location(source).is_empty()));
     }
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    runtime.update(|app, tx| {
+        app.open("agents", tx);
+        let page = app.page_mut::<Page>();
+        let found = inventory(&[
+            ("claude", "Claude Code", "indicator_present"),
+            ("codex", "Codex CLI", "indicator_present"),
+            ("cursor", "Cursor", "not_found"),
+            ("gemini", "Gemini CLI", "not_found"),
+        ]);
+        (page.inventory, page.hooks) = Default::default();
+        let ticket = page.inventory.begin();
+        page.inventory.finish(ticket, Ok(found));
+        let ticket = page.hooks.begin();
+        page.hooks
+            .finish(ticket, Ok(status("claude-code", "present")));
+        page.others_open = true;
+    });
+    look::check(&mut runtime, "other-cursor");
+    runtime.update(|app, _| app.page_mut::<Page>().selected = Some("claude".into()));
+    look::check(&mut runtime, "agent-hooks");
+    runtime.update(transcript::start);
+    look::check(&mut runtime, "read-dialog");
 }
 
 #[test]

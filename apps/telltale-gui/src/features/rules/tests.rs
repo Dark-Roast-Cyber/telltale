@@ -3,6 +3,7 @@ use rune::{Key, Runtime};
 use super::data::tests::sample;
 use super::*;
 use crate::app::testing;
+use crate::look;
 
 /// The page over the sample rules. Its `telltale` is missing, so a save fails.
 fn page(root: &std::path::Path) -> Runtime<App> {
@@ -33,6 +34,24 @@ fn turn(enabled: bool) -> Edit {
         enabled: Some(enabled),
         score: None,
     }
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = page(root.path());
+    look::check(&mut runtime, "rules-rows");
+    for id in ["a.read", "chain.c"] {
+        runtime.update(|app, _| {
+            select(app, Some(id.into()));
+            let page = app.page_mut::<Page>();
+            page.definition_open = true;
+            page.definition.value = Some((id.into(), "id: a".into()));
+        });
+        look::check(&mut runtime, &format!("rule-detail-switch-{id}"));
+    }
+    runtime.update(|app, _| tools::report_for_test(app));
+    look::check(&mut runtime, "rules-report-dialog");
 }
 
 #[test]

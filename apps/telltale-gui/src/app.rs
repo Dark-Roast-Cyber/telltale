@@ -761,6 +761,7 @@ pub mod testing {
     use rune::Env;
 
     use super::*;
+    use crate::look;
 
     /// Stands in for a telltale that accepts everything. macOS has it only here.
     #[cfg(unix)]
@@ -807,6 +808,26 @@ pub mod testing {
         runtime.frame(0.1);
     }
 
+    /// [`settle`] until no job is left.
+    pub fn settle_all(runtime: &mut rune::Runtime<App>) {
+        settle(runtime, |app| app.working.get() == 0);
+    }
+
+    #[test]
+    fn large_text_fits_the_sidebar() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), None));
+        runtime.set_system_text_scale(1.5);
+        runtime.update(|app, _| app.monitor.state = MonitorState::Failed("x".into()));
+        runtime.frame(1.0);
+        let elements = runtime.elements();
+        for words in ["Live monitoring", "Stopped with an error"] {
+            let find = |element: &&rune::ElementInfo| element.text.as_deref() == Some(words);
+            let element = elements.iter().find(find).unwrap();
+            assert!(!element.text_cut && element.rect[3] < 40.0, "{element:?}");
+        }
+    }
+
     #[test]
     fn every_page_draws_before_anything_has_loaded() {
         let root = tempfile::tempdir().unwrap();
@@ -814,8 +835,16 @@ pub mod testing {
         for feature in FEATURES {
             runtime.update(|app, _| app.current = feature.id);
             runtime.frame(0.1);
-            assert!(runtime.find(&format!("page-{}", feature.id)).is_some());
+            look::check(&mut runtime, &format!("page-{}", feature.id));
         }
+        runtime.update(|app, tx| {
+            app.unsaved = Some("a.yaml".into());
+            app.open("rules", tx);
+            app.fail("It broke.", tx);
+        });
+        look::check(&mut runtime, "confirm-go");
+        runtime.update(|app, _| (app.cli, app.confirm) = (None, None));
+        look::check(&mut runtime, "choose-program");
     }
 
     /// Every file below `folder` with its contents.

@@ -5,6 +5,7 @@ use super::*;
 use crate::app::testing;
 #[cfg(unix)]
 use crate::features::commands::form::Value;
+use crate::look;
 
 /// The page over the synthetic catalog, with `program` as `telltale`.
 fn runtime(program: &str) -> (tempfile::TempDir, Runtime<App>) {
@@ -38,6 +39,21 @@ fn fill(runtime: &mut Runtime<App>, command: &str, values: &[(&str, &str)]) {
         }
     });
     runtime.frame(0.1);
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let (_root, mut runtime) = runtime("/no/such/telltale");
+    look::check(&mut runtime, "command-list");
+    let names: Vec<_> = catalog().commands.iter().map(|c| name(&c.path)).collect();
+    for name in names.iter().filter(|name| *name != "commands") {
+        runtime.update(|app, _| {
+            select(app, name);
+            let form = app.page_mut::<Page>().forms.get_mut(name).unwrap();
+            form.more = true;
+        });
+        look::check(&mut runtime, &format!("detail {name}"));
+    }
 }
 
 #[test]
@@ -140,7 +156,7 @@ fn a_refusal_stays_beside_the_form_and_a_result_opens() {
     end(&mut runtime, "a note worth reading\n", "and a message\n");
     assert!(runtime.find("command-refusal").is_none());
     assert!(runtime.find("output-text").is_some());
-    assert!(runtime.find("output-errors").is_some());
+    look::check(&mut runtime, "output-errors");
 }
 
 #[test]
@@ -172,7 +188,7 @@ fn every_shape_of_output_opens_and_can_be_read_as_text() {
             ended(app, "export".into(), id, Ok(output));
         });
         testing::settle(&mut runtime, |app| run(app, "export").shown().is_some());
-        assert!(runtime.find(key).is_some(), "{key}");
+        look::check(&mut runtime, key);
         if key != "output-text" {
             click(&mut runtime, "output-as-text");
         }

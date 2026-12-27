@@ -243,6 +243,31 @@ fn managed(root: &std::path::Path) -> String {
 
 #[cfg(unix)]
 #[test]
+fn every_state_keeps_to_the_sizes() {
+    use crate::look;
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    look::check(&mut runtime, "settings-telltale");
+    runtime.update(|app, _| {
+        change(app, "hooks.state_dir", json!("~/hooks"));
+        let page = app.page_mut::<Page>();
+        let groups = view::groups(page.settings.value.as_ref().unwrap(), &[]);
+        page.expanded = groups.into_iter().map(|(title, _)| title).collect();
+    });
+    look::check(&mut runtime, "undo-hooks.state_dir");
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        let outputs = page.outputs.value.get_or_insert_default();
+        outputs.warnings.push("A warning".into());
+        page.tab = Tab::Outputs;
+    });
+    look::check(&mut runtime, "outputs-edit");
+    runtime.update(|app, _| app.page_mut::<Page>().tab = Tab::App);
+    look::check(&mut runtime, "app-source");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_switch_saves_only_its_own_key() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());

@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::testing::{app, runtime, settle};
 use crate::events::testing::{batch, detection, id, suppress};
+use crate::look;
 
 const HOUR: Duration = Duration::hours(1);
 
@@ -46,6 +47,27 @@ fn a_count_opens_its_findings() {
     }
     assert!(runtime.find(&id("one")).is_some(), "the finding is listed");
     assert!(runtime.find(&id("two")).is_none(), "the filter is applied");
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), Some("/no/such/telltale"));
+    app.events.apply(batch(vec![]));
+    let mut runtime = runtime(app);
+    look::check(&mut runtime, "scan-now");
+    runtime.update(|app, tx| {
+        let one = detection("one", "high", HOUR, |_| {});
+        app.receive(batch(vec![one, detection("two", "low", HOUR, |_| {})]), tx);
+        app.events.health = Some(Health {
+            at: OffsetDateTime::now_utc(),
+            ok: false,
+            errors: 1,
+            rules: 40,
+            sources: [("codex".to_owned(), 3)].into(),
+        });
+    });
+    look::check(&mut runtime, "overview-chart");
 }
 
 #[test]

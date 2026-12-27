@@ -209,6 +209,12 @@ pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
 }
 
 #[cfg(test)]
+pub fn report_for_test(app: &mut App) {
+    let output = r#"{"rule_count": 3, "notices": [{"rule_id": "a", "message": "Left out"}]}"#;
+    report(app, checked(Ok(serde_json::from_str(output).unwrap())));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

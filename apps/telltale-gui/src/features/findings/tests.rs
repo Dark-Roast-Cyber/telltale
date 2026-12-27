@@ -2,8 +2,9 @@ use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
 
 use super::*;
-use crate::app::testing::{app, runtime, settle};
+use crate::app::testing::{app, runtime, settle, settle_all};
 use crate::events::testing::{batch, detection, id, suppress};
+use crate::look;
 
 const HOUR: time::Duration = time::Duration::hours(1);
 
@@ -107,6 +108,40 @@ fn hostile_text_from_a_real_log_is_written_out_wherever_it_is_shown() {
         r"sh\u{202e}\u{1b}[2Jell",
     ] {
         assert!(seen.contains(written), "{written}");
+    }
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    runtime.update(|app, tx| {
+        app.receive(batch(vec![]), tx);
+        app.open(FEATURE.id, tx);
+    });
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    look::check(&mut runtime, "scan-now");
+    let records = crate::events::testing::growing_sessions();
+    let last = records[records.len() - 1].common().event_id.clone();
+    runtime.update(|app, tx| app.receive(batch(records), tx));
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    look::check(&mut runtime, "findings-rows");
+    runtime.update(|app, _| {
+        app.page_mut::<Page>().details = true;
+        select(app, Some(last));
+    });
+    look::check(&mut runtime, "finding-more");
+    runtime.set_viewport((720.0, 720.0), 1.0);
+    look::check(&mut runtime, "finding-more");
+    for (button, dialog) in [
+        ("finding-suppress", "suppress-dialog"),
+        ("findings-export", "export-dialog"),
+        ("finding-timeline", "timeline-dialog"),
+    ] {
+        runtime.click(button);
+        settle_all(&mut runtime);
+        look::check(&mut runtime, dialog);
+        runtime.key(Key::Escape.into());
     }
 }
 

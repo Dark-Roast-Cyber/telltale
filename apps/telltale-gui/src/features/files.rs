@@ -713,6 +713,7 @@ mod tests {
 
     use super::*;
     use crate::app::testing;
+    use crate::look;
 
     const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-telltale");
 
@@ -762,6 +763,24 @@ mod tests {
         runtime.click("file-editor");
         runtime.key(Key::Text(text.into()).into());
         runtime.frame(0.1);
+    }
+
+    #[test]
+    fn every_state_keeps_to_the_sizes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = opened(root.path(), "a: 1\n");
+        look::check(&mut runtime, "file-editor");
+        type_text(&mut runtime, "REFUSED");
+        press_save(&mut runtime);
+        look::check(&mut runtime, "file-problem");
+        runtime.update(|app, _| {
+            app.page_mut::<Page>().new = Some(NewFile {
+                folder: &FOLDERS[0],
+                name: TextEdit::new("a"),
+                problem: Some("No"),
+            });
+        });
+        look::check(&mut runtime, "new-file-dialog");
     }
 
     fn problem(runtime: &Runtime<App>) -> Option<Rejection> {
