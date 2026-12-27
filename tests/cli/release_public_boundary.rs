@@ -2650,7 +2650,8 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
     );
 }
 
-/// How the release workflow installs the validator.
+/// How the release workflow installs the validator, and the CI job that tries it before
+/// a tag.
 const PINNED_VALIDATOR: &str =
     "--require-hashes --only-binary :all: -r scripts/event-validator-requirements.txt";
 
@@ -2695,7 +2696,7 @@ fn assert_validator_bootstrap_jobs(workflow: &serde_yaml::Value, jobs: &[(&str, 
         } else {
             "\"${RUNNER_TEMP}/telltale-schema-venv/bin/python\""
         };
-        let packages = if job == "preflight" {
+        let packages = if matches!(job, "preflight" | "source-preflight") {
             PINNED_VALIDATOR
         } else {
             "'jsonschema[format-nongpl]>=4.18,<5'"
@@ -3025,7 +3026,9 @@ fn ci_validator_bootstrap_precedes_consumers_and_rejects_bypasses() {
                 "wrong-condition" => steps[setup]["if"] = serde_yaml::to_value("always()").unwrap(),
                 "missing-format-extra" => {
                     steps[setup]["run"] = serde_yaml::to_value(
-                        workflow_run(steps, setup).replace("[format-nongpl]", ""),
+                        workflow_run(steps, setup)
+                            .replace("[format-nongpl]", "")
+                            .replace("--require-hashes ", ""),
                     )
                     .unwrap()
                 }
@@ -3094,7 +3097,7 @@ fn ci_validator_bootstrap_propagates_install_and_probe_failures() {
                     temp.path().join("telltale-schema-venv").display()
                 ));
             }
-            let packages = if job == "preflight" {
+            let packages = if matches!(job, "preflight" | "source-preflight") {
                 PINNED_VALIDATOR
             } else {
                 "jsonschema[format-nongpl]>=4.18,<5"

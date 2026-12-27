@@ -20,6 +20,10 @@ format.
   qualification gates, see the
   [v0.8.6 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6)
   and the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513).
+- `0.9.0` is in release candidates. No 0.9 candidate is published yet; the workspace
+  is prepared at `0.9.0-rc.1`, which is unpublished source preparation. Stable
+  `v0.9.0` requires separate qualification and a reviewed stable-version
+  promotion. See the [0.9.0 migration guide](migrations/0.9.0.md).
 - `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has
   no Release: its release workflow stopped at the dependency audit, before
   any build, because crates.io had yanked serde 1.0.229. The tag is not
@@ -272,7 +276,7 @@ availability immediately before publication, then publish in the gate's order,
 waiting after each until it resolves from the index without a local patch.
 After all seven are available, remove every local `patch.crates-io` override and
 confirm the clean consumers and CLI installation using only pinned
-`=0.8.6` registry dependencies while that remains the workspace package
+`=0.9.0-rc.1` registry dependencies while that remains the workspace package
 version. Advance that pin with each reviewed lockstep package version. Do not
 declare publication complete before those unpatched checks pass, and do not
 publish credentials or local release state.
