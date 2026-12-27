@@ -866,8 +866,9 @@ pub struct OutputOmissions {
     /// Action records without their excerpts and context. They keep their
     /// coordinates, rules, score, destination facts and identity.
     pub shortened_action_records: usize,
-    /// Action records without the link to their session record, because it could
-    /// not be built.
+    /// Action records that lost the link to their session record, because
+    /// building the links of the source failed. An action that has no record to
+    /// name is not counted: its finding has no link, and nothing was omitted.
     pub unlinked_action_records: usize,
     /// Whether the source's activity and MCP usage events are left out, because
     /// they could not be built. Its coverage is partial then.

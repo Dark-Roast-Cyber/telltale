@@ -703,7 +703,7 @@ fn window_units<'a>(
 pub use telltale_sources::acquisition::MAX_EVALUATED_SESSIONS;
 
 /// The sessions of a source past [`MAX_EVALUATED_SESSIONS`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SessionsLeftOut {
     pub ids: std::collections::BTreeSet<String>,
     /// How many more there are in a source over 128 MiB, of which no unit is
@@ -716,6 +716,16 @@ pub struct SessionsLeftOut {
     pub latest: i64,
     /// The place of everything read, in order, with a part of its digest.
     pub read: Vec<(i64, u64)>,
+}
+
+impl std::fmt::Debug for SessionsLeftOut {
+    /// Without the session IDs, which are as the source has them.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionsLeftOut")
+            .field("count", &self.count())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SessionsLeftOut {

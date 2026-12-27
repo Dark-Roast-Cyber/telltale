@@ -27,7 +27,9 @@ const READ_BLOCK_BYTES: usize = 64 * 1024;
 pub enum StartupMode {
     /// Read every discoverable generation, oldest first.
     Beginning,
-    /// Start after the last complete line, keeping the active partial frame.
+    /// Start after the last complete line, keeping the active partial frame. While
+    /// that place cannot be read the start stays pending, and what is written
+    /// until then is skipped as history.
     End,
     /// Start at the last requested records within a bounded suffix.
     Recent {
@@ -168,7 +170,8 @@ pub enum FeedNoticeCode {
     TruncatedGeneration,
     /// The journal changed while it was read.
     ReadRace,
-    /// The startup position could not be established.
+    /// The startup position could not be established. What is written until a
+    /// later poll finds it counts as history.
     StartupBoundaryUnavailable,
     /// The active file ends in an incomplete line, deferred to a later poll.
     ActivePartialFrame,
@@ -264,7 +267,10 @@ pub struct FeedBatch {
     pub records: Vec<Event3Record>,
     /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
-    /// Journal payload bytes physically read in this poll; not a cursor.
+    /// Journal payload bytes physically read in this poll; not a cursor. When
+    /// `max_events_per_poll` ends a poll within a block, the next one reads the
+    /// rest of the block again and counts it again. The first 64 bytes of each
+    /// file, by which the feed recognizes it, are not counted.
     pub bytes_read: usize,
     /// Whether every currently discoverable eligible record was drained.
     pub caught_up: bool,
@@ -335,6 +341,8 @@ struct Cursor {
     read_failed: bool,
     partial_reported: bool,
     missing_reported: bool,
+    /// An `End` startup has not found the end of it yet, so none of it is read.
+    end_pending: bool,
 }
 
 impl fmt::Debug for Cursor {
@@ -357,6 +365,7 @@ impl fmt::Debug for Cursor {
             .field("read_failed", &self.read_failed)
             .field("partial_reported", &self.partial_reported)
             .field("missing_reported", &self.missing_reported)
+            .field("end_pending", &self.end_pending)
             .finish()
     }
 }
@@ -380,6 +389,7 @@ impl Cursor {
             read_failed: false,
             partial_reported: false,
             missing_reported: false,
+            end_pending: false,
         }
     }
 
@@ -563,11 +573,19 @@ impl LocalEventFeed {
 
     /// Read the next bounded batch. The host chooses the cadence.
     pub fn poll(&mut self) -> Result<FeedBatch, LocalEventFeedError> {
-        let mut context = PollContext::new(self.config.limits);
-        let discovery = match journal::discover_generations(
+        let discovery = journal::discover_generations(
             &self.config.path,
             self.config.limits.max_directory_entries,
-        ) {
+        );
+        self.poll_discovery(discovery)
+    }
+
+    fn poll_discovery(
+        &mut self,
+        discovery: std::io::Result<JournalDiscovery>,
+    ) -> Result<FeedBatch, LocalEventFeedError> {
+        let mut context = PollContext::new(self.config.limits);
+        let discovery = match discovery {
             Ok(discovery) => discovery,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 context.notices.add(FeedNoticeCode::JournalUnavailable);
@@ -621,9 +639,7 @@ impl LocalEventFeed {
         self.active_identity = current_active;
 
         if !self.started {
-            if !self.initialize_startup(&generations, &mut context) {
-                return Ok(self.finish(context, false));
-            }
+            self.initialize_startup(&generations, &mut context);
             self.started = true;
             self.absent = false;
         }
@@ -632,12 +648,22 @@ impl LocalEventFeed {
             self.poll_recent(&generations, &mut context);
         } else {
             for generation in &generations {
+                if let Some(cursor) = self.cursors.get_mut(&generation.identity)
+                    && cursor.end_pending
+                {
+                    start_at_end(cursor, &mut context);
+                }
+            }
+            for generation in &generations {
                 if !context.can_read() {
                     break;
                 }
                 let Some(cursor) = self.cursors.get_mut(&generation.identity) else {
                     continue;
                 };
+                if cursor.end_pending {
+                    continue;
+                }
                 process_generation(
                     cursor,
                     &mut context,
@@ -668,6 +694,7 @@ impl LocalEventFeed {
             }
             if let Some(cursor) = self.cursors.get(&generation.identity) {
                 if cursor.unresolved
+                    || cursor.end_pending
                     || cursor.read_failed
                     || !cursor.complete
                     || !cursor.frame.is_empty()
@@ -1128,11 +1155,7 @@ impl LocalEventFeed {
         }
     }
 
-    fn initialize_startup(
-        &mut self,
-        generations: &[JournalGeneration],
-        context: &mut PollContext,
-    ) -> bool {
+    fn initialize_startup(&mut self, generations: &[JournalGeneration], context: &mut PollContext) {
         let startup = if self.absent {
             StartupMode::Beginning
         } else {
@@ -1145,134 +1168,21 @@ impl LocalEventFeed {
                         cursor.initialized = true;
                     }
                 }
-                true
             }
             StartupMode::End => {
                 for generation in generations {
-                    let Some(cursor) = self.cursors.get_mut(&generation.identity) else {
-                        continue;
-                    };
-                    cursor.initialized = true;
-                    if !generation.is_active {
-                        match JournalFile::open(&generation.path) {
-                            Ok(file) => {
-                                cursor.offset = file.len();
-                                cursor.safe_offset = cursor.offset;
-                                cursor.frame_start = cursor.offset;
-                                cursor.complete = true;
-                                if cursor.offset > 0 {
-                                    if !context.can_read_bytes() {
-                                        cursor.complete = false;
-                                        cursor.unresolved = true;
-                                        context.notices.add(FeedNoticeCode::NonActivePartialFrame);
-                                    } else {
-                                        let mut file = file;
-                                        match file.read_at(cursor.offset - 1, 1) {
-                                            Ok(bytes) if bytes.len() == 1 => {
-                                                context.bytes_read =
-                                                    context.bytes_read.saturating_add(1);
-                                                if bytes[0] != b'\n' {
-                                                    cursor.complete = false;
-                                                    cursor.unresolved = true;
-                                                    context
-                                                        .notices
-                                                        .add(FeedNoticeCode::NonActivePartialFrame);
-                                                }
-                                            }
-                                            _ => {
-                                                cursor.complete = false;
-                                                cursor.unresolved = true;
-                                                context
-                                                    .notices
-                                                    .add(FeedNoticeCode::NonActivePartialFrame);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Err(_) => {
-                                cursor.unresolved = true;
-                                context.generation_gap();
-                                if !context.reconcile() {
-                                    return false;
-                                }
-                            }
-                        }
+                    if let Some(cursor) = self.cursors.get_mut(&generation.identity) {
+                        cursor.initialized = true;
+                        cursor.end_pending = true;
                     }
                 }
-                if let Some(active) = generations.last() {
-                    self.initialize_end_active(active, context);
-                }
-                true
             }
             StartupMode::Recent {
                 max_events,
                 max_bytes,
             } => {
                 self.initialize_recent(generations, max_events, max_bytes, context);
-                true
             }
-        }
-    }
-
-    fn initialize_end_active(&mut self, generation: &JournalGeneration, context: &mut PollContext) {
-        let Some(cursor) = self.cursors.get_mut(&generation.identity) else {
-            return;
-        };
-        let Ok(mut file) = JournalFile::open(&generation.path) else {
-            cursor.unresolved = true;
-            context.notices.add(FeedNoticeCode::JournalUnavailable);
-            if !context.reconcile() {
-                return;
-            }
-            return;
-        };
-        let length = file.len();
-        let requested = self.config.limits.max_frame_bytes.min(context.max_bytes);
-        let start = length.saturating_sub(requested as u64);
-        let amount = (length - start) as usize;
-        let bytes = match file.read_at(start, amount) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                cursor.unresolved = true;
-                context.notices.add(FeedNoticeCode::ReadRace);
-                if !context.reconcile() {
-                    return;
-                }
-                return;
-            }
-        };
-        context.bytes_read = context.bytes_read.saturating_add(bytes.len());
-        if bytes.len() < (length - start) as usize {
-            context
-                .notices
-                .add(FeedNoticeCode::StartupBoundaryUnavailable);
-        }
-        if let Some(last_lf) = bytes.iter().rposition(|byte| *byte == b'\n') {
-            let tail = &bytes[last_lf + 1..];
-            cursor.offset = length;
-            cursor.safe_offset = start + last_lf as u64 + 1;
-            cursor.frame_start = start + last_lf as u64 + 1;
-            cursor.frame.clear();
-            cursor.frame.extend_from_slice(tail);
-            cursor.complete = tail.is_empty();
-            cursor.discarding = tail.len() > context.max_frame;
-            cursor.partial_reported = false;
-        } else {
-            cursor.offset = length;
-            cursor.safe_offset = 0;
-            cursor.frame_start = start;
-            if start == 0 && bytes.len() <= context.max_frame {
-                cursor.frame = bytes;
-                cursor.discarding = false;
-            } else {
-                cursor.frame.clear();
-                cursor.discarding = true;
-            }
-            cursor.complete = false;
-            context
-                .notices
-                .add(FeedNoticeCode::StartupBoundaryUnavailable);
         }
     }
 
@@ -1422,6 +1332,80 @@ fn validate_config(config: &LocalEventFeedConfig) -> Result<(), LocalEventFeedEr
     Ok(())
 }
 
+/// Skips what a generation holds when an `End` startup first can read it. Until then
+/// its start stays pending, and each poll says so.
+fn start_at_end(cursor: &mut Cursor, context: &mut PollContext) {
+    if let Err(code) = find_end(cursor, context) {
+        let unavailable = FeedNoticeCode::StartupBoundaryUnavailable;
+        context.notices.add(unavailable);
+        if code != unavailable {
+            context.notices.add(code);
+        }
+    } else {
+        cursor.end_pending = false;
+    }
+}
+
+fn find_end(cursor: &mut Cursor, context: &mut PollContext) -> Result<(), FeedNoticeCode> {
+    let mut file =
+        JournalFile::open(&cursor.path).map_err(|_| FeedNoticeCode::JournalUnavailable)?;
+    if file.identity() != cursor.identity {
+        return Err(FeedNoticeCode::ReplacedGeneration);
+    }
+    let length = file.len();
+    if !cursor.is_active {
+        cursor.offset = length;
+        cursor.safe_offset = length;
+        cursor.frame_start = length;
+        let ends_with_line = length == 0
+            || context.can_read_bytes()
+                && file.read_at(length - 1, 1).is_ok_and(|bytes| {
+                    context.bytes_read += bytes.len();
+                    bytes == b"\n"
+                });
+        cursor.complete = ends_with_line;
+        if !ends_with_line {
+            cursor.unresolved = true;
+            context.notices.add(FeedNoticeCode::NonActivePartialFrame);
+        }
+        return Ok(());
+    }
+    if length > 0 && !context.can_read_bytes() {
+        return Err(FeedNoticeCode::StartupBoundaryUnavailable);
+    }
+    let left = context.max_bytes - context.bytes_read;
+    let requested = context.max_frame.min(left);
+    let start = length.saturating_sub(requested as u64);
+    let bytes = file
+        .read_at(start, (length - start) as usize)
+        .map_err(|_| FeedNoticeCode::ReadRace)?;
+    context.bytes_read = context.bytes_read.saturating_add(bytes.len());
+    if bytes.len() as u64 != length - start {
+        return Err(FeedNoticeCode::ReadRace);
+    }
+    cursor.offset = length;
+    if let Some(last_lf) = bytes.iter().rposition(|byte| *byte == b'\n') {
+        let tail = &bytes[last_lf + 1..];
+        cursor.safe_offset = start + last_lf as u64 + 1;
+        cursor.frame_start = cursor.safe_offset;
+        cursor.frame = tail.to_vec();
+        cursor.complete = tail.is_empty();
+    } else {
+        cursor.safe_offset = 0;
+        cursor.frame_start = start;
+        if start == 0 {
+            cursor.frame = bytes;
+        } else {
+            cursor.discarding = true;
+        }
+        cursor.complete = false;
+        context
+            .notices
+            .add(FeedNoticeCode::StartupBoundaryUnavailable);
+    }
+    Ok(())
+}
+
 struct GenerationOptions<'a> {
     scanning_recent: bool,
     stop_offset: Option<u64>,
@@ -1537,6 +1521,7 @@ fn process_generation(
             && !floor_boundary_reset
         {
             set_minimum_boundary(cursor, minimum, &mut file, context);
+            floor_boundary_reset = true;
         }
         stop_offset = Some(*target);
     }
@@ -1570,12 +1555,12 @@ fn process_generation(
         cursor.frame_start = reset;
         cursor.frame.clear();
         cursor.discarding = false;
-        cursor.skipping_until_lf = false;
         cursor.complete = false;
         cursor.unresolved = false;
         cursor.partial_reported = false;
         cursor.missing_reported = false;
-        if reset > 0 {
+        // Unless this poll has looked at the floor already.
+        if !floor_boundary_reset {
             set_minimum_boundary(cursor, reset, &mut file, context);
         }
     }
@@ -1597,12 +1582,13 @@ fn process_generation(
                 break;
             }
         };
+        context.bytes_read += block.len();
         for byte in block {
             // The poll can reach its record limit inside a block. It reads the rest again next time.
-            if !options.can_read(context) {
+            if !options.scanning_recent && context.records.len() >= context.max_events {
+                context.budget_exhausted = true;
                 break 'blocks;
             }
-            context.bytes_read = context.bytes_read.saturating_add(1);
             let recent_for_byte = options
                 .recent
                 .as_mut()

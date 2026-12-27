@@ -14,6 +14,7 @@ use crate::source_read::{Cut, SourceReadError};
 use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
+use telltale_schema::event::terminal_listed_id;
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
     JsonValue, LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES, ObservationBody,
@@ -130,11 +131,15 @@ pub struct AcquisitionBatch {
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
 /// only, never source content.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The two IDs are exact, to find the unit by, and untrusted: the source can
+/// write anything into them, also a credential. `Debug` shows an ID that looks
+/// like it holds one as a marker. Do the same before you log or show the fields.
+#[derive(Clone, Eq, PartialEq)]
 pub struct QuarantinedUnit {
-    /// The unit's session ID, when known.
+    /// The unit's session ID, when known. Untrusted.
     pub session_id: Option<String>,
-    /// The unit's native ID, empty when it has none.
+    /// The unit's native ID, empty when it has none. Untrusted.
     pub native_id: String,
     /// The unit's position in the source, or how many units it stands for (see
     /// [`Self::stands_for`]). In a Codex rollout that numbers its records it is
@@ -213,10 +218,11 @@ pub struct QuarantinedUnit {
     /// that states no session has one of its own.
     ///
     /// Of a source over 128 MiB, `source_ceiling_exceeded` and
-    /// `source_read_interrupted` say that its end was not read. When there are more
-    /// records than are named, `unread_records_not_named`,
-    /// `damaged_records_not_named` and `records_not_named` have no ID and say how
-    /// many in [`Self::source_sequence`].
+    /// `source_read_interrupted` say that its end was not read, and a scan lists
+    /// them last. When there are more records than are named,
+    /// `unread_records_not_named`, `damaged_records_not_named` and
+    /// `records_not_named` have no ID and say how many in
+    /// [`Self::source_sequence`].
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -296,13 +302,14 @@ impl QuarantinedUnit {
 
 /// Where a native unit with replaced tool values is, which field and which
 /// bound. It carries coordinates only, never source content or the place of
-/// the replaced value inside the field.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// the replaced value inside the field. Its IDs are exact and untrusted, and
+/// `Debug` shows them as that of [`QuarantinedUnit`] does.
+#[derive(Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct BoundedUnit {
-    /// The unit's session ID, when known.
+    /// The unit's session ID, when known. Untrusted.
     pub session_id: Option<String>,
-    /// The unit's native ID.
+    /// The unit's native ID. Untrusted.
     pub native_id: String,
     /// The unit's position in the source.
     pub source_sequence: u64,
@@ -310,6 +317,41 @@ pub struct BoundedUnit {
     pub target: BoundedTarget,
     /// The bound that was exceeded.
     pub dimension: BoundDimension,
+}
+
+impl fmt::Debug for QuarantinedUnit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("QuarantinedUnit")
+            .field("session_id", &shown_session(self.session_id.as_deref()))
+            .field("native_id", &shown_native(&self.native_id))
+            .field("source_sequence", &self.source_sequence)
+            .field("code", &self.code)
+            .field("bound", &self.bound)
+            .finish()
+    }
+}
+
+impl fmt::Debug for BoundedUnit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BoundedUnit")
+            .field("session_id", &shown_session(self.session_id.as_deref()))
+            .field("native_id", &shown_native(&self.native_id))
+            .field("source_sequence", &self.source_sequence)
+            .field("target", &self.target)
+            .field("dimension", &self.dimension)
+            .finish()
+    }
+}
+
+/// The IDs of a unit as the scan summary lists them.
+fn shown_session(id: Option<&str>) -> Option<String> {
+    id.map(|id| terminal_listed_id("session", id))
+}
+
+fn shown_native(id: &str) -> String {
+    terminal_listed_id("source-event", id)
 }
 
 impl BoundedUnit {
@@ -1190,7 +1232,8 @@ pub enum AcquisitionError {
     CapabilityNotCompiled,
     /// A resumed OpenCode read found the store older than the resume high-water
     /// (restored or replaced, or newest messages deleted, including by session
-    /// deletion). Recover with a read that carries no resume position.
+    /// deletion). Recover the store, or accept the history gap that a read
+    /// without a resume position can leave.
     ResumeRegressed,
     /// The store does not hold a complete supported native schema (for
     /// OpenCode, both v2 tables with their required columns). No other schema

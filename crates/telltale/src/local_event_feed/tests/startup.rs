@@ -223,3 +223,42 @@ fn startup_end_still_skips_history_after_an_inconclusive_poll() {
     fs::write(&path, line("telltale-14141414-1414-4141-8141-141414141414")).expect("journal");
     assert!(event_ids(&feed.poll().expect("poll")).is_empty());
 }
+
+/// A journal that is found but cannot be read at the first polls, as while the writer
+/// rotates it, gives no history once it can be. What was written until then counts as
+/// history, and each batch without a startup position says so.
+#[test]
+fn startup_position_is_found_once_the_journal_can_be_read() {
+    let ids = [1, 2, 3, 4].map(|id| format!("telltale-1515151{id}-1515-4151-8151-151515151515"));
+    let recent = StartupMode::Recent {
+        max_events: 1,
+        max_bytes: 1024 * 1024,
+    };
+    for (startup, history) in [(StartupMode::End, &ids[..0]), (recent, &ids[2..3])] {
+        let directory = tempdir().expect("tempdir");
+        let logs = directory.path().join("logs");
+        let away = directory.path().join("away");
+        let path = logs.join("events.jsonl");
+        fs::create_dir(&logs).expect("directory");
+        fs::write(logs.join("events-2026-01-01.jsonl"), line(&ids[0])).expect("rotated");
+        fs::write(&path, line(&ids[1])).expect("journal");
+        let mut feed = LocalEventFeed::from_path(&path, startup).expect("config");
+        for _ in 0..2 {
+            let found = discover_generations(&path, 8);
+            // The files are gone between the search of a poll and its read.
+            fs::rename(&logs, &away).expect("rename");
+            let batch = feed.poll_discovery(found).expect("poll");
+            fs::rename(&away, &logs).expect("rename");
+            assert!(batch.records.is_empty() && !batch.caught_up);
+            assert!(has_notice(&batch, FeedNoticeCode::JournalUnavailable));
+            let code = FeedNoticeCode::StartupBoundaryUnavailable;
+            assert!(has_notice(&batch, code), "{startup:?}");
+        }
+        append(&path, &line(&ids[2]));
+        let batch = feed.poll().expect("poll");
+        assert_eq!(event_ids(&batch), history, "{startup:?}");
+        assert!(batch.caught_up, "{startup:?}");
+        append(&path, &line(&ids[3]));
+        assert_eq!(event_ids(&feed.poll().expect("poll")), ids[3..]);
+    }
+}

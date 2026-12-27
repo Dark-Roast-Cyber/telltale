@@ -389,11 +389,11 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 }
 ```
 
-- Control is cooperative. It is checked before each source, between evaluated
-  sessions, and while evaluation charges its work budget. One bounded read (a
-  session file, or one OpenCode window), discovery, and the projection of
-  finished sessions always complete, and a blocked OS read can outlast a
-  deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+- Control is cooperative. It is checked before a batch looks at the size of each
+  source, before each source is scanned, between evaluated sessions, and while
+  evaluation charges its work budget. One bounded read (a session file, or one
+  OpenCode window), discovery, and the projection of finished sessions always
+  complete, and a blocked OS read can outlast a deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
 - A batch scans files over 128 MiB last, so a deadline costs the other sources
   nothing. `scans` and `not_started` keep the order of the input. Large files are
   read in that order too, so one that never finishes in time leaves those after it
@@ -403,7 +403,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   at most one interrupted source, which need not be the last), `stopped`
   (`Some(ScanStop)` when the batch stopped early, even before its first source) and
   `not_started`
-  (sources nothing was read from, in input order). Option, clock and
+  (sources nothing was read from, in input order; a batch that was stopped before it
+  began did not look at their files either). Option, clock and
   discovery errors are returned before control is checked, and genuine source
   failures are reported as usual.
 - `SourceScan::interruption()` marks an interrupted source. It reports only
@@ -486,6 +487,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   session id, entry id, model value or content the code names. Of a message over
   a bound or with an unknown content part, what can be read by itself, such as
   its tool calls, was evaluated.
+  Session and native IDs are exact, so that you can find the unit, and untrusted: a
+  source can write anything into them, also a credential. The `Debug` text of
+  `QuarantinedUnit` and `BoundedUnit` shows an ID that looks like it holds one as a
+  marker such as `[session:…]`. Do not put the fields themselves into logs or a UI.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
@@ -614,7 +619,8 @@ What differs from a smaller file:
   reported.
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
-  read) or `source_read_interrupted` (reading failed at this position). A CLI scan
+  read) or `source_read_interrupted` (reading failed at this position). That entry is
+  the last one also when records are not named or sessions are left out. A CLI scan
   reports the `large_source_incomplete` warning for such a file, and
   `--fail-on-source-errors` exits 3.
 - `quarantined()` lists the first 65,536 records that cannot be read or are damaged.
@@ -632,7 +638,8 @@ What differs from a smaller file:
   [smaller source](#busy-sources). At most 65,536 calls and messages of the
   others are listed. The sessions are all counted.
 - Actions have no session-record link, because the
-  [session record reader](#session-records) reads up to 128 MiB.
+  [session record reader](#session-records) reads up to 128 MiB. `omissions()` does not
+  count that.
 - The CLI scan summary has no pre-policy match counts.
 - A CLI scan reads such files last, one after the other and the smallest first,
   once the events and state of all other sources are written. If the system ends
@@ -795,7 +802,12 @@ unchecked rather than clean: see
 Activity and MCP usage events, baselines and session-record links are built
 beside the detections and never cost them. `omissions().activity` tells that the
 source's activity and MCP usage events are missing, and
-`omissions().unlinked_action_records` counts actions without a link. Missing
+`omissions().unlinked_action_records` counts the actions of a source whose links could
+not be built. It does not count actions that have no link in the first place: those on a
+separate tool result, of a [large file](#large-files), of a source the session record
+reader does not support, or whose record that reader cannot reach. Every ordinary scan
+can have such actions, so they leave `omissions().is_empty()` true. To find all actions
+without a link, look for `session_record_link()` of `None`. Missing
 activity or more than 4,096 sessions make coverage partial. The activity events
 of a source cover the first 4,096 sessions in it, not the ones evaluated.
 
