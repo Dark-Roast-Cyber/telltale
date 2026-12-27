@@ -94,6 +94,7 @@ fn decision(id: &str) -> PendingDecision {
         returned_verdict: None,
         prompt_id: None,
         call_id: None,
+        request_id: None,
     }
 }
 
@@ -177,7 +178,8 @@ fn an_oversized_save_leaves_the_previous_ledger_and_no_temporary_file() {
 /// double under escaping. Each decision holds four, plus up to 255 bytes
 /// of fields and punctuation. Its quoted journal key (512 + '~' + 20
 /// digits/sign + quotes) occurs in both the map and the order vector.
-/// Pending: 1024 * (2303 + 2*535 + 3); settled adds 72 per decision.
+/// Pending: 1024 * (2303 + 2*535 + 3); settled adds 72 per decision. The fields of a
+/// decision leave room there for the request ID of a pending one.
 /// At 1024 * 99 bytes per rule list (96 ASCII bytes, quotes, comma),
 /// grants take 32 * 102127 and the offer 102050. Agents: 1024 * 1030.
 /// History: 3600 * 44 + 1023 * 62. With 411 for the remaining fields,
@@ -205,6 +207,7 @@ fn a_full_ledger_with_maximally_escaped_identities_round_trips() {
             &key,
             PendingDecision {
                 record_id: format!("tth:{i:032x}"),
+                request_id: Some(format!("tth:{i:032x}")),
                 call_id: Some(name.clone()),
                 agent_id: Some(name.clone()),
                 prompt_id: Some(name.clone()),

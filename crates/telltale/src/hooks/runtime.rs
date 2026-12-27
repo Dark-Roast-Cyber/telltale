@@ -356,6 +356,9 @@ pub struct Runtime {
     deadline: Option<Instant>,
     /// When the evaluator's client stops waiting (ms since the epoch).
     answer_by: Option<i64>,
+    /// What the evaluator's client calls the current request
+    /// ([`PendingDecision::request_id`]).
+    request_id: Option<String>,
     /// How long the current call has waited for its session's lock, over
     /// every time it took it, in nanoseconds; [`NO_LOCK_WAIT`] before it
     /// first tries. Atomic so that the runtime stays `Sync`.
@@ -365,6 +368,9 @@ pub struct Runtime {
     #[cfg(test)]
     telemetry_line_limit: usize,
 }
+
+/// The longest ID of a request that is kept in the ledger. A hook's has 36 bytes.
+const MAX_REQUEST_ID_BYTES: usize = 64;
 
 /// [`Runtime::lock_wait`] of a call that has not tried to take the lock.
 const NO_LOCK_WAIT: u64 = u64::MAX;
@@ -770,6 +776,7 @@ impl Runtime {
             started: None,
             deadline: None,
             answer_by: None,
+            request_id: None,
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
             diagnostics: None,
             #[cfg(test)]
@@ -853,6 +860,7 @@ impl Runtime {
             started: None,
             deadline: None,
             answer_by: None,
+            request_id: None,
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
             diagnostics: None,
             #[cfg(test)]
@@ -1022,18 +1030,24 @@ impl Runtime {
     /// lock within `lock_wait`, records nothing and returns the code. Its client
     /// then evaluates the event in-process, so what is recorded is what the
     /// harness is told, and one session's calls cannot hold up the evaluator.
+    /// The decision is kept under the client's `request_id`, unless that is empty or
+    /// longer than a hook makes one.
     pub fn handle_until(
         &mut self,
         ctx: &Context,
         event: Event,
         answer_by: i64,
         lock_wait: Duration,
+        request_id: &str,
     ) -> Result<Response, &'static str> {
         self.start_call();
         self.answer_by = Some(answer_by);
+        let is_kept = (1..=MAX_REQUEST_ID_BYTES).contains(&request_id.len());
+        self.request_id = is_kept.then(|| request_id.to_owned());
         let own_wait = std::mem::replace(&mut self.limits.session_lock_wait, lock_wait);
         let outcome = self.try_handle(ctx, &event);
         self.answer_by = None;
+        self.request_id = None;
         self.limits.session_lock_wait = own_wait;
         match outcome {
             Ok(response) => Ok(response),
@@ -1042,8 +1056,7 @@ impl Runtime {
         }
     }
 
-    /// The evaluator received the request at `asked_at` (ms since the epoch) and
-    /// no answer came. Past its client's wait the evaluator stops before
+    /// The evaluator received the request `request_id` and no answer came. Past its client's wait the evaluator stops before
     /// recording ([`Self::handle_until`]), and it records under the session lock,
     /// so once this hook holds that lock the evaluator either has recorded the
     /// call or never will. A recorded decision is answered as recorded, so the
@@ -1054,9 +1067,8 @@ impl Runtime {
     /// `request_timeout_ms` raised so far that the evaluator wait and the lock
     /// wait use up the deadline, the call is not evaluated here and gets the
     /// stricter of `on_error` and `on_unevaluable` instead (`hook_deadline`).
-    /// A call with no correlation id cannot be looked up and is evaluated here:
-    /// if its answer was only delayed, the session then has a second decision,
-    /// the later one being what the harness was told.
+    /// Only the decision on this very request is its answer: another call can have
+    /// the same correlation id, and an equal one may have been decided on less.
     ///
     /// Other events carry no verdict and are not evaluated twice: they get an
     /// error record.
@@ -1065,26 +1077,24 @@ impl Runtime {
         ctx: &Context,
         event: Event,
         code: &'static str,
-        asked_at: i64,
+        request_id: &str,
     ) -> Response {
         self.start_call();
         let Event::ToolRequested(call) = &event else {
             return self.fail_strict(ctx, &event, code);
         };
         let looking = std::time::Instant::now();
-        if let Some(id) = &call.tool_use_id {
-            match self.recorded_since(ctx, id, asked_at) {
-                Ok(Some(response)) => {
-                    let mut record = self.record(ctx, Kind::Error);
-                    record.error_code = Some(code.to_owned());
-                    record.action = Some(action_of(call));
-                    record.lock_wait_ms = self.lock_wait_ms();
-                    self.emit(&record);
-                    return response;
-                }
-                Ok(None) => {}
-                Err(failure) => return self.answer_failure(ctx, &event, failure),
+        match self.recorded_answer(ctx, request_id) {
+            Ok(Some(response)) => {
+                let mut record = self.record(ctx, Kind::Error);
+                record.error_code = Some(code.to_owned());
+                record.action = Some(action_of(call));
+                record.lock_wait_ms = self.lock_wait_ms();
+                self.emit(&record);
+                return response;
             }
+            Ok(None) => {}
+            Err(failure) => return self.answer_failure(ctx, &event, failure),
         }
         // One wait for this hook, however many times it takes the lock.
         self.limits.session_lock_wait = self
@@ -1095,22 +1105,18 @@ impl Runtime {
         self.handle_started(ctx, event)
     }
 
-    /// The answer to a decision on call `id` that was recorded since `asked_at`.
-    fn recorded_since(
+    /// The answer that the decision recorded for `request_id` gives.
+    fn recorded_answer(
         &self,
         ctx: &Context,
-        id: &str,
-        asked_at: i64,
+        request_id: &str,
     ) -> Result<Option<Response>, &'static str> {
         let session = self.open(ctx)?;
-        let asked_at = format_ms(asked_at);
-        let id = ledger_identity(id);
         let Some(decision) = session
             .state
             .pending
-            .iter()
-            .find(|(key, decision)| decision.call_id(key) == id && decision.decided_at >= asked_at)
-            .map(|(_, decision)| decision)
+            .values()
+            .find(|decision| decision.request_id.as_deref() == Some(request_id))
         else {
             return Ok(None);
         };
@@ -1775,6 +1781,7 @@ impl Runtime {
                 prompt_id: ctx.prompt_id.clone(),
                 decided_at: id.timestamp.clone(),
                 call_id: Some(id.call_id.clone()),
+                request_id: self.request_id.clone(),
             },
         );
         session.save().map_err(|error| error.code())?;

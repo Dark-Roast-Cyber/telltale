@@ -112,6 +112,10 @@ pub struct PendingDecision {
     /// Older entries without this field use the entry's own key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    /// What the hook that asked the long-lived evaluator for this decision called its
+    /// request, which no other request has. `None` for one made in the hook itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl PendingDecision {
@@ -363,7 +367,9 @@ impl SessionState {
         }
     }
 
-    pub fn settle(&mut self, journal_id: &str, settled: Settled) {
+    pub fn settle(&mut self, journal_id: &str, mut settled: Settled) {
+        // No hook waits for the answer to a call that is over.
+        settled.decision.request_id = None;
         if self
             .settled
             .insert(journal_id.to_owned(), settled)

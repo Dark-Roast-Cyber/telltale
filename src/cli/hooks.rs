@@ -1692,12 +1692,11 @@ fn answer_from_runtime(
             .saturating_sub(started.elapsed());
         let timeout =
             std::time::Duration::from_millis(config.evaluator.request_timeout_ms).min(remaining);
-        let asked_at = telltale_core::hooks::runtime::now_ms();
         match evaluator::request(&socket, harness, &config.fingerprint(), bytes, timeout) {
             ClientOutcome::Answered(output) => return Answer::output(output),
-            ClientOutcome::DeliveredNoAnswer(code) => {
+            ClientOutcome::DeliveredNoAnswer { code, request_id } => {
                 let mut runtime = runtime(config);
-                let response = runtime.handle_unanswered(&ctx, event, code, asked_at);
+                let response = runtime.handle_unanswered(&ctx, event, code, &request_id);
                 return Answer::output(harness.render_event(&ctx, &response));
             }
             ClientOutcome::NotDelivered(code) => {

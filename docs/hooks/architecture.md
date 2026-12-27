@@ -310,7 +310,7 @@ group; failed cleanup cannot release a still-live slot.
   One scan already in flight is not interrupted, so a single slow scan can
   still run past the deadline. The evaluator never records what its client
   stopped waiting for, and a client that gets no answer returns what was
-  recorded or evaluates in-process (ADR 0003).
+  recorded for its own request or evaluates in-process (ADR 0003).
   The limits are values the runtime is built with (`engine::Limits`, defaults
   only in production); tests use generous ones to prove coverage and tiny ones
   to prove the degraded outcome.

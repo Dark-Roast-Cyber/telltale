@@ -57,8 +57,10 @@ keep serving old rules):
   call took the daemon up to 7.64 s at 80 busy and 9.42 s at 120 in the runs taken. An evaluation
   that would still answer after the client stopped waiting records nothing. So
   when a delivered request gets no answer, the session lock settles it: the
-  client returns the decision the daemon recorded, or evaluates the call
-  in-process (`Runtime::handle_unanswered`). Telemetry and the harness agree on
+  client returns the decision the daemon recorded for this request, or evaluates
+  the call in-process (`Runtime::handle_unanswered`). Each request has an ID of its
+  own, kept with the decision until the call is over: call IDs repeat, and the
+  source time of a decision can be ahead of the clock. Telemetry and the harness agree on
   each of these paths, and a stalled daemon cannot turn a deny into a failure
   policy's allow. Events other than a tool request get an error record only.
 - The daemon waits 500 ms for a session's lock (held by a hook running in-process)

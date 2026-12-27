@@ -208,6 +208,11 @@
   For an embedding host that sets `chains_need_results`, a result counts only for the
   calls after it, so of two calls that run at the same time both are reported, and a
   command that completed a correlation can complete another one after an hour.
+- Fixed, hooks: a call could run without being checked where the long-lived evaluator gave
+  no answer in time and another call of the session had the same call ID, as models can
+  give in some harnesses. The hook then took the decision on that other call for its own.
+  Now it takes only the decision on its own request, and otherwise checks the call itself.
+  Existing session state is read as before, and by an earlier version too.
 - Fixed, hooks: where a later call used the call ID of a denied one again, as a model can
   in Codex CLI, its result was recorded for the denied call, as if that had run after
   all. A result now goes to a call that was not denied, if there is one, also when it
