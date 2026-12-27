@@ -113,7 +113,12 @@ the currently discoverable eligible bytes and records were drained consistently
 with the startup floor and a stable observation. It is false when a budget,
 bound, partial frame, unresolved condition, or generation gap remains. It does
 not mean no future events, complete sessions, current event time, or that
-excluded Recent history does not exist.
+excluded Recent history does not exist. An archived generation that ends within a
+line keeps it false for as long as that file is kept; everything else is still read.
+
+A `Recent` feed whose file is cut in place below the point it began at goes on from
+what is left: it gives what is added after that, and everything if the file was
+written anew.
 
 ## Producer / Detector Provenance Manifest
 

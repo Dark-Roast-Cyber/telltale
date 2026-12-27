@@ -66,6 +66,9 @@
 - Fixed, embedding: `LocalEventFeed` and `HooksRecordFeed` started with `End` or
   `Recent` no longer skip the first records of a journal that did not exist when
   they were first polled. It is read from its start.
+- Fixed, embedding: a `LocalEventFeed` started with `Recent` no longer stops giving
+  records when an archived file ends within a line, or when the journal is cut in place
+  to less than it skipped at startup.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

@@ -329,7 +329,10 @@ struct Cursor {
     skipping_until_lf: bool,
     initialized: bool,
     complete: bool,
+    /// Some of it can never be read.
     unresolved: bool,
+    /// The last poll could not read it, so the next one tries again.
+    read_failed: bool,
     partial_reported: bool,
     missing_reported: bool,
 }
@@ -351,6 +354,7 @@ impl fmt::Debug for Cursor {
             .field("initialized", &self.initialized)
             .field("complete", &self.complete)
             .field("unresolved", &self.unresolved)
+            .field("read_failed", &self.read_failed)
             .field("partial_reported", &self.partial_reported)
             .field("missing_reported", &self.missing_reported)
             .finish()
@@ -373,6 +377,7 @@ impl Cursor {
             initialized: false,
             complete: false,
             unresolved: false,
+            read_failed: false,
             partial_reported: false,
             missing_reported: false,
         }
@@ -644,7 +649,7 @@ impl LocalEventFeed {
                         stop_offset: None,
                         scan_target: None,
                         recent: None,
-                        minimum_offset: None,
+                        floor: None,
                     },
                 );
             }
@@ -663,6 +668,7 @@ impl LocalEventFeed {
             }
             if let Some(cursor) = self.cursors.get(&generation.identity) {
                 if cursor.unresolved
+                    || cursor.read_failed
                     || !cursor.complete
                     || !cursor.frame.is_empty()
                     || cursor.discarding
@@ -732,9 +738,9 @@ impl LocalEventFeed {
             let Some(cursor) = self.cursors.get_mut(&generation.identity) else {
                 continue;
             };
-            let minimum_offset = self.recent.as_ref().and_then(|recent| {
+            let floor = self.recent.as_mut().and_then(|recent| {
                 (recent.authentic_floor_index(generations) == Some(index))
-                    .then_some(recent.floor_offset)
+                    .then_some(&mut recent.floor_offset)
             });
             process_generation(
                 cursor,
@@ -747,7 +753,7 @@ impl LocalEventFeed {
                     stop_offset: None,
                     scan_target: None,
                     recent: None,
-                    minimum_offset,
+                    floor,
                 },
             );
         }
@@ -851,7 +857,7 @@ impl LocalEventFeed {
                 .scan_targets
                 .get_mut(&generation.identity)
                 .and_then(|target| target.as_mut());
-            let minimum_offset = (floor_index == Some(index)).then_some(recent.floor_offset);
+            let floor = (floor_index == Some(index)).then_some(&mut recent.floor_offset);
             process_generation(
                 cursor,
                 context,
@@ -863,7 +869,7 @@ impl LocalEventFeed {
                     stop_offset,
                     scan_target,
                     recent: Some((&mut recent.selected, recent.max_events)),
-                    minimum_offset,
+                    floor,
                 },
             );
         }
@@ -889,7 +895,8 @@ impl LocalEventFeed {
             let Some(cursor) = self.cursors.get(identity) else {
                 return false;
             };
-            if cursor.unresolved {
+            // One that ends within a line is read as far as it can be.
+            if cursor.read_failed {
                 return false;
             }
             let Some(target) = recent.scan_targets.get(identity).and_then(|target| *target) else {
@@ -1108,7 +1115,10 @@ impl LocalEventFeed {
             {
                 continue;
             }
-            if (!cursor.complete || cursor.unresolved || !cursor.frame.is_empty())
+            if (!cursor.complete
+                || cursor.unresolved
+                || cursor.read_failed
+                || !cursor.frame.is_empty())
                 && !cursor.missing_reported
             {
                 cursor.missing_reported = true;
@@ -1417,7 +1427,8 @@ struct GenerationOptions<'a> {
     stop_offset: Option<u64>,
     scan_target: Option<&'a mut u64>,
     recent: Option<(&'a mut VecDeque<Event3Record>, usize)>,
-    minimum_offset: Option<u64>,
+    /// Where a `Recent` startup began in this generation.
+    floor: Option<&'a mut u64>,
 }
 
 impl GenerationOptions<'_> {
@@ -1439,7 +1450,7 @@ fn process_generation(
     mut options: GenerationOptions<'_>,
 ) {
     let Ok(mut file) = JournalFile::open(&cursor.path) else {
-        cursor.unresolved = true;
+        cursor.read_failed = true;
         context.notices.add(FeedNoticeCode::JournalUnavailable);
         if !context.reconcile() {
             return;
@@ -1447,11 +1458,30 @@ fn process_generation(
         return;
     };
     if file.identity() != cursor.identity {
-        cursor.unresolved = true;
+        cursor.read_failed = true;
         context.notices.add(FeedNoticeCode::ReplacedGeneration);
         return;
     }
+    cursor.read_failed = false;
     let length = file.len();
+    // A file cut below the floor holds no more history than is left. What is added
+    // to it is new, and all of it is when it was written anew.
+    let mut minimum_offset = None;
+    if let Some(floor) = options.floor.as_deref_mut() {
+        if length < *floor {
+            *floor = match is_rewritten(cursor, &mut file) {
+                Ok(true) => 0,
+                Ok(false) => length,
+                Err(_) => {
+                    cursor.read_failed = true;
+                    context.notices.add(FeedNoticeCode::ReadRace);
+                    context.reconcile();
+                    return;
+                }
+            };
+        }
+        minimum_offset = Some(*floor);
+    }
     let mut truncated = false;
     let mut floor_boundary_reset = false;
     if length < cursor.offset {
@@ -1462,9 +1492,7 @@ fn process_generation(
         } else {
             0
         };
-        cursor.offset = options
-            .minimum_offset
-            .map_or(reset, |minimum| reset.max(minimum).min(length));
+        cursor.offset = minimum_offset.map_or(reset, |minimum| reset.max(minimum).min(length));
         cursor.safe_offset = cursor.offset;
         cursor.frame_start = cursor.offset;
         cursor.frame.clear();
@@ -1474,29 +1502,16 @@ fn process_generation(
         cursor.partial_reported = false;
     }
     if truncated
-        && let Some(minimum) = options.minimum_offset
+        && let Some(minimum) = minimum_offset
         && cursor.offset == minimum
         && length >= minimum
     {
         set_minimum_boundary(cursor, minimum, &mut file, context);
         floor_boundary_reset = true;
     }
-    if let Some(minimum) = options.minimum_offset
+    if let Some(minimum) = minimum_offset
         && cursor.offset < minimum
     {
-        if length < minimum {
-            if let Some(target) = options.scan_target.as_deref_mut() {
-                *target = length;
-            }
-            cursor.offset = length;
-            cursor.safe_offset = length;
-            cursor.frame_start = length;
-            cursor.frame.clear();
-            cursor.discarding = false;
-            cursor.skipping_until_lf = false;
-            cursor.complete = false;
-            return;
-        }
         cursor.offset = minimum;
         cursor.safe_offset = minimum;
         cursor.frame_start = minimum;
@@ -1516,46 +1531,34 @@ fn process_generation(
             *target = length;
             scan_target_shrunk = true;
         }
-        if scan_target_shrunk && let Some(minimum) = options.minimum_offset {
-            if length < minimum {
-                cursor.offset = length;
-                cursor.safe_offset = length;
-                cursor.frame_start = length;
-                cursor.frame.clear();
-                cursor.discarding = false;
-                cursor.skipping_until_lf = false;
-                cursor.complete = false;
-                return;
-            }
-            if cursor.offset == minimum && !floor_boundary_reset {
-                set_minimum_boundary(cursor, minimum, &mut file, context);
-            }
+        if scan_target_shrunk
+            && let Some(minimum) = minimum_offset
+            && cursor.offset == minimum
+            && !floor_boundary_reset
+        {
+            set_minimum_boundary(cursor, minimum, &mut file, context);
         }
         stop_offset = Some(*target);
     }
     let head_changed = match cursor.head.as_ref() {
-        None => match read_generation_head(&mut file, length) {
+        None => match file.read_head(length) {
             Ok(head) => {
                 cursor.head = Some(head);
                 false
             }
             Err(_) => {
-                cursor.unresolved = true;
+                cursor.read_failed = true;
                 context.notices.add(FeedNoticeCode::ReadRace);
-                if !context.reconcile() {
-                    return;
-                }
+                context.reconcile();
                 return;
             }
         },
         Some(head) if length >= head.len() as u64 => match file.read_at(0, head.len()) {
             Ok(current) => current.as_slice() != head.as_slice(),
             Err(_) => {
-                cursor.unresolved = true;
+                cursor.read_failed = true;
                 context.notices.add(FeedNoticeCode::ReadRace);
-                if !context.reconcile() {
-                    return;
-                }
+                context.reconcile();
                 return;
             }
         },
@@ -1563,7 +1566,7 @@ fn process_generation(
     };
     if head_changed {
         context.notices.add(FeedNoticeCode::ReplacedGeneration);
-        let reset = options.minimum_offset.unwrap_or(0);
+        let reset = minimum_offset.unwrap_or(0);
         cursor.offset = reset;
         cursor.safe_offset = reset;
         cursor.frame_start = reset;
@@ -1574,14 +1577,12 @@ fn process_generation(
         cursor.unresolved = false;
         cursor.partial_reported = false;
         cursor.missing_reported = false;
-        match read_generation_head(&mut file, length) {
+        match file.read_head(length) {
             Ok(head) => cursor.head = Some(head),
             Err(_) => {
-                cursor.unresolved = true;
+                cursor.read_failed = true;
                 context.notices.add(FeedNoticeCode::ReadRace);
-                if !context.reconcile() {
-                    return;
-                }
+                context.reconcile();
                 return;
             }
         }
@@ -1599,7 +1600,7 @@ fn process_generation(
             Ok(block) if block.is_empty() => break,
             Ok(block) => block,
             Err(_) => {
-                cursor.unresolved = true;
+                cursor.read_failed = true;
                 context.notices.add(FeedNoticeCode::ReadRace);
                 if !context.reconcile() {
                     return;
@@ -1633,7 +1634,10 @@ fn process_generation(
         return;
     }
     if stop_offset.is_some() {
-        update_partial_state(cursor, context);
+        // What was unfinished at startup may be whole by now.
+        if snapshot_length == length {
+            update_partial_state(cursor, context);
+        }
         return;
     }
     let current_length = file.refresh_len().unwrap_or(snapshot_length);
@@ -1643,8 +1647,13 @@ fn process_generation(
     update_partial_state(cursor, context);
 }
 
-fn read_generation_head(file: &mut JournalFile, length: u64) -> std::io::Result<Vec<u8>> {
-    file.read_head(length)
+/// Whether the file does not begin as it did when it was read.
+fn is_rewritten(cursor: &Cursor, file: &mut JournalFile) -> std::io::Result<bool> {
+    let Some(head) = &cursor.head else {
+        return Ok(false);
+    };
+    let current = file.read_at(0, head.len())?;
+    Ok(!head.starts_with(&current))
 }
 
 fn set_minimum_boundary(
