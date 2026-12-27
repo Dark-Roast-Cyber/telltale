@@ -11,10 +11,13 @@ use telltale_sources::acquisition::AccountingCoverage;
 
 thread_local! {
     static WHOLE_SOURCE_BYTES: Cell<Option<usize>> = const { Cell::new(None) };
+    /// How often a source was asked for its size.
+    static SIZE_PROBES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// The bytes from which this test's sources are large.
 pub(super) fn whole_source_bytes() -> Option<usize> {
+    SIZE_PROBES.set(SIZE_PROBES.get() + 1);
     WHOLE_SOURCE_BYTES.get()
 }
 

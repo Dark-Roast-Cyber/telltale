@@ -389,11 +389,11 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 }
 ```
 
-- Control is cooperative. It is checked before each source, between evaluated
-  sessions, and while evaluation charges its work budget. One bounded read (a
-  session file, or one OpenCode window), discovery, and the projection of
-  finished sessions always complete, and a blocked OS read can outlast a
-  deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+- Control is cooperative. It is checked before a batch looks at the size of each
+  source, before each source is scanned, between evaluated sessions, and while
+  evaluation charges its work budget. One bounded read (a session file, or one
+  OpenCode window), discovery, and the projection of finished sessions always
+  complete, and a blocked OS read can outlast a deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
 - A batch scans files over 128 MiB last, so a deadline costs the other sources
   nothing. `scans` and `not_started` keep the order of the input. Large files are
   read in that order too, so one that never finishes in time leaves those after it
@@ -403,7 +403,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   at most one interrupted source, which need not be the last), `stopped`
   (`Some(ScanStop)` when the batch stopped early, even before its first source) and
   `not_started`
-  (sources nothing was read from, in input order). Option, clock and
+  (sources nothing was read from, in input order; a batch that was stopped before it
+  began did not look at their files either). Option, clock and
   discovery errors are returned before control is checked, and genuine source
   failures are reported as usual.
 - `SourceScan::interruption()` marks an interrupted source. It reports only

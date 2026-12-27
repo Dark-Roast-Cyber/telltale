@@ -1092,10 +1092,10 @@ impl Pipeline {
 
     /// [`Self::scan_sources_detailed`] under cooperative [`ScanControl`].
     ///
-    /// Control is checked before each source, between evaluated sessions and
-    /// during evaluation work. It never preempts: one bounded read (a file up to
-    /// 128 MiB, or one OpenCode window) and the projection of finished sessions
-    /// always complete, and a blocked OS read can outlast a deadline. A larger
+    /// Control is checked before the size of each source is looked at, before
+    /// each source is scanned, between evaluated sessions and during evaluation
+    /// work. It never preempts: one bounded read (a file up to 128 MiB, or one
+    /// OpenCode window) and the projection of finished sessions always complete, and a blocked OS read can outlast a deadline. A larger
     /// file is read no further after a stop, and reports nothing if that comes
     /// before its last record was evaluated. Such files are scanned after all
     /// others, so that they take none of the others' time. A stop is not
@@ -1118,11 +1118,20 @@ impl Pipeline {
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
         // A large source takes long, so one that a deadline stops costs none of
         // the others.
-        let mut order = (0..sources.len()).collect::<Vec<_>>();
-        order.sort_by_cached_key(|index| canonical_runtime::reads_as_it_comes(&sources[*index]));
+        let mut order = Vec::with_capacity(sources.len());
+        let mut large = Vec::new();
+        let mut stopped = None;
+        for (index, source) in sources.iter().enumerate() {
+            stopped = stopped.or_else(|| control.stop_reason());
+            if stopped.is_none() && canonical_runtime::reads_as_it_comes(source) {
+                large.push(index);
+            } else {
+                order.push(index);
+            }
+        }
+        order.append(&mut large);
         let mut order = order.into_iter();
         let mut scans = Vec::with_capacity(sources.len());
-        let mut stopped = None;
         while let Some(&index) = order.as_slice().first() {
             stopped = stopped.or_else(|| control.stop_reason());
             if stopped.is_some() {
