@@ -259,3 +259,33 @@ fn recent_goes_on_in_a_file_that_was_cut_below_the_floor() {
         }
     }
 }
+
+/// One that is written anew and is longer than the floor by the next poll is clipped
+/// there, as at startup, and the batch says that it was replaced.
+#[test]
+fn recent_clips_a_file_that_was_written_anew_beyond_the_floor() {
+    let ids: Vec<_> = (0..9)
+        .map(|id| format!("telltale-{id}0000000-0000-4000-8000-000000000000"))
+        .collect();
+    let lines = |ids: &[String]| ids.iter().flat_map(|id| line(id)).collect::<Vec<_>>();
+    let size = line(&ids[0]).len();
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    fs::write(&path, lines(&ids[..4])).expect("history");
+    let recent = StartupMode::Recent {
+        max_events: 8,
+        max_bytes: 2 * size,
+    };
+    let mut feed = LocalEventFeed::from_path(&path, recent).expect("config");
+    assert_eq!(drain(&mut feed, 8), ids[2..4]);
+
+    let mut anew = b"\n".to_vec();
+    anew.extend(lines(&ids[5..8]));
+    fs::write(&path, anew).expect("written anew");
+    let batch = feed.poll().expect("poll");
+    assert!(has_notice(&batch, FeedNoticeCode::ReplacedGeneration));
+    let given = batch.records.iter();
+    let given = given.map(|record| record.common().event_id.clone());
+    // The floor is within the second line.
+    assert_eq!(given.collect::<Vec<_>>(), ids[7..8]);
+}
