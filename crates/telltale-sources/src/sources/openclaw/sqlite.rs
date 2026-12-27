@@ -44,7 +44,7 @@ use crate::source_read::{
     limit_error,
 };
 use crate::sources::pi::canonical::PiEntryAdapter;
-use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
+use crate::sources::pi::native::{PiNativeRecord, pi_native_records, pi_ownership};
 use crate::sources::sqlite_session::{
     commit_with, compares_bytes, is_reported_as_stored, stored_session_id, unfound_by_hash,
 };
@@ -173,6 +173,9 @@ pub(crate) fn extract_openclaw_sqlite_records(
         let before = *length;
         *length += session.len() as u64;
         read.session_positions.extend(before..*length);
+        // Of all rows, also across one that cannot be read.
+        let events = session.iter().filter(|row| row.code.is_none());
+        let ownership = pi_ownership(&session_id, events.filter_map(|row| row.event.as_ref()));
         let mut values = Vec::new();
         let mut first = sequence;
         for row in session {
@@ -186,11 +189,12 @@ pub(crate) fn extract_openclaw_sqlite_records(
                     // their own store-wide sequence numbers.
                     read.records.extend(pi_native_records(
                         std::mem::take(&mut values),
-                        Some(&session_id),
+                        &ownership,
                         first,
                     ));
                     read.quarantined.push(QuarantinedUnit {
                         session_id: stated_session(&Value::String(session_id.clone()))
+                            .filter(|_| ownership.is_ok())
                             .map(|(id, _)| id),
                         native_id: String::new(),
                         source_sequence: sequence,
@@ -204,7 +208,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
             sequence += 1;
         }
         read.records
-            .extend(pi_native_records(values, Some(&session_id), first));
+            .extend(pi_native_records(values, &ownership, first));
         index = end;
     }
     for record in &mut read.records {
@@ -563,7 +567,8 @@ fn session_window(
                 window.bytes += text.len();
                 let value = entry(&text);
                 let injected = injected(&value);
-                let mut records = pi_native_records(vec![value], Some(&stored), seq);
+                let ownership = pi_ownership(&stored, [&value]);
+                let mut records = pi_native_records(vec![value], &ownership, seq);
                 let mut record = records.pop().expect("one entry maps to one record");
                 record.injected = injected;
                 Ok(record)

@@ -81,7 +81,7 @@ Known gaps:
   poll that catches WAL commits FSEvents can miss covers OpenCode only.
 - A session whose header names a different session than its rows is evaluated
   under neither. Each of its rows is listed as `conflicting_session_ids`, by its entry
-  id and without a session. The other sessions are evaluated, and the store fails only
+  id and without a session, also where a row between them cannot be read. The other sessions are evaluated, and the store fails only
   if none of them can be read.
 - Live-store validation was limited to controlled lab sessions.
 - Generation-suffixed transcript archives and cold storage are not read.
