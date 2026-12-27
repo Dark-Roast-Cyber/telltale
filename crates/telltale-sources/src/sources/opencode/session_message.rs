@@ -193,7 +193,7 @@ impl<'conn> MessageReader<'conn> {
     }
 
     /// The message at `rowid`, selected by the coordinate `time_updated`, or
-    /// `None` when `room` refuses its weight. No part payload is loaded before.
+    /// `None` when `room` refuses its weight. No part payload is kept before.
     fn read(
         &mut self,
         (time_updated, rowid): (i64, i64),
@@ -1921,8 +1921,9 @@ impl RequestText {
 /// writes calls inline that also have a part, and moving the inline entries
 /// then appends them after the parts, so both can be parts. The call keeps the
 /// place of its first entry, which the move does not change, and the state of
-/// the one that got furthest, or the longer text of two that stream. Entries
-/// that say different things stay apart.
+/// the one that got furthest, or the longer text of two that stream. What that one
+/// does not say of the execution is taken from the other. Entries that say different
+/// things stay apart.
 fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEntry> {
     let mut merged: Vec<OpenCodeAssistantEntry> = Vec::with_capacity(content.len());
     let mut versions: HashMap<String, Vec<(usize, RequestText)>> = HashMap::new();
@@ -1944,17 +1945,22 @@ fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEnt
                     _ => None,
                 });
             if let Some((place, further, known)) = same {
-                let mut contained = tool.contained;
+                let mut other = entry.content;
                 if further {
                     *known = text;
-                    if let OpenCodeAssistantContent::Tool(first) = &merged[place].content {
-                        contained = first.contained;
-                    }
-                    merged[place].content = entry.content;
+                    std::mem::swap(&mut merged[place].content, &mut other);
                 }
-                // What is wrong with either is said of the one that is kept.
-                if let OpenCodeAssistantContent::Tool(kept) = &mut merged[place].content {
-                    contained.inspect(|code| add_code(&mut kept.contained, code));
+                if let (
+                    OpenCodeAssistantContent::Tool(kept),
+                    OpenCodeAssistantContent::Tool(other),
+                ) = (&mut merged[place].content, other)
+                {
+                    // What is wrong with either is said of the one that is kept.
+                    other
+                        .contained
+                        .inspect(|code| add_code(&mut kept.contained, code));
+                    kept.executed = kept.executed.or(other.executed);
+                    kept.ran = kept.ran.take().or(other.ran);
                 }
                 continue;
             }

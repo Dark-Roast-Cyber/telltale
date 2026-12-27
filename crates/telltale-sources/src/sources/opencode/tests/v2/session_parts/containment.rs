@@ -828,4 +828,51 @@ fn reasoning_takes_no_room_from_a_call() {
     assert_eq!(calls(&batch), [call_of("msg", 3, "large")]);
     // The third was not looked at.
     assert_eq!(quarantine_codes(&batch), ["oversized_native_cell"]);
+
+    // What is no JSON, or no text, fails nothing.
+    for data in ["'{'", "7", "x'ff'"] {
+        let sql = format!("update session_part set data = {data} where ordinal < 3");
+        store.connection.execute(&sql, []).unwrap();
+        let batch = store.acquire_default();
+        assert_eq!(calls(&batch), [call_of("msg", 3, "large")]);
+        assert!(batch.quarantined.is_empty());
+    }
+}
+
+/// A call stored twice with the same outcome keeps what either version says of its
+/// execution, in both orders, and gets nothing that neither says.
+#[test]
+fn a_call_stored_twice_keeps_that_it_was_executed() {
+    let version = |executed: Option<bool>, ran: Option<i64>| {
+        let mut entry = call("id");
+        entry.as_object_mut().unwrap().remove("executed");
+        entry["time"].as_object_mut().unwrap().remove("ran");
+        if let Some(executed) = executed {
+            entry["executed"] = json!(executed);
+        }
+        if let Some(ran) = ran {
+            entry["time"]["ran"] = json!(ran);
+        }
+        entry
+    };
+    let ran = Some(T0 + 1);
+    for (one, other, executed) in [
+        (version(Some(true), ran), version(None, None), true),
+        (version(Some(true), None), version(Some(true), ran), true),
+        (version(Some(true), None), version(None, None), false),
+        (version(None, ran), version(None, None), false),
+        (version(Some(false), ran), version(None, None), false),
+    ] {
+        for (part, inline) in [(&one, &other), (&other, &one)] {
+            let store = store();
+            store.message("msg", 1, T0, assistant(json!([inline]), T0));
+            store.part("msg", 0, T0, part.clone());
+            let batch = store.acquire_default();
+            assert_eq!(calls(&batch).len(), 1);
+            let stages = batch.observations.iter().map(|item| item.stage());
+            let completed =
+                stages.filter(|stage| *stage == ObservationStage::ToolExecutionCompleted);
+            assert_eq!(completed.count() == 1, executed, "{part} {inline}");
+        }
+    }
 }
