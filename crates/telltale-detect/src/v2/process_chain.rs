@@ -72,8 +72,9 @@ pub(crate) struct WorkingMatch {
     command: usize,
     /// Equal matches of the observation after it that are only counted.
     more: usize,
-    /// Whether its call has a result that reports no error, where that counts.
-    finished: bool,
+    /// The observation with a result of its call that reports no error, where that
+    /// counts.
+    finished: Option<u32>,
 }
 
 /// What the matches of a command that a session repeats have in common.
@@ -91,9 +92,9 @@ struct MatchKind {
 }
 
 impl WorkingMatch {
-    /// Notes that its call has a result that reports no error.
-    pub(crate) fn finish(&mut self) {
-        self.finished = true;
+    /// Notes which observation has a result of its call that reports no error.
+    pub(crate) fn finish(&mut self, at: Option<usize>) {
+        self.finished = at.and_then(|at| u32::try_from(at).ok());
     }
 
     /// The place of its observation, and its own among the observation's.
@@ -217,7 +218,7 @@ fn evaluate_tool_process_chain_matches(
                 place: at,
                 command,
                 more: 0,
-                finished: false,
+                finished: None,
             };
             let shown = if wanted.is_none() && budget.chains_limited() {
                 None
@@ -467,7 +468,8 @@ impl SessionChains {
                     occurred_at: matched.occurred_at,
                     attempt: kind.call.map(|command| Attempt {
                         command,
-                        finished: matched.finished,
+                        at: matched.observation,
+                        finished: matched.finished.map(|at| at as usize),
                     }),
                 })
             })
@@ -925,9 +927,7 @@ pub(crate) fn evaluate_tool_process_chain_views(
         let finished = super::actions::finished_calls(observations, budget)
             .map_err(|_| DetectionError::InvalidBounds)?;
         for (matched, _) in &mut matches {
-            if finished[matched.observation] {
-                matched.finish();
-            }
+            matched.finish(finished[matched.observation]);
         }
     }
     let imported = |matched: &WorkingMatch| {

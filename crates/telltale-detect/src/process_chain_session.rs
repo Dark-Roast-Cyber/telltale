@@ -53,8 +53,65 @@ impl ProcessChainOccurrenceId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Attempt {
     pub(crate) command: CommandDigest,
-    /// It has a result that reports no error.
-    pub(crate) finished: bool,
+    /// Its place in the session.
+    pub(crate) at: usize,
+    /// The place of a result that reports no error. Records of one call share it.
+    pub(crate) finished: Option<usize>,
+}
+
+/// The matches of one kind that count as run, from where on they do.
+struct Ran<T> {
+    /// Of calls that have not finished yet, by where they do.
+    waiting: BTreeMap<usize, (OffsetDateTime, T)>,
+    over: BTreeMap<(OffsetDateTime, usize), T>,
+}
+
+impl<T> Default for Ran<T> {
+    fn default() -> Self {
+        Self {
+            waiting: BTreeMap::new(),
+            over: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> Ran<T> {
+    /// The first one that a match at `time` repeats: of those within the window, one
+    /// that finished before it, or that is of the same call. Matches come in session
+    /// order, so each is moved and dropped once.
+    fn before(
+        &mut self,
+        attempt: Option<Attempt>,
+        time: OffsetDateTime,
+        window: Duration,
+    ) -> Option<&mut T> {
+        let at = attempt.map_or(usize::MAX, |attempt| attempt.at);
+        while let Some(first) = self.waiting.first_entry().filter(|it| *it.key() <= at) {
+            let (from, (ran, what)) = first.remove_entry();
+            self.over.insert((ran, from), what);
+        }
+        while let Some(first) = self.over.first_entry() {
+            if time - first.key().0 <= window {
+                break;
+            }
+            first.remove();
+        }
+        if let Some((_, what)) = self.over.iter_mut().next() {
+            return Some(what);
+        }
+        let own = self.waiting.get_mut(&attempt?.finished?);
+        own.filter(|(ran, _)| time - *ran <= window)
+            .map(|(_, what)| what)
+    }
+
+    /// Adds a match that nothing is [`Self::before`], unless its call never finished.
+    fn add(&mut self, attempt: Option<Attempt>, time: OffsetDateTime, what: T) {
+        match attempt.map(|attempt| attempt.finished) {
+            None => _ = self.over.insert((time, 0), what),
+            Some(Some(from)) => _ = self.waiting.insert(from, (time, what)),
+            Some(None) => {}
+        }
+    }
 }
 
 /// The SHA-256 of the commands of a call.
@@ -140,6 +197,7 @@ pub(crate) fn try_evaluate_process_chain_session<E>(
         rules,
         config.max_correlations_per_rule_entity,
         config.max_correlation_risk_per_entity,
+        config.suppression_window,
         charge,
     )?;
     Ok(ProcessChainSessionSemantics {
@@ -154,7 +212,7 @@ fn suppress_repeats<E>(
     window: Duration,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<RepeatSuppression, E> {
-    let mut anchors: BTreeMap<SuppressionKey, (usize, OffsetDateTime, u64)> = BTreeMap::new();
+    let mut anchors: BTreeMap<SuppressionKey, Ran<(usize, u64)>> = BTreeMap::new();
     let mut retained_occurrences = BTreeMap::new();
     let mut retained = Vec::with_capacity(candidates.len());
     let mut repeat_counts = BTreeMap::new();
@@ -204,17 +262,17 @@ fn suppress_repeats<E>(
             }
             key.command = Some(attempt.command);
         }
-        match anchors.get_mut(&key) {
-            Some((anchor_index, anchor_time, count)) if timestamp - *anchor_time <= window => {
+        let attempt = candidate.attempt;
+        let anchors = anchors.entry(key).or_default();
+        match anchors.before(attempt, timestamp, window) {
+            Some((anchor_index, count)) => {
                 *count += 1;
                 repeat_counts.insert(*anchor_index, *count);
                 suppressed_count += 1;
                 retained_occurrences.insert(candidate.occurrence_id, false);
             }
-            _ => {
-                if candidate.attempt.is_none_or(|attempt| attempt.finished) {
-                    anchors.insert(key, (index, timestamp, 1));
-                }
+            None => {
+                anchors.add(attempt, timestamp, (index, 1));
                 if again {
                     repeated.insert(index);
                 }
@@ -241,6 +299,7 @@ fn correlate_retained<E>(
     rules: &CompiledProcessChainRules,
     max_correlations_per_rule_entity: usize,
     max_correlation_risk_per_entity: u64,
+    suppression_window: Duration,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Vec<CorrelationDecision>, E> {
     let mut by_entity: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -275,8 +334,8 @@ fn correlate_retained<E>(
         let mut entity_risk = 0_u64;
         let sequence = Sequence::new(indexes, candidates, charge)?;
         for (rule_index, rule) in rules.correlations().iter().enumerate() {
-            let sequences =
-                find_sequences(rule, &sequence, max_correlations_per_rule_entity, charge)?;
+            let limit = max_correlations_per_rule_entity;
+            let sequences = find_sequences(rule, &sequence, limit, suppression_window, charge)?;
             // Tries of one correlation are measured alike, and take its risk once.
             let before = entity_risk;
             for (place, candidate_indexes) in sequences.into_iter().enumerate() {
@@ -286,7 +345,7 @@ fn correlate_retained<E>(
                 let risk = attempt.map_or(entity_risk, |_| before);
                 let risk_capped = risk.saturating_add(rule.score) > max_correlation_risk_per_entity;
                 let effective_score = if risk_capped { 0 } else { rule.score };
-                if !risk_capped && attempt.is_none_or(|attempt| attempt.finished) {
+                if !risk_capped && attempt.is_none_or(|attempt| attempt.finished.is_some()) {
                     entity_risk = risk.saturating_add(rule.score);
                 }
                 decisions.push(CorrelationDecision {
@@ -355,11 +414,13 @@ fn names_len(candidate: &ProcessChainSessionCandidate) -> usize {
 
 /// The first `limit` sequences, one per start: from each candidate on, every step
 /// takes the first match after the one before it, within the window of the start.
-/// Every [`Attempt`] ends one, unless the same command ended one before and finished.
+/// Every [`Attempt`] ends one, unless the same command ended one within `repeats` before
+/// it and finished.
 fn find_sequences<E>(
     rule: &telltale_rules::process_chain::CompiledCorrelationRule,
     sequence: &Sequence<'_>,
     limit: usize,
+    repeats: Duration,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Vec<Vec<usize>>, E> {
     let window = Duration::seconds(rule.window_seconds as i64);
@@ -386,7 +447,7 @@ fn find_sequences<E>(
     let mut sequences = Vec::new();
     // Up to where attempts ended a sequence, and what those that finished ran.
     let mut reached = 0;
-    let mut finished = BTreeSet::new();
+    let mut finished = BTreeMap::<CommandDigest, Ran<()>>::new();
     let mut ended = 0;
     for start in 0..sequence.indexes.len() {
         if ended >= limit {
@@ -413,12 +474,12 @@ fn find_sequences<E>(
                 if let Some(attempt) = attempt {
                     charge(matched.len())?;
                     reached = position + 1;
-                    if !finished.contains(&attempt.command) {
+                    let ran = finished.entry(attempt.command).or_default();
+                    let time = sequence.times[*position];
+                    if ran.before(Some(attempt), time, repeats).is_none() {
                         let steps = matched.iter().copied();
                         sequences.push(steps.chain([sequence.indexes[*position]]).collect());
-                    }
-                    if attempt.finished {
-                        finished.insert(attempt.command);
+                        ran.add(Some(attempt), time, ());
                     }
                     continue;
                 }

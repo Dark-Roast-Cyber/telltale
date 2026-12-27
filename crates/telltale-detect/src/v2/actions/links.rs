@@ -1,14 +1,14 @@
 //! The chains a session's actions complete, followed one observation at a time
 //! in session order. It reads what rules matched and which files commands
 //! download and run, never the text these were found in.
-use super::downloads::{CallFiles, Downloads, Name};
+use super::downloads::{CallFiles, Downloads, ExecutedDownload, Name};
 use super::{
     ACTION_CHAIN_WINDOW_SECONDS, ActionView, BundledProfiles, Completed, DetailedEvaluationOptions,
     ModifierGroups, ModifierKind, linked_score, piped_execution,
 };
 use crate::v2::modifier_link::{SearchWork, Sequence, Steps, support};
 use crate::v2::session::{ProcessingError, RetentionBudget};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use telltale_rules::{RuleV1CompatibilityExport, RuleV1CompatibilityModifier};
 use time::OffsetDateTime;
@@ -22,8 +22,9 @@ pub(super) struct Place {
     pub(super) time: Option<OffsetDateTime>,
     /// Whether it has a session. One without cannot link.
     pub(super) scoped: bool,
-    /// Whether a chain it completes uses its first step up.
-    pub(super) uses_up: bool,
+    /// From which observation on a chain it completes has used its first step up:
+    /// itself, or where its call finished. `None` if it never does.
+    pub(super) used_from: Option<usize>,
 }
 
 /// What an observation's commands do with files, asked for only when a link can
@@ -91,6 +92,13 @@ pub(super) struct Linked<'a> {
 /// The starts of a declared link that no link used up so far.
 type Starts = BTreeSet<(usize, usize)>;
 
+/// A first step that a chain used up.
+enum Used {
+    /// Of the sequence at this place, and when it was.
+    Step(usize, usize, OffsetDateTime),
+    Download(ExecutedDownload),
+}
+
 /// The links of one session so far.
 pub(super) struct Links<'a, F> {
     export: &'a RuleV1CompatibilityExport,
@@ -115,6 +123,9 @@ pub(super) struct Links<'a, F> {
     downloads: Downloads<F>,
     search: SearchWork,
     starts: Vec<(Starts, Option<Starts>)>,
+    /// What calls that have not finished yet use up, by where they do. Until then it
+    /// is used up for other records of that call alone, which share the place.
+    waiting: BTreeMap<usize, Vec<Used>>,
 }
 
 impl<'a, F: Name> Links<'a, F> {
@@ -161,6 +172,7 @@ impl<'a, F: Name> Links<'a, F> {
             downloads: Downloads::counting(keeps_steps),
             search: SearchWork::default(),
             starts,
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -179,8 +191,55 @@ impl<'a, F: Name> Links<'a, F> {
         commands: &impl Commands<File = F>,
         budget: &mut RetentionBudget,
     ) -> Result<Linked<'a>, ProcessingError> {
+        while let Some(first) = self.waiting.first_entry() {
+            if *first.key() > place.index {
+                break;
+            }
+            for used in first.remove() {
+                self.take(&used, budget)?;
+            }
+        }
+        let own = place.used_from.and_then(|from| self.waiting.remove(&from));
+        for used in own.iter().flatten() {
+            self.take(used, budget)?;
+        }
+        let mut used = own.unwrap_or_default();
+        let own = used.len();
+        let linked = self.link(place, ids, categories, commands, &mut used, budget)?;
+        for used in &used[..own] {
+            match used {
+                Used::Step(at, step, time) => self.sequences[*at].1.put_back(*step, *time),
+                Used::Download(executed) => self.downloads.put_back(executed),
+            }
+        }
+        if let Some(from) = place.used_from.filter(|_| !used.is_empty()) {
+            self.waiting.insert(from, used);
+        }
+        Ok(linked)
+    }
+
+    fn take(&mut self, used: &Used, budget: &mut RetentionBudget) -> Result<(), ProcessingError> {
+        budget.charge(1)?;
+        match used {
+            Used::Step(at, step, _) => self.sequences[*at].1.take(*step),
+            Used::Download(executed) => self.downloads.take(executed),
+        }
+        Ok(())
+    }
+
+    fn link(
+        &mut self,
+        place: Place,
+        ids: &BTreeSet<String>,
+        categories: &BTreeSet<String>,
+        commands: &impl Commands<File = F>,
+        used: &mut Vec<Used>,
+        budget: &mut RetentionBudget,
+    ) -> Result<Linked<'a>, ProcessingError> {
         let Place { index, time, .. } = place;
         let time = time.filter(|_| place.scoped);
+        let now = place.used_from.is_some_and(|from| from <= index);
+        let later = place.used_from.is_some() && !now;
         let mut completed = Vec::new();
         let mut execution = None;
         let mut repeated = 0;
@@ -191,7 +250,7 @@ impl<'a, F: Name> Links<'a, F> {
                 || m.when_all_rule_ids.iter().any(|id| ids.contains(id))
         });
         if let Some(time) = time.filter(|_| sequence_candidate) {
-            for (modifier, sequence, once) in &mut self.sequences {
+            for (at, (modifier, sequence, once)) in self.sequences.iter_mut().enumerate() {
                 let search = &mut self.search;
                 let mut complete = |sequence: &mut Sequence<'_>, uses_up| {
                     sequence.complete((index, time), ids, categories, uses_up, search, budget)
@@ -200,7 +259,10 @@ impl<'a, F: Name> Links<'a, F> {
                     Some(once) => complete(once, true)?.is_some(),
                     None => true,
                 };
-                if let Some(support) = complete(sequence, place.uses_up)? {
+                if let Some(support) = complete(sequence, now)? {
+                    if later && let Some(time) = sequence.time(support[0]) {
+                        used.push(Used::Step(at, support[0], time));
+                    }
                     if !first {
                         repeated += modifier.score;
                     }
@@ -238,7 +300,7 @@ impl<'a, F: Name> Links<'a, F> {
                         if !first && pipe.is_none() {
                             repeated += self.artifact_score;
                         }
-                        if place.uses_up {
+                        if now {
                             self.downloads.take(executed);
                         }
                         support.push(executed.observation);
@@ -251,7 +313,13 @@ impl<'a, F: Name> Links<'a, F> {
                         support,
                     });
                     execution = executed
-                        .map(|executed| Execution::Stage(executed.stage))
+                        .map(|executed| {
+                            let stage = executed.stage;
+                            if later && executed.plain {
+                                used.push(Used::Download(executed));
+                            }
+                            Execution::Stage(stage)
+                        })
                         .or(pipe.map(Execution::Pipe))
                         .map(|execution| (modifier, execution));
                 }

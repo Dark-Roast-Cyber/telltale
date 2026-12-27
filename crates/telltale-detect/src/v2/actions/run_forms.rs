@@ -16,7 +16,7 @@ use super::{NO_FILE, program};
 use crate::v2::http::{assignment, client_name};
 use crate::v2::session::{ProcessingError, RetentionBudget};
 use crate::v2::shell_text;
-use telltale_rules::command_effect::local_wrapper;
+use telltale_rules::command_effect::{local_wrapper, reserved_word};
 
 /// The longest path a filled-in name can be; past it no system opens the file.
 const MAX_NAME: usize = 4096;
@@ -32,6 +32,11 @@ pub(super) struct Names<'a> {
     values: BTreeMap<String, String>,
     /// The variables the call assigns exactly once.
     once: BTreeSet<&'a str>,
+    /// The part of the command in which each variable the call assigns can have what
+    /// it is given.
+    set: BTreeMap<&'a str, Range<usize>>,
+    /// Where each stage stands.
+    spans: &'a [Range<usize>],
     /// How much [`MAX_FILLED`] leaves.
     room: usize,
     /// Marks the names that mean something in this call alone.
@@ -43,7 +48,7 @@ impl<'a> Names<'a> {
     pub(super) fn read(
         commands: &'a [Vec<String>],
         command: &str,
-        spans: &[Range<usize>],
+        spans: &'a [Range<usize>],
         call: usize,
         budget: &mut RetentionBudget,
     ) -> Result<Self, ProcessingError> {
@@ -53,11 +58,13 @@ impl<'a> Names<'a> {
             directories: Vec::with_capacity(commands.len()),
             values: BTreeMap::new(),
             once: BTreeSet::new(),
+            set: BTreeMap::new(),
+            spans,
             room: MAX_FILLED,
             call,
         };
-        names.assign(spans, budget)?;
-        names.follow(command, spans, budget)?;
+        names.assign(command, budget)?;
+        names.follow(command, budget)?;
         Ok(names)
     }
 
@@ -66,9 +73,12 @@ impl<'a> Names<'a> {
     /// they read one value, up to where each of them ends it.
     fn assign(
         &mut self,
-        spans: &[Range<usize>],
+        command: &str,
         budget: &mut RetentionBudget,
     ) -> Result<(), ProcessingError> {
+        let spans = self.spans;
+        let order_known = runs_in_order(command);
+        let passed_on = passes_text_on(command, self.commands);
         self.values.insert("HOME".to_owned(), "~".to_owned());
         let mut read = BTreeMap::new();
         let mut raw = BTreeMap::<&str, Option<&str>>::new();
@@ -83,12 +93,22 @@ impl<'a> Names<'a> {
             let script = script.or(eval).map(|before| before + 1);
             let words = tokens.iter().enumerate();
             let words = words.filter(|(at, token)| Some(*at) != script && assignment(token));
-            for (_, token) in words {
+            for (at, token) in words {
                 let Some((name, value)) = token.split_once('=') else {
                     continue;
                 };
                 self.once.insert(name);
                 let span = spans.get(stage);
+                let stands = span.cloned().unwrap_or(0..usize::MAX);
+                let from = if order_known { stands.start } else { 0 };
+                // One that is only a parameter of a program is at most set for what
+                // that program runs.
+                let until = match passed_on || sets_variables(&tokens[..at]) {
+                    true => usize::MAX,
+                    false => stands.end,
+                };
+                let set = self.set.entry(name).or_insert(from..until);
+                *set = set.start.min(from)..set.end.max(until);
                 if let Some((before, last, known)) = read.insert(name, (span, stage, value))
                     && (span != before
                         || last == stage
@@ -135,7 +155,6 @@ impl<'a> Names<'a> {
     fn follow(
         &mut self,
         command: &str,
-        spans: &[Range<usize>],
         budget: &mut RetentionBudget,
     ) -> Result<(), ProcessingError> {
         let (mut directory, mut until) = (None::<Rc<str>>, usize::MAX);
@@ -143,7 +162,7 @@ impl<'a> Names<'a> {
         // Where a `cd` to a Windows path stands. Its other reading takes the
         // backslashes for escapes.
         let mut windows = None;
-        for (tokens, span) in self.commands.iter().zip(spans) {
+        for (stage, (tokens, span)) in self.commands.iter().zip(self.spans).enumerate() {
             for byte in command.as_bytes().get(at..span.start).unwrap_or_default() {
                 depth += i64::from(*byte == b'(') - i64::from(*byte == b')');
                 if depth < 0 {
@@ -160,10 +179,11 @@ impl<'a> Names<'a> {
             }
             if let Some(operand) = changes_directory(tokens) {
                 windows = is_windows(operand).then_some(span);
+                let set = self.is_set(stage, operand);
                 let operand = self.fill(operand, budget)?;
                 let from = directory.filter(|_| !rooted(&operand));
                 let to = from.map_or_else(|| operand.clone(), |from| format!("{from}/{operand}"));
-                let known = plain(&operand) && !operand.starts_with('-') && rooted(&to);
+                let known = set && plain(&operand) && !operand.starts_with('-') && rooted(&to);
                 let known = known && self.takes(to.len(), budget)?;
                 directory = known.then(|| normal(&to).into());
                 // What closes from here on closes what the `cd` stands in.
@@ -212,6 +232,19 @@ impl<'a> Names<'a> {
         Ok(keys)
     }
 
+    /// Whether no variable in `text`, a word of the stage at `stage`, is one that the
+    /// call assigns only elsewhere: after that stage, or as text for another program.
+    fn is_set(&self, stage: usize, text: &str) -> bool {
+        let Some(stands) = self.spans.get(stage) else {
+            return true;
+        };
+        let mut variables = text.split('$').skip(1).map(variable);
+        variables.all(|name| {
+            let set = self.set.get(name);
+            set.is_none_or(|set| set.start < stands.end && stands.start < set.end)
+        })
+    }
+
     /// The file `name` of the stage at `stage`, each way it can be written.
     fn paths(
         &mut self,
@@ -219,6 +252,9 @@ impl<'a> Names<'a> {
         name: &str,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<String>, ProcessingError> {
+        if !self.is_set(stage, name) {
+            return Ok(Vec::new());
+        }
         let name = self.fill(name, budget)?;
         if matches!(name.as_str(), "" | "-" | NO_FILE) || name.contains(['`', '*', '%', '(', ')']) {
             return Ok(Vec::new());
@@ -358,6 +394,76 @@ impl<'a> Names<'a> {
             files: runs,
         })
     }
+}
+
+/// Whether the stages of a command run in the order they are written in, each once: it
+/// holds no word that can start a loop, a function or what runs later, and no text
+/// that a later command may run.
+fn runs_in_order(command: &str) -> bool {
+    let word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    let mut words = command.split(|character| !word(character));
+    let later = |word| {
+        matches!(
+            word,
+            "for"
+                | "foreach"
+                | "while"
+                | "until"
+                | "select"
+                | "repeat"
+                | "function"
+                | "trap"
+                | "alias"
+        )
+    };
+    let mut opened = command.split('(').skip(1);
+    let function = opened.any(|rest| rest.trim_start().starts_with(')'));
+    !words.any(later) && !function && !command.contains("<<")
+}
+
+/// Whether text of a command can reach the shell or another program: by a pipe, a
+/// file, a here-document or a substitution, or as a script that is read into the shell.
+fn passes_text_on(command: &str, commands: &[Vec<String>]) -> bool {
+    let reads = |tokens: &Vec<String>| {
+        let word = program(tokens).map(String::as_str);
+        matches!(word, Some("source" | "." | "eval"))
+    };
+    command.replace("||", "").contains(['|', '>', '`'])
+        || ["$(", "<(", "<<"]
+            .iter()
+            .any(|opens| command.contains(opens))
+        || commands.iter().any(reads)
+}
+
+/// Whether an assignment behind these words of a stage is one of the shell: it follows
+/// nothing, or a word after which a command starts, or is a parameter of a builtin that
+/// sets variables.
+fn sets_variables(before: &[String]) -> bool {
+    let mut words = before.iter().map(|word| word.trim_start_matches('\\'));
+    let command = words.find(|word| {
+        !(assignment(word)
+            || reserved_word(word)
+            || word.starts_with('-')
+            || matches!(
+                *word,
+                "{" | "time" | "command" | "builtin" | "noglob" | "nocorrect"
+            ))
+    });
+    command.is_none_or(|word| {
+        word.contains(['(', ')', '$'])
+            || matches!(
+                word,
+                "export"
+                    | "declare"
+                    | "typeset"
+                    | "local"
+                    | "readonly"
+                    | "set"
+                    | "setenv"
+                    | "eval"
+                    | "case"
+            )
+    })
 }
 
 /// The files one call runs, each with the stage that does.
@@ -669,7 +775,7 @@ fn variable(after: &str) -> &str {
 }
 
 /// Whether a word is a path as it stands: nothing in it is still to be expanded.
-fn plain(word: &str) -> bool {
+pub(super) fn plain(word: &str) -> bool {
     !word.is_empty() && !word.contains(['$', '`', '*', '?', '%', '(', ')', '{', '['])
 }
 

@@ -409,6 +409,61 @@ fn a_source_out_of_work_reports_what_it_scored() {
     }
 }
 
+/// Where the work ends after every call was read and before their process chains are
+/// decided, the calls these were found in are listed like any that was not read.
+#[test]
+fn calls_whose_chains_are_not_decided_are_quarantined() {
+    let rules = unlisted_text::rules(360);
+    let chains = 40;
+    let scan = |filler: usize| {
+        let many = |_| {
+            (0..20)
+                .map(|n| format!("cmd.exe /c whoami {n}; "))
+                .collect()
+        };
+        let commands = (0..chains).map(many);
+        let long = (0..filler.div_ceil(5_000)).map(|at| {
+            let length = (filler - at * 5_000).min(5_000);
+            format!("routine {}", "x".repeat(length))
+        });
+        let lines = commands.chain(long).enumerate();
+        let lines = lines.map(|(at, text)| call("s", at, "Bash", json!({"command":text})));
+        let lines = lines.map(|line| format!("{line}\n")).collect::<String>();
+        scan_with(
+            &rules,
+            &fixture(IDENTITIES[0], &lines).source,
+            true,
+            false,
+            None,
+        )
+        .unwrap()
+    };
+    let decided = |result: &SourceResult| {
+        let mut rules = result.events.iter().flat_map(|event| &event.rule_ids);
+        result.quarantined.is_empty() && rules.any(|rule| rule.starts_with("procchain."))
+    };
+    // About the least text that is too much. Its chains are what no work is left for.
+    let (mut enough, mut more) = (320_000, 330_000);
+    assert!(decided(&scan(enough)) && !decided(&scan(more)));
+    while enough + 80 < more {
+        let middle = enough + (more - enough) / 2;
+        match decided(&scan(middle)) {
+            true => enough = middle,
+            false => more = middle,
+        }
+    }
+    let result = scan(more);
+    assert!(
+        result
+            .visibility_limits
+            .contains(&VisibilityLimit::DetectorNotEvaluated)
+    );
+    let listed = result.quarantined.iter();
+    let listed = listed.map(|unit| (unit.code, unit.source_sequence, unit.session_id.as_deref()));
+    let expected = (0..chains as u64).map(|line| (EVALUATION_CAPACITY_EXCEEDED, line, Some("s")));
+    assert_eq!(listed.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+}
+
 /// Long text of tools that no table lists takes no more than half of the work of a
 /// source that is read once. Commands and patches after it are read, however long,
 /// and each call that lost its text is listed.

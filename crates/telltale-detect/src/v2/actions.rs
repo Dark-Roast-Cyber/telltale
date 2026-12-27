@@ -223,6 +223,7 @@ pub struct DetailedEvaluationOptions {
     /// completed a correlation, is reported again unless the same command finished
     /// without an error before it, also as an event of the session. A result is of the
     /// last call before it with its call ID, and finishes none where two wait for one.
+    /// It counts only for what comes after it.
     /// Off, a call counts as run.
     pub chains_need_results: bool,
 }
@@ -809,6 +810,7 @@ mod file_reads;
 mod handed_over;
 mod links;
 mod run_forms;
+mod search;
 mod selection;
 pub mod stream;
 
@@ -1669,10 +1671,7 @@ fn read_view(
                 if !launched.is_empty() {
                     let read = out.commands[from..].iter().cloned();
                     let mut read = read.collect::<BTreeSet<_>>();
-                    for &(inner_start, inner_end) in every_span
-                        .iter()
-                        .filter(|&&span| start <= span.0 && span.1 <= end && span != (start, end))
-                    {
+                    for (inner_start, inner_end) in search::inside(&every_span, (start, end)) {
                         budget.charge(2 * (inner_end - inner_start))?;
                         read.insert(tokenize(&command[inner_start..inner_end]));
                     }
@@ -3021,12 +3020,12 @@ fn runs_of_downloads<C: Commands>(
     }
     Ok(runs)
 }
-/// Whether each observation of a session is of a call that finished without an error;
-/// see [`super::modifier_link::finished`].
+/// Where the call each observation of a session is of finished without an error; see
+/// [`super::modifier_link::finished`].
 pub(super) fn finished_calls(
     observations: &[&CanonicalObservationV2],
     budget: &mut RetentionBudget,
-) -> Result<Vec<bool>, ProcessingError> {
+) -> Result<Vec<Option<usize>>, ProcessingError> {
     let told = observations.iter().map(|observation| Told::of(observation));
     for told in told.clone().flatten() {
         budget.charge(told.id.len())?;
@@ -3370,8 +3369,8 @@ pub(crate) struct RetainedActions {
 pub(crate) struct Calls {
     /// The tool-call position of each observation, for the declared links.
     positions: Vec<usize>,
-    /// Which observations are of a call that finished, where chains need that.
-    finished: Option<Vec<bool>>,
+    /// Where the call of each observation finished, where chains need that.
+    finished: Option<Vec<Option<usize>>>,
 }
 
 /// The observations of a session to read again, and what is known of every one
@@ -3616,8 +3615,9 @@ impl<'a> ActionEvaluator<'a> {
                 }
             };
             let matched = self.matched(observation, view, budget, tokens)?;
-            // Whether a chain this call completes uses its first step up.
-            let uses_up = calls.finished.as_ref().is_none_or(|calls| calls[index]);
+            // From where on a chain this call completes has used its first step up.
+            let finished = calls.finished.as_ref();
+            let used_from = finished.map_or(Some(index), |calls| calls[index]);
             if let Some(time) = observation.occurred_at() {
                 budget.charge(time.as_str().len())?;
             }
@@ -3628,7 +3628,7 @@ impl<'a> ActionEvaluator<'a> {
                     .occurred_at()
                     .and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok()),
                 scoped: observation.session_id().is_some(),
-                uses_up,
+                used_from,
             };
             let Linked {
                 completed,

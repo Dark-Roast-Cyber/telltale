@@ -10,7 +10,8 @@ use std::ops::Range;
 
 use regex::Regex;
 
-use super::run_forms::{redirections, runs_code};
+use super::handed_over::LISTED;
+use super::run_forms::{plain, redirections, runs_code};
 use super::{joined_script, program, program_words, tokenize};
 use crate::v2::http::client_name;
 use crate::v2::shell_text::SHELLS;
@@ -142,6 +143,9 @@ pub(super) fn opened_operands(tokens: &[String]) -> Vec<String> {
         if !(long || READERS.contains(&&*name)) || !prints(&name, &words) {
             return Vec::new();
         }
+        if matches!(&*name, "tar" | "bsdtar" | "gtar") {
+            leave_out_archive(&mut words);
+        }
         return without_outputs(&name, words);
     }
     // The last parameter is where it writes, unless an option says it.
@@ -269,6 +273,48 @@ pub(super) fn prints(name: &str, words: &[&String]) -> bool {
         }
         _ => true,
     }
+}
+
+/// Takes the archive that a `tar` writes out of its parameters, where it is certain
+/// which one that is: the value of `--file`, or of an `f` behind letters that take none.
+fn leave_out_archive(words: &mut Vec<&String>) {
+    let flags = |letters: &str| {
+        letters
+            .chars()
+            .all(|c| "cruzjJZavpPhkmoSlnwUiB".contains(c))
+    };
+    // Whether an option takes no value, so that what follows it is one as well.
+    let takes_none = |word: &str| match word.strip_prefix("--") {
+        Some(option) => matches!(
+            option,
+            "create" | "append" | "update" | "verbose" | "gzip" | "bzip2" | "xz" | "zstd"
+        ),
+        None => word.strip_prefix('-').is_none_or(flags),
+    };
+    let mut at = 0;
+    while let Some(word) = words.get(at).filter(|word| **word != "--") {
+        let before = at == 0 || takes_none(words[at - 1]);
+        // The first word can be one of options without a dash.
+        let letters = match word.strip_prefix('-') {
+            None if at == 0 => Some(word.as_str()),
+            letters => letters,
+        };
+        let named = word.as_str() == "--file"
+            || letters
+                .and_then(|letters| letters.strip_suffix('f'))
+                .is_some_and(flags);
+        if before && word.starts_with("--file=") {
+            words.remove(at);
+        } else if before && named && words.get(at + 1).is_some_and(|file| is_one(file)) {
+            words.remove(at + 1);
+        }
+        at += 1;
+    }
+}
+
+/// Whether a word is one file: it is not expanded, nor does it stand for a list.
+fn is_one(word: &str) -> bool {
+    plain(word) && word != LISTED
 }
 
 /// The short options of a program whose value is no file that it opens.

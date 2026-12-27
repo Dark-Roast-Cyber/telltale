@@ -140,7 +140,8 @@
   `sudo bash -c "$(curl …)"`, links too. Such sessions go from 35 to 70. Hooks in
   enforce mode now ask about these commands, or deny them where the harness cannot
   ask, as they did for `curl … | bash`. Links found before are still found, except to
-  `/dev/null`.
+  `/dev/null`. A variable names the file only where the call can have set it before the
+  run, so `echo F=/tmp/i.sh; bash "$F"` does not link.
   **The native action profile is 21**, so every `semantic_identity` changes once
   (replay identities do not); rebaseline as after a rule change. See
   [When a saved download has run](docs/detection-model.md#when-a-saved-download-has-run).
@@ -149,7 +150,8 @@
   `Get-Content` or `python3 -c`. Before, most of them gave only a session event, so
   hooks and hosts that read actions missed them. Commands that only handle the file
   (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a program its key are still no
-  read, nor is copying or moving an env file on the same machine. A file also
+  read, nor is naming it as the archive that `tar -cf` writes, or copying or moving an
+  env file on the same machine. A file also
   counts when one command of the call names it to another in a list
   (`ls KEY | xargs base64`, `tar -T`), or in text that a shell or `git` runs
   (`echo '…' | sh`).
@@ -201,6 +203,9 @@
   try now gets the same verdict, and so does another command of the same two programs
   after the user approved one. A command that ran without an error is not asked about
   again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
+  For an embedding host that sets `chains_need_results`, a result counts only for the
+  calls after it, so of two calls that run at the same time both are reported, and a
+  command that completed a correlation can complete another one after an hour.
 - Fixed, hooks: where a later call used the call ID of a denied one again, as a model can
   in Codex CLI, its result was recorded for the denied call, as if that had run after
   all. A result now goes to a call that was not denied, if there is one, also when it

@@ -97,7 +97,8 @@ stand before it. Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl
 Names that are equal as written link, whatever directory each call works in: the
 records do not say where a session stands. So `curl -O https://…/setup.py` and
 `python3 setup.py` in another project link as well. Another spelling of the same path
-links too, by a `cd` or a variable of the call for example.
+links too, by a `cd` or a variable of the call for example. A variable that the call sets
+only after the run, or only names as text (`echo F=/tmp/i.sh`), names no file.
 
 Other ways to run a saved file may not link. In
 [Telltale Hooks](hooks/README.md#a-stopped-call-and-the-next-try) a run that was
@@ -114,7 +115,7 @@ read, for example:
 
 - looking at the file from outside (`ls`, `stat`, `test -f`, `chmod`, `sha256sum`, `diff`);
 - writing, making, unpacking, removing or editing it (`> FILE`, `rm`, `ssh-keygen -t`,
-  `tar x`, `sed -i`), or being the target of a copy;
+  `tar x`, `sed -i`), or being the target of a copy or the archive that `tar -cf` writes;
 - naming it: `echo`, `git add`, `--exclude FILE`, a search pattern. `grep` and `rg` with
   `id_rsa` or `id_ed25519` anywhere in the command still count;
 - handing a program the key or settings it works with (`ssh-add`, `scp -i`, `--key`,

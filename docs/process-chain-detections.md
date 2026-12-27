@@ -242,7 +242,9 @@ The retained occurrence projects a `repeat_count` evidence entry.
 A host that evaluates calls before they run, as hooks do, sets
 `DetailedEvaluationOptions::chains_need_results`. An occurrence is then a repeat only
 of the same command, and only once a call with it finished without an error. The same
-goes for the call that completes a correlation. Scans do not set the option.
+goes for the call that completes a correlation, within the same window. An occurrence that comes before that
+result is no repeat, also when the session is evaluated later. Scans do not set the
+option.
 
 Scanner state separately suppresses replay of an already emitted occurrence.
 For canonical correlations, this identity includes the supporting observation

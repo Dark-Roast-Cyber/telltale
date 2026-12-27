@@ -19,6 +19,8 @@ use crate::v2::shell_text::{self, SHELLS};
 
 /// How deep a command in the text of another is read.
 const MAX_DEPTH: usize = 4;
+/// What stands for the files of a list among the parameters of a command.
+pub(super) const LISTED: &str = "listed";
 /// How much text is read this way, in lengths of the command it stands in.
 const MAX_TEXT: usize = 4;
 
@@ -141,7 +143,6 @@ fn run(view: &ActionView) -> impl Iterator<Item = (usize, &Vec<String>)> {
 fn opened_list(tokens: &[String]) -> Option<&str> {
     let source = list_source(tokens)?;
     if by_xargs(tokens) {
-        const LISTED: &str = "listed";
         let mut words = tokens.to_vec();
         match words.iter_mut().rfind(|word| word.as_str() == "{}") {
             Some(place) => LISTED.clone_into(place),
