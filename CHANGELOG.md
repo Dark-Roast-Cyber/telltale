@@ -50,7 +50,9 @@
   `id`, `session_id` or `seq` is still evaluated, on its own if it states no
   session, and so are one without a valid time and a tool call in a part whose
   message is gone. One with invalid `data` is left out. Two messages with ids that
-  differ only in how they encode an accent no longer fail the store. An unusable or
+  differ only in how they encode an accent no longer fail the store. A message whose
+  `id` is over 4,096 bytes, which every observation of it would repeat, is evaluated
+  under a substitute ID and listed as `unusable_record_id`. An unusable or
   very large agent or model costs that value alone. `scan --once
   --fail-on-source-errors` still exits with status 3 for such a store, with the
   new warning `damaged_records_observed`. The scan still fails when the newest

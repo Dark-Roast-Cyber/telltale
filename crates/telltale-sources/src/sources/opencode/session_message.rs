@@ -1561,10 +1561,15 @@ fn select_messages(
 const ID_SUBSTITUTE: &str = "unusable-record-";
 
 /// The id a row states, if it can be used. One that is reported in another form than it
-/// is stored in can be that of another message, whether or not a read sees that one.
+/// is stored in can be that of another message, whether or not a read sees that one. Every
+/// observation of a message holds its id, so one longer than any is replaced too.
 fn usable_id(row: &Value) -> Option<&str> {
     let id = row["id"].as_str();
-    id.filter(|id| is_reported_as_stored(id) && !id.starts_with(ID_SUBSTITUTE))
+    id.filter(|id| {
+        id.len() <= LOCAL_MAX_STRING_BYTES
+            && is_reported_as_stored(id)
+            && !id.starts_with(ID_SUBSTITUTE)
+    })
 }
 
 /// Decodes a message row, whose assistant content is `parts` and then its

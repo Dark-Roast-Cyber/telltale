@@ -111,6 +111,10 @@ fn a_row_is_evaluated_without_the_column_that_names_or_places_it() {
         ("id = x'00'", "unusable_record_id"),
         ("id = 'unusable-record-0'", "unusable_record_id"),
         (over_id.as_str(), "unusable_record_id"),
+        (
+            "id = replace(hex(zeroblob(2049)), '0', 'x')",
+            "unusable_record_id",
+        ),
         ("session_id = null", "unusable_session_id"),
         ("session_id = ''", "unusable_session_id"),
         (
@@ -189,14 +193,14 @@ fn only_messages_that_state_one_session_are_joined() {
     }
 }
 
-/// An id that observations can carry is the message's own, however odd: it was
-/// read before, and its identity must not change.
+/// An id of up to 4,096 bytes that observations can carry is the message's own, however
+/// odd: it was read before, and its identity must not change.
 #[test]
 fn a_usable_id_is_kept_whatever_its_length() {
     for id in [
         "' '",
         "'a' || char(9)",
-        "replace(hex(zeroblob(500000)), '0', 'x')",
+        "replace(hex(zeroblob(2048)), '0', 'x')",
     ] {
         let store = store();
         damage(&store, &format!("id = {id}"));

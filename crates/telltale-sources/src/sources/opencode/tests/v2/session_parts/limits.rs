@@ -675,3 +675,80 @@ fn a_part_with_an_ordinal_that_is_never_read_does_not_place_its_message() {
         assert_eq!(messages(&read()).contains(&"msg_step".to_owned()), found);
     }
 }
+
+/// Every observation of a message holds its id, so one longer than any is replaced. All
+/// else is as with an ordinary id: its parts are the message's own and no orphans, and
+/// each read, a later one and one after a late part included, holds the same, which has
+/// the same identities.
+#[test]
+fn a_message_with_a_very_long_id_keeps_its_parts_and_its_place() {
+    let read = |id: &str| {
+        let store = store();
+        store.message("msg_0", 1, T0, user("first", T0));
+        store.message(id, 2, T0 + MINUTE, assistant(json!([]), T0));
+        for ordinal in 0..200 {
+            let text = json!({"type": "text", "text": format!("text {ordinal}")});
+            store.part(id, ordinal, T0 + MINUTE, text);
+        }
+        store.part(id, 200, T0 + MINUTE, call("call"));
+        store.message("msg_z", 3, T0 + 2 * MINUTE, user("last", T0));
+        // By what stands for the id, which is the same everywhere.
+        let shown = |batches: &[AcquisitionBatch]| {
+            let mut own = BTreeSet::new();
+            let batches = batches.iter().map(|batch| {
+                let rows = batch.observations.iter().map(|item| {
+                    let native = item.source().native_id().unwrap();
+                    let known = ["msg_0", "msg_z"].contains(&native);
+                    if !known {
+                        own.insert(native.to_owned());
+                    }
+                    let name = if known { native } else { "own" };
+                    let child = item.identity_basis().child_ordinal();
+                    (name.to_owned(), child, item.stage(), item.sequence())
+                });
+                let rows = rows.collect::<Vec<_>>();
+                let codes = quarantine_codes(batch).into_iter();
+                let codes = codes.filter(|code| *code != "unusable_record_id");
+                let place = format!("{:?}", batch.progress);
+                (rows, codes.collect::<Vec<_>>(), place)
+            });
+            let batches = batches.collect::<Vec<_>>();
+            assert!(own.len() <= 1, "{} ids", own.len());
+            (batches, own.pop_first())
+        };
+        let drain = |stream, from, limit| {
+            let host = Host {
+                message_limit: limit,
+                ..Host::at(stream, from)
+            };
+            shown(&{ host }.drain(&store))
+        };
+        let mut reads = vec![shown(&[store.read(store.resume(&[])).unwrap()])];
+        for (from, limit) in [(T0, None), (T0, Some(1)), (T0 + 2 * MINUTE, None)] {
+            reads.push(drain("session_part", from, limit));
+        }
+        // A part that is stored late, and a store that is packed.
+        store.part(id, 201, T0 + HOUR, call("late"));
+        reads.push(drain("session_part", T0 + 2 * MINUTE, None));
+        store
+            .connection
+            .execute_batch("delete from session_message where id = 'msg_0'; vacuum")
+            .unwrap();
+        reads.push(drain("session_part", T0, None));
+        let (reads, own): (Vec<_>, Vec<_>) = reads.into_iter().unzip();
+        let own = own.into_iter().flatten().collect::<BTreeSet<_>>();
+        assert_eq!(own.len(), 1);
+        (reads, own.into_iter().next().unwrap())
+    };
+    let (ordinary, own) = read("msg_own");
+    assert_eq!(own, "msg_own");
+    let calls = |rows: &[(String, u32, ObservationStage, Option<u64>)]| {
+        rows.iter().filter(|row| row.0 == "own").count()
+    };
+    assert!(calls(&ordinary[0][0].0) > 200);
+    for length in [4_097, 1 << 20] {
+        let (reads, own) = read(&"x".repeat(length));
+        assert!(own.starts_with("unusable-record-") && own.len() < 100);
+        assert_eq!(reads, ordinary, "{length}");
+    }
+}
