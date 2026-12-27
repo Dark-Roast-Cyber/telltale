@@ -412,7 +412,8 @@ release-fixture-smoke:
 	 smoke_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/telltale-fixture-smoke.XXXXXX")"; \
 	 trap 'rm -rf "$$smoke_dir"' 0 INT TERM; \
 		 cargo run $(CARGO_LOCKED) --bin telltale -- scan --once --dry-run --no-local-config --emit-activity --emit-session-risk-summary --root tests/fixtures/session_stores --state-path "$$smoke_dir/state.json" --log-path "$$smoke_dir/events.jsonl"; \
-		 cargo run $(CARGO_LOCKED) --bin telltale -- rules validate --no-local-config
+		 cargo run $(CARGO_LOCKED) --bin telltale -- rules validate --no-local-config; \
+		 scripts/smoke-detection tests/fixtures/session_stores cargo run $(CARGO_LOCKED) --bin telltale --
 
 ## Verify active release surfaces use only canonical Telltale identities
 release-canonical-identity-check:
