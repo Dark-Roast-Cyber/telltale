@@ -311,7 +311,7 @@ impl SourceProcessingAccounting {
     }
 
     /// Adds a part that read large sources: none of them is in a retired format.
-    fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
+    pub(super) fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
         // Names every field, so that a new one cannot be left out of the summary.
         let Self {
             selected_source_count,
@@ -392,11 +392,33 @@ impl SourceProcessingAccounting {
         self.incomplete_window_source_count += incomplete_window_source_count;
         self.evaluated_window_count += evaluated_window_count;
         self.bounded_value_unit_count += bounded_value_unit_count;
-        self.bounded_value_units.extend(bounded_value_units);
+        list_units(
+            &mut self.bounded_value_units,
+            bounded_value_units,
+            MAX_REPORTED_QUARANTINED_UNITS,
+        );
         self.evidence_match_omitted_count += evidence_match_omitted_count;
         self.process_event_omitted_count += process_event_omitted_count;
         Ok(())
     }
+}
+
+/// Adds the entries of a later part to a list of up to `max_units` units. Those of one
+/// unit are listed all or not at all.
+fn list_units(
+    listed: &mut Vec<serde_json::Value>,
+    entries: Vec<serde_json::Value>,
+    max_units: usize,
+) {
+    let unit = |entry: &serde_json::Value| {
+        ["source", "session_id", "native_id", "source_sequence"]
+            .map(|field| entry[field].to_string())
+    };
+    let mut units = listed.iter().map(unit).collect::<BTreeSet<_>>();
+    listed.extend(entries.into_iter().filter(|entry| {
+        let unit = unit(entry);
+        units.contains(&unit) || (units.len() < max_units && units.insert(unit))
+    }));
 }
 
 fn added(total: u64, count: u64) -> Result<u64, RiskAccountingError> {

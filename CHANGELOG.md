@@ -91,6 +91,8 @@
   session over 128 MiB made the scan write a health event.
 - Fixed, `telltale status`: a known error in a session over 128 MiB is counted when the scan
   wrote its health event before it read that session. A corrected health event follows.
+- Fixed, scan summary: `source_processing.bounded_value_units` lists up to 1,000 units of the
+  whole scan. Each session over 128 MiB could add another 1,000.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).
