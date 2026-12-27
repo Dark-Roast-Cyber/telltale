@@ -252,7 +252,8 @@
 - Fixed, hooks: where two agents of a session, or two turns, used the same call ID, the
   result of one call could be recorded for the other, and a chain could count the wrong
   one as finished. A result, and the end of a batch, now goes only to a call of its own
-  agent and, where the harness names it, its own turn. A result of none of these is
+  agent and, where the harness names it, its own turn. In Claude Code, a result that
+  comes after the next prompt still goes to its call. A result of none of these is
   recorded without a decision (`no_decision`).
 - Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
   different calls could be recorded with the same `coordinate` and finding IDs, and

@@ -463,6 +463,7 @@ pub const ADAPTER: Adapter = Adapter {
     event_keys: &[EVENT_KEY],
     can_ask: CAN_ASK,
     can_grant: CAN_GRANT,
+    is_unique_call_id: |_| false,
     parse: parse_payload,
     render,
     looks_like_pre_tool_use,

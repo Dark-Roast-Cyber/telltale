@@ -451,6 +451,24 @@ impl SessionState {
         self.take_entry(&journal_id).map(|d| (journal_id, d))
     }
 
+    /// The pending call of this agent under `call_id`, in the ledger's form, whatever
+    /// its turn, if there is only one.
+    pub(super) fn take_only_key(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+    ) -> Option<(String, PendingDecision)> {
+        let mut calls = self
+            .pending_in_scope(agent_id, None)
+            .filter(|(key, decision)| decision.call_id(key) == call_id);
+        let journal_id = calls.next()?.0.clone();
+        if calls.next().is_some() {
+            return None;
+        }
+        drop(calls);
+        self.take_entry(&journal_id).map(|d| (journal_id, d))
+    }
+
     /// The pending calls of an agent and, where the report names one, a turn, from the
     /// oldest. Both IDs are raw. No agent ID means the main agent.
     pub(super) fn pending_in_scope(
