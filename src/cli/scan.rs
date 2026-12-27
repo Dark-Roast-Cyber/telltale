@@ -3111,7 +3111,8 @@ fn diagnostic_warnings(
             "source_discovery",
         ));
     }
-    if source_processing.parse_error_source_count > 0 {
+    // One that failed after a part of it was evaluated is no parse error source.
+    if source_processing.parse_error_source_count > 0 || !source_processing.failures.is_empty() {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
             "observed_failure",

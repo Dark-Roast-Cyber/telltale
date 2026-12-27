@@ -2267,3 +2267,36 @@ mod opencode_damaged_rows;
 
 #[path = "repeat_alerts.rs"]
 mod repeat_alerts;
+
+/// A scan that could not read on after its first window has a source failure, also
+/// though it keeps what that window gave.
+#[test]
+fn a_failure_after_the_first_window_fails_a_strict_scan() {
+    let h = Harness::new();
+    let mut writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let system = || serde_json::json!({"type": "system"});
+    message(&writer, "prior", "ses", 0, T0, system());
+    h.successful();
+    let tx = writer.transaction().unwrap();
+    for seq in 1..=25_001 {
+        message(&tx, &seq.to_string(), "ses", seq, T0 + seq, system());
+    }
+    let unknown = "UPDATE session_message SET type = 'synthetic-unknown' WHERE id = '25001'";
+    tx.execute(unknown, []).unwrap();
+    tx.commit().unwrap();
+    let output = h.scan_with(&["--fail-on-source-errors"]);
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let processing = &summary["source_processing"];
+    assert_eq!(
+        processing["failures"].as_array().unwrap().len(),
+        1,
+        "{summary}"
+    );
+    assert_eq!(processing["evaluated_window_count"], 1, "{summary}");
+    let warnings = summary["diagnostic_warnings"].as_array().unwrap();
+    let failure = |warning: &&Value| warning["code"] == "source_parse_error_observed";
+    assert_eq!(warnings.iter().filter(failure).count(), 1, "{summary}");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+}

@@ -449,7 +449,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   error reason when available; acquisition failures have a null processing code,
   while later-stage failures without acquisition details have null acquisition
   and bound fields. Event 3.0 scanner error codes are unchanged. Existing parse counters retain their meaning:
-  `parse_error_source_count` includes any source-processing rejection.
+  `parse_error_source_count` includes any source-processing rejection. An OpenCode
+  store that failed after its first window is not among them, because what was read
+  until then is kept: it is only in `failures`, and `source_parse_error_observed`
+  reports it too.
   With [`scan.max_source_bytes`](install.md#source-admission) set,
   `admission` reports `{max_source_bytes, deferred_source_count,
   deferred_reason, deferred_bytes, largest_deferred_bytes}`: sources skipped
