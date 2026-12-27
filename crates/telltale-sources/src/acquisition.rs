@@ -1232,7 +1232,8 @@ pub enum AcquisitionError {
     CapabilityNotCompiled,
     /// A resumed OpenCode read found the store older than the resume high-water
     /// (restored or replaced, or newest messages deleted, including by session
-    /// deletion). Recover with a read that carries no resume position.
+    /// deletion). Recover the store, or accept the history gap that a read
+    /// without a resume position can leave.
     ResumeRegressed,
     /// The store does not hold a complete supported native schema (for
     /// OpenCode, both v2 tables with their required columns). No other schema

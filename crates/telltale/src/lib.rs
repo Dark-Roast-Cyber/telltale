@@ -1191,15 +1191,23 @@ impl Pipeline {
     /// repeated actions (dedup with replay identity or coordinates). A resumed
     /// unfinished v2 window instead continues after its raw cut, even below the
     /// checkpoint; older cut tokens without that coordinate replay the overlap.
-    /// Regression detection always uses the checkpoint. A resumed
-    /// read that exceeds its part limit fails with
-    /// `AcquisitionError::BoundedSourceRead(LimitExceeded)`: drop the token and
-    /// scan again from bootstrap, treating the gap as unevaluated history. A
-    /// read over the store's admission bounds fails the same way, and so does
-    /// a bootstrap read that selects the same rows.
-    /// A store with no part at or after the token's high-water (restored,
-    /// replaced, or newest parts deleted) fails with
-    /// `AcquisitionError::ResumeRegressed` and the same bootstrap recovery.
+    /// Regression detection always uses the checkpoint. While
+    /// [`SourceScan::backlog_unfinished`] is true, scan again at once with the
+    /// returned token: newer messages are not evaluated yet.
+    ///
+    /// A resumed read fails with
+    /// `AcquisitionError::BoundedSourceRead(LimitExceeded)` when messages that
+    /// share one timestamp do not fit a window of a store without a
+    /// `session_part` table, or when it is over the store's admission bounds. It
+    /// fails with `AcquisitionError::ResumeRegressed` when the store has nothing
+    /// at or after the token's checkpoint (restored, replaced, or newest rows
+    /// deleted). Neither returns a new token: keep the one you have. A scan
+    /// without a token is not a retry. It starts over with a bounded selection
+    /// that can leave history unevaluated, and can fail in the same way, so do
+    /// it only as an explicit decision to accept that gap. After
+    /// `ResumeRegressed`, recovering the store comes first. The table in
+    /// `docs/embedding.md` ("Resuming OpenCode scans") has each case.
+    ///
     /// A token for another source or a non-resumable source returns
     /// [`PipelineError::InvalidResumeToken`] before any source I/O.
     pub fn scan_source_detailed_resuming(
