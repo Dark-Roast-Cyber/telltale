@@ -747,6 +747,43 @@ pub(super) fn printed_files(tokens: &[String]) -> Vec<&str> {
         .collect()
 }
 
+/// The files a stage reads instead of what a pipe brings it, if that is certain: those
+/// that `cat` is given, or the one that is its standard input. A name that can stand for
+/// the pipe, or that is still to be expanded, is not certain.
+pub(super) fn reads_only_files(tokens: &[String]) -> Option<Vec<&str>> {
+    let word = program(tokens)?;
+    let at = tokens.iter().position(|token| std::ptr::eq(token, word))?;
+    // A group or a loop can hold another command that reads the pipe, and so can what
+    // starts the program (`xargs`).
+    let starts = |word: &String| matches!(word.as_str(), "sudo" | "env" | "command" | "time");
+    if !tokens[..at].iter().all(starts) || tokens.iter().any(|word| word.contains(['(', ')'])) {
+        return None;
+    }
+    let descriptor = |part: &str| {
+        let names = ["dev", "proc", "fd", "stdin"];
+        names.iter().any(|name| part.eq_ignore_ascii_case(name))
+            || (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let certain = |name: &str| {
+        plain(name)
+            && !name.starts_with('-')
+            && !name.contains(['\\', '<', '>', '&'])
+            && !name.split('/').any(descriptor)
+    };
+    let (words, inputs) = redirections(&tokens[at + 1..]);
+    if tokens.iter().any(|word| word.contains("<&")) {
+        return None;
+    }
+    if let Some(last) = inputs.last() {
+        return last.filter(|file| certain(file)).map(|file| vec![file]);
+    }
+    let option = |word: &str| word.starts_with('-') && word != "-";
+    let files = words.iter().map(|word| word.as_str());
+    let files = files.filter(|word| !option(word)).collect::<Vec<_>>();
+    let reads = client_name(word) == "cat" && !files.is_empty();
+    (reads && files.iter().all(|file| certain(file))).then_some(files)
+}
+
 /// The operand of a stage that changes the directory; empty for none.
 fn changes_directory(tokens: &[String]) -> Option<&str> {
     let word = program(tokens)?;

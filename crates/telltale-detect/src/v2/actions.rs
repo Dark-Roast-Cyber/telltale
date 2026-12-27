@@ -4656,7 +4656,7 @@ fn runs_input(tokens: &[String]) -> bool {
 
 /// The stages `feeds` accepts whose output a pipe carries to a program that `takes`
 /// it, each with that program's stage; or the `first` alone. A program further on in
-/// the pipeline takes it too.
+/// the pipeline takes it too, unless one between them reads only files.
 fn piped_code(
     view: &ActionView,
     first: bool,
@@ -4668,6 +4668,7 @@ fn piped_code(
     budget.charge(command.len())?;
     let spans = &view.stage_spans;
     let mut found = Vec::new();
+    let mut named = BTreeMap::new();
     // A stage ends after the commands it holds, so a pipe follows what ends last.
     let mut by_end = spans.iter().enumerate().collect::<Vec<_>>();
     by_end.sort_by_key(|(_, span)| span.end);
@@ -4701,7 +4702,7 @@ fn piped_code(
                     break;
                 }
             }
-            let Some(from) = from else {
+            let Some(mut from) = from else {
                 continue;
             };
             // What a pipeline carries reaches each command in turn, up to the
@@ -4726,7 +4727,26 @@ fn piped_code(
                         return Ok(found);
                     }
                 }
-                if !first && feeds(to, budget)? {
+                let feeds = !first && feeds(to, budget)?;
+                let alone = command[after + 1..right.start].trim().is_empty();
+                if let Some(files) = run_forms::reads_only_files(&tokens).filter(|_| alone) {
+                    if named.is_empty() {
+                        budget.charge(command.len())?;
+                        named = first_named(command);
+                    }
+                    // A file that is named before may hold what came so far.
+                    let known = files.iter().all(|file| {
+                        let name = file.rsplit('/').next().unwrap_or_default();
+                        named.get(name).is_none_or(|at| *at >= right.start)
+                    });
+                    if known && !feeds {
+                        break;
+                    }
+                    if known {
+                        (from, waiting) = (to, Vec::new());
+                    }
+                }
+                if feeds {
                     waiting.push(to);
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {
@@ -4742,6 +4762,17 @@ fn piped_code(
         }
     }
     Ok(found)
+}
+
+/// Where each part of a path, or other word like one, first stands in a command.
+fn first_named(command: &str) -> BTreeMap<&str, usize> {
+    let ends = |character: char| !(character.is_alphanumeric() || "._-+@".contains(character));
+    let (mut named, mut at) = (BTreeMap::new(), 0);
+    for part in command.split_inclusive(ends) {
+        named.entry(part.trim_end_matches(ends)).or_insert(at);
+        at += part.len();
+    }
+    named
 }
 
 /// The byte range of a command that runs, as code, what a download inside one

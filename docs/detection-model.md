@@ -91,7 +91,9 @@ that runs it, for a limited time. A file runs when it is
 
 A download that is piped or substituted into an interpreter without being saved is
 read the same way. `sudo`, `env`, `timeout`, `nohup` and other local wrappers may
-stand before it. Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl -c`,
+stand before it. What stands between them in a pipeline passes the download on, except
+a command that certainly reads only files (`curl … | cat local.sh | bash`). Reading a
+file (`cat`, `less`) or checking it (`bash -n`, `perl -c`,
 `shellcheck`) does not run it.
 
 Names that are equal as written link, whatever directory each call works in: the
