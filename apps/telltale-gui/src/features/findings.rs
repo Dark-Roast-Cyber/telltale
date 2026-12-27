@@ -244,9 +244,12 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .selected
         .as_deref()
         .and_then(|id| app.events.finding(id));
-    let list = col().child(filters(app, k, layer)).child(list(app, k));
-    let detail =
-        selected.map(|finding| detail::pane(app, k, finding, ui::is_wide("findings-body")));
+    let wide = ui::is_wide("findings-body");
+    let narrow = !wide || selected.is_some();
+    let list = col()
+        .child(filters(app, k, layer, narrow))
+        .child(list(app, k));
+    let detail = selected.map(|finding| detail::pane(app, k, finding, wide));
     ui::split(k, "findings-body", list, detail, |app| select(app, None))
 }
 
@@ -262,7 +265,8 @@ fn scan_button(app: &App, k: &Kit) -> El {
     .key("scan-now")
 }
 
-fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+/// The search and the filters: in one line, or in a `narrow` list in two.
+fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
     let page = app.page::<Page>();
     let filter = &page.filter;
     let search = TextInput::new(&page.search)
@@ -332,6 +336,11 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .build(k, layer);
 
+    let search = if narrow {
+        search
+    } else {
+        rune::el().grow(1.0).min_w(200.0).child(search)
+    };
     let mut filters = row()
         .key("findings-filters")
         .w_full()
@@ -340,7 +349,7 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .py(8.0)
         .gap(4.0)
         .center_y()
-        .child(rune::el().grow(1.0).min_w(200.0).child(search))
+        .child(search)
         .child(severity)
         .child(client)
         .child(window);

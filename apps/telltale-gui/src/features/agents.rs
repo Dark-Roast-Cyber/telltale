@@ -281,8 +281,7 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
         content.child(
             text("No agents found on this computer.")
                 .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .px(4.0),
+                .color(k.c.text_muted),
         )
     } else {
         let scanned = app.events.health.is_some();

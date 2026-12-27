@@ -533,13 +533,15 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     let mut switch = Switch::new(app.monitor.is_on() || app.restarting)
         .key("monitor-switch")
         .label("Live monitoring")
-        .hide_label();
+        .hide_label()
+        .track_on_color(k.c.icon_accent);
     if app.cli.is_some() && app.monitor.state != MonitorState::Stopping {
         switch = switch.on_toggle(App::toggle_monitor);
     }
     let caption = col()
         .grow(1.0)
         .min_w(0.0)
+        .gap(2.0)
         .child(
             text("Live monitoring")
                 .font(k.ty.ui_medium)

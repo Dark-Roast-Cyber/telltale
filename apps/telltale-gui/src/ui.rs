@@ -40,6 +40,11 @@ pub fn kit(dark: bool) -> Kit {
         .c
         .text_faint
         .mix(kit.c.text_base, if dark { 0.12 } else { 0.5 });
+    // Most switches are on, so their colour says nothing. What the accent does
+    // mark asks for `icon_accent`.
+    kit.c.bg_accent = color(if dark { "#7c7c80" } else { "#5c5c61" });
+    kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
+    kit.c.icon_weaker = kit.c.icon_muted;
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
     kit
@@ -95,7 +100,6 @@ pub fn heading(k: &Kit, title: &str) -> El {
         .role("heading")
         .font(k.ty.ui_medium)
         .color(k.c.text_muted)
-        .px(4.0)
 }
 
 /// One row of a [`section`]: a label, one line about it, and a control.

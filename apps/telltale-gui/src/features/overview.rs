@@ -28,7 +28,8 @@ pub static FEATURE: Feature = Feature {
 };
 
 const RECENT: usize = 5;
-const CHART_HEIGHT: f32 = 88.0;
+const CHART_HEIGHT: f32 = 72.0;
+const BAR_WIDTH: f32 = 12.0;
 /// Without live monitoring, a scan older than this leaves a gap.
 const STALE: Duration = Duration::days(1);
 
@@ -72,11 +73,14 @@ fn is_first_run(app: &App) -> bool {
     app.events.ready && app.events.health.is_none() && app.events.findings().len() == 0
 }
 
-/// One bar of the chart.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Bar {
-    urgent: usize,
-    other: usize,
+/// Findings of each severity, in the order of [`Severity::ALL`].
+type Counts = [usize; Severity::ALL.len()];
+
+/// How many of `counts` are high or critical.
+fn urgent(counts: &Counts) -> usize {
+    let severities = Severity::ALL.iter().zip(counts);
+    let urgent = severities.filter(|(severity, _)| **severity >= Severity::High);
+    urgent.map(|(_, count)| count).sum()
 }
 
 /// The findings that count in a window, newest first: not the suppressed ones.
@@ -101,10 +105,9 @@ fn leading<'a>(findings: impl Iterator<Item = &'a Arc<Finding>>) -> Vec<&'a Arc<
 /// The findings of a window, counted.
 #[derive(Debug, PartialEq, Eq)]
 struct Tally {
-    /// In the order of [`Severity::ALL`].
-    severities: [usize; Severity::ALL.len()],
-    /// Oldest first.
-    bars: Vec<Bar>,
+    severities: Counts,
+    /// One for each hour, six hours or day, oldest first.
+    bars: Vec<Counts>,
 }
 
 impl Tally {
@@ -115,12 +118,12 @@ impl Tally {
     ) -> Self {
         let bars = match window {
             Window::Day => 24,
-            Window::Week => 7,
+            Window::Week => 28,
             Window::Month => 30,
         };
         let mut tally = Self {
             severities: Default::default(),
-            bars: vec![Bar::default(); bars],
+            bars: vec![Counts::default(); bars],
         };
         let length = window.duration().whole_seconds() / bars as i64;
         for finding in counted(findings, window, now) {
@@ -128,20 +131,16 @@ impl Tally {
             let age = (now - finding.at).whole_seconds().max(0);
             let severity = Severity::ALL
                 .iter()
-                .position(|severity| *severity == finding.severity);
-            tally.severities[severity.unwrap_or_default()] += 1;
-            let bar = &mut tally.bars[bars - 1 - (age / length) as usize];
-            if finding.is_urgent() {
-                bar.urgent += 1;
-            } else {
-                bar.other += 1;
-            }
+                .position(|severity| *severity == finding.severity)
+                .unwrap_or_default();
+            tally.severities[severity] += 1;
+            tally.bars[bars - 1 - (age / length) as usize][severity] += 1;
         }
         tally
     }
 
     fn urgent(&self) -> usize {
-        self.bars.iter().map(|bar| bar.urgent).sum()
+        urgent(&self.severities)
     }
 }
 
@@ -340,54 +339,53 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
         .child(line(rest))
 }
 
-/// Findings over time, high and critical ones at the foot of each bar.
+/// Findings over time, the worst at the foot of each bar. The tiles above are
+/// the legend.
 fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
-    let most = tally
-        .bars
-        .iter()
-        .map(|bar| bar.urgent + bar.other)
-        .max()
-        .unwrap_or_default()
-        .max(1);
-    let height = |count: usize| match count {
-        0 => 0.0,
-        _ => (CHART_HEIGHT * count as f32 / most as f32).max(3.0),
+    let sums = tally.bars.iter().map(|bar| bar.iter().sum::<usize>());
+    let most = sums.max().unwrap_or_default();
+    let height = |count: usize| (CHART_HEIGHT * count as f32 / most.max(1) as f32).max(2.0);
+    let span = match window {
+        Window::Day => "hour",
+        Window::Week => "6 hours",
+        Window::Month => "day",
     };
-    let unit = if window == Window::Day { "h" } else { "d" };
     let bars = tally
         .bars
         .iter()
         .rev()
         .zip(0..)
         .map(|(bar, age): (_, usize)| {
-            let total = bar.urgent + bar.other;
-            let when = if age == 0 {
-                format!("Last 1{unit}")
-            } else {
-                format!("{age}{unit} ago")
+            let total = bar.iter().sum();
+            let urgent = urgent(bar);
+            let when = match (window, age) {
+                (_, 0) => format!("Last {span}"),
+                (Window::Day, _) => format!("{age}h ago"),
+                (Window::Week, _) if age < 4 => format!("{}h ago", age * 6),
+                (Window::Week, _) if age % 4 == 0 => format!("{}d ago", age / 4),
+                (Window::Week, _) => format!("{}d {}h ago", age / 4, age % 4 * 6),
+                (Window::Month, _) => format!("{age}d ago"),
             };
             let mut about = format!("{when}: {}", ui::count(total, "finding"));
-            if bar.urgent > 0 {
-                about.push_str(&format!(", {} high or critical", bar.urgent));
+            if urgent > 0 {
+                about.push_str(&format!(", {urgent} high or critical"));
             }
+            let parts = Severity::ALL.into_iter().zip(bar).rev();
+            let parts = parts.filter(|(_, count)| **count > 0);
+            let parts = parts.map(|(severity, count)| {
+                el().w_full()
+                    .h(height(*count))
+                    .fill(ui::severity_color(k, severity))
+            });
             // The full height takes the pointer, so an empty bar explains itself.
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
                 .justify_end()
+                .items_center()
                 .help(about)
-                .child(
-                    col()
-                        .w_full()
-                        .radius(2.0)
-                        .child(el().w_full().h(height(bar.other)).fill(k.c.layer_04))
-                        .child(
-                            el().w_full()
-                                .h(height(bar.urgent))
-                                .fill(ui::severity_color(k, Severity::High)),
-                        ),
-                )
+                .child(col().w_full().max_w(BAR_WIDTH).children(parts))
         });
     let mut bars: Vec<El> = bars.collect();
     bars.reverse();
@@ -419,6 +417,7 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
                 .w_full()
                 .justify_between()
                 .child(edge(&format!("{} ago", window.label())))
+                .child(edge(&format!("Peak {most} per {span}")))
                 .child(edge("Now")),
         )
 }
