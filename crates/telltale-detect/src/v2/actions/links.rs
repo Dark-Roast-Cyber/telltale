@@ -200,13 +200,14 @@ impl<'a, F: Name> Links<'a, F> {
             }
         }
         let own = place.used_from.and_then(|from| self.waiting.remove(&from));
-        for used in own.iter().flatten() {
-            self.take(used, budget)?;
-        }
         let mut used = own.unwrap_or_default();
-        let own = used.len();
+        let mut taken = Vec::with_capacity(used.len());
+        for used in &used {
+            taken.push(self.take(used, budget)?);
+        }
         let linked = self.link(place, ids, categories, commands, &mut used, budget)?;
-        for used in &used[..own] {
+        // What another call used up meanwhile stays so.
+        for (used, _) in used.iter().zip(taken).filter(|(_, taken)| *taken) {
             match used {
                 Used::Step(at, step, time) => self.sequences[*at].1.put_back(*step, *time),
                 Used::Download(executed) => self.downloads.put_back(executed),
@@ -218,13 +219,13 @@ impl<'a, F: Name> Links<'a, F> {
         Ok(linked)
     }
 
-    fn take(&mut self, used: &Used, budget: &mut RetentionBudget) -> Result<(), ProcessingError> {
+    /// Uses a first step up, and says whether it was still there.
+    fn take(&mut self, used: &Used, budget: &mut RetentionBudget) -> Result<bool, ProcessingError> {
         budget.charge(1)?;
-        match used {
+        Ok(match used {
             Used::Step(at, step, _) => self.sequences[*at].1.take(*step),
             Used::Download(executed) => self.downloads.take(executed),
-        }
-        Ok(())
+        })
     }
 
     fn link(

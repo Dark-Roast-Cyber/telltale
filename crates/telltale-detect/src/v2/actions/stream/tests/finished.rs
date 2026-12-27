@@ -260,6 +260,35 @@ fn a_result_counts_only_for_what_comes_after_it() {
     }
 }
 
+/// A further record of a call that still runs gives back no first step that another call
+/// has used up since.
+#[test]
+fn a_further_record_leaves_a_used_step_used() {
+    let ok = Some(false);
+    for (rule, first, command) in [
+        ("chain.synthetic", "printf first", "printf second"),
+        ("chain.download_then_execute", SAVE, "bash /tmp/i.sh"),
+    ] {
+        let (a, b) = (Asks("a", command), Asks("b", command));
+        let (again, third) = (Starts("b", command), Asks("c", command));
+        let (ends, both) = (Returns("a", ok), Returns("b", ok));
+        let found = |steps: &[Step]| {
+            let before = [Asks("k", first), Returns("k", ok)];
+            found(&[&before, steps].concat(), rule)
+        };
+        assert_eq!(found(&[a, b, ends, third, both]), [2, 3], "{rule}");
+        assert_eq!(found(&[a, b, ends, again, third, both]), [2, 3], "{rule}");
+        let twice = [a, b, ends, again, again, third, both];
+        assert_eq!(found(&twice), [2, 3], "{rule}");
+        // Before another call has used it up, it is there for the next one.
+        assert_eq!(
+            found(&[a, b, again, third, ends, both]),
+            [2, 3, 5],
+            "{rule}"
+        );
+    }
+}
+
 /// A command that ended a correlation and finished is no repeat of it for longer than
 /// that of a single match.
 #[test]

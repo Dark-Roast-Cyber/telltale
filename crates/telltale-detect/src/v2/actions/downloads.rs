@@ -241,9 +241,10 @@ impl<F: Name> Downloads<F> {
     }
 
     /// Takes a download [`Self::executed`] returned, so a plain run links once.
-    /// Another run leaves it, so that it takes no link from a later plain one.
-    pub(super) fn take(&mut self, executed: &ExecutedDownload) {
-        self.set(executed, false);
+    /// Another run leaves it, so that it takes no link from a later plain one. Says
+    /// whether it was still there.
+    pub(super) fn take(&mut self, executed: &ExecutedDownload) -> bool {
+        self.set(executed, false)
     }
 
     /// Puts back what [`Self::take`] took.
@@ -251,9 +252,10 @@ impl<F: Name> Downloads<F> {
         self.set(executed, true);
     }
 
-    fn set(&mut self, executed: &ExecutedDownload, there: bool) {
+    /// Whether this changed anything.
+    fn set(&mut self, executed: &ExecutedDownload, there: bool) -> bool {
         if !executed.plain {
-            return;
+            return false;
         }
         let Download { plain, keys, .. } = &self.saved[executed.place];
         let plain = plain.as_ref().and_then(|name| self.plain.get_mut(name));
@@ -261,10 +263,11 @@ impl<F: Name> Downloads<F> {
             true => places.insert(executed.place),
             false => places.remove(&executed.place),
         };
-        plain.map(set);
+        let changed = plain.is_some_and(set);
         for key in keys {
             self.keys.get_mut(key).map(set);
         }
+        changed
     }
 }
 

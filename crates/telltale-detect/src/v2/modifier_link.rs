@@ -196,9 +196,9 @@ impl<'a> Sequence<'a> {
         self.steps[0].get(&step).copied()
     }
 
-    /// Uses a first step up.
-    pub(super) fn take(&mut self, step: usize) {
-        self.steps[0].remove(&step);
+    /// Uses a first step up, and says whether it was still there.
+    pub(super) fn take(&mut self, step: usize) -> bool {
+        self.steps[0].remove(&step).is_some()
     }
 
     /// Puts back what [`Self::take`] took.
