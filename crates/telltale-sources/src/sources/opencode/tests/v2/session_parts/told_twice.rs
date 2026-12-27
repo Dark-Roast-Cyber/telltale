@@ -1,6 +1,6 @@
 //! Calls that say they are reasoning, and calls that are stored twice.
 
-use super::containment::{call_of, calls};
+use super::containment::{Host, call_of, calls};
 use super::*;
 use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
 
@@ -101,5 +101,121 @@ fn a_call_stored_twice_keeps_that_it_was_executed() {
                 stages.filter(|stage| *stage == ObservationStage::ToolExecutionCompleted);
             assert_eq!(completed.count() == 1, executed, "{part} {inline}");
         }
+    }
+}
+
+/// Messages with a call each, in a part that says it is reasoning after real reasoning of
+/// 1,000 bytes. A read may look at that of about four.
+fn reasoning_store(count: i64, time: impl Fn(i64) -> i64) -> (Store, Bounds) {
+    let store = store();
+    for seq in 0..count {
+        let id = format!("msg_{seq:02}");
+        store.message(&id, seq, time(seq), assistant(json!([]), T0));
+        let text = json!({"type": "reasoning", "text": "x".repeat(1_000)});
+        store.part(&id, 0, time(seq), text);
+        let mut disguised = call(&id);
+        disguised["type"] = json!("reasoning");
+        store.part(&id, 1, time(seq), disguised);
+    }
+    let bounds = Bounds {
+        read_reasoning: 5_500,
+        ..PRODUCTION
+    };
+    (store, bounds)
+}
+
+/// The codes of `batch`, but for the one of a call that says it is reasoning.
+fn other_codes(batch: &AcquisitionBatch) -> Vec<&'static str> {
+    let mut codes = quarantine_codes(batch);
+    codes.retain(|code| *code != "unusable_content");
+    codes
+}
+
+/// Looking at reasoning is bounded for each read, which ends before a message whose
+/// reasoning no longer fits: the next one takes it, and no call is lost or listed.
+#[test]
+fn a_read_looks_at_so_much_reasoning_and_the_next_goes_on() {
+    let (store, bounds) = reasoning_store(20, |seq| T0 + seq);
+    let expected = (0..20).map(|seq| {
+        let id = format!("msg_{seq:02}");
+        call_of(&id, 1, &id)
+    });
+    let mut host = Host::at("session_part", T0);
+    let mut found = std::collections::BTreeSet::new();
+    for window in 0.. {
+        assert!(window < 40);
+        session_part::REASONING_BYTES.set(0);
+        let batch = with_bounds(bounds, || host.window(&store));
+        let looked = session_part::REASONING_BYTES.get();
+        assert!(looked <= bounds.read_reasoning, "{looked}");
+        assert!(other_codes(&batch).is_empty());
+        found.extend(calls(&batch));
+        if !batch.progress.is_cut() {
+            break;
+        }
+    }
+    assert_eq!(found, expected.collect());
+}
+
+/// Where no later read goes on, in one timestamp and in the newest sample, a message whose
+/// reasoning no longer fits is read all the same, and only its reasoning is listed as
+/// not read. A sample looks at the newest first.
+#[test]
+fn reasoning_a_read_has_no_room_for_is_listed() {
+    for newest in [false, true] {
+        let (store, bounds) = reasoning_store(20, |seq| T0 + if newest { seq } else { 0 });
+        for seq in 0..20 {
+            let id = format!("msg_{seq:02}");
+            let time = T0 + if newest { seq } else { 0 };
+            store.part(&id, 2, time, call(&format!("plain_{seq}")));
+        }
+        session_part::REASONING_BYTES.set(0);
+        let mut host = if newest {
+            Host::default()
+        } else {
+            Host::at("session_part", T0)
+        };
+        let batch = with_bounds(bounds, || host.window(&store));
+        assert!(session_part::REASONING_BYTES.get() <= bounds.read_reasoning);
+        let (disguised, plain) = calls(&batch)
+            .into_iter()
+            .partition::<Vec<_>, _>(|call| call.1 == 1);
+        assert_eq!(plain.len(), 20, "{newest}");
+        let looked = disguised.len();
+        assert!((2..6).contains(&looked), "{looked}");
+        let codes = other_codes(&batch);
+        assert_eq!(codes, vec!["oversized_native_cell"; 20 - looked]);
+        if newest {
+            assert!(
+                disguised
+                    .iter()
+                    .all(|call| call.0 >= format!("msg_{:02}", 20 - looked))
+            );
+        }
+    }
+}
+
+/// With production bounds, reasoning of an ordinary size cuts no read: the other content
+/// ends it long before.
+#[test]
+fn ordinary_reasoning_cuts_no_read() {
+    let store = store();
+    store.connection.execute_batch("begin").unwrap();
+    for seq in 0..500 {
+        let id = format!("msg_{seq:04}");
+        store.message(&id, seq, T0 + seq, assistant(json!([]), T0));
+        let text = json!({"type": "reasoning", "text": "x".repeat(20_000)});
+        store.part(&id, 0, T0 + seq, text);
+        store.part(&id, 1, T0 + seq, call(&id));
+    }
+    store.connection.execute_batch("commit").unwrap();
+    for mut host in [Host::at("session_part", T0), Host::default()] {
+        session_part::REASONING_BYTES.set(0);
+        let batch = host.window(&store);
+        assert_eq!(calls(&batch).len(), 500);
+        assert!(batch.quarantined.is_empty() && !batch.progress.is_cut());
+        // Each is loaded once.
+        let looked = session_part::REASONING_BYTES.get();
+        assert!(looked < 500 * 20_100, "{looked}");
     }
 }

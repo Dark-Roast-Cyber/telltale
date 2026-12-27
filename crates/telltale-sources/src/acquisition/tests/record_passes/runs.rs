@@ -52,6 +52,34 @@ fn a_run_in_parts_gives_what_the_whole_run_gives() {
         (state >> 33) as usize % most
     };
     let mut repeated = 0;
+    // One to a few events before a response that repeats only the last of them, or all,
+    // after so many records that the part before is as full as it can be, or nearly.
+    for bound in 2..7 {
+        for held in 0..bound {
+            for (events, texts) in [(2, 1), (3, 1), (3, 2), (2, 2), (4, 3)] {
+                for by_text in [false, true] {
+                    RUN_BOUNDS.set(RunBounds {
+                        open: usize::MAX,
+                        records: if by_text { 1_000 } else { bound },
+                        text: if by_text { bound } else { 1_000 },
+                    });
+                    let mut lines = vec![session()];
+                    // Pairs, as responses alone are in no run together.
+                    lines.extend((0..held).map(|at| match at % 2 {
+                        1 => codex_event("h").to_string(),
+                        _ => codex_message(&format!("h{at}"), None, &["h"]).to_string(),
+                    }));
+                    let event = |at: usize| ["w", "x", "y", "z"][at];
+                    lines.extend((0..events).map(|at| codex_event(event(at)).to_string()));
+                    let last = (events - texts..events).map(event).collect::<Vec<_>>();
+                    lines.push(codex_message("m", None, &last).to_string());
+                    let (told, _) = large(CODEX.0, CODEX.1, &lines);
+                    let dropped = held / 2 + if texts == events { events } else { 0 };
+                    assert_eq!(told.observations.len(), lines.len() - 1 - dropped);
+                }
+            }
+        }
+    }
     for case in 0..600 {
         let texts = ["a", "b"];
         let mut lines = vec![session()];

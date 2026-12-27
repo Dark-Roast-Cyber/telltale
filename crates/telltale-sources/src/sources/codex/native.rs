@@ -1945,11 +1945,13 @@ impl RunParts {
     }
 
     /// Adds events that no response repeats. The last of them alone could look like
-    /// those that the response after them repeats, so where they are parted it is too.
+    /// those that the response after them repeats, so where a part would end among them,
+    /// or right after them, they are parted from what is before and after them.
     fn add_events(&mut self, events: &[CodexNativeRecord], stays_apart: bool) {
         let bounds = run_bounds();
-        let parted =
-            stays_apart || events.len() >= bounds.records || text_of(events) >= bounds.text;
+        let parted = stays_apart
+            || self.records + events.len() >= bounds.records
+            || self.text + text_of(events) >= bounds.text;
         if parted {
             self.end();
         }

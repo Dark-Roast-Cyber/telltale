@@ -116,9 +116,13 @@ not mean no future events, complete sessions, current event time, or that
 excluded Recent history does not exist. An archived generation that ends within a
 line keeps it false for as long as that file is kept; everything else is still read.
 
-A `Recent` feed whose file is cut in place below the point it began at goes on from
-what is left: it gives what is added after that, and everything if the file was
-written anew.
+A `Recent` feed whose file is cut in place goes by the size it finds at its next poll. If
+that is below the point the feed began at, it goes on from what is left: it gives what is
+added after that, and everything if the file was written anew. If the file is that long
+again, what stands before that point is skipped, as at startup, also if it was written
+anew. The batch then has the notice `replaced_generation` if the first 64 bytes differ,
+and `truncated_generation` if the file is shorter than what was read. To read all of it,
+start a new feed with `Beginning`.
 
 ## Producer / Detector Provenance Manifest
 

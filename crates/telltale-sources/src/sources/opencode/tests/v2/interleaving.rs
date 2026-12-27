@@ -9,7 +9,7 @@ use super::*;
 use crate::acquisition::{
     OPENCODE_SQLITE_RESUME_OVERLAP_MS, ResumePosition, acquire_opencode_read, resume_descriptor,
 };
-use crate::sources::opencode::bounds::{Bounds, with_bounds};
+use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
 use std::collections::BTreeSet;
 use telltale_schema::observation::canonical_identity_json;
 use writer::{Random, Writer, markers};
@@ -203,6 +203,7 @@ fn a_host_loses_nothing_whatever_is_written_between_its_windows() {
         message_parts: 6,
         message_bytes: 2_000,
         read_entries: 14,
+        read_reasoning: PRODUCTION.read_reasoning,
         sample_bytes: 12_000,
         recent_parts: 6,
         lost: 6,
