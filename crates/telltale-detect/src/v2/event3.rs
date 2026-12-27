@@ -77,6 +77,8 @@ pub struct DetectionMatches {
     /// unless it alone shows a command's text. Without `shows_all` these are the
     /// ones that are known.
     pub shown: Vec<[u8; 16]>,
+    /// The matches among them, by their rule. Links are left out.
+    pub shown_by: BTreeMap<String, Vec<[u8; 16]>>,
     /// Whether the detection rests on nothing else. An event that leaves out
     /// evidence or a step of a link does, and so does one with matches past the
     /// first thousand of a rule, without a time, or in a chain that needs no link.
@@ -789,7 +791,15 @@ pub fn project_event3(
                 .map(|group| group.matches)
                 .sum::<usize>()
                 .saturating_sub(shown_matches(&event, &session.rules));
-            let (shown, shows_all) = shown_ids(&event, &session.rules);
+            let (all_shown, shows_all) = shown_ids(&event, &session.rules);
+            let mut shown = Vec::with_capacity(all_shown.len());
+            let mut shown_by = BTreeMap::<_, Vec<_>>::new();
+            for (rule, id) in all_shown {
+                shown.push(id);
+                if let Some(rule) = rule {
+                    shown_by.entry(rule.to_owned()).or_default().push(id);
+                }
+            }
             detection_matches.push(DetectionMatches {
                 event_id: event.event_id.clone(),
                 limited,
@@ -801,6 +811,7 @@ pub fn project_event3(
                     .map(|rule| (rule.detector_id().to_owned(), rule.digest().to_owned()))
                     .collect(),
                 shown,
+                shown_by,
                 shows_all,
             });
             ordinary_detection = Some(event);
@@ -1305,12 +1316,15 @@ fn shown_matches(event: &Event, rules: &RuleV1SessionEvaluation) -> usize {
         .len()
 }
 
-/// What an event shows of the matches and links behind it, in session order, and
-/// whether that is all of them. It shows a match with all of its evidence, and a
-/// link with a match of each step. A match of the shell rule counts when it shows
-/// a text that no other match shows: of most commands it only says that a shell
-/// ran.
-fn shown_ids(event: &Event, rules: &RuleV1SessionEvaluation) -> (Vec<[u8; 16]>, bool) {
+/// What an event shows of the matches and links behind it, in session order, a
+/// match with its rule, and whether that is all of them. It shows a match with all
+/// of its evidence, and a link with a match of each step. A match of the shell rule
+/// counts when it shows a text that no other match shows: of most commands it only
+/// says that a shell ran.
+fn shown_ids<'a>(
+    event: &Event,
+    rules: &'a RuleV1SessionEvaluation,
+) -> (Vec<(Option<&'a str>, [u8; 16])>, bool) {
     // How many of a match's items the event has, by its rule and observation.
     let mut items = BTreeMap::<_, usize>::new();
     for item in &event.evidence {
@@ -1363,7 +1377,8 @@ fn shown_ids(event: &Event, rules: &RuleV1SessionEvaluation) -> (Vec<[u8; 16]>, 
         for id in ids {
             if places.contains(&(id.occurrence, Some(rule.detector_id()))) {
                 all &= id.hash.is_some();
-                shown.extend(id.hash.map(|hash| (id.occurrence, hash)));
+                let of = Some(rule.detector_id());
+                shown.extend(id.hash.map(|hash| (id.occurrence, hash, of)));
             } else {
                 all &= !counts;
             }
@@ -1371,13 +1386,14 @@ fn shown_ids(event: &Event, rules: &RuleV1SessionEvaluation) -> (Vec<[u8; 16]>, 
     }
     for (link, hash) in &links.links {
         if link.iter().all(|step| steps.contains(step)) {
-            shown.extend(link.last().map(|step| (*step, *hash)));
+            shown.extend(link.last().map(|step| (*step, *hash, None)));
         } else {
             all = false;
         }
     }
     shown.sort_unstable();
-    (shown.into_iter().map(|(_, hash)| hash).collect(), all)
+    let shown = shown.into_iter().map(|(_, hash, rule)| (rule, hash));
+    (shown.collect(), all)
 }
 
 /// Adds one anchor per shown observation and returns its occurrences.

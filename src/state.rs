@@ -457,13 +457,23 @@ impl ScanState {
                 routine_evidence_rules,
                 matches,
             );
-            let Some(matches) = matches.filter(|_| new) else {
+            let Some(matches) = matches else {
                 return new;
             };
+            let content = detection_content(event, &source_fingerprint, routine_evidence_rules);
+            let other_matches = self.shows_other_matches(&content, matches, routine_evidence_rules);
             let said = reported::Said::of(event, &source_fingerprint, matches);
+            if !new {
+                // The same command can have run again in the place of the first.
+                let again =
+                    other_matches && self.shows_unreported(&said, matches, routine_evidence_rules);
+                if again {
+                    self.record_reported(&said);
+                }
+                return again;
+            }
             let known = self.was_reported(&said);
             if known {
-                let content = detection_content(event, &source_fingerprint, routine_evidence_rules);
                 self.record_held_back(&content);
             } else {
                 self.record_reported(&said);

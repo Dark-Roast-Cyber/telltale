@@ -838,6 +838,10 @@ redaction, so another redaction alone repeats nothing. A match of `execution.she
 which matches every command, counts when it shows the text of a command that no other
 match shows. When it only says that a shell ran, as for `make test`, it is not news.
 
+The same goes when nothing is gone but a session file was rewritten: a call that took
+the place of an identical one, at another time, is reported once. The first scan with
+this release learns the times of what an earlier one reported, and repeats nothing.
+
 Such a detection is still decided by its content, so lost evidence, or another score,
 can repeat it, when what it rests on is not known in full:
 
