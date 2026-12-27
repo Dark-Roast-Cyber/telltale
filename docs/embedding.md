@@ -615,7 +615,8 @@ What differs from a smaller file:
   reported.
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
-  read) or `source_read_interrupted` (reading failed at this position). A CLI scan
+  read) or `source_read_interrupted` (reading failed at this position). That entry is
+  the last one also when records are not named or sessions are left out. A CLI scan
   reports the `large_source_incomplete` warning for such a file, and
   `--fail-on-source-errors` exits 3.
 - `quarantined()` lists the first 65,536 records that cannot be read or are damaged.

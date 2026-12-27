@@ -7,10 +7,12 @@ use telltale_detect::v2::tokenization::CompiledTokenization;
 use telltale_detect::v2::{DetailedEvaluationOptions, ScanControl, VisibilityLimit};
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::tokenization::{TokenizationConfig, TokenizationSpec};
-use telltale_sources::acquisition::AccountingCoverage;
+use telltale_sources::acquisition::{AccountingCoverage, LargeSourceBytes};
 
 thread_local! {
     static WHOLE_SOURCE_BYTES: Cell<Option<usize>> = const { Cell::new(None) };
+    /// How much of this test's sources is read, if not the usual.
+    static READ_AT_MOST: Cell<Option<u64>> = const { Cell::new(None) };
     /// How often a source was asked for its size.
     static SIZE_PROBES: Cell<u32> = const { Cell::new(0) };
 }
@@ -94,7 +96,7 @@ fn scan_with(
     let process = ProcessChainConfig::default();
     let context = SourceContext {
         risk_thresholds: Default::default(),
-        large_source_bytes: Default::default(),
+        large_source_bytes: LargeSourceBytes::admitted_by(READ_AT_MOST.get()),
         mcp_servers: &[],
         rules,
         pre_policy_rules: None,
@@ -560,6 +562,38 @@ fn a_large_source_evaluates_the_sessions_written_last() {
         assert_eq!(
             large.baseline_replacement,
             BaselineReplacement::NoReplacement
+        );
+    }
+}
+
+/// The last unit says that the end of a source was not read, also when sessions were
+/// left out and more is damaged than is listed.
+#[test]
+fn a_source_that_was_not_read_to_its_end_says_so_last() {
+    let mut lines = "{\"type\":\n".repeat(66_000);
+    for at in 0..MAX_EVALUATED_SESSIONS + 40 {
+        let line = json!({"type":"user","session_id":format!("s{at}"),"content":"needle"});
+        lines += &format!("{line}\n");
+    }
+    let fixture = fixture(IDENTITIES[2], &lines);
+    let rules = crate::canonical_runtime::tests::plan("user_context");
+    for (cut, left_out) in [(1, 39), (0, 40)] {
+        READ_AT_MOST.set(Some(lines.len() as u64 - cut));
+        let result = scan_with(&rules, &fixture.source, true, false, None);
+        READ_AT_MOST.set(None);
+        let result = result.unwrap();
+        assert_eq!(result.sessions_left_out.count(), left_out);
+        assert_eq!(result.large.unwrap().incomplete, cut == 1);
+        let codes = result.quarantined.iter().map(|unit| unit.code);
+        let codes = codes.collect::<Vec<_>>();
+        assert!(codes.contains(&"unread_records_not_named"));
+        let ends = |code: &&&str| **code == "source_ceiling_exceeded";
+        assert_eq!(codes.iter().filter(ends).count(), cut as usize);
+        assert_eq!(
+            codes.last().filter(ends).is_some(),
+            cut == 1,
+            "{:?}",
+            codes.last()
         );
     }
 }
