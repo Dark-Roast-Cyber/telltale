@@ -443,3 +443,52 @@ fn status_tells_what_every_part_of_the_last_scan_found() {
     );
     assert_eq!(status["detection_count"], 1);
 }
+
+/// A retired store is found by the first part. It is told again after the health event
+/// of a later part, as after any other, where the first wrote none.
+#[test]
+fn a_health_event_of_a_large_part_keeps_a_retired_format_in_status() {
+    const RETIRED: &str = "unsupported_harness_format";
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let store = directory.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let store = rusqlite::Connection::open(store).unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+             CREATE TABLE part (id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);",
+        )
+        .unwrap();
+    session(directory, "large.jsonl", true, &attack("large"));
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let scan = || {
+        with_config(directory, &sinks, &rules, None, |mut config| {
+            config.execution.clients = &[ClientId::Claude, ClientId::OpenCode];
+            run(config, ScanTargets::Full);
+            let (log, state) = (config.execution.log_path, config.execution.state_path);
+            let status = journal_status_json(log, state, serde_json::json!({"mode": "disabled"}));
+            let log = std::fs::read_to_string(log).unwrap();
+            let retired = log.lines().filter(|event| event.contains(RETIRED));
+            let health = logged(directory, "health").len();
+            let reasons = status.unwrap()["attention_reasons"].clone();
+            (health, retired.count(), reasons)
+        })
+    };
+    let first = scan();
+    assert_eq!(first, (1, 1, serde_json::json!([RETIRED])));
+    // Only the large session has news, so only its part writes a health event.
+    session(
+        directory,
+        "large.jsonl",
+        true,
+        &(attack("large") + "{no json\n"),
+    );
+    let second = scan();
+    assert_eq!((second.0, second.1), (2, 2), "{}", second.2);
+    assert!(second.2.as_array().unwrap().contains(&RETIRED.into()));
+    // Where both parts write one, it is told once.
+    session(directory, "one.jsonl", false, &attack("one"));
+    let third = scan();
+    assert_eq!((third.0, third.1), (4, 3), "{}", third.2);
+}

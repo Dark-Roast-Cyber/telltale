@@ -87,6 +87,8 @@
   `source_backlog_unfinished`.
 - Fixed, detection: a command that took the place of an identical one in a rewritten session
   file is reported. It was taken for the first one, although it ran at another time.
+- Fixed, `telltale status`: a store in a retired format stays an attention reason when only a
+  session over 128 MiB made the scan write a health event.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

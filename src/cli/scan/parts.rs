@@ -193,6 +193,9 @@ pub(super) struct ScanReport {
     /// Whether this part found a detection that is held back.
     pub(super) holds_back: bool,
     pub(super) last_health_unix_ms: Option<u64>,
+    /// The scanner errors that the last health event of the scan states, if it wrote
+    /// one.
+    pub(super) health_errors: Option<u64>,
     /// The ID of the first event that was logged.
     pub(super) first_event: Option<String>,
 }
@@ -286,6 +289,7 @@ impl ScanReport {
         self.source_processing.add(part.source_processing)?;
         self.detection_flow.add(part.detection_flow);
         self.last_health_unix_ms = part.last_health_unix_ms.max(self.last_health_unix_ms);
+        self.health_errors = part.health_errors.or(self.health_errors);
         self.first_event = self.first_event.take().or(part.first_event);
         Ok(())
     }
