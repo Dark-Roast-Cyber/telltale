@@ -810,6 +810,7 @@ mod file_reads;
 mod handed_over;
 mod links;
 mod run_forms;
+mod search;
 mod selection;
 pub mod stream;
 

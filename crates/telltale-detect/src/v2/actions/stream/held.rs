@@ -385,7 +385,7 @@ impl<'a> Store<'a> {
                     .filter(|(last, _)| *last == name)
                     .map(|(_, stage)| stage);
                 last = Some((name, stage));
-                if after.is_some_and(|after| !saves.iter().any(|s| (after..stage).contains(s))) {
+                if after.is_some_and(|after| !search::any_between(saves, after, stage)) {
                     continue;
                 }
                 // A download that came before links with a little more room.
