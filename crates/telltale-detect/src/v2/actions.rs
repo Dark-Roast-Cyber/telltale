@@ -1671,10 +1671,7 @@ fn read_view(
                 if !launched.is_empty() {
                     let read = out.commands[from..].iter().cloned();
                     let mut read = read.collect::<BTreeSet<_>>();
-                    for &(inner_start, inner_end) in every_span
-                        .iter()
-                        .filter(|&&span| start <= span.0 && span.1 <= end && span != (start, end))
-                    {
+                    for (inner_start, inner_end) in search::inside(&every_span, (start, end)) {
                         budget.charge(2 * (inner_end - inner_start))?;
                         read.insert(tokenize(&command[inner_start..inner_end]));
                     }

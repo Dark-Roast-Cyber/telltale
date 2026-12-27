@@ -11,11 +11,27 @@ thread_local! {
 #[test]
 fn lookups_find_what_a_look_at_everything_does() {
     let places = [0, 2, 2, 5, 9];
+    let spans = [
+        (0, 9),
+        (0, 20),
+        (1, 4),
+        (3, 12),
+        (5, 9),
+        (5, 20),
+        (12, 20),
+        (20, 25),
+    ];
     for from in 0..=11 {
         for to in 0..=11 {
             let all = places.iter().any(|place| (from..to).contains(place));
             assert_eq!(any_between(&places, from, to), all, "{from} {to}");
         }
+    }
+    for outer in spans {
+        let all = spans
+            .into_iter()
+            .filter(|span| outer.0 <= span.0 && span.1 <= outer.1 && *span != outer);
+        assert!(inside(&spans, outer).eq(all), "{outer:?}");
     }
 }
 
@@ -51,6 +67,16 @@ fn saves_between_two_runs_are_found_directly() {
         let steps = (0..count).map(|_| "curl -o f http://h.example.invalid/f; sh f;".to_owned());
         looks(steps)
     };
+    let [few, many] = [100, 400].map(cost);
+    assert!(few >= 100, "{few}");
+    assert!(many <= 400 * 40, "{few} {many}");
+    assert!(many <= 6 * few, "{few} {many}");
+}
+
+/// The stages inside each command that a launcher starts are found directly too.
+#[test]
+fn stages_inside_a_launcher_are_found_directly() {
+    let cost = |count: usize| looks((0..count).map(|at| format!("ssh h{at} 'ls a; ls b';")));
     let [few, many] = [100, 400].map(cost);
     assert!(few >= 100, "{few}");
     assert!(many <= 400 * 40, "{few} {many}");
