@@ -168,6 +168,19 @@ fn consumer_allows_destination_facts_only_on_the_upload_rule() {
 }
 
 #[test]
+fn consumer_requires_the_contribution_of_a_finding_with_points() {
+    use ActionRecordErrorCategory::Semantic;
+    let mut value = golden();
+    value["contributions"] = json!([]);
+    value["promotion_score"] = json!(0);
+    assert_rejected(&wire(&value), Semantic, "inconsistent_findings");
+    for points in [Value::Null, json!(0)] {
+        value["canonical_findings"][0]["risk_points"] = points;
+        ActionRecordV2::from_json(&wire(&value)).unwrap();
+    }
+}
+
+#[test]
 fn consumer_rejects_a_call_identifier_field() {
     // v2 defines no call pairing; a record that carries one is not v2.
     use ActionRecordErrorCategory::Structure;

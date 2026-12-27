@@ -217,6 +217,10 @@
   in Codex CLI, its result was recorded for the denied call, as if that had run after
   all. A result now goes to a call that was not denied, if there is one, also when it
   comes after the end of the turn.
+- Fixed, embedding: an action record from which the contribution of a finding with points
+  was removed, and its `promotion_score` lowered to match, passed validation. Both record
+  versions now refuse it (`inconsistent_findings`). Every release has written these
+  contributions, so its records are not affected. See the [migration note](docs/migrations/0.9.0.md#action-records-that-leave-out-a-contribution-are-refused).
 - Fixed, hooks: a session ledger that was damaged or edited to hold an impossible time is
   now set aside like any other damaged one (`state_corrupt_reset`), and the call is
   checked. Its times came out as 1970. A count of denied calls at its limit now

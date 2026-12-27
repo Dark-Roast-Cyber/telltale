@@ -1774,7 +1774,10 @@ Event 3 object                                -- session events, unchanged
   `telltale-schema`, no SQLite), as it validates Event 3 with `Event3Record`.
   It rejects oversized input, another record version, unknown fields, values
   outside the schema, inconsistent values, and text that redaction's passes
-  would still change, with closed error codes that contain no input text. The
+  would still change, with closed error codes that contain no input text.
+  Among the inconsistent values (`inconsistent_findings`) is a finding with
+  `risk_points` above zero that has no contribution, as `promotion_score` would
+  then be too low. The
   producer corrects or withholds such text before it writes a record (see
   [record text](privacy-model.md#action-and-hooks-record-text) for both checks).
   A consumer whose redactor differs from its producer's may reject valid output:
