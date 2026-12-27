@@ -927,7 +927,7 @@ pub(super) fn extract_session_messages(
             )
             .optional()?
             .is_some()
-            || late(Late::From(high_water), 1)?.is_some_and(|late| !late.is_empty());
+            || late(Late::From(high_water), 1)?.is_some_and(|(late, _)| !late.is_empty());
         if !reaches_high_water {
             return Err(SourceReadError::ResumeRegressed);
         }
@@ -936,6 +936,7 @@ pub(super) fn extract_session_messages(
         from.map_or(Late::Newest, Late::From),
         limit.saturating_add(1),
     )?;
+    let (late, late_from) = late.map_or((None, None), |(late, next)| (Some(late), next));
     // Once per scan, not per window. A read that starts at the earliest
     // message looks at every part, a routine one at the last ones.
     let mut notices = if parts && !read.continues {
@@ -953,6 +954,7 @@ pub(super) fn extract_session_messages(
             conn,
             &IncrementalSelection {
                 late: late.as_ref(),
+                late_from,
                 min_time_updated,
                 parts_only_below: read.parts_only_below,
                 limit,
@@ -1444,6 +1446,9 @@ impl LeftOut {
 pub(super) struct IncrementalSelection<'late> {
     /// See [`session_part::late_messages`]; `None` in a store without parts.
     pub(super) late: Option<&'late HashMap<i64, LateMessage>>,
+    /// Where the first late message is that `late` does not hold. Those it holds
+    /// come before that, so a read that ends there has read some.
+    pub(super) late_from: Option<i64>,
     pub(super) min_time_updated: i64,
     /// Below this coordinate only messages with parts are selected.
     pub(super) parts_only_below: Option<i64>,
@@ -1491,6 +1496,9 @@ fn select_messages(
     let mut records: Vec<OpenCodeSessionMessageRecord> = Vec::new();
     let mut read = 0usize;
     while let Some(key) = keys.next()? {
+        if selection.late_from.is_some_and(|late| key.0 >= late) {
+            break;
+        }
         // A reduced evaluation target cannot divide the first timestamp
         // group: the cursor has no within-group coordinate. Keep that group
         // readable up to the unchanged production read budget, so evaluation
@@ -1545,7 +1553,7 @@ fn select_messages(
             None => return Ok((records, true, Some(key.0))),
         }
     }
-    Ok((records, false, None))
+    Ok((records, selection.late_from.is_some(), selection.late_from))
 }
 
 /// Starts what stands for a message id that cannot be used. A stated id of this

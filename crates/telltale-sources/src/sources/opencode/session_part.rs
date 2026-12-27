@@ -129,12 +129,13 @@ pub(super) struct LateMessage {
 }
 
 /// Messages with a part newer than the message row, by rowid: `limit` in the
-/// order `late` asks for, and all that share the coordinate of the last one.
+/// order `late` asks for, and all that share the coordinate of the last one. Then
+/// the coordinate of the next one after those, if there is one.
 pub(super) fn late_messages(
     conn: &Connection,
     late: Late,
     limit: i64,
-) -> Result<HashMap<i64, LateMessage>, SourceReadError> {
+) -> Result<(HashMap<i64, LateMessage>, Option<i64>), SourceReadError> {
     let (sql, from) = match late {
         Late::From(from) => (late_sql(""), from),
         Late::Newest => (late_sql("desc"), i64::MIN),
@@ -146,13 +147,13 @@ pub(super) fn late_messages(
     while let Some(row) = rows.next()? {
         let newest = row.get(1)?;
         if messages.len() as i64 >= limit && last != Some(newest) {
-            break;
+            return Ok((messages, Some(newest)));
         }
         last = Some(newest);
         let own = row.get(2)?;
         messages.insert(row.get(0)?, LateMessage { own, newest });
     }
-    Ok(messages)
+    Ok((messages, None))
 }
 
 /// The grouping reads each message once, from the `(session_id, type, seq)`

@@ -388,6 +388,68 @@ fn late_messages_tied_past_the_row_limit_are_all_read() {
     assert!(read_ids(&batches).contains(&"later".to_owned()));
 }
 
+/// Late messages that the read takes at their own time count toward the row limit of
+/// the search for them. One that the search did not reach is not in the read, so the
+/// read must not say that it was complete.
+#[test]
+fn a_late_message_that_the_search_did_not_reach_is_read_by_the_next_window() {
+    // From one timestamp, with changes after it, and two from before the read, whose
+    // changes are tied.
+    let store = store();
+    let messages = [
+        ("a", 0, 11 * MINUTE),
+        ("b", 0, 12 * MINUTE),
+        ("c", -HOUR, 13 * MINUTE),
+        ("d", -HOUR, 13 * MINUTE),
+    ];
+    for (id, own, newest) in messages {
+        let session = format!("ses_{id}");
+        store.session(&session);
+        store.call_message_in(&session, id, 1, T0 + own, T0 + newest);
+    }
+    let first = store
+        .acquire(OpenCodeSqliteReadOptions {
+            message_min_time_updated: Some(T0),
+            message_limit: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(sorted(&first), ["a", "b"]);
+    assert!(first.progress.is_cut());
+
+    // The read from `T0` on, and every window after it.
+    let drain = |group_rows| {
+        let bounds = Bounds {
+            group_rows,
+            ..PRODUCTION
+        };
+        let mut host = Host {
+            message_limit: Some(1),
+            ..Host::at("session_part", T0 + 10 * MINUTE)
+        };
+        let batches = with_bounds(bounds, || host.drain(&store));
+        assert_eq!(host.saved[0].checkpoint, T0 + 13 * MINUTE);
+        batches
+    };
+    let read = read_ids(&drain(PRODUCTION.group_rows));
+    let read = read.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    assert_eq!(read, BTreeSet::from(["a", "b", "c", "d"]));
+    // What a timestamp has no room for is listed, and nothing else is missing.
+    let batches = drain(1);
+    let read = read_ids(&batches);
+    let read = read.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    assert_eq!(read, BTreeSet::from(["a", "b", "c"]));
+    let listed = batches.iter().flat_map(|batch| &batch.quarantined);
+    let listed = listed.map(|unit| (unit.native_id.as_str(), unit.code));
+    assert_eq!(
+        listed.collect::<Vec<_>>(),
+        [
+            ("b", "timestamp_capacity_exceeded"),
+            ("d", "timestamp_capacity_exceeded")
+        ]
+    );
+}
+
 /// Messages left out for their bytes are not read, but they count toward what
 /// the read knows of the late ones: it ends with their timestamp.
 #[test]
