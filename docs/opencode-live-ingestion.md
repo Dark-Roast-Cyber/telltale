@@ -73,7 +73,9 @@ both after a downgrade. Its parts are read first and then its inline entries,
 as OpenCode does. A tool call that such a message stores twice, with the same
 ID, name and input and without two different results, is one call: it keeps the
 place of its first entry and the state that got furthest, also after OpenCode
-moves the inline entries.
+moves the inline entries. An entry that says it is reasoning but holds the input of a
+call is evaluated as that call and listed as `unusable_content`. Reasoning text itself
+is never kept.
 
 Releases of Telltale before this support read a message with parts as empty and
 reported a clean scan. The first scan after an upgrade reads those messages, once:

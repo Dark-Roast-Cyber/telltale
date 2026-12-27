@@ -493,7 +493,7 @@ impl<'conn> PartReader<'conn> {
                         reasoning_room -= bytes;
                         let holds_call =
                             self.reasoning.query_row([row.get::<_, i64>(4)?], |row| {
-                                holds_call(row.get_ref(0)?)
+                                Ok(holds_call(row.get_ref(0)?))
                             })?;
                         (!holds_call).then_some(OpenCodeAssistantContent::Reasoning)
                     };
@@ -581,9 +581,11 @@ impl<'conn> PartReader<'conn> {
 }
 
 /// Whether a payload holds a call. One that cannot be decoded shows none.
-fn holds_call(data: ValueRef<'_>) -> rusqlite::Result<bool> {
-    let data = data.as_bytes_or_null()?.unwrap_or_default();
-    Ok(serde_json::from_slice(data).is_ok_and(|entry| is_call(&entry)))
+fn holds_call(data: ValueRef<'_>) -> bool {
+    let (ValueRef::Text(data) | ValueRef::Blob(data)) = data else {
+        return false;
+    };
+    serde_json::from_slice(data).is_ok_and(|entry| is_call(&entry))
 }
 
 /// A part whose row is damaged: the call it holds, listed under `code`, or
