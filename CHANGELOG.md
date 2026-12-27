@@ -74,6 +74,8 @@
 - Fixed, scan: `scan --once --fail-on-source-errors` also exits with status 3 when an
   OpenCode store failed after its first window. It exited with 0, and no diagnostic
   warning named the failure.
+- Fixed, watch: a session file over 128 MiB that two clients share, as through a link, is
+  read for each of them. Once one had read it, the other took it for unchanged.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

@@ -496,3 +496,43 @@ fn what_is_due_is_scanned_although_something_else_changes_all_the_time() {
     assert_eq!(large_read, [4, 9, 14, 19]);
     assert_eq!(store_read, [1]);
 }
+
+/// Two clients can find one file, and each reads it as its own: what one of them
+/// read says nothing of the other, which waits for its turn.
+#[test]
+fn a_large_file_of_two_clients_is_read_for_each_of_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let one = session(root.join("large.jsonl"));
+    let other = Source {
+        client: ClientId::Qwen,
+        source_id: "qwen.projects".to_owned(),
+        ..one.clone()
+    };
+    let mut sources = LargeSources::of_sizes(0, u64::MAX);
+    let mut now = Instant::now();
+    for source in [&one, &other] {
+        assert_eq!(sources.admit(source, now), Admission::Read);
+    }
+    let mut both = vec![one.clone(), other.clone()];
+    assert_eq!(sources.keep_next(&mut both), std::slice::from_ref(&other));
+    now = read(&mut sources, &one, now, SECOND, true);
+    assert!(sources.last_result(&other).is_none());
+    assert_eq!(sources.admit(&one, now), Admission::Unchanged);
+    assert_eq!(sources.admit(&other, now), Admission::Waits);
+    now += 4 * SECOND;
+    assert_queued_at(&mut sources, &other, now);
+    now = read(&mut sources, &other, now, SECOND, true);
+    for source in [&one, &other] {
+        assert_eq!(sources.admit(source, now), Admission::Unchanged);
+    }
+    assert_eq!(sources.next_due(), None);
+    // A change is one for both, and they take turns.
+    grow(&one);
+    let mut pending = changed(&[&one.path]);
+    now += 4 * SECOND;
+    sources.hold(&mut pending.paths, now);
+    assert!(!pending.is_empty());
+    let mut both = vec![other.clone(), one.clone()];
+    assert_eq!(sources.keep_next(&mut both), std::slice::from_ref(&other));
+}
