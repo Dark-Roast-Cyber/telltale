@@ -962,13 +962,14 @@ struct SqliteCommitRecheck {
 }
 
 /// A plain read of the leading `-shm` bytes; never opens the database. A
-/// missing or shorter file means there is nothing to compare.
+/// missing or shorter file means there is nothing to compare, and so does one that is
+/// no regular file, whose open could wait.
 fn sqlite_commit_sample(database: &Path) -> Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]> {
     use std::io::Read;
     let mut sample = [0; SQLITE_COMMIT_SAMPLE_LEN];
-    std::fs::File::open(sqlite_sidecar_path(database, "-shm"))
-        .and_then(|mut file| file.read_exact(&mut sample))
-        .ok()?;
+    let shm = sqlite_sidecar_path(database, "-shm");
+    let (mut file, _) = crate::file_lock::open_regular_input(&shm).ok()?;
+    file.read_exact(&mut sample).ok()?;
     Some(sample)
 }
 
