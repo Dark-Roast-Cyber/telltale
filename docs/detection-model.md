@@ -97,8 +97,7 @@ stand before it. Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl
 Names that are equal as written link, whatever directory each call works in: the
 records do not say where a session stands. So `curl -O https://…/setup.py` and
 `python3 setup.py` in another project link as well. Another spelling of the same path
-links too, by a `cd` or a variable of the call for example. A variable that the call sets
-only after the run, or only names as text (`echo F=/tmp/i.sh`), names no file.
+links too, by a `cd` or a variable of the call for example.
 
 Other ways to run a saved file may not link. In
 [Telltale Hooks](hooks/README.md#a-stopped-call-and-the-next-try) a run that was

