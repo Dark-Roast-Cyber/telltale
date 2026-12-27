@@ -332,9 +332,10 @@
 - Fixed, sources: `tool.result` rules now read the tool results of current Qwen
   Code sessions and the error text of failed Copilot calls. A session record of
   a Qwen Code result now holds its text instead of the JSON object around it.
-- Changed, sources: a Copilot event whose `id` is over 4,096 bytes, which every
-  observation of it would repeat, is known by its place in the file instead. It is
-  evaluated and listed as `invalid_copilot_event`.
+- Changed, sources: a Copilot event, or a Pi, OpenClaw or Qwen Code record, whose `id`
+  is over 4,096 bytes, which every observation of it would repeat, is known by its place
+  in the file instead. It is evaluated and listed, a Copilot event as
+  `invalid_copilot_event`.
 - Added, embedding: `SessionRecord::injected()` tells which user messages the
   harness wrote itself, such as environment context, project instructions,
   skill text or compaction summaries, and whether the harness marked them

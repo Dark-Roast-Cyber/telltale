@@ -307,9 +307,10 @@ impl Containment {
         }
     }
 
-    /// The id of a record, which it may lack.
+    /// The id of a record, which it may lack. Every observation of the record holds it,
+    /// so only one of a bounded length can be kept.
     pub(crate) fn record_id(&mut self, id: &mut Option<String>) {
-        self.optional(id, identifier, UNUSABLE_RECORD_ID);
+        self.optional(id, bounded_identifier, UNUSABLE_RECORD_ID);
     }
 
     fn required(
