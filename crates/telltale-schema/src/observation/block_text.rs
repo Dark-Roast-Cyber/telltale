@@ -255,13 +255,8 @@ impl Cut<'_> {
         split(&named_value_ranges(&alone), &places, &mut found);
         for (at, text) in texts.into_iter().enumerate() {
             let found = found.get(&at).map_or(&[][..], Vec::as_slice);
-            let is_found = |value: &Range<usize>| {
-                let holds =
-                    |found: &Range<usize>| found.start <= value.start && value.end <= found.end;
-                found.iter().any(holds)
-            };
             if let Some(values) = named.get(&text)
-                && !values.iter().all(is_found)
+                && !all_held(values, found)
             {
                 kept[text] = false;
             }
@@ -515,6 +510,28 @@ fn split(
     }
 }
 
+/// Whether each of `values` lies in one of `ranges`. Both are in order, and none of a
+/// list overlap, so only the first range that ends no earlier than a value can hold it.
+fn all_held(values: &[Range<usize>], ranges: &[Range<usize>]) -> bool {
+    let mut ranges = ranges.iter().peekable();
+    values.iter().all(|value| {
+        let ends_before = |range: &&Range<usize>| {
+            compared();
+            range.end < value.end
+        };
+        while ranges.next_if(ends_before).is_some() {}
+        ranges
+            .peek()
+            .is_some_and(|range| range.start <= value.start)
+    })
+}
+
+/// Counts what [`all_held`] compares.
+fn compared() {
+    #[cfg(test)]
+    tests::COMPARED.with(|compared| compared.set(compared.get() + 1));
+}
+
 /// The words of `text`, without the signs of data formats around them.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     let words = text.split(|c: char| c.is_whitespace() || "\"'\\,;:=[]{}()<>".contains(c));
@@ -547,3 +564,6 @@ fn read_beside_a_cut<'a>(
         bytes = (bytes - 520).max(MIN_CUT_CONTEXT_BYTES);
     }
 }
+
+#[cfg(test)]
+mod tests;
