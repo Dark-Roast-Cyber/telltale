@@ -21,9 +21,8 @@
 //! It covers the value alone: not a URL in it, and never what follows it. Of a value
 //! without quotes, one that no quote closes, or one that has blanks and reads as a
 //! command ([`is_one_item`]), only the first word is covered, so that quotes built to
-//! be read the wrong way round hide no command between them. The blanks and signs that
-//! a value starts with are passed over as far as its quotes are sure to be read the
-//! right way ([`Opens`]).
+//! be read the wrong way round hide no command between them. Of one that starts with
+//! blanks or signs this is the first word behind them.
 //!
 //! Evidence joins the lines of a text, and an excerpt is cut out of it. What the lines
 //! told is therefore found first ([`Neighbours::values`]) and covered in the finished
@@ -537,8 +536,9 @@ struct Token {
     /// one that opens the string it closes.
     close: Option<usize>,
     open: Option<usize>,
-    /// For a quote, how sure it is that it opens a string.
-    opens: Opens,
+    /// For a quote, whether a string in the other quotes starts before the one it opens
+    /// and does not reach past it: `'"a","'; b"`.
+    crossed: bool,
     /// For a word, the token after the value it starts, and where that ends: `:`
     /// and `=` separate a name, but are part of a value (`a:b=c`).
     next: usize,
@@ -546,18 +546,6 @@ struct Token {
     /// For a bracket that opens a list, an object or a call, the token after the one
     /// that closes it.
     past: Option<usize>,
-}
-
-/// How sure it is that a quote opens the string that the next one closes, and does not
-/// close one before it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Opens {
-    /// The quotes before it, in the text and on its line, are not in pairs.
-    Unsure,
-    /// They are, but a string in the other quotes starts before it and ends in it, or
-    /// nowhere: a shell can read another string there.
-    Crossed,
-    Surely,
 }
 
 /// A text split into tokens.
@@ -632,7 +620,7 @@ impl<'a> Tokens<'a> {
                 end,
                 close: None,
                 open: None,
-                opens: Opens::Unsure,
+                crossed: false,
                 next: 0,
                 value_end: end,
                 past: None,
@@ -737,70 +725,31 @@ impl<'a> Tokens<'a> {
             }
         }
         // Read from the start, every other quote of those opens a string.
-        for index in 0..self.all.len() {
-            if self.all[index].open.is_none()
-                && let Some(close) = self.all[index].close
-            {
-                self.all[close].open.get_or_insert(index);
-            }
-        }
-        self.find_openers();
-    }
-
-    /// Find how sure it is of each quote that it opens a string.
-    fn find_openers(&mut self) {
-        // For each kind and depth, how many of its quotes the line has so far, and the
-        // last one that opened a string which has not ended.
-        let mut on_line = [[0_usize; MAX_DEPTH + 1]; 2];
-        let mut around: [[Option<usize>; MAX_DEPTH + 1]; 2] = Default::default();
+        let mut last: [Option<usize>; 2] = [None; 2];
         for index in 0..self.all.len() {
             let token = self.all[index];
-            let Kind::Quote { depth, mark, .. } = token.kind else {
-                if token.kind == Kind::Break {
-                    // One written as an escape ends a line of the text in a string.
-                    let from = usize::from(self.text[token.start..].starts_with('\\'));
-                    on_line.iter_mut().for_each(|kind| kind[from..].fill(0));
-                }
+            let Kind::Quote { mark, .. } = token.kind else {
                 continue;
             };
-            if depth > MAX_DEPTH {
-                continue;
-            }
             let kind = usize::from(mark == b'\'');
-            let is_even = on_line[kind][depth] % 2 == 0;
-            on_line[kind][depth] += 1;
-            on_line[kind][depth + 1..].fill(0);
+            let other = last[1 - kind];
             if let Some(open) = token.open {
-                // What started in a string ends with it.
-                for other in around.iter_mut().flatten() {
-                    *other = other.filter(|other| *other < open);
-                }
-            }
-            if token.open.is_some() && !is_even {
+                // What starts in a string ends with it.
+                last[1 - kind] = other.filter(|other| *other < open);
                 continue;
             }
-            let crosses = |other: &usize| match self.all[*other].close {
-                Some(close) => close > index && token.close.is_none_or(|own| close < own),
-                None => true,
-            };
-            let crossed = around[1 - kind].iter().flatten().any(crosses);
-            self.all[index].opens = if crossed {
-                Opens::Crossed
-            } else {
-                Opens::Surely
-            };
-            if token.open.is_none() && !self.is_apostrophe(&token) {
-                around[kind][depth] = Some(index);
+            self.all[index].crossed = other.is_some_and(|other| {
+                let close = self.all[other].close;
+                close.is_none_or(|close| close > index && token.close.is_none_or(|own| close < own))
+            });
+            if let Some(close) = token.close {
+                self.all[close].open.get_or_insert(index);
+            }
+            // Not the one in `it's`.
+            if !self.text[..token.start].ends_with(char::is_alphanumeric) {
+                last[kind] = Some(index);
             }
         }
-    }
-
-    /// Whether `quote` stands inside a word (`it's`).
-    fn is_apostrophe(&self, quote: &Token) -> bool {
-        let before = self.text[..quote.start].chars().next_back();
-        self.text[quote.start..].starts_with('\'')
-            && before.is_some_and(char::is_alphanumeric)
-            && !self.closes_around(quote)
     }
 
     fn kind(&self, index: usize) -> Option<Kind> {
@@ -1033,54 +982,42 @@ impl<'a> Tokens<'a> {
         // What a word is glued to closes no string.
         let glued = after.is_some_and(|next| next.is_alphanumeric() || "_$".contains(next));
         let closed = item.next.is_some() && !glued;
-        let opens = item.quote.map_or(Opens::Unsure, |at| self.all[at].opens);
-        self.covered_text(item.content.start, closed.then_some(text), opens)
+        let found = self.covered_text(item.content.start, closed.then_some(text));
+        let is_crossed = item.quote.is_some_and(|quote| self.all[quote].crossed);
+        found.filter(|found| found.start == item.content.start || !is_crossed)
     }
 
     /// What to cover of a string that starts at `start`, of which `content` is all
-    /// where a quote closes it: the whole of one item, or else its first word. How far
-    /// that word is sought depends on how sure it is that a string `opens` there.
-    fn covered_text(
-        &self,
-        start: usize,
-        content: Option<&str>,
-        opens: Opens,
-    ) -> Option<Range<usize>> {
-        let whole = |content: &&str| !content.contains(char::is_whitespace) || is_one_item(content);
-        if let Some(content) = content.filter(whole) {
+    /// where a quote closes it: the whole of one item, or else its first word, also
+    /// behind blanks and signs.
+    fn covered_text(&self, start: usize, content: Option<&str>) -> Option<Range<usize>> {
+        let rest = &self.text[start..];
+        let one_word = content.is_some_and(|content| !content.contains(char::is_whitespace));
+        let is_item = |content: &str| is_one_item(content) && !content.starts_with(ends_word);
+        if let Some(content) = content.filter(|content| one_word || is_item(content)) {
             return shows(content, |c| !c.is_whitespace()).then(|| start..start + content.len());
         }
-        let ends_word = |c: char| c.is_whitespace() || ";|&\"'\\`".contains(c);
-        let (rest, end) = match content {
-            Some(content) if opens > Opens::Unsure => {
-                let end = start + content.len();
-                let item = past_blanks(content);
-                if item.len() < content.len() && is_one_item(item) {
-                    return shows(item, char::is_alphanumeric).then(|| end - item.len()..end);
-                }
-                let mut rest = content;
-                if opens == Opens::Surely {
-                    rest = item;
-                    // Signs before the first word that shows anything are no part of it.
-                    while let Some(word) = rest.split(ends_word).next()
-                        && !shows(word, char::is_alphanumeric)
-                        && markers(word).next().is_none()
-                        && let Some(next) = rest[word.len()..].chars().next()
-                    {
-                        rest = &rest[word.len() + next.len_utf8()..];
-                    }
-                }
-                (rest, end)
-            }
-            _ => (&self.text[start..], self.text.len()),
-        };
         // Behind a marker the first word is covered already.
         if rest.starts_with(REDACTED_SECRET) {
             return None;
         }
-        let start = end - rest.len();
-        let word = rest.find(ends_word).unwrap_or(rest.len());
-        shows(&rest[..word], char::is_alphanumeric).then_some(start..start + word)
+        let word = &rest[..rest.find(ends_word).unwrap_or(rest.len())];
+        if shows(word, char::is_alphanumeric) {
+            return Some(start..start + word.len());
+        }
+        let content = content?;
+        let value = past_signs(content);
+        if value.starts_with(REDACTED_SECRET) {
+            return None;
+        }
+        // One word can hold quotes and backslashes, but no other command.
+        let one_word = !value.contains(char::is_whitespace);
+        let ends = |c| ends_word(c) && !(one_word && "\"'\\".contains(c));
+        let command = value.match_indices("$(").map(|(at, _)| at);
+        let end = command.chain(value.find(ends)).filter(|at| *at > 0).min();
+        let start = start + content.len() - value.len();
+        let end = start + end.unwrap_or(value.len());
+        shows(&self.text[start..end], char::is_alphanumeric).then_some(start..end)
     }
 
     /// The item after the flag that the quote at `index` opens (`"--password", "x"`).
@@ -1468,7 +1405,7 @@ impl<'a> Tokens<'a> {
             .next()
             .is_some_and(|next| !",:;|&)]}".contains(next));
         (starts_value && !starts_url(content))
-            .then(|| self.covered_text(quote.end, Some(content), quote.opens))
+            .then(|| self.covered_text(quote.end, Some(content)))
             .flatten()
     }
 }
@@ -1503,25 +1440,37 @@ fn starts_url(value: &str) -> bool {
         && value[scheme.len()..].starts_with("://")
 }
 
-/// `content` without the blanks it starts with, also those written as an escape (`\n`,
-/// `\u0020`).
-fn past_blanks(mut content: &str) -> &str {
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || ";|&\"'\\`".contains(c)
+}
+
+/// `value` from its first word on that shows anything or has a marker: without the
+/// signs and the blanks before it, also those written as an escape (`\n`, `\u0020`).
+fn past_signs(mut value: &str) -> &str {
     loop {
-        content = content.trim_start();
-        let escape = content.trim_start_matches('\\');
-        let is_blank = |code: &str| {
-            let code = u32::from_str_radix(code, 16).ok().and_then(char::from_u32);
-            code.is_some_and(char::is_whitespace)
+        let escape = value.trim_start_matches('\\');
+        if escape.len() < value.len() {
+            let code = escape.strip_prefix('u').and_then(|code| code.get(..4));
+            let code = code.and_then(|code| u32::from_str_radix(code, 16).ok());
+            let is_blank = code
+                .and_then(char::from_u32)
+                .is_some_and(char::is_whitespace);
+            let blank = if is_blank {
+                5
+            } else {
+                usize::from(escape.starts_with(['t', 'n', 'r', 'f', 'v']))
+            };
+            value = &escape[blank..];
+            continue;
+        }
+        let word = value.split(ends_word).next().unwrap_or(value);
+        if shows(word, char::is_alphanumeric) || markers(word).next().is_some() {
+            return value;
+        }
+        let Some(next) = value[word.len()..].chars().next() else {
+            return "";
         };
-        content = match escape
-            .chars()
-            .next()
-            .filter(|_| escape.len() < content.len())
-        {
-            Some('t' | 'n' | 'r' | 'f' | 'v') => &escape[1..],
-            Some('u') if escape.get(1..5).is_some_and(is_blank) => &escape[5..],
-            _ => return content,
-        };
+        value = &value[word.len() + next.len_utf8()..];
     }
 }
 

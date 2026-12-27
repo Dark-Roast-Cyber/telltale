@@ -284,7 +284,8 @@
   session and warns on stderr about what it could not read.
 - Fixed, privacy: secrets that only a neighbouring field, list item or line
   names are now masked in events, evidence, action records, hook output and
-  session transcripts. Nothing masked before becomes readable, and detections do
+  session transcripts. Of a value that starts with a blank or a sign, only the first
+  word is masked, which can also be that of a command between two strings. Nothing masked before becomes readable, and detections do
   not change. Some forms of secrets still stay readable: the
   [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
   recognized and what is not. A finding whose evidence text changes can be
