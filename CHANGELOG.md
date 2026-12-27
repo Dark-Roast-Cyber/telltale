@@ -97,6 +97,9 @@
   keeps `telltale watch` from starting and from stopping. Such a file and a link are not read.
 - Fixed, Elastic delivery: an event refused for its credentials or its index ends the delivery also
   when the receiver then refuses the retry of other events as too large.
+- Docs and `telltale watch`: the ready line, the help and the install guide say that with new
+  scanner state the first change has every existing session scanned, also without
+  `--initial-scan`. Watch did so before.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).

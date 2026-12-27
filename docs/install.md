@@ -1133,7 +1133,10 @@ Keep scanner state, JSONL, and the durable outbox outside watched session-store
 roots, including watched project roots. Other directories under `--root` are
 valid. [Watch startup](../src/cli/scan/watch.rs) checks this before monitoring.
 
-Watch starts idle: by default it scans a source only after that source changes.
+Watch starts idle: by default it scans a source only after that source changes. With
+new scanner state, in which no scan has recorded any session yet, the first change has
+every existing session scanned, and their findings reported, also without
+`--initial-scan`.
 With the opt-in [liveness heartbeat](telemetry-output.md#liveness-heartbeat), a
 due heartbeat triggers a full scan, even without changes, or widens a pending
 change-triggered scan to a full scan. Add `--initial-scan` to run one full scan
@@ -1212,6 +1215,9 @@ and no others, however many old ones there are. Every session is read, one over
 the rules or the allowlist did:
 
 - by `--initial-scan` and by a due heartbeat;
+- with the first change while the scanner state records no session yet, as on a new
+  installation or after the state was deleted. Run `telltale scan --once` before, if
+  you want those findings at a time you choose;
 - when it is not known what changed: notifications were lost, or a watched root
   was gone for a while. Watch says so on stderr;
 - after a scan that found other rules or another allowlist than before. An edit

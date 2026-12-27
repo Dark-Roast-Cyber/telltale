@@ -5,7 +5,7 @@
 //! While another process holds the scanner state, changes are kept (`busy`).
 //! Watch starts idle unless `--initial-scan` asks for one uncounted full scan
 //! after every watch is registered; either way it reports readiness once on
-//! stderr.
+//! stderr. With a state that holds no source inventory, the first scan reads all.
 //!
 //! With the opt-in liveness heartbeat, a due heartbeat makes the next scan a
 //! full scan, idle or not. That scan emits health and, except in dry-run, saves
@@ -883,7 +883,7 @@ fn report_watch_ready(roots: usize, initial_scan: bool, heartbeat: bool) {
         );
     } else {
         eprintln!(
-            "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change (use --initial-scan to scan them at startup)"
+            "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change, or all with the first change if no scan has recorded any yet (use --initial-scan to scan them at startup)"
         );
     }
 }
