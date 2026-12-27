@@ -119,7 +119,7 @@ partial:
 | --- | --- |
 | `unknown_content_variant` | A type this release does not know. A part or inline entry that holds a tool call by its fields is evaluated as one, listed as `unusable_content`, and a strict scan exits with status 3. |
 | `invalid_native_part` | No valid JSON object, type (up to 64 bytes), ordinal (up to 32,767) or time. A tool call in it is evaluated when its JSON object can be read. |
-| `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message that no longer fits its read, when the read cannot stop before it (see below). |
+| `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message, or its reasoning alone, that no longer fit the read, when the read cannot stop before it (see below). |
 | `conflicting_session_ownership` | Names another session than its message. A tool call in it is evaluated as one of that message. |
 | `unbounded_value`, `invalid_body` | One of its own values is over a bound or cannot be represented. |
 | `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. An input that is a text is evaluated as the request. |
@@ -233,8 +233,12 @@ what it loads, newest first. It then lists the newest message it left out as
 `older_messages_not_sampled`, with how many of the 5,000 it left out as the
 position; a history scan, below, reads the rest. Every part
 counts toward 50,000 entries per read, whatever it holds and whether it is
-loaded; transcript reads have the same bound and continue after it. A v2 selection is evaluated in
-**rolling windows**:
+loaded; transcript reads have the same bound and continue after it. Reasoning is not
+kept, but is searched for tool calls, up to 48 MiB per read. An incremental or
+transcript read stops there and the next one goes on. In a bootstrap, which looks at the
+newest messages first, and inside one `time_updated`, the messages after that are
+still evaluated, and reasoning that was not searched is listed as
+`oversized_native_cell`. A v2 selection is evaluated in **rolling windows**:
 - a window ends on a message boundary when it reaches the row limit, the
   8 MiB retained-semantics budget or 4,096 sessions, and never splits rows that
   share one `time_updated`. The cursor cannot stop inside such a group. In a

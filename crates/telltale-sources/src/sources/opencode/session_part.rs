@@ -375,6 +375,8 @@ pub(super) struct PartOutline {
     parts: Vec<OutlinedPart>,
     /// Stored bytes that reading the parts loads.
     pub(super) bytes: usize,
+    /// Stored bytes of reasoning that it looks at for calls.
+    pub(super) reasoning: usize,
 }
 
 struct OutlinedPart {
@@ -383,6 +385,8 @@ struct OutlinedPart {
     rowid: Option<i64>,
     /// Its time cannot be read.
     untimed: bool,
+    /// The row of one that says it is reasoning, and is only read if it holds a call.
+    reasoning: Option<i64>,
     /// Why the payload is not loaded.
     skip: Option<OpenCodeAssistantContent>,
 }
@@ -390,6 +394,17 @@ struct OutlinedPart {
 impl PartOutline {
     pub(super) fn len(&self) -> usize {
         self.parts.len()
+    }
+
+    /// Leaves reasoning unread that this read has no room for. It is reported, because it
+    /// may hold a call.
+    pub(super) fn leave_out_reasoning(&mut self) {
+        let parts = self.parts.iter_mut();
+        for part in parts.filter(|part| part.reasoning.is_some()) {
+            part.skip
+                .get_or_insert(OpenCodeAssistantContent::Unread(OVERSIZED));
+        }
+        self.reasoning = 0;
     }
 
     /// The outline of a message whose parts this read has no room for: one
@@ -400,9 +415,11 @@ impl PartOutline {
                 ordinal: None,
                 rowid: None,
                 untimed: false,
+                reasoning: None,
                 skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
             }],
             bytes: 0,
+            reasoning: 0,
         }
     }
 }
@@ -428,6 +445,13 @@ const UNPLACED_PAYLOAD: &str = "select case when typeof(p.type) = 'text' and oct
      from session_message m cross join session_part p \
      on p.rowid = ?2 and p.message_id = m.id where m.rowid = ?1 limit 1";
 
+#[cfg(test)]
+thread_local! {
+    /// The stored bytes of reasoning that were loaded.
+    pub(super) static REASONING_BYTES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// What a part that says it is reasoning holds.
 const REASONING: &str = "select data from session_part where rowid = ?1";
 
@@ -449,9 +473,9 @@ impl<'conn> PartReader<'conn> {
         })
     }
 
-    /// The parts of the message at `rowid`. Together they get the bound one
-    /// inline row has: a part that no longer fits is not read, and smaller
-    /// ones after it still are, so padding cannot hide them.
+    /// The parts of the message at `rowid`, of which none is loaded. Together they
+    /// get the bound one inline row has: a part that no longer fits is not read, and
+    /// smaller ones after it still are, so padding cannot hide them.
     pub(super) fn outline(&mut self, rowid: i64) -> Result<PartOutline, SourceReadError> {
         let bounds = bounds();
         let limit = bounds.message_parts as i64 + 1;
@@ -459,15 +483,15 @@ impl<'conn> PartReader<'conn> {
         let mut outline = PartOutline {
             parts: Vec::new(),
             bytes: 0,
+            reasoning: 0,
         };
-        // Reasoning is looked at in a room of its own, so it takes none from others.
-        let mut reasoning_room = bounds.message_bytes;
         while let Some(row) = rows.next()? {
             if outline.parts.len() == bounds.message_parts {
                 outline.parts.push(OutlinedPart {
                     ordinal: None,
                     rowid: None,
                     untimed: false,
+                    reasoning: None,
                     skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
                 });
                 break;
@@ -481,37 +505,26 @@ impl<'conn> PartReader<'conn> {
             let bytes = row
                 .get::<_, Option<i64>>(2)?
                 .and_then(|bytes| usize::try_from(bytes).ok());
-            let skip = match (bytes, row.get_ref(1)?) {
-                (Some(bytes), kind) => {
-                    // Recognized; raw reasoning is not retained, so it is not read
-                    // either. A call is one whatever its part says it is.
-                    let reasoning = if kind != ValueRef::Text(b"reasoning") {
-                        None
-                    } else if bytes > reasoning_room {
-                        Some(OpenCodeAssistantContent::Unread(OVERSIZED))
-                    } else {
-                        reasoning_room -= bytes;
-                        let holds_call =
-                            self.reasoning.query_row([row.get::<_, i64>(4)?], |row| {
-                                Ok(holds_call(row.get_ref(0)?))
-                            })?;
-                        (!holds_call).then_some(OpenCodeAssistantContent::Reasoning)
-                    };
-                    if reasoning.is_some() {
-                        reasoning
-                    } else if bytes > bounds.message_bytes - outline.bytes {
-                        Some(OpenCodeAssistantContent::Unread(OVERSIZED))
-                    } else {
-                        outline.bytes += bytes;
-                        None
-                    }
+            // Reasoning has a room of its own, so it takes none from others.
+            let is_reasoning = row.get_ref(1)? == ValueRef::Text(b"reasoning");
+            let taken = if is_reasoning {
+                &mut outline.reasoning
+            } else {
+                &mut outline.bytes
+            };
+            let skip = match bytes {
+                Some(bytes) if bytes <= bounds.message_bytes - *taken => {
+                    *taken += bytes;
+                    None
                 }
-                _ => Some(OpenCodeAssistantContent::Unread(INVALID)),
+                Some(_) => Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
+                None => Some(OpenCodeAssistantContent::Unread(INVALID)),
             };
             outline.parts.push(OutlinedPart {
                 ordinal,
                 rowid: ordinal.is_none().then(|| row.get(4)).transpose()?,
                 untimed: !row.get::<_, bool>(3)?,
+                reasoning: is_reasoning.then(|| row.get(4)).transpose()?,
                 skip,
             });
         }
@@ -526,6 +539,16 @@ impl<'conn> PartReader<'conn> {
         Ok(outline)
     }
 
+    /// Whether the part at `rowid` that says it is reasoning holds a call.
+    fn holds_call(&mut self, rowid: i64) -> Result<bool, SourceReadError> {
+        Ok(self.reasoning.query_row([rowid], |row| {
+            let data = row.get_ref(0)?;
+            #[cfg(test)]
+            REASONING_BYTES.set(REASONING_BYTES.get() + data.as_bytes().map_or(0, <[u8]>::len));
+            Ok(holds_call(data))
+        })?)
+    }
+
     /// The outlined parts as content entries.
     pub(super) fn read(
         &mut self,
@@ -538,7 +561,15 @@ impl<'conn> PartReader<'conn> {
         for part in outline.parts {
             let mut child = part.ordinal;
             let mut beside = None;
-            let content = match part.skip {
+            // Recognized; raw reasoning is not retained. A call is one whatever its part
+            // says it is.
+            let skip = match (part.skip, part.reasoning) {
+                (None, Some(row)) if !self.holds_call(row)? => {
+                    Some(OpenCodeAssistantContent::Reasoning)
+                }
+                (skip, _) => skip,
+            };
+            let content = match skip {
                 Some(skipped) => skipped,
                 None => {
                     let (payload, key) = match (part.rowid, part.ordinal) {

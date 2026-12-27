@@ -14,6 +14,9 @@ pub(crate) struct Bounds {
     /// Part entries one read outlines, whatever they are and whether their
     /// payload is loaded. Entries stay in memory until the read ends.
     pub(crate) read_entries: usize,
+    /// Stored bytes of reasoning that one read looks at for calls. What is no call is
+    /// not kept, so it counts apart from what a window holds.
+    pub(crate) read_reasoning: usize,
     /// Stored bytes of a bootstrap sample of a store with parts.
     pub(crate) sample_bytes: usize,
     /// The parts stored last whose messages a read looks at.
@@ -37,6 +40,8 @@ pub(crate) const PRODUCTION: Bounds = Bounds {
     message_parts: 10_000,
     message_bytes: SQLITE_CELL_BYTES,
     read_entries: SQLITE_ROWS / 2,
+    // With a sample of the size below it fits the envelope even if all of it is calls.
+    read_reasoning: SQLITE_ENVELOPE_BYTES / 8 * 3,
     sample_bytes: SQLITE_ENVELOPE_BYTES / 2,
     recent_parts: 4_096,
     lost: 10_000,
