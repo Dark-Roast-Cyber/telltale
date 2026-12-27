@@ -223,7 +223,8 @@ pub(crate) fn extract_openclaw_sqlite_records(
 }
 
 /// Marks every entry whose ID one that was created before it has. A copy can be
-/// in a session that comes first, and must not take the ID from its original.
+/// in a session that comes first, and must not take the ID from its original, nor
+/// must an entry that is left out because its session has two owners.
 fn mark_repeated_ids(records: &mut [PiNativeRecord], created_at: &[Option<i64>]) {
     let created = |record: &PiNativeRecord| {
         let row = usize::try_from(record.source_sequence).ok();
@@ -231,7 +232,7 @@ fn mark_repeated_ids(records: &mut [PiNativeRecord], created_at: &[Option<i64>])
         (created.unwrap_or(i64::MAX), record.source_sequence)
     };
     let mut first = HashMap::new();
-    for record in records.iter() {
+    for record in records.iter().filter(|record| record.attestation.is_ok()) {
         if let Some(id) = &record.native_id {
             let first = first.entry(id.clone()).or_insert_with(|| created(record));
             *first = created(record).min(*first);
