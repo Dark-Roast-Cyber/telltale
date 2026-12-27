@@ -368,7 +368,9 @@ pub trait ObservationSink {
     /// The admitted observations of one projection, never none.
     fn take(&mut self, observations: Vec<CanonicalObservationV2>);
 
-    /// The source failed, or will: nothing taken is used any more.
+    /// The source failed, or will: nothing taken is used any more. Comes once for
+    /// every failure after [`Self::start`], also where the sink stopped the source, and
+    /// for no other.
     fn discard(&mut self);
 }
 
