@@ -120,6 +120,38 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
     assert_eq!((count, reported.len()), (2, 3));
 }
 
+/// The parts of a scan share one bound of the list.
+#[test]
+fn bounded_units_of_all_parts_are_listed_up_to_one_bound() {
+    use telltale_schema::observation::BoundedTarget;
+    let part = |units: std::ops::Range<usize>| {
+        // The second entry of each unit comes after the first of all others.
+        let entries = [BoundedTarget::Arguments, BoundedTarget::Result].map(|target| {
+            units
+                .clone()
+                .map(move |unit| bounded_entry(&format!("call-{unit}"), unit as u64, target))
+        });
+        let entries = entries.into_iter().flatten().collect::<Vec<_>>();
+        let (count, units) = bounded_value_units(&entries, MAX_REPORTED_QUARANTINED_UNITS);
+        SourceProcessingAccounting {
+            bounded_value_unit_count: count,
+            bounded_value_units: units,
+            ..Default::default()
+        }
+    };
+    let mut scan = part(0..600);
+    for later in [part(600..1_300), part(1_300..1_400)] {
+        scan.add(later).unwrap();
+    }
+    assert_eq!(scan.bounded_value_unit_count, 1_400);
+    let mut listed = BTreeMap::<_, usize>::new();
+    for entry in &scan.bounded_value_units {
+        *listed.entry(entry["native_id"].to_string()).or_default() += 1;
+    }
+    assert_eq!(listed.len(), MAX_REPORTED_QUARANTINED_UNITS);
+    assert!(listed.values().all(|entries| *entries == 2));
+}
+
 /// A unit that stands for messages it does not name counts for all of them, and
 /// the shortened list keeps it.
 #[test]

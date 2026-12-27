@@ -457,13 +457,23 @@ impl ScanState {
                 routine_evidence_rules,
                 matches,
             );
-            let Some(matches) = matches.filter(|_| new) else {
+            let Some(matches) = matches else {
                 return new;
             };
+            let content = detection_content(event, &source_fingerprint, routine_evidence_rules);
+            let other_matches = self.shows_other_matches(&content, matches, routine_evidence_rules);
             let said = reported::Said::of(event, &source_fingerprint, matches);
+            if !new {
+                // The same command can have run again in the place of the first.
+                let again =
+                    other_matches && self.shows_unreported(&said, matches, routine_evidence_rules);
+                if again {
+                    self.record_reported(&said);
+                }
+                return again;
+            }
             let known = self.was_reported(&said);
             if known {
-                let content = detection_content(event, &source_fingerprint, routine_evidence_rules);
                 self.record_held_back(&content);
             } else {
                 self.record_reported(&said);
@@ -1044,34 +1054,28 @@ impl ScanState {
         })
     }
 
-    /// Whether a saved position of `source` is further ahead of `now_unix_ms`
-    /// than the overlap of the next read reaches back. That read selects
-    /// nothing written before then.
+    /// Whether a saved position of `source` is ahead of `now_unix_ms`, by
+    /// `ResumeDescriptor::is_ahead_of`.
     pub(crate) fn source_position_ahead_of(&self, source: &Source, now_unix_ms: u64) -> bool {
-        use telltale_sources::acquisition::resume_descriptor;
-        let reach = position_reach(now_unix_ms);
-        resume_descriptor(source).is_some_and(|descriptor| {
-            descriptor
-                .windowed_streams()
-                .iter()
-                .filter_map(|stream| self.sqlite_ingestion_cursor_time_updated(source, stream))
-                .any(|checkpoint| checkpoint > reach)
+        telltale_sources::acquisition::resume_descriptor(source).is_some_and(|descriptor| {
+            descriptor.windowed_streams().iter().any(|stream| {
+                self.sqlite_ingestion_cursor_time_updated(source, stream)
+                    .is_some_and(|checkpoint| {
+                        descriptor.is_ahead_of(stream, checkpoint, now_unix_ms)
+                    })
+            })
         })
     }
 
     /// [`Self::source_position_ahead_of`] for any source.
     pub(crate) fn has_position_ahead_of(&self, now_unix_ms: u64) -> bool {
         use telltale_sources::acquisition::RESUMABLE_SOURCES;
-        let reach = position_reach(now_unix_ms);
         self.sqlite_ingestion_cursors.values().any(|cursor| {
-            cursor.last_time_updated > reach
-                && RESUMABLE_SOURCES.iter().any(|descriptor| {
-                    cursor.client == descriptor.client().as_str()
-                        && cursor.source_id == descriptor.source_id()
-                        && descriptor
-                            .windowed_streams()
-                            .contains(&cursor.table.as_str())
-                })
+            RESUMABLE_SOURCES.iter().any(|descriptor| {
+                cursor.client == descriptor.client().as_str()
+                    && cursor.source_id == descriptor.source_id()
+                    && descriptor.is_ahead_of(&cursor.table, cursor.last_time_updated, now_unix_ms)
+            })
         })
     }
 
@@ -1679,13 +1683,6 @@ fn sqlite_ingestion_cursor_key(source: &Source, table: &str) -> String {
         &source_instance_id(source),
         table,
     )
-}
-
-/// The latest saved position whose next read still selects what is written now.
-fn position_reach(now_unix_ms: u64) -> i64 {
-    i64::try_from(now_unix_ms)
-        .unwrap_or(i64::MAX)
-        .saturating_add(telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS)
 }
 
 pub(crate) fn sqlite_ingestion_cursor_key_for_instance(

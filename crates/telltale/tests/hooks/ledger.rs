@@ -201,12 +201,20 @@ fn an_unanswered_long_call_returns_the_recorded_verdict_once() {
     let mut h = Harness::new();
     let ctx = context(&h);
     let id = "c".repeat(LONG);
-    h.runtime.handle(&ctx, Event::ToolRequested(call(&id)));
+    h.runtime
+        .handle_until(
+            &ctx,
+            Event::ToolRequested(call(&id)),
+            i64::MAX,
+            std::time::Duration::from_secs(30),
+            "request",
+        )
+        .unwrap();
     let Response::Decision(answer) = h.runtime.handle_unanswered(
         &ctx,
         Event::ToolRequested(call(&id)),
         "evaluator_no_answer",
-        0,
+        "request",
     ) else {
         panic!("missing answer")
     };

@@ -171,6 +171,37 @@ fn a_part_without_its_message_is_evaluated_by_what_it_holds() {
     assert_eq!(calls(&batch).len(), 2);
 }
 
+/// When there are more such parts than a read looks at, the ones it names are the ones
+/// it evaluated, and it says that the others were not read.
+#[test]
+fn a_part_that_was_not_looked_at_is_not_named_as_evaluated() {
+    let store = loose_store();
+    for id in ["a", "b", "c", "d", "e"] {
+        let message = format!("'{id}'");
+        add_part(&store, &message, "'ses_synthetic'", "0", "tool", &call(id));
+    }
+    let batch = with_bounds(
+        Bounds {
+            lost: 2,
+            ..PRODUCTION
+        },
+        || store.acquire_default(),
+    );
+    let evaluated = calls(&batch).into_iter().map(|(.., id)| id);
+    let evaluated = evaluated.filter(|id| id != "own").collect::<BTreeSet<_>>();
+    assert_eq!(evaluated, BTreeSet::from(["d".to_owned(), "e".to_owned()]));
+    let named = batch.quarantined.iter();
+    let named = named.filter(|unit| unit.code == "orphaned_native_part");
+    let named = named.map(|unit| unit.native_id.clone());
+    assert_eq!(named.collect::<BTreeSet<_>>(), evaluated);
+    let [unnamed, ..] = batch.quarantined.as_slice() else {
+        panic!("nothing listed")
+    };
+    assert_eq!(unnamed.code, "orphaned_native_parts_not_named");
+    assert_eq!(unnamed.stands_for(), Some(3));
+    assert!(unnamed.is_damage() && unnamed.is_unread());
+}
+
 /// What a row holds beside a call is not hidden by it: neither the text of a user or
 /// of an entry, nor the command of a shell row.
 #[test]
@@ -318,4 +349,26 @@ fn a_transcript_shows_calls_beside_texts_wherever_they_are() {
     content[16_389] = assistant_text_with(&call("last"));
     store.message("msg", 1, T0, assistant(json!(content), T0));
     ordered(&store, 2);
+}
+
+/// Reasoning of any stored type fails no read.
+#[test]
+fn reasoning_that_is_no_text_fails_nothing() {
+    let store = loose_store();
+    let own = store.acquire_default();
+    for (ordinal, data) in ["7", "7.5", "x'ff'", "'{'"].into_iter().enumerate() {
+        store
+            .connection
+            .execute(
+                &format!(
+                    "insert into session_part (message_id, session_id, ordinal, type, time_created, time_updated, data) \
+                     select id, session_id, 1 + {ordinal}, 'reasoning', 0, time_updated, {data} from session_message"
+                ),
+                [],
+            )
+            .unwrap();
+        let batch = store.acquire_default();
+        assert_eq!(shape(&batch), shape(&own));
+        assert!(batch.quarantined.is_empty());
+    }
 }

@@ -20,6 +20,7 @@ fn candidate(
         occurred_at: occurred_at.map(|value| {
             OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).unwrap()
         }),
+        attempt: None,
     }
 }
 
@@ -466,7 +467,9 @@ fn sequences_are_those_of_a_walk_from_every_start() {
         let sequence = Sequence::new(&indexes, &candidates, charge).unwrap();
         for rule in rules.correlations() {
             for limit in [1, 3] {
-                let sequences = find_sequences(rule, &sequence, limit, charge).unwrap();
+                let sequences =
+                    find_sequences(rule, &sequence, limit, DEFAULT_SUPPRESSION_WINDOW, charge)
+                        .unwrap();
                 assert_eq!(sequences, walk(rule, &indexes, &candidates, limit));
                 found += sequences.len();
             }

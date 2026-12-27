@@ -575,6 +575,11 @@ bash /tmp/i.sh                    stopped: Claude Code and Copilot CLI ask, the 
 A secret or credential read stays a first step for a limited time, whichever calls after
 it ran.
 
+Process-chain rules name a program and the one that started it, such as a tunnel started
+from a shell. A scan reports such a pair once an hour. In hooks each try is judged, and so
+is another command of the same pair; only the same command, once it ran without an error,
+is not judged by that rule again within the hour.
+
 - **Where the harness asks, an approved run can end it.** Claude Code and Copilot CLI ask
   before the run by default and report that it finished. After a run that succeeded, some
   runs of the file are judged by their own rules again; others can be asked about again
@@ -634,7 +639,8 @@ with nothing between them, cross the five-command deny threshold.
 - The session's ledger keeps one total per second and one slot per request,
   no further back than the longest window reaches. On read, more than 3600
   totals or 1023 slots, seconds not strictly increasing or ahead of the
-  stored clock, or a slot ID longer than 36 bytes reset the ledger.
+  stored clock, or a slot ID longer than 36 bytes reset the ledger. So does a
+  stored time past the year 9998, which only an edit or damage can leave.
 - `state.json` has a [16 MiB limit](adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size).
   An older build running on the same session writes without this limit.
   If it or a hand edit leaves a larger file, the next hook that opens it

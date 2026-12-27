@@ -112,8 +112,12 @@ pub enum ClientOutcome {
     /// The evaluator did not record the event; evaluate in-process.
     NotDelivered(&'static str),
     /// The request was sent but no valid answer came back in time. The
-    /// evaluator may have recorded it: see `Runtime::handle_unanswered`.
-    DeliveredNoAnswer(&'static str),
+    /// evaluator may have recorded it, under `request_id`: see
+    /// `Runtime::handle_unanswered`.
+    DeliveredNoAnswer {
+        code: &'static str,
+        request_id: String,
+    },
 }
 
 #[derive(Debug)]

@@ -1,6 +1,7 @@
 //! OpenClaw agent-store acquisition, on synthetic stores with the
 //! `transcript_events` columns of openclaw/openclaw v2026.10.2 (b8952d47).
 
+mod ownership;
 mod positions;
 
 use serde_json::{Value, json};
@@ -451,21 +452,6 @@ fn a_stored_frame_over_the_record_bound_is_not_loaded() {
         .map(|unit| (unit.source_sequence, unit.code))
         .collect::<Vec<_>>();
     assert_eq!(units, [(1, "oversized_native_cell")]);
-}
-
-#[test]
-fn a_header_naming_another_session_is_conflicting_ownership() {
-    let (_directory, source) = fixture(&rows(
-        SESSION,
-        vec![
-            header("0b5d6c1e-0000-7000-8000-00000000ffff"),
-            entry("e1", json!({"role":"user","content":"x","timestamp":1})),
-        ],
-    ));
-    assert_eq!(
-        acquire_source(&source, options()).map(|_| ()),
-        Err(AcquisitionError::ConflictingSessionOwnership)
-    );
 }
 
 #[test]

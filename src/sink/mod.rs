@@ -87,6 +87,21 @@ impl DeliveryErrorClass {
             | Self::UnknownInternal => false,
         }
     }
+
+    /// Whether the receiver refused what the request holds, so that it can still
+    /// take the next one.
+    fn is_payload_rejection(self) -> bool {
+        match self {
+            Self::SinkApplicationRejected => true,
+            Self::HttpStatus { status } => rejects_payload(status),
+            _ => false,
+        }
+    }
+}
+
+/// Whether an HTTP or bulk item status refuses what was sent.
+fn rejects_payload(status: u16) -> bool {
+    matches!(status, 400 | 413 | 422)
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

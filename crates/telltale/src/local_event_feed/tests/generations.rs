@@ -348,3 +348,98 @@ fn generation_bound_keeps_newest_suffix_and_is_not_caught_up() {
             .any(|notice| notice.code == FeedNoticeCode::GenerationBound)
     );
 }
+
+/// An archived file can end within a line for good, as after a crash. What is
+/// around that line is still read.
+#[test]
+fn recent_reads_on_past_an_archived_file_that_ends_within_a_line() {
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    let ids = [1, 2, 3].map(|id| format!("telltale-0000000{id}-0000-4000-8000-000000000000"));
+    let archived = [line(&ids[0]), b"{\"schema_version\"".to_vec()].concat();
+    fs::write(directory.path().join("events-2026-01-01.jsonl"), archived).expect("archived");
+    fs::write(&path, line(&ids[1])).expect("active");
+    let recent = StartupMode::Recent {
+        max_events: 8,
+        max_bytes: 1 << 16,
+    };
+    let mut feed = LocalEventFeed::from_path(&path, recent).expect("config");
+    let batch = feed.poll().expect("poll");
+    assert_eq!(event_ids(&batch), ids[..2]);
+    assert!(has_notice(&batch, FeedNoticeCode::NonActivePartialFrame));
+    append(&path, &line(&ids[2]));
+    assert_eq!(event_ids(&feed.poll().expect("poll")), ids[2..]);
+}
+
+/// A generation that could not be opened, as while the writer rotates it, was read
+/// once a later poll reads it.
+#[test]
+fn a_generation_that_could_not_be_opened_once_is_caught_up_later() {
+    let id = "telltale-00000001-0000-4000-8000-000000000000";
+    let recent = StartupMode::Recent {
+        max_events: 8,
+        max_bytes: 1 << 16,
+    };
+    for startup in [StartupMode::Beginning, recent] {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("events.jsonl");
+        fs::write(&path, b"").expect("journal");
+        let limits = FeedLimits {
+            max_bytes_per_poll: 100,
+            ..FeedLimits::default()
+        };
+        let config = LocalEventFeedConfig::new(&path, startup).with_limits(limits);
+        let mut feed = LocalEventFeed::new(config).expect("config");
+        fs::write(&path, line(id)).expect("journal");
+        assert!(feed.poll().expect("poll").records.is_empty());
+        // The file is gone between the search of a poll and its read.
+        let away = directory.path().join("away");
+        fs::rename(&path, &away).expect("rename");
+        let cursor = feed.cursors.values_mut().next().expect("cursor");
+        let mut context = PollContext::new(limits);
+        let (dedup, order) = (&mut feed.dedup, &mut feed.dedup_order);
+        let options = super::super::GenerationOptions {
+            scanning_recent: false,
+            stop_offset: None,
+            scan_target: None,
+            recent: None,
+            floor: None,
+        };
+        super::super::process_generation(cursor, &mut context, dedup, order, 8, options);
+        assert_eq!(
+            context.notices.finish()[0].code,
+            FeedNoticeCode::JournalUnavailable
+        );
+        fs::rename(&away, &path).expect("rename");
+        assert_eq!(drain(&mut feed, 32), [id], "{startup:?}");
+        assert!(feed.poll().expect("poll").caught_up, "{startup:?}");
+    }
+}
+
+/// A line that was unfinished at startup, and was finished before the file was
+/// archived, is a whole one.
+#[test]
+fn recent_is_caught_up_after_a_line_was_finished_and_archived() {
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    let ids = [1, 2, 3].map(|id| format!("telltale-0000000{id}-0000-4000-8000-000000000000"));
+    let unfinished = line(&ids[1]);
+    let (written, rest) = unfinished.split_at(200);
+    fs::write(&path, [&line(&ids[0]), written].concat()).expect("journal");
+    let recent = StartupMode::Recent {
+        max_events: 8,
+        max_bytes: 1 << 16,
+    };
+    let limits = FeedLimits {
+        max_bytes_per_poll: 300,
+        ..FeedLimits::default()
+    };
+    let config = LocalEventFeedConfig::new(&path, recent).with_limits(limits);
+    let mut feed = LocalEventFeed::new(config).expect("config");
+    assert!(feed.poll().expect("poll").records.is_empty());
+    append(&path, rest);
+    fs::rename(&path, directory.path().join("events-2026-01-01.jsonl")).expect("rotate");
+    fs::write(&path, line(&ids[2])).expect("active");
+    assert_eq!(drain(&mut feed, 32), ids);
+    assert!(feed.poll().expect("poll").caught_up);
+}

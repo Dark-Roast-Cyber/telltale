@@ -133,6 +133,7 @@ fn raw_request(fingerprint: &str, deadline_ms: u64) -> Request {
         fingerprint: fingerprint.to_owned(),
         harness: Harness::ClaudeCode.name().to_owned(),
         deadline_ms,
+        request_id: "r".to_owned(),
         payload: String::from_utf8(pre("ls")).unwrap(),
     }
 }
@@ -381,10 +382,13 @@ fn a_panic_leaves_the_request_unanswered_and_retires() {
             });
         });
     });
-    assert_eq!(
+    assert!(matches!(
         ask(dir.path(), "fp", &pre(EXFIL)),
-        ClientOutcome::DeliveredNoAnswer("evaluator_no_answer")
-    );
+        ClientOutcome::DeliveredNoAnswer {
+            code: "evaluator_no_answer",
+            ..
+        }
+    ));
     wait_for(|| server.shared.is_retiring() && server.stopped());
     assert_eq!(server.shared.active.load(Ordering::SeqCst), 0);
     assert_eq!(probe(&endpoint(dir.path())), Probe::NotRunning);
@@ -398,10 +402,13 @@ fn a_request_taken_without_an_answer_is_delivered_no_answer() {
     let _server = Server::with(dir.path(), "fp", |_, mut pipe| {
         let _ = read_frame_by(&mut pipe, soon());
     });
-    assert_eq!(
+    assert!(matches!(
         ask(dir.path(), "fp", &pre("ls")),
-        ClientOutcome::DeliveredNoAnswer("evaluator_no_answer")
-    );
+        ClientOutcome::DeliveredNoAnswer {
+            code: "evaluator_no_answer",
+            ..
+        }
+    ));
 }
 
 /// `FILE_FLAG_FIRST_PIPE_INSTANCE`: a second evaluator never joins the pipe.

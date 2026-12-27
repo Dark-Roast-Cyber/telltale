@@ -76,6 +76,11 @@ pub struct Adapter {
     /// exists or a model-written prompt could arrive as one. The adapter sets
     /// `Context::can_grant` per event from the same value.
     pub can_grant: bool,
+    /// Whether the harness, and not the model, made this call ID, so that no other call
+    /// of the session has it. Its result is then of that call in whichever turn it
+    /// comes. `false` for an ID that a model can give twice, and for a key that the
+    /// adapter makes of the turn or of what the call does.
+    pub is_unique_call_id: fn(&str) -> bool,
     /// Native hook stdin to a runtime event.
     pub parse: fn(&[u8]) -> Parsed,
     /// Native stdout JSON for a response to `hook_event`, or `None` to print

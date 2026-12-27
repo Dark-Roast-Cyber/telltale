@@ -748,8 +748,10 @@ impl SourceScan {
     /// exceed a size bound or are invalid, or did not evaluate completely because
     /// the source ran out of evaluation work, by coordinates only. A unit with an
     /// `unusable_…` code was evaluated without the value the code names (see
-    /// [`QuarantinedUnit::code`]). Every other unit was evaluated; progress covers these units, so rescanning will not retry
-    /// them. Empty for failed sources.
+    /// [`QuarantinedUnit::code`]). Every other unit was evaluated; progress
+    /// covers these units, so rescanning will not retry them. Empty for failed
+    /// sources. The IDs are as the source wrote them: see [`QuarantinedUnit`]
+    /// before you log them.
     pub fn quarantined(&self) -> &[QuarantinedUnit] {
         &self.quarantined
     }
@@ -780,6 +782,42 @@ impl SourceScan {
         self.resume_token.as_ref()
     }
 
+    /// Whether the source holds messages that are newer than what was read so far:
+    /// one scan reads a bounded part of an OpenCode store, the oldest first. The CLI
+    /// warns of the same state as `source_backlog_unfinished`.
+    ///
+    /// Accept the findings, store [`Self::resume_token`], and scan again with it at
+    /// once, without waiting for a change, until this is `false`. A scan that was
+    /// interrupted says what the token it resumed from says. `false` when there is no
+    /// token: a scan that failed ([`Self::failure`]) says nothing of a backlog, so go
+    /// on with the token you have.
+    pub fn backlog_unfinished(&self) -> bool {
+        let token = self.resume_token.as_ref();
+        token.is_some_and(|token| token.position.draining)
+    }
+
+    /// Whether [`Self::resume_token`] is ahead of the host's clock `now`,
+    /// because the store holds a message dated in the future. A scan resumed
+    /// from such a token succeeds and selects nothing that is written before
+    /// that time, so new activity is not evaluated. The CLI warns of the same
+    /// state as `source_position_ahead_of_clock`.
+    ///
+    /// Do not store such a token. Go on with the last one that was not ahead,
+    /// or with none, and tell the operator: the clock or the message is wrong.
+    /// `false` when there is no token.
+    pub fn resume_position_ahead_of(&self, now: std::time::SystemTime) -> bool {
+        let now = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        self.resume_token.as_ref().is_some_and(|token| {
+            resume_descriptor(&self.source).is_some_and(|descriptor| {
+                descriptor.is_ahead_of(token.position.stream, token.position.checkpoint, now)
+            })
+        })
+    }
+
     /// Set when [`ScanControl`] stopped this source before it finished. Only
     /// finalized work is reported: sessions evaluated before the stop keep
     /// their findings and events, unfinished sessions report nothing,
@@ -793,12 +831,16 @@ impl SourceScan {
         self.interruption
     }
 
-    /// What this scan matched but does not show, because the source would
-    /// retain more than its bounds. Every observation was evaluated, and rules,
-    /// scores and chains come from every match. Evidence alone leaves
-    /// completion `Complete`; omitted action records make it
-    /// `VisibilityLimited` ([`VisibilityLimit::ActionRecordsOmitted`]). Empty
-    /// for failed sources.
+    /// What this scan matched but does not show, because the source passed its
+    /// bounds, and how many observations it did not read for actions
+    /// ([`OutputOmissions::unread_observations`]). Rules, scores and chains come
+    /// from every match, also from those not shown. What the rules themselves did
+    /// not read is not here but in [`Self::quarantined`], with the code
+    /// `evaluation_capacity_exceeded`. Evidence alone leaves completion
+    /// `Complete`; omitted action records make it `VisibilityLimited`
+    /// ([`VisibilityLimit::ActionRecordsOmitted`]), and so do omitted process
+    /// events ([`VisibilityLimit::ProcessEventsOmitted`]). Empty for failed
+    /// sources.
     pub fn omissions(&self) -> OutputOmissions {
         self.omissions
     }
@@ -1052,10 +1094,10 @@ impl Pipeline {
 
     /// [`Self::scan_sources_detailed`] under cooperative [`ScanControl`].
     ///
-    /// Control is checked before each source, between evaluated sessions and
-    /// during evaluation work. It never preempts: one bounded read (a file up to
-    /// 128 MiB, or one OpenCode window) and the projection of finished sessions
-    /// always complete, and a blocked OS read can outlast a deadline. A larger
+    /// Control is checked before the size of each source is looked at, before
+    /// each source is scanned, between evaluated sessions and during evaluation
+    /// work. It never preempts: one bounded read (a file up to 128 MiB, or one
+    /// OpenCode window) and the projection of finished sessions always complete, and a blocked OS read can outlast a deadline. A larger
     /// file is read no further after a stop, and reports nothing if that comes
     /// before its last record was evaluated. Such files are scanned after all
     /// others, so that they take none of the others' time. A stop is not
@@ -1078,11 +1120,20 @@ impl Pipeline {
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
         // A large source takes long, so one that a deadline stops costs none of
         // the others.
-        let mut order = (0..sources.len()).collect::<Vec<_>>();
-        order.sort_by_cached_key(|index| canonical_runtime::reads_as_it_comes(&sources[*index]));
+        let mut order = Vec::with_capacity(sources.len());
+        let mut large = Vec::new();
+        let mut stopped = None;
+        for (index, source) in sources.iter().enumerate() {
+            stopped = stopped.or_else(|| control.stop_reason());
+            if stopped.is_none() && canonical_runtime::reads_as_it_comes(source) {
+                large.push(index);
+            } else {
+                order.push(index);
+            }
+        }
+        order.append(&mut large);
         let mut order = order.into_iter();
         let mut scans = Vec::with_capacity(sources.len());
-        let mut stopped = None;
         while let Some(&index) = order.as_slice().first() {
             stopped = stopped.or_else(|| control.stop_reason());
             if stopped.is_some() {
@@ -1129,21 +1180,34 @@ impl Pipeline {
     }
 
     /// Detailed scan of one source, resuming a resumable source
-    /// (`opencode.sqlite`) after a prior [`ResumeToken`]. Without a token it is
-    /// the bounded bootstrap read of [`Self::scan_sources_detailed`]. A resumed
+    /// (`opencode.sqlite`) after a prior [`ResumeToken`]. Without a token it
+    /// starts with the bounded bootstrap selection of
+    /// [`Self::scan_sources_detailed`]. Where evaluating that costs more than
+    /// one scan may spend, it evaluates the oldest part that fits, and its
+    /// token continues with the rest; a host that keeps no token calls
+    /// [`Self::scan_sources_detailed`] instead, which reports the whole
+    /// selection as far as it goes. A resumed
     /// read re-reads a fixed overlap before the token's high-water, so expect
     /// repeated actions (dedup with replay identity or coordinates). A resumed
     /// unfinished v2 window instead continues after its raw cut, even below the
     /// checkpoint; older cut tokens without that coordinate replay the overlap.
-    /// Regression detection always uses the checkpoint. A resumed
-    /// read that exceeds its part limit fails with
-    /// `AcquisitionError::BoundedSourceRead(LimitExceeded)`: drop the token and
-    /// scan again from bootstrap, treating the gap as unevaluated history. A
-    /// read over the store's admission bounds fails the same way, and so does
-    /// a bootstrap read that selects the same rows.
-    /// A store with no part at or after the token's high-water (restored,
-    /// replaced, or newest parts deleted) fails with
-    /// `AcquisitionError::ResumeRegressed` and the same bootstrap recovery.
+    /// Regression detection always uses the checkpoint. While
+    /// [`SourceScan::backlog_unfinished`] is true, scan again at once with the
+    /// returned token: newer messages are not evaluated yet.
+    ///
+    /// A resumed read fails with
+    /// `AcquisitionError::BoundedSourceRead(LimitExceeded)` when messages that
+    /// share one timestamp do not fit a window of a store without a
+    /// `session_part` table, or when it is over the store's admission bounds. It
+    /// fails with `AcquisitionError::ResumeRegressed` when the store has nothing
+    /// at or after the token's checkpoint (restored, replaced, or newest rows
+    /// deleted). Neither returns a new token: keep the one you have. A scan
+    /// without a token is not a retry. It starts over with a bounded selection
+    /// that can leave history unevaluated, and can fail in the same way, so do
+    /// it only as an explicit decision to accept that gap. After
+    /// `ResumeRegressed`, recovering the store comes first. The table in
+    /// `docs/embedding.md` ("Resuming OpenCode scans") has each case.
+    ///
     /// A token for another source or a non-resumable source returns
     /// [`PipelineError::InvalidResumeToken`] before any source I/O.
     pub fn scan_source_detailed_resuming(
@@ -1210,7 +1274,12 @@ impl Pipeline {
             Some(options),
             // A token resumes only its own stream; the other stream reads its
             // bounded bootstrap selection instead of inheriting this position.
-            resumed_from.map(|(descriptor, position)| descriptor.resume(&[position])),
+            // Without one the bootstrap read is explicit, so that a selection
+            // over the work allowance is cut and its token continues there.
+            match resumed_from {
+                Some((descriptor, position)) => Some(descriptor.resume(&[position])),
+                None => resume_descriptor(source).map(|descriptor| descriptor.bootstrap()),
+            },
             (rules, process_rules),
             control,
         );

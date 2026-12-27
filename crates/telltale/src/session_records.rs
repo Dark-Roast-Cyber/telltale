@@ -45,8 +45,8 @@ pub const MAX_SESSION_RECORD_MAX_RECORDS: usize = 4_096;
 pub const DEFAULT_SESSION_RECORD_MAX_TOTAL_BYTES: usize = 256 * 1024;
 /// Largest redacted text bytes per page (4 MiB).
 pub const MAX_SESSION_RECORD_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-/// Default and largest source bytes one read may load (128 MiB): the bound a
-/// scan applies to a session source, so every source a scan reads is readable.
+/// Default and largest source bytes one read may load (128 MiB). A scan also
+/// evaluates larger session files; their records cannot be read.
 pub const MAX_SESSION_RECORD_SOURCE_BYTES: usize = MAX_TRANSCRIPT_SOURCE_BYTES;
 
 /// Closed code for a cursor whose record is no longer the one returned.

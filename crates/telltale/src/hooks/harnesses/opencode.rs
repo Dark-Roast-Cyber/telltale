@@ -24,6 +24,7 @@ pub const ADAPTER: Adapter = Adapter {
     event_keys: &["hook_event"],
     can_ask: false,
     can_grant: false,
+    is_unique_call_id: |_| false,
     parse,
     render,
     looks_like_pre_tool_use: |bytes| {

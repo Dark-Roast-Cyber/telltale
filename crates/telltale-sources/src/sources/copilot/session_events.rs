@@ -155,7 +155,10 @@ fn project_into(
             .map_err(|_| AcquisitionError::InvalidAttestation)?;
         let session = foreign.as_ref().unwrap_or(&session);
         // An event without an ID of its own is known by its place.
-        let id = text(event, "id").filter(|id| CorrelationId::source_reported(id).is_ok());
+        // Every observation of the event holds it, so one longer than any is none.
+        let id = text(event, "id").filter(|id| {
+            id.len() <= LOCAL_MAX_STRING_BYTES && CorrelationId::source_reported(id).is_ok()
+        });
         let id = id.filter(|id| is_bookkeeping(kind) || event_ids.insert(*id));
         let mut unit = Unit {
             observed_at,

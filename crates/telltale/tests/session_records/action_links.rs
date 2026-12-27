@@ -707,7 +707,8 @@ fn process_chain_actions_link_the_call_they_anchor_on() {
     assert!(chains > 0, "a process-chain action");
 }
 
-/// Hook journals are no transcripts, so their actions name no record.
+/// Hook journals are no transcripts, so their actions name no record. That is no
+/// omission, or no scan of one would ever be complete.
 #[cfg(feature = "hooks")]
 #[test]
 fn hook_journal_actions_are_not_linked() {
@@ -720,6 +721,7 @@ fn hook_journal_actions_are_not_linked() {
             .iter()
             .all(|action| action.session_record_link().is_none())
     );
+    assert!(scan.omissions().is_empty());
     assert_eq!(
         read(&source, &transcript(None)).err(),
         Some("unsupported_source_identity")

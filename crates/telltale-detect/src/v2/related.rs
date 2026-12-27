@@ -94,6 +94,34 @@ pub(super) fn ends_call(stage: ObservationStage) -> bool {
     )
 }
 
+/// What the records of a call so far say of it.
+#[derive(Clone, Copy)]
+pub(super) struct CallState {
+    asked: bool,
+    over: bool,
+}
+
+impl CallState {
+    /// After its first record, which says whether the call is over.
+    pub(super) fn new(done: bool) -> Self {
+        Self {
+            asked: !done,
+            over: done,
+        }
+    }
+
+    /// Whether the next record with the call's ID is of this call, and what the call's
+    /// records then say. An ID used again after its call was asked for and returned
+    /// is a new call. A request behind its own result is not: a source can give it no
+    /// time, or a later one.
+    pub(super) fn join(self, done: bool) -> Option<Self> {
+        (done || !(self.asked && self.over)).then_some(Self {
+            asked: self.asked || !done,
+            over: self.over || done,
+        })
+    }
+}
+
 /// [`batches`] of these observations of one session.
 pub(super) fn observed_batches(
     observations: &[&CanonicalObservationV2],
@@ -113,12 +141,12 @@ pub(super) fn observed_batches(
 
 /// The batch each observation's call belongs to, and the batch open when the
 /// record arrived. A request joins the open batch until something has returned
-/// since it opened. A call ID used again after its call returned is a new call.
+/// since it opened. [`CallState`] tells when a call ID used again is a new call.
 /// `records` holds `None` for a message.
 pub(super) fn batches<K: Ord>(
     records: impl Iterator<Item = Result<Option<CallRecord<K>>, ProcessingError>>,
 ) -> Result<Vec<(usize, usize)>, ProcessingError> {
-    let mut calls = BTreeMap::<K, (usize, bool)>::new();
+    let mut calls = BTreeMap::<K, (usize, CallState)>::new();
     let (mut open, mut returned) = (0usize, false);
     let mut out = Vec::with_capacity(records.size_hint().0);
     for record in records {
@@ -131,8 +159,7 @@ pub(super) fn batches<K: Ord>(
         let known = id
             .as_ref()
             .and_then(|id| calls.get(id))
-            .copied()
-            .filter(|(_, over)| done || !over);
+            .and_then(|(batch, call)| Some((*batch, call.join(done)?)));
         let batch = match known {
             Some((batch, _)) => batch,
             None if done && id.is_none() => open,
@@ -143,7 +170,8 @@ pub(super) fn batches<K: Ord>(
             }
         };
         if let Some(id) = id {
-            calls.insert(id, (batch, done || known.is_some_and(|(_, over)| over)));
+            let call = known.map_or_else(|| CallState::new(done), |(_, call)| call);
+            calls.insert(id, (batch, call));
         }
         returned |= done;
         out.push((batch, open));

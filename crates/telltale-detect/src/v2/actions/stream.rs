@@ -17,11 +17,11 @@ use self::view::View;
 use super::links::Links;
 use super::*;
 use crate::process_chain::ProcessChainConfig;
-use crate::process_chain_session::ProcessChainSessionConfig;
 use crate::v2::RuleV1CompatibilityPlan;
 use crate::v2::control::ScanStop;
 use crate::v2::process_chain::{
-    ChainMatch, MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch, shown_matches,
+    ChainMatch, MatchReader, ProcessChainSessionEvaluation, ShownMatch, WorkingMatch,
+    session_config, shown_matches,
 };
 use crate::v2::rule_v1::{
     RuleTallies, RuleV1SessionEvaluation, ShortHash, Unheld, evidence_material, step_text,
@@ -102,6 +102,7 @@ pub struct StreamedEvaluation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnevaluatedPlace {
     pub session_id: Option<String>,
+    /// The place its native record is known by in the source.
     pub source_sequence: Option<u64>,
 }
 
@@ -190,7 +191,7 @@ impl<'a> SourceStream<'a> {
                     .any(|modifier| modifier.link.is_some() && names_shell(modifier)),
             },
             chains: process.map(|(rules, config)| {
-                MatchReader::new(rules, &config.context, &session_config(config))
+                MatchReader::new(rules, &config.context, &session_config(config, detailed))
             }),
             chain_work: 0,
             chains_full: false,
@@ -750,6 +751,11 @@ impl<'a> SourceStream<'a> {
                         *own = shown(matched);
                     }
                 }
+                if let Some(finished) = self.finished_calls(view) {
+                    for (matched, _) in &mut matches {
+                        matched.finish(finished[matched.places().0]);
+                    }
+                }
                 let mut chains = ProcessChainSessionEvaluation::unread(Vec::new());
                 budget.whole(|budget| {
                     chains.decide(
@@ -757,7 +763,7 @@ impl<'a> SourceStream<'a> {
                         matches,
                         imports.then_some(&imported),
                         view.session_id.map(CorrelationId::value),
-                        &session_config(config),
+                        &session_config(config, self.detailed),
                         budget,
                     )
                 })?;
@@ -770,6 +776,16 @@ impl<'a> SourceStream<'a> {
             acts,
             followed,
             processes,
+        })
+    }
+
+    /// Where the call of each observation finished without an error, where that
+    /// counts.
+    fn finished_calls(&self, view: &View<'_, 'a>) -> Option<Vec<Option<usize>>> {
+        let options = self.detailed.filter(|options| options.chains_need_results);
+        options.map(|_| {
+            let facts = (0..view.ordered.len()).map(|index| view.fact(index));
+            crate::v2::modifier_link::finished(facts.map(Fact::told))
         })
     }
 
@@ -789,10 +805,7 @@ impl<'a> SourceStream<'a> {
             evaluator.options,
         );
         let mut calls = crate::v2::modifier_link::Calls::default();
-        let succeeded = evaluator.options.chains_need_results.then(|| {
-            let facts = (0..view.ordered.len()).map(|index| view.fact(index));
-            facts.filter_map(Fact::succeeded).collect::<HashSet<_>>()
-        });
+        let finished = self.finished_calls(view);
         let nothing = Rc::new(Shape::default());
         for (index, at) in view.ordered.iter().enumerate() {
             *reached = index;
@@ -814,10 +827,7 @@ impl<'a> SourceStream<'a> {
                 call,
                 time: fact.time(),
                 scoped: view.session_id.is_some(),
-                uses_up: succeeded.as_ref().is_none_or(|calls| {
-                    let call = fact.call_id();
-                    call.is_some_and(|call| calls.contains(&call))
-                }),
+                used_from: finished.as_ref().map_or(Some(index), |calls| calls[index]),
             };
             let commands = FactCommands {
                 at: *at,
@@ -848,7 +858,6 @@ impl<'a> SourceStream<'a> {
         input: SessionInput,
         budget: &mut RetentionBudget,
     ) -> Result<Finished<'a>, ProcessingError> {
-        let unevaluated = !input.unevaluated.is_empty();
         let mut decided = self.decide(view, tallies, input, true, budget)?;
         decided.rules.identify_matches(
             |index| (view.fact(index).observation_id(), view.fact(index).time()),
@@ -884,9 +893,13 @@ impl<'a> SourceStream<'a> {
                 Err(error) => return Err(error),
             }
         }
-        let unevaluated = unevaluated || !decided.rules.unevaluated().is_empty();
+        // Also what was read and then not linked.
+        let chains = decided.processes.iter().flat_map(|c| c.unevaluated());
+        let unevaluated = decided.rules.unevaluated().iter().chain(chains);
+        let unevaluated = unevaluated.map(|index| view.ordered[*index]);
+        let unevaluated = unevaluated.collect::<Vec<_>>();
         let (session, limits) = summary.finish(
-            self.session_read(unevaluated),
+            self.session_read(!unevaluated.is_empty()),
             decided.rules,
             decided.processes,
             findings,
@@ -896,6 +909,7 @@ impl<'a> SourceStream<'a> {
             session,
             limits,
             acts: decided.acts,
+            unevaluated,
             shortened,
             unread,
             unread_records,
@@ -938,6 +952,7 @@ impl<'a> SourceStream<'a> {
         let unscoped = facts.filter(|fact| fact.session == Fact::NO_SESSION);
         let mut unread = unscoped.filter(|fact| fact.has(Fact::UNREAD)).count();
         let mut unread_records = 0;
+        let mut unevaluated = self.store.unevaluated.clone();
         for (view, input) in views.iter().zip(inputs) {
             interruption = interruption.or_else(|| budget.check_stop());
             if interruption.is_some() {
@@ -958,6 +973,7 @@ impl<'a> SourceStream<'a> {
             let finished = finished?;
             unread += finished.unread;
             unread_records += finished.unread_records;
+            unevaluated.extend(finished.unevaluated);
             outcome.omissions.shortened_action_records += finished.shortened;
             outcome.add(finished.session, finished.limits);
             actions.push(finished.acts);
@@ -1032,22 +1048,17 @@ impl<'a> SourceStream<'a> {
             .map(|view| view.number as u32);
         let finished = interruption.map(|_| finished.collect::<HashSet<_>>());
         let places = self.limits.places;
+        unevaluated.sort_unstable();
+        unevaluated.dedup();
         let (unevaluated_observations, unevaluated, unlisted_records) =
-            self.store.unevaluated(places, finished.as_ref());
+            self.store
+                .places_of(&unevaluated, places, finished.as_ref());
         Ok(StreamedEvaluation {
             evaluation,
             unevaluated_observations,
             unevaluated,
             unlisted_records,
         })
-    }
-}
-
-fn session_config(config: &ProcessChainConfig) -> ProcessChainSessionConfig {
-    ProcessChainSessionConfig {
-        suppression_window: config.suppression_window,
-        max_correlations_per_rule_entity: config.max_correlations_per_rule_entity,
-        max_correlation_risk_per_entity: config.max_correlation_risk_per_entity,
     }
 }
 
@@ -1066,6 +1077,8 @@ struct Finished<'a> {
     session: CanonicalSessionEvaluation,
     limits: Vec<VisibilityLimit>,
     acts: Vec<Act<'a>>,
+    /// The observations of it that some rule did not evaluate.
+    unevaluated: Vec<u32>,
     /// How many of its process-chain records were shortened.
     shortened: usize,
     /// How many of its observations were not read as actions, and how many of

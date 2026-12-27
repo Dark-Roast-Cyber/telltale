@@ -172,6 +172,14 @@ fn a_refusal_from_an_evaluator_that_closed_first_is_reported() {
 /// The client's reading of each refusal: nothing recorded, so evaluate
 /// in-process; and an evaluator that read the request and hung up may have
 /// recorded it.
+/// `outcome` without the ID of its request, which every one of them has.
+fn without_id(mut outcome: ClientOutcome) -> ClientOutcome {
+    if let ClientOutcome::DeliveredNoAnswer { request_id, .. } = &mut outcome {
+        assert!(!std::mem::take(request_id).is_empty());
+    }
+    outcome
+}
+
 #[test]
 fn each_reply_status_maps_to_what_the_client_does() {
     for (status, outcome) in [
@@ -187,7 +195,10 @@ fn each_reply_status_maps_to_what_the_client_does() {
         ),
         (
             "surprise",
-            ClientOutcome::DeliveredNoAnswer("evaluator_protocol_error"),
+            ClientOutcome::DeliveredNoAnswer {
+                code: "evaluator_protocol_error",
+                request_id: String::new(),
+            },
         ),
     ] {
         let (mut client, mut server) = UnixStream::pair().unwrap();
@@ -200,19 +211,23 @@ fn each_reply_status_maps_to_what_the_client_does() {
             b"{}",
             Duration::from_secs(1),
         );
-        assert_eq!(got, outcome, "{status}");
+        assert_eq!(without_id(got), outcome, "{status}");
     }
     // Takes the request, then ends the stream without a reply.
     let (mut client, server) = UnixStream::pair().unwrap();
     server.shutdown(std::net::Shutdown::Write).unwrap();
+    let got = exchange(
+        &mut client,
+        Harness::ClaudeCode,
+        "fp",
+        b"{}",
+        Duration::from_secs(1),
+    );
     assert_eq!(
-        exchange(
-            &mut client,
-            Harness::ClaudeCode,
-            "fp",
-            b"{}",
-            Duration::from_secs(1)
-        ),
-        ClientOutcome::DeliveredNoAnswer("evaluator_no_answer")
+        without_id(got),
+        ClientOutcome::DeliveredNoAnswer {
+            code: "evaluator_no_answer",
+            request_id: String::new(),
+        }
     );
 }

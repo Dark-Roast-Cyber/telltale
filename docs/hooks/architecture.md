@@ -72,7 +72,8 @@ A new harness adapter (OpenCode, Cursor, ...) must:
    `(session, agent, turn, tool_use_id)`; OpenCode v1: `(session, callID)`);
    synthesize `runtime::synthetic_call_id(session, agent, tool, input)`
    (`tth-syn-` prefix) when there is none (Copilot). Keys may repeat: the
-   runtime settles them first in, first out and keeps journal identities
+   runtime settles them first in, first out (a result goes to a call that was
+   not denied, if there is one) and keeps journal identities
    unique itself. The runtime encodes what reaches the journal
    (`journal::safe_id`, `journal::safe_tool_name`): a key, session ID or
    tool name that is empty, blank, over 256 bytes or has a control
@@ -309,7 +310,7 @@ group; failed cleanup cannot release a still-live slot.
   One scan already in flight is not interrupted, so a single slow scan can
   still run past the deadline. The evaluator never records what its client
   stopped waiting for, and a client that gets no answer returns what was
-  recorded or evaluates in-process (ADR 0003).
+  recorded for its own request or evaluates in-process (ADR 0003).
   The limits are values the runtime is built with (`engine::Limits`, defaults
   only in production); tests use generous ones to prove coverage and tiny ones
   to prove the degraded outcome.

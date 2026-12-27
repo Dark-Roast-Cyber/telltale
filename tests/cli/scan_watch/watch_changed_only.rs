@@ -297,6 +297,37 @@ fn a_new_sqlite_store_is_read_and_the_old_one_is_not() {
     assert!(watched.reported().is_empty());
 }
 
+/// A store that another program had locked at its last change is read once it is
+/// free, without another change. Its error is told once, however often it is tried.
+#[test]
+fn a_store_locked_at_its_last_change_is_read_later() {
+    let mut watched = Watched::start(&[]);
+    let work = watched.temp.path().to_path_buf();
+    let home = work.join("home");
+    let store = rusqlite::Connection::open(home.join(".local/share/opencode/opencode.db"));
+    let store = store.unwrap();
+    // No scan comes between the change and the lock.
+    let lock = watch_busy_lock::hold(&work.join("state.json"));
+    opencode_relocation::append_relocated_opencode(&store, 2);
+    store.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    drop(lock);
+    let failed = watched.watch.next_summary(LONG);
+    let failures = &failed["source_processing"]["failures"];
+    assert_eq!(failures[0]["acquisition_code"], "source_read", "{failed}");
+    let mut scan = isolated_session_store_command(&home, &work, "scan");
+    assert_success(&scan.args(["--client", "opencode"]).output().unwrap());
+    let events = log_events(&work.join("events.jsonl"));
+    let told = events.iter().filter(|e| e["event_type"] == "scanner_error");
+    assert_eq!(told.count(), 1);
+    store.execute_batch("ROLLBACK").unwrap();
+    // It is tried again after a minute.
+    let read = watched.watch.next_summary(Duration::from_secs(120));
+    let processing = &read["source_processing"];
+    assert_eq!(processing["failures"], serde_json::json!([]), "{read}");
+    assert_eq!(processing["selected_source_count"], 1);
+    assert_eq!(processing["parsed_record_count"], 2);
+}
+
 /// Sessions left out because they were read before count as looked at: the alert
 /// for a store of a retired format is over when the store is gone, and another
 /// store of it alerts again.

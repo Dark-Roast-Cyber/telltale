@@ -193,6 +193,86 @@ pub(super) struct ScanReport {
     /// Whether this part found a detection that is held back.
     pub(super) holds_back: bool,
     pub(super) last_health_unix_ms: Option<u64>,
+    /// The scanner errors that the last health event of the scan states, if it wrote
+    /// one.
+    pub(super) health_errors: Option<u64>,
+    /// The ID of the first event that was logged.
+    pub(super) first_event: Option<String>,
+}
+
+/// Evidence of the health event of a later part: the ID of the first event its scan
+/// logged. What was logged from there on is of this scan, whichever part logged it.
+const FIRST_EVENT_FIELD: &str = "scan_first_event";
+
+pub(super) fn first_event_evidence(event_id: &str) -> Evidence {
+    Evidence {
+        field: FIRST_EVENT_FIELD.to_owned(),
+        redacted_value: event_id.to_owned(),
+        hash: None,
+        rule_id: None,
+    }
+}
+
+/// What an event log tells of the last scan that wrote a health event.
+#[derive(Default)]
+pub(super) struct LastScan {
+    pub(super) health: Option<serde_json::Value>,
+    /// The ID of each event since that scan began, or of those since then that are
+    /// still there, and what it is.
+    logged: Vec<(String, Logged)>,
+}
+
+enum Logged {
+    Detection,
+    Alert(&'static str),
+    Other,
+}
+
+impl LastScan {
+    pub(super) fn read(&mut self, record: JsonlEventRecord) {
+        let id = record.value["event_id"].as_str().unwrap_or_default();
+        let id = id.to_owned();
+        if event_record_has_type(&record, "health") {
+            let evidence = record.value["evidence"].as_array();
+            let first = evidence
+                .and_then(|items| items.iter().find(|item| item["field"] == FIRST_EVENT_FIELD))
+                .map(|item| &item["redacted_value"]);
+            match first {
+                // Where it is no longer there, all that is came after it.
+                Some(first) => {
+                    let at = self.logged.iter().position(|(id, _)| *first == **id);
+                    self.logged.drain(..at.unwrap_or(0));
+                }
+                None => self.logged.clear(),
+            }
+            self.health = Some(record.value);
+            self.logged.push((id, Logged::Other));
+        } else if event_record_has_type(&record, "detection") {
+            self.logged.push((id, Logged::Detection));
+        } else if event_record_has_type(&record, "operational_alert") {
+            let reason = operational_alert_reason(&record.value);
+            self.logged.push((id, Logged::Alert(reason)));
+        } else {
+            self.logged.push((id, Logged::Other));
+        }
+    }
+
+    pub(super) fn detection_count(&self) -> usize {
+        let logged = self.logged.iter();
+        logged
+            .filter(|(_, event)| matches!(event, Logged::Detection))
+            .count()
+    }
+
+    pub(super) fn alert_reasons(&self) -> BTreeSet<&'static str> {
+        let logged = self.logged.iter();
+        logged
+            .filter_map(|(_, event)| match event {
+                Logged::Alert(reason) => Some(*reason),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl ScanReport {
@@ -209,6 +289,8 @@ impl ScanReport {
         self.source_processing.add(part.source_processing)?;
         self.detection_flow.add(part.detection_flow);
         self.last_health_unix_ms = part.last_health_unix_ms.max(self.last_health_unix_ms);
+        self.health_errors = part.health_errors.or(self.health_errors);
+        self.first_event = self.first_event.take().or(part.first_event);
         Ok(())
     }
 }
@@ -229,7 +311,7 @@ impl SourceProcessingAccounting {
     }
 
     /// Adds a part that read large sources: none of them is in a retired format.
-    fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
+    pub(super) fn add(&mut self, part: Self) -> Result<(), RiskAccountingError> {
         // Names every field, so that a new one cannot be left out of the summary.
         let Self {
             selected_source_count,
@@ -310,11 +392,33 @@ impl SourceProcessingAccounting {
         self.incomplete_window_source_count += incomplete_window_source_count;
         self.evaluated_window_count += evaluated_window_count;
         self.bounded_value_unit_count += bounded_value_unit_count;
-        self.bounded_value_units.extend(bounded_value_units);
+        list_units(
+            &mut self.bounded_value_units,
+            bounded_value_units,
+            MAX_REPORTED_QUARANTINED_UNITS,
+        );
         self.evidence_match_omitted_count += evidence_match_omitted_count;
         self.process_event_omitted_count += process_event_omitted_count;
         Ok(())
     }
+}
+
+/// Adds the entries of a later part to a list of up to `max_units` units. Those of one
+/// unit are listed all or not at all.
+fn list_units(
+    listed: &mut Vec<serde_json::Value>,
+    entries: Vec<serde_json::Value>,
+    max_units: usize,
+) {
+    let unit = |entry: &serde_json::Value| {
+        ["source", "session_id", "native_id", "source_sequence"]
+            .map(|field| entry[field].to_string())
+    };
+    let mut units = listed.iter().map(unit).collect::<BTreeSet<_>>();
+    listed.extend(entries.into_iter().filter(|entry| {
+        let unit = unit(entry);
+        units.contains(&unit) || (units.len() < max_units && units.insert(unit))
+    }));
 }
 
 fn added(total: u64, count: u64) -> Result<u64, RiskAccountingError> {

@@ -133,6 +133,8 @@ struct MessageReader<'conn> {
     parts: Option<PartReader<'conn>>,
     /// Part entries outlined for the messages read so far.
     entries: usize,
+    /// Stored bytes of reasoning looked at for those messages.
+    reasoning: usize,
     /// What the rows of the sessions read so far say of their agent and model.
     /// Each is loaded once: many messages share one.
     sessions: HashMap<String, SessionMetadata>,
@@ -156,10 +158,14 @@ struct Weight {
     /// message without parts has none, so it always fits: it cannot be read
     /// without them, and refusing it could end every read inside a timestamp.
     entries_fit: bool,
+    /// Its reasoning, if it has any, fits what is left of `read_reasoning`.
+    reasoning_fits: bool,
 }
 
 enum Room {
     Whole,
+    /// Its reasoning is not looked at, and reported as unread.
+    WithoutReasoning,
     /// Its parts are not loaded, and reported as unread.
     WithoutParts,
     None,
@@ -178,6 +184,7 @@ impl<'conn> MessageReader<'conn> {
             session: conn.prepare(&session_row())?,
             parts: parts.then(|| PartReader::new(conn)).transpose()?,
             entries: 0,
+            reasoning: 0,
             sessions: HashMap::new(),
             session_bytes: SQLITE_ENVELOPE_BYTES,
             unusable: Vec::new(),
@@ -193,7 +200,7 @@ impl<'conn> MessageReader<'conn> {
     }
 
     /// The message at `rowid`, selected by the coordinate `time_updated`, or
-    /// `None` when `room` refuses its weight. No part payload is loaded before.
+    /// `None` when `room` refuses its weight. No part payload is kept before.
     fn read(
         &mut self,
         (time_updated, rowid): (i64, i64),
@@ -216,20 +223,29 @@ impl<'conn> MessageReader<'conn> {
             Some(parts) => Some(parts.outline(rowid)?),
             None => None,
         };
-        let (part_bytes, part_count) = outline
-            .as_ref()
-            .map_or((0, 0), |outline| (outline.bytes, outline.len()));
+        let (part_bytes, part_count, reasoning) = outline.as_ref().map_or((0, 0, 0), |outline| {
+            (outline.bytes, outline.len(), outline.reasoning)
+        });
+        let bounds = bounds();
         match room(Weight {
             row: bytes,
             parts: part_bytes,
             entries_fit: part_count == 0
-                || self.entries.saturating_add(part_count) <= bounds().read_entries,
+                || self.entries.saturating_add(part_count) <= bounds.read_entries,
+            reasoning_fits: reasoning == 0
+                || self.reasoning.saturating_add(reasoning) <= bounds.read_reasoning,
         }) {
             Room::Whole => {}
+            Room::WithoutReasoning => outline
+                .iter_mut()
+                .for_each(PartOutline::leave_out_reasoning),
             Room::WithoutParts => outline = Some(PartOutline::left_out()),
             Room::None => return Ok(None),
         }
-        self.entries += outline.as_ref().map_or(0, PartOutline::len);
+        if let Some(outline) = &outline {
+            self.entries += outline.len();
+            self.reasoning += outline.reasoning;
+        }
         let parts = match (&mut self.parts, outline) {
             (Some(reader), Some(outline)) => reader.read(rowid, outline, admission)?,
             _ => Vec::new(),
@@ -927,7 +943,7 @@ pub(super) fn extract_session_messages(
             )
             .optional()?
             .is_some()
-            || late(Late::From(high_water), 1)?.is_some_and(|late| !late.is_empty());
+            || late(Late::From(high_water), 1)?.is_some_and(|(late, _)| !late.is_empty());
         if !reaches_high_water {
             return Err(SourceReadError::ResumeRegressed);
         }
@@ -936,6 +952,7 @@ pub(super) fn extract_session_messages(
         from.map_or(Late::Newest, Late::From),
         limit.saturating_add(1),
     )?;
+    let (late, late_from) = late.map_or((None, None), |(late, next)| (Some(late), next));
     // Once per scan, not per window. A read that starts at the earliest
     // message looks at every part, a routine one at the last ones.
     let mut notices = if parts && !read.continues {
@@ -953,6 +970,7 @@ pub(super) fn extract_session_messages(
             conn,
             &IncrementalSelection {
                 late: late.as_ref(),
+                late_from,
                 min_time_updated,
                 parts_only_below: read.parts_only_below,
                 limit,
@@ -1268,7 +1286,11 @@ fn untimed_records(
             let whole = weight.row.saturating_add(weight.parts);
             if weight.entries_fit && whole <= *left {
                 *left -= whole;
-                Room::Whole
+                if weight.reasoning_fits {
+                    Room::Whole
+                } else {
+                    Room::WithoutReasoning
+                }
             } else {
                 *left -= weight.row.min(*left);
                 Room::WithoutParts
@@ -1314,12 +1336,14 @@ fn extract_bootstrap_messages(
         .collect::<Result<Vec<(i64, i64)>, _>>()?;
     let mut reader = MessageReader::new(conn, late.is_some())?;
     let late = late.unwrap_or_default();
+    let mut unlooked = BTreeSet::new();
     if reader.parts.is_some() {
         keys.retain(|key| !late.contains_key(&key.1));
         keys.extend(late.iter().map(|(rowid, late)| (late.newest, *rowid)));
         keys.sort_unstable_by(|left, right| right.cmp(left));
         keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        let fit = newest_that_fit(&mut reader, &keys)?;
+        let fit;
+        (fit, unlooked) = newest_that_fit(&mut reader, &keys)?;
         if let Some(&(_, rowid)) = keys.get(fit) {
             notices.push(Notice {
                 seq: (keys.len() - fit) as u64,
@@ -1339,7 +1363,12 @@ fn extract_bootstrap_messages(
     let mut records = Vec::with_capacity(keys.len());
     for key in keys {
         // The sample fits half the envelope, so it fits the entry bound too.
-        if let Some(mut record) = reader.read(key, admission, |_| Room::Whole)? {
+        let room = if unlooked.contains(&key.1) {
+            Room::WithoutReasoning
+        } else {
+            Room::Whole
+        };
+        if let Some(mut record) = reader.read(key, admission, |_| room)? {
             if let Some(late) = late.get(&key.1) {
                 record.newest = late.newest;
             }
@@ -1364,13 +1393,15 @@ fn notice(conn: &Connection, rowid: i64, code: &'static str) -> Result<Notice, S
 }
 
 /// How many of `keys`, newest first, fit half the envelope with what a read
-/// loads of their parts; at least one.
+/// loads of their parts; at least one. With them the messages whose reasoning no
+/// longer fits: that shortens no sample, as nothing later would read the others.
 fn newest_that_fit(
     reader: &mut MessageReader,
     keys: &[(i64, i64)],
-) -> Result<usize, SourceReadError> {
+) -> Result<(usize, BTreeSet<i64>), SourceReadError> {
     let bounds = bounds();
-    let (mut bytes, mut rows) = (0usize, 0usize);
+    let (mut bytes, mut rows, mut reasoning) = (0usize, 0usize, 0usize);
+    let mut unlooked = BTreeSet::new();
     for (index, key) in keys.iter().enumerate() {
         bytes = bytes.saturating_add(reader.stored_bytes(key.1)?);
         rows = rows.saturating_add(1);
@@ -1378,12 +1409,17 @@ fn newest_that_fit(
             let outline = parts.outline(key.1)?;
             bytes = bytes.saturating_add(outline.bytes);
             rows = rows.saturating_add(outline.len());
+            if reasoning.saturating_add(outline.reasoning) <= bounds.read_reasoning {
+                reasoning += outline.reasoning;
+            } else {
+                unlooked.insert(key.1);
+            }
         }
         if bytes > bounds.sample_bytes || rows > bounds.read_entries {
-            return Ok(index.max(1));
+            return Ok((index.max(1), unlooked));
         }
     }
-    Ok(keys.len())
+    Ok((keys.len(), unlooked))
 }
 
 /// Stored `data` bytes one incremental read takes for a window of this
@@ -1444,6 +1480,9 @@ impl LeftOut {
 pub(super) struct IncrementalSelection<'late> {
     /// See [`session_part::late_messages`]; `None` in a store without parts.
     pub(super) late: Option<&'late HashMap<i64, LateMessage>>,
+    /// Where the first late message is that `late` does not hold. Those it holds
+    /// come before that, so a read that ends there has read some.
+    pub(super) late_from: Option<i64>,
     pub(super) min_time_updated: i64,
     /// Below this coordinate only messages with parts are selected.
     pub(super) parts_only_below: Option<i64>,
@@ -1491,6 +1530,9 @@ fn select_messages(
     let mut records: Vec<OpenCodeSessionMessageRecord> = Vec::new();
     let mut read = 0usize;
     while let Some(key) = keys.next()? {
+        if selection.late_from.is_some_and(|late| key.0 >= late) {
+            break;
+        }
         // A reduced evaluation target cannot divide the first timestamp
         // group: the cursor has no within-group coordinate. Keep that group
         // readable up to the unchanged production read budget, so evaluation
@@ -1523,9 +1565,13 @@ fn select_messages(
             let row = read.saturating_add(weight.row);
             let whole = row.saturating_add(weight.parts);
             // The first row is always taken, so every read advances.
-            if first || fits(whole) && weight.entries_fit {
+            let whole_fits = fits(whole) && weight.entries_fit;
+            if first || whole_fits && weight.reasoning_fits {
                 read = whole;
                 Room::Whole
+            } else if pass && whole_fits {
+                read = whole;
+                Room::WithoutReasoning
             } else if pass {
                 // Its row fits, its parts do not.
                 read = row;
@@ -1545,17 +1591,23 @@ fn select_messages(
             None => return Ok((records, true, Some(key.0))),
         }
     }
-    Ok((records, false, None))
+    Ok((records, selection.late_from.is_some(), selection.late_from))
 }
 
 /// Starts what stands for a message id that cannot be used. A stated id of this
 /// form is replaced as well, so none can be the same.
 const ID_SUBSTITUTE: &str = "unusable-record-";
 
-/// The id a row states, if it can be used.
+/// The id a row states, if it can be used. One that is reported in another form than it
+/// is stored in can be that of another message, whether or not a read sees that one. Every
+/// observation of a message holds its id, so one longer than any is replaced too.
 fn usable_id(row: &Value) -> Option<&str> {
     let id = row["id"].as_str();
-    id.filter(|id| is_identifier(id) && !id.starts_with(ID_SUBSTITUTE))
+    id.filter(|id| {
+        id.len() <= LOCAL_MAX_STRING_BYTES
+            && is_reported_as_stored(id)
+            && !id.starts_with(ID_SUBSTITUTE)
+    })
 }
 
 /// Decodes a message row, whose assistant content is `parts` and then its
@@ -1913,8 +1965,9 @@ impl RequestText {
 /// writes calls inline that also have a part, and moving the inline entries
 /// then appends them after the parts, so both can be parts. The call keeps the
 /// place of its first entry, which the move does not change, and the state of
-/// the one that got furthest, or the longer text of two that stream. Entries
-/// that say different things stay apart.
+/// the one that got furthest, or the longer text of two that stream. What that one
+/// does not say of the execution is taken from the other. Entries that say different
+/// things stay apart.
 fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEntry> {
     let mut merged: Vec<OpenCodeAssistantEntry> = Vec::with_capacity(content.len());
     let mut versions: HashMap<String, Vec<(usize, RequestText)>> = HashMap::new();
@@ -1936,17 +1989,22 @@ fn merge_calls(content: Vec<OpenCodeAssistantEntry>) -> Vec<OpenCodeAssistantEnt
                     _ => None,
                 });
             if let Some((place, further, known)) = same {
-                let mut contained = tool.contained;
+                let mut other = entry.content;
                 if further {
                     *known = text;
-                    if let OpenCodeAssistantContent::Tool(first) = &merged[place].content {
-                        contained = first.contained;
-                    }
-                    merged[place].content = entry.content;
+                    std::mem::swap(&mut merged[place].content, &mut other);
                 }
-                // What is wrong with either is said of the one that is kept.
-                if let OpenCodeAssistantContent::Tool(kept) = &mut merged[place].content {
-                    contained.inspect(|code| add_code(&mut kept.contained, code));
+                if let (
+                    OpenCodeAssistantContent::Tool(kept),
+                    OpenCodeAssistantContent::Tool(other),
+                ) = (&mut merged[place].content, other)
+                {
+                    // What is wrong with either is said of the one that is kept.
+                    other
+                        .contained
+                        .inspect(|code| add_code(&mut kept.contained, code));
+                    kept.executed = kept.executed.or(other.executed);
+                    kept.ran = kept.ran.take().or(other.ran);
                 }
                 continue;
             }
@@ -2461,7 +2519,7 @@ fn session_transcript_rows(
         let first = rows.records.is_empty();
         let record = reader.read((0, key), &mut admission, |weight| {
             rows.bytes = loaded.saturating_add(weight.row.saturating_add(weight.parts));
-            if rows.bytes <= cap && (first || weight.entries_fit) {
+            if rows.bytes <= cap && (first || weight.entries_fit && weight.reasoning_fits) {
                 Room::Whole
             } else {
                 Room::None

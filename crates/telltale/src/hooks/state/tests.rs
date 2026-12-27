@@ -94,6 +94,7 @@ fn decision(id: &str) -> PendingDecision {
         returned_verdict: None,
         prompt_id: None,
         call_id: None,
+        request_id: None,
     }
 }
 
@@ -117,8 +118,16 @@ fn state_round_trips_under_lock() {
     }
     let mut handle = SessionHandle::open(dir.path(), "claude-code", "s1").unwrap();
     assert_eq!(handle.state.cumulative_score, 42);
-    assert_eq!(handle.state.take("toolu_1").unwrap().1.record_id, "r1");
-    assert!(handle.state.take("toolu_1").is_none());
+    assert_eq!(
+        handle
+            .state
+            .take("toolu_1", None, None)
+            .unwrap()
+            .1
+            .record_id,
+        "r1"
+    );
+    assert!(handle.state.take("toolu_1", None, None).is_none());
 }
 
 #[test]
@@ -140,7 +149,10 @@ fn only_the_byte_past_16_mib_resets_a_valid_ledger() {
     let mut handle = open();
     assert!(handle.anomalies.is_empty());
     assert_eq!(handle.state.cumulative_score, 42);
-    assert_eq!(handle.state.take("call").unwrap().1.record_id, "r1");
+    assert_eq!(
+        handle.state.take("call", None, None).unwrap().1.record_id,
+        "r1"
+    );
     drop(handle);
 
     bytes.push(b' ');
@@ -177,7 +189,8 @@ fn an_oversized_save_leaves_the_previous_ledger_and_no_temporary_file() {
 /// double under escaping. Each decision holds four, plus up to 255 bytes
 /// of fields and punctuation. Its quoted journal key (512 + '~' + 20
 /// digits/sign + quotes) occurs in both the map and the order vector.
-/// Pending: 1024 * (2303 + 2*535 + 3); settled adds 72 per decision.
+/// Pending: 1024 * (2303 + 2*535 + 3); settled adds 72 per decision. The fields of a
+/// decision leave room there for the request ID of a pending one.
 /// At 1024 * 99 bytes per rule list (96 ASCII bytes, quotes, comma),
 /// grants take 32 * 102127 and the offer 102050. Agents: 1024 * 1030.
 /// History: 3600 * 44 + 1023 * 62. With 411 for the remaining fields,
@@ -205,6 +218,7 @@ fn a_full_ledger_with_maximally_escaped_identities_round_trips() {
             &key,
             PendingDecision {
                 record_id: format!("tth:{i:032x}"),
+                request_id: Some(format!("tth:{i:032x}")),
                 call_id: Some(name.clone()),
                 agent_id: Some(name.clone()),
                 prompt_id: Some(name.clone()),
@@ -363,7 +377,7 @@ fn entries_without_a_call_id_field_correlate_by_key() {
         "pending_order": ["toolu_old"], "agents": {}, "prompts": 0
     });
     let mut state: SessionState = serde_json::from_value(json).unwrap();
-    let (journal_id, decision) = state.take("toolu_old").unwrap();
+    let (journal_id, decision) = state.take("toolu_old", None, None).unwrap();
     assert_eq!(journal_id, "toolu_old");
     assert_eq!(decision.effective_verdict(), Verdict::Deny);
     assert_eq!(decision.call_id("toolu_old"), "toolu_old");
@@ -397,7 +411,7 @@ fn repeated_keys_get_unique_journal_ids_and_settle_fifo() {
     state.remember("k~1002", decision("legacy"));
     assert_eq!(state.journal_id("k", 1002), "k~1002~");
 
-    let (id, d) = state.take("k").unwrap();
+    let (id, d) = state.take("k", None, None).unwrap();
     assert_eq!((id.as_str(), d.record_id.as_str()), ("k~1000", "r1"));
     state.settle(
         &id,
@@ -406,9 +420,9 @@ fn repeated_keys_get_unique_journal_ids_and_settle_fifo() {
             outcome_record_id: "o1".into(),
         },
     );
-    let (id, d) = state.take("k").unwrap();
+    let (id, d) = state.take("k", None, None).unwrap();
     assert_eq!((id.as_str(), d.record_id.as_str()), ("k~1001", "r2"));
-    assert!(state.take("k").is_none());
+    assert!(state.take("k", None, None).is_none());
     // Sequential repeats get fresh IDs too.
     assert_eq!(state.journal_id("k", 1003), "k~1003");
 
@@ -456,7 +470,7 @@ fn long_decisions_fit_both_queues_and_settle_in_order() {
     }
     let pending = serde_json::to_vec(&state).unwrap().len();
     for i in 0..MAX_PENDING {
-        let (key, decision) = state.take(&long).unwrap();
+        let (key, decision) = state.take(&long, Some(&long), Some(&long)).unwrap();
         assert_eq!(decision.record_id, format!("r{i}"));
         state.settle(
             &key,
@@ -506,7 +520,10 @@ fn ledger_identity_uses_utf8_bytes_and_rejects_control_characters() {
         assert_eq!(stored.agent_id.as_deref(), Some(expected));
         assert_eq!(stored.prompt_id.as_deref(), Some(expected));
         assert_eq!(stored.tool_name, expected);
-        assert_eq!(state.take(&id).unwrap().1.record_id, "r");
+        assert_eq!(
+            state.take(&id, Some(&id), Some(&id)).unwrap().1.record_id,
+            "r"
+        );
     }
 }
 

@@ -181,6 +181,12 @@ pub(super) fn process(
     }
     let read = read.map_err(|error| fail(FailureStage::Acquisition, Some(error), None))?;
     let mut batch = read.batch;
+    // Why the end is missing stays the last unit, whatever is added.
+    let missing_end = if read.read_in_part {
+        batch.quarantined.pop()
+    } else {
+        None
+    };
     let Evaluating {
         work,
         stream,
@@ -221,6 +227,7 @@ pub(super) fn process(
                     .then_some(Err(PolicyMatchAccountingError))
             };
             let mut result = report(source, &batch, context, detailed, &work, evaluated, compare)?;
+            result.quarantined.extend(missing_end);
             result.large = Some(LargeSourceReport {
                 incomplete: read.read_in_part,
                 may_read_more: read.may_read_more,

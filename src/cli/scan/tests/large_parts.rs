@@ -1,6 +1,7 @@
 use super::*;
 use crate::cli::scan::watch::LargeSources;
 use crate::file_lock::SidecarLock;
+use crate::sink::http::RetryConfig;
 use crate::sink::{
     DeliveryError, DeliveryErrorClass, EventSink, LocalJsonlSink, RotationConfig, SinkSet,
 };
@@ -362,7 +363,13 @@ fn a_delivery_given_up_between_two_parts_is_found_by_the_next_scan() {
     let directory = directory.path();
     let status = Arc::new(AtomicU16::new(503));
     let mut sinks = log_to(directory, None);
-    sinks.add_best_effort("remote", Box::new(Remote(Arc::clone(&status))));
+    // However long the first scan takes, no 503 is the last one.
+    let retry = RetryConfig {
+        max_attempts: 100,
+        ..RetryConfig::default()
+    };
+    let remote = Remote(Arc::clone(&status));
+    sinks.add_best_effort_with_retry("remote", Box::new(remote), retry);
     sinks.enable_persistent_replay_with_capacity(
         directory.join("outbox/outbox.sqlite"),
         vec!["remote".to_owned()],
@@ -405,4 +412,127 @@ fn a_delivery_given_up_between_two_parts_is_found_by_the_next_scan() {
         assert!(!report.held_back_is_new);
         assert_eq!(detections, ["large", "small", "large"]);
     }
+}
+
+/// `telltale status` speaks of the whole scan that wrote the latest health event,
+/// also when each of its parts wrote one, and of no scan before it.
+#[test]
+fn status_tells_what_every_part_of_the_last_scan_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let damaged = |session: &str| attack(session) + "{no json\n";
+    session(directory, "small.jsonl", false, &damaged("small"));
+    session(directory, "large.jsonl", true, &damaged("large"));
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let scan_and_status = || {
+        with_config(directory, &sinks, &rules, None, |config| {
+            run(config, ScanTargets::Full);
+            let (log, state) = (config.execution.log_path, config.execution.state_path);
+            journal_status_json(log, state, serde_json::json!({"mode": "disabled"})).unwrap()
+        })
+    };
+    let health = || logged(directory, "health").len();
+
+    let status = scan_and_status();
+    assert_eq!(health(), 2);
+    let reasons = ["scanner_error_threshold_exceeded", "scanner_errors"];
+    assert_eq!(status["attention_reasons"], serde_json::json!(reasons));
+    assert_eq!(status["detection_count"], 2);
+
+    // Only the large session is news now, and the alert is of an earlier scan.
+    let more = attack("other") + &"{no json\n".repeat(20);
+    session(directory, "large.jsonl", true, &(damaged("large") + &more));
+    let status = scan_and_status();
+    assert_eq!(health(), 3);
+    assert_eq!(
+        status["attention_reasons"],
+        serde_json::json!(["scanner_errors"])
+    );
+    assert_eq!(status["detection_count"], 1);
+}
+
+/// The first part can write a health event before a large session is read. When that
+/// one still has a known error, which is no news, the last part says so.
+#[test]
+fn a_known_error_of_a_large_session_is_in_the_last_health_event() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    session(directory, "large.jsonl", true, "{no json\n");
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    // The health events of a scan, each by its errors, and what `status` says.
+    let scan = || {
+        let read = || std::fs::read_to_string(directory.join("events.jsonl")).unwrap_or_default();
+        let before = read().len();
+        with_config(directory, &sinks, &rules, None, |config| {
+            run(config, ScanTargets::Full);
+            let (log, state) = (config.execution.log_path, config.execution.state_path);
+            let status = journal_status_json(log, state, serde_json::json!({"mode": "disabled"}));
+            let log = read();
+            let events = log[before..].lines();
+            let events =
+                events.map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+            let health = events.filter(|event| event["event_type"] == "health");
+            let errors = health.map(|event| event["scanner_error_count"].as_u64().unwrap());
+            let errors = errors.collect::<Vec<_>>();
+            (errors, status.unwrap()["attention_reasons"].clone())
+        })
+    };
+    scan();
+    // A new session is an inventory change, so the first part writes one.
+    session(directory, "one.jsonl", false, &attack("one"));
+    assert_eq!(scan(), (vec![0, 1], serde_json::json!(["scanner_errors"])));
+    assert!(scan().0.is_empty());
+    session(directory, "large.jsonl", true, &attack("large"));
+    scan();
+    session(directory, "two.jsonl", false, &attack("two"));
+    assert_eq!(scan(), (vec![0], serde_json::json!([])));
+}
+
+/// A retired store is found by the first part. It is told again after the health event
+/// of a later part, as after any other, where the first wrote none.
+#[test]
+fn a_health_event_of_a_large_part_keeps_a_retired_format_in_status() {
+    const RETIRED: &str = "unsupported_harness_format";
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let store = directory.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let store = rusqlite::Connection::open(store).unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+             CREATE TABLE part (id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);",
+        )
+        .unwrap();
+    session(directory, "large.jsonl", true, &attack("large"));
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let scan = || {
+        with_config(directory, &sinks, &rules, None, |mut config| {
+            config.execution.clients = &[ClientId::Claude, ClientId::OpenCode];
+            run(config, ScanTargets::Full);
+            let (log, state) = (config.execution.log_path, config.execution.state_path);
+            let status = journal_status_json(log, state, serde_json::json!({"mode": "disabled"}));
+            let log = std::fs::read_to_string(log).unwrap();
+            let retired = log.lines().filter(|event| event.contains(RETIRED));
+            let health = logged(directory, "health").len();
+            let reasons = status.unwrap()["attention_reasons"].clone();
+            (health, retired.count(), reasons)
+        })
+    };
+    let first = scan();
+    assert_eq!(first, (1, 1, serde_json::json!([RETIRED])));
+    // Only the large session has news, so only its part writes a health event.
+    session(
+        directory,
+        "large.jsonl",
+        true,
+        &(attack("large") + "{no json\n"),
+    );
+    let second = scan();
+    assert_eq!((second.0, second.1), (2, 2), "{}", second.2);
+    assert!(second.2.as_array().unwrap().contains(&RETIRED.into()));
+    // Where both parts write one, it is told once.
+    session(directory, "one.jsonl", false, &attack("one"));
+    let third = scan();
+    assert_eq!((third.0, third.1), (4, 3), "{}", third.2);
 }

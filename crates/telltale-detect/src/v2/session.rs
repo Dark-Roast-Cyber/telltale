@@ -19,7 +19,8 @@ use super::DetectionError;
 use super::RuleV1CompatibilityPlan;
 use super::control::{ControlProbe, ScanControl, ScanStop};
 use super::process_chain::{
-    ProcessChainSessionEvaluation, ShownMatch, evaluate_tool_process_chain_views, shown_matches,
+    ProcessChainSessionEvaluation, ReportedChains, ShownMatch, evaluate_tool_process_chain_views,
+    session_config, shown_matches,
 };
 use super::retention::Level;
 use super::rule_v1::{
@@ -27,7 +28,6 @@ use super::rule_v1::{
     evaluate_rule_v1_session_with_tokens,
 };
 use crate::process_chain::ProcessChainConfig;
-use crate::process_chain_session::ProcessChainSessionConfig;
 
 // Per-source floors. Each scales with the bytes read from a JSONL session
 // source; see `SourceScale`.
@@ -866,8 +866,9 @@ pub struct OutputOmissions {
     /// Action records without their excerpts and context. They keep their
     /// coordinates, rules, score, destination facts and identity.
     pub shortened_action_records: usize,
-    /// Action records without the link to their session record, because it could
-    /// not be built.
+    /// Action records that lost the link to their session record, because
+    /// building the links of the source failed. An action that has no record to
+    /// name is not counted: its finding has no link, and nothing was omitted.
     pub unlinked_action_records: usize,
     /// Whether the source's activity and MCP usage events are left out, because
     /// they could not be built. Its coverage is partial then.
@@ -1350,12 +1351,7 @@ fn evaluate_source_inner<'a>(
                         rules,
                         observations,
                         &config.context,
-                        &ProcessChainSessionConfig {
-                            suppression_window: config.suppression_window,
-                            max_correlations_per_rule_entity: config
-                                .max_correlations_per_rule_entity,
-                            max_correlation_risk_per_entity: config.max_correlation_risk_per_entity,
-                        },
+                        &session_config(config, detailed),
                         budget,
                         detailed.is_some(),
                     )
@@ -1526,7 +1522,7 @@ pub(super) trait SourceSession: ReadSession {
     /// See [`super::actions::process_findings`].
     fn process_findings(
         &self,
-        results: &[super::DetectorResult],
+        chains: ReportedChains<'_>,
         options: &super::DetailedEvaluationOptions,
         budget: &mut RetentionBudget,
     ) -> Result<(Vec<super::ActionFinding>, usize), ProcessingError>;
@@ -1551,11 +1547,11 @@ impl SourceSession for HeldObservations<'_> {
 
     fn process_findings(
         &self,
-        results: &[super::DetectorResult],
+        chains: ReportedChains<'_>,
         options: &super::DetailedEvaluationOptions,
         budget: &mut RetentionBudget,
     ) -> Result<(Vec<super::ActionFinding>, usize), ProcessingError> {
-        super::actions::process_findings(results, self.0, options, budget)
+        super::actions::process_findings(chains, self.0, options, budget)
     }
 }
 
@@ -1661,7 +1657,7 @@ impl SourceOutcome {
             unread.0 += processes.levels().count() - processes.results().len();
             if let Some(options) = detailed {
                 let results = processes.detailed_results();
-                unread.1 += processes.detailed_levels().count() - results.len();
+                unread.1 += processes.detailed_levels().count() - results.results.len();
                 let (findings, shortened) = view.process_findings(results, options, budget)?;
                 session.action_findings = findings;
                 self.omissions.shortened_action_records += shortened;

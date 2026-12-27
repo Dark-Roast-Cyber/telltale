@@ -25,9 +25,10 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This section classifies the surface on Git `main`, which v0.8.6 published. 0.8.6 makes
-the `telltale_core` crate root the supported API; the
-[0.8.6 migration guide](migrations/0.8.6.md) lists each removed or moved path.
+This section classifies the surface of 0.9.0. Since 0.8.6 the `telltale_core` crate
+root is the supported API; the [0.8.6 migration guide](migrations/0.8.6.md) lists each
+removed or moved path, and the [0.9.0 migration guide](migrations/0.9.0.md) what
+changed after it.
 For the surface published in v0.8.0 through v0.8.5, see the [0.8.0 migration guide](migrations/0.8.0.md)
 and the [changelog](../CHANGELOG.md). The last 0.7 stable, v0.7.5, has a smaller
 surface; see [What published 0.7.5 has](#what-published-075-has).
@@ -57,7 +58,8 @@ with the active records path and `StartupMode::Beginning`, `End`, or
 End starts after the last complete line. Recent searches a bounded suffix
 for the last requested valid records and reports rejected lines it encounters
 in the selected window. If Recent selects nothing, it anchors End to that
-initial snapshot, not a later poll. An incomplete active line is deferred
+initial snapshot, not a later poll. If a poll finds no journal, one that appears
+later is read from its start in every mode. An incomplete active line is deferred
 until its LF arrives, including across a persisted checkpoint.
 
 Poll on the embedding host's cadence. Each batch bounds nonempty complete lines
@@ -335,9 +337,18 @@ second detector or an Event 3 conversion loop.
   result, or one that reports an error, leaves the step for a later call, so a
   stopped call that is tried again completes the chain again. A chain with
   `within_calls` leaves its first step for every call within that distance.
+  Process chains follow the same rule: a repeat within the suppression window, or of
+  a correlation, is reported unless the same command finished without an error before.
+  A result counts for the last call before it with its call ID, so a stopped call does
+  not finish with a later one that uses its ID again. Where two calls ask under one ID
+  before a result comes, neither counts as finished. A result also counts only for
+  what comes after it: of two calls with one command that run at the same time, both
+  are reported.
   `ActionFinding::repeated_chain_points` is then the part of a score that a host
-  leaves out of a session's total, so that repeats count once. The option changes action
-  findings only. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  leaves out of a session's total, so that repeats count once. The option changes the
+  action findings and, with `process_chain`, the session's process-chain events: each
+  repeat it reports is one more event with the full score of its rule. Other session events
+  and the session's rule score do not change. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work
@@ -378,11 +389,11 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 }
 ```
 
-- Control is cooperative. It is checked before each source, between evaluated
-  sessions, and while evaluation charges its work budget. One bounded read (a
-  session file, or one OpenCode window), discovery, and the projection of
-  finished sessions always complete, and a blocked OS read can outlast a
-  deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+- Control is cooperative. It is checked before a batch looks at the size of each
+  source, before each source is scanned, between evaluated sessions, and while
+  evaluation charges its work budget. One bounded read (a session file, or one
+  OpenCode window), discovery, and the projection of finished sessions always
+  complete, and a blocked OS read can outlast a deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
 - A batch scans files over 128 MiB last, so a deadline costs the other sources
   nothing. `scans` and `not_started` keep the order of the input. Large files are
   read in that order too, so one that never finishes in time leaves those after it
@@ -392,7 +403,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   at most one interrupted source, which need not be the last), `stopped`
   (`Some(ScanStop)` when the batch stopped early, even before its first source) and
   `not_started`
-  (sources nothing was read from, in input order). Option, clock and
+  (sources nothing was read from, in input order; a batch that was stopped before it
+  began did not look at their files either). Option, clock and
   discovery errors are returned before control is checked, and genuine source
   failures are reported as usual.
 - `SourceScan::interruption()` marks an interrupted source. It reports only
@@ -475,6 +487,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   session id, entry id, model value or content the code names. Of a message over
   a bound or with an unknown content part, what can be read by itself, such as
   its tool calls, was evaluated.
+  Session and native IDs are exact, so that you can find the unit, and untrusted: a
+  source can write anything into them, also a credential. The `Debug` text of
+  `QuarantinedUnit` and `BoundedUnit` shows an ID that looks like it holds one as a
+  marker such as `[session:…]`. Do not put the fields themselves into logs or a UI.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
@@ -522,9 +538,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `SearchableResult`, and a rule condition that reads an omitted searchable
   text is not evaluated for that call (insufficient visibility).
 - `omissions()` counts what a scan matched but does not show, as
-  `OutputOmissions`: `evidence_matches`, `action_records`, `process_events` and
-  `shortened_action_records`, and with `unread_observations` what it did not
-  read for actions. See [busy sources](#busy-sources).
+  `OutputOmissions`: `evidence_matches`, `action_records`, `process_events`,
+  `shortened_action_records` and `unlinked_action_records`. `unread_observations`
+  counts what it did not read for actions, and `activity` tells that activity events
+  are missing. See [busy sources](#busy-sources).
 
 ### Source size
 
@@ -602,7 +619,8 @@ What differs from a smaller file:
   reported.
 - What was read is evaluated also when the rest of the file was not. `quarantined()`
   then ends with `source_ceiling_exceeded` (everything from this position on was not
-  read) or `source_read_interrupted` (reading failed at this position). A CLI scan
+  read) or `source_read_interrupted` (reading failed at this position). That entry is
+  the last one also when records are not named or sessions are left out. A CLI scan
   reports the `large_source_incomplete` warning for such a file, and
   `--fail-on-source-errors` exits 3.
 - `quarantined()` lists the first 65,536 records that cannot be read or are damaged.
@@ -620,7 +638,8 @@ What differs from a smaller file:
   [smaller source](#busy-sources). At most 65,536 calls and messages of the
   others are listed. The sessions are all counted.
 - Actions have no session-record link, because the
-  [session record reader](#session-records) reads up to 128 MiB.
+  [session record reader](#session-records) reads up to 128 MiB. `omissions()` does not
+  count that.
 - The CLI scan summary has no pre-policy match counts.
 - A CLI scan reads such files last, one after the other and the smallest first,
   once the events and state of all other sources are written. If the system ends
@@ -761,6 +780,20 @@ happens when what is left after the limits above exceeds the source's bounds by
 256 MiB, or, with tokenization on, when tokenizing the source alone uses up its
 work.
 
+Known limits of these:
+
+- An OpenClaw agent store (`openclaw.sqlite`) is read whole. One with more than
+  128 MiB of entries, counted after they are decompressed, fails, and all of its
+  sessions with it. [Large files](#large-files) covers session files, not stores.
+- A session file of up to 128 MiB fails with `BoundedSourceRead(LimitExceeded)` when it
+  holds more than 100,000 records for each MiB read, or more than 100,000 in its first
+  MiB. That takes records of about ten bytes. Blank lines are not records.
+- `scan_root_detailed` and `scan_root_controlled` fail with
+  `PipelineError::Discovery`, and scan nothing, when one directory they look
+  through below the root cannot be read. To scan what can be listed, pass the result of
+  `discover_sources_best_effort` to `scan_sources_detailed`, and report the listing
+  as [incomplete](#scan-methods).
+
 A source that is lost, or evaluated in part, is always reported. Treat it as
 unchecked rather than clean: see
 [sources over a limit](telemetry-output.md#sources-over-a-limit). In a host,
@@ -769,7 +802,12 @@ unchecked rather than clean: see
 Activity and MCP usage events, baselines and session-record links are built
 beside the detections and never cost them. `omissions().activity` tells that the
 source's activity and MCP usage events are missing, and
-`omissions().unlinked_action_records` counts actions without a link. Missing
+`omissions().unlinked_action_records` counts the actions of a source whose links could
+not be built. It does not count actions that have no link in the first place: those on a
+separate tool result, of a [large file](#large-files), of a source the session record
+reader does not support, or whose record that reader cannot reach. Every ordinary scan
+can have such actions, so they leave `omissions().is_empty()` true. To find all actions
+without a link, look for `session_record_link()` of `None`. Missing
 activity or more than 4,096 sessions make coverage partial. The activity events
 of a source cover the first 4,096 sessions in it, not the ones evaluated.
 
@@ -954,6 +992,24 @@ Three scores exist and must stay distinct: native finding risk
   ambiguous; a later duplicate can withdraw a previously present identity.
   Continuation or coordinate rewrite preserves it only when the preimage and
   source time are preserved. Never invent a substitute.
+- An action of the process-chain pack never has a replay identity. Its delivery key
+  is always the source-bound one, so a copy of it in another source is not recognized.
+- `v1` names how the identity is computed, not how a command is read. It covers the
+  command as the native action profile reads it, so a new profile can give some calls
+  another replay identity without a new version, as profile 6 did for calls with a
+  comment or a here-document. The profile notes below say when that is so. A
+  `delivery_key` also holds `semantic_identity`, which every new profile changes, so
+  this matters only to a host that compares replay identities itself.
+- Only what was read is compared. An action keeps its replay identity where part of
+  the source was left out: older sessions past the limit, observations passed over, the
+  unread end of a file, or rows outside a store window. A candidate there with the same
+  identity has the same source time, call ID and input, so it is almost always a copy of
+  the same call, which this ID is meant to recognize. Such a source often stays partial,
+  and withdrawing the IDs would give every action of it a new `delivery_key` and deliver
+  it again. The cost: two calls without a call ID, alike to the same source time, can
+  count as one when they are never read together. A scan that was stopped, or that ran
+  out of work before it read the actions of all observations, reports no replay
+  identities, because the next complete scan gives them.
 - Always keep the coordinate fallback, bound to exact source identity:
   identical canonical coordinates do not distinguish stores. No universal
   identity across lossy sources is promised.
@@ -1018,7 +1074,8 @@ Three scores exist and must stay distinct: native finding risk
 - Identity grammar: `semantic:v1:sha256:` or `replay:v1:sha256:` followed by 64
   lowercase hex characters. Unknown future versions are contract evolution, not
   permission to invent a substitute. Golden values are pinned by tests and change
-  only with a version bump.
+  only with a version bump or, for a replay identity, where a new native profile
+  reads a command differently.
 
 ### Replacing rule content
 
@@ -1091,7 +1148,7 @@ IDs, or paths. `Display` is the code's text.
 | `ExceedsBounds` | more than 1024 text inputs in all, more than 256 rule packages, more than 3725 rules and chain modifiers (with the 371 bundled process-chain rules, a 4096-entry catalog), or more than 256 override entries applied to one rule |
 
 ```rust,no_run
-use telltale_core::{Pipeline, PipelineError, RuleContentError, RuleContentErrorCode};
+use telltale_core::{CompilationError, Pipeline, PipelineError, RuleContentErrorCode};
 
 # let override_yaml = String::new();
 match Pipeline::builder()
@@ -1099,21 +1156,22 @@ match Pipeline::builder()
     .build()
 {
     Ok(pipeline) => { /* compare semantic_provenance, then swap */ }
-    Err(PipelineError::Compilation(cause)) => match cause.downcast_ref::<RuleContentError>() {
-        // Prints "rule_content_unknown_rule_id in Some(\"override:fleet\")".
-        Some(error) if error.code() == RuleContentErrorCode::UnknownRuleId => {
-            eprintln!("{error} in {:?}", error.document())
-        }
-        _ => eprintln!("rule content rejected; keeping the active pipeline"),
-    },
+    // Prints "rule_content_unknown_rule_id in Some(\"override:fleet\")".
+    Err(PipelineError::Compilation(CompilationError::RuleContent(error)))
+        if error.code() == RuleContentErrorCode::UnknownRuleId =>
+    {
+        eprintln!("{error} in {:?}", error.document())
+    }
+    Err(PipelineError::Compilation(cause)) => {
+        eprintln!("{cause}; keeping the active pipeline")
+    }
     Err(other) => eprintln!("{other}"),
 }
 ```
 
-Other `Compilation` causes are untyped, and their text can name rule IDs and
-quote document values: rule packages that parse but conflict, such as two
-with one ID or namespace, and a rule that fails validation when the merged
-content compiles.
+Two rule packages with one ID or namespace fail with `DuplicateId`, without the name
+of an input. The other `Compilation` causes are
+[typed as well](#typed-pipeline-errors). No cause names a rule ID or quotes a document.
 
 Telltale does not fetch, sign, or schedule rule content. Obtaining and
 authenticating documents is the host's job.
@@ -1185,7 +1243,9 @@ never reopens a source.
 - `before` and `after` are each at most 32 neighbors.
 - Only enabled user/assistant messages and non-result tool observations at
   proposed, requested, started, or completed stages contribute. The anchor, tool
-  results, imported observations, and unknown bodies are excluded.
+  results, imported observations, and unknown bodies are excluded. The output of a
+  command that Claude Code or Codex stores as a user message is a tool result here
+  too, by the same rule as in [session records](#session-records).
 - Each entry has `offset()`, typed `kind()` (`ActionContextKind`), observed
   `stage()`, optional `occurred_at()` and `tool_name()`, and `redacted_text()`.
   Text is [record text](privacy-model.md#action-and-hooks-record-text), and a
@@ -1726,7 +1786,10 @@ Event 3 object                                -- session events, unchanged
   `telltale-schema`, no SQLite), as it validates Event 3 with `Event3Record`.
   It rejects oversized input, another record version, unknown fields, values
   outside the schema, inconsistent values, and text that redaction's passes
-  would still change, with closed error codes that contain no input text. The
+  would still change, with closed error codes that contain no input text.
+  Among the inconsistent values (`inconsistent_findings`) is a finding with
+  `risk_points` above zero that has no contribution, as `promotion_score` would
+  then be too low. The
   producer corrects or withholds such text before it writes a record (see
   [record text](privacy-model.md#action-and-hooks-record-text) for both checks).
   A consumer whose redactor differs from its producer's may reject valid output:
@@ -1737,7 +1800,8 @@ Event 3 object                                -- session events, unchanged
   `replay_identity` when present, otherwise with `source_path_hash`,
   `coordinate` and the canonical finding IDs: equal coordinates distinguish
   neither stores nor the several process-chain actions one tool call can
-  carry. A rules change gives new keys. Never derive a key from Event 3 IDs.
+  carry. Process-chain actions never have a `replay_identity`. A rules change
+  gives new keys. Never derive a key from Event 3 IDs.
 - Delivery aliases: `record.delivery_aliases()` starts with `delivery_key()`
   and, when `replay_identity` is present, adds the source-bound key the action
   has without one. Replay identity can come and go between scans of one store:
@@ -1879,6 +1943,10 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
   `canonical_acquisition_failed` code. Mixed scans keep JSONL successes.
 - Without a resume token, an embedded scan evaluates OpenCode's bounded recent
   selection (see [limits](opencode-live-ingestion.md#failure-recovery-and-coverage)).
+  Evaluating it can cost more than one scan may spend. The two methods that take a
+  resume token then evaluate the oldest part that fits, and their token continues
+  with the rest. The others evaluate the selection as far as they can, list the rest in
+  `quarantined()` as `evaluation_capacity_exceeded`, and return a token past it.
   Every successful OpenCode scan reports `coverage() == Some(Partial)`; a
   failed scan reports `None`. Repeated unchanged
   input has stable action semantics with fresh Event 3 IDs and materialization
@@ -1903,6 +1971,11 @@ keeps its token; unfinished overlap can advance its separate continuation withou
 moving that checkpoint. Sources without history to resume from, and every JSONL
 source, return `None`.
 
+- Start with a scan by this method (or `scan_source_resuming_controlled`) and
+  `None`. A token from `scan_sources_detailed`, `scan_root_detailed` or their
+  controlled forms can be past messages that were not evaluated.
+- A host that keeps no token calls `scan_sources_detailed`. A first scan by this method
+  can end before the newest messages, and only its token reads them.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
   findings; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
@@ -1914,7 +1987,10 @@ source, return `None`.
   Those continue strictly after the raw cut without the overlap, even when the
   cut is below the prior monotone checkpoint. Regression checks still use the
   checkpoint, not the cut. Persisting each token and scanning again drains a
-  backlog; complete windows return to the overlapping form. Older
+  backlog; complete windows return to the overlapping form. A token is opaque, so do
+  not look into its text: `SourceScan::backlog_unfinished()` is `true` after a window
+  that was cut. Scan again at once then, without waiting for a change. After a failed
+  scan it is `false`, and the last token still says where to go on. Older
   `session_message_drain:` tokens still parse, but replay the checkpoint's
   overlap because they do not retain a trustworthy raw cut. Older readers
   reject the new coordinate. A `part` token from a release that read older
@@ -1936,7 +2012,7 @@ source, return `None`.
   store's earliest message, reads only messages with parts below the
   checkpoint's overlap, and keeps the checkpoint. These are the messages earlier
   releases read as empty. Scan again
-  with each returned token until it is no longer a window token. See
+  with each returned token until `backlog_unfinished()` is `false`. See
   [message parts](opencode-live-ingestion.md#message-parts).
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
@@ -1952,7 +2028,7 @@ source, return `None`.
   identity or source-bound coordinates. Chains whose earlier steps fall before
   the window are not reconstructed.
 - Resumed reads evaluate bounded windows and issue cut tokens until the
-  selection completes.
+  selection completes, which `backlog_unfinished()` tells.
 - These resumed acquisition failures are atomic, with `coverage() == None` and
   no new token. A tokenless bootstrap is a bounded rebaseline with possible
   history gaps, not an overlap-safe rollback:
@@ -1972,6 +2048,18 @@ source, return `None`.
   and its history gap. Rejection by an older reader during downgrade is not
   permission to discard or rewrite an unfinished token; use the rollback rules
   below.
+- A message dated in the future moves the token to that time. Scans resumed from
+  it succeed and find nothing that is written before then. After each scan, ask
+  `SourceScan::resume_position_ahead_of(SystemTime::now())`. It uses the rule of the
+  CLI warning `source_position_ahead_of_clock`: the token is more than the
+  ten-minute overlap ahead of the given clock. When it is `true`:
+  1. Accept the findings, but do not store the token. Keep the last one that was not
+     ahead, or none, and scan with that again. New messages are then read, and those
+     since that token are read again: deduplicate as above.
+  2. Tell the operator. It ends when the clock is right, or the session with the wrong
+     time is deleted.
+  3. If only a token that is ahead was stored, drop it and scan without one. Messages
+     older than that bounded selection are not evaluated.
 - A token for another source or a non-resumable source returns
   `PipelineError::InvalidResumeToken` before any source I/O.
 
@@ -2071,7 +2159,8 @@ separate from same-pass context; `investigate` stays content-free, and neither
   clocks are excluded. It is not authentication or an immutable-history claim,
   and unchecked strings cannot build one.
 - Content switches default to false. Only user/assistant messages, non-result tool
-  observations, and structural entries are kept; tool results, system/developer/
+  observations, and structural entries are kept; tool results (also command output
+  stored as a user message), system/developer/
   tool messages, raw objects, paths, observation IDs, and evidence are excluded.
   Text comes from message content and text parts or canonical tool arguments
   (adapter-searchable arguments as fallback) and is
@@ -2290,7 +2379,7 @@ Items behind optional features are classified in
 | `SessionRecord` | One record. |
 | `SessionRecordKind` | What a record is. |
 | `SessionRecordInjection` | How a user message is known to be the harness's own text. |
-| `SessionRecordText` | A record's text, withheld or redacted. |
+| `SessionRecordText` | How much of each record's text a page returns: cut to a size, or whole. |
 | `SessionRecordReadError` | A closed read failure. |
 | `SESSION_RECORD_CURSOR_CHANGED` | The code of a cursor whose record is no longer the one returned. |
 | `DEFAULT_SESSION_RECORD_MAX_BYTES` | Default per-record text bound. |

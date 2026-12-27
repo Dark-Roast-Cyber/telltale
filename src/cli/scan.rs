@@ -612,6 +612,7 @@ fn run_scan_part(
                 path: canonical_path(&source.path),
                 errors: 0,
                 again: false,
+                unreadable: false,
             });
             continue;
         }
@@ -638,6 +639,7 @@ fn run_scan_part(
                 path: canonical_path(&source.path),
                 errors: 0,
                 again: false,
+                unreadable: false,
             });
             continue;
         }
@@ -723,6 +725,11 @@ fn run_scan_part(
             again: result.failure.is_some()
                 || result.unsupported_format.is_some()
                 || result.progress.is_cut(),
+            unreadable: result
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.acquisition)
+                == Some(telltale_sources::acquisition::AcquisitionError::SourceRead),
         }
     }));
     for (source, result) in admitted.iter().zip(&processed_sources) {
@@ -1079,9 +1086,14 @@ fn run_scan_part(
         });
     // Dry-run, backfill, inventory change, a newly emitted scanner_error, an
     // outage that fires, a duration alert, this threshold alert when it fires,
-    // and a due heartbeat. A suppressed threshold repeat is not among those
+    // a due heartbeat, and errors that the health of an earlier part left out. A suppressed threshold repeat is not among those
     // triggers.
+    let told_errors = so_far.and_then(|so_far| so_far.report.health_errors);
+    // An earlier part could not count the known errors of what was still to be read.
+    let health_corrected =
+        later.is_empty() && told_errors.is_some_and(|told| told != scanner_error_total);
     let health_emitted = (config.execution.dry_run || config.backfill) && so_far.is_none()
+        || health_corrected
         || inventory_health_change
         || selected.scanner_error_emitted
         || outage_alert_emitted
@@ -1091,7 +1103,18 @@ fn run_scan_part(
     // is followed by the alert of every retired format still present, even
     // when its episode is latched. Decided after health, these never cause it.
     if health_emitted {
-        emitted_events.extend(source_processing.unsupported_formats.repeat_alerts());
+        let repeated = |processing: &SourceProcessingAccounting| {
+            processing.unsupported_formats.repeat_alerts()
+        };
+        emitted_events.extend(repeated(&source_processing));
+        // Only the first part looks for them. Where it wrote a health event they
+        // follow that one, and status counts from there.
+        let earlier = so_far.filter(|_| told_errors.is_none());
+        emitted_events.extend(
+            earlier
+                .into_iter()
+                .flat_map(|so_far| repeated(&so_far.report.source_processing)),
+        );
     }
     let emitted_count = emitted_events.len() as u64;
     // The health of a later part is that of the scan so far.
@@ -1103,7 +1126,7 @@ fn run_scan_part(
         scanner_error_count,
     }
     .after(totals);
-    let health = health_event_with_metadata(HealthEventInput {
+    let mut health = health_event_with_metadata(HealthEventInput {
         sources: so_far.map_or(&sources, |so_far| &so_far.report.sources),
         source_inventory_change: source_inventory_change.as_ref(),
         scan_duration_ms: totals.scan_duration_ms,
@@ -1114,6 +1137,9 @@ fn run_scan_part(
         suppressed_count: totals.suppressed_count,
         scanner_error_count: totals.scanner_error_count,
     });
+    if let Some(first) = so_far.and_then(|so_far| so_far.report.first_event.as_deref()) {
+        health.evidence.push(parts::first_event_evidence(first));
+    }
     if health_emitted {
         emitted_events.insert(0, health.clone());
         // While enabled, any health event restarts the interval. The marker is
@@ -1137,6 +1163,7 @@ fn run_scan_part(
         state.replace_source_observations(&sources, observed_at_unix_ms);
     }
 
+    let mut first_event = emitted_events.first().map(|event| event.event_id.clone());
     let mut sink_failures: Vec<SinkFailure> = Vec::new();
     let mut alert_persistence_error = None;
     let should_save = if config.execution.dry_run || config.history {
@@ -1255,6 +1282,8 @@ fn run_scan_part(
         }
         let selection =
             select_sink_failure_alerts(&state, &sink_failures, observation.honor_open_episode);
+        let first_alert = selection.alerts.first();
+        first_event = first_event.or(first_alert.map(|alert| alert.event_id.clone()));
         let mut alerts_accepted = selection.alerts.is_empty();
         if !selection.alerts.is_empty() {
             let failed_names: Vec<&str> = sink_failures.iter().map(|f| f.name.as_str()).collect();
@@ -1342,6 +1371,8 @@ fn run_scan_part(
         held_back_is_new,
         holds_back: selected.holds_back,
         last_health_unix_ms,
+        health_errors: health_emitted.then_some(totals.scanner_error_count),
+        first_event,
     })
 }
 
@@ -2667,34 +2698,25 @@ fn journal_status_json(
     if !log_path.exists() {
         return Err(("no_native_health", "no_native_health".into()));
     }
-    let mut native_health = None;
-    let mut native_detections = 0;
-    let mut native_alert_reasons = BTreeSet::new();
+    let mut last = parts::LastScan::default();
     visit_jsonl_records(log_path, |record, _| {
-        if event_record_has_type(&record, "health") {
-            native_health = Some(record.value);
-            native_detections = 0;
-            native_alert_reasons.clear();
-        } else if event_record_has_type(&record, "detection") {
-            native_detections += 1;
-        } else if event_record_has_type(&record, "operational_alert") {
-            native_alert_reasons.insert(operational_alert_reason(&record.value));
-        }
+        last.read(record);
         Ok(())
     })
     .map_err(|error| ("journal_read_failed", error))?;
-    let Some(health) = native_health else {
+    let Some(health) = &last.health else {
         return Err(("no_native_health", "no_native_health".into()));
     };
+    let mut native_alert_reasons = last.alert_reasons();
     let mut status = status_json(
         "ok",
-        Some(&health),
-        native_detections,
+        Some(health),
+        last.detection_count(),
         log_path,
         state_path,
         durable_health,
     );
-    let scanner_errors = scanner_errors_recorded(&health);
+    let scanner_errors = scanner_errors_recorded(health);
     if scanner_errors == Some(true) {
         native_alert_reasons.insert("scanner_errors");
     }
@@ -2786,6 +2808,9 @@ struct ReadSource {
     /// Whether another read can give more though it stays as it is: it failed,
     /// has more than one scan reads, or its format is reported while it is there.
     again: bool,
+    /// Whether it failed by something else than what it holds, such as a lock of
+    /// another program, so that it may be readable later as it is.
+    unreadable: bool,
 }
 
 /// What a scan's findings follow from beside the sources.
@@ -3101,7 +3126,8 @@ fn diagnostic_warnings(
             "source_discovery",
         ));
     }
-    if source_processing.parse_error_source_count > 0 {
+    // One that failed after a part of it was evaluated is no parse error source.
+    if source_processing.parse_error_source_count > 0 || !source_processing.failures.is_empty() {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
             "observed_failure",

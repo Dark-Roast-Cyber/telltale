@@ -9,7 +9,7 @@ use crate::acquisition::containment::{
 };
 use crate::acquisition::{
     AcquisitionError, Containment, RecordReader, SessionMetadata, encoded_bound, first_stated_text,
-    stated_session, stated_text,
+    run_bounds, stated_session, stated_text,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,8 +18,8 @@ use std::ops::Range;
 
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
-    SourceReadError, collect_request_strings, collect_string_values, field_value,
-    nested_string_field,
+    PRODUCTION_RECORD_BYTES, SourceReadError, collect_request_strings, collect_string_values,
+    field_value, nested_string_field,
 };
 use telltale_schema::observation::{JsonValue, LOCAL_MAX_STRING_BYTES};
 use telltale_schema::record::RecordKind;
@@ -166,6 +166,8 @@ pub(crate) struct CodexReader<'a> {
     completed: CompletedMessages,
     /// Whether `completed` holds the whole rollout: the second pass.
     settled: bool,
+    /// The most texts of one raw response that legacy events may repeat.
+    most_texts: usize,
     observed: u64,
     /// The records whose types were restored, by position.
     restored: BTreeSet<u64>,
@@ -186,6 +188,7 @@ impl<'a> CodexReader<'a> {
             calls: SameCalls::default(),
             completed: CompletedMessages::default(),
             settled: false,
+            most_texts: 0,
             observed: 0,
             restored: BTreeSet::new(),
         }
@@ -213,6 +216,10 @@ impl RecordReader for CodexReader<'_> {
 
     fn read(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let mut record = self.record(value)?;
+        if !self.settled && record.joins_run() {
+            let texts = record.blocks.as_ref().map_or(0, Vec::len);
+            self.most_texts = self.most_texts.max(texts);
+        }
         let Some(owner) = record.effective_session_id.as_deref() else {
             return Ok(record);
         };
@@ -232,6 +239,10 @@ impl RecordReader for CodexReader<'_> {
         }
         self.calls.resolve(self.position, owner, &mut record);
         Ok(record)
+    }
+
+    fn most_together(&self) -> usize {
+        self.most_texts
     }
 
     fn follows_a_gap(&self) -> bool {
@@ -260,6 +271,7 @@ impl RecordReader for CodexReader<'_> {
             calls,
             completed: std::mem::take(&mut self.completed),
             settled: true,
+            most_texts: self.most_texts,
             restored: std::mem::take(&mut self.restored),
             ..Self::new(self.source)
         };
@@ -1900,33 +1912,67 @@ pub(crate) fn legacy_message_group(
         start
     };
     let response = records.get(raw)?;
-    if response.paginated
-        || response.mirrored
-        || response.envelope != CodexEnvelope::ResponseItem
-        || response.discriminator.as_deref() != Some("message")
-        || response.role.as_deref() != Some("assistant")
-    {
-        return None;
-    }
-    let parts = response.blocks.as_ref().filter(|parts| !parts.is_empty())?;
+    let parts = response.repeatable_parts()?;
     let event_start = if raw == start { raw + 1 } else { start };
     let event_end = event_start.checked_add(parts.len())?;
     if raw != start && event_end != raw {
         return None;
     }
     let events = records.get(event_start..event_end)?;
-    let owner = response.effective_session_id.as_ref()?;
-    for (part, event) in parts.iter().zip(events) {
-        if !matches!(part, CodexContentBlock::Text { text: Some(_) })
-            || !event.is_legacy_agent_message()
-            || event.effective_session_id.as_ref() != Some(owner)
-            || event.message_phase != response.message_phase
-            || event.blocks.as_deref() != Some(std::slice::from_ref(part))
-        {
-            return None;
-        }
+    if !response.is_repeated_by(parts, events) {
+        return None;
     }
     Some((raw, if raw == start { event_end } else { raw + 1 }))
+}
+
+/// The parts of a run that are handed over by themselves.
+#[derive(Default)]
+struct RunParts {
+    lengths: Vec<usize>,
+    records: usize,
+    text: usize,
+}
+
+impl RunParts {
+    /// Adds records that stay together.
+    fn add(&mut self, records: &[CodexNativeRecord]) {
+        let bounds = run_bounds();
+        self.records += records.len();
+        self.text += text_of(records);
+        if self.records >= bounds.records || self.text >= bounds.text {
+            self.end();
+        }
+    }
+
+    /// Adds events that no response repeats. The last of them alone could look like
+    /// those that the response after them repeats, so where a part would end among them,
+    /// or right after them, they are parted from what is before and after them.
+    fn add_events(&mut self, events: &[CodexNativeRecord], stays_apart: bool) {
+        let bounds = run_bounds();
+        let parted = stays_apart
+            || self.records + events.len() >= bounds.records
+            || self.text + text_of(events) >= bounds.text;
+        if parted {
+            self.end();
+        }
+        for event in events {
+            self.add(std::slice::from_ref(event));
+        }
+        if parted {
+            self.end();
+        }
+    }
+
+    fn end(&mut self) {
+        if self.records > 0 {
+            self.lengths.push(self.records);
+        }
+        (self.records, self.text) = (0, 0);
+    }
+}
+
+fn text_of(records: &[CodexNativeRecord]) -> usize {
+    records.iter().map(CodexNativeRecord::text_bytes).sum()
 }
 
 /// Whether an item that says it is a message has a text of its own.
@@ -2105,6 +2151,96 @@ impl CodexNativeRecord {
     /// run. A group has one raw response, so it ends between two of them.
     pub(crate) fn parts_from(&self, next: &Self) -> bool {
         !self.is_legacy_agent_message() && !next.is_legacy_agent_message()
+    }
+
+    /// The parts of a raw response whose texts legacy events may repeat.
+    fn repeatable_parts(&self) -> Option<&[CodexContentBlock]> {
+        if self.paginated
+            || self.mirrored
+            || self.envelope != CodexEnvelope::ResponseItem
+            || self.discriminator.as_deref() != Some("message")
+            || self.role.as_deref() != Some("assistant")
+        {
+            return None;
+        }
+        self.blocks.as_deref().filter(|parts| !parts.is_empty())
+    }
+
+    /// Whether each of `events` repeats the text of the part in its place.
+    fn is_repeated_by(&self, parts: &[CodexContentBlock], events: &[Self]) -> bool {
+        self.effective_session_id.is_some()
+            && parts.iter().zip(events).all(|(part, event)| {
+                matches!(part, CodexContentBlock::Text { text: Some(_) })
+                    && event.is_legacy_agent_message()
+                    && event.effective_session_id == self.effective_session_id
+                    && event.message_phase == self.message_phase
+                    && event.blocks.as_deref() == Some(std::slice::from_ref(part))
+            })
+    }
+
+    /// See [`NativeRecord::run_parts`](crate::acquisition::NativeRecord::run_parts).
+    /// Takes the groups that projecting the whole run takes, in the same order. No raw
+    /// response repeats more events than `most`, or more text than one record has.
+    pub(crate) fn run_parts(run: &[Self], ended: bool, most: usize) -> Vec<usize> {
+        let mut parts = RunParts::default();
+        let mut at = 0;
+        while at < run.len() {
+            let events = run[at..].iter();
+            let events = events.take_while(|record| record.is_legacy_agent_message());
+            let raw = at + events.count();
+            if !ended && raw == run.len() {
+                // The response may be still to come. So many that it cannot repeat all of
+                // them stay, for it not to be taken for one that repeats those.
+                let mut text = 0;
+                let stay = run[at..]
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .position(|(count, event)| {
+                        text += event.text_bytes();
+                        count >= most || text > PRODUCTION_RECORD_BYTES
+                    });
+                if let Some(stay) = stay {
+                    parts.add_events(&run[at..raw - stay - 1], true);
+                }
+                break;
+            }
+            if !ended
+                && raw == at
+                && let Some(texts) = run[raw].repeatable_parts()
+                && let after = &run[raw + 1..]
+                && after.len() < texts.len()
+                && run[raw].is_repeated_by(texts, after)
+            {
+                // The events after it may be still to come.
+                break;
+            }
+            at = match legacy_message_group(run, at) {
+                Some((_, end)) => {
+                    parts.add(&run[at..end]);
+                    end
+                }
+                None if raw > at => {
+                    parts.add_events(&run[at..raw], false);
+                    raw
+                }
+                None => {
+                    parts.add(&run[at..=raw]);
+                    raw + 1
+                }
+            };
+        }
+        parts.end();
+        parts.lengths
+    }
+
+    /// The bytes of the texts of a message.
+    pub(crate) fn text_bytes(&self) -> usize {
+        let texts = self.blocks.iter().flatten().map(|block| match block {
+            CodexContentBlock::Text { text: Some(text) } => text.len(),
+            _ => 0,
+        });
+        texts.sum()
     }
 
     /// Whether a completed message may repeat this raw response.

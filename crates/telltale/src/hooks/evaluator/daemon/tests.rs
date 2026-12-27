@@ -105,6 +105,7 @@ fn request(fingerprint: &str, deadline_ms: u64) -> Request {
         fingerprint: fingerprint.to_owned(),
         harness: Harness::ClaudeCode.name().to_owned(),
         deadline_ms,
+        request_id: "r".to_owned(),
         payload: payload.to_string(),
     }
 }
@@ -153,6 +154,7 @@ fn an_evaluation_that_overruns_the_margin_records_nothing() {
         Harness::ClaudeCode,
         payload.as_bytes(),
         now_ms() - 1,
+        "r",
     );
     assert_eq!(status, Err("expired"));
     let telemetry = dir.path().join("state/telemetry.jsonl");

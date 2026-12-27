@@ -5,7 +5,7 @@
 //! While another process holds the scanner state, changes are kept (`busy`).
 //! Watch starts idle unless `--initial-scan` asks for one uncounted full scan
 //! after every watch is registered; either way it reports readiness once on
-//! stderr.
+//! stderr. With a state that holds no source inventory, the first scan reads all.
 //!
 //! With the opt-in liveness heartbeat, a due heartbeat makes the next scan a
 //! full scan, idle or not. That scan emits health and, except in dry-run, saves
@@ -678,12 +678,14 @@ pub(crate) fn run_watch(
             let now = Instant::now();
             take_due_sqlite_rechecks(&mut sqlite_rechecks, &mut pending, now);
             large_sources.borrow_mut().take_due(&mut pending, now);
+            known.take_due(&mut pending, now);
             if !pending.is_empty() && !waits() {
                 break;
             }
             let due = next_sqlite_recheck(&sqlite_rechecks)
                 .into_iter()
                 .chain(large_sources.borrow().next_due())
+                .chain(known.next_due())
                 .min();
             let wait = due.map_or(WATCH_SHUTDOWN_POLL, |due| {
                 due.saturating_duration_since(now).min(WATCH_SHUTDOWN_POLL)
@@ -720,9 +722,13 @@ pub(crate) fn run_watch(
         let heartbeat_scan = heartbeat
             .as_ref()
             .is_some_and(|heartbeat| heartbeat.is_due(unix_ms_now(), Instant::now()));
-        large_sources
-            .borrow_mut()
-            .hold(&mut pending.paths, Instant::now());
+        settle_changes(
+            &mut pending,
+            &mut sqlite_rechecks,
+            &mut large_sources.borrow_mut(),
+            &mut known,
+            Instant::now(),
+        );
         let mut action = pending.scan_action(&source_index);
         if heartbeat_scan {
             action = WatchScanAction::Full;
@@ -838,7 +844,7 @@ pub(crate) fn run_watch(
             #[cfg(any(target_os = "macos", windows))]
             source_metadata.reconcile(&source_index);
         }
-        known.note(result.reads, &before);
+        known.note(result.reads, &before, scanned);
         known.retain(&source_index);
         // Rules are read for every scan. Others than before may find something in
         // the sources this one left out, and what was held back may be in them.
@@ -877,7 +883,7 @@ fn report_watch_ready(roots: usize, initial_scan: bool, heartbeat: bool) {
         );
     } else {
         eprintln!(
-            "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change (use --initial-scan to scan them at startup)"
+            "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change, or all with the first change if no scan has recorded any yet (use --initial-scan to scan them at startup)"
         );
     }
 }
@@ -956,13 +962,14 @@ struct SqliteCommitRecheck {
 }
 
 /// A plain read of the leading `-shm` bytes; never opens the database. A
-/// missing or shorter file means there is nothing to compare.
+/// missing or shorter file means there is nothing to compare, and so does one that is
+/// no regular file, whose open could wait.
 fn sqlite_commit_sample(database: &Path) -> Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]> {
     use std::io::Read;
     let mut sample = [0; SQLITE_COMMIT_SAMPLE_LEN];
-    std::fs::File::open(sqlite_sidecar_path(database, "-shm"))
-        .and_then(|mut file| file.read_exact(&mut sample))
-        .ok()?;
+    let shm = sqlite_sidecar_path(database, "-shm");
+    let (mut file, _) = crate::file_lock::open_regular_input(&shm).ok()?;
+    file.read_exact(&mut sample).ok()?;
     Some(sample)
 }
 
@@ -1027,6 +1034,22 @@ fn take_due_sqlite_rechecks(
             _ => recheck.next < SQLITE_COMMIT_RECHECK_DELAYS.len(),
         }
     });
+}
+
+/// Settles what the next scan is for: what changed and what is due by now, less the
+/// large sources that still wait. The wait for changes can end before it looks at
+/// what is due, each time where a session is written all the time.
+fn settle_changes(
+    pending: &mut PendingWatchChanges,
+    rechecks: &mut BTreeMap<PathBuf, SqliteCommitRecheck>,
+    large: &mut LargeSources,
+    known: &mut KnownSources,
+    now: Instant,
+) {
+    take_due_sqlite_rechecks(rechecks, pending, now);
+    large.take_due(pending, now);
+    known.take_due(pending, now);
+    large.hold(&mut pending.paths, now);
 }
 
 fn next_sqlite_recheck(rechecks: &BTreeMap<PathBuf, SqliteCommitRecheck>) -> Option<Instant> {

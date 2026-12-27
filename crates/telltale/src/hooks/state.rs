@@ -33,6 +33,9 @@ pub const MAX_GRANTS: usize = 32;
 /// risk windows (see the full-ledger test). Leave deliberate headroom
 /// for older ledgers and changes to the encoding.
 const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
+/// The latest time a ledger can hold, in Unix milliseconds: the start of the year 9999.
+/// Journal lines state no later year, so this leaves room for the times after it.
+pub(super) const MAX_TIME_MS: i64 = 253_370_764_800_000;
 /// How long a hook waits behind a session's other calls before it gives up with
 /// `state_lock_timeout`. A harness that times a hook out runs the call (fail
 /// open), and the shortest hook timeout installed is 30 s: this, plus the
@@ -112,6 +115,10 @@ pub struct PendingDecision {
     /// Older entries without this field use the entry's own key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    /// What the hook that asked the long-lived evaluator for this decision called its
+    /// request, which no other request has. `None` for one made in the hook itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl PendingDecision {
@@ -131,7 +138,7 @@ impl PendingDecision {
         }
     }
 
-    pub(super) fn in_scope(&self, agent_id: Option<&str>, prompt_id: Option<&str>) -> bool {
+    fn in_scope(&self, agent_id: Option<&str>, prompt_id: Option<&str>) -> bool {
         self.agent_id.as_deref() == agent_id
             && (prompt_id.is_none() || self.prompt_id.as_deref() == prompt_id)
     }
@@ -139,6 +146,11 @@ impl PendingDecision {
     /// The verdict the harness was given (the policy verdict unless substituted).
     pub fn effective_verdict(&self) -> Verdict {
         self.returned_verdict.unwrap_or(self.verdict)
+    }
+
+    /// Whether the harness was told not to run the call.
+    fn was_denied(&self) -> bool {
+        self.returned && self.effective_verdict() == Verdict::Deny
     }
 
     /// The correlation key for an entry stored under `key`.
@@ -358,7 +370,9 @@ impl SessionState {
         }
     }
 
-    pub fn settle(&mut self, journal_id: &str, settled: Settled) {
+    pub fn settle(&mut self, journal_id: &str, mut settled: Settled) {
+        // No hook waits for the answer to a call that is over.
+        settled.decision.request_id = None;
         if self
             .settled
             .insert(journal_id.to_owned(), settled)
@@ -372,9 +386,9 @@ impl SessionState {
         }
     }
 
-    /// The oldest provisionally settled call reported under `call_id` by the
-    /// same agent and, when the report carries one, the same turn; with its
-    /// journal ID. Narrower than [`take`](Self::take) because a result for a
+    /// The provisionally settled call a result under `call_id` is of, by the
+    /// same agent and, when the report carries one, the same turn: the oldest
+    /// that was not denied, or else the oldest; with its journal ID. Narrower than [`take`](Self::take) because a result for a
     /// settled call is the exception, and must not be matched across agents
     /// or turns. All three IDs are raw values from the report.
     pub fn take_settled(
@@ -396,40 +410,80 @@ impl SessionState {
     ) -> Option<(String, Settled)> {
         let agent_id = agent_id.map(ledger_identity);
         let prompt_id = prompt_id.map(ledger_identity);
-        let journal_id = self
-            .settled_order
-            .iter()
-            .find(|key| {
-                self.settled.get(*key).is_some_and(|s| {
-                    s.decision.call_id(key) == call_id
-                        && s.decision
-                            .in_scope(agent_id.as_deref(), prompt_id.as_deref())
-                })
-            })?
-            .clone();
+        let settled = self.settled_order.iter().filter_map(|key| {
+            let decision = &self.settled.get(key)?.decision;
+            decision
+                .in_scope(agent_id.as_deref(), prompt_id.as_deref())
+                .then_some((key, decision))
+        });
+        let journal_id = result_owner(settled, call_id)?;
         let settled = self.settled.remove(&journal_id)?;
         self.settled_order.retain(|id| id != &journal_id);
         Some((journal_id, settled))
     }
 
-    /// The oldest pending call reported under the raw `call_id` (first in,
-    /// first out when a key repeats), with its journal ID.
-    pub fn take(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
-        self.take_key(&ledger_identity(call_id))
+    /// The oldest pending call of this agent and turn reported under the raw
+    /// `call_id` (first in, first out when a key repeats), with its journal ID. The
+    /// scope is that of [`Self::take_settled`].
+    pub fn take(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> Option<(String, PendingDecision)> {
+        let call_id = ledger_identity(call_id);
+        let journal_id = self
+            .pending_in_scope(agent_id, prompt_id)
+            .find(|(key, decision)| decision.call_id(key) == call_id)
+            .map(|(key, _)| key.clone())?;
+        self.take_entry(&journal_id).map(|d| (journal_id, d))
     }
 
-    /// Like [`Self::take`], with `call_id` already in the ledger's bounded form.
-    pub(super) fn take_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
-        let journal_id = self
-            .pending_order
-            .iter()
-            .find(|key| {
-                self.pending
-                    .get(*key)
-                    .is_some_and(|d| d.call_id(key) == call_id)
-            })?
-            .clone();
+    /// The pending call of this agent and turn that a result under `call_id`, in the
+    /// ledger's form, is of; see [`result_owner`].
+    pub(super) fn take_finished_key(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> Option<(String, PendingDecision)> {
+        let journal_id = result_owner(self.pending_in_scope(agent_id, prompt_id), call_id)?;
         self.take_entry(&journal_id).map(|d| (journal_id, d))
+    }
+
+    /// The pending call of this agent under `call_id`, in the ledger's form, whatever
+    /// its turn, if there is only one.
+    pub(super) fn take_only_key(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+    ) -> Option<(String, PendingDecision)> {
+        let mut calls = self
+            .pending_in_scope(agent_id, None)
+            .filter(|(key, decision)| decision.call_id(key) == call_id);
+        let journal_id = calls.next()?.0.clone();
+        if calls.next().is_some() {
+            return None;
+        }
+        drop(calls);
+        self.take_entry(&journal_id).map(|d| (journal_id, d))
+    }
+
+    /// The pending calls of an agent and, where the report names one, a turn, from the
+    /// oldest. Both IDs are raw. No agent ID means the main agent.
+    pub(super) fn pending_in_scope(
+        &self,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> impl Iterator<Item = (&String, &PendingDecision)> {
+        let agent_id = agent_id.map(|id| ledger_identity(id).into_owned());
+        let prompt_id = prompt_id.map(|id| ledger_identity(id).into_owned());
+        self.pending_order.iter().filter_map(move |key| {
+            let decision = self.pending.get(key)?;
+            decision
+                .in_scope(agent_id.as_deref(), prompt_id.as_deref())
+                .then_some((key, decision))
+        })
     }
 
     /// Remove one pending entry by its journal ID.
@@ -438,6 +492,23 @@ impl SessionState {
         self.pending_order.retain(|id| id != journal_id);
         Some(decision)
     }
+}
+
+/// The journal ID of the call a result under `call_id` is of, among `calls` from the
+/// oldest: the first that was not denied, as a denied call has no result, or else the
+/// first, which then ran all the same.
+fn result_owner<'a>(
+    calls: impl Iterator<Item = (&'a String, &'a PendingDecision)>,
+    call_id: &str,
+) -> Option<String> {
+    let mut denied = None;
+    for (journal_id, decision) in calls.filter(|(key, d)| d.call_id(key) == call_id) {
+        if !decision.was_denied() {
+            return Some(journal_id.clone());
+        }
+        denied.get_or_insert(journal_id);
+    }
+    denied.cloned()
 }
 
 /// Exclusive handle on one session's directory. Dropping it releases the lock.
@@ -661,6 +732,12 @@ impl SessionHandle {
         let state = match read_regular(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<StoredSession<SessionState>>(&bytes) {
+                    Ok(stored)
+                        if stored.state.version == STATE_VERSION
+                            && stored.state.last_time_ms > MAX_TIME_MS =>
+                    {
+                        corrupt()
+                    }
                     Ok(StoredSession {
                         mut state,
                         identity_digests,

@@ -282,7 +282,8 @@ struct WatchCommandArgs {
 
     /// Scan every existing session once after the watches are registered.
     /// Without it, watch starts idle until a source changes or an opt-in
-    /// liveness heartbeat is due.
+    /// liveness heartbeat is due. If no scan has recorded any session in the
+    /// scanner state yet, the first change has every existing one scanned.
     #[arg(long)]
     initial_scan: bool,
 
