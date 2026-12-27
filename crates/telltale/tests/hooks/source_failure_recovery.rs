@@ -1327,6 +1327,7 @@ fn an_evaluator_call_that_waited_for_its_session_records_the_wait() {
             request("queued", "ls"),
             now_ms() + 60_000,
             std::time::Duration::from_secs(30),
+            "request",
         )
     });
     assert!(answered.is_ok());
@@ -1387,9 +1388,13 @@ fn an_answer_too_late_for_its_client_records_nothing() {
     pre(&mut h, true, "first", command("ls"));
     let (journal, records) = (journal_len(&h), h.telemetry().len());
 
-    let late = h
-        .runtime
-        .handle_until(&ctx(true), request("late", EXFIL), now_ms() - 1, wait);
+    let late = h.runtime.handle_until(
+        &ctx(true),
+        request("late", EXFIL),
+        now_ms() - 1,
+        wait,
+        "request",
+    );
     assert!(matches!(late, Err(ANSWER_TOO_LATE)));
     assert_eq!(journal_len(&h), journal);
     assert_eq!(h.telemetry().len(), records);
@@ -1400,6 +1405,7 @@ fn an_answer_too_late_for_its_client_records_nothing() {
         request("locked", EXFIL),
         now_ms() + 60_000,
         wait,
+        "request",
     );
     assert!(matches!(locked, Err(STATE_LOCK_TIMEOUT)));
     drop(holder);
@@ -1409,7 +1415,13 @@ fn an_answer_too_late_for_its_client_records_nothing() {
     // In time, the same call is answered and recorded.
     let answered = h
         .runtime
-        .handle_until(&ctx(true), request("late", EXFIL), now_ms() + 60_000, wait)
+        .handle_until(
+            &ctx(true),
+            request("late", EXFIL),
+            now_ms() + 60_000,
+            wait,
+            "request",
+        )
         .unwrap();
     assert_eq!(verdict(&answered), Some(Verdict::Deny));
     assert_eq!(h.decision_for("late")["decision"]["verdict"], "deny");
@@ -1419,16 +1431,14 @@ fn an_answer_too_late_for_its_client_records_nothing() {
 /// the recorded verdict and no second decision is made.
 #[test]
 fn a_decision_the_evaluator_recorded_is_what_a_client_that_gave_up_returns() {
-    use telltale_core::hooks::runtime::now_ms;
     for (text, expected) in [(EXFIL, Some(Verdict::Deny)), ("ls", None)] {
         let mut h = Harness::new();
-        let asked_at = now_ms();
-        pre(&mut h, true, "call", command(text));
+        evaluator_records(&mut h, &ctx(true), "call", text, "request");
         let response = h.runtime.handle_unanswered(
             &ctx(true),
             request("call", text),
             "evaluator_no_answer",
-            asked_at,
+            "request",
         );
         assert_eq!(verdict(&response), expected);
         assert_eq!(h.records("decision").len(), 1);
@@ -1444,14 +1454,13 @@ fn a_decision_the_evaluator_recorded_is_what_a_client_that_gave_up_returns() {
 /// exfil under a fail-open policy used to get the policy's allow.
 #[test]
 fn a_call_the_evaluator_did_not_record_keeps_its_rule_verdict() {
-    use telltale_core::hooks::runtime::now_ms;
     for (policy, edit) in policies() {
         let mut h = Harness::with(edit);
         let response = h.runtime.handle_unanswered(
             &ctx(true),
             request("call", EXFIL),
             "evaluator_no_answer",
-            now_ms(),
+            "request",
         );
         assert_eq!(verdict(&response), Some(Verdict::Deny), "{policy}");
         let record = h.decision_for("call");
@@ -1466,18 +1475,84 @@ fn a_call_the_evaluator_did_not_record_keeps_its_rule_verdict() {
     }
 }
 
+/// The long-lived evaluator decides on a call and records it.
+fn evaluator_records(h: &mut Harness, ctx: &Context, id: &str, text: &str, request_id: &str) {
+    let answer_by = telltale_core::hooks::runtime::now_ms() + 60_000;
+    let wait = std::time::Duration::from_secs(30);
+    h.runtime
+        .handle_until(ctx, request(id, text), answer_by, wait, request_id)
+        .unwrap();
+}
+
+/// A decision on another request is no answer, even if the two are asked for at one
+/// time under one call ID, by one agent or two, and with the session's clock ahead of
+/// the host's. The second call was let through unevaluated with the first one's allow.
+#[test]
+fn a_decision_on_another_request_is_not_taken_for_an_answer() {
+    let subagent = Context {
+        agent_id: Some("other".to_owned()),
+        ..ctx(true)
+    };
+    let next_turn = Context {
+        prompt_id: Some("other".to_owned()),
+        ..ctx(true)
+    };
+    for ahead_ms in [0, 60_000] {
+        for (other, text) in [(&ctx(true), "ls"), (&subagent, EXFIL), (&next_turn, EXFIL)] {
+            let mut h = Harness::new();
+            let mut session = session_handle(&h);
+            session.state.last_time_ms = telltale_core::hooks::runtime::now_ms() + ahead_ms;
+            session.save().unwrap();
+            drop(session);
+            evaluator_records(&mut h, other, "call", text, "first");
+            let mut answer = |id: &str| {
+                h.runtime.handle_unanswered(
+                    &ctx(true),
+                    request("call", EXFIL),
+                    "evaluator_no_answer",
+                    id,
+                )
+            };
+            assert_eq!(verdict(&answer("second")), Some(Verdict::Deny));
+            assert_eq!(h.records("decision").len(), 2);
+        }
+    }
+}
+
+/// A ledger of an earlier version says of no decision which request it was made for:
+/// it is read as before, and no such decision answers one.
+#[test]
+fn a_decision_in_an_older_ledger_is_not_taken_for_an_answer() {
+    let mut h = Harness::new();
+    evaluator_records(&mut h, &ctx(true), "call", "ls", "request");
+    let mut session = session_handle(&h);
+    for decision in session.state.pending.values_mut() {
+        assert_eq!(decision.request_id.take().as_deref(), Some("request"));
+    }
+    session.save().unwrap();
+    drop(session);
+    for id in ["request", ""] {
+        let response = h.runtime.handle_unanswered(
+            &ctx(true),
+            request("call", EXFIL),
+            "evaluator_no_answer",
+            id,
+        );
+        assert_eq!(verdict(&response), Some(Verdict::Deny), "{id:?}");
+    }
+    assert_eq!(session_handle(&h).state.pending.len(), 3);
+}
+
 /// An earlier decision on a repeated id is not this call's.
 #[test]
 fn a_repeated_call_id_is_not_taken_for_an_answer() {
-    use telltale_core::hooks::runtime::now_ms;
     let mut h = Harness::new();
     pre(&mut h, true, "call", command("ls"));
-    std::thread::sleep(std::time::Duration::from_millis(3));
     let response = h.runtime.handle_unanswered(
         &ctx(true),
         request("call", EXFIL),
         "evaluator_no_answer",
-        now_ms(),
+        "request",
     );
     assert_eq!(verdict(&response), Some(Verdict::Deny));
     assert_eq!(h.records("decision").len(), 2);
@@ -1486,7 +1561,6 @@ fn a_repeated_call_id_is_not_taken_for_an_answer() {
 /// Events other than a tool request carry no verdict, and are not evaluated twice.
 #[test]
 fn an_unanswered_outcome_gets_an_error_record_only() {
-    use telltale_core::hooks::runtime::now_ms;
     let mut h = Harness::new();
     pre(&mut h, true, "call", command("ls"));
     let decisions = h.records("decision").len();
@@ -1502,7 +1576,7 @@ fn an_unanswered_outcome_gets_an_error_record_only() {
             duration_ms: None,
         },
         "evaluator_no_answer",
-        now_ms(),
+        "request",
     );
     assert!(matches!(response, Response::None));
     assert_eq!(h.records("decision").len(), decisions);

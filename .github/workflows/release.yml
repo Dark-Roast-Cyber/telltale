@@ -20,8 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -75,10 +73,6 @@ jobs:
           printf 'Installer content blob: %s\n' "${tagged_blob}"
       - name: Generate and repeat-verify release SBOM
         run: make --silent CARGO_LOCKED=--locked release-sbom
-      - name: Attest release SBOM
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: target/release/telltale-sbom.cdx.json
       - name: Upload release SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -94,7 +88,7 @@ jobs:
         shell: bash
         run: |
           python3 -m venv "${RUNNER_TEMP}/telltale-schema-venv"
-          "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install 'jsonschema[format-nongpl]>=4.18,<5'
+          "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install --require-hashes --only-binary :all: -r scripts/event-validator-requirements.txt
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" scripts/validate-event-jsonl --help >/dev/null
           printf '%s\n' "${RUNNER_TEMP}/telltale-schema-venv/bin" >> "${GITHUB_PATH}"
       - name: Run full test suite
@@ -119,7 +113,37 @@ jobs:
       - name: Validate bundled rules and fixture-safe smoke
         run: make --silent CARGO_LOCKED=--locked release-fixture-smoke
 
-  # The API tool is built from crates.io, so it runs apart from the job that
+  # Preflight runs tools and packages from registries, so it cannot sign. This job
+  # signs the SBOM only if it is what the tagged checkout and lockfile give, and
+  # runs no package of a registry itself.
+  attest-sbom:
+    name: Attest release SBOM
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - name: Download release SBOM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: telltale-sbom
+          path: sbom
+      - name: Verify release SBOM matches tagged locked graph
+        run: python3 scripts/generate-sbom.py --check sbom/telltale-sbom.cdx.json
+      - name: Attest release SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: sbom/telltale-sbom.cdx.json
+
+  # The API tool is built from crates.io, so it runs apart from the jobs that
   # can mint attestation tokens.
   semver:
     name: API semver (telltale-core)
@@ -245,7 +269,7 @@ jobs:
           tar -xzf "telltale-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C "$packaged" telltale
           python3 scripts/verify-linux-runtime "${{ matrix.target }}" "$packaged/telltale"
           scripts/build-linux-release --smoke "${{ matrix.target }}" "$packaged/telltale"
-      - name: Native staged binary --version smoke (macos)
+      - name: Native staged binary smoke (macos)
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -254,9 +278,10 @@ jobs:
           case "${{ matrix.target }}:${runner}" in
             x86_64-apple-darwin:macOS:x86_64|aarch64-apple-darwin:macOS:arm64|aarch64-apple-darwin:macOS:aarch64)
               "$RUNNER_TEMP/telltale-bundle/telltale" --version
+              scripts/smoke-detection tests/fixtures/session_stores "$RUNNER_TEMP/telltale-bundle/telltale"
               ;;
             *)
-              echo "Skipping native --version smoke for cross-compiled target ${{ matrix.target }} on ${runner}."
+              echo "Skipping native smoke for cross-compiled target ${{ matrix.target }} on ${runner}."
               ;;
           esac
       - name: Stage release bundle (windows)
@@ -294,6 +319,10 @@ jobs:
               throw "$binary --version smoke failed"
             }
           }
+      - name: Known detection with the staged Windows binary
+        if: matrix.archive == 'zip'
+        shell: bash
+        run: scripts/smoke-detection tests/fixtures/session_stores "$RUNNER_TEMP/telltale-bundle/telltale.exe"
       - name: Attest release archive
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -307,7 +336,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: [preflight, semver, build]
+    needs: [preflight, attest-sbom, semver, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write

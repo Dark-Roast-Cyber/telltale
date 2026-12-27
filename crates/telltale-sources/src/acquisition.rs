@@ -14,6 +14,7 @@ use crate::source_read::{Cut, SourceReadError};
 use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
+use telltale_schema::event::terminal_listed_id;
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
     JsonValue, LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES, ObservationBody,
@@ -79,7 +80,7 @@ pub(crate) use records::RetainedBound;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
 use records::{AcquiredRecords, SourceReading, acquire_jsonl_records, acquire_native_records};
-pub(crate) use records::{RecordReader, encoded_bound};
+pub(crate) use records::{RecordReader, encoded_bound, run_bounds};
 pub use sessions::{LatestSessions, MAX_EVALUATED_SESSIONS};
 pub use transcript::{
     InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
@@ -130,11 +131,15 @@ pub struct AcquisitionBatch {
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
 /// only, never source content.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The two IDs are exact, to find the unit by, and untrusted: the source can
+/// write anything into them, also a credential. `Debug` shows an ID that looks
+/// like it holds one as a marker. Do the same before you log or show the fields.
+#[derive(Clone, Eq, PartialEq)]
 pub struct QuarantinedUnit {
-    /// The unit's session ID, when known.
+    /// The unit's session ID, when known. Untrusted.
     pub session_id: Option<String>,
-    /// The unit's native ID, empty when it has none.
+    /// The unit's native ID, empty when it has none. Untrusted.
     pub native_id: String,
     /// The unit's position in the source, or how many units it stands for (see
     /// [`Self::stands_for`]). In a Codex rollout that numbers its records it is
@@ -191,7 +196,7 @@ pub struct QuarantinedUnit {
     /// store has parts of and does not hold; a call in such a part is evaluated, and
     /// a part that was not read is `orphaned_native_part_not_read`.
     /// When there are more than are named, `orphaned_native_parts_not_named` has
-    /// no ID and says how many in [`Self::source_sequence`].
+    /// no ID and says how many in [`Self::source_sequence`]; none of those was read.
     /// `older_messages_not_sampled` names the newest message left out of a
     /// bootstrap that ended before its message limit, with how many of that
     /// limit it left out in [`Self::source_sequence`].
@@ -213,10 +218,11 @@ pub struct QuarantinedUnit {
     /// that states no session has one of its own.
     ///
     /// Of a source over 128 MiB, `source_ceiling_exceeded` and
-    /// `source_read_interrupted` say that its end was not read. When there are more
-    /// records than are named, `unread_records_not_named`,
-    /// `damaged_records_not_named` and `records_not_named` have no ID and say how
-    /// many in [`Self::source_sequence`].
+    /// `source_read_interrupted` say that its end was not read, and a scan lists
+    /// them last. When there are more records than are named,
+    /// `unread_records_not_named`, `damaged_records_not_named` and
+    /// `records_not_named` have no ID and say how many in
+    /// [`Self::source_sequence`].
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -280,7 +286,9 @@ impl QuarantinedUnit {
             self.code,
             INVALID_NATIVE_ROW
                 | UNTIMED_NOT_READ
+                | UNTIMED_NOT_NAMED
                 | ORPHANED_PART_NOT_READ
+                | ORPHANS_NOT_NAMED
                 | MISSING_SESSION_ID
                 | CONFLICTING_SESSION_IDS
                 | UNREAD_NOT_NAMED
@@ -294,13 +302,14 @@ impl QuarantinedUnit {
 
 /// Where a native unit with replaced tool values is, which field and which
 /// bound. It carries coordinates only, never source content or the place of
-/// the replaced value inside the field.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// the replaced value inside the field. Its IDs are exact and untrusted, and
+/// `Debug` shows them as that of [`QuarantinedUnit`] does.
+#[derive(Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct BoundedUnit {
-    /// The unit's session ID, when known.
+    /// The unit's session ID, when known. Untrusted.
     pub session_id: Option<String>,
-    /// The unit's native ID.
+    /// The unit's native ID. Untrusted.
     pub native_id: String,
     /// The unit's position in the source.
     pub source_sequence: u64,
@@ -308,6 +317,41 @@ pub struct BoundedUnit {
     pub target: BoundedTarget,
     /// The bound that was exceeded.
     pub dimension: BoundDimension,
+}
+
+impl fmt::Debug for QuarantinedUnit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("QuarantinedUnit")
+            .field("session_id", &shown_session(self.session_id.as_deref()))
+            .field("native_id", &shown_native(&self.native_id))
+            .field("source_sequence", &self.source_sequence)
+            .field("code", &self.code)
+            .field("bound", &self.bound)
+            .finish()
+    }
+}
+
+impl fmt::Debug for BoundedUnit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BoundedUnit")
+            .field("session_id", &shown_session(self.session_id.as_deref()))
+            .field("native_id", &shown_native(&self.native_id))
+            .field("source_sequence", &self.source_sequence)
+            .field("target", &self.target)
+            .field("dimension", &self.dimension)
+            .finish()
+    }
+}
+
+/// The IDs of a unit as the scan summary lists them.
+fn shown_session(id: Option<&str>) -> Option<String> {
+    id.map(|id| terminal_listed_id("session", id))
+}
+
+fn shown_native(id: &str) -> String {
+    terminal_listed_id("source-event", id)
 }
 
 impl BoundedUnit {
@@ -1082,6 +1126,17 @@ impl ResumeDescriptor {
             .map_or(&[], |index| &self.windowed_streams[..index])
     }
 
+    /// Whether a position of `stream` with this checkpoint is further ahead of
+    /// `now_unix_ms` than the overlap of the next read reaches back. That read
+    /// selects nothing written before then. Always `false` for a stream that no
+    /// read resumes.
+    pub fn is_ahead_of(&self, stream: &str, checkpoint: i64, now_unix_ms: u64) -> bool {
+        let reach = i64::try_from(now_unix_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_add(OPENCODE_SQLITE_RESUME_OVERLAP_MS);
+        self.windowed_streams.contains(&stream) && checkpoint > reach
+    }
+
     /// The bounded bootstrap read, for a source without stored positions.
     pub fn bootstrap(&self) -> SourceRead {
         (self.bootstrap)()
@@ -1177,7 +1232,8 @@ pub enum AcquisitionError {
     CapabilityNotCompiled,
     /// A resumed OpenCode read found the store older than the resume high-water
     /// (restored or replaced, or newest messages deleted, including by session
-    /// deletion). Recover with a read that carries no resume position.
+    /// deletion). Recover the store, or accept the history gap that a read
+    /// without a resume position can leave.
     ResumeRegressed,
     /// The store does not hold a complete supported native schema (for
     /// OpenCode, both v2 tables with their required columns). No other schema
@@ -1376,8 +1432,13 @@ pub fn acquire_large_source(
         return Err(AcquisitionError::UnsupportedSourceIdentity);
     }
     let mut end = LargeEnd::default();
-    let beside = Beside::Large(sink, &mut end);
-    let batch = acquire_source_impl(source, options, SourceAccess::Large(most), Some(beside))?;
+    let mut sink = Taking {
+        sink,
+        started: false,
+    };
+    let beside = Beside::Large(&mut sink, &mut end);
+    let batch = acquire_source_impl(source, options, SourceAccess::Large(most), Some(beside));
+    let batch = batch.inspect_err(|_| sink.discard())?;
     Ok(LargeSource {
         batch,
         read_in_part: end.cut.is_some(),
@@ -1400,6 +1461,37 @@ enum Beside<'a> {
     Injected(&'a mut transcript::InjectedTexts),
     /// The observations of a large source.
     Large(&'a mut dyn ObservationSink, &'a mut LargeEnd),
+}
+
+/// Discards once, and only what was started.
+struct Taking<'s> {
+    sink: &'s mut dyn ObservationSink,
+    started: bool,
+}
+
+impl ObservationSink for Taking<'_> {
+    fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
+        self.started = true;
+        self.sink.start(scale, latest);
+    }
+
+    fn stops(&mut self) -> bool {
+        self.sink.stops()
+    }
+
+    fn holds_unlisted_text(&mut self) -> bool {
+        self.sink.holds_unlisted_text()
+    }
+
+    fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
+        self.sink.take(observations);
+    }
+
+    fn discard(&mut self) {
+        if std::mem::take(&mut self.started) {
+            self.sink.discard();
+        }
+    }
 }
 
 /// Counts what the tool table says of observations nobody keeps.

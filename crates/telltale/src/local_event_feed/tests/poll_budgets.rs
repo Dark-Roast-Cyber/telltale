@@ -194,11 +194,72 @@ fn records_split_across_read_blocks_arrive_once_and_in_order() {
         assert!(batch.records.len() <= 7);
         emitted.extend(event_ids(&batch));
         bytes_read += batch.bytes_read;
+        assert!(batch.bytes_read <= limits.max_bytes_per_poll);
         if batch.caught_up {
             break;
         }
     }
 
     assert_eq!(emitted, ids);
-    assert_eq!(bytes_read, journal.len());
+    // Each batch of seven leaves the rest of a block, which is read again.
+    assert!(bytes_read > journal.len(), "{bytes_read}");
+}
+
+/// Every byte that is read counts, also those of a block that a full batch leaves for
+/// the next poll to read again.
+#[test]
+fn bytes_read_again_after_a_full_batch_count_again() {
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    let ids = [1, 2, 3].map(|id| format!("telltale-1616161{id}-1616-4161-8161-161616161616"));
+    let journal = ids.iter().flat_map(|id| line(id)).collect::<Vec<_>>();
+    let size = journal.len() / 3;
+    fs::write(&path, &journal).expect("journal");
+    for max_bytes_per_poll in [1024 * 1024, size + 10] {
+        let limits = FeedLimits {
+            max_events_per_poll: 1,
+            max_bytes_per_poll,
+            ..FeedLimits::default()
+        };
+        let config = LocalEventFeedConfig::new(&path, StartupMode::Beginning).with_limits(limits);
+        let mut feed = LocalEventFeed::new(config).expect("config");
+        for (index, id) in ids.iter().enumerate() {
+            let batch = feed.poll().expect("poll");
+            assert_eq!(event_ids(&batch), [id.as_str()]);
+            let left = journal.len() - index * size;
+            assert_eq!(batch.bytes_read, left.min(max_bytes_per_poll));
+        }
+    }
+}
+
+/// Looking at the end of archived files and of the active one is within one budget, and
+/// the active one is looked at in the next poll if nothing is left for it.
+#[test]
+fn an_end_start_stays_within_one_byte_budget() {
+    let history = line("telltale-17171717-1717-4171-8171-171717171717");
+    let new = "telltale-18181818-1818-4181-8181-181818181818";
+    for (max_bytes_per_poll, polls) in [(10, 1), (3, 1), (2, 2)] {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("events.jsonl");
+        for day in 1..3 {
+            let name = format!("events-2026-01-0{day}.jsonl");
+            fs::write(directory.path().join(name), &history).expect("archived");
+        }
+        fs::write(&path, &history).expect("active");
+        let limits = FeedLimits {
+            max_bytes_per_poll,
+            ..FeedLimits::default()
+        };
+        let config = LocalEventFeedConfig::new(&path, StartupMode::End).with_limits(limits);
+        let mut feed = LocalEventFeed::new(config).expect("config");
+        for poll in 1..=polls {
+            let batch = feed.poll().expect("poll");
+            assert!(batch.bytes_read <= max_bytes_per_poll, "{batch:?}");
+            assert!(batch.records.is_empty());
+            let pending = has_notice(&batch, FeedNoticeCode::StartupBoundaryUnavailable);
+            assert_eq!(pending, poll < polls, "{batch:?}");
+        }
+        append(&path, &line(new));
+        assert_eq!(drain(&mut feed, 400), [new]);
+    }
 }

@@ -266,6 +266,62 @@ fn consumer_rejects_summaries_its_findings_do_not_support() {
     }
 }
 
+/// The points of a finding are part of the score, so a record that leaves out their
+/// contribution states too low a score, however well its own sum adds up.
+#[test]
+fn consumer_requires_the_contribution_of_every_finding_with_points() {
+    let base = serde_json::to_value(record()).unwrap();
+    for (left_out, score) in [(0, 50), (1, 15)] {
+        let mut changed = base.clone();
+        let contributions = changed["contributions"].as_array_mut().unwrap();
+        contributions.remove(left_out);
+        changed["promotion_score"] = json!(score);
+        assert_eq!(rejected(changed).code(), "inconsistent_findings");
+    }
+    let mut none = base.clone();
+    none["contributions"] = json!([]);
+    none["promotion_score"] = json!(0);
+    assert_eq!(rejected(none.clone()).code(), "inconsistent_findings");
+
+    // Another finding of the same rule does not have the contribution of the first.
+    let mut twice = base;
+    let mut again = twice["canonical_findings"][0].clone();
+    again["finding_id"] = json!(digest("fnd:v2:sha256:", '3'));
+    let findings = twice["canonical_findings"].as_array_mut().unwrap();
+    findings.push(again);
+    assert_eq!(rejected(twice).code(), "inconsistent_findings");
+
+    // Findings without points need none.
+    for points in [Value::Null, json!(0)] {
+        for finding in none["canonical_findings"].as_array_mut().unwrap() {
+            finding["risk_points"] = points.clone();
+        }
+        ActionRecordV1::from_json(&bytes(&none)).unwrap();
+    }
+}
+
+/// A process chain is one finding, with one contribution where it has points.
+#[test]
+fn consumer_accepts_process_chains_with_and_without_points() {
+    let mut chain = serde_json::to_value(record()).unwrap();
+    chain["detector_kind"] = json!("process_chain");
+    chain["replay_identity"] = Value::Null;
+    chain["rule_ids"] = json!(["chain.download_then_execute"]);
+    chain["categories"] = json!(["execution"]);
+    chain["evidence"] = json!([]);
+    for field in ["canonical_findings", "contributions"] {
+        chain[field].as_array_mut().unwrap().remove(0);
+    }
+    chain["promotion_score"] = json!(50);
+    ActionRecordV1::from_json(&bytes(&chain)).unwrap();
+
+    chain["contributions"] = json!([]);
+    chain["promotion_score"] = json!(0);
+    assert_eq!(rejected(chain.clone()).code(), "inconsistent_findings");
+    chain["canonical_findings"][0]["risk_points"] = json!(0);
+    ActionRecordV1::from_json(&bytes(&chain)).unwrap();
+}
+
 #[test]
 fn errors_carry_no_input_text() {
     let mut value = serde_json::to_value(record()).unwrap();

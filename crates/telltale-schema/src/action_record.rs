@@ -580,6 +580,15 @@ impl ActionRecordV1 {
                 return Err(inconsistent());
             }
         }
+        // Each contribution is of another finding, so with as many of them as there
+        // are findings with points, none of those lacks its own.
+        let scored = findings
+            .iter()
+            .filter(|finding| finding.risk_points.is_some_and(|points| points > 0));
+        let counted = self.contributions.iter().filter(|c| c.points > 0);
+        if scored.count() != counted.count() {
+            return Err(inconsistent());
+        }
         if self
             .evidence
             .iter()

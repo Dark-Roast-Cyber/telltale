@@ -23,6 +23,7 @@ use crate::tool_operation::{
 use telltale_schema::observation::BoundedTarget;
 
 use crate::acquisition::containment::INVALID_TOOL_REQUEST;
+use crate::acquisition::transcript::user_message_holds_element;
 use crate::sources::tool_correlation;
 
 use super::native::{ClaudeContentBlock, ClaudeNativeRecord, is_known_claude_discriminator};
@@ -126,15 +127,11 @@ const HARNESS_OUTPUT_ELEMENTS: [&str; 5] = [
     "task-notification",
 ];
 
-/// Whether a projected Claude user message holds harness output rather than
-/// only a prompt: one of [`HARNESS_OUTPUT_ELEMENTS`], by the transcript's
-/// shared element rule. `text` is the message text a transcript shows.
-pub(crate) fn is_harness_output_message(observation: &CanonicalObservationV2, text: &str) -> bool {
-    crate::acquisition::transcript::user_message_holds_element(
-        observation,
-        text,
-        &HARNESS_OUTPUT_ELEMENTS,
-    )
+/// Marks a user message that holds harness output rather than only a prompt: one of
+/// [`HARNESS_OUTPUT_ELEMENTS`], by the shared element rule.
+fn marked(body: MessageObservation) -> MessageObservation {
+    let holds = user_message_holds_element(&body, &HARNESS_OUTPUT_ELEMENTS);
+    body.holding_harness_output(holds)
 }
 
 fn project_record(
@@ -342,7 +339,7 @@ fn build_message_body(
             body = body.with_content_part(content_part(block)?);
         }
     }
-    Ok(body)
+    Ok(marked(body))
 }
 
 fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalError> {
@@ -679,6 +676,9 @@ fn common_builder(
     if let Some(session_id) = &record.session_id {
         source_provenance =
             source_provenance.with_identity_source_sequence(session_id, record.source_sequence)?;
+    }
+    if let Some(id) = &record.journal_id {
+        source_provenance = source_provenance.with_native_id(id)?;
     }
     let mut builder = CanonicalObservationV2::builder(
         body,

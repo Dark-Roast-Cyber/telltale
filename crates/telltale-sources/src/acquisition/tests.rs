@@ -141,5 +141,7 @@ mod dispatch;
 mod evidence_preservation;
 mod hook_journal;
 mod jsonl_acquisition;
+mod message_elements;
+mod record_ids;
 mod record_passes;
 mod sqlite_acquisition;

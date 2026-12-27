@@ -287,6 +287,12 @@ impl HooksRecordFeed {
             return batch;
         }
         if generations.is_empty() {
+            // What a journal holds when it appears is new. A search that lost
+            // its journal reports the gap itself.
+            if self.end_search.is_none() {
+                self.config.startup = StartupMode::Beginning;
+                self.end_after_recent = false;
+            }
             batch.notice(JournalUnavailable);
             return batch;
         }

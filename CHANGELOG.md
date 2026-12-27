@@ -49,7 +49,10 @@
   `source_processing.quarantined_units` by its place. A message with an invalid
   `id`, `session_id` or `seq` is still evaluated, on its own if it states no
   session, and so are one without a valid time and a tool call in a part whose
-  message is gone. One with invalid `data` is left out. An unusable or
+  message is gone. One with invalid `data` is left out. Two messages with ids that
+  differ only in how they encode an accent no longer fail the store. A message whose
+  `id` is over 4,096 bytes, which every observation of it would repeat, is evaluated
+  under a substitute ID and listed as `unusable_record_id`. An unusable or
   very large agent or model costs that value alone. `scan --once
   --fail-on-source-errors` still exits with status 3 for such a store, with the
   new warning `damaged_records_observed`. The scan still fails when the newest
@@ -58,9 +61,64 @@
   the clock (`source_position_ahead_of_clock`), because activity until that time
   is not evaluated. `telltale status` lists it in `attention_reasons`. When a store holds nothing as new as its cursor
   (`resume_regressed`), the warning names the cursor reset.
+- Fixed, embedding: a first OpenCode scan by `scan_source_detailed_resuming` or
+  `scan_source_resuming_controlled` that costs more than one scan may spend no longer
+  passes messages it did not evaluate. It evaluates the oldest part, and its token
+  continues with the rest, as the CLI does. A host that calls these without ever
+  passing the token on [has to change that](docs/migrations/0.9.0.md#first-opencode-scan-of-an-embedding-host).
+- Fixed, embedding: `LocalEventFeed` and `HooksRecordFeed` started with `End` or
+  `Recent` no longer skip the first records of a journal that did not exist when
+  they were first polled. It is read from its start.
+- Fixed, embedding: the `Debug` text of `QuarantinedUnit` and `BoundedUnit` shows a
+  session or native ID that looks like a credential as a marker. The fields are exact as
+  before, and untrusted.
+- Fixed, embedding: a `LocalEventFeed` started with `End` no longer gives the whole
+  history when its first poll found the journal but could not read it. It finds its
+  start at the next poll that can, and says `startup_boundary_unavailable` until then.
+- Fixed, embedding: `FeedBatch.bytes_read` of `LocalEventFeed` counts every payload byte
+  that was read, also those that the next poll reads again because `max_events_per_poll`
+  ended the poll. `max_bytes_per_poll` now holds for them, and for an `End` start.
+- Fixed, embedding: a `LocalEventFeed` started with `Recent` no longer stops giving
+  records when an archived file ends within a line, or when the journal is cut in place
+  to less than it skipped at startup.
+- Fixed, embedding: `LocalEventFeed` sees that a journal was rewritten in place also when
+  the file was empty or very short when it was first read.
+- Fixed, scan: `scan --once --fail-on-source-errors` also exits with status 3 when an
+  OpenCode store failed after its first window. It exited with 0, and no diagnostic
+  warning named the failure.
+- Fixed, watch: a session file over 128 MiB that two clients share, as through a link, is
+  read for each of them. Once one had read it, the other took it for unchanged.
+- Fixed, status: `telltale status` no longer forgets the alerts and detections of a scan
+  that went on to read a session file over 128 MiB. The `health` event of such a later
+  part now names the first event of its scan in its evidence `scan_first_event`.
+- Added, embedding: `SourceScan::backlog_unfinished` tells a host that an OpenCode store
+  has more to read, so that it scans again at once. The CLI warns of the same with
+  `source_backlog_unfinished`.
+- Fixed, detection: a command that took the place of an identical one in a rewritten session
+  file is reported. It was taken for the first one, although it ran at another time.
+- Fixed, `telltale status`: a store in a retired format stays an attention reason when only a
+  session over 128 MiB made the scan write a health event.
+- Fixed, `telltale status`: a known error in a session over 128 MiB is counted when the scan
+  wrote its health event before it read that session. A corrected health event follows.
+- Fixed, scan summary: `source_processing.bounded_value_units` lists up to 1,000 units of the
+  whole scan. Each session over 128 MiB could add another 1,000.
+- Fixed, watch: a named pipe in place of the `-shm` file beside a SQLite session store no longer
+  keeps `telltale watch` from starting and from stopping. Such a file and a link are not read.
+- Fixed, Elastic delivery: an event refused for its credentials or its index ends the delivery also
+  when the receiver then refuses the retry of other events as too large.
+- Docs and `telltale watch`: the ready line, the help and the install guide say that with new
+  scanner state the first change has every existing session scanned, also without
+  `--initial-scan`. Watch did so before.
+- Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
+  a resume token. A host that stores such a token gets no new findings from that
+  store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.
+- Fixed, sources: a session of an OpenClaw agent store whose own entry names another
+  session no longer fails the whole store. It is evaluated under neither and listed in
+  `source_processing.quarantined_units` as `conflicting_session_ids`, and the other
+  sessions are scanned. A strict scan still exits with status 3.
 - Fixed, sources: one line over 8 MiB, or one record that names two sessions, no
   longer fails its whole session file. It is left out and listed in
   `source_processing.quarantined_units` as `unreadable_record` or
@@ -118,7 +176,8 @@
   `Get-Content` or `python3 -c`. Before, most of them gave only a session event, so
   hooks and hosts that read actions missed them. Commands that only handle the file
   (`chmod`, `ls`, `rm`, `ssh-add`), write it, or hand a program its key are still no
-  read, nor is copying or moving an env file on the same machine. A file also
+  read, nor is naming it as the archive that `tar -cf` writes, or copying or moving an
+  env file on the same machine. A file also
   counts when one command of the call names it to another in a list
   (`ls KEY | xargs base64`, `tar -T`), or in text that a shell or `git` runs
   (`echo '…' | sh`).
@@ -165,6 +224,50 @@
   `DetailedEvaluationOptions::chains_need_results`; hooks do, so their
   `semantic_identity` changes. Existing session state needs no change. See
   [A stopped call and the next try](docs/hooks/README.md#a-stopped-call-and-the-next-try).
+- Fixed, hooks: a call that only a process-chain rule or correlation stopped, such as
+  one that starts a tunnel, was allowed when it was tried again within the hour. Each
+  try now gets the same verdict, and so does another command of the same two programs
+  after the user approved one. A command that ran without an error is not asked about
+  again within the hour. Repeats add nothing to the session's risk. Scans are unchanged.
+  For an embedding host that sets `chains_need_results`, a result counts only for the
+  calls after it, so of two calls that run at the same time both are reported, and a
+  command that completed a correlation can complete another one after an hour.
+- Fixed, hooks: a call could run without being checked where the long-lived evaluator gave
+  no answer in time and another call of the session had the same call ID, as models can
+  give in some harnesses. The hook then took the decision on that other call for its own.
+  Now it takes only the decision on its own request, and otherwise checks the call itself.
+  Existing session state is read as before, and by an earlier version too.
+- Fixed, hooks: where a later call used the call ID of a denied one again, as a model can
+  in Codex CLI, its result was recorded for the denied call, as if that had run after
+  all. A result now goes to a call that was not denied, if there is one, also when it
+  comes after the end of the turn.
+- Fixed, embedding: an action record from which the contribution of a finding with points
+  was removed, and its `promotion_score` lowered to match, passed validation. Both record
+  versions now refuse it (`inconsistent_findings`). Every release has written these
+  contributions, so its records are not affected. See the [migration note](docs/migrations/0.9.0.md#action-records-that-leave-out-a-contribution-are-refused).
+- Fixed, hooks: a session ledger that was damaged or edited to hold an impossible time is
+  now set aside like any other damaged one (`state_corrupt_reset`), and the call is
+  checked. Its times came out as 1970. A count of denied calls at its limit now
+  stays there; it started again from zero, and with it the limit on repeated denials.
+- Fixed, hooks: where two agents of a session, or two turns, used the same call ID, the
+  result of one call could be recorded for the other, and a chain could count the wrong
+  one as finished. A result, and the end of a batch, now goes only to a call of its own
+  agent and, where the harness names it, its own turn. In Claude Code, a result that
+  comes after the next prompt still goes to its call. A result of none of these is
+  recorded without a decision (`no_decision`).
+- Fixed, hooks: once a session's journal was longer than what a hook reads of it, two
+  different calls could be recorded with the same `coordinate` and finding IDs, and
+  two process-chain actions with the same `delivery_key`. A downstream consumer that
+  delivers once per key then dropped the second. Each journaled call now has an identity
+  of its own.
+- Fixed, detection: where a session numbers its calls from the start in each turn, a call
+  ID used again after its call was asked for and returned is now a new call for chains with
+  `within_calls`. It counted as the old call before, so steps many calls apart gave a
+  chain and its points, and steps next to each other could give none.
+- Fixed, embedding: with `context.user_text` on, an action's context, and that of
+  `investigate_context`, showed what a command had printed where Claude Code or Codex
+  stores it as a user message. It is a tool result, as in session records, and is left
+  out. Detection reads such messages as before.
 - Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
   same OpenCode stores in `~/.local/share/opencode` as the default root. On
   macOS it skipped that directory without a warning; on every platform it
@@ -181,8 +284,10 @@
   session and warns on stderr about what it could not read.
 - Fixed, privacy: secrets that only a neighbouring field, list item or line
   names are now masked in events, evidence, action records, hook output and
-  session transcripts. Nothing masked before becomes readable, and detections do
-  not change. Some forms of secrets still stay readable: the
+  session transcripts. Of a value that starts with a blank or a separator, only
+  the first word is masked, which can also be that of a command between two
+  strings. Nothing masked before becomes readable, and detections do not change.
+  Some forms of secrets still stay readable: the
   [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
   recognized and what is not. A finding whose evidence text changes can be
   reported once more after the upgrade. Records stored earlier can still show
@@ -271,6 +376,10 @@
 - Fixed, sources: `tool.result` rules now read the tool results of current Qwen
   Code sessions and the error text of failed Copilot calls. A session record of
   a Qwen Code result now holds its text instead of the JSON object around it.
+- Changed, sources: a Copilot event, or a Pi, OpenClaw or Qwen Code record, whose `id`
+  is over 4,096 bytes, which every observation of it would repeat, is known by its place
+  in the file instead. It is evaluated and listed, a Copilot event as
+  `invalid_copilot_event`.
 - Added, embedding: `SessionRecord::injected()` tells which user messages the
   harness wrote itself, such as environment context, project instructions,
   skill text or compaction summaries, and whether the harness marked them
@@ -449,6 +558,11 @@
   them together. The score of a session can change, usually upward, and a
   session can reach review that did not before. A detection already reported may be
   reported once more after the upgrade with its higher score.
+- Known limit, sources: an OpenClaw agent store with more than 128 MiB of
+  decompressed entries, and a session file with more than 100,000 records per MiB,
+  still fail as a whole, and `scan_root_detailed` and `scan_root_controlled` scan
+  nothing when one directory below the root cannot be read. See
+  [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Known limit, detection: what is evaluated of one source stays limited, and a
   source can still be lost as a whole. A source that exceeds those limits is
   always reported, by an event, in the scan summary and by exit status 3 of `scan
@@ -495,6 +609,25 @@
   `--min-scan-interval-ms`. A new OpenCode store no longer gets a second scan on
   macOS, unless it appears during a scan. See [session files kept
   open](docs/install.md#session-files-kept-open-on-macos-and-windows).
+- Changed, installer: `scripts/install-telltale` needs `mv` of GNU coreutils 9.2 or
+  newer. It now says so before it downloads anything, and names the [manual
+  way](docs/install.md#install-a-linux-archive-by-hand) for older systems, such as
+  AlmaLinux 8 and 9, Debian 11 and 12, and Ubuntu 20.04 and 22.04.
+- Documentation: with the default `retry` settings, durable delivery gives an event up
+  within seconds of a receiver outage. The guide now says so and [recommends
+  settings](docs/telemetry-output.md#how-long-durable-delivery-tries) for longer ones.
+- Fixed, sinks: when a Splunk HEC or Elasticsearch receiver rejected one batch of a
+  best-effort delivery for what it held, the later batches of that scan were not
+  sent. They now are, and the first such error is reported. A failed connection or
+  refused credentials still end the delivery at once.
+- Fixed, watch: on macOS and Windows, a session that was written all the time could
+  keep `telltale watch` from reading a file over 128 MiB whose wait was over, and
+  from looking again at a session store. Both now happen with the next scan.
+- Fixed, watch: a session store that was locked by another program at its last
+  change, or a session file that could not be opened then, was not read before it
+  changed again. `telltale watch` now tries it again [after a
+  minute](docs/install.md#optional-watch-mode), and then ever less often, up to every
+  32 minutes.
 - Changed, watch: a new session file no longer makes `telltale watch` read every
   old session. A scan for a change reads what is new or changed. Every session
   is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use telltale_schema::hooks_record::{HooksRiskWindow, HooksWindowUnit};
 
 use crate::hooks::config::{MAX_WINDOW_COMMANDS, MAX_WINDOW_SECONDS, Thresholds};
-use crate::hooks::state::Verdict;
+use crate::hooks::state::{MAX_TIME_MS, Verdict};
 use crate::hooks::telemetry::RECORD_ID_BYTES;
 
 /// Why a verdict was reached. Stable snake_case labels for telemetry.
@@ -63,7 +63,7 @@ impl Basis {
 /// at `u64::MAX`, so no window holds more than that score.
 ///
 /// On read, too many totals or slots, seconds out of order or ahead of the
-/// clock, or an overlong record ID reset the ledger. These are structural
+/// clock, a clock past the year 9998, or an overlong record ID reset the ledger. These are structural
 /// checks: the agent's OS user can still change the points, times or IDs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(try_from = "StoredRiskHistory")]
@@ -314,8 +314,8 @@ impl TryFrom<StoredRiskHistory> for RiskHistory {
 
     /// Check the shape of the history: no more totals and slots than the
     /// longest windows validation allows, seconds in strictly increasing
-    /// order and none past the clock, and record IDs no longer than those
-    /// it writes. Trimming reads the seconds from the front and the windows
+    /// order and none past the clock, a clock at a time that a ledger can
+    /// hold, and record IDs no longer than those it writes. Trimming reads the seconds from the front and the windows
     /// from the back, so anything else could keep points no window should
     /// see, or more than any window holds.
     fn try_from(stored: StoredRiskHistory) -> Result<Self, Self::Error> {
@@ -329,6 +329,9 @@ impl TryFrom<StoredRiskHistory> for RiskHistory {
             .is_none_or(|&(second, _)| second <= stored.last_second);
         if !increasing || !within_clock {
             return Err("second totals out of order or past the clock");
+        }
+        if stored.last_second > MAX_TIME_MS / 1000 {
+            return Err("a clock past the times a ledger can hold");
         }
         if stored.commands.len() >= MAX_WINDOW_COMMANDS as usize {
             return Err("more command slots than the longest command window keeps");

@@ -73,7 +73,9 @@ both after a downgrade. Its parts are read first and then its inline entries,
 as OpenCode does. A tool call that such a message stores twice, with the same
 ID, name and input and without two different results, is one call: it keeps the
 place of its first entry and the state that got furthest, also after OpenCode
-moves the inline entries.
+moves the inline entries. An entry that says it is reasoning but holds the input of a
+call is evaluated as that call and listed as `unusable_content`. Reasoning text itself
+is never kept.
 
 Releases of Telltale before this support read a message with parts as empty and
 reported a clean scan. The first scan after an upgrade reads those messages, once:
@@ -117,7 +119,7 @@ partial:
 | --- | --- |
 | `unknown_content_variant` | A type this release does not know. A part or inline entry that holds a tool call by its fields is evaluated as one, listed as `unusable_content`, and a strict scan exits with status 3. |
 | `invalid_native_part` | No valid JSON object, type (up to 64 bytes), ordinal (up to 32,767) or time. A tool call in it is evaluated when its JSON object can be read. |
-| `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message that no longer fits its read, when the read cannot stop before it (see below). |
+| `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. Also all parts of a message, or its reasoning alone, that no longer fit the read, when the read cannot stop before it (see below). |
 | `conflicting_session_ownership` | Names another session than its message. A tool call in it is evaluated as one of that message. |
 | `unbounded_value`, `invalid_body` | One of its own values is over a bound or cannot be represented. |
 | `invalid_tool_input` | A tool call whose input is not an object, or not text while the call streams. An input that is a text is evaluated as the request. |
@@ -125,7 +127,7 @@ partial:
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
 | `orphaned_native_part` | Its message is not in the store. Each such part is listed, with the ID of that message and its own ordinal as the position. A tool call in it is evaluated, whatever type the part states and in the session that it names. |
 | `orphaned_native_part_not_read` | The same, and it was not evaluated: there was no room for it after those stored last, or it holds no valid JSON object. |
-| `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
+| `orphaned_native_parts_not_named` | More parts like that than the 10,000 a scan names, which are the ones stored last. The unit names none, and its position is how many there are. They were not evaluated. |
 | `unknown_tool_status`, `invalid_tool_state`, `invalid_message_text` | A call whose state, or a text, cannot be read. The request of a call with a readable input is evaluated. |
 
 In a message without parts, an entry that cannot be read is listed as
@@ -170,7 +172,7 @@ and place it:
 | `untimed_native_row` | Its `time_updated` is no integer, so it has no place in the read order. It neither moves the cursor nor holds it. | Yes, on every scan, for the ones stored last and within the size of a read. Findings are not repeated. |
 | `untimed_native_row_not_read` | The same, and there was no room for it. It hides no other row. | No. |
 | `untimed_native_rows_not_named` | More rows like that than the 10,000 a scan names. Its position is how many. | No. |
-| `unusable_record_id` | Its `id` is no text, empty or over 8 MiB, or holds a line break, a slash, a backslash or `..`. | Yes, under `unusable-record-` and a hash. |
+| `unusable_record_id` | Its `id` is no text, empty or over 4,096 bytes, or holds a line break, a slash, a backslash, `..`, or text that is not in Unicode NFC. | Yes, under `unusable-record-` and a hash. |
 | `unusable_session_id` | Its `session_id` is no identifier of up to 4,096 bytes. | Yes, in a session `unusable-session-` and a hash of the stated ID, which events show as `[session:<hash>]`. A message that states none, or one that is no text, is alone in its session. |
 | `unusable_sequence` | Its `seq` is no integer from 0. | Yes, placed by its own time. |
 | `unusable_session_metadata` | A session or message states an agent, model or provider that cannot be one: another type, a control character, over 4,096 bytes, or a session model over 8 MiB. | Yes, without that value. |
@@ -231,8 +233,12 @@ what it loads, newest first. It then lists the newest message it left out as
 `older_messages_not_sampled`, with how many of the 5,000 it left out as the
 position; a history scan, below, reads the rest. Every part
 counts toward 50,000 entries per read, whatever it holds and whether it is
-loaded; transcript reads have the same bound and continue after it. A v2 selection is evaluated in
-**rolling windows**:
+loaded; transcript reads have the same bound and continue after it. Reasoning is not
+kept, but is searched for tool calls, up to 48 MiB per read. An incremental or
+transcript read stops there and the next one goes on. In a bootstrap, which looks at the
+newest messages first, and inside one `time_updated`, the messages after that are
+still evaluated, and reasoning that was not searched is listed as
+`oversized_native_cell`. A v2 selection is evaluated in **rolling windows**:
 - a window ends on a message boundary when it reaches the row limit, the
   8 MiB retained-semantics budget or 4,096 sessions, and never splits rows that
   share one `time_updated`. The cursor cannot stop inside such a group. In a

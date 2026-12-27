@@ -7,11 +7,16 @@ use telltale_schema::observation::SourceScale;
 
 /// Keeps what a sink is told.
 #[derive(Default)]
-struct Told {
+pub(super) struct Told {
     scale: Option<SourceScale>,
-    observations: Vec<CanonicalObservationV2>,
+    pub(super) observations: Vec<CanonicalObservationV2>,
     parts: usize,
+    /// The most observations that came at once.
+    pub(super) most: usize,
+    /// How many observations it takes before it stops.
+    pub(super) holds: Option<usize>,
     discarded: bool,
+    discards: usize,
     /// How often it may be asked before it stops.
     asked: Option<usize>,
 }
@@ -24,6 +29,12 @@ impl ObservationSink for Told {
     }
 
     fn stops(&mut self) -> bool {
+        if self
+            .holds
+            .is_some_and(|most| self.observations.len() >= most)
+        {
+            return true;
+        }
         self.asked.as_mut().is_some_and(|left| {
             *left = left.saturating_sub(1);
             *left == 0
@@ -33,11 +44,13 @@ impl ObservationSink for Told {
     fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
         assert!(self.scale.is_some() && !observations.is_empty() && !self.discarded);
         self.parts += 1;
+        self.most = self.most.max(observations.len());
         self.observations.append(&mut observations);
     }
 
     fn discard(&mut self) {
         self.discarded = true;
+        self.discards += 1;
     }
 }
 
@@ -194,7 +207,7 @@ fn a_large_source_without_a_valid_record_fails() {
 }
 
 /// Reads the lines as a large source, which gives what a source held whole does.
-fn large(client: ClientId, source_id: &str, lines: &[String]) -> (Told, LargeSource) {
+pub(super) fn large(client: ClientId, source_id: &str, lines: &[String]) -> (Told, LargeSource) {
     let directory = tempdir().unwrap();
     let path = directory.path().canonicalize().unwrap().join("s.jsonl");
     std::fs::write(&path, lines.join("\n")).unwrap();
@@ -560,6 +573,44 @@ fn a_large_source_is_read_no_further_once_its_sink_stops() {
         assert_eq!(read(asked), (false, asked.saturating_sub(11)), "{asked}");
     }
     assert_eq!(read(16), (true, 5));
+}
+
+/// Whatever a source fails with once its observations may come, a stop included, its
+/// sink is told once. It is not where nothing could come, or what came is kept.
+#[test]
+fn a_failure_after_the_start_discards_once() {
+    let user = json!({"type":"user","session_id":"s","content":"a"});
+    let mut two = user.clone();
+    two["sessionID"] = json!("other");
+    let directory = tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("s.jsonl");
+    let source = jsonl_source(ClientId::OpenClaw, "openclaw.agents", path);
+    let read = |lines: &[&Value], most: Option<u64>, asked: Option<usize>| {
+        let lines = lines.iter().map(|line| format!("{line}\n"));
+        std::fs::write(&source.path, lines.collect::<String>()).unwrap();
+        let mut told = Told {
+            asked,
+            ..Told::default()
+        };
+        let most = LargeSourceBytes::admitted_by(most);
+        let read = acquire_large_source(&source, options(), most, &mut told);
+        (read.is_ok(), told.scale.is_some(), told.discards)
+    };
+    let mut started = 0;
+    for asked in 1..=9 {
+        let (read, start, discards) = read(&[&user; 3], None, Some(asked));
+        assert!(!read);
+        assert_eq!(discards, usize::from(start), "{asked}");
+        started += discards;
+    }
+    assert_eq!(started, 3);
+    // No record has a session that is known.
+    assert_eq!(read(&[&two], None, None), (false, true, 1));
+    // It has no records at all.
+    assert_eq!(read(&[&json!([])], None, None), (false, false, 0));
+    assert_eq!(read(&[&user, &two], None, None), (true, true, 0));
+    let first = user.to_string().len() as u64 + 1;
+    assert_eq!(read(&[&user; 2], Some(first), None), (true, true, 0));
 }
 
 /// What is over the limit of the read is reported, and the rest valid.

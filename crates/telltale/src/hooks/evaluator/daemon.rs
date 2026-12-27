@@ -359,7 +359,13 @@ pub(super) fn serve_connection(shared: &Shared, stream: &mut impl Channel) {
     let answer_by = request
         .deadline_ms
         .saturating_add((DEADLINE_MARGIN - REPLY_TIME).as_millis() as u64);
-    let response = match handle(&mut runtime, harness, request.payload.as_bytes(), answer_by) {
+    let response = match handle(
+        &mut runtime,
+        harness,
+        request.payload.as_bytes(),
+        answer_by,
+        &request.request_id,
+    ) {
         Ok(output) => Response {
             v: PROTOCOL_VERSION,
             status: "ok".into(),
@@ -402,12 +408,14 @@ pub(super) fn handle(
     harness: Harness,
     payload: &[u8],
     answer_by: u64,
+    request_id: &str,
 ) -> Result<Option<Value>, &'static str> {
     runtime.config().environment.panic_if_forced("daemon");
     let Parsed::Event(ctx, event) = harness.parse(payload) else {
         return Err("bad_request");
     };
-    match runtime.handle_until(&ctx, event, answer_by as i64, SESSION_LOCK_WAIT) {
+    let answer = runtime.handle_until(&ctx, event, answer_by as i64, SESSION_LOCK_WAIT, request_id);
+    match answer {
         Ok(response) => Ok(harness.render_event(&ctx, &response)),
         Err(crate::hooks::runtime::STATE_LOCK_TIMEOUT) => Err("busy"),
         Err(_) => Err("expired"),

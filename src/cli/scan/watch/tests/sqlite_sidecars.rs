@@ -237,3 +237,48 @@ fn pending_changes_ignore_access_events_and_sidecar_only_writes() {
     });
     assert!(pending.is_empty());
 }
+
+/// The file beside a store can be anything. Waiting for a writer of a FIFO would keep
+/// watch from starting and from ending, and nothing is told by what a link leads to.
+#[cfg(unix)]
+#[test]
+fn an_unsuitable_shm_is_unknown_and_never_waited_for() {
+    use std::os::unix::ffi::OsStrExt;
+    let (temp, database) = store("opencode.db");
+    let shm = sqlite_sidecar_path(&database, "-shm");
+    let index = BTreeMap::from([(
+        database.clone(),
+        vec![Source {
+            client: ClientId::OpenCode,
+            kind: SourceKind::Sqlite,
+            source_id: "opencode.sqlite".to_string(),
+            path: database.clone(),
+        }],
+    )]);
+    // Whether the store has a sample, and whether it is known as it is.
+    let seen = || {
+        let (send, receive) = std::sync::mpsc::channel();
+        let (database, index) = (database.clone(), index.clone());
+        std::thread::spawn(move || {
+            let sample = sqlite_commit_sample(&database).is_some();
+            let known = known_sources::stamps(&index)[&database].is_some();
+            send.send((sample, known)).unwrap();
+        });
+        let seen = receive.recv_timeout(Duration::from_secs(20));
+        seen.expect("waited for the file beside the store")
+    };
+    assert_eq!(seen(), (false, true));
+    std::fs::write(&shm, [1; 4 * SQLITE_COMMIT_SAMPLE_LEN]).unwrap();
+    assert_eq!(seen(), (true, true));
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::rename(&shm, &elsewhere).unwrap();
+    for target in [elsewhere, temp.path().join("nothing")] {
+        std::os::unix::fs::symlink(target, &shm).unwrap();
+        assert_eq!(seen(), (false, false));
+        std::fs::remove_file(&shm).unwrap();
+    }
+    let name = std::ffi::CString::new(shm.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path; mkfifo only creates the entry.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(seen(), (false, false));
+}

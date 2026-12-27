@@ -162,3 +162,32 @@ fn a_stop_at_any_check_of_a_large_source_costs_the_others_nothing() {
         scope.spawn(|| sweep(ScanStop::DeadlineExceeded));
     });
 }
+
+/// A stop while a batch is put in order ends that too: no source after it is looked at,
+/// and all of them are returned as not started, as the caller has them.
+#[test]
+fn a_stop_before_the_first_source_looks_at_no_other() {
+    let large = fixture(IDENTITIES[0], &damaged_transcript());
+    let small = fixture(IDENTITIES[0], &transcript(ClientId::Claude, 1, 3));
+    let size = std::fs::metadata(&small.source.path).unwrap().len();
+    let sources = [&large, &small, &large, &small].map(|fixture| fixture.source.clone());
+    let pipeline = crate::Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(few_rules())
+        .build()
+        .unwrap();
+    let options = DetailedEvaluationOptions::default();
+    for looked_at in 0..4 {
+        let stop = ScanStop::Cancelled;
+        let control = ScanControl::new().stopping_at_check(looked_at + 1, stop);
+        WHOLE_SOURCE_BYTES.set(Some(size as usize));
+        SIZE_PROBES.set(0);
+        let batch = pipeline.scan_sources_controlled(&sources, &options, &control);
+        WHOLE_SOURCE_BYTES.set(None);
+        let batch = batch.unwrap();
+        assert_eq!(SIZE_PROBES.get(), looked_at);
+        assert!(batch.scans.is_empty());
+        assert_eq!(batch.stopped, Some(stop));
+        assert_eq!(batch.not_started, sources);
+    }
+}

@@ -129,12 +129,13 @@ pub(super) struct LateMessage {
 }
 
 /// Messages with a part newer than the message row, by rowid: `limit` in the
-/// order `late` asks for, and all that share the coordinate of the last one.
+/// order `late` asks for, and all that share the coordinate of the last one. Then
+/// the coordinate of the next one after those, if there is one.
 pub(super) fn late_messages(
     conn: &Connection,
     late: Late,
     limit: i64,
-) -> Result<HashMap<i64, LateMessage>, SourceReadError> {
+) -> Result<(HashMap<i64, LateMessage>, Option<i64>), SourceReadError> {
     let (sql, from) = match late {
         Late::From(from) => (late_sql(""), from),
         Late::Newest => (late_sql("desc"), i64::MIN),
@@ -146,13 +147,13 @@ pub(super) fn late_messages(
     while let Some(row) = rows.next()? {
         let newest = row.get(1)?;
         if messages.len() as i64 >= limit && last != Some(newest) {
-            break;
+            return Ok((messages, Some(newest)));
         }
         last = Some(newest);
         let own = row.get(2)?;
         messages.insert(row.get(0)?, LateMessage { own, newest });
     }
-    Ok(messages)
+    Ok((messages, None))
 }
 
 /// The grouping reads each message once, from the `(session_id, type, seq)`
@@ -224,15 +225,17 @@ pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, Source
 
 /// Needs no column that the `(session_id, message_id, ordinal)` index lacks, so
 /// it reads no part. An ordinal that is none is replaced by the row's number,
-/// past every ordinal.
+/// past every ordinal. Of more than it names, the ones stored last are named: those
+/// that [`orphaned_parts`] looks at.
 const ORPHANS: &str = "with lost as materialized \
-       (select session_id, message_id, \
+       (select rowid as id, session_id, message_id, \
           case when ordinal >= 0 and typeof(ordinal) = 'integer' then ordinal \
              else 4503599627370496 + rowid end as place \
         from session_part p \
         where not exists (select 1 from session_message m where m.id = p.message_id)) \
-     select message_id, session_id, place, 0, count(*) over () from lost \
-     order by 1, 3 limit ?1";
+     select message_id, session_id, place, 0, found from \
+       (select *, count(*) over () as found from lost order by id desc limit ?1) \
+     order by 1, 3";
 
 /// Parts whose message is not in the store, parts of another session and parts
 /// without a time or an ordinal that is read: none of them places its message,
@@ -372,6 +375,8 @@ pub(super) struct PartOutline {
     parts: Vec<OutlinedPart>,
     /// Stored bytes that reading the parts loads.
     pub(super) bytes: usize,
+    /// Stored bytes of reasoning that it looks at for calls.
+    pub(super) reasoning: usize,
 }
 
 struct OutlinedPart {
@@ -380,6 +385,8 @@ struct OutlinedPart {
     rowid: Option<i64>,
     /// Its time cannot be read.
     untimed: bool,
+    /// The row of one that says it is reasoning, and is only read if it holds a call.
+    reasoning: Option<i64>,
     /// Why the payload is not loaded.
     skip: Option<OpenCodeAssistantContent>,
 }
@@ -387,6 +394,17 @@ struct OutlinedPart {
 impl PartOutline {
     pub(super) fn len(&self) -> usize {
         self.parts.len()
+    }
+
+    /// Leaves reasoning unread that this read has no room for. It is reported, because it
+    /// may hold a call.
+    pub(super) fn leave_out_reasoning(&mut self) {
+        let parts = self.parts.iter_mut();
+        for part in parts.filter(|part| part.reasoning.is_some()) {
+            part.skip
+                .get_or_insert(OpenCodeAssistantContent::Unread(OVERSIZED));
+        }
+        self.reasoning = 0;
     }
 
     /// The outline of a message whose parts this read has no room for: one
@@ -397,9 +415,11 @@ impl PartOutline {
                 ordinal: None,
                 rowid: None,
                 untimed: false,
+                reasoning: None,
                 skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
             }],
             bytes: 0,
+            reasoning: 0,
         }
     }
 }
@@ -425,9 +445,20 @@ const UNPLACED_PAYLOAD: &str = "select case when typeof(p.type) = 'text' and oct
      from session_message m cross join session_part p \
      on p.rowid = ?2 and p.message_id = m.id where m.rowid = ?1 limit 1";
 
+#[cfg(test)]
+thread_local! {
+    /// The stored bytes of reasoning that were loaded.
+    pub(super) static REASONING_BYTES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// What a part that says it is reasoning holds.
+const REASONING: &str = "select data from session_part where rowid = ?1";
+
 /// Reads parts by the table's primary key, in the caller's snapshot.
 pub(super) struct PartReader<'conn> {
     outline: Statement<'conn>,
+    reasoning: Statement<'conn>,
     payload: Statement<'conn>,
     unplaced: Statement<'conn>,
 }
@@ -436,14 +467,15 @@ impl<'conn> PartReader<'conn> {
     pub(super) fn new(conn: &'conn Connection) -> Result<Self, SourceReadError> {
         Ok(Self {
             outline: conn.prepare(OUTLINE)?,
+            reasoning: conn.prepare(REASONING)?,
             payload: conn.prepare(PAYLOAD)?,
             unplaced: conn.prepare(UNPLACED_PAYLOAD)?,
         })
     }
 
-    /// The parts of the message at `rowid`. Together they get the bound one
-    /// inline row has: a part that no longer fits is not read, and smaller
-    /// ones after it still are, so padding cannot hide them.
+    /// The parts of the message at `rowid`, of which none is loaded. Together they
+    /// get the bound one inline row has: a part that no longer fits is not read, and
+    /// smaller ones after it still are, so padding cannot hide them.
     pub(super) fn outline(&mut self, rowid: i64) -> Result<PartOutline, SourceReadError> {
         let bounds = bounds();
         let limit = bounds.message_parts as i64 + 1;
@@ -451,6 +483,7 @@ impl<'conn> PartReader<'conn> {
         let mut outline = PartOutline {
             parts: Vec::new(),
             bytes: 0,
+            reasoning: 0,
         };
         while let Some(row) = rows.next()? {
             if outline.parts.len() == bounds.message_parts {
@@ -458,6 +491,7 @@ impl<'conn> PartReader<'conn> {
                     ordinal: None,
                     rowid: None,
                     untimed: false,
+                    reasoning: None,
                     skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
                 });
                 break;
@@ -471,25 +505,26 @@ impl<'conn> PartReader<'conn> {
             let bytes = row
                 .get::<_, Option<i64>>(2)?
                 .and_then(|bytes| usize::try_from(bytes).ok());
-            let skip = match (bytes, row.get_ref(1)?) {
-                (Some(bytes), kind) => {
-                    if kind == ValueRef::Text(b"reasoning") {
-                        // Recognized; raw reasoning is not retained, so it is
-                        // not loaded either.
-                        Some(OpenCodeAssistantContent::Reasoning)
-                    } else if bytes > bounds.message_bytes - outline.bytes {
-                        Some(OpenCodeAssistantContent::Unread(OVERSIZED))
-                    } else {
-                        outline.bytes += bytes;
-                        None
-                    }
+            // Reasoning has a room of its own, so it takes none from others.
+            let is_reasoning = row.get_ref(1)? == ValueRef::Text(b"reasoning");
+            let taken = if is_reasoning {
+                &mut outline.reasoning
+            } else {
+                &mut outline.bytes
+            };
+            let skip = match bytes {
+                Some(bytes) if bytes <= bounds.message_bytes - *taken => {
+                    *taken += bytes;
+                    None
                 }
-                _ => Some(OpenCodeAssistantContent::Unread(INVALID)),
+                Some(_) => Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
+                None => Some(OpenCodeAssistantContent::Unread(INVALID)),
             };
             outline.parts.push(OutlinedPart {
                 ordinal,
                 rowid: ordinal.is_none().then(|| row.get(4)).transpose()?,
                 untimed: !row.get::<_, bool>(3)?,
+                reasoning: is_reasoning.then(|| row.get(4)).transpose()?,
                 skip,
             });
         }
@@ -504,6 +539,16 @@ impl<'conn> PartReader<'conn> {
         Ok(outline)
     }
 
+    /// Whether the part at `rowid` that says it is reasoning holds a call.
+    fn holds_call(&mut self, rowid: i64) -> Result<bool, SourceReadError> {
+        Ok(self.reasoning.query_row([rowid], |row| {
+            let data = row.get_ref(0)?;
+            #[cfg(test)]
+            REASONING_BYTES.set(REASONING_BYTES.get() + data.as_bytes().map_or(0, <[u8]>::len));
+            Ok(holds_call(data))
+        })?)
+    }
+
     /// The outlined parts as content entries.
     pub(super) fn read(
         &mut self,
@@ -516,7 +561,15 @@ impl<'conn> PartReader<'conn> {
         for part in outline.parts {
             let mut child = part.ordinal;
             let mut beside = None;
-            let content = match part.skip {
+            // Recognized; raw reasoning is not retained. A call is one whatever its part
+            // says it is.
+            let skip = match (part.skip, part.reasoning) {
+                (None, Some(row)) if !self.holds_call(row)? => {
+                    Some(OpenCodeAssistantContent::Reasoning)
+                }
+                (skip, _) => skip,
+            };
+            let content = match skip {
                 Some(skipped) => skipped,
                 None => {
                     let (payload, key) = match (part.rowid, part.ordinal) {
@@ -556,6 +609,14 @@ impl<'conn> PartReader<'conn> {
         }
         Ok(entries)
     }
+}
+
+/// Whether a payload holds a call. One that cannot be decoded shows none.
+fn holds_call(data: ValueRef<'_>) -> bool {
+    let (ValueRef::Text(data) | ValueRef::Blob(data)) = data else {
+        return false;
+    };
+    serde_json::from_slice(data).is_ok_and(|entry| is_call(&entry))
 }
 
 /// A part whose row is damaged: the call it holds, listed under `code`, or

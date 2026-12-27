@@ -84,11 +84,12 @@ fn a_long_name_or_block_id_is_a_size_and_never_hides_damage() {
     assert_eq!((id, containment.code()), (None, Some(UNBOUNDED_VALUE)));
     containment.tool_name(&mut name);
     assert_eq!((name, containment.code()), (None, Some(UNBOUNDED_VALUE)));
-    // Where an id of any length can be kept, it is.
+    // The id of a call can have any length. That of a record is in all it holds.
     let mut id = long();
     containment.call_id(&mut id);
+    assert_eq!((&id, containment.code()), (&long(), Some(UNBOUNDED_VALUE)));
     containment.record_id(&mut id);
-    assert_eq!((id, containment.code()), (long(), Some(UNBOUNDED_VALUE)));
+    assert_eq!((id, containment.code()), (None, Some(UNBOUNDED_VALUE)));
     containment.block_call_id(&mut Some("a/b".to_owned()));
     assert_eq!(containment.code(), Some(UNUSABLE_CALL_ID));
     containment.tool_name(&mut long());

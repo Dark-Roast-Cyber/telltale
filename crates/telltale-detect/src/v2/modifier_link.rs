@@ -1,6 +1,7 @@
 //! Declared chain links: which matched observations a modifier with a `link`
 //! may combine. Session scoring and action findings share this search.
 
+use super::related::{CallState, ends_call};
 use super::session::{ProcessingError, RetentionBudget};
 use std::collections::{BTreeMap, BTreeSet};
 use telltale_rules::{
@@ -189,6 +190,21 @@ impl<'a> Sequence<'a> {
         }
         Ok(Some(support))
     }
+
+    /// When a first step was that no link used up.
+    pub(super) fn time(&self, step: usize) -> Option<OffsetDateTime> {
+        self.steps[0].get(&step).copied()
+    }
+
+    /// Uses a first step up, and says whether it was still there.
+    pub(super) fn take(&mut self, step: usize) -> bool {
+        self.steps[0].remove(&step).is_some()
+    }
+
+    /// Puts back what [`Self::take`] took.
+    pub(super) fn put_back(&mut self, step: usize, time: OffsetDateTime) {
+        self.steps[0].insert(step, time);
+    }
 }
 
 /// Drops the steps before `start`.
@@ -207,8 +223,9 @@ fn leave_window(
 
 /// What an observation is among a session's tool calls.
 pub(super) enum Call<K> {
-    /// A tool record of the call with this ID.
-    Known(K),
+    /// A tool record of the call with this ID, and whether it says the call is over;
+    /// see [`ends_call`].
+    Known(K, bool),
     /// A tool record without a call ID: a result, or any other.
     Result,
     Tool,
@@ -217,11 +234,13 @@ pub(super) enum Call<K> {
 }
 
 /// The tool-call position of each observation. A call and its result share a
-/// position through their call ID. A tool record without one starts a new call,
+/// position through their call ID; [`CallState`] tells when one used again is a new
+/// call. A tool record without one starts a new call,
 /// or joins the previous call when it is a result. Messages and other records
 /// take the position of the next call, so they add no distance.
 pub(super) struct Calls<K> {
-    known: BTreeMap<K, usize>,
+    /// The position of each call.
+    known: BTreeMap<K, (usize, CallState)>,
     next: usize,
 }
 
@@ -239,10 +258,18 @@ impl<K: Ord> Calls<K> {
     pub(super) fn place(&mut self, call: Call<K>) -> usize {
         let next = &mut self.next;
         match call {
-            Call::Known(id) => *self.known.entry(id).or_insert_with(|| {
+            Call::Known(id, done) => {
+                let known = self.known.get_mut(&id);
+                if let Some((position, call)) = known
+                    && let Some(joined) = call.join(done)
+                {
+                    *call = joined;
+                    return *position;
+                }
                 *next += 1;
+                self.known.insert(id, (*next - 1, CallState::new(done)));
                 *next - 1
-            }),
+            }
             Call::Result => next.saturating_sub(1),
             Call::Tool => {
                 *next += 1;
@@ -251,6 +278,79 @@ impl<K: Ord> Calls<K> {
             Call::Other => *next,
         }
     }
+}
+
+/// What a tool record with a call ID says of its call.
+pub(super) struct Told<K> {
+    pub(super) id: K,
+    /// It is the request.
+    pub(super) asks: bool,
+    /// See [`ends_call`].
+    pub(super) done: bool,
+    /// It is a result that reports no error.
+    pub(super) succeeded: bool,
+}
+
+impl<'a> Told<&'a str> {
+    pub(super) fn of(observation: &'a CanonicalObservationV2) -> Option<Self> {
+        let ObservationBody::Tool(tool) = observation.body() else {
+            return None;
+        };
+        let stage = observation.stage();
+        Some(Self {
+            id: observation.correlation().call_id()?.value(),
+            asks: stage == ObservationStage::ToolRequested,
+            done: ends_call(stage),
+            succeeded: stage == ObservationStage::ToolResultReturned
+                && tool.is_error() == Some(false),
+        })
+    }
+}
+
+/// Of each record of one session, in its order, where the call it is of finished
+/// without an error: the place of the result that says so, from which on it counts. A
+/// result is of the last call before it with its ID, so a stopped call whose ID is used
+/// again did not finish with the later one. Where two asked under one ID before
+/// anything returned, neither is known to have finished.
+pub(super) fn finished<K: Ord>(
+    records: impl Iterator<Item = Option<Told<K>>>,
+) -> Vec<Option<usize>> {
+    /// The last call with an ID.
+    struct Last {
+        call: usize,
+        asked: bool,
+        /// Another call asked under the ID too.
+        shared: bool,
+        over: bool,
+    }
+    let mut last = BTreeMap::<K, Last>::new();
+    let mut succeeded = Vec::new();
+    let calls = records.enumerate().map(|(at, told)| {
+        let told = told?;
+        let new = |succeeded: &mut Vec<Option<usize>>| {
+            succeeded.push(None);
+            Last {
+                call: succeeded.len() - 1,
+                asked: false,
+                shared: false,
+                over: false,
+            }
+        };
+        let last = last.entry(told.id).or_insert_with(|| new(&mut succeeded));
+        if !told.done && last.over {
+            *last = new(&mut succeeded);
+        }
+        last.shared |= told.asks && last.asked;
+        last.asked |= told.asks;
+        last.over |= told.done;
+        if told.succeeded && !last.shared {
+            succeeded[last.call].get_or_insert(at);
+        }
+        Some(last.call)
+    });
+    let calls = calls.collect::<Vec<_>>();
+    let calls = calls.into_iter();
+    calls.map(|call| succeeded[call?]).collect()
 }
 
 /// The positions of these observations of one session; see [`Calls`].
@@ -265,7 +365,7 @@ pub(super) fn call_positions(
             let call = match (observation.body(), observation.correlation().call_id()) {
                 (ObservationBody::Tool(_), Some(id)) => {
                     budget.charge(id.value().len())?;
-                    Call::Known(id.value())
+                    Call::Known(id.value(), ends_call(observation.stage()))
                 }
                 (ObservationBody::Tool(_), None)
                     if observation.stage() == ObservationStage::ToolResultReturned =>

@@ -391,3 +391,9 @@ Consequences:
   build that saves the session drops it.
 - Leaving stopped calls out of the history was rejected: it lowers the session's
   recent risk.
+
+2026-12-26, process chains: repeat suppression and correlations read every journaled
+call as run as well, so a denied tunnel was allowed on the second try. With the option,
+an occurrence is a repeat only of the same command, and only once a call with it finished
+without an error. A call that did not finish takes nothing of the risk that correlations
+may add up to. The points of such repeats are not added up again either.

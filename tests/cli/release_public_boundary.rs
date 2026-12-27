@@ -1447,6 +1447,138 @@ fn assert_default_success_gate(step: &serde_yaml::Value) {
     );
 }
 
+/// Whether a line of a shell script fetches and installs a package from a registry.
+fn installs_packages(line: &str) -> bool {
+    let line = line.trim_start();
+    !line.starts_with('#')
+        && line.split([';', '&', '|', '(', ')', '`']).any(|command| {
+            let words = command.split_whitespace().map(|word| {
+                let word = word.trim_matches(['"', '\'', '@', '$', '{', '}', ',']);
+                word.rsplit(['/', '\\']).next().unwrap_or(word)
+            });
+            let mut words = words.skip_while(|word| {
+                !["pip", "pip3", "pipx", "cargo", "uv", "npm", "pnpm"].contains(word)
+            });
+            words.any(|word| ["install", "binstall"].contains(&word))
+        })
+}
+
+/// All that a workflow step's script runs of this repository: itself, the recipes
+/// of its Make targets with their prerequisites, and the scripts they name.
+fn everything_run(script: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let makefile = fs::read_to_string(root.join("Makefile")).unwrap();
+    let mut text = script.to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut unread = vec![script.to_owned()];
+    while let Some(part) = unread.pop() {
+        let makes = part.contains("make ") || part.contains("$(MAKE)");
+        for word in part.split_whitespace() {
+            let word = word
+                .trim_matches(['"', '\'', '@'])
+                .trim_start_matches(".\\");
+            let word = word.trim_start_matches("./").replace('\\', "/");
+            if !seen.insert(word.clone()) {
+                continue;
+            }
+            let found = if word.starts_with("scripts/") {
+                fs::read_to_string(root.join(&word)).ok()
+            } else if makes {
+                let rule = format!("\n{word}:");
+                makefile.split_once(&rule).map(|(_, rest)| {
+                    let mut lines = rest.lines();
+                    let needs = format!("make {}\n", lines.next().unwrap_or_default());
+                    let recipe = lines.take_while(|line| line.starts_with('\t'));
+                    needs + &recipe.collect::<Vec<_>>().join("\n")
+                })
+            } else {
+                None
+            };
+            if let Some(found) = found {
+                text.push('\n');
+                text.push_str(&found);
+                unread.push(found);
+            }
+        }
+    }
+    text
+}
+
+/// A job that can get an identity token can sign for this repository, so it runs
+/// no package that is fetched from a registry.
+fn assert_signing_jobs_install_nothing(workflow: &serde_yaml::Value) {
+    let may_sign = |permissions: &serde_yaml::Value| {
+        permissions == "write-all" || permissions["id-token"] == "write"
+    };
+    for (name, job) in workflow["jobs"].as_mapping().unwrap() {
+        let permissions = match &job["permissions"] {
+            serde_yaml::Value::Null => &workflow["permissions"],
+            own => own,
+        };
+        if !may_sign(permissions) {
+            continue;
+        }
+        for step in job["steps"].as_sequence().unwrap() {
+            let run = everything_run(step["run"].as_str().unwrap_or_default());
+            let install = run.lines().find(|line| installs_packages(line));
+            assert_eq!(install, None, "{name:?} can sign and installs packages");
+        }
+    }
+}
+
+/// Preflight could upload anything under the name of the SBOM, so the job that
+/// signs it first compares it with what the tagged lockfile gives.
+fn assert_sbom_attestation(workflow: &serde_yaml::Value) {
+    const NAME: &str = "telltale-sbom.cdx.json";
+    let preflight = workflow_steps(workflow, "preflight");
+    let upload = &preflight[workflow_step_index(preflight, "uses", "actions/upload-artifact@")];
+    assert_eq!(upload["with"]["path"], format!("target/release/{NAME}"));
+    let job = &workflow["jobs"]["attest-sbom"];
+    assert_eq!(job["needs"], "preflight");
+    assert!(job["if"].is_null() && job["continue-on-error"].is_null());
+    let steps = workflow_steps(workflow, "attest-sbom");
+    let download = workflow_step_index(steps, "uses", "actions/download-artifact@");
+    assert_eq!(steps[download]["with"]["name"], upload["with"]["name"]);
+    let path = format!(
+        "{}/{NAME}",
+        steps[download]["with"]["path"].as_str().unwrap()
+    );
+    let check = workflow_step_index(steps, "run", "scripts/generate-sbom.py");
+    let command = format!("python3 scripts/generate-sbom.py --check {path}");
+    assert_eq!(workflow_run(steps, check).trim(), command);
+    let attest = workflow_step_index(steps, "uses", "actions/attest@");
+    assert_eq!(steps[attest]["with"]["subject-path"], path);
+    assert!(download < check && check + 1 == attest && attest + 1 == steps.len());
+    for index in [download, check, attest] {
+        assert_default_success_gate(&steps[index]);
+    }
+}
+
+#[test]
+fn no_workflow_job_that_can_sign_installs_packages() {
+    for entry in fs::read_dir(".github/workflows").unwrap() {
+        let path = entry.unwrap().path();
+        assert_signing_jobs_install_nothing(&workflow_yaml(path.to_str().unwrap()));
+    }
+    let release = workflow_yaml(".github/workflows/release.yml");
+    for run in [
+        "python3 -m pip install jsonschema",
+        "set -e; \"$venv/bin/pip\" --quiet install -r requirements.txt",
+        "true && cargo +stable install cargo-audit --locked",
+        "make --silent security-tools",
+        "make security-check semver-tools",
+    ] {
+        let mut bad = release.clone();
+        let step = BTreeMap::from([("run", run)]);
+        let steps = bad["jobs"]["build"]["steps"].as_sequence_mut().unwrap();
+        steps.push(serde_yaml::to_value(step).unwrap());
+        assert!(
+            std::panic::catch_unwind(|| assert_signing_jobs_install_nothing(&bad)).is_err(),
+            "accepted {run:?}"
+        );
+    }
+}
+
 fn assert_release_publication_gates(workflow: &serde_yaml::Value) {
     assert_eq!(
         workflow["permissions"],
@@ -1458,7 +1590,7 @@ fn assert_release_publication_gates(workflow: &serde_yaml::Value) {
     );
     assert_eq!(
         workflow["jobs"]["release"]["needs"],
-        serde_yaml::to_value(["preflight", "semver", "build"]).unwrap()
+        serde_yaml::to_value(["preflight", "attest-sbom", "semver", "build"]).unwrap()
     );
     assert_eq!(
         workflow["jobs"]["release"]["permissions"],
@@ -1773,11 +1905,15 @@ fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
         assert_default_success_gate(&steps[index]);
     }
     assert_semver_job(workflow, "semver");
-    assert_eq!(
-        workflow["jobs"]["semver"]["permissions"],
-        serde_yaml::to_value(BTreeMap::from([("contents", "read")])).unwrap(),
-        "the API tool must not run with attestation or write permissions"
-    );
+    for job in ["preflight", "semver"] {
+        assert_eq!(
+            workflow["jobs"][job]["permissions"],
+            serde_yaml::to_value(BTreeMap::from([("contents", "read")])).unwrap(),
+            "{job} must not run registry tools with attestation or write permissions"
+        );
+    }
+    assert_signing_jobs_install_nothing(workflow);
+    assert_sbom_attestation(workflow);
     for job in ["preflight", "build", "release"] {
         assert!(
             !workflow_steps(workflow, job).iter().any(|step| step["run"]
@@ -2514,6 +2650,29 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
     );
 }
 
+/// How the release workflow installs the validator.
+const PINNED_VALIDATOR: &str =
+    "--require-hashes --only-binary :all: -r scripts/event-validator-requirements.txt";
+
+#[test]
+fn release_validator_requirements_are_pinned_by_hash() {
+    let text = fs::read_to_string("scripts/event-validator-requirements.txt").unwrap();
+    let lines = text.lines().filter(|line| !line.starts_with('#'));
+    let text = lines.collect::<Vec<_>>().join("\n").replace("\\\n", " ");
+    let mut names = Vec::new();
+    for requirement in text.lines() {
+        let (package, hashes) = requirement.split_once("--hash=").expect(requirement);
+        let (name, _) = package.split_once("==").expect(requirement);
+        names.push(name);
+        for hash in hashes.split("--hash=") {
+            let digest = hash.trim().strip_prefix("sha256:").expect(requirement);
+            assert!(digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+    }
+    // The second checks date-time values.
+    assert!(names.contains(&"jsonschema") && names.contains(&"rfc3339-validator"));
+}
+
 fn assert_validator_bootstrap_jobs(workflow: &serde_yaml::Value, jobs: &[(&str, &[&str])]) {
     for &(job, consumers) in jobs {
         let steps = workflow_steps(workflow, job);
@@ -2536,10 +2695,13 @@ fn assert_validator_bootstrap_jobs(workflow: &serde_yaml::Value, jobs: &[(&str, 
         } else {
             "\"${RUNNER_TEMP}/telltale-schema-venv/bin/python\""
         };
+        let packages = if job == "preflight" {
+            PINNED_VALIDATOR
+        } else {
+            "'jsonschema[format-nongpl]>=4.18,<5'"
+        };
         assert!(
-            script.contains(&format!(
-                "{python} -m pip install 'jsonschema[format-nongpl]>=4.18,<5'"
-            )),
+            script.contains(&format!("{python} -m pip install {packages}\n")),
             "{job}: install into the test interpreter"
         );
         assert!(
@@ -2932,7 +3094,12 @@ fn ci_validator_bootstrap_propagates_install_and_probe_failures() {
                     temp.path().join("telltale-schema-venv").display()
                 ));
             }
-            expected.push("-m pip install jsonschema[format-nongpl]>=4.18,<5".to_owned());
+            let packages = if job == "preflight" {
+                PINNED_VALIDATOR
+            } else {
+                "jsonschema[format-nongpl]>=4.18,<5"
+            };
+            expected.push(format!("-m pip install {packages}"));
             if install == 0 {
                 expected.push("scripts/validate-event-jsonl --help".to_owned());
             }
@@ -2964,7 +3131,13 @@ fn release_workflow_validator_bootstrap_precedes_consumers() {
         &["cargo test", "release-public-docs-check"][..],
     )];
     assert_validator_bootstrap_jobs(&workflow, &consumers);
-    for fault in ["missing", "late", "ignored", "conditional", "plain-package"] {
+    for fault in [
+        "missing",
+        "late",
+        "ignored",
+        "conditional",
+        "without-hashes",
+    ] {
         let mut bad = workflow.clone();
         let steps = bad["jobs"]["preflight"]["steps"].as_sequence_mut().unwrap();
         let setup = workflow_step_index(steps, "run", "-m pip install");
@@ -2978,10 +3151,11 @@ fn release_workflow_validator_bootstrap_precedes_consumers() {
             }
             "ignored" => steps[setup]["continue-on-error"] = serde_yaml::to_value(true).unwrap(),
             "conditional" => steps[setup]["if"] = serde_yaml::to_value("always()").unwrap(),
-            "plain-package" => {
-                steps[setup]["run"] =
-                    serde_yaml::to_value(workflow_run(steps, setup).replace("[format-nongpl]", ""))
-                        .unwrap()
+            "without-hashes" => {
+                steps[setup]["run"] = serde_yaml::to_value(
+                    workflow_run(steps, setup).replace("--require-hashes ", ""),
+                )
+                .unwrap()
             }
             _ => unreachable!(),
         }
@@ -3357,7 +3531,35 @@ fn publication_and_semver_gates_are_required_and_reject_bypass_mutations() {
     bad["jobs"]["semver"]["steps"][checkout]["with"]["persist-credentials"] =
         serde_yaml::to_value(true).unwrap();
     release_faults.push(bad);
-    // Moving the tool into the attesting preflight job is rejected.
+    // So is signing whatever preflight uploaded, or publishing without a signature.
+    type Edit<'a> = &'a dyn Fn(&mut serde_yaml::Value);
+    let edits: [Edit; 5] = [
+        &|jobs| jobs["preflight"]["permissions"]["id-token"] = "write".into(),
+        &|jobs| {
+            let steps = jobs["attest-sbom"]["steps"].as_sequence_mut().unwrap();
+            steps.remove(workflow_step_index(steps, "run", "--check"));
+        },
+        &|jobs| {
+            let steps = jobs["attest-sbom"]["steps"].as_sequence_mut().unwrap();
+            let check = workflow_step_index(steps, "run", "--check");
+            steps.swap(check, check + 1);
+        },
+        &|jobs| {
+            let steps = jobs["attest-sbom"]["steps"].as_sequence_mut().unwrap();
+            let attest = workflow_step_index(steps, "uses", "actions/attest@");
+            steps[attest]["with"]["subject-path"] = "sbom/*".into();
+        },
+        &|jobs| {
+            let needs = ["preflight", "semver", "build"];
+            jobs["release"]["needs"] = serde_yaml::to_value(needs).unwrap();
+        },
+    ];
+    for edit in edits {
+        let mut bad = release.clone();
+        edit(&mut bad["jobs"]);
+        release_faults.push(bad);
+    }
+    // Moving the API tool into the preflight job is rejected.
     let mut bad = release.clone();
     let check = workflow_steps(&release, "semver")
         [workflow_step_index(workflow_steps(&release, "semver"), "run", "semver-check")]
@@ -4157,6 +4359,77 @@ fn linux_archives_are_built_and_checked_by_the_same_scripts_in_ci_and_release() 
     ] {
         assert!(script.contains(required), "missing {required}");
     }
+}
+
+/// A scan that finds no session, or nothing in one, succeeds. So the smoke check of an
+/// archive asks for a known detection, and every archive gets one.
+#[cfg(unix)]
+#[test]
+fn the_smoke_check_of_an_archive_requires_a_known_detection() {
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = temp.path().join("harmless/.codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir(temp.path().join("empty")).unwrap();
+    let session = [
+        serde_json::json!({"type": "session_meta", "session_id": "harmless",
+            "timestamp": "2026-04-03T05:30:00Z", "payload": {"source": "cli"}}),
+        serde_json::json!({"type": "event_msg", "timestamp": "2026-04-03T05:30:01Z",
+            "payload": {"type": "user_message", "message": "Hello."}}),
+    ];
+    let session = session.map(|record| format!("{record}\n")).concat();
+    fs::write(sessions.join("harmless.jsonl"), session).unwrap();
+    let telltale = env!("CARGO_BIN_EXE_telltale");
+    let check = |root: &Path| {
+        let output = Command::new("/bin/sh")
+            .arg("scripts/smoke-detection")
+            .args([root, Path::new(telltale)])
+            .env("TMPDIR", temp.path())
+            // A setting of the caller has no say in where the events go.
+            .env("TELLTALE_LOG_PATH", temp.path().join("other.jsonl"))
+            .output()
+            .unwrap();
+        (output.status.code(), native_output(&output))
+    };
+    let (code, output) = check(Path::new("tests/fixtures/session_stores"));
+    assert_eq!(code, Some(0), "{output}");
+    for (root, records) in [("empty", 0), ("harmless", 2)] {
+        let root = temp.path().join(root);
+        let scan = Command::new(telltale)
+            .args(["scan", "--once", "--dry-run", "--no-local-config", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(scan.status.success(), "{}", native_output(&scan));
+        let summary: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+        let processing = &summary["source_processing"];
+        assert_eq!(processing["parsed_record_count"], records, "{summary}");
+        assert_eq!(summary["detection_count"], 0, "{summary}");
+        let (code, output) = check(&root);
+        assert_eq!(code, Some(1), "{output}");
+        assert!(output.contains("no chain.download_then_execute detection"));
+    }
+    // Nothing is left behind.
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+
+    let smoke = "scripts/smoke-detection tests/fixtures/session_stores ";
+    let script = fs::read_to_string("scripts/build-linux-release").unwrap();
+    assert!(script.contains(&format!("{smoke}/smoke/telltale\n")));
+    let release = workflow_yaml(".github/workflows/release.yml");
+    let steps = workflow_steps(&release, "build");
+    let attest = workflow_step_index(steps, "uses", "actions/attest");
+    for (binary, condition) in [
+        ("telltale\"", "runner.os == 'macOS'"),
+        ("telltale.exe\"", "matrix.archive == 'zip'"),
+    ] {
+        let run = format!("{smoke}\"$RUNNER_TEMP/telltale-bundle/{binary}");
+        let step = workflow_step_index(steps, "run", &run);
+        assert!(step < attest);
+        assert_eq!(steps[step]["if"], condition);
+        assert_not_ignored(&steps[step]);
+    }
+    let ci = workflow_yaml(".github/workflows/ci.yml");
+    let steps = workflow_steps(&ci, "windows-release");
+    assert_default_success_gate(&steps[workflow_step_index(steps, "run", smoke)]);
 }
 
 #[cfg(unix)]

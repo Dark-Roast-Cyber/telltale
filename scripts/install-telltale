@@ -287,10 +287,12 @@ unit_file_is_owned_regular() {
     fi
 }
 
+# Without --no-copy, a move to another file system is a copy, which is not atomic.
 require_no_replace_move() {
-    command -v mv >/dev/null 2>&1 || die "GNU/Linux mv is required for no-replace installation"
-    mv --no-clobber --no-target-directory --no-copy --help >/dev/null 2>&1 \
-        || die "GNU/Linux mv with --no-clobber, --no-copy, and --no-target-directory is required"
+    mv --no-clobber --no-target-directory --no-copy --help >/dev/null 2>&1 && return 0
+    error "this installer needs mv with --no-copy, from GNU coreutils 9.2 or newer, to never replace a file it did not check"
+    error "nothing was downloaded or changed; telltale itself does not need it"
+    die "install the release archive by hand: https://github.com/${REPO}/blob/main/docs/install.md#install-a-linux-archive-by-hand"
 }
 
 no_replace_move() {
@@ -354,6 +356,7 @@ acquire_installer_lock() {
     lock_fd_is_safe || die "installer lock changed or became unsafe during acquisition"
 }
 
+require_no_replace_move
 home_real=""
 [[ ! -L "$HOME" && -d "$HOME" ]] || die "current user's HOME must be an owned regular directory"
 home_real="$(realpath -e -- "$HOME")" || die "could not resolve current user's HOME"
@@ -1874,7 +1877,6 @@ fi
 # passed before this side effect is allowed.
 lock_path="$home_real/.telltale-installer.lock"
 acquire_installer_lock
-require_no_replace_move
 
 INSTALL_DIR="$(resolve_under_home "$INSTALL_DIR")"
 state_root="$(resolve_under_home "${XDG_STATE_HOME:-$HOME/.local/state}")"

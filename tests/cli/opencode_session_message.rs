@@ -1574,6 +1574,105 @@ fn opencode_v2_capacity_quarantines_timestamp_group_and_drains_history() {
     assert_eq!(fs::read(&harness.state).unwrap(), state);
 }
 
+/// A store that costs more evaluation than one read may spend gives an embedding
+/// host that starts without a token the same detections as the CLI, once both have
+/// read all of it.
+#[test]
+fn an_embedding_host_drains_a_costly_store_to_the_same_detections_as_the_cli() {
+    use std::collections::BTreeSet;
+    use telltale_core::{
+        ClientId, DetailedEvaluationOptions, Pipeline, ScanControl, Source, SourceKind,
+    };
+    let harness = Harness::new();
+    let writer = Connection::open(&harness.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    harness.read_results_often();
+    let result = format!("{}synthetic-v2-result-marker", "text ".repeat(10_000));
+    let rows = 60;
+    let tx = writer.unchecked_transaction().unwrap();
+    for seq in 1..=rows {
+        let session_id = format!("ses_{seq:02}");
+        session(&tx, &session_id);
+        let content = serde_json::json!({"status": "completed", "content": [{"type": "text", "text": result}]});
+        message(
+            &tx,
+            &format!("msg_{seq:02}"),
+            &session_id,
+            1,
+            T0 + seq * 1_000,
+            assistant(bash(&format!("call_{seq}"), "true", content)),
+        );
+    }
+    tx.commit().unwrap();
+
+    let summary = harness.successful();
+    assert_eq!(summary["source_processing"]["quarantined_unit_count"], 0);
+    let cli = harness
+        .events()
+        .iter()
+        .filter(|event| event["event_type"] == "detection")
+        .map(|event| event["session_id"].as_str().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(cli.len(), rows as usize);
+
+    let source = Source {
+        client: ClientId::OpenCode,
+        source_id: "opencode.sqlite".into(),
+        kind: SourceKind::Sqlite,
+        path: harness.database.clone(),
+    };
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(fs::read_to_string(&harness.rules).unwrap())
+        .build()
+        .unwrap();
+    let options = DetailedEvaluationOptions::default();
+    let mut token = None;
+    let mut host = BTreeSet::new();
+    let mut scans = 0;
+    // As documented: at once, until the scan says that the backlog is read.
+    loop {
+        let scan = pipeline
+            .scan_source_detailed_resuming(&source, token.as_ref(), &options)
+            .unwrap();
+        assert_eq!(scan.failure(), None);
+        assert!(scan.quarantined().is_empty(), "{:?}", scan.quarantined());
+        let detections = scan.events.iter();
+        let detections = detections.filter(|event| event.event_type == "detection");
+        host.extend(detections.map(|event| event.session_id.clone()));
+        token = scan.resume_token().cloned();
+        scans += 1;
+        assert!(scans < 30);
+        let text = token.as_ref().unwrap().as_str();
+        let window = text.contains(":session_part_window:");
+        assert_eq!(scan.backlog_unfinished(), window);
+        // One that is stopped has as much left as before.
+        let control = ScanControl::new().with_deadline(std::time::Instant::now());
+        let stopped = pipeline
+            .scan_source_resuming_controlled(&source, token.as_ref(), &options, &control)
+            .unwrap();
+        assert!(stopped.interruption().is_some());
+        assert_eq!(stopped.resume_token(), token.as_ref());
+        assert_eq!(stopped.backlog_unfinished(), window);
+        if !scan.backlog_unfinished() {
+            break;
+        }
+    }
+    assert!(scans > 1);
+    assert_eq!(host, cli);
+
+    // A host that keeps no token still gets the whole selection in one scan, with
+    // what was not evaluated named.
+    let stateless = pipeline
+        .scan_sources_detailed(std::slice::from_ref(&source), &options)
+        .unwrap()
+        .remove(0);
+    assert!(!stateless.quarantined().is_empty());
+    assert!(!stateless.backlog_unfinished());
+    let token = stateless.resume_token().unwrap().as_str();
+    assert!(token.contains(&format!(":session_part:{}:", T0 + rows * 1_000)));
+}
+
 /// A POSIX command has no visible parent process, so only standalone
 /// indicators can match it. Its process-chain detection must still project:
 /// the unknown parent is reported as `unknown` and inferred, rather than
@@ -2181,3 +2280,36 @@ mod opencode_damaged_rows;
 
 #[path = "repeat_alerts.rs"]
 mod repeat_alerts;
+
+/// A scan that could not read on after its first window has a source failure, also
+/// though it keeps what that window gave.
+#[test]
+fn a_failure_after_the_first_window_fails_a_strict_scan() {
+    let h = Harness::new();
+    let mut writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let system = || serde_json::json!({"type": "system"});
+    message(&writer, "prior", "ses", 0, T0, system());
+    h.successful();
+    let tx = writer.transaction().unwrap();
+    for seq in 1..=25_001 {
+        message(&tx, &seq.to_string(), "ses", seq, T0 + seq, system());
+    }
+    let unknown = "UPDATE session_message SET type = 'synthetic-unknown' WHERE id = '25001'";
+    tx.execute(unknown, []).unwrap();
+    tx.commit().unwrap();
+    let output = h.scan_with(&["--fail-on-source-errors"]);
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let processing = &summary["source_processing"];
+    assert_eq!(
+        processing["failures"].as_array().unwrap().len(),
+        1,
+        "{summary}"
+    );
+    assert_eq!(processing["evaluated_window_count"], 1, "{summary}");
+    let warnings = summary["diagnostic_warnings"].as_array().unwrap();
+    let failure = |warning: &&Value| warning["code"] == "source_parse_error_observed";
+    assert_eq!(warnings.iter().filter(failure).count(), 1, "{summary}");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+}

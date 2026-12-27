@@ -3,7 +3,8 @@
 //! One request per connection: 4-byte big-endian length, then a JSON object;
 //! the reply uses the same framing.
 //!   request  {"v":2,"fingerprint":"<hex>","harness":"<registry name>",
-//!             "deadline_ms":<unix ms>,"payload":"<hook stdin>"}
+//!             "deadline_ms":<unix ms>,"request_id":"<new for each request>",
+//!             "payload":"<hook stdin>"}
 //!   (`harness` selects the adapter through `crate::hooks::harness::Harness`; an
 //!   unknown name is a bad_request, so the client evaluates in-process.)
 //!   response {"v":2,"status":"ok","output":<stdout JSON or null>}
@@ -82,6 +83,10 @@ pub(super) struct Request {
     pub fingerprint: String,
     pub harness: String,
     pub deadline_ms: u64,
+    /// Kept with the decision, so that a client that got no answer finds its own.
+    /// Empty from a build that sends none.
+    #[serde(default)]
+    pub request_id: String,
     pub payload: String,
 }
 
@@ -214,13 +219,16 @@ pub(super) fn exchange(
     if !stream.peer_is_this_user(deadline) {
         return ClientOutcome::NotDelivered("evaluator_peer_untrusted");
     }
+    let request_id = crate::hooks::telemetry::new_record_id();
     let request = Request {
         v: PROTOCOL_VERSION,
         fingerprint: fingerprint.to_owned(),
         harness: harness.name().to_owned(),
         deadline_ms: now_ms() + (wait - DEADLINE_MARGIN).as_millis() as u64,
+        request_id: request_id.clone(),
         payload: String::from_utf8_lossy(payload).into_owned(),
     };
+    let unanswered = |code| ClientOutcome::DeliveredNoAnswer { code, request_id };
     let Ok(bytes) = serde_json::to_vec(&request) else {
         return ClientOutcome::NotDelivered("evaluator_request_encoding");
     };
@@ -230,7 +238,7 @@ pub(super) fn exchange(
     }
     let reply = match read_frame_by(stream, deadline) {
         Ok(reply) => reply,
-        Err(_) => return ClientOutcome::DeliveredNoAnswer("evaluator_no_answer"),
+        Err(_) => return unanswered("evaluator_no_answer"),
     };
     match serde_json::from_slice::<Response>(&reply) {
         Ok(response) if response.v == PROTOCOL_VERSION && response.status == "ok" => {
@@ -242,9 +250,9 @@ pub(super) fn exchange(
             "expired" => ClientOutcome::NotDelivered("evaluator_expired"),
             "busy" => ClientOutcome::NotDelivered("evaluator_busy"),
             "bad_request" => ClientOutcome::NotDelivered("evaluator_bad_request"),
-            _ => ClientOutcome::DeliveredNoAnswer("evaluator_protocol_error"),
+            _ => unanswered("evaluator_protocol_error"),
         },
-        Err(_) => ClientOutcome::DeliveredNoAnswer("evaluator_protocol_error"),
+        Err(_) => unanswered("evaluator_protocol_error"),
     }
 }
 

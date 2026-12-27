@@ -493,7 +493,7 @@ telltale:
   lists the steps; it may not be empty.
 - `within_calls` (0 to 10) is how many tool calls apart the steps may be: 0
   means one call, 1 the next call. A call and its result count once; messages
-  add no distance. Without `within_calls` the steps may match anywhere in the
+  add no distance. A call ID used again after its call returned is a new call. Without `within_calls` the steps may match anywhere in the
   session.
 - `order` is `ordered` (the default: steps in the order listed) or `any`. It
   needs `within_calls`.

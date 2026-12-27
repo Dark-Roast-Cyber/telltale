@@ -163,6 +163,7 @@ fn extract_incremental_messages(
 ) -> Result<(Vec<OpenCodeSessionMessageRecord>, bool, Option<i64>), SourceReadError> {
     let selection = IncrementalSelection {
         late: None,
+        late_from: None,
         min_time_updated,
         parts_only_below: None,
         limit,

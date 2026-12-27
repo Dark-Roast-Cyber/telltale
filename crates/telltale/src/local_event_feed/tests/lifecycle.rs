@@ -264,3 +264,29 @@ fn readonly_feed_operations_preserve_fixture_artifacts_across_lifecycle() {
     assert_eq!(event_ids(&rotated_batch), vec![second_id.to_owned()]);
     assert_eq!(snapshot(directory.path()), before_rotation_poll);
 }
+
+/// What a journal began with is not known while it is empty. It is remembered once
+/// there is something, so one written anew in place is seen to be another.
+#[test]
+fn lifecycle_a_journal_that_was_empty_at_first_and_is_rewritten_is_read_again() {
+    let ids = [1, 2, 3].map(|id| format!("telltale-0000000{id}-0000-4000-8000-000000000000"));
+    let recent = StartupMode::Recent {
+        max_events: 8,
+        max_bytes: 1 << 16,
+    };
+    for startup in [StartupMode::Beginning, StartupMode::End, recent] {
+        for first in [&b""[..], b"{"] {
+            let directory = tempdir().expect("tempdir");
+            let path = directory.path().join("events.jsonl");
+            fs::write(&path, first).expect("journal");
+            let mut feed = LocalEventFeed::from_path(&path, startup).expect("config");
+            assert!(feed.poll().expect("poll").records.is_empty());
+            append(&path, &line(&ids[0])[first.len()..]);
+            assert_eq!(event_ids(&feed.poll().expect("poll")), ids[..1]);
+            fs::write(&path, [line(&ids[1]), line(&ids[2])].concat()).expect("rewrite");
+            let batch = feed.poll().expect("poll");
+            assert_eq!(event_ids(&batch), ids[1..], "{startup:?}");
+            assert!(has_notice(&batch, FeedNoticeCode::ReplacedGeneration));
+        }
+    }
+}

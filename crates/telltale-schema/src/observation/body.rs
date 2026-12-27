@@ -193,6 +193,7 @@ pub struct MessageObservation {
     role: Option<super::MessageRole>,
     content: Option<JsonValue>,
     content_parts: Vec<ContentPart>,
+    harness_output: bool,
 }
 
 impl MessageObservation {
@@ -201,7 +202,23 @@ impl MessageObservation {
             role: Some(role),
             content: None,
             content_parts: Vec::new(),
+            harness_output: false,
         }
+    }
+
+    /// Marks a user message in which the harness stored what a command or tool
+    /// printed. Only its source knows the forms. Detection reads the text as before;
+    /// what shows a session takes it for a tool result.
+    #[doc(hidden)]
+    pub fn holding_harness_output(mut self, holds: bool) -> Self {
+        self.harness_output = holds;
+        self
+    }
+
+    /// See [`Self::holding_harness_output`].
+    #[doc(hidden)]
+    pub fn is_harness_output(&self) -> bool {
+        self.harness_output
     }
 
     pub fn with_content(mut self, content: JsonValue) -> Self {

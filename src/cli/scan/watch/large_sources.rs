@@ -27,7 +27,7 @@ const WAIT_FACTOR: u32 = 4;
 /// How often the wait of a source that is not read completely doubles.
 const MAX_DOUBLINGS: u32 = 5;
 /// Its shortest wait. A read can fail at once.
-const MIN_RETRY_WAIT: Duration = Duration::from_secs(60);
+pub(super) const MIN_RETRY_WAIT: Duration = Duration::from_secs(60);
 
 /// What a scan does with a large source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,16 +116,20 @@ fn hash_before(path: &Path, end: u64) -> std::io::Result<[u8; 32]> {
     Ok(Sha256::digest(bytes).into())
 }
 
-/// The large sources this watch has read, by canonical path.
+/// What tells large sources apart. Several can share a file, of which each reads
+/// its own.
+type Key = (PathBuf, ClientId, String);
+
+/// The large sources this watch has read.
 pub(crate) struct LargeSources {
-    read: BTreeMap<PathBuf, LastRead>,
+    read: BTreeMap<Key, LastRead>,
     /// Those it has not read yet, and when a scan first saw each.
-    unread: BTreeMap<PathBuf, Instant>,
+    unread: BTreeMap<Key, Instant>,
     /// Whether the last one read was one of these.
     read_new: bool,
     /// When those are due that are to be read. They are scanned without another
     /// notification.
-    waiting: BTreeMap<PathBuf, Instant>,
+    waiting: BTreeMap<Key, Instant>,
     /// Until when none is read again.
     rests: Option<Instant>,
     /// What they were evaluated with.
@@ -138,8 +142,13 @@ pub(crate) struct LargeSources {
     reported: bool,
 }
 
+/// How long to wait before a source is read again that failed this many times in a
+/// row, at least once, of which the first wait is `first`.
+pub(super) fn retry_wait(first: Duration, failures: u32) -> Duration {
+    first.saturating_mul(1 << (failures - 1).min(MAX_DOUBLINGS))
+}
+
 struct LastRead {
-    client: ClientId,
     stamp: Option<Stamp>,
     /// How many times in a row another read could give more, unchanged.
     failures: u32,
@@ -205,8 +214,8 @@ impl LargeSources {
         most: LargeSourceBytes,
     ) {
         self.most = most.bytes() as u64;
-        self.read.retain(|path, _| path.exists());
-        self.unread.retain(|path, _| path.exists());
+        self.read.retain(|(path, ..), _| path.exists());
+        self.unread.retain(|(path, ..), _| path.exists());
         let same = self.basis.as_ref().is_some_and(|(known, suppressed)| {
             Arc::ptr_eq(known, rules) && *suppressed == allowlist
         });
@@ -225,46 +234,48 @@ impl LargeSources {
     }
 
     pub(in crate::cli::scan) fn admit(&mut self, source: &Source, now: Instant) -> Admission {
-        self.judge(canonical(&source.path), now)
+        self.judge(key(source), now)
     }
 
-    fn judge(&mut self, path: PathBuf, now: Instant) -> Admission {
+    fn judge(&mut self, key: Key, now: Instant) -> Admission {
         // One that is no longer large takes no time.
-        if std::fs::metadata(&path).map_or(0, |file| file.len()) <= self.border {
-            self.read.remove(&path);
-            self.unread.remove(&path);
-            self.waiting.remove(&path);
+        if std::fs::metadata(&key.0).map_or(0, |file| file.len()) <= self.border {
+            self.read.remove(&key);
+            self.unread.remove(&key);
+            self.waiting.remove(&key);
             return Admission::Read;
         }
-        if !self.read.contains_key(&path) {
-            self.unread.entry(path.clone()).or_insert(now);
+        if !self.read.contains_key(&key) {
+            self.unread.entry(key.clone()).or_insert(now);
         }
-        match self.due(&path) {
+        match self.due(&key) {
             Some(due) if due > now => {
-                self.wait(path, due);
+                self.wait(key, due);
                 Admission::Waits
             }
             due => {
-                self.waiting.remove(&path);
+                self.waiting.remove(&key);
                 due.map_or(Admission::Unchanged, |_| Admission::Read)
             }
         }
     }
 
-    /// When the source at `path` is due, `None` for one with nothing new to read.
+    /// When a source is due, `None` for one with nothing new to read.
     /// One that was never read may be another one by a new name, so it waits as
     /// well.
-    fn due(&self, path: &Path) -> Option<Instant> {
-        let Some(last) = self.read.get(path) else {
-            return self.unread.get(path).copied().max(self.rests);
+    fn due(&self, key: &Key) -> Option<Instant> {
+        let Some(last) = self.read.get(key) else {
+            return self.unread.get(key).copied().max(self.rests);
         };
         let rested = self.rests.unwrap_or(last.ended);
-        if last.stamp != Some(Stamp::at(path, last.client, self.most)) {
+        if last.stamp != Some(Stamp::at(&key.0, key.1, self.most)) {
             return Some(rested);
         }
-        let doublings = last.failures.checked_sub(1)?.min(MAX_DOUBLINGS);
+        if last.failures == 0 {
+            return None;
+        }
         let wait = last.took.saturating_mul(WAIT_FACTOR).max(MIN_RETRY_WAIT);
-        Some(rested.max(last.ended + wait.saturating_mul(1 << doublings)))
+        Some(rested.max(last.ended + retry_wait(wait, last.failures)))
     }
 
     /// Keeps one of `sources` in this scan, and gives the rest, which wait. Those
@@ -272,17 +283,17 @@ impl LargeSources {
     /// being read, and of each the one that was read or came longest ago is next.
     pub(in crate::cli::scan) fn keep_next(&mut self, sources: &mut Vec<Source>) -> Vec<Source> {
         sources.sort_by_cached_key(|source| {
-            let path = canonical(&source.path);
-            let last = self.read.get(&path).map(|last| last.ended);
+            let key = key(source);
+            let last = self.read.get(&key).map(|last| last.ended);
             let bytes = std::fs::metadata(&source.path).map_or(0, |file| file.len());
-            let since = last.or(self.unread.get(&path).copied());
+            let since = last.or(self.unread.get(&key).copied());
             (last.is_none() == self.read_new, since, bytes)
         });
         let rest = sources.split_off(sources.len().min(1));
         for source in &rest {
-            let path = canonical(&source.path);
-            if let Some(due) = self.due(&path) {
-                self.wait(path, due);
+            let key = key(source);
+            if let Some(due) = self.due(&key) {
+                self.wait(key, due);
             }
         }
         rest
@@ -290,9 +301,7 @@ impl LargeSources {
 
     /// What the last read of the source came to, if it was read.
     pub(in crate::cli::scan) fn last_result(&self, source: &Source) -> Option<ReadResult> {
-        self.read
-            .get(&canonical(&source.path))
-            .map(|last| last.result)
+        self.read.get(&key(source)).map(|last| last.result)
     }
 
     /// The stamp of a source about to be read, or `None` if a change right after
@@ -321,33 +330,32 @@ impl LargeSources {
         ended: Instant,
         result: ReadResult,
     ) {
-        let path = canonical(&source.path);
-        let before = self.read.get(&path);
+        let key = key(source);
+        let before = self.read.get(&key);
         let earlier = before.filter(|last| last.stamp == stamp);
         let failures = 1 + earlier.map_or(0, |last| last.failures);
         let took = ended.saturating_duration_since(began);
         let last = LastRead {
-            client: source.client,
             stamp,
             failures: if result.again { failures } else { 0 },
             ended,
             took,
             result,
         };
-        self.unread.remove(&path);
-        self.read_new = self.read.insert(path.clone(), last).is_none();
+        self.unread.remove(&key);
+        self.read_new = self.read.insert(key.clone(), last).is_none();
         let rested = ended + took.saturating_mul(WAIT_FACTOR);
         self.rests = Some(self.rests.map_or(rested, |rests| rests.max(rested)));
         if result.again
-            && let Some(due) = self.due(&path)
+            && let Some(due) = self.due(&key)
         {
-            self.wait(path, due);
+            self.wait(key, due);
         }
     }
 
     /// Tries a source again later that another process did not let read.
     pub(in crate::cli::scan) fn put_off(&mut self, source: &Source, now: Instant) {
-        self.wait(canonical(&source.path), now + MIN_RETRY_WAIT);
+        self.wait(key(source), now + MIN_RETRY_WAIT);
     }
 
     /// Takes the paths out of `changed` that are not due, so that they alone make
@@ -355,13 +363,20 @@ impl LargeSources {
     pub(super) fn hold(&mut self, changed: &mut BTreeSet<PathBuf>, now: Instant) {
         changed.retain(|path| {
             let path = canonical(path);
-            let known = self.read.contains_key(&path) || self.unread.contains_key(&path);
-            !known || self.judge(path, now) == Admission::Read
+            let known = self.read.keys().chain(self.unread.keys());
+            let known = known
+                .filter(|key| key.0 == path)
+                .cloned()
+                .collect::<Vec<_>>();
+            known.is_empty()
+                || known
+                    .into_iter()
+                    .any(|key| self.judge(key, now) == Admission::Read)
         });
     }
 
-    fn wait(&mut self, path: PathBuf, due: Instant) {
-        self.waiting.insert(path, due);
+    fn wait(&mut self, key: Key, due: Instant) {
+        self.waiting.insert(key, due);
         if !self.reported {
             self.reported = true;
             eprintln!(
@@ -372,7 +387,7 @@ impl LargeSources {
 
     /// Queues the sources that waited long enough.
     pub(super) fn take_due(&mut self, pending: &mut PendingWatchChanges, now: Instant) {
-        self.waiting.retain(|path, due| {
+        self.waiting.retain(|(path, ..), due| {
             let waits = *due > now;
             // One that is gone would be looked for everywhere.
             if !waits && path.exists() {
@@ -385,6 +400,11 @@ impl LargeSources {
     pub(in crate::cli::scan) fn next_due(&self) -> Option<Instant> {
         self.waiting.values().min().copied()
     }
+}
+
+fn key(source: &Source) -> Key {
+    let path = canonical(&source.path);
+    (path, source.client, source.source_id.clone())
 }
 
 fn canonical(path: &Path) -> PathBuf {

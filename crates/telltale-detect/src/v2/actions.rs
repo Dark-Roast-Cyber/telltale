@@ -2,6 +2,7 @@
 use self::downloads::Downloads;
 use self::links::{Commands, Execution, Linked, Links, Place};
 use super::Severity;
+use super::modifier_link::Told;
 use super::retention::Weight;
 use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
@@ -217,6 +218,12 @@ pub struct DetailedEvaluationOptions {
     /// A chain with `within_calls` ends by that distance and leaves its first step
     /// for every call within it: one that did run may have been harmless. For hosts
     /// that evaluate calls before they run, where a stopped call is tried again.
+    ///
+    /// The same holds for process chains: a command that matched one before, or
+    /// completed a correlation, is reported again unless the same command finished
+    /// without an error before it, also as an event of the session. A result is of the
+    /// last call before it with its call ID, and finishes none where two wait for one.
+    /// It counts only for what comes after it.
     /// Off, a call counts as run.
     pub chains_need_results: bool,
 }
@@ -730,7 +737,9 @@ impl ActionFinding {
     /// call completed already, where
     /// [`DetailedEvaluationOptions::chains_need_results`] left it for this one. A host
     /// that adds up the scores of a session's calls takes them off, so that trying
-    /// one thing again and again does not add up to many. 0 without the option.
+    /// one thing again and again does not add up to many. For a process chain these
+    /// are all points of a repeat that a scan without the option leaves out. 0 without
+    /// the option.
     pub fn repeated_chain_points(&self) -> u64 {
         self.repeated_chain_points
     }
@@ -801,6 +810,7 @@ mod file_reads;
 mod handed_over;
 mod links;
 mod run_forms;
+mod search;
 mod selection;
 pub mod stream;
 
@@ -1661,10 +1671,7 @@ fn read_view(
                 if !launched.is_empty() {
                     let read = out.commands[from..].iter().cloned();
                     let mut read = read.collect::<BTreeSet<_>>();
-                    for &(inner_start, inner_end) in every_span
-                        .iter()
-                        .filter(|&&span| start <= span.0 && span.1 <= end && span != (start, end))
-                    {
+                    for (inner_start, inner_end) in search::inside(&every_span, (start, end)) {
                         budget.charge(2 * (inner_end - inner_start))?;
                         read.insert(tokenize(&command[inner_start..inner_end]));
                     }
@@ -3013,23 +3020,17 @@ fn runs_of_downloads<C: Commands>(
     }
     Ok(runs)
 }
-/// The IDs of the calls with a result that reports no error.
-fn succeeded_calls<'a>(
-    observations: &[&'a CanonicalObservationV2],
+/// Where the call each observation of a session is of finished without an error; see
+/// [`super::modifier_link::finished`].
+pub(super) fn finished_calls(
+    observations: &[&CanonicalObservationV2],
     budget: &mut RetentionBudget,
-) -> Result<BTreeSet<&'a str>, ProcessingError> {
-    let mut calls = BTreeSet::new();
-    for observation in observations {
-        if observation.stage() == ObservationStage::ToolResultReturned
-            && let ObservationBody::Tool(tool) = observation.body()
-            && tool.is_error() == Some(false)
-            && let Some(id) = observation.correlation().call_id()
-        {
-            budget.charge(id.value().len())?;
-            calls.insert(id.value());
-        }
+) -> Result<Vec<Option<usize>>, ProcessingError> {
+    let told = observations.iter().map(|observation| Told::of(observation));
+    for told in told.clone().flatten() {
+        budget.charge(told.id.len())?;
     }
-    Ok(calls)
+    Ok(super::modifier_link::finished(told))
 }
 fn linked_score(
     modifier: &RuleV1CompatibilityModifier,
@@ -3365,17 +3366,17 @@ pub(crate) struct RetainedActions {
 
 /// What the chains of a session need to know of all its calls, whichever are read.
 #[derive(Default)]
-pub(crate) struct Calls<'o> {
+pub(crate) struct Calls {
     /// The tool-call position of each observation, for the declared links.
     positions: Vec<usize>,
-    /// The calls with a result that reports no error, where chains need one.
-    succeeded: Option<BTreeSet<&'o str>>,
+    /// Where the call of each observation finished, where chains need that.
+    finished: Option<Vec<Option<usize>>>,
 }
 
 /// The observations of a session to read again, and what is known of every one
 /// ([`ActionEvaluator::calls`]), which none of them pays for.
 #[derive(Clone, Copy)]
-pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls<'s>);
+pub(crate) struct Selected<'s>(pub(crate) &'s BTreeSet<usize>, pub(crate) &'s Calls);
 
 /// Evaluates the actions of one source's sessions.
 pub(crate) struct ActionEvaluator<'a> {
@@ -3512,15 +3513,15 @@ impl<'a> ActionEvaluator<'a> {
     }
 
     /// What the chains need to know of all calls.
-    pub(crate) fn calls<'o>(
+    pub(crate) fn calls(
         &self,
-        observations: &[&'o CanonicalObservationV2],
+        observations: &[&CanonicalObservationV2],
         budget: &mut RetentionBudget,
-    ) -> Result<Calls<'o>, ProcessingError> {
+    ) -> Result<Calls, ProcessingError> {
         Ok(Calls {
             positions: super::modifier_link::call_positions(observations, budget)?,
-            succeeded: match self.options.chains_need_results {
-                true => Some(succeeded_calls(observations, budget)?),
+            finished: match self.options.chains_need_results {
+                true => Some(finished_calls(observations, budget)?),
                 false => None,
             },
         })
@@ -3614,11 +3615,9 @@ impl<'a> ActionEvaluator<'a> {
                 }
             };
             let matched = self.matched(observation, view, budget, tokens)?;
-            // Whether a chain this call completes uses its first step up.
-            let uses_up = calls.succeeded.as_ref().is_none_or(|calls| {
-                let call = observation.correlation().call_id();
-                call.is_some_and(|id| calls.contains(id.value()))
-            });
+            // From where on a chain this call completes has used its first step up.
+            let finished = calls.finished.as_ref();
+            let used_from = finished.map_or(Some(index), |calls| calls[index]);
             if let Some(time) = observation.occurred_at() {
                 budget.charge(time.as_str().len())?;
             }
@@ -3629,7 +3628,7 @@ impl<'a> ActionEvaluator<'a> {
                     .occurred_at()
                     .and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok()),
                 scoped: observation.session_id().is_some(),
-                uses_up,
+                used_from,
             };
             let Linked {
                 completed,
@@ -4132,12 +4131,12 @@ impl<'a> ActionEvaluator<'a> {
 /// None is left out; also returns how many a source over its bounds shows
 /// without the context the caller asked for.
 pub(crate) fn process_findings(
-    results: &[super::DetectorResult],
+    chains: super::process_chain::ReportedChains<'_>,
     observations: &[&CanonicalObservationV2],
     options: &DetailedEvaluationOptions,
     budget: &mut RetentionBudget,
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
-    if results.is_empty() {
+    if chains.results.is_empty() {
         return Ok((Vec::new(), 0));
     }
     let places = observations
@@ -4150,12 +4149,12 @@ pub(crate) fn process_findings(
         texts: &mut NeighborTexts::default(),
     };
     let place = |id: &str| places.get(id).copied();
-    report_processes(results, &place, &mut session, options, budget)
+    report_processes(chains, &place, &mut session, options, budget)
 }
 
 /// [`process_findings`] of a session in which `place` finds observations.
 fn report_processes(
-    results: &[super::DetectorResult],
+    chains: super::process_chain::ReportedChains<'_>,
     place: &dyn Fn(&str) -> Option<usize>,
     session: &mut impl ReportedSession,
     options: &DetailedEvaluationOptions,
@@ -4163,7 +4162,7 @@ fn report_processes(
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
     let mut output = Vec::new();
     let mut shortened = 0;
-    for result in results {
+    for (result, repeated) in chains.results.iter().zip(chains.repeated) {
         let Some(finding) = result.finding().map_err(|_| ProcessingError::Evaluation)? else {
             continue;
         };
@@ -4229,7 +4228,7 @@ fn report_processes(
             rule_ids: vec![rule_id],
             categories: vec![safe_identifier("category", result.category(), budget)?],
             promotion_score: score,
-            repeated_chain_points: 0,
+            repeated_chain_points: if *repeated { score } else { 0 },
             contributions,
             evidence: Vec::new(),
             context,
@@ -5102,6 +5101,8 @@ fn context_text<E>(
     let (kind, text, tool) = match o.body() {
         ObservationBody::Message(message) => {
             let kind = match message.role() {
+                // What a command printed is a tool result, which is never shown.
+                Some(MessageRole::User) if message.is_harness_output() => return Ok(None),
                 Some(MessageRole::User) if options.user_text => "user_message",
                 Some(MessageRole::Assistant) if options.assistant_text => "assistant_message",
                 _ => return Ok(None),

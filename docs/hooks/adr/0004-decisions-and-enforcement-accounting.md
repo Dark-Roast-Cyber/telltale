@@ -107,7 +107,12 @@ real binaries with stub hooks.
    call's id; Codex and OpenCode v1 IDs are model-supplied and only unique
    in composite form, which the adapter builds statelessly. The runtime
    settles repeated keys first in, first out (pending before provisionally
-   settled). The ledger keeps call, agent and turn IDs and tool names
+   settled), but a result goes to a call that was not denied before one that was.
+   Both only among the calls of the agent that the report is from and, when it
+   carries one, of its turn. A report without an agent ID is the main agent's.
+   Where the harness itself makes the call ID (Claude Code's `toolu_…`), a report
+   that fits no call of its turn is of the only pending call of its agent with that
+   ID: a prompt sent while a call runs starts the next turn before its result. The ledger keeps call, agent and turn IDs and tool names
    unchanged up to 256 UTF-8 bytes unless they contain a control character
    or have the reserved form: one ASCII space followed by `tth-esc-` and
    32 lowercase hexadecimal digits. Otherwise it stores the first 16 bytes
@@ -250,8 +255,9 @@ session thresholds become rolling windows
    window reaches (at most 3600 totals and 1023 slots). The windows count
    each call's promotion score; the lifetime score counts the same points but
    saturates, so no window exceeds it. On read, too many totals or slots,
-   seconds not strictly increasing or ahead of the stored clock, or a slot
-   ID longer than 36 bytes reset the ledger (`state_corrupt_reset`). These
+   seconds not strictly increasing or ahead of the stored clock, a clock past
+   the year 9998, or a slot ID longer than 36 bytes reset the ledger
+   (`state_corrupt_reset`). These
    checks do not authenticate points, times or record IDs. The clock is
    the wall clock, held at the latest second recorded, and every request and
    result moves it, one that counts nowhere too.

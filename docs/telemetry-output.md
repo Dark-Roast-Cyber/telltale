@@ -71,11 +71,17 @@ watcher, busy-loop, sidecar lock, persistent cursor, database, or outbox access
 is involved.
 
 ```rust,no_run
-use telltale_core::{LocalEventFeed, LocalEventFeedConfig, PathProfile, StartupMode};
+use telltale_core::{
+    LocalEventFeed, LocalEventFeedConfig, PathDefaults, PathProfile, StartupMode,
+};
 
+// The host names the directories; the library reads no environment.
+let mut defaults = PathDefaults::default();
+defaults.home = Some("/home/user".into());
 let config = LocalEventFeedConfig::for_profile(
     PathProfile::User,
     None,
+    &defaults,
     StartupMode::Beginning,
 );
 let mut feed = LocalEventFeed::new(config)?;
@@ -88,7 +94,14 @@ assert!(batch.bytes_read <= 1024 * 1024);
 `Beginning` reads discoverable generations oldest-to-newest. `End` skips
 historical complete lines while retaining the active partial frame, and
 `Recent` is bounded by both event count and bytes; it never searches unbounded
-history for a requested count. Only LF-complete records are parsed through the
+history for a requested count. Both apply to a journal that the first poll finds.
+One that appears after a poll that found none is read from its start. If the first poll
+finds a journal but cannot read it, the start stays pending and the next poll tries
+again. What is written until one succeeds counts as history: `End` skips it, and `Recent`
+gives it only within its bounds. Each poll until then is not `caught_up` and has a notice
+that says why, such as `journal_unavailable`, with `startup_boundary_unavailable` if the
+journal was lost between finding and reading it. A host that must not miss those events
+starts a new feed with `Beginning`. Only LF-complete records are parsed through the
 existing `Event3Record` consumer. Malformed, oversized, partial, replaced,
 truncated, unsafe, and uncertain generations appear as bounded static-code
 notices with no paths, OS text, raw JSON, or evidence. Deduplication retains
@@ -100,13 +113,26 @@ namespace; external rotation is surfaced as bounded uncertainty. The private
 durable outbox remains a separate delivery mechanism and is not a query API.
 
 For each result, `FeedBatch.bytes_read` is the actual journal payload bytes
-physically read/processed during that poll. It is not a cursor substitute; a
+physically read during that poll, which is at most `max_bytes_per_poll`. The feed reads
+blocks of up to 64 KiB. When `max_events_per_poll` ends a poll within a block, the next
+poll reads the rest of it again and counts it again, so the sum over all polls can exceed
+the size of the journal. Not counted are the first 64 bytes of each file, which the feed
+compares at each poll to recognize it. `bytes_read` is not a cursor substitute; a
 drain-only poll that emits pending records may report zero. `caught_up` means
 the currently discoverable eligible bytes and records were drained consistently
 with the startup floor and a stable observation. It is false when a budget,
 bound, partial frame, unresolved condition, or generation gap remains. It does
 not mean no future events, complete sessions, current event time, or that
-excluded Recent history does not exist.
+excluded Recent history does not exist. An archived generation that ends within a
+line keeps it false for as long as that file is kept; everything else is still read.
+
+A `Recent` feed whose file is cut in place goes by the size it finds at its next poll. If
+that is below the point the feed began at, it goes on from what is left: it gives what is
+added after that, and everything if the file was written anew. If the file is that long
+again, what stands before that point is skipped, as at startup, also if it was written
+anew. The batch then has the notice `replaced_generation` if the first 64 bytes differ,
+and `truncated_generation` if the file is shorter than what was read. To read all of it,
+start a new feed with `Beginning`.
 
 ## Producer / Detector Provenance Manifest
 
@@ -437,7 +463,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   error reason when available; acquisition failures have a null processing code,
   while later-stage failures without acquisition details have null acquisition
   and bound fields. Event 3.0 scanner error codes are unchanged. Existing parse counters retain their meaning:
-  `parse_error_source_count` includes any source-processing rejection.
+  `parse_error_source_count` includes any source-processing rejection. An OpenCode
+  store that failed after its first window is not among them, because what was read
+  until then is kept: it is only in `failures`, and `source_parse_error_observed`
+  reports it too.
   With [`scan.max_source_bytes`](install.md#source-admission) set,
   `admission` reports `{max_source_bytes, deferred_source_count,
   deferred_reason, deferred_bytes, largest_deferred_bytes}`: sources skipped
@@ -751,7 +780,10 @@ Common event types include:
   [liveness heartbeat](#liveness-heartbeat). Its `scanner_error_count` counts
   the scan's `scanner_error` candidates before deduplication, except
   `canonical_values_bounded` (replaced over-bound tool values). For sources a
-  watch scan left out as unchanged, it adds what their last read counted.
+  watch scan left out as unchanged, it adds what their last read counted. A scan
+  that reads session files over 128 MiB can write another one after each. Its counts
+  are of the scan so far. Its evidence `scan_first_event` is the ID of the first event
+  that scan wrote, if there was one: alerts from there on still stand.
 - `scanner_error`: source-acquisition or scan errors that should be visible to operators.
 - `operational_alert`: operator-facing threshold and delivery alerts, including
   `alert_type=sink_delivery_failure` when a configured remote sink (Splunk HEC,
@@ -816,6 +848,10 @@ redaction, so another redaction alone repeats nothing. A match of `execution.she
 which matches every command, counts when it shows the text of a command that no other
 match shows. When it only says that a shell ran, as for `make test`, it is not news.
 
+The same goes when nothing is gone but a session file was rewritten: a call that took
+the place of an identical one, at another time, is reported once. The first scan with
+this release learns the times of what an earlier one reported, and repeats nothing.
+
 Such a detection is still decided by its content, so lost evidence, or another score,
 can repeat it, when what it rests on is not known in full:
 
@@ -827,8 +863,9 @@ can repeat it, when what it rests on is not known in full:
   detection then stays unknown for all sinks, so that this one still gets what it
   missed. With durable delivery the outbox repeats a failed delivery to every
   remote sink, also one given on the command line, so nothing is lost until it
-  gives a delivery up, after the last attempt or because the sink rejected it. The
-  next scan then takes no earlier detection as known, of any session, nor any that
+  gives a delivery up, after the last attempt or because the sink rejected it. With
+  the default settings the last attempt comes [seconds after the
+  first](#how-long-durable-delivery-tries). The next scan then takes no earlier detection as known, of any session, nor any that
   was held back since. It does the same when the outbox was deleted or replaced, or
   cannot be read. If something had been held back, `watch` then reads every session
   once, even if none changes. One over 128 MiB that it has read it reads again only
@@ -1064,7 +1101,12 @@ budget is exhausted, the failure class is `http_status` with the first such
 item's status. Any other item failure (for example 400, 413, or 422) makes
 the request `sink_application_rejected` after retryable items are retried.
 Both diagnostics keep the failed-item count and status codes and exclude
-response content. Durable single-event sends instead require exactly one
+response content.
+A scan sends its events to a best-effort sink in batches. One that the receiver
+rejects for what it holds (HTTP or item status 400, 413 or 422, or an HEC payload
+rejection) is lost for that sink, but the later ones are still sent, and the first
+such error is reported. Any other failure, such as no connection, exhausted retries
+or refused credentials, ends the delivery and is the one reported. Durable single-event sends instead require exactly one
 `index` item with the matching `_id`, a consistent `errors` flag, and status/result
 `200`/`updated` or `201`/`created` before acknowledgment. Item statuses 408, 429,
 and 5xx use the persisted retry budget; 401/403 block for operator action;
@@ -1081,6 +1123,41 @@ an integrity failure, not a new event.
 These local durability statements cover flushed file contents and the
 platform-specific parent-directory behavior above; they are not a claim of
 crash-proof delivery across every filesystem or operating-system failure.
+
+### How long durable delivery tries
+
+**With the default `retry` settings, durable delivery gives an event up within
+seconds of a receiver outage.** The default is 3 attempts, with 500 ms and then 1 s
+between them, or whenever the next scan or the once-per-second delivery of `watch`
+comes. A request that gets no answer adds up to `timeout_ms` to each attempt. No
+connection, a timeout, status 408, 429 or 5xx and a transient HEC code each use up an
+attempt. Refused credentials do not: such an event is `blocked` and waits for you.
+
+An event that is given up counts in `dead_count` and is not sent again.
+`telltale delivery retry-blocked` does not release it: that is only for `blocked`
+events. It stays in the local JSONL, from which you can send it yourself, for example
+with [`telltale export`](#optional-export-and-sink-paths).
+
+If a receiver can be away for longer, set `retry` for each durable sink:
+
+```yaml
+    retry:
+      max_attempts: 17
+      base_delay_ms: 5000
+```
+
+The wait doubles after each attempt, from `base_delay_ms` up to 24 hours. This
+setting covers an outage of about 69 hours, such as a weekend; 16 attempts cover
+about 45 hours, and each further one adds up to a day. Consider before you use it:
+
+- after the receiver is back, an event that waited for long is sent only at its next
+  attempt, which can be up to a day later;
+- waiting events count towards `max_pending_events` and `max_pending_bytes`. A scan
+  whose events no longer fit is refused, so leave room for what comes in during an
+  outage;
+- attempts are made only while `watch` or a scan runs;
+- **use such values with durable delivery only.** A best-effort sink waits between its
+  attempts within the scan, so the scan would stand still for as long.
 
 ### Durable storage boundaries
 
@@ -1287,7 +1364,8 @@ telltale delivery retry-blocked \
   --sink corp-splunk
 ```
 
-The command updates only blocked rows for the exact sink identity, preserves
+The command updates only blocked rows for the exact sink identity, not events that
+were [given up](#how-long-durable-delivery-tries). It preserves
 attempt and error history, and schedules them immediately. It prints only
 `released_blocked=<count>`; a valid sink with no blocked rows reports zero.
 

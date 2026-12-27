@@ -168,33 +168,41 @@ impl RecordReader for PiReader {
     }
 }
 
-/// The entries of one session of a store, in order. `owner` is the session ID
-/// the store reports outside the entries (a database column): it joins the
-/// `session` headers' IDs, and any disagreement is conflicting ownership.
-/// Entry `source_sequence` values start at `first_sequence`.
+/// Whose the entries of one session of a store are. `owner` is the session ID the
+/// store reports outside the entries (a database column): it joins the `session`
+/// headers' IDs, and any disagreement is conflicting ownership. `values` are all
+/// entries of the session that can be read.
 #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
-pub(crate) fn pi_native_records(
-    values: Vec<Value>,
-    owner: Option<&str>,
-    first_sequence: u64,
-) -> Vec<PiNativeRecord> {
-    let owner = owner.map(|owner| Value::String(owner.to_owned()));
+pub(crate) fn pi_ownership<'a>(
+    owner: &str,
+    values: impl IntoIterator<Item = &'a Value>,
+) -> Result<SessionClaim, AcquisitionError> {
+    let owner = Value::String(owner.to_owned());
     let headers = values
-        .iter()
+        .into_iter()
         .filter(|value| value.get("type").and_then(Value::as_str) == Some("session"))
         .filter_map(|header| header.get("id"));
     let mut claim = SessionClaim::default();
-    let ownership = owner
-        .iter()
+    std::iter::once(&owner)
         .chain(headers)
         .try_for_each(|id| claim.observe(id))
-        .map(|()| claim);
+        .map(|()| claim)
+}
+
+/// Adjacent entries of a session of a store, in order, whose `source_sequence`
+/// values start at `first_sequence`.
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+pub(crate) fn pi_native_records(
+    values: Vec<Value>,
+    ownership: &Result<SessionClaim, AcquisitionError>,
+    first_sequence: u64,
+) -> Vec<PiNativeRecord> {
     values
         .into_iter()
         .zip(first_sequence..)
         .map(|(mut value, sequence)| {
             let restored = restore_types(&mut value);
-            pi_native_record(&value, &ownership, sequence, restored)
+            pi_native_record(&value, ownership, sequence, restored)
         })
         .collect()
 }

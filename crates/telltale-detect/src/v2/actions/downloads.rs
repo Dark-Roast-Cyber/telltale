@@ -111,7 +111,8 @@ struct Download<F> {
 /// A download whose file a later command stage runs.
 pub(super) struct ExecutedDownload {
     place: usize,
-    plain: bool,
+    /// By its plain name, which uses the download up.
+    pub(super) plain: bool,
     pub(super) observation: usize,
     /// The stage that runs the file.
     pub(super) stage: usize,
@@ -239,21 +240,34 @@ impl<F: Name> Downloads<F> {
         Ok(self.ran.insert(place) || plain.is_some())
     }
 
-    /// Takes a download [`Self::executed`] just returned, so a plain run links once.
-    /// Another run leaves it, so that it takes no link from a later plain one.
-    pub(super) fn take(&mut self, executed: &ExecutedDownload) {
+    /// Takes a download [`Self::executed`] returned, so a plain run links once.
+    /// Another run leaves it, so that it takes no link from a later plain one. Says
+    /// whether it was still there.
+    pub(super) fn take(&mut self, executed: &ExecutedDownload) -> bool {
+        self.set(executed, false)
+    }
+
+    /// Puts back what [`Self::take`] took.
+    pub(super) fn put_back(&mut self, executed: &ExecutedDownload) {
+        self.set(executed, true);
+    }
+
+    /// Whether this changed anything.
+    fn set(&mut self, executed: &ExecutedDownload, there: bool) -> bool {
         if !executed.plain {
-            return;
+            return false;
         }
         let Download { plain, keys, .. } = &self.saved[executed.place];
-        if let Some(places) = plain.as_ref().and_then(|name| self.plain.get_mut(name)) {
-            places.remove(&executed.place);
-        }
+        let plain = plain.as_ref().and_then(|name| self.plain.get_mut(name));
+        let set = |places: &mut BTreeSet<usize>| match there {
+            true => places.insert(executed.place),
+            false => places.remove(&executed.place),
+        };
+        let changed = plain.is_some_and(set);
         for key in keys {
-            if let Some(places) = self.keys.get_mut(key) {
-                places.remove(&executed.place);
-            }
+            self.keys.get_mut(key).map(set);
         }
+        changed
     }
 }
 

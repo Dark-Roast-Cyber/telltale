@@ -349,6 +349,8 @@ pub const ADAPTER: Adapter = Adapter {
     event_keys: &[EVENT_KEY],
     can_ask: CAN_ASK,
     can_grant: CAN_GRANT,
+    // The API makes these. Another model behind the harness can send its own.
+    is_unique_call_id: |id| id.starts_with("toolu_"),
     parse: parse_payload,
     render: render_payload,
     looks_like_pre_tool_use,

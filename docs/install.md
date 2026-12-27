@@ -20,6 +20,8 @@ from 0.6.x.
 
 - Rust toolchain with `cargo` when building from source
 - Python 3 for strict release metadata validation by the Linux repository installer
+- GNU coreutils 9.2 or newer for the Linux repository installer; without it,
+  [install the archive by hand](#install-a-linux-archive-by-hand)
 - Local access to the agent session stores you want to scan
 - Optional: a SIEM or log shipper for the generated JSONL event stream
 
@@ -162,6 +164,12 @@ you opt in:
 ./scripts/install-telltale --with-timer
 ```
 
+The installer needs `mv --no-copy`, which GNU coreutils has since 9.2, so that it
+never replaces a file it did not check. It looks for that before any download and
+otherwise ends without a change. AlmaLinux 8 and 9, Debian 11 and 12, Ubuntu 20.04
+and 22.04, and Amazon Linux 2023 have an older one. `mv --version` prints it. Telltale itself does not need it: use
+the [manual way](#install-a-linux-archive-by-hand) there.
+
 The hosted one-line installer is not part of this repository's release cutover;
 use the checked-in script above for a reviewed install. It uses one locked,
 journaled transaction, verifies `SHA256SUMS`, stages the canonical binary, and
@@ -228,6 +236,34 @@ configuration details.
 The release archive does not include the Linux installer script itself. Active
 release assets and units use only the canonical identity; historical migration
 files are not runtime aliases.
+
+### Install a Linux archive by hand
+
+Where the installer does not run, this gives the same binary, checked against the
+published `SHA256SUMS`. Take the version from the
+[releases page](https://github.com/Dark-Roast-Cyber/telltale/releases), and
+`aarch64` for a 64-bit ARM system:
+
+```sh
+(
+  set -e
+  version='v<version>'
+  archive="telltale-$version-x86_64-unknown-linux-gnu.tar.gz"
+  cd "$(mktemp -d)"
+  for file in "$archive" SHA256SUMS; do
+    curl -fsSLO "https://github.com/Dark-Roast-Cyber/telltale/releases/download/$version/$file"
+  done
+  grep -F "  $archive" SHA256SUMS | sha256sum -c -
+  tar xzf "$archive" telltale
+  mkdir -p ~/.local/bin
+  install -m 0755 telltale ~/.local/bin/telltale
+  ~/.local/bin/telltale --version
+)
+```
+
+This has no rollback, and it replaces an earlier `telltale` there. For a schedule,
+follow the [managed service examples](#managed-service-setup-advanced). To update,
+stop a running `telltale watch` or timer first, and repeat these steps.
 
 ### macOS
 
@@ -1098,7 +1134,10 @@ Keep scanner state, JSONL, and the durable outbox outside watched session-store
 roots, including watched project roots. Other directories under `--root` are
 valid. [Watch startup](../src/cli/scan/watch.rs) checks this before monitoring.
 
-Watch starts idle: by default it scans a source only after that source changes.
+Watch starts idle: by default it scans a source only after that source changes. With
+new scanner state, in which no scan has recorded any session yet, the first change has
+every existing session scanned, and their findings reported, also without
+`--initial-scan`.
 With the opt-in [liveness heartbeat](telemetry-output.md#liveness-heartbeat), a
 due heartbeat triggers a full scan, even without changes, or widens a pending
 change-triggered scan to a full scan. Add `--initial-scan` to run one full scan
@@ -1145,6 +1184,13 @@ file that cannot be read does not delay what is written to it. A scan that left 
 damaged records or reached an [evaluation limit](embedding.md#large-files) is not
 repeated until the file or the rules change, as in a smaller file.
 
+A smaller session file or store that could not be read, for example because another
+program kept an OpenCode store locked for longer than the 5 seconds a scan waits, is
+also tried again without a change: after a minute, then after twice as long each time
+in a row, up to 32 minutes. Scans for other changes in between do not put this off.
+Its error is reported once while it stays as it is. One whose content cannot be read
+is not tried again until it changes.
+
 Every other scan of watch follows the same wait. One that looks for new sessions,
 or that reads every session, leaves out a large file that is not due. It counts it
 in `source_processing.waiting_large_source_count` if it changed or was not read
@@ -1170,7 +1216,9 @@ and no others, however many old ones there are. Every session is read, one over
 the rules or the allowlist did:
 
 - by `--initial-scan` and by a due heartbeat;
-- by the first scan for a change when there is no scanner state yet;
+- with the first change while the scanner state records no session yet, as on a new
+  installation or after the state was deleted. Run `telltale scan --once` before, if
+  you want those findings at a time you choose;
 - when it is not known what changed: notifications were lost, or a watched root
   was gone for a while. Watch says so on stderr;
 - after a scan that found other rules or another allowlist than before. An edit
@@ -1296,7 +1344,9 @@ number. Any positive count counts as scanner errors, including counts above the
 64-bit range.
 
 These fields describe the scan that wrote the latest health event
-(`last_scan_time`). Scans write health for a newly emitted scanner error, an
+(`last_scan_time`). One that reads session files over 128 MiB can write several, each
+after the events of the last; all alerts and detections of the scan count.
+Scans write health for a newly emitted scanner error, an
 alert, or a source inventory change. Every full `--backfill` scan writes health
 regardless of those triggers. An ordinary full scan also writes an opt-in
 heartbeat when the configured

@@ -30,6 +30,8 @@ mod harness_identity;
 mod host_rule_integrity;
 #[path = "hooks/journal_id_safety.rs"]
 mod journal_id_safety;
+#[path = "hooks/journal_line_identity.rs"]
+mod journal_line_identity;
 #[path = "hooks/ledger.rs"]
 mod ledger;
 #[path = "hooks/native_parity.rs"]

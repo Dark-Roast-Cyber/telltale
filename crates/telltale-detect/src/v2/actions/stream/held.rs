@@ -273,19 +273,20 @@ impl<'a> Store<'a> {
         }
     }
 
-    /// How many observations were not evaluated, the first native records they are
-    /// of, the first of each session after them, and how many more there are. Of a
-    /// stopped source only those of its `finished` sessions: a session it did not
-    /// finish reports nothing.
-    pub(super) fn unevaluated(
+    /// How many observations were not evaluated, those passed over and these, the
+    /// first native records they are of, the first of each session after them, and how
+    /// many more there are. Of a stopped source only those of its `finished` sessions:
+    /// a session it did not finish reports nothing.
+    pub(super) fn places_of(
         &self,
+        unevaluated: &[u32],
         most: usize,
         finished: Option<&HashSet<u32>>,
     ) -> (usize, Vec<UnevaluatedPlace>, usize) {
         let (mut places, mut observations, mut records) = (Vec::new(), 0, 0);
         let mut last = None;
         let mut told = HashSet::new();
-        for at in &self.unevaluated {
+        for at in unevaluated {
             let fact = self.facts.get(*at as usize);
             if finished.is_some_and(|finished| !finished.contains(&fact.session)) {
                 continue;
@@ -293,7 +294,8 @@ impl<'a> Store<'a> {
             observations += 1;
             let session = self.sessions.get(fact.session as usize);
             let session = session.and_then(|session| session.id.as_ref());
-            if last.replace((session, fact.sequence())) == Some((session, fact.sequence())) {
+            let place = Some((session, fact.source_sequence()));
+            if std::mem::replace(&mut last, place) == place {
                 continue;
             }
             records += 1;
@@ -301,7 +303,7 @@ impl<'a> Store<'a> {
             if first || places.len() < most {
                 places.push(UnevaluatedPlace {
                     session_id: session.map(|id| id.value().to_owned()),
-                    source_sequence: fact.sequence(),
+                    source_sequence: fact.source_sequence(),
                 });
             }
         }
@@ -383,7 +385,7 @@ impl<'a> Store<'a> {
                     .filter(|(last, _)| *last == name)
                     .map(|(_, stage)| stage);
                 last = Some((name, stage));
-                if after.is_some_and(|after| !saves.iter().any(|s| (after..stage).contains(s))) {
+                if after.is_some_and(|after| !search::any_between(saves, after, stage)) {
                     continue;
                 }
                 // A download that came before links with a little more room.

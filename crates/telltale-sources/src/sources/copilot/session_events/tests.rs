@@ -691,3 +691,47 @@ fn a_failed_calls_error_message_is_its_result_text() {
     let batch = result(over);
     assert_eq!(batch.bounded.len(), 1);
 }
+
+/// Every observation of an event holds its id. One longer than any is left out, and the
+/// event and its calls are read as with another. Up to that length it is the event's own.
+#[test]
+fn a_very_long_event_id_is_not_copied_into_every_observation() {
+    let read_with = |id: &str| {
+        let calls = (0..50).map(|at| {
+            json!({"toolCallId":format!("c{at}"),"name":"bash",
+                "arguments":{"command":format!("ls {at}")}})
+        });
+        let calls = calls.collect::<Vec<_>>();
+        let message = json!({"content":"a","toolRequests":calls});
+        read(&[header(), event(id, "assistant.message", message)]).unwrap()
+    };
+    let with = |batch: &crate::acquisition::AcquisitionBatch, id: &str| {
+        let ids = batch.observations.iter();
+        ids.filter(|o| o.source().native_id() == Some(id)).count()
+    };
+    let bodies = |batch: &crate::acquisition::AcquisitionBatch| {
+        let rows = batch.observations.iter();
+        let rows = rows.map(|o| format!("{:?} {:?}", o.session_id(), o.body()));
+        rows.collect::<Vec<_>>()
+    };
+    let longest = "x".repeat(4_096);
+    let ordinary = read_with(&longest);
+    assert!(ordinary.quarantined.is_empty());
+    assert_eq!(with(&ordinary, &longest), 51);
+
+    let long = "x".repeat(4_097);
+    let batch = read_with(&long);
+    assert_eq!(with(&batch, &long), 0);
+    assert_eq!(bodies(&batch), bodies(&ordinary));
+    let ids = batch.observations.iter().map(|o| o.observation_id());
+    assert_eq!(ids.collect::<BTreeSet<_>>().len(), 51);
+    let codes = batch.quarantined.iter().map(|unit| unit.code);
+    assert_eq!(codes.collect::<Vec<_>>(), ["invalid_copilot_event"]);
+    // Another read gives the same identities.
+    let ids = |batch: &crate::acquisition::AcquisitionBatch| {
+        let ids = batch.observations.iter();
+        ids.map(|o| o.observation_id().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&read_with(&long)), ids(&batch));
+}

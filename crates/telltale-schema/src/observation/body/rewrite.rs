@@ -314,6 +314,7 @@ fn rewrite_message<R: ContentRewriter>(
         role,
         content,
         content_parts,
+        harness_output,
     } = message;
     let family = TokenFamily::Message;
     let content = content
@@ -332,6 +333,7 @@ fn rewrite_message<R: ContentRewriter>(
         role: *role,
         content,
         content_parts: parts,
+        harness_output: *harness_output,
     })
 }
 

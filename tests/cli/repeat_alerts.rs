@@ -157,6 +157,12 @@ fn a_rewritten_session_file_repeats_nothing_and_hides_no_new_call() {
     // says the same as the one that had it, at another time.
     assert_eq!(write(&[9], true), 1);
     assert_eq!(write(&[9], true), 0);
+    // So does one whose record had the first before, with nothing gone.
+    assert_eq!(write(&[8], true), 1);
+    assert_eq!(write(&[8], true), 0);
+    for known in [1, 8, 9] {
+        assert_eq!(write(&[known], true), 0);
+    }
     // Without a time it could be either, so it is reported.
     assert_eq!(write(&[1, 2, 3], false), 1);
     assert_eq!(write(&[9], false), 1);

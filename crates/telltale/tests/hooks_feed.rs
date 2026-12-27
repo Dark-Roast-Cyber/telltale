@@ -422,3 +422,34 @@ fn skips_oversized_lines_with_bounded_work_per_poll() {
     assert_eq!(batch.rejections[0].byte_offset, 0);
     assert_eq!(batch.records[0].record_id, id(1));
 }
+
+/// What a journal holds when it appears is new to a feed that found none before,
+/// so it is no history, whatever the startup position.
+#[test]
+fn a_journal_that_appears_after_a_poll_without_one_is_read_from_its_start() {
+    for startup in [
+        StartupMode::End,
+        StartupMode::Recent {
+            max_events: 1,
+            max_bytes: 4096,
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.jsonl");
+        let mut feed = HooksRecordFeed::new(HooksRecordFeedConfig::new(&path, startup)).unwrap();
+        let missing = feed.poll();
+        assert_eq!(missing.notices[0].code, FeedNoticeCode::JournalUnavailable);
+        assert!(!missing.caught_up);
+        assert!(feed.cursor().is_none());
+
+        row(&path, 1);
+        rotate(&path, 1);
+        row(&path, 2);
+        let batch = feed.poll();
+        assert!(batch.notices.is_empty() && batch.caught_up);
+        let read = batch.records.iter().map(|record| &record.record_id);
+        assert_eq!(read.collect::<Vec<_>>(), [&id(1), &id(2)], "{startup:?}");
+        row(&path, 3);
+        assert_eq!(ids(&mut feed), [id(3)]);
+    }
+}
