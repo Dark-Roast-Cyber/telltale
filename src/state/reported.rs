@@ -4,8 +4,15 @@
 //! A detection of a session that is read in windows, or whose file is rewritten,
 //! can come back with less than it showed before. Its content is then new, but
 //! nothing in it is. This check comes after the one by content
-//! ([`ScanState::should_emit_detection`]) and can only silence a detection, never
-//! report one: without an entry that covers the detection, the content decides.
+//! ([`ScanState::should_emit_detection`]) and mostly silences: without an entry that
+//! covers the detection, the content decides.
+//!
+//! It reports a detection of known content in one case. A call that took the place of
+//! another in a rewritten file says the same at another time. So the matches last seen
+//! with each content are kept as well, as one hash. Where they are the same, or were
+//! not kept yet as by an earlier release, there is no news, whatever the entry of the
+//! session holds. Matches of rules that alone report nothing again do not count, and
+//! nor does a detection that rests on something else.
 //!
 //! What it silences shows nothing that no earlier event showed. So an entry takes
 //! only what an event showed when it was sent: not a match or link the event left
@@ -32,6 +39,8 @@ use crate::event::Event;
 const PREFIX: &str = "telltale:reported_v1:";
 /// Followed by the fingerprint of content that was held back.
 const HELD_BACK: &str = "telltale:held_back_v1:";
+/// Followed by the hash of a content and of the matches it was last seen with.
+const LAST_MATCHES: &str = "telltale:last_matches_v1:";
 /// Followed by the name of the outbox and of the deliveries it gave up.
 const GIVEN_UP: &str = "telltale:given_up_v1:";
 const KEY: usize = 32;
@@ -71,6 +80,14 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
         hasher.update(part.as_bytes());
     }
     hex::encode(&hasher.finalize()[..HASH / 2])
+}
+
+/// The matches a detection shows, but those of rules that alone report nothing
+/// again. With the same content they can only differ in their time.
+fn counted(matches: &DetectionMatches, routine_rules: &BTreeSet<String>) -> Vec<String> {
+    let shown = matches.shown_by.iter();
+    let shown = shown.filter(|(rule, _)| super::rule_reemits(Some(rule), routine_rules));
+    shown.flat_map(|(_, ids)| ids).map(hex::encode).collect()
 }
 
 impl Said {
@@ -181,6 +198,43 @@ impl ScanState {
             && said.severity <= entry.severity
             && said.score <= entry.score
             && said.hashes.iter().all(|hash| known.contains(hash.as_str()))
+    }
+
+    /// Keeps which matches this content shows. Whether it was last seen with others.
+    pub(super) fn shows_other_matches(
+        &mut self,
+        content: &str,
+        matches: &DetectionMatches,
+        routine_rules: &BTreeSet<String>,
+    ) -> bool {
+        let shown = counted(matches, routine_rules);
+        if !matches.shows_all || shown.is_empty() {
+            return false;
+        }
+        let prefix = format!("{LAST_MATCHES}{}:", hash([content]));
+        let now = format!("{prefix}{}", hash(shown.iter().map(String::as_str)));
+        let seen = &mut self.seen_detection_fingerprints;
+        let before = super::key_from(seen, &prefix);
+        if before.as_ref() == Some(&now) {
+            return false;
+        }
+        before.as_ref().inspect(|before| _ = seen.remove(*before));
+        seen.insert(now);
+        before.is_some()
+    }
+
+    /// Whether one of the matches was not reported for the session.
+    pub(super) fn shows_unreported(
+        &self,
+        said: &Said,
+        matches: &DetectionMatches,
+        routine_rules: &BTreeSet<String>,
+    ) -> bool {
+        let entry = self.reported_of(&said.key);
+        let entry = entry.and_then(|entry| Entry::parse(entry));
+        let known = entry.iter().flat_map(Entry::hashes).collect::<HashSet<_>>();
+        let mut shown = counted(matches, routine_rules).into_iter();
+        shown.any(|hash| !known.contains(hash.as_str()))
     }
 
     /// Every entry, for [`Self::forget_reported_since`].

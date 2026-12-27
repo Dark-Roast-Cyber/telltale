@@ -1,0 +1,32 @@
+#!/bin/sh
+# Check that a telltale binary detects something: scan synthetic sessions and
+# require one known detection. A scan that found or evaluated nothing succeeds too.
+#
+#   scripts/smoke-detection <session store root> <telltale command...>
+#
+# Needs only a POSIX shell with env, grep, mktemp, rm and sed, so that it runs in
+# every build image and in Git's shell on Windows.
+set -eu
+
+[ "$#" -ge 2 ] || { echo 'usage: smoke-detection <session store root> <telltale command...>' >&2; exit 2; }
+root=$1
+shift
+session=download-execute-chain
+rule=chain.download_then_execute
+
+# Settings of the caller could send the events elsewhere.
+for name in $(env | sed -n 's/^\(TELLTALE_[A-Z0-9_]*\)=.*/\1/p'); do unset "$name"; done
+
+dir=$(mktemp -d "${TMPDIR:-/tmp}/telltale-smoke.XXXXXX")
+trap 'rm -rf "$dir"' 0
+trap 'exit 1' HUP INT TERM
+
+"$@" scan --once --no-local-config --allow-fixtures --summary counts --root "$root" \
+    --state-path "$dir/state.json" --log-path "$dir/events.jsonl" >/dev/null
+grep -F '"event_type":"detection"' "$dir/events.jsonl" |
+    grep -F "\"session_id\":\"$session\"" |
+    grep -F "\"$rule\"" >/dev/null || {
+    echo "smoke-detection: no $rule detection in the synthetic session $session" >&2
+    exit 1
+}
+echo "smoke-detection: found $rule in the synthetic session $session"

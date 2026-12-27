@@ -114,7 +114,8 @@ impl Stamp {
         if store {
             stamp.wal = FileStamp::of(&sqlite_sidecar_path(path, "-wal"))?;
             stamp.published = sqlite_commit_sample(path);
-            if stamp.published.is_none() && sqlite_sidecar_path(path, "-shm").exists() {
+            let shm = sqlite_sidecar_path(path, "-shm");
+            if stamp.published.is_none() && shm.symlink_metadata().is_ok() {
                 return Err(InDoubt);
             }
         }

@@ -60,6 +60,7 @@ fn detection(session: &str, found: &[(&str, &str)]) -> Detection {
         .iter()
         .map(|(observation, text)| short(&format!("{observation}\0{text}")))
         .collect();
+    matches.shown_by.insert(RULE.into(), matches.shown.clone());
     matches.shows_all = true;
     let digest = telltale_schema::event::evidence_hash(&format!("{found:?}"));
     matches.rule_digests.insert(RULE.into(), digest);
@@ -485,4 +486,50 @@ fn a_session_past_its_bound_keeps_its_last_matches() {
     assert_eq!(hashes.len(), SESSION_HASHES * 32);
     // Older ones are not known to have been reported.
     assert!(many("s", 0..10).is_news(&mut state));
+}
+
+/// A call that took the place of another in a rewritten file has its text and its
+/// position, but another time.
+#[test]
+fn another_match_with_known_content_is_news_once() {
+    let routine = BTreeSet::from(["synthetic.low".to_owned()]);
+    let run = |time: &str, low: &str, all: bool| {
+        let mut run = detection("s", &[("1", "one")]);
+        let (id, low) = (short(time), short(low));
+        run.matches.shown = vec![id, low];
+        run.matches.shown_by = [(RULE, id), ("synthetic.low", low)]
+            .map(|(rule, id)| (rule.to_owned(), vec![id]))
+            .into();
+        run.matches.shows_all = all;
+        run
+    };
+    let news = |state: &mut ScanState, run: &Detection| {
+        let matches = Some(&run.matches);
+        let news = state.should_emit_detection("source".into(), &run.event, &routine, matches);
+        *state = reloaded(state);
+        news
+    };
+    let mut state = ScanState::default();
+    assert!(news(&mut state, &run("1", "low", true)));
+    let sent = reloaded(&state);
+    assert!(!news(&mut state, &run("1", "low", true)));
+    assert!(news(&mut state, &run("2", "low", true)));
+    for time in ["2", "1", "2"] {
+        assert!(!news(&mut state, &run(time, "low", true)), "{time}");
+    }
+    assert!(!news(&mut state, &run("1", "other", true)));
+    // A match of a low-severity rule is no news, and nor is what may be the same.
+    let mut state = reloaded(&sent);
+    assert!(!news(&mut state, &run("1", "other", true)));
+    assert!(!news(&mut state, &run("2", "low", false)));
+    assert!(news(&mut state, &run("2", "low", true)));
+    // The first scan after an upgrade tells nothing and learns what there is.
+    let mut old = sent;
+    old.forget_reported_since(BTreeSet::new());
+    let kept = |key: &String| !key.starts_with("telltale:last_matches");
+    old.seen_detection_fingerprints.retain(kept);
+    assert!(!news(&mut old, &run("1", "low", true)));
+    assert!(!news(&mut old, &run("1", "low", true)));
+    assert!(news(&mut old, &run("2", "low", true)));
+    assert!(!news(&mut old, &run("2", "low", true)));
 }

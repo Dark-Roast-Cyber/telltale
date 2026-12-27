@@ -5,7 +5,7 @@
 //! While another process holds the scanner state, changes are kept (`busy`).
 //! Watch starts idle unless `--initial-scan` asks for one uncounted full scan
 //! after every watch is registered; either way it reports readiness once on
-//! stderr.
+//! stderr. With a state that holds no source inventory, the first scan reads all.
 //!
 //! With the opt-in liveness heartbeat, a due heartbeat makes the next scan a
 //! full scan, idle or not. That scan emits health and, except in dry-run, saves
@@ -883,7 +883,7 @@ fn report_watch_ready(roots: usize, initial_scan: bool, heartbeat: bool) {
         );
     } else {
         eprintln!(
-            "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change (use --initial-scan to scan them at startup)"
+            "telltale watch: ready; watching {roots} session-store root(s); existing sessions are scanned only after they change, or all with the first change if no scan has recorded any yet (use --initial-scan to scan them at startup)"
         );
     }
 }
@@ -962,13 +962,14 @@ struct SqliteCommitRecheck {
 }
 
 /// A plain read of the leading `-shm` bytes; never opens the database. A
-/// missing or shorter file means there is nothing to compare.
+/// missing or shorter file means there is nothing to compare, and so does one that is
+/// no regular file, whose open could wait.
 fn sqlite_commit_sample(database: &Path) -> Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]> {
     use std::io::Read;
     let mut sample = [0; SQLITE_COMMIT_SAMPLE_LEN];
-    std::fs::File::open(sqlite_sidecar_path(database, "-shm"))
-        .and_then(|mut file| file.read_exact(&mut sample))
-        .ok()?;
+    let shm = sqlite_sidecar_path(database, "-shm");
+    let (mut file, _) = crate::file_lock::open_regular_input(&shm).ok()?;
+    file.read_exact(&mut sample).ok()?;
     Some(sample)
 }
 

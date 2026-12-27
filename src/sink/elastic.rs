@@ -111,6 +111,10 @@ impl ElasticBulkSink {
                 )
             });
             let response = match sent {
+                // Items that are not sent again can have failed for something else.
+                Err(error) if error.class.is_payload_rejection() && rejected.beyond_payloads => {
+                    return rejected.into_result(error.attempts);
+                }
                 Err(error) if error.class.is_payload_rejection() => return Ok(Some(error)),
                 sent => sent?,
             };

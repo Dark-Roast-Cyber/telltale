@@ -447,6 +447,47 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
     assert_eq!(summaries[1]["detection_flow"]["emitted_detection_count"], 1);
 }
 
+/// With a state that holds no inventory, the first change has every session read, and
+/// watch says so. After that a session that is there and unchanged waits.
+#[test]
+fn the_first_change_of_a_new_state_has_existing_sessions_scanned() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("stores");
+    let sessions = root.join("codex/sessions/2026/04");
+    fs::create_dir_all(&sessions).expect("codex sessions dir");
+    let write = |name: &str| {
+        let session = UC001_POSITIVE.replace("uc001", name);
+        fs::write(sessions.join(format!("{name}.jsonl")), session).expect("session");
+    };
+    for (existing, arriving, reported) in [("first", "second", 2), ("missed", "third", 1)] {
+        write(existing);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
+            .env_remove("CODEX_HOME")
+            .env_remove("OPENCODE_DB")
+            .args(["watch", "--allow-fixtures", "--no-local-config"])
+            .args(["--install-inventory-disabled", "--iterations", "1"])
+            .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+            .arg("--root")
+            .arg(&root)
+            .arg("--log-path")
+            .arg(temp.path().join("events.jsonl"))
+            .arg("--state-path")
+            .arg(temp.path().join("state.json"));
+        let watch = WatchProcess::spawn(command);
+        let ready = watch.ready.clone();
+        write(arriving);
+        let summaries = watch.wait_for_exit(Duration::from_secs(60));
+        let [summary] = &summaries[..] else {
+            panic!("{summaries:?}");
+        };
+        let flow = &summary["detection_flow"];
+        assert_eq!(flow["emitted_detection_count"], reported, "{summary}");
+        let said = "or all with the first change if no scan has recorded any yet";
+        assert!(ready.contains(said), "{ready}");
+    }
+}
+
 #[test]
 fn watch_without_initial_scan_says_existing_sessions_wait_for_changes() {
     let temp = tempdir().expect("tempdir");

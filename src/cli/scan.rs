@@ -1086,9 +1086,14 @@ fn run_scan_part(
         });
     // Dry-run, backfill, inventory change, a newly emitted scanner_error, an
     // outage that fires, a duration alert, this threshold alert when it fires,
-    // and a due heartbeat. A suppressed threshold repeat is not among those
+    // a due heartbeat, and errors that the health of an earlier part left out. A suppressed threshold repeat is not among those
     // triggers.
+    let told_errors = so_far.and_then(|so_far| so_far.report.health_errors);
+    // An earlier part could not count the known errors of what was still to be read.
+    let health_corrected =
+        later.is_empty() && told_errors.is_some_and(|told| told != scanner_error_total);
     let health_emitted = (config.execution.dry_run || config.backfill) && so_far.is_none()
+        || health_corrected
         || inventory_health_change
         || selected.scanner_error_emitted
         || outage_alert_emitted
@@ -1098,7 +1103,18 @@ fn run_scan_part(
     // is followed by the alert of every retired format still present, even
     // when its episode is latched. Decided after health, these never cause it.
     if health_emitted {
-        emitted_events.extend(source_processing.unsupported_formats.repeat_alerts());
+        let repeated = |processing: &SourceProcessingAccounting| {
+            processing.unsupported_formats.repeat_alerts()
+        };
+        emitted_events.extend(repeated(&source_processing));
+        // Only the first part looks for them. Where it wrote a health event they
+        // follow that one, and status counts from there.
+        let earlier = so_far.filter(|_| told_errors.is_none());
+        emitted_events.extend(
+            earlier
+                .into_iter()
+                .flat_map(|so_far| repeated(&so_far.report.source_processing)),
+        );
     }
     let emitted_count = emitted_events.len() as u64;
     // The health of a later part is that of the scan so far.
@@ -1355,6 +1371,7 @@ fn run_scan_part(
         held_back_is_new,
         holds_back: selected.holds_back,
         last_health_unix_ms,
+        health_errors: health_emitted.then_some(totals.scanner_error_count),
         first_event,
     })
 }

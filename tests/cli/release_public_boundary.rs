@@ -4361,6 +4361,77 @@ fn linux_archives_are_built_and_checked_by_the_same_scripts_in_ci_and_release() 
     }
 }
 
+/// A scan that finds no session, or nothing in one, succeeds. So the smoke check of an
+/// archive asks for a known detection, and every archive gets one.
+#[cfg(unix)]
+#[test]
+fn the_smoke_check_of_an_archive_requires_a_known_detection() {
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = temp.path().join("harmless/.codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir(temp.path().join("empty")).unwrap();
+    let session = [
+        serde_json::json!({"type": "session_meta", "session_id": "harmless",
+            "timestamp": "2026-04-03T05:30:00Z", "payload": {"source": "cli"}}),
+        serde_json::json!({"type": "event_msg", "timestamp": "2026-04-03T05:30:01Z",
+            "payload": {"type": "user_message", "message": "Hello."}}),
+    ];
+    let session = session.map(|record| format!("{record}\n")).concat();
+    fs::write(sessions.join("harmless.jsonl"), session).unwrap();
+    let telltale = env!("CARGO_BIN_EXE_telltale");
+    let check = |root: &Path| {
+        let output = Command::new("/bin/sh")
+            .arg("scripts/smoke-detection")
+            .args([root, Path::new(telltale)])
+            .env("TMPDIR", temp.path())
+            // A setting of the caller has no say in where the events go.
+            .env("TELLTALE_LOG_PATH", temp.path().join("other.jsonl"))
+            .output()
+            .unwrap();
+        (output.status.code(), native_output(&output))
+    };
+    let (code, output) = check(Path::new("tests/fixtures/session_stores"));
+    assert_eq!(code, Some(0), "{output}");
+    for (root, records) in [("empty", 0), ("harmless", 2)] {
+        let root = temp.path().join(root);
+        let scan = Command::new(telltale)
+            .args(["scan", "--once", "--dry-run", "--no-local-config", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(scan.status.success(), "{}", native_output(&scan));
+        let summary: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+        let processing = &summary["source_processing"];
+        assert_eq!(processing["parsed_record_count"], records, "{summary}");
+        assert_eq!(summary["detection_count"], 0, "{summary}");
+        let (code, output) = check(&root);
+        assert_eq!(code, Some(1), "{output}");
+        assert!(output.contains("no chain.download_then_execute detection"));
+    }
+    // Nothing is left behind.
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+
+    let smoke = "scripts/smoke-detection tests/fixtures/session_stores ";
+    let script = fs::read_to_string("scripts/build-linux-release").unwrap();
+    assert!(script.contains(&format!("{smoke}/smoke/telltale\n")));
+    let release = workflow_yaml(".github/workflows/release.yml");
+    let steps = workflow_steps(&release, "build");
+    let attest = workflow_step_index(steps, "uses", "actions/attest");
+    for (binary, condition) in [
+        ("telltale\"", "runner.os == 'macOS'"),
+        ("telltale.exe\"", "matrix.archive == 'zip'"),
+    ] {
+        let run = format!("{smoke}\"$RUNNER_TEMP/telltale-bundle/{binary}");
+        let step = workflow_step_index(steps, "run", &run);
+        assert!(step < attest);
+        assert_eq!(steps[step]["if"], condition);
+        assert_not_ignored(&steps[step]);
+    }
+    let ci = workflow_yaml(".github/workflows/ci.yml");
+    let steps = workflow_steps(&ci, "windows-release");
+    assert_default_success_gate(&steps[workflow_step_index(steps, "run", smoke)]);
+}
+
 #[cfg(unix)]
 #[test]
 fn linux_release_scripts_fail_closed() {

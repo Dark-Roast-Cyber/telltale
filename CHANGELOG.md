@@ -94,6 +94,21 @@
 - Added, embedding: `SourceScan::backlog_unfinished` tells a host that an OpenCode store
   has more to read, so that it scans again at once. The CLI warns of the same with
   `source_backlog_unfinished`.
+- Fixed, detection: a command that took the place of an identical one in a rewritten session
+  file is reported. It was taken for the first one, although it ran at another time.
+- Fixed, `telltale status`: a store in a retired format stays an attention reason when only a
+  session over 128 MiB made the scan write a health event.
+- Fixed, `telltale status`: a known error in a session over 128 MiB is counted when the scan
+  wrote its health event before it read that session. A corrected health event follows.
+- Fixed, scan summary: `source_processing.bounded_value_units` lists up to 1,000 units of the
+  whole scan. Each session over 128 MiB could add another 1,000.
+- Fixed, watch: a named pipe in place of the `-shm` file beside a SQLite session store no longer
+  keeps `telltale watch` from starting and from stopping. Such a file and a link are not read.
+- Fixed, Elastic delivery: an event refused for its credentials or its index ends the delivery also
+  when the receiver then refuses the retry of other events as too large.
+- Docs and `telltale watch`: the ready line, the help and the install guide say that with new
+  scanner state the first change has every existing session scanned, also without
+  `--initial-scan`. Watch did so before.
 - Added, embedding: `SourceScan::resume_position_ahead_of` tells a host the same of
   a resume token. A host that stores such a token gets no new findings from that
   store, so [keep the token before it](docs/embedding.md#resuming-opencode-scans).
