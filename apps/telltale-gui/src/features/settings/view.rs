@@ -11,7 +11,7 @@ use super::data::{Outputs, Queue, Setting, Settings, Sink, SinkQueue};
 use super::{Control, Page, Tab, catalog, control};
 use crate::app::{self, App};
 use crate::features::FEATURES;
-use crate::ui::{self, GAP};
+use crate::ui;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// Pages that always show in the sidebar.
@@ -28,7 +28,7 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 fn scroll(k: &Kit, key: &str, sections: Vec<El>) -> El {
-    ui::page(k, key, col().gap(GAP + 8.0).children(sections))
+    ui::page(k, key, col().gap(ui::SECTION).children(sections))
 }
 
 fn header(page: &Page, k: &Kit) -> El {
@@ -44,7 +44,7 @@ fn header(page: &Page, k: &Kit) -> El {
         .build(k);
     let mut bar = row()
         .min_h(28.0)
-        .gap(12.0)
+        .gap(ui::INSET)
         .center_y()
         .justify_between()
         .child(tabs);
@@ -63,7 +63,14 @@ fn header(page: &Page, k: &Kit) -> El {
         let search = search.build(k).key("settings-search");
         bar = bar.child(col().grow(1.0).min_w(0.0).max_w(260.0).child(search));
     }
-    col().w_full().px(GAP + 4.0).py(12.0).child(ui::column(bar))
+    // With the page's own edge below, as far from the first section as sections
+    // are from each other.
+    col()
+        .w_full()
+        .px(ui::EDGE)
+        .pt(ui::EDGE)
+        .pb(ui::SECTION - ui::EDGE)
+        .child(ui::column(bar))
 }
 
 fn telltale(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -141,7 +148,7 @@ fn section(
     let mut content = col()
         .key(format!("group-{title}"))
         .w_full()
-        .gap(4.0)
+        .gap(ui::TIGHT)
         .items_start()
         .child(ui::section(k, title, rows));
     if fold && !advanced.is_empty() {
@@ -183,7 +190,7 @@ fn setting_row(page: &Page, key: &str, setting: &Setting, k: &Kit, layer: &mut V
         }
         _ => help.to_owned(),
     };
-    let mut side = row().gap(8.0).center_y();
+    let mut side = row().gap(ui::NEAR).center_y();
     if setting.is_changed() {
         if setting.can_reset() {
             let target = key.to_owned();
@@ -196,7 +203,7 @@ fn setting_row(page: &Page, key: &str, setting: &Setting, k: &Kit, layer: &mut V
                 .label(format!("Reset {label}"));
             side = side.child(reset.group_opacity(0.0, 1.0));
         }
-        side = side.child(ui::dot(k.c.icon_accent).size(6.0, 6.0).help("Changed"));
+        side = side.child(ui::dot(k.c.icon_accent).help("Changed"));
     }
     let side = side.child(editor(page, key, setting, &label, k, layer));
     let mut content = col()
@@ -223,18 +230,16 @@ fn refused(page: &Page, key: &str, error: &str, k: &Kit) -> El {
     let mut line = row()
         .key(format!("error-{key}"))
         .w_full()
-        .px(14.0)
-        .pb(8.0)
-        .gap(8.0)
+        .px(ui::INSET)
+        .pb(ui::NEAR)
+        .gap(ui::NEAR)
         .center_y()
         .child(
-            text(error.to_owned())
+            ui::note(k, error)
                 .role("alert")
-                .font(k.ty.small)
                 .color(k.c.danger.fg)
                 .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
+                .min_w(0.0),
         );
     let draft = page.drafts.get(key);
     if draft.is_some_and(|value| super::problem(key, value).is_none()) {
@@ -347,7 +352,7 @@ fn editor(
                 .key(id)
         }
         Control::File => row()
-            .gap(8.0)
+            .gap(ui::NEAR)
             .center_y()
             .child(
                 text(summary(value))
@@ -430,12 +435,11 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
     ));
     if !outputs.warnings.is_empty() {
         let warnings = outputs.warnings.iter().map(|warning| {
-            text(ui::plain(warning))
+            let words = text(ui::plain(warning))
                 .font(k.ty.ui)
                 .color(k.c.text_base)
-                .px(14.0)
-                .py(10.0)
-                .wrap()
+                .wrap();
+            ui::item(k, ui::SETTING).child(words.grow(1.0).min_w(0.0))
         });
         sections.push(ui::section(k, "Warnings", warnings));
     }
@@ -453,7 +457,7 @@ fn sink_row(sink: &Sink, queue: Option<&Queue>, k: &Kit) -> El {
         "elastic_bulk" => "Elasticsearch".to_owned(),
         other => ui::words(other),
     };
-    let mut side = row().gap(12.0).center_y();
+    let mut side = row().gap(ui::INSET).center_y();
     if let Some(health) = queue.and_then(|queue| queue.sinks.get(&sink.name)) {
         about = format!("{about} · {}", queue_words(health));
         if health.pending_depth > 0 && health.last_error.is_some() {
@@ -539,7 +543,7 @@ fn general(app: &App, k: &Kit) -> El {
         .build(k)
         .key("app-choose-program")
         .label("Choose the telltale program");
-    let mut program_side = row().gap(8.0).center_y();
+    let mut program_side = row().gap(ui::NEAR).center_y();
     if chosen {
         let automatic = Button::new("Use automatic")
             .variant(ButtonVariant::Ghost)

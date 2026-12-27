@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row};
 use rune_kit::code_editor::gutter_width_for_lines;
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{
@@ -418,7 +418,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         // `on_key` would not hear keys typed in the editor.
         .on_key_preview(on_key)
         .child(file_list(app, page, k))
-        .child(el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden())
+        .child(ui::line_down(k))
         .child(
             col()
                 .grow(1.0)
@@ -434,7 +434,7 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
     if let Some(file) = page.selected.as_ref().filter(|file| !files.contains(file)) {
         files.push(file);
     }
-    let mut list = Sidebar::new().label("Files").row_gap(2.0);
+    let mut list = Sidebar::new().label("Files").row_gap(ui::HAIR);
     for folder in FOLDERS {
         let add = IconButton::new(&glyphs::PLUS)
             .variant(IconButtonVariant::Ghost)
@@ -464,17 +464,18 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
         let section = SidebarSection::new(folder.title).action(add).rows(rows);
         list = list.section(section);
     }
-    el().w(LIST_WIDTH).h_full().pt(8.0).child(list.build(k))
+    let list = list.build(k);
+    el().w(LIST_WIDTH).h_full().pt(ui::NEAR).child(list)
 }
 
 fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let selected = page.selected.as_ref() == Some(file);
     let mut row = SidebarRow::new(inert_line(&file.name()))
-        .height(28.0)
+        .height(k.text_size(ui::COMPACT))
         .selected(selected);
     if !file.editable {
         row = row.trailing(
-            rune::icon(&glyphs::LOCK, 12.0)
+            rune::icon(&glyphs::LOCK, k.text_size(ui::ICON_SMALL))
                 .color(k.c.icon_muted)
                 .help("Read-only")
                 .label("Read-only"),
@@ -528,31 +529,13 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let on_disk = page.draft().is_none_or(|draft| draft.opened.is_some());
     let name = file.name();
     let path = file.path.clone();
-    let title = col()
-        .grow(1.0)
+    let title = ui::caption(k, &name, "")
         .min_w(160.0)
-        .gap(2.0)
-        .child(
-            text(name.clone())
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .truncate(),
-        )
-        .child(
-            text(place(&file.path))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .truncate(),
-        );
-    let mut bar = row()
+        .child(ui::small(k, place(&file.path)).truncate());
+    let mut bar = ui::item(k, ui::TWO_LINES)
         .key("file-header")
-        .w_full()
         .flex_wrap()
-        .min_h(52.0)
-        .px(ui::GAP)
-        .py(8.0)
-        .gap(8.0)
-        .center_y()
+        .px(ui::EDGE)
         .child(title);
     if on_disk {
         bar = bar.child(
@@ -583,12 +566,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
         );
     }
     if !file.editable {
-        return bar.child(
-            text("Read-only")
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .nowrap(),
-        );
+        return bar.child(ui::small(k, "Read-only").nowrap());
     }
     let idle = app.unsaved.is_none() || saving;
     bar.child(
@@ -701,10 +679,10 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
     }
     let mut body = col()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .child(name.build(k).key("new-file-name").autofocus());
     if let Some(problem) = new.problem {
-        body = body.child(text(problem).font(k.ty.small).color(k.c.danger.fg));
+        body = body.child(ui::small(k, problem).color(k.c.danger.fg));
     }
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -722,14 +700,7 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
         .fit()
         .body_padded(true)
         .child(body)
-        .footer(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(cancel)
-                .child(go),
-        )
+        .footer(ui::footer([cancel, go]))
         .on_close(|app: &mut App| app.page_mut::<Page>().new = None)
         .build(k, layer);
 }

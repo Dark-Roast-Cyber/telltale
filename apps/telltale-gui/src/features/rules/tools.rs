@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use rune::{El, FileDialogOptions, Tx, col, row, text};
+use rune::{El, FileDialogOptions, Tx, col, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 use serde::Deserialize;
 
@@ -183,7 +183,7 @@ fn export_to(app: &mut App, path: &Path) {
 
 pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
     let close = |app: &mut App| app.page_mut::<Page>().report = None;
-    let mut body = col().w_full().gap(12.0).child(
+    let mut body = col().w_full().gap(ui::INSET).child(
         text(report.summary.clone())
             .font(k.ty.ui)
             .color(k.c.text_muted)
@@ -203,7 +203,7 @@ pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
         .fit()
         .body_padded(true)
         .child(body)
-        .footer(row().w_full().justify_end().child(done))
+        .footer(ui::footer([done]))
         .on_close(close)
         .build(k, layer);
 }

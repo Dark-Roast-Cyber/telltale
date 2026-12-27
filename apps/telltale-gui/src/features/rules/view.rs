@@ -100,9 +100,9 @@ fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El
         .w_full()
         .flex_wrap()
         .center_y()
-        .px(12.0)
-        .py(8.0)
-        .gap(4.0)
+        .px(ui::INSET)
+        .py(ui::NEAR)
+        .gap(ui::TIGHT)
         .child(col().grow(1.0).min_w(200.0).child(search))
         .child(filter(page, STATE, "Any state", states, k, layer))
         .child(filter(page, SEVERITY, "Any severity", severities, k, layer))
@@ -158,7 +158,7 @@ fn list(k: &Kit, shown: Rc<[String]>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows(
             shown.len(),
-            ui::ROW_HEIGHT,
+            k.text_size(ui::TWO_LINES),
             move |_: &App, index| Cow::Owned(row_key(&ids[index])),
             move |app: &App, index| rule_row(app.page::<Page>(), &shown[index], &kit),
         );
@@ -167,8 +167,8 @@ fn list(k: &Kit, shown: Rc<[String]>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(8.0)
-        .pb(8.0)
+        .px(ui::NEAR)
+        .pb(ui::NEAR)
         .scroll(ScrollSpec::default())
         .child(rows)
         .scroll_bar(k)
@@ -225,20 +225,20 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
             .grow(1.0)
             .min_w(0.0)
             .h_full()
-            .child(row().w_full().justify_end().padding(8.0).child(close))
+            .child(row().w_full().justify_end().padding(ui::NEAR).child(close))
             .child(ui::empty(k, "This rule is not loaded", id, None));
     };
     let entry = &rule.entry;
-    let mut kind = row().gap(8.0).center_y();
+    let mut kind = row().gap(ui::NEAR).center_y();
     if let Some(severity) = rule.severity {
         kind = kind.child(ui::severity(k, severity));
     }
     let category = category_name(category_id(rule));
-    let kind = kind.child(text(category).font(k.ty.small).color(k.c.text_faint));
+    let kind = kind.child(ui::small(k, category));
     let title = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(4.0)
+        .gap(ui::TIGHT)
         .child(
             text(rule.title().to_owned())
                 .role("heading")
@@ -251,9 +251,9 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .w_full()
         .gap(GAP)
         .child(if wide {
-            row().w_full().gap(8.0).child(title).child(close)
+            row().w_full().gap(ui::NEAR).child(title).child(close)
         } else {
-            row().w_full().gap(8.0).child(close).child(title)
+            row().w_full().gap(ui::NEAR).child(close).child(title)
         })
         .child(controls(page, rule, k))
         .child(ui::field(k, "What it looks for", &entry.explanation));
@@ -358,14 +358,11 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
 }
 
 fn links_field(k: &Kit, label: &str, links: impl Iterator<Item = El>) -> El {
-    let label = text(label.to_owned())
-        .font(k.ty.small)
-        .color(k.c.text_faint);
     col()
         .w_full()
-        .gap(4.0)
+        .gap(ui::HAIR)
         .items_start()
-        .child(label)
+        .child(ui::small(k, label))
         .children(links)
 }
 
@@ -412,7 +409,7 @@ fn definition(page: &Page, id: &str, k: &Kit) -> El {
 /// Community rules and the tools, in the title bar.
 pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
-    let mut bar = row().gap(12.0).center_y();
+    let mut bar = row().gap(ui::INSET).center_y();
     if let (Some(on), Some(snapshot)) = (page.community(), &page.rules.value) {
         let switch = Switch::new(on)
             .key("rules-community")
@@ -424,7 +421,7 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     let trigger = Button::new("Tools")
         .variant(ButtonVariant::Ghost)
-        .trailing(icon(&glyphs::CHEVRON_DOWN, 14.0).color(k.c.icon_muted))
+        .trailing(icon(&glyphs::CHEVRON_DOWN, k.text_size(ui::ICON_SMALL)).color(k.c.icon_muted))
         .expanded(page.tools.is_open())
         .build(k)
         .key("rules-tools");

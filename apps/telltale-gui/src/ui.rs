@@ -12,8 +12,35 @@ use crate::app::App;
 use crate::config::MANAGED;
 use crate::events::{Finding, Rules, Severity, inert_line};
 
-/// Space around and between page content.
+// The only spaces. `look.rs` fails a page that uses another one.
+/// Between a line and the smaller one about it.
+pub const HAIR: f32 = 2.0;
+/// Between things that are read as one.
+pub const TIGHT: f32 = 4.0;
+/// Between neighbours: buttons, a dot and its word, a heading and its card.
+pub const NEAR: f32 = 8.0;
+/// Inside a card, a tile or a row of a list, at the sides.
+pub const INSET: f32 = 12.0;
+/// Between the parts of a detail, a form or a dialog.
 pub const GAP: f32 = 16.0;
+/// Around a page's content.
+pub const EDGE: f32 = 20.0;
+/// Between the sections of a page.
+pub const SECTION: f32 = 24.0;
+
+// The lowest a row gets, for [`Kit::text_size`]: it grows with the text.
+/// A line in a long or minor list.
+pub const COMPACT: f32 = 28.0;
+/// An entry of the sidebar.
+pub const NAVIGATION: f32 = 32.0;
+/// A row of a card with one line.
+pub const SETTING: f32 = 48.0;
+/// A row with a line and a smaller one about it.
+pub const TWO_LINES: f32 = 52.0;
+
+/// An icon that only supports a text. Rune's controls draw the others at 16.
+pub const ICON_SMALL: f32 = 14.0;
+
 /// The widest a column of settings or prose gets.
 pub const READABLE: f32 = 760.0;
 
@@ -71,8 +98,18 @@ pub fn pane(k: &Kit, key: &str, content: El) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(content.padding(GAP + 4.0))
+        .child(content.padding(EDGE))
         .scroll_bar(k)
+}
+
+/// A line between what is above and below it.
+pub fn line_across(k: &Kit) -> El {
+    el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden()
+}
+
+/// A line between what is left and right of it.
+pub fn line_down(k: &Kit) -> El {
+    el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden()
 }
 
 /// Titled rows in one rounded card.
@@ -84,11 +121,11 @@ pub fn section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
         .border(1.0, k.c.border_weak);
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
-            card = card.child(el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden());
+            card = card.child(line_across(k));
         }
         card = card.child(row);
     }
-    let mut section = col().w_full().gap(8.0);
+    let mut section = col().w_full().gap(NEAR);
     if !title.is_empty() {
         section = section.child(heading(k, title));
     }
@@ -102,38 +139,63 @@ pub fn heading(k: &Kit, title: &str) -> El {
         .color(k.c.text_muted)
 }
 
-/// One row of a [`section`]: a label, one line about it, and a control.
-pub fn setting(k: &Kit, label: &str, about: &str, control: El) -> El {
-    let mut caption = col().grow(1.0).min_w(0.0).gap(2.0).child(
-        text(label.to_owned())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .truncate(),
-    );
-    if !about.is_empty() {
-        caption = caption.child(
-            text(about.to_owned())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap(),
-        );
+/// The name of something that can be set or chosen.
+pub fn label(k: &Kit, label: impl Into<String>) -> El {
+    text(label.into())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base)
+        .truncate()
+}
+
+/// Small words about what is above or beside them.
+pub fn small(k: &Kit, words: impl Into<String>) -> El {
+    text(words.into()).font(k.ty.small).color(k.c.text_faint)
+}
+
+/// [`small`] words that can take several lines.
+pub fn note(k: &Kit, words: impl Into<String>) -> El {
+    small(k, words).wrap()
+}
+
+/// A [`label`] and, unless it is empty, a [`note`] below. It takes the room
+/// that what is beside it leaves.
+pub fn caption(k: &Kit, name: &str, about: &str) -> El {
+    let caption = col().grow(1.0).min_w(0.0).gap(HAIR).child(label(k, name));
+    if about.is_empty() {
+        return caption;
     }
+    caption.child(note(k, about))
+}
+
+/// An empty row of a [`section`], at least `height` before text scaling.
+pub fn item(k: &Kit, height: f32) -> El {
     row()
         .w_full()
-        .min_h(48.0)
-        .px(14.0)
-        .py(8.0)
-        .gap(GAP)
+        .min_h(k.text_size(height))
+        .px(INSET)
+        .py(NEAR)
+        .gap(NEAR)
         .center_y()
-        .child(caption)
+}
+
+/// One row of a [`section`]: a label, one line about it, and a control.
+pub fn setting(k: &Kit, label: &str, about: &str, control: El) -> El {
+    item(k, if about.is_empty() { SETTING } else { TWO_LINES })
+        .gap(GAP)
+        .child(caption(k, label, about))
         .child(control)
+}
+
+/// The buttons at the foot of a dialog.
+pub fn footer(buttons: impl IntoIterator<Item = El>) -> El {
+    row().w_full().justify_end().gap(NEAR).children(buttons)
 }
 
 /// A page or pane with nothing to show, and what to do about it.
 pub fn empty(k: &Kit, title: &str, body: &str, action: Option<El>) -> El {
     let mut content = col()
         .max_w(360.0)
-        .gap(6.0)
+        .gap(NEAR)
         .items_center()
         .child(
             text(title.to_owned())
@@ -148,13 +210,22 @@ pub fn empty(k: &Kit, title: &str, body: &str, action: Option<El>) -> El {
                 .wrap(),
         );
     if let Some(action) = action {
-        content = content.child(el().pt(10.0).child(action));
+        content = content.child(el().pt(NEAR).child(action));
     }
     centered(content)
 }
 
 pub fn loading(k: &Kit) -> El {
-    centered(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
+    centered(spinner(k, 18.0))
+}
+
+/// Beside a text; [`loading`] stands alone.
+pub fn spinner_small(k: &Kit) -> El {
+    spinner(k, 14.0)
+}
+
+fn spinner(k: &Kit, size: f32) -> El {
+    Spinner::new().size(size).color(k.c.icon_muted).build(k)
 }
 
 /// A load that failed, with a way to try again.
@@ -168,7 +239,7 @@ pub fn failed(k: &Kit, reason: &str) -> El {
         return empty(k, "This could not be loaded", &plain(reason), Some(retry));
     }
     let actions = row()
-        .gap(8.0)
+        .gap(NEAR)
         .child(open_files(k, "failed-files"))
         .child(retry);
     empty(k, CONFIG_PROBLEM, &plain(reason), Some(actions))
@@ -278,15 +349,13 @@ pub fn severity_color(k: &Kit, severity: Severity) -> Color {
 
 /// A dot and the severity's name.
 pub fn severity(k: &Kit, severity: Severity) -> El {
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(dot(severity_color(k, severity)))
-        .child(
-            text(severity.label())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
+    status(k, severity_color(k, severity), severity.label())
+}
+
+/// A dot and what its colour means.
+pub fn status(k: &Kit, color: Color, word: &'static str) -> El {
+    let word = text(word).font(k.ty.small_medium).color(k.c.text_muted);
+    row().gap(NEAR).center_y().child(dot(color)).child(word)
 }
 
 pub fn dot(color: Color) -> El {
@@ -296,32 +365,22 @@ pub fn dot(color: Color) -> El {
 /// Two lines after a dot, and something at the end: a row of any list. The
 /// caller adds the key and the press.
 pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: String, end: El) -> El {
-    let title = text(title).font(k.ty.ui_medium).color(ink).truncate();
-    let about = text(about)
-        .font(k.ty.small)
-        .color(k.c.text_faint)
-        .truncate();
-    let words = col().grow(1.0).min_w(0.0).gap(2.0);
-    row()
-        .w_full()
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
+    let words = col().grow(1.0).min_w(0.0).gap(HAIR);
+    item(k, TWO_LINES)
         .child(dot(mark))
-        .child(words.child(title).child(about))
+        .child(
+            words
+                .child(label(k, title).color(ink))
+                .child(small(k, about).truncate()),
+        )
         .child(end)
 }
-
-/// The height of a [`selectable`] row.
-pub const ROW_HEIGHT: f32 = 52.0;
 
 /// An [`entry`] that opens beside its list, reached with the arrow keys.
 pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
     entry
         .focusable(true)
         .focus_selected(selected)
-        .min_h(ROW_HEIGHT)
-        .px(10.0)
         .radius(k.radius.md)
         .fill(if selected {
             k.c.layer_02
@@ -350,9 +409,7 @@ pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn
     };
     let mut body = body.on_escape(move |app: &mut App, _| close(app));
     if is_wide(key) {
-        body = body
-            .child(list.w(LIST_WIDTH))
-            .child(el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden());
+        body = body.child(list.w(LIST_WIDTH)).child(line_down(k));
     }
     body.child(detail)
 }
@@ -378,27 +435,18 @@ pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
     let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
     let label = format!("{title}, {about}, {when}");
     let mark = severity_color(k, finding.severity);
-    let when = text(when).font(k.ty.small).color(k.c.text_faint);
-    entry(k, mark, title, k.c.text_base, about, when).label(label)
+    entry(k, mark, title, k.c.text_base, about, small(k, when)).label(label)
 }
 
 /// A label over a value that can be selected and copied.
 pub fn field(k: &Kit, label: &str, value: &str) -> El {
-    col()
-        .w_full()
-        .gap(2.0)
-        .child(
-            text(label.to_owned())
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .child(
-            text(value.to_owned())
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .wrap()
-                .selectable(true),
-        )
+    col().w_full().gap(HAIR).child(note(k, label)).child(
+        text(value.to_owned())
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap()
+            .selectable(true),
+    )
 }
 
 /// Selectable code or output with a copy button.
@@ -406,8 +454,8 @@ pub fn code(k: &Kit, key: &str, value: &str) -> El {
     row()
         .key(key.to_owned())
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(INSET)
+        .gap(NEAR)
         .radius(k.radius.md)
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_weak)

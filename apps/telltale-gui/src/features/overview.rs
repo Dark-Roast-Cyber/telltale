@@ -160,12 +160,12 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     let now = OffsetDateTime::now_utc();
     let tally = Tally::of(app.events.findings(), window, now);
     let mut content = col()
-        .gap(ui::GAP + 8.0)
+        .gap(ui::SECTION)
         .child(headline(app, k, &tally))
         .child(
             col()
                 .w_full()
-                .gap(8.0)
+                .gap(ui::NEAR)
                 .child(counts(k, &tally, window))
                 .child(chart(k, &tally, window)),
         );
@@ -250,7 +250,7 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
         .key("overview-headline")
         .grow(1.0)
         .min_w(240.0)
-        .gap(12.0)
+        .gap(ui::INSET)
         .center_y()
         .child(icon(glyph, k.text_size(24.0)).color(color))
         .child(
@@ -278,7 +278,7 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
     row()
         .w_full()
         .flex_wrap()
-        .gap(12.0)
+        .gap(ui::INSET)
         .center_y()
         .child(state)
         .child(windows)
@@ -306,9 +306,8 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
                 .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
-                .px(12.0)
-                .py(10.0)
-                .gap(2.0)
+                .padding(ui::INSET)
+                .gap(ui::HAIR)
                 .radius(k.radius.lg)
                 .fill(k.c.layer_01)
                 .border(1.0, k.c.border_weak)
@@ -326,15 +325,15 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
     let line = |tiles: Vec<El>| {
         let count = tiles.len() as f32;
         row()
-            .min_w(count * k.text_size(84.0) + (count - 1.0) * 8.0)
+            .min_w(count * k.text_size(84.0) + (count - 1.0) * ui::NEAR)
             .grow(count)
-            .gap(8.0)
+            .gap(ui::NEAR)
             .children(tiles)
     };
     row()
         .w_full()
         .flex_wrap()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .child(line(tiles))
         .child(line(rest))
 }
@@ -389,11 +388,6 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
         });
     let mut bars: Vec<El> = bars.collect();
     bars.reverse();
-    let edge = |value: &str| {
-        text(value.to_owned())
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-    };
     let total: usize = tally.severities.iter().sum();
     col()
         .key("overview-chart")
@@ -405,20 +399,20 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
             tally.urgent()
         ))
         .w_full()
-        .padding(12.0)
-        .gap(6.0)
+        .padding(ui::INSET)
+        .gap(ui::NEAR)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak)
-        .child(row().w_full().h(CHART_HEIGHT).gap(3.0).children(bars))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted))
+        .child(row().w_full().h(CHART_HEIGHT).gap(ui::HAIR).children(bars))
+        .child(ui::line_across(k))
         .child(
             row()
                 .w_full()
                 .justify_between()
-                .child(edge(&format!("{} ago", window.label())))
-                .child(edge(&format!("Peak {most} per {span}")))
-                .child(edge("Now")),
+                .child(ui::small(k, format!("{} ago", window.label())))
+                .child(ui::small(k, format!("Peak {most} per {span}")))
+                .child(ui::small(k, "Now")),
         )
 }
 
@@ -428,7 +422,6 @@ fn recent_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
         .key(format!("recent-{id}"))
         .role("button")
         .focusable(true)
-        .px(14.0)
         .hover(k.c.hover)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             findings::show(app, Target::Finding(id.clone()), tx);

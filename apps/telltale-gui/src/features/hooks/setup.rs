@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Dialog, Kit, ScrollBar, Spinner};
+use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Dialog, Kit, ScrollBar};
 
 use super::Page;
 use crate::app::App;
@@ -189,11 +189,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
     let body = match (&setup.printed.value, &setup.printed.error) {
         (Some(printed), _) => steps(page, setup, printed, k),
         (None, Some(error)) => note(k, error),
-        (None, None) => col()
-            .w_full()
-            .h(160.0)
-            .center()
-            .child(Spinner::new().size(18.0).color(k.c.icon_muted).build(k)),
+        (None, None) => col().w_full().h(160.0).child(ui::loading(k)),
     };
     let docs = format!("{DOCS}/{}.md", setup.harness);
     let guide = Button::new("Read the guide")
@@ -220,7 +216,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .footer(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(ui::NEAR)
                 .child(guide)
                 .child(rune::spacer())
                 .child(done),
@@ -252,7 +248,7 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
     body = body.child(
         col()
             .w_full()
-            .gap(8.0)
+            .gap(ui::NEAR)
             .child(step("Copy the hooks"))
             .child(indented(preview(k, document))),
     );
@@ -261,7 +257,7 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
         (Some(_), true) => "Merge them into this file and keep what it has",
         (Some(_), false) => "Save them as this file",
     };
-    let mut second = col().w_full().gap(8.0).child(step(words));
+    let mut second = col().w_full().gap(ui::NEAR).child(step(words));
     if let Some(target) = &printed.target {
         second = second.child(indented(place(k, target)));
     }
@@ -285,18 +281,20 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
 
 /// Below a step's words, past its number.
 fn indented(content: El) -> El {
-    col().w_full().pl(20.0).child(content)
+    col().w_full().pl(NUMBER + ui::NEAR).child(content)
 }
+
+/// The room a step's number takes.
+const NUMBER: f32 = 12.0;
 
 fn heading(k: &Kit, number: usize, words: &str) -> El {
     row()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .child(
-            text(number.to_string())
-                .font(k.ty.ui_medium)
+            ui::label(k, number.to_string())
                 .color(k.c.text_faint)
-                .w(12.0),
+                .w(NUMBER),
         )
         .child(
             text(words.to_owned())
@@ -328,7 +326,7 @@ fn preview(k: &Kit, document: &str) -> El {
             text(document.to_owned())
                 .font(k.ty.mono)
                 .color(k.c.text_base)
-                .padding(10.0)
+                .padding(ui::INSET)
                 .w_full()
                 .wrap_anywhere()
                 .selectable(true),
@@ -347,9 +345,9 @@ fn preview(k: &Kit, document: &str) -> El {
         .key("setup-save");
     col()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .child(code)
-        .child(row().gap(8.0).child(copy).child(save))
+        .child(row().gap(ui::NEAR).child(copy).child(save))
 }
 
 /// The harness's file, with a way to its folder.
@@ -357,7 +355,7 @@ fn place(k: &Kit, target: &Target) -> El {
     let path = target.path.to_string_lossy().into_owned();
     let mut line = row()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .center_y()
         .child(
             text(path.clone())
@@ -409,7 +407,7 @@ fn notes(setup: &Setup, printed: &Printed, k: &Kit) -> Option<El> {
             text(printed.notes.clone())
                 .font(k.ty.small)
                 .color(k.c.text_muted)
-                .pt(4.0)
+                .pt(ui::TIGHT)
                 .wrap()
                 .selectable(true),
         );

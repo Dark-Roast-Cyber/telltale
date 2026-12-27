@@ -14,7 +14,7 @@ use rune_kit::{
 use serde_yaml::Value;
 use time::OffsetDateTime;
 
-use super::{Page, export};
+use super::Page;
 use crate::app::App;
 use crate::cli::Cli;
 use crate::config::{self, MANAGED, Rejection};
@@ -181,7 +181,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
         .body_padded(true)
         .body_scrollable(true)
         .child(body)
-        .footer(export::footer([cancel, go]))
+        .footer(ui::footer([cancel, go]))
         .on_close(close)
         .build(k, layer);
     layer.append(&mut inner);

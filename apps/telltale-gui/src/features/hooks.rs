@@ -243,7 +243,7 @@ fn is_offered(app: &App, id: &str) -> bool {
 
 fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     let checking = app.page::<Page>().checking;
-    let mut actions = row().gap(4.0).center_y();
+    let mut actions = row().gap(ui::TIGHT).center_y();
     if is_offered(app, "agents") {
         actions = actions.child(
             Button::new("Agents")
@@ -272,7 +272,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             None => ui::loading(k),
         };
     };
-    let mut content = col().gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::SECTION);
     if !status.configuration.valid {
         content = content.child(invalid(app, k));
     } else if let Some(error) = &page.settings.error {
@@ -376,22 +376,8 @@ fn state(status: &Status, k: &Kit) -> El {
     if let Some(at) = last.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()) {
         words.push(format!("Last call checked {}", ui::ago_words(at)));
     }
-    let mut line = row()
-        .w_full()
-        .min_h(40.0)
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
-        .center_y()
-        .child(ui::dot(if valid { k.c.success.fg } else { k.c.danger.fg }))
-        .child(
-            text(words.join("  ·  "))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
+    let words = ui::note(k, words.join("  ·  ")).color(k.c.text_muted);
+    let mut line = ui::item(k, ui::NAVIGATION).child(words.grow(1.0).min_w(0.0));
     let errors: u64 = status.telemetry.error_counts.values().sum();
     if errors > 0 {
         let codes: Vec<_> = status
@@ -408,7 +394,8 @@ fn state(status: &Status, k: &Kit) -> El {
                 .help(codes.join(", ")),
         );
     }
-    line
+    // At the end, so that the words start where the others in the card do.
+    line.child(ui::dot(if valid { k.c.success.fg } else { k.c.danger.fg }))
 }
 
 fn evaluator(state: &str) -> Option<String> {
@@ -445,15 +432,9 @@ fn harness_row(page: &Page, harness: &Harness, k: &Kit) -> El {
         .label(format!("Set up {name}"))
         .key(format!("setup-{}", harness.name));
     let control = row()
-        .gap(8.0)
+        .gap(ui::INSET)
         .center_y()
-        .child(ui::dot(color))
-        .child(
-            text(install.label())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
-        .child(rune::el().w(4.0))
+        .child(ui::status(k, color, install.label()))
         .child(action);
     ui::setting(k, &name, &about, control)
 }

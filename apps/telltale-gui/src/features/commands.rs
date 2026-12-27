@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::shell::SidebarRow;
-use rune_kit::{
-    Button, ButtonVariant, Kit, ScrollBar, SegmentedControl, Spinner, TextInput, TreeModel,
-};
+use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, SegmentedControl, TextInput, TreeModel};
 
 use super::{Feature, Group, Pages};
 use crate::app::{App, Confirm};
@@ -284,7 +282,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(list(k, page, catalog))
-        .child(el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden())
+        .child(ui::line_down(k))
         .child(
             col()
                 .key("command-detail")
@@ -348,13 +346,13 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
         .label("Commands")
         .focus_group()
         .w_full()
-        .px(8.0)
-        .pb(12.0);
+        .px(ui::NEAR)
+        .pb(ui::NEAR);
     if groups.is_empty() {
         let none = text("No commands match")
             .font(k.ty.ui)
             .color(k.c.text_faint);
-        rows = rows.child(none.px(8.0).py(4.0));
+        rows = rows.child(none.px(ui::NEAR).py(ui::TIGHT));
     }
     for (title, commands) in groups {
         let general = title == "General";
@@ -362,18 +360,18 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
             text(form::sentence(&title))
                 .font(k.ty.small_medium)
                 .color(k.c.text_faint)
-                .px(8.0)
-                .pt(12.0)
-                .pb(4.0),
+                .px(ui::NEAR)
+                .pt(ui::INSET)
+                .pb(ui::TIGHT),
         );
         for spec in commands {
             let command = name(&spec.path);
             let label = name(&spec.path[usize::from(!general)..]);
             let mut row = SidebarRow::new(label)
-                .height(28.0)
+                .height(k.text_size(ui::COMPACT))
                 .selected(page.selected.as_ref() == Some(&command));
             if page.runs.get(&command).is_some_and(Run::is_running) {
-                row = row.trailing(Spinner::new().size(12.0).color(k.c.icon_muted).build(k));
+                row = row.trailing(ui::spinner_small(k));
             }
             let (key, full) = (format!("command {command}"), command.clone());
             rows = rows.child(
@@ -387,7 +385,7 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
     col()
         .w(LIST_WIDTH)
         .h_full()
-        .child(row().w_full().padding(8.0).child(search))
+        .child(row().w_full().padding(ui::NEAR).child(search))
         .child(
             col()
                 .key("command-list")
@@ -405,12 +403,12 @@ fn detail(app: &App, k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -
     let mut top = col()
         .w_full()
         .max_w(ui::READABLE)
-        .padding(ui::GAP + 4.0)
-        .gap(12.0)
+        .padding(ui::EDGE)
+        .gap(ui::INSET)
         .child(
             col()
                 .w_full()
-                .gap(4.0)
+                .gap(ui::TIGHT)
                 .child(
                     text(command.to_owned())
                         .role("heading")
@@ -446,19 +444,15 @@ fn detail(app: &App, k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -
         .w_full()
         .h_full()
         .child(top)
-        .child(el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden())
+        .child(ui::line_across(k))
         .child(body)
 }
 
 /// Run or Stop, and one line on what happens or happened.
 fn controls(k: &Kit, command: &str, form: &Form, run: Option<&Run>) -> El {
     let line = |words: String| {
-        text(words)
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .grow(1.0)
-            .min_w(0.0)
-            .wrap()
+        let words = ui::note(k, words).color(k.c.text_muted);
+        words.grow(1.0).min_w(0.0)
     };
     if form.spec.terminal_only {
         return line("Asks for a typed confirmation. Copy it and run it in a terminal.".into());
@@ -468,7 +462,7 @@ fn controls(k: &Kit, command: &str, form: &Form, run: Option<&Run>) -> El {
             "Live monitoring in the sidebar does this. Copy it to run it yourself.".into(),
         );
     }
-    let row = row().w_full().min_h(28.0).gap(12.0).center_y();
+    let row = row().w_full().min_h(28.0).gap(ui::INSET).center_y();
     let command = command.to_owned();
     if let Some(Run {
         state: State::Running(cancel),
@@ -486,7 +480,7 @@ fn controls(k: &Kit, command: &str, form: &Form, run: Option<&Run>) -> El {
         let state = if stopping { "Stopping" } else { "Running" };
         return row
             .child(stop)
-            .child(Spinner::new().size(14.0).color(k.c.icon_muted).build(k))
+            .child(ui::spinner_small(k))
             .child(line(format!("{state} {}", elapsed(started.elapsed()))));
     }
     let problem = form.problem();
@@ -517,7 +511,7 @@ fn controls(k: &Kit, command: &str, form: &Form, run: Option<&Run>) -> El {
 /// What to look at, and what to do with the output. `None` when there is
 /// nothing to choose.
 fn tabs(k: &Kit, command: &str, form: &Form, run: &Run) -> Option<El> {
-    let mut row = row().w_full().min_h(28.0).gap(8.0).center_y();
+    let mut row = row().w_full().min_h(28.0).gap(ui::NEAR).center_y();
     let owner = command.to_owned();
     let tabs = SegmentedControl::new(&["Options", "Output"], Some(usize::from(run.in_view)))
         .key("command-tabs")

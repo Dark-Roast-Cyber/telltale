@@ -113,21 +113,16 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             app.page_mut::<Page>().export.format = Some(id.to_owned());
         })
         .build(k, &mut inner);
-    let mut body = col().w_full().gap(8.0).child(
+    let mut body = col().w_full().gap(ui::NEAR).child(
         row()
             .w_full()
             .center_y()
-            .child(
-                text("Format")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .grow(1.0),
-            )
+            .child(ui::caption(k, "Format", ""))
             .child(select),
     );
     let is_searched = !page.search.text.trim().is_empty();
     let about = about(&page.filter, is_searched);
-    body = body.child(text(about).font(k.ty.small).color(k.c.text_faint).wrap());
+    body = body.child(ui::note(k, about));
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(close)
@@ -145,14 +140,10 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .body_padded(true)
         .body_scrollable(true)
         .child(body)
-        .footer(footer([cancel, save]))
+        .footer(ui::footer([cancel, save]))
         .on_close(close)
         .build(k, layer);
     layer.append(&mut inner);
-}
-
-pub(super) fn footer(buttons: impl IntoIterator<Item = El>) -> El {
-    row().w_full().justify_end().gap(8.0).children(buttons)
 }
 
 /// What an export holds, and where that differs from the page.

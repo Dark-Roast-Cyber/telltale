@@ -47,7 +47,7 @@ pub fn view(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -> El {
 
 /// Folds the other options, filters them, and clears the form.
 fn more(k: &Kit, command: &str, form: &Form, folds: bool, count: usize) -> El {
-    let mut head = row().w_full().gap(8.0).center_y();
+    let mut head = row().w_full().gap(ui::NEAR).center_y();
     if folds {
         let owner = command.to_owned();
         let toggle = Button::new(format!("More options ({count})"))
@@ -93,7 +93,7 @@ fn more(k: &Kit, command: &str, form: &Form, folds: bool, count: usize) -> El {
             .key("command-clear");
         head = head.child(clear);
     }
-    col().w_full().gap(8.0).child(head).children(under)
+    col().w_full().gap(ui::NEAR).child(head).children(under)
 }
 
 fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -> El {
@@ -111,15 +111,10 @@ fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -
         return col()
             .key(format!("{key} row"))
             .w_full()
-            .gap(2.0)
+            .gap(ui::HAIR)
             .disabled(true)
-            .child(
-                text(spec.label())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_faint)
-                    .truncate(),
-            )
-            .child(text(note).font(k.ty.small).color(k.c.text_faint).wrap());
+            .child(ui::label(k, spec.label()).color(k.c.text_faint))
+            .child(ui::note(k, note));
     }
     let control = match form.value(arg) {
         Value::Flag(on) => {
@@ -175,7 +170,7 @@ fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -
                 .build(k, layer)
         }
         Value::Choices(chosen) => {
-            let mut boxes = col().w_full().gap(8.0);
+            let mut boxes = col().w_full().gap(ui::NEAR);
             for choice in &spec.choices {
                 let (owner, picked) = (command.to_owned(), choice.clone());
                 let checkbox = Checkbox::new(chosen.contains(choice))
@@ -200,7 +195,7 @@ fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -
     col()
         .key(format!("{key} row"))
         .w_full()
-        .gap(6.0)
+        .gap(ui::NEAR)
         .child(caption(k, spec))
         .child(control)
 }
@@ -208,22 +203,17 @@ fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -
 /// The argument's name, and one line of its help. The whole help, and the
 /// flag as typed, show on hover.
 fn caption(k: &Kit, spec: &ArgSpec) -> El {
-    let mut name = row().gap(6.0).center_y().child(
-        text(spec.label())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .truncate()
-            .help(spec.name()),
-    );
+    let mut name = row()
+        .gap(ui::NEAR)
+        .center_y()
+        .child(ui::label(k, spec.label()).help(spec.name()));
     if spec.required {
-        name = name.child(text("Required").font(k.ty.small).color(k.c.text_faint));
+        name = name.child(ui::small(k, "Required"));
     }
-    let mut caption = col().gap(2.0).child(name);
+    let mut caption = col().gap(ui::HAIR).child(name);
     if !spec.help.is_empty() {
         caption = caption.child(
-            text(spec.help.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
+            ui::small(k, spec.help.clone())
                 .truncate()
                 .help_when_truncated(spec.help.clone()),
         );
@@ -233,7 +223,7 @@ fn caption(k: &Kit, spec: &ArgSpec) -> El {
 
 /// One field, or a field for each repetition with a way to add and remove.
 fn inputs(k: &Kit, command: &str, spec: &ArgSpec, arg: usize, rows: &[TextEdit]) -> El {
-    let mut fields = col().w_full().gap(8.0);
+    let mut fields = col().w_full().gap(ui::NEAR);
     for (at, edit) in rows.iter().enumerate() {
         let label = match rows.len() {
             1 => spec.label(),
@@ -246,7 +236,7 @@ fn inputs(k: &Kit, command: &str, spec: &ArgSpec, arg: usize, rows: &[TextEdit])
             .placeholder(spec.default.clone().unwrap_or_default())
             .width(None)
             .on_edit(move |app: &mut App| form_mut(app, &owner).edit_mut(arg, at));
-        let mut line = row().w_full().gap(4.0).center_y().child(
+        let mut line = row().w_full().gap(ui::TIGHT).center_y().child(
             row()
                 .grow(1.0)
                 .min_w(0.0)

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, FileDialogOptions, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, GrowthSpec, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
     CopyButton, IconButton, IconButtonVariant, Kit, ScrollBar, Tree, TreeItem, TreeModel, glyphs,
 };
@@ -12,18 +12,17 @@ use super::{Page, Run, State};
 use crate::app::App;
 use crate::ui;
 
+/// A line of output, and a row of a table, before text scaling.
 const ROW: f32 = 20.0;
-/// In line with the page's own content.
-const EDGE: f32 = ui::GAP + 4.0;
+const TABLE_ROW: f32 = 24.0;
 /// Characters a column shows at most.
 const MAX_COLUMN: usize = 60;
-const COLUMN_GAP: f32 = 16.0;
 /// How much room messages get beside the output.
 const MESSAGES: f32 = 96.0;
 
 /// Copy, save, and the switch between structure and plain text.
 pub fn actions(k: &Kit, command: &str, run: &Run) -> El {
-    let mut row = row().gap(4.0).center_y();
+    let mut row = row().gap(ui::TIGHT).center_y();
     if run.shown().is_some_and(|shown| shown.structure.is_some()) {
         let owner = command.to_owned();
         row = row.child(
@@ -118,25 +117,27 @@ pub fn view(app: &App, k: &Kit, command: &str, run: &Run) -> El {
     let as_text = run.as_text || shown.structure.is_none();
     if shown.text.cut && as_text {
         content = content.child(
-            text("The rest is not shown. Copy or save it to see all of it.")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .px(EDGE)
-                .py(8.0)
-                .wrap(),
+            ui::note(
+                k,
+                "The rest is not shown. Copy or save it to see all of it.",
+            )
+            .color(k.c.text_muted)
+            .px(ui::EDGE)
+            .py(ui::NEAR),
         );
     }
     if shown.errors.len() > 0 {
         let rows = shown.errors.len().min(4) as f32;
+        let height = k.text_size(rows * ROW) + 2.0 * ui::GAP;
         let label = text("Messages")
             .font(k.ty.small_medium)
             .color(k.c.text_faint)
-            .px(EDGE)
-            .pt(8.0);
+            .px(ui::EDGE)
+            .pt(ui::NEAR);
         content = content
-            .child(el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden())
+            .child(ui::line_across(k))
             .child(label)
-            .child(errors(Some((rows * ROW + 2.0 * ui::GAP).min(MESSAGES))));
+            .child(errors(Some(height.min(k.text_size(MESSAGES)))));
     }
     content
 }
@@ -174,7 +175,7 @@ fn lines(
     lines: &Lines,
     pick: impl Fn(&Shown) -> &Lines + 'static,
 ) -> El {
-    let (font, color) = (k.ty.mono, k.c.text_base);
+    let (font, color, height) = (k.ty.mono, k.c.text_base, k.text_size(ROW));
     let owner = command.to_owned();
     let rows = col()
         .w_full()
@@ -182,7 +183,7 @@ fn lines(
         .growth(GrowthSpec::default())
         .virtual_rows(
             lines.len(),
-            ROW,
+            height,
             |_: &App, at| at.to_string().into(),
             move |app: &App, at| {
                 let line = shown(app, &owner).map_or("", |shown| pick(shown).row(at));
@@ -190,8 +191,8 @@ fn lines(
                     .font(font)
                     .color(color)
                     .w_full()
-                    .min_h(ROW)
-                    .px(EDGE)
+                    .min_h(height)
+                    .px(ui::EDGE)
                     .wrap_anywhere()
                     .selectable(true)
             },
@@ -204,7 +205,7 @@ fn scroller(k: &Kit, key: &'static str, rows: El) -> El {
         .key(key)
         .w_full()
         .scroll(ScrollSpec::default())
-        .child(col().w_full().py(12.0).child(rows))
+        .child(col().w_full().py(ui::INSET).child(rows))
         .scroll_bar(k)
 }
 
@@ -237,8 +238,8 @@ fn tree(app: &App, k: &Kit, command: &str) -> El {
     .build(app, k);
     col()
         .w_full()
-        .px(12.0)
-        .py(8.0)
+        .px(ui::INSET)
+        .py(ui::NEAR)
         .child(tree.grow(1.0).min_h(0.0))
 }
 
@@ -269,20 +270,20 @@ fn table(k: &Kit, command: &str, table: &Table) -> El {
         .iter()
         .map(|&width| (width.clamp(1, MAX_COLUMN) as f32 * character).ceil())
         .collect();
-    let gaps = COLUMN_GAP * widths.len().saturating_sub(1) as f32;
-    let whole = widths.iter().sum::<f32>() + gaps + 2.0 * EDGE;
-    let (font, color) = (k.ty.mono, k.c.text_base);
+    let gaps = ui::GAP * widths.len().saturating_sub(1) as f32;
+    let whole = widths.iter().sum::<f32>() + gaps + 2.0 * ui::EDGE;
+    let (font, color, height) = (k.ty.mono, k.c.text_base, k.text_size(TABLE_ROW));
     let owner = command.to_owned();
     let rows = col().w_full().growth(GrowthSpec::default()).virtual_rows(
         table.rows.len(),
-        ROW + 4.0,
+        height,
         |_: &App, at| at.to_string().into(),
         move |app: &App, at| {
             let mut line = row()
                 .w_full()
-                .h(ROW + 4.0)
-                .px(EDGE)
-                .gap(COLUMN_GAP)
+                .h(height)
+                .px(ui::EDGE)
+                .gap(ui::GAP)
                 .center_y();
             let shown = shown(app, &owner).and_then(|shown| shown.structure.as_ref());
             let Some(Structure::Table(table)) = shown else {
@@ -306,7 +307,7 @@ fn table(k: &Kit, command: &str, table: &Table) -> El {
         .key("output-table")
         .w_full()
         .scroll_xy()
-        .child(col().w_full().min_w(whole).py(12.0).child(rows))
+        .child(col().w_full().min_w(whole).py(ui::INSET).child(rows))
         .scroll_bars_xy(k)
 }
 

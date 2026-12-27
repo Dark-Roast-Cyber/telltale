@@ -345,9 +345,9 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
         .key("findings-filters")
         .w_full()
         .flex_wrap()
-        .px(12.0)
-        .py(8.0)
-        .gap(4.0)
+        .px(ui::INSET)
+        .py(ui::NEAR)
+        .gap(ui::TIGHT)
         .center_y()
         .child(search)
         .child(severity)
@@ -400,14 +400,14 @@ fn list(app: &App, k: &Kit) -> El {
         .role("listbox")
         .label("Findings")
         .w_full()
-        .px(8.0)
-        .pb(8.0)
+        .px(ui::NEAR)
+        .pb(ui::NEAR)
         .focus_group()
         .reveal_selected(true)
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
             shown.len(),
-            ui::ROW_HEIGHT,
+            k.text_size(ui::TWO_LINES),
             move |_: &App, index, key| key(keys[index].id()),
             move |app: &App, index| finding_row(app, &kit, &rows[index]),
         )

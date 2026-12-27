@@ -406,14 +406,9 @@ pub(super) fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
     body = body.child(
         row()
             .w_full()
-            .gap(8.0)
+            .gap(ui::NEAR)
             .center_y()
-            .child(
-                text("Include tool results")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .grow(1.0),
-            )
+            .child(ui::caption(k, "Include tool results", ""))
             .child(results),
     );
     let cancel = Button::new("Cancel")
@@ -433,14 +428,7 @@ pub(super) fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .fit()
         .body_padded(true)
         .child(body)
-        .footer(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(cancel)
-                .child(go),
-        )
+        .footer(ui::footer([cancel, go]))
         .on_close(close_form)
         .build(k, layer);
     layer.append(&mut inner);
@@ -474,25 +462,9 @@ fn source_choice(form: &Form, k: &Kit, layer: &mut Vec<El>) -> El {
 fn picked(k: &Kit, label: &str, value: &str, key: &str, choose: fn(&mut App, &mut Tx)) -> El {
     row()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(label.to_owned())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text(inert_line(value))
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .truncate_middle(),
-                ),
-        )
+        .child(ui::caption(k, label, "").child(ui::small(k, inert_line(value)).truncate_middle()))
         .child(
             Button::new("Choose…")
                 .variant(ButtonVariant::Neutral)
@@ -507,7 +479,7 @@ pub(super) fn view(app: &App, k: &Kit) -> El {
     let Some(session) = &app.page::<Page>().reader.session else {
         return rune::el();
     };
-    let bar = row().w_full().px(ui::GAP + 4.0).py(12.0).child(head(
+    let bar = row().w_full().px(ui::EDGE).py(ui::INSET).child(head(
         k,
         "session-back",
         &session.title,
@@ -541,7 +513,7 @@ fn records(session: &Session, k: &Kit) -> El {
         .virtual_rows(
             // The last row says whether there is more.
             count + 1,
-            72.0,
+            k.text_size(72.0),
             move |_: &App, index| {
                 if index == count {
                     "end".into()
@@ -580,20 +552,15 @@ fn record_row(record: &Record, k: &Kit) -> El {
     let is_tool = record.kind.starts_with("tool_");
     let mut line = row()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .center_y()
         .child(text(who).font(k.ty.small_medium).color(k.c.text_muted));
     if let Some(tool) = &record.tool_name {
-        line = line.child(
-            text(crate::inert::name(tool))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .truncate(),
-        );
+        line = line.child(ui::small(k, crate::inert::name(tool)).truncate());
     }
     line = line.child(rune::spacer());
     if let Some(at) = record.occurred_at.as_deref().and_then(clock) {
-        line = line.child(text(at).font(k.ty.small).color(k.c.text_faint));
+        line = line.child(ui::small(k, at));
     }
     let mut body = inert(&record.text, MAX_TEXT);
     if record.truncated {
@@ -606,9 +573,9 @@ fn record_row(record: &Record, k: &Kit) -> El {
     col()
         .role("listitem")
         .w_full()
-        .px(ui::GAP + 4.0)
-        .py(10.0)
-        .gap(4.0)
+        .px(ui::EDGE)
+        .py(ui::INSET)
+        .gap(ui::TIGHT)
         .child(line)
         .child(
             text(body)
@@ -637,15 +604,9 @@ fn clock(at: &str) -> Option<String> {
 }
 
 fn end(session: &Session, k: &Kit) -> El {
-    let note = |words: String| text(words).font(k.ty.small).color(k.c.text_faint).wrap();
-    let mut line = row()
-        .w_full()
-        .min_h(56.0)
-        .px(ui::GAP + 4.0)
-        .gap(12.0)
-        .center_y();
+    let mut line = ui::item(k, ui::TWO_LINES).px(ui::EDGE).gap(ui::INSET);
     if let State::Failed(reason) = &session.state {
-        return line.child(note(reason.clone()).grow(1.0).min_w(0.0));
+        return line.child(ui::note(k, reason).grow(1.0).min_w(0.0));
     }
     let loading = matches!(session.state, State::Loading(_));
     line = if session.next.is_some() || loading {
@@ -658,7 +619,7 @@ fn end(session: &Session, k: &Kit) -> El {
                 .key("session-more"),
         )
     } else {
-        line.child(note("End of the session".into()))
+        line.child(ui::note(k, "End of the session"))
     };
     if session.unread > 0 {
         let entries = if session.unread == 1 {
@@ -666,7 +627,7 @@ fn end(session: &Session, k: &Kit) -> El {
         } else {
             format!("{} entries", session.unread)
         };
-        line = line.child(note(format!("{entries} could not be read")));
+        line = line.child(ui::note(k, format!("{entries} could not be read")));
     }
     line
 }

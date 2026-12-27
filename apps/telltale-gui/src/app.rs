@@ -495,15 +495,15 @@ fn shown(app: &App) -> impl Iterator<Item = &'static Feature> {
 }
 
 fn sidebar(app: &App, k: &Kit) -> El {
-    let mut sidebar = Sidebar::new().label("Pages").row_gap(2.0);
+    let mut sidebar = Sidebar::new().label("Pages").row_gap(ui::HAIR);
     for group in [Group::Monitor, Group::Manage] {
         if group == Group::Manage {
-            sidebar = sidebar.child(col().h(12.0));
+            sidebar = sidebar.child(col().h(ui::INSET));
         }
         for feature in shown(app).filter(|feature| feature.group == group) {
             let mut row = SidebarRow::new(feature.title)
                 .icon(feature.icon)
-                .height(32.0)
+                .height(k.text_size(ui::NAVIGATION))
                 .selected(app.current == feature.id)
                 .on_select(|app: &mut App, tx| app.open(feature.id, tx));
             if let Some(count) = feature.badge.and_then(|badge| badge(app)) {
@@ -538,17 +538,8 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     if app.cli.is_some() && app.monitor.state != MonitorState::Stopping {
         switch = switch.on_toggle(App::toggle_monitor);
     }
-    let caption = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text("Live monitoring")
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .wrap(),
-        )
-        .child(text(status).font(k.ty.small).color(ink).truncate());
+    let caption =
+        ui::caption(k, "Live monitoring", "").child(ui::small(k, status).color(ink).truncate());
     let caption = match &app.monitor.state {
         MonitorState::Failed(reason) => caption.help(reason.clone()),
         _ => caption,
@@ -556,9 +547,8 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     row()
         .key("monitor")
         .w_full()
-        .px(8.0)
-        .py(8.0)
-        .gap(8.0)
+        .padding(ui::NEAR)
+        .gap(ui::NEAR)
         .center_y()
         .child(caption)
         .child(switch.build(k))
@@ -644,12 +634,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .build(k);
         layer.push(ToastRegion::new().toast(toast).build(k));
     }
+    // Larger text needs a wider sidebar than the one that was chosen.
+    let (width, least) = (app.sidebar.width(), k.text_size(app.sidebar.min_width()));
+    let most = k.text_size(app.sidebar.max_width());
+    let pane = app.sidebar.range(least, most).with_width(width);
     let shell = SplitView::new(main)
-        .sidebar(
-            &app.sidebar,
-            |app: &mut App| &mut app.sidebar,
-            sidebar(app, k),
-        )
+        .sidebar(&pane, |app: &mut App| &mut app.sidebar, sidebar(app, k))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .main_min_width(420.0)
@@ -688,14 +678,7 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
                 .color(k.c.text_muted)
                 .wrap(),
         )
-        .footer(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(cancel)
-                .child(go),
-        )
+        .footer(ui::footer([cancel, go]))
         .on_close(|app: &mut App| app.confirm = None)
         .build(k, layer);
 }
