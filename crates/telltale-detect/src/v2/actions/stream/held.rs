@@ -273,19 +273,20 @@ impl<'a> Store<'a> {
         }
     }
 
-    /// How many observations were not evaluated, the first native records they are
-    /// of, the first of each session after them, and how many more there are. Of a
-    /// stopped source only those of its `finished` sessions: a session it did not
-    /// finish reports nothing.
-    pub(super) fn unevaluated(
+    /// How many observations were not evaluated, those passed over and these, the
+    /// first native records they are of, the first of each session after them, and how
+    /// many more there are. Of a stopped source only those of its `finished` sessions:
+    /// a session it did not finish reports nothing.
+    pub(super) fn places_of(
         &self,
+        unevaluated: &[u32],
         most: usize,
         finished: Option<&HashSet<u32>>,
     ) -> (usize, Vec<UnevaluatedPlace>, usize) {
         let (mut places, mut observations, mut records) = (Vec::new(), 0, 0);
         let mut last = None;
         let mut told = HashSet::new();
-        for at in &self.unevaluated {
+        for at in unevaluated {
             let fact = self.facts.get(*at as usize);
             if finished.is_some_and(|finished| !finished.contains(&fact.session)) {
                 continue;

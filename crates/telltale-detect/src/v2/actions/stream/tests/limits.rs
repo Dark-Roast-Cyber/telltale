@@ -8,28 +8,51 @@ fn call(at: usize, command: &str) -> CanonicalObservationV2 {
 }
 
 fn call_in(session: &str, at: usize, command: &str) -> CanonicalObservationV2 {
+    record_in(session, at, bash(command), &[CapabilityId::ToolCall])
+}
+
+fn bash(command: &str) -> ObservationBody {
+    let tool = ToolObservation::new().with_name("Bash").unwrap();
+    let tool = tool.with_argument_text(ArgumentText::new().with_whole());
+    let arguments = JsonValue::try_from_source_message_text(command).unwrap();
+    ObservationBody::Tool(tool.with_arguments(arguments))
+}
+
+fn record_in(
+    session: &str,
+    at: usize,
+    body: ObservationBody,
+    supported: &[CapabilityId],
+) -> CanonicalObservationV2 {
+    let (stage, facts) = match body {
+        ObservationBody::Tool(_) => (
+            ObservationStage::ToolRequested,
+            ["tool.name", "tool.arguments"],
+        ),
+        _ => (
+            ObservationStage::MessageObserved,
+            ["message.role", "message.content"],
+        ),
+    };
+    let context = supported
+        .iter()
+        .fold(CapabilityContext::new(), |context, id| {
+            context.with_override(*id, CapabilityAvailability::Supported)
+        });
     let mode = IngestionMode::SessionStore;
     let provenance =
         SourceProvenance::new(mode, "claude_code", "claude.projects", Fidelity::FullNative)
             .unwrap()
             .with_native_id(format!("native-{at}"))
             .unwrap();
-    let tool = ToolObservation::new().with_name("Bash").unwrap();
-    let tool = tool.with_argument_text(ArgumentText::new().with_whole());
-    let arguments = JsonValue::try_from_source_message_text(command).unwrap();
     let reported = || FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap();
-    CanonicalObservationV2::builder(
-        ObservationBody::Tool(tool.with_arguments(arguments)),
-        ObservationStage::ToolRequested,
+    let mut builder = CanonicalObservationV2::builder(
+        body,
+        stage,
         ObservedAt::new("2026-09-18T00:00:00Z").unwrap(),
         provenance,
     )
-    .capability_context(
-        CapabilityContext::new()
-            .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
-    )
-    .fact_metadata("tool.name", reported())
-    .fact_metadata("tool.arguments", reported())
+    .capability_context(context)
     .sequence(at as u64)
     .occurred_at(
         SourceTimestamp::new(format!(
@@ -40,9 +63,11 @@ fn call_in(session: &str, at: usize, command: &str) -> CanonicalObservationV2 {
         ))
         .unwrap(),
     )
-    .session_id(CorrelationId::source_reported(session).unwrap())
-    .build()
-    .unwrap()
+    .session_id(CorrelationId::source_reported(session).unwrap());
+    for fact in facts {
+        builder = builder.fact_metadata(fact, reported());
+    }
+    builder.build().unwrap()
 }
 
 /// Short calls one after the other cost the most of what a session ordinarily
@@ -413,6 +438,80 @@ fn a_source_of_many_process_chains_says_which_it_does_not_hold() {
         assert!(some.limits.contains("DetectorNotEvaluated"));
         for report in [&all, &some] {
             assert!(report.sessions[0].ends_with(" 2"), "{}", report.sessions[0]);
+        }
+    }
+}
+
+/// Where the work ends once every call was read, and before what was found in them
+/// is linked, the calls whose chains are not decided are named, streamed or held
+/// whole. The session is not complete then.
+#[test]
+fn chains_that_are_not_decided_are_said_to_be_unevaluated() {
+    let run = |at: usize| {
+        let body = if at < 60 {
+            bash(["cmd.exe /c whoami", "cmd.exe /c hostname"][at % 2])
+        } else {
+            let said = MessageObservation::new(MessageRole::User);
+            let said = said.with_content(JsonValue::string("nothing to see here ".repeat(20)));
+            ObservationBody::Message(said)
+        };
+        let supported = [CapabilityId::ToolCall, CapabilityId::UserContext];
+        record_in("session", at, body, &supported)
+    };
+    let observations = (0..400).map(run).collect::<Vec<_>>();
+    let ran = (0..60).collect::<Vec<_>>();
+    let instance = instance();
+    type Evaluated = (CanonicalSourceEvaluation, Vec<usize>);
+    let whole = |setup: &Setup| -> Evaluated {
+        let evaluation = setup.evaluated(&observations);
+        let place = |id: &String| observations.iter().position(|o| o.observation_id() == id);
+        let named = evaluation.unevaluated().iter().filter_map(place).collect();
+        (evaluation, named)
+    };
+    let streamed = |setup: &Setup| -> Evaluated {
+        let mut stream = SourceStream::new(setup.source(&instance), &setup.work()).unwrap();
+        stream.read(observations.clone());
+        let streamed = stream.finish().unwrap();
+        let named = streamed.unevaluated.iter();
+        let named = named.map(|place| place.source_sequence.unwrap() as usize);
+        let named = named.collect::<Vec<_>>();
+        assert_eq!(streamed.unlisted_records, 0);
+        assert_eq!(streamed.unevaluated_observations, named.len());
+        (streamed.evaluation, named)
+    };
+    for detailed in [false, true] {
+        for evaluate in [&whole as &dyn Fn(&Setup) -> Evaluated, &streamed] {
+            let with = |work: usize| {
+                let mut setup = Setup::new(detailed);
+                setup.bounds.work = work;
+                evaluate(&setup)
+            };
+            let decided = |(evaluation, named): &Evaluated| {
+                let session = &evaluation.sessions()[0];
+                named.is_empty() && !session.process_results().is_empty()
+            };
+            // The most work that is not enough, which ends with the last of it.
+            let (mut few, mut enough) = (500_000, 100_000_000);
+            assert!(!decided(&with(few)) && decided(&with(enough)));
+            while few + 1 < enough {
+                let middle = few + (enough - few) / 2;
+                match decided(&with(middle)) {
+                    true => enough = middle,
+                    false => few = middle,
+                }
+            }
+            let (evaluation, mut named) = with(few);
+            named.sort_unstable();
+            assert_eq!(named, ran, "{detailed} {few}");
+            let completion = evaluation.sessions()[0].completion();
+            assert_eq!(
+                completion,
+                crate::v2::EvaluationCompletion::VisibilityLimited
+            );
+            let limits = evaluation.visibility_limits();
+            assert!(limits.contains(&VisibilityLimit::DetectorNotEvaluated));
+            let completion = with(enough).0.sessions()[0].completion();
+            assert_eq!(completion, crate::v2::EvaluationCompletion::Complete);
         }
     }
 }

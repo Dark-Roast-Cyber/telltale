@@ -265,6 +265,12 @@ impl Setup {
     }
 
     fn whole(&self, observations: &[CanonicalObservationV2]) -> Report {
+        let evaluation = self.evaluated(observations);
+        let unevaluated = evaluation.unevaluated().len();
+        Report::of(&evaluation, unevaluated)
+    }
+
+    fn evaluated(&self, observations: &[CanonicalObservationV2]) -> CanonicalSourceEvaluation {
         let instance = instance();
         let rules = process_rules();
         let process = Some((rules, &self.config));
@@ -275,7 +281,7 @@ impl Setup {
             observations,
         };
         let (plan, work) = (self.plan(), self.work());
-        let evaluation = match (&self.tokenization, &self.detailed) {
+        match (&self.tokenization, &self.detailed) {
             (Some(compiled), options) => {
                 let charge = &mut |_| Ok::<_, ProcessingError>(());
                 let tokenized = tokenize(observations, compiled.config(), charge).unwrap();
@@ -303,9 +309,7 @@ impl Setup {
                 evaluate_source_with_work_budget(input(observations), plan, process, &work)
             }
         }
-        .unwrap();
-        let unevaluated = evaluation.unevaluated().len();
-        Report::of(&evaluation, unevaluated)
+        .unwrap()
     }
 
     fn source<'a>(&'a self, instance: &'a CorrelationId) -> StreamedSource<'a> {

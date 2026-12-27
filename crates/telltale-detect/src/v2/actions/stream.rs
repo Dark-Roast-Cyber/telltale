@@ -859,7 +859,6 @@ impl<'a> SourceStream<'a> {
         input: SessionInput,
         budget: &mut RetentionBudget,
     ) -> Result<Finished<'a>, ProcessingError> {
-        let unevaluated = !input.unevaluated.is_empty();
         let mut decided = self.decide(view, tallies, input, true, budget)?;
         decided.rules.identify_matches(
             |index| (view.fact(index).observation_id(), view.fact(index).time()),
@@ -895,9 +894,13 @@ impl<'a> SourceStream<'a> {
                 Err(error) => return Err(error),
             }
         }
-        let unevaluated = unevaluated || !decided.rules.unevaluated().is_empty();
+        // Also what was read and then not linked.
+        let chains = decided.processes.iter().flat_map(|c| c.unevaluated());
+        let unevaluated = decided.rules.unevaluated().iter().chain(chains);
+        let unevaluated = unevaluated.map(|index| view.ordered[*index]);
+        let unevaluated = unevaluated.collect::<Vec<_>>();
         let (session, limits) = summary.finish(
-            self.session_read(unevaluated),
+            self.session_read(!unevaluated.is_empty()),
             decided.rules,
             decided.processes,
             findings,
@@ -907,6 +910,7 @@ impl<'a> SourceStream<'a> {
             session,
             limits,
             acts: decided.acts,
+            unevaluated,
             shortened,
             unread,
             unread_records,
@@ -949,6 +953,7 @@ impl<'a> SourceStream<'a> {
         let unscoped = facts.filter(|fact| fact.session == Fact::NO_SESSION);
         let mut unread = unscoped.filter(|fact| fact.has(Fact::UNREAD)).count();
         let mut unread_records = 0;
+        let mut unevaluated = self.store.unevaluated.clone();
         for (view, input) in views.iter().zip(inputs) {
             interruption = interruption.or_else(|| budget.check_stop());
             if interruption.is_some() {
@@ -969,6 +974,7 @@ impl<'a> SourceStream<'a> {
             let finished = finished?;
             unread += finished.unread;
             unread_records += finished.unread_records;
+            unevaluated.extend(finished.unevaluated);
             outcome.omissions.shortened_action_records += finished.shortened;
             outcome.add(finished.session, finished.limits);
             actions.push(finished.acts);
@@ -1043,8 +1049,11 @@ impl<'a> SourceStream<'a> {
             .map(|view| view.number as u32);
         let finished = interruption.map(|_| finished.collect::<HashSet<_>>());
         let places = self.limits.places;
+        unevaluated.sort_unstable();
+        unevaluated.dedup();
         let (unevaluated_observations, unevaluated, unlisted_records) =
-            self.store.unevaluated(places, finished.as_ref());
+            self.store
+                .places_of(&unevaluated, places, finished.as_ref());
         Ok(StreamedEvaluation {
             evaluation,
             unevaluated_observations,
@@ -1069,6 +1078,8 @@ struct Finished<'a> {
     session: CanonicalSessionEvaluation,
     limits: Vec<VisibilityLimit>,
     acts: Vec<Act<'a>>,
+    /// The observations of it that some rule did not evaluate.
+    unevaluated: Vec<u32>,
     /// How many of its process-chain records were shortened.
     shortened: usize,
     /// How many of its observations were not read as actions, and how many of
