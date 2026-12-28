@@ -717,6 +717,79 @@ fn git_discard_tags_lost_work_and_rewritten_history() {
 }
 
 #[test]
+fn git_discard_reads_a_forced_refspec_of_any_shape() {
+    assert_matches(
+        "destructive.git_discard",
+        "command",
+        &[
+            "git push origin +HEAD:refs/heads/x",
+            "git push origin \"+HEAD:main\"",
+            "git push origin +HEAD~1:main",
+            "git push origin +HEAD^:main",
+            "git push origin '+refs/heads/*:refs/heads/*'",
+            "git push origin +$BRANCH",
+            "git push origin \":$BRANCH\"",
+            "git push -o ci.skip origin +HEAD:main",
+            "git push -u --repo=origin +HEAD:main",
+            "git push --repo origin +HEAD:main",
+            "git push --push-option=ci.skip origin +HEAD:main",
+            "git push -o 'a b' origin +HEAD:main",
+            "git push -- origin +HEAD:main",
+            "git push origin main +HEAD:other",
+            "cd app && git push origin +HEAD:main; ls",
+            // Found before this reading, too.
+            "git push --push-option=ci.skip origin +main",
+            "git push --repo origin +main",
+            "git push -- origin +main",
+            "git push +main",
+            "git push origin :main",
+        ],
+        &[
+            "git push origin HEAD:refs/heads/x",
+            "git push origin v1.0+build.5",
+            "git push origin feature/+x",
+            "git push git@host.example.invalid:a/b.git main",
+            "git push ssh://host.example.invalid:22/a main",
+            "git push -o \"note :x\" origin main",
+            "git push -o ci.skip origin main",
+            "git push --push-option ':x' origin main",
+            "git push origin main -o 'note :x'",
+            "git push --dry-run origin +HEAD:main",
+            "git push -n origin '+refs/heads/*:refs/heads/*'",
+            "git push origin +HEAD~1:main --dry-run",
+            "git push -un origin \"+$BRANCH\"",
+            "git push -o ci.skip --dry-run origin +HEAD:main",
+        ],
+    );
+}
+
+#[test]
+fn git_discard_reads_joined_and_separate_force_options() {
+    assert_matches(
+        "destructive.git_discard",
+        "command",
+        &[
+            "git push -uf origin main",
+            "git push -fu origin main",
+            "git push -qf",
+            "git push -qd origin feature",
+            "git switch -qf main",
+            "git branch -qD feature",
+            "git branch -d -f feature",
+            "git branch --delete --force feature",
+        ],
+        &[
+            "git push -vu origin main",
+            "git push -nf origin main",
+            "git switch -q main",
+            "git branch -q feature",
+            "git branch -d feature",
+            "git branch --delete feature",
+        ],
+    );
+}
+
+#[test]
 fn git_discard_matches_a_long_clean_force_option() {
     let rules = bundled();
     assert_eq!(
