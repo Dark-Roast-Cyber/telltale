@@ -248,7 +248,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .selected
         .as_deref()
         .and_then(|id| app.events.finding(id));
-    let wide = ui::is_wide("findings-body");
+    let wide = ui::is_wide(k, "findings-body");
     let narrow = !wide || selected.is_some();
     let list = col()
         .child(filters(app, k, layer, narrow))
@@ -328,12 +328,34 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
         })
         .build(k, layer);
 
-    let search = if narrow {
-        search
-    } else {
-        rune::el().grow(1.0).min_w(200.0).child(search)
-    };
-    let mut filters = row()
+    let has_suppressed =
+        filter.suppressed || app.events.findings().any(|finding| finding.suppressed);
+    let mut suppressed = has_suppressed.then(|| {
+        let (icon, label) = if filter.suppressed {
+            (&glyphs::EYE, "Hide suppressed")
+        } else {
+            (&glyphs::EYE_OFF, "Show suppressed")
+        };
+        IconButton::new(icon)
+            .variant(IconButtonVariant::Ghost)
+            .label(label)
+            .help(label)
+            .on_press(|app: &mut App| {
+                let filter = &mut app.page_mut::<Page>().filter;
+                filter.suppressed = !filter.suppressed;
+            })
+            .build(k)
+            .key("findings-suppressed")
+    });
+    // The menus fill the second line, so there it goes beside the search.
+    let beside_search = suppressed.take_if(|_| narrow);
+    let search = rune::el().grow(1.0).min_w(0.0).child(search);
+    let search = row()
+        .gap(ui::TIGHT)
+        .center_y()
+        .child(search)
+        .children(beside_search);
+    row()
         .key("findings-filters")
         .w_full()
         .flex_wrap()
@@ -341,30 +363,15 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
         .py(ui::NEAR)
         .gap(ui::TIGHT)
         .center_y()
-        .child(search)
+        .child(if narrow {
+            search.w_full()
+        } else {
+            search.grow(1.0).min_w(200.0)
+        })
         .child(severity)
         .child(client)
-        .child(window);
-    if filter.suppressed || app.events.findings().any(|finding| finding.suppressed) {
-        let (icon, label) = if filter.suppressed {
-            (&glyphs::EYE, "Hide suppressed")
-        } else {
-            (&glyphs::EYE_OFF, "Show suppressed")
-        };
-        filters = filters.child(
-            IconButton::new(icon)
-                .variant(IconButtonVariant::Ghost)
-                .label(label)
-                .help(label)
-                .on_press(|app: &mut App| {
-                    let filter = &mut app.page_mut::<Page>().filter;
-                    filter.suppressed = !filter.suppressed;
-                })
-                .build(k)
-                .key("findings-suppressed"),
-        );
-    }
-    filters
+        .child(window)
+        .children(suppressed)
 }
 
 fn list(app: &App, k: &Kit) -> El {

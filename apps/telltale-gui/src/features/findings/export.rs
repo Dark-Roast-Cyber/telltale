@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rune::{El, FileDialogOptions, Tx, col, row, text};
+use rune::{El, FileDialogOptions, Tx, col, row};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Select, SelectOption, SelectState};
 use time::format_description::well_known::Rfc3339;
 
@@ -148,12 +148,12 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
 
 /// What an export holds, and where that differs from the page.
 fn about(filter: &Filter, is_searched: bool) -> String {
-    let mut about = scope(filter);
+    let mut about = scope(filter) + ".";
     if !filter.suppressed {
-        about.push_str(". Includes suppressed findings");
+        about.push_str(" Includes suppressed findings.");
     }
     if is_searched {
-        about.push_str(". The search text is not applied");
+        about.push_str(" Ignores the search.");
     }
     about
 }
@@ -284,13 +284,15 @@ fn close_timeline(app: &mut App) {
 }
 
 fn timeline_dialog(timeline: &Load<String>, k: &Kit, layer: &mut Vec<El>) {
+    // In the middle of the dialog, as on a page.
+    let waiting = || col().w_full().h(400.0);
     let body = match (&timeline.value, &timeline.error) {
         (Some(lines), _) => ui::code(k, "timeline-text", lines),
-        (None, Some(error)) => text(error.clone())
-            .font(k.ty.ui)
-            .color(k.c.text_muted)
-            .wrap(),
-        (None, None) => col().w_full().h(120.0).child(ui::loading(k)),
+        (None, Some(error)) => {
+            let title = "The timeline could not be loaded";
+            waiting().child(ui::empty(k, title, &ui::plain(error), None))
+        }
+        (None, None) => waiting().child(ui::loading(k)),
     };
     Dialog::new("timeline", "Session timeline")
         .open(true)
@@ -337,10 +339,10 @@ mod tests {
     #[test]
     fn the_dialog_says_where_an_export_differs_from_the_page() {
         let mut filter = Filter::default();
-        assert!(about(&filter, false).ends_with(". Includes suppressed findings"));
+        assert!(about(&filter, false).ends_with(". Includes suppressed findings."));
         filter.suppressed = true;
-        assert_eq!(about(&filter, false), scope(&filter));
-        assert!(about(&filter, true).ends_with("search text is not applied"));
+        assert_eq!(about(&filter, false), scope(&filter) + ".");
+        assert!(about(&filter, true).ends_with(". Ignores the search."));
     }
 
     #[test]

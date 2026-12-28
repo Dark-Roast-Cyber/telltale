@@ -1,10 +1,10 @@
 //! The look the pages share. Use these before building anything new, so pages
 //! stay alike.
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, hex, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
-    Button, ButtonVariant, CopyButton, IconButton, IconButtonVariant, Kit, PaletteSeed, ScrollBar,
-    Spinner, glyphs,
+    Button, ButtonVariant, CopyButton, DescriptionList, IconButton, IconButtonVariant, Kit,
+    PaletteSeed, ScrollBar, Spinner, glyphs,
 };
 use time::OffsetDateTime;
 
@@ -362,18 +362,13 @@ pub fn dot(color: Color) -> El {
     el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
 }
 
-/// Two lines after a dot, and something at the end: a row of any list. The
-/// caller adds the key and the press.
-pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: String, end: El) -> El {
+/// Two lines after a dot: a row of any list. The caller adds the key, the
+/// press and what is at the end.
+pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: El) -> El {
     let words = col().grow(1.0).min_w(0.0).gap(HAIR);
     item(k, TWO_LINES)
         .child(dot(mark))
-        .child(
-            words
-                .child(label(k, title).color(ink))
-                .child(small(k, about).truncate()),
-        )
-        .child(end)
+        .child(words.child(label(k, title).color(ink)).child(about))
 }
 
 /// An [`entry`] that opens beside its list, reached with the arrow keys.
@@ -390,13 +385,17 @@ pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
         .hover(k.c.hover)
 }
 
+// For [`Kit::text_size`], too.
 /// Below this width an open detail replaces its list.
 const SPLIT_WIDTH: f32 = 720.0;
-const LIST_WIDTH: f32 = 340.0;
+/// A list beside its detail gets this share, within these widths.
+const LIST_SHARE: f32 = 0.4;
+const LIST_WIDTHS: [f32; 2] = [340.0, 440.0];
 
 /// Whether the [`split`] named `key` has room for a list and its detail.
-pub fn is_wide(key: &'static str) -> bool {
-    rune::memo::layout_with(key, |rect| rect[2] >= SPLIT_WIDTH).unwrap_or(true)
+pub fn is_wide(k: &Kit, key: &'static str) -> bool {
+    let least = k.text_size(SPLIT_WIDTH);
+    rune::memo::layout_with(key, move |rect| rect[2] >= least).unwrap_or(true)
 }
 
 /// A list, and beside it what is open. Escape closes that. The list keeps its
@@ -408,10 +407,31 @@ pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn
         return body.child(list.grow(1.0));
     };
     let mut body = body.on_escape(move |app: &mut App, _| close(app));
-    if is_wide(key) {
-        body = body.child(list.w(LIST_WIDTH)).child(line_down(k));
+    if is_wide(k, key) {
+        let [least, most] = LIST_WIDTHS.map(|width| k.text_size(width));
+        let list = list.w_frac(LIST_SHARE).min_w(least).max_w(most);
+        body = body.child(list).child(line_down(k));
     }
     body.child(detail)
+}
+
+/// The top of a [`split`]'s detail: its title, a line about it, and the button
+/// from [`close_detail`].
+pub fn detail_head(k: &Kit, title: String, about: El, close: El, wide: bool) -> El {
+    let title = text(title)
+        .role("heading")
+        .font(k.ty.body_medium)
+        .color(k.c.text_base)
+        .wrap_anywhere()
+        .selectable(true);
+    let words = col().grow(1.0).min_w(0.0).gap(TIGHT);
+    let words = words.child(title).child(about);
+    let head = row().w_full().gap(NEAR);
+    if wide {
+        head.child(words).child(close)
+    } else {
+        head.child(close).child(words)
+    }
 }
 
 /// The button of a [`split`]'s detail that goes back to the list.
@@ -435,7 +455,37 @@ pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
     let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
     let label = format!("{title}, {about}, {when}");
     let mark = severity_color(k, finding.severity);
-    entry(k, mark, title, k.c.text_base, about, small(k, when)).label(label)
+    // Below the title, which needs the width.
+    let about = row()
+        .w_full()
+        .gap(NEAR)
+        .child(small(k, about).grow(1.0).min_w(0.0).truncate())
+        .child(small(k, when));
+    entry(k, mark, title, k.c.text_base, about).label(label)
+}
+
+/// Short facts in a detail, each after its label.
+pub fn facts(key: &str) -> DescriptionList {
+    DescriptionList::new()
+        .key(key)
+        .label_width(96.0)
+        .selectable(true)
+}
+
+/// A value of [`facts`], which may be one long word.
+pub fn value(k: &Kit, value: impl Into<String>) -> El {
+    text(value.into())
+        .font(k.ty.ui)
+        .color(k.c.text_base)
+        .min_w(0.0)
+        .wrap_anywhere()
+        .selectable(true)
+}
+
+/// A control level with the first line of a text in `font`, which it does not
+/// make higher.
+pub fn on_line(font: TextStyle, control: El) -> El {
+    row().h(font.line_height).center_y().child(control)
 }
 
 /// A label over a value that can be selected and copied.
@@ -468,21 +518,22 @@ pub fn code(k: &Kit, key: &str, value: &str) -> El {
                 .wrap_anywhere()
                 .selectable(true),
         )
-        .child(CopyButton::new(value).help("Copy").build(k))
+        .child(on_line(
+            k.ty.mono,
+            CopyButton::new(value).help("Copy").build(k),
+        ))
 }
 
-/// How long ago, in one short word: "now", "5m", "3h", "2d", or a date.
+/// How long ago, in one short word: "now", "5m", "3h", "2d", "5w".
 pub fn ago(at: OffsetDateTime) -> String {
     since(at, OffsetDateTime::now_utc())
 }
 
-/// [`ago`] in a sentence: "just now", "5m ago", "on 1970-01-01".
+/// [`ago`] in a sentence: "just now", "5m ago".
 pub fn ago_words(at: OffsetDateTime) -> String {
-    let word = ago(at);
-    match word.as_str() {
+    match ago(at).as_str() {
         "now" => "just now".into(),
-        date if date.contains('-') => format!("on {date}"),
-        _ => format!("{word} ago"),
+        word => format!("{word} ago"),
     }
 }
 
@@ -493,7 +544,7 @@ fn since(at: OffsetDateTime, now: OffsetDateTime) -> String {
         minutes @ 1..60 => format!("{minutes}m"),
         minutes @ 60..1440 => format!("{}h", minutes / 60),
         minutes @ 1440..43200 => format!("{}d", minutes / 1440),
-        _ => at.date().to_string(),
+        minutes => format!("{}w", minutes / 10080),
     }
 }
 
@@ -555,7 +606,7 @@ mod tests {
         let words = [-30, 20, 90, 3 * 3600, 50 * 3600]
             .map(|seconds| since(now - Duration::seconds(seconds), now));
         assert_eq!(words, ["now", "now", "1m", "3h", "2d"]);
-        assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "1970-01-01");
+        assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "57w");
     }
 
     #[test]

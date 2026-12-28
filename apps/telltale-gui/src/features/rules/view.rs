@@ -59,7 +59,7 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(filters(page, snapshot, k, layer))
         .child(list(k, shown));
     let detail = page.selected.as_deref();
-    let detail = detail.map(|id| details(page, id, k, ui::is_wide("rules-body")));
+    let detail = detail.map(|id| details(page, id, k, ui::is_wide(k, "rules-body")));
     ui::split(k, "rules-body", list, detail, |app| {
         super::select(app, None)
     })
@@ -192,7 +192,8 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
     let title = rule.title().to_owned();
     let switch = rule_switch(page, rule, "rule-switch", k);
     let label = format!("{title}, {about}");
-    let row = ui::entry(k, dot, title, ink, about, switch);
+    let about = ui::small(k, about).truncate();
+    let row = ui::entry(k, dot, title, ink, about).child(switch);
     ui::selectable(k, row, page.selected.as_deref() == Some(id))
         .key(row_key(id))
         .role("listitem")
@@ -235,26 +236,11 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
     }
     let category = category_name(category_id(rule));
     let kind = kind.child(ui::small(k, category));
-    let title = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(ui::TIGHT)
-        .child(
-            text(rule.title().to_owned())
-                .role("heading")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .wrap(),
-        )
-        .child(kind);
+    let title = rule.title().to_owned();
     let mut body = col()
         .w_full()
         .gap(GAP)
-        .child(if wide {
-            row().w_full().gap(ui::NEAR).child(title).child(close)
-        } else {
-            row().w_full().gap(ui::NEAR).child(close).child(title)
-        })
+        .child(ui::detail_head(k, title, kind, close, wide))
         .child(controls(page, rule, k))
         .child(ui::field(k, "What it looks for", &entry.explanation));
     if !entry.when_all_categories.is_empty() {
@@ -284,17 +270,19 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .chain(&entry.atlas_tags)
         .map(|id| id.strip_prefix("atlas:").unwrap_or(id))
         .collect();
+    let mut facts = ui::facts("rule-facts");
     if !techniques.is_empty() {
-        body = body.child(ui::field(k, "Techniques", &techniques.join(", ")));
+        facts = facts.item_el("Techniques", ui::value(k, techniques.join(", ")));
     }
     let source = match &rule.source {
         Source::Core => "Core rules",
         Source::Community => "Community rules",
         Source::Package(name) | Source::File(name) => name,
     };
-    body = body
-        .child(ui::field(k, "Source", source))
-        .child(ui::field(k, "Rule ID", id));
+    let facts = facts
+        .item_el("Source", ui::value(k, source))
+        .item_el("Rule ID", ui::value(k, id));
+    body = body.child(facts.build(k));
     if !entry.references.is_empty() {
         let links = entry.references.iter().enumerate();
         let links = links.map(|(index, url)| reference(k, index, url));
@@ -376,8 +364,11 @@ fn reference(k: &Kit, index: usize, url: &str) -> El {
             .selectable(true);
     };
     let target = url.to_owned();
+    let label = shown.to_owned();
+    // One line: the start says whose page it is, the end which one.
     Link::new(shown)
-        .wrap_anywhere()
+        .label_with(|font, color| text(label).font(font).color(color).truncate_middle())
+        .help(url)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if tx.open_url(&target).is_err() {
                 app.fail("This link could not be opened.", tx);
