@@ -4441,11 +4441,17 @@ fn plainer(tokens: &[String]) -> Vec<String> {
             plain.push(word.clone());
             continue;
         };
-        plain.push(match ends.strip_prefix('o') {
-            Some(file) => format!("-o{file}"),
-            None if ends.starts_with('O') => "-O".to_owned(),
-            None => "-s".to_owned(),
-        });
+        match ends.strip_prefix('O') {
+            Some(more) => {
+                plain.push("-O".to_owned());
+                // `-Oe URL`: what takes a value keeps it.
+                let more = curl_options(&format!("-{more}")).map(|(_, ends)| ends.to_owned());
+                let more = more.filter(|ends| !ends.is_empty() && !ends.starts_with(['o', 'O']));
+                plain.extend(more.map(|ends| format!("-{ends}")));
+            }
+            None if ends.is_empty() => plain.push("-s".to_owned()),
+            None => plain.push(format!("-{ends}")),
+        }
     }
     plain
 }
@@ -4477,6 +4483,8 @@ fn downloaded_artifacts(
             continue;
         };
         charge_tokens(t, budget)?;
+        charge_tokens(t, budget)?;
+        let request = super::http::request(t);
         let artifact = (|| {
             let client = super::http::client_name(&t[0]);
             let bindings = t
@@ -4538,7 +4546,7 @@ fn downloaded_artifacts(
                             break;
                         }
                         if token == "-O" || token == "--remote-name" {
-                            artifact = remote_basename(t);
+                            artifact = remote_basename(&request);
                             break;
                         }
                     }
@@ -4575,7 +4583,7 @@ fn downloaded_artifacts(
                 }
             }
             if artifact.is_none() && client == "wget" {
-                artifact = remote_basename(t);
+                artifact = remote_basename(&request);
             }
             artifact
                 .filter(|s| !s.contains(['`', '*', '%', '(', ')']) && !s.is_empty())
@@ -4588,21 +4596,35 @@ fn downloaded_artifacts(
     }
     Ok(artifacts)
 }
-fn remote_basename(tokens: &[String]) -> Option<String> {
-    let mut urls = tokens.iter().filter(|s| {
-        s.starts_with("https://") || s.starts_with("http://") || s.starts_with("ftp://")
-    });
-    let url = urls.next()?;
-    if urls.next().is_some() {
+/// The file name of the one URL a client is told to fetch. Any second target
+/// leaves it unknown which one the name belongs to.
+fn remote_basename(request: &super::http::Request<'_>) -> Option<String> {
+    let doubtful = |word: &str| {
+        request
+            .doubtful
+            .iter()
+            .any(|other| std::ptr::eq(*other, word))
+    };
+    // A stray bracket, variable or plain word is no address.
+    let address = |word: &str| {
+        let host = word.split(['/', '?', '#']).next().unwrap_or_default();
+        word.contains("://")
+            || (host.contains('.') && host.starts_with(|ch: char| ch.is_ascii_alphanumeric()))
+            || host.split(':').next() == Some("localhost")
+    };
+    let mut targets = request.targets.iter().copied();
+    let url = targets.find(|word| address(word) && !doubtful(word))?;
+    if targets.any(|word| address(word) && !doubtful(word)) {
         return None;
     }
-    let path = url
-        .split(['?', '#'])
-        .next()?
-        .split_once("://")?
-        .1
-        .split_once('/')?
-        .1;
+    let (scheme, rest) = url.split(['?', '#']).next()?.split_once("://")?;
+    if !["http", "https", "ftp"]
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known))
+    {
+        return None;
+    }
+    let path = rest.split_once('/')?.1;
     let basename = path.rsplit('/').next()?;
     (!basename.is_empty()).then(|| basename.to_owned())
 }

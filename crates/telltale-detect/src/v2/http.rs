@@ -109,6 +109,10 @@ pub(crate) struct Request<'a> {
     /// The client may follow a redirect, which can re-send the body to a host
     /// no word names: curl with `-L`, wget and the cmdlets unless told not to.
     pub(crate) redirects: bool,
+    /// Targets without a scheme behind an option this reading does not know:
+    /// each may be that option's value.
+    pub(crate) doubtful: Vec<&'a str>,
+    unknown_option: bool,
 }
 
 /// The data options of one curl request, up to `--next` or the end.
@@ -133,6 +137,11 @@ impl<'a> Request<'a> {
     fn next(&mut self, options: &mut CurlData) {
         self.end(options);
         self.unread = true;
+    }
+
+    fn unknown(&mut self) {
+        self.unread = true;
+        self.unknown_option = true;
     }
 
     fn url(&mut self, token: &'a str) {
@@ -426,6 +435,7 @@ const WGET_VALUES: &[&str] = &[
     "output-file",
     "append-output",
     "user-agent",
+    "referer",
     "timeout",
     "tries",
     "wait",
@@ -483,6 +493,7 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
     };
     let mut rest = tokens.iter().skip(1);
     while let Some(token) = rest.next() {
+        let after_unknown = std::mem::take(&mut request.unknown_option);
         if std::mem::take(&mut redirected) {
             request.seen(token);
             continue;
@@ -560,9 +571,9 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     value();
                 }
                 _ if wget && WGET_LONG_FLAGS.contains(&flag) && attached.is_none() => {}
-                // `--next` starts another request; any other option is
-                // unknown, and whether it takes a value is too, so the next
-                // word is still read as an operand.
+                // Whether an unknown option takes a value is unknown too, so
+                // the next word is still read as an operand.
+                _ if attached.is_none() => request.unknown(),
                 _ => request.unread = true,
             }
         } else if let Some(short) = token
@@ -575,7 +586,11 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                 wget_short(short, &mut rest, &mut request);
             }
         } else if !token.starts_with('-') {
+            let known = request.targets.len();
             redirected = request.operand(token, false);
+            if after_unknown && request.targets.len() > known && !token.contains("://") {
+                request.doubtful.push(token);
+            }
         }
     }
     request.end(&mut options);
@@ -601,8 +616,9 @@ fn curl_short<'a>(
             continue;
         }
         if !CURL_VALUE_FLAGS.contains(flag) {
-            // `-:` starts another request; any other letter is unknown.
-            request.unread = true;
+            if flag != ':' {
+                request.unknown();
+            }
             continue;
         }
         let tail = &short[offset + flag.len_utf8()..];
@@ -649,7 +665,7 @@ fn wget_short<'a>(
             continue;
         }
         if !WGET_SHORT_VALUES.contains(flag) && !matches!(flag, 'e' | 'i' | 'B') {
-            request.unread = true;
+            request.unknown();
             break;
         }
         let tail = &short[offset + flag.len_utf8()..];
