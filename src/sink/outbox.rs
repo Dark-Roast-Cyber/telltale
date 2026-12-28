@@ -18,6 +18,8 @@ use crate::event::{
     Event, NATIVE_SCHEMA_VERSION, PrivacySanitizer, SanitizationContext,
     check_serialized_event_markers, serialize_event_for_emission,
 };
+use telltale_sources::journal;
+
 use crate::file_lock::{
     PinnedFile, SidecarLock, open_pinned_read, remove_verified_file, stable_file_identity,
     sync_parent,
@@ -33,9 +35,10 @@ use storage::{storage_delivery_error, storage_error, storage_message};
 const CURSOR_INTEGRITY_WINDOW: usize = 4 * 1024;
 const MAX_CURSOR_TEXT: usize = 128;
 // These say what a person can do, and have to fit the 200 bytes of a diagnostic.
-const TRUNCATED_LOG: &str = "durable JSONL generation was truncated: the log is shorter than what was read of it. Set a new delivery.outbox_path to go on";
-const CHANGED_LOG: &str = "durable JSONL generation integrity check failed: the log was changed after it was read. Set a new delivery.outbox_path to go on";
-const CURSOR_IN_A_LINE: &str = "durable ingest cursor is not at a complete line boundary: the log was changed or replaced after it was read. Set a new delivery.outbox_path to go on";
+const CURSOR_FILE_GONE: &str = "durable JSONL generation metadata contains a missing present generation (the one last read). Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const TRUNCATED_LOG: &str = "durable JSONL generation was truncated: the log last read is shorter than before. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const CHANGED_LOG: &str = "durable JSONL generation integrity check failed: the log last read was changed. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const CURSOR_IN_A_LINE: &str = "durable ingest cursor is not at a complete line boundary: the log last read was replaced. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
 const OTHER_LOG_PATH: &str = "durable outbox is bound to a different canonical JSONL journal: the log path has changed. Set it back or set a new delivery.outbox_path";
 const MAX_RETRY_DELAY_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_CAPACITY_SCAN_BYTES: u64 = 64 * 1024 * 1024;
@@ -613,6 +616,14 @@ impl Outbox {
         let namespace = journal_namespace(&transaction)?;
         ensure_journal_path(&transaction, path_hash)?;
         ensure_sink_identities(&transaction, sink_ids)?;
+        // Without that file nothing shows what was read of the later ones.
+        if let Some(cursor) = &current_cursor
+            && !generations
+                .iter()
+                .any(|file| file.identity == cursor.generation_id)
+        {
+            return Err(storage_message(CURSOR_FILE_GONE));
+        }
         let deleted = settle_generations(
             &transaction,
             path_hash,
@@ -623,9 +634,7 @@ impl Outbox {
 
         if generations.is_empty() {
             if current_cursor.is_some() {
-                return Err(storage_message(
-                    "durable ingest cursor generation is missing",
-                ));
+                return Err(storage_message(CURSOR_FILE_GONE));
             }
             transaction
                 .commit()
@@ -1759,7 +1768,7 @@ fn validate_generation_metadata(
                     .unwrap_or_default()
                     .to_string_lossy();
                 return Err(storage_message(format!(
-                    "pruned durable JSONL generation reappeared as {name}, which has the identity of a deleted log. Move it elsewhere or set a new delivery.outbox_path"
+                    "pruned durable JSONL generation reappeared as {name}, which has the identity of a deleted log. Set a new delivery.outbox_path, or move the file away if its events are not needed"
                 )));
             }
             GenerationLifecycle::Present
@@ -1812,21 +1821,27 @@ fn settle_generations(
     let metadata = read_generation_metadata(transaction)?;
 
     // A file system can give a new file the identity of a deleted one.
-    if let Some(active) = generations.last().filter(|file| file.is_active)
-        && position + 1 < generations.len()
-        && metadata.iter().any(|record| {
-            record.generation_id == active.identity
+    let reused = generations[position + 1..].iter().filter(|file| {
+        metadata.iter().any(|record| {
+            record.generation_id == file.identity
                 && record.journal_path_hash == path_hash
                 && record.lifecycle == GenerationLifecycle::Pruned
         })
-    {
+    });
+    let reused = reused.collect::<Vec<_>>();
+    if !reused.is_empty() {
         let mut file = open_pinned_read(&generations[position].path)
             .map_err(|error| storage_error("open JSONL cursor generation", error))?;
         verify_cursor_against_file(cursor, &mut file)?;
+        if !nothing_is_missing(transaction, &generations[position..])? {
+            return Ok(0);
+        }
+    }
+    for file in reused {
         transaction
             .execute(
                 "DELETE FROM event_origins WHERE generation_id = ?1",
-                params![active.identity],
+                params![file.identity],
             )
             .map_err(|error| storage_error("forget the origins of a deleted log", error))?;
         transaction
@@ -1834,7 +1849,7 @@ fn settle_generations(
                 "UPDATE journal_generations
                  SET lifecycle = 'present', pruned_at = NULL, observed_at = ?1
                  WHERE generation_id = ?2",
-                params![unix_seconds(), active.identity],
+                params![unix_seconds(), file.identity],
             )
             .map_err(|error| storage_error("record a new log", error))?;
     }
@@ -1878,6 +1893,53 @@ fn settle_generations(
         }
     }
     Ok(deleted)
+}
+
+/// Whether the names of the files from the cursor on show that none between them is
+/// gone: each rotation takes the next counter of its day, or starts a later day. A
+/// release that took free counters again leaves gaps. Behind one, a file is accepted
+/// only if every record in it is stored.
+fn nothing_is_missing(
+    connection: &Connection,
+    files: &[JsonlGeneration],
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let Some(active) = files.last().filter(|file| file.is_active) else {
+        return Ok(false);
+    };
+    let (stem, extension) = journal::rotation_components(&active.path)?;
+    let name = |file: &JsonlGeneration| {
+        journal::parse_rotated_name(file.path.file_name()?.to_str()?, &stem, &extension)
+    };
+    for pair in files[..files.len() - 1].windows(2) {
+        let (Some((day, counter)), Some((next_day, next_counter))) =
+            (name(&pair[0]), name(&pair[1]))
+        else {
+            return Ok(false);
+        };
+        let follows = if next_day == day {
+            counter.checked_add(1) == Some(next_counter)
+        } else {
+            next_day > day && next_counter == 0
+        };
+        if !follows && !is_stored_completely(connection, &pair[1])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the outbox holds every record of a file, as read from this very file.
+fn is_stored_completely(
+    connection: &Connection,
+    file: &JsonlGeneration,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let bytes = open_pinned_read(&file.path)
+        .and_then(|mut file| file.snapshot())
+        .map_err(|error| storage_error("read JSONL generation", error))?;
+    let identity = file.identity.clone();
+    let progress = parse_generation(&JournalSnapshot { identity, bytes }, 0)?;
+    Ok(progress.complete
+        && generation_origins_match(connection, &file.identity, &progress.payloads)?)
 }
 
 /// Ingest form: validate, then record every unrecorded generation as present

@@ -32,7 +32,8 @@
   removing such a line by hand is no longer taken for lost events.
 - Fixed, output: durable delivery no longer stops for good when a new log file gets the
   file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
-  a rotated log that was read completely is deleted by hand. Installations that stopped
+  a rotated log that was read completely is deleted by hand. The same holds after
+  durable delivery was off for no more rotations than `keep`. Installations that stopped
   for the first reason go on with the next scan. Where durable delivery still refuses the
   log, the message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
