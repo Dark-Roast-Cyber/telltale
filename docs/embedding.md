@@ -2021,6 +2021,11 @@ source, return `None`.
   row at `-1`, while a cut at `-1` continues from `0`. This is progress, not
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
+- A store in which every `time_updated` is negative has no checkpoint. A scan that reads
+  such a store to its end has no failure and no token: scan again without one. If its
+  first window is cut, `backlog_unfinished()` is `true` and the token continues in the
+  same process, but `ResumeToken::parse` rejects its text. OpenCode does not write such
+  times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described

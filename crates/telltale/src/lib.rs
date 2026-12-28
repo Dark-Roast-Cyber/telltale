@@ -584,6 +584,7 @@ impl std::error::Error for ResumeTokenError {}
 /// The selected stream's high-water, never earlier than a token of the same
 /// stream or of one it supersedes. Another token does not bound it; when the
 /// selected stream reported nothing yet, the resumed token is returned unchanged.
+/// A store read to its end whose newest message is dated before 1970 has none.
 fn resume_token(
     source: &Source,
     progress: telltale_sources::acquisition::AcquisitionProgress,
@@ -605,6 +606,8 @@ fn resume_token(
         })
         .map(|resumed| resumed.checkpoint);
     match high_water.max(prior) {
+        // No token can name it, and every later message is after it.
+        Some(..0) if continue_after.is_none() => None,
         Some(checkpoint) => Some(ResumeToken::new(
             descriptor,
             resume_binding(source),
