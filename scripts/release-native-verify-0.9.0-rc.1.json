@@ -1,0 +1,90 @@
+{
+  "release_tag": "v0.9.0-rc.1",
+  "package_version": "0.9.0-rc.1",
+  "source_sha": "f634ee563a1723641277583ae3dda0343306802c",
+  "version_prefix": "telltale 0.9.0-rc.1 (f634ee563a17",
+  "release_id": 500341120,
+  "targets": {
+    "x86_64-pc-windows-msvc": {
+      "archive": "telltale-v0.9.0-rc.1-x86_64-pc-windows-msvc.zip",
+      "archive_sha256": "8958defbb266f3f15644e7667fbf72dcaf7eb454fd862831c908607fc0f3722f",
+      "binary": "telltale.exe",
+      "binary_sha256": "c6541fbe0355a4971372b261ebb2aa61569f021f53fe11e91d9943919759e232",
+      "runner": "windows-latest",
+      "expected_os": "Windows",
+      "expected_unames": [
+        "AMD64",
+        "x86_64"
+      ]
+    },
+    "x86_64-apple-darwin": {
+      "archive": "telltale-v0.9.0-rc.1-x86_64-apple-darwin.tar.gz",
+      "archive_sha256": "5f439d4d7893b0715e5115741f23aa2a37024ff84657ae4a653ff43a01d64080",
+      "binary": "telltale",
+      "binary_sha256": "e67f4ee1d1e81a253f997ae5a2251af5fa4ae8c0c91ce2fbed1fef731dbb4819",
+      "runner": "macos-15-intel",
+      "expected_os": "macOS",
+      "expected_unames": [
+        "x86_64"
+      ]
+    },
+    "aarch64-apple-darwin": {
+      "archive": "telltale-v0.9.0-rc.1-aarch64-apple-darwin.tar.gz",
+      "archive_sha256": "36b1cbdc25f867676cc6d25888361c7cbeb4caf2bd9c86474ea68cdcdfc88a5a",
+      "binary": "telltale",
+      "binary_sha256": "1a967a1e5d909a8d5d487e38035e585a47fd7e9f27108efa71026ea0f3a96d1c",
+      "runner": "macos-latest",
+      "expected_os": "macOS",
+      "expected_unames": [
+        "arm64",
+        "aarch64"
+      ]
+    },
+    "x86_64-unknown-linux-gnu": {
+      "archive": "telltale-v0.9.0-rc.1-x86_64-unknown-linux-gnu.tar.gz",
+      "archive_sha256": "b97897930772d931135227988c581e0f9c4b93bbe026eec9cf0b9e18864b7c87",
+      "binary": "telltale",
+      "binary_sha256": "c9a70fe139f78ba566e47998f7c2a91761b6a21c099299f21ab3de57b64634bb",
+      "runner": "ubuntu-latest",
+      "expected_os": "Linux",
+      "expected_unames": [
+        "x86_64"
+      ]
+    },
+    "aarch64-unknown-linux-gnu": {
+      "archive": "telltale-v0.9.0-rc.1-aarch64-unknown-linux-gnu.tar.gz",
+      "archive_sha256": "5d0fd412c25839b79d822258733671be7642a7f45abe5ee0ed94e2ce4dd76fe0",
+      "binary": "telltale",
+      "binary_sha256": "e00cd927c0a6251c8f2b63e56bba344205e1cd11909a76c7670bfb7367523b33",
+      "runner": "ubuntu-24.04-arm",
+      "expected_os": "Linux",
+      "expected_unames": [
+        "aarch64",
+        "arm64"
+      ]
+    },
+    "x86_64-unknown-linux-musl": {
+      "archive": "telltale-v0.9.0-rc.1-x86_64-unknown-linux-musl.tar.gz",
+      "archive_sha256": "2376204b09e745c738249f33ac17285f0780e6d2185604ecee60269d4002d24a",
+      "binary": "telltale",
+      "binary_sha256": "cdcfb3a0bbce4659e45a89b7b9b713fcb602254c5b2cb33c6d8cc57e80eac8e5",
+      "runner": "ubuntu-latest",
+      "expected_os": "Linux",
+      "expected_unames": [
+        "x86_64"
+      ]
+    },
+    "aarch64-unknown-linux-musl": {
+      "archive": "telltale-v0.9.0-rc.1-aarch64-unknown-linux-musl.tar.gz",
+      "archive_sha256": "143b5874cb309801569a4b6a2bcf98094e188276e00234ed2fdf6507c6426f6a",
+      "binary": "telltale",
+      "binary_sha256": "e48f47fc0c39a01e1e276f6638963cb76999214d9e0f02b94dc53782ed7f39f8",
+      "runner": "ubuntu-24.04-arm",
+      "expected_os": "Linux",
+      "expected_unames": [
+        "aarch64",
+        "arm64"
+      ]
+    }
+  }
+}
