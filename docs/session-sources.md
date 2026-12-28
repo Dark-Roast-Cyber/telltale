@@ -733,7 +733,11 @@ Claude Code adapter notes:
   SDK bundled with Claude Code 2.1.332 and current transcripts; every key and
   value is checked. None of these values are projected, a `tools-used` list
   or data-flow tool name adds no tool activity, and
-  any other shape stays quarantined. API request replays are opaque bookkeeping,
+  any other shape stays quarantined. A `call-started` entry, which Claude Code
+  writes with the input of a call before it runs, is bookkeeping only when an
+  assistant record of the same session in the file holds the call. Without one,
+  as when Claude Code was stopped during the call, the call is not evaluated and
+  the entry stays quarantined. API request replays are opaque bookkeeping,
   not another execution of any tool calls they contain. Their nested text and
   tools contribute no activity facts. This is not inference-traffic
   normalization or a claim of full support for unpublished request schemas.

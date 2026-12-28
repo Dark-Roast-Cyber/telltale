@@ -478,3 +478,65 @@ fn bookkeeping_replays_are_opaque_to_observations_and_activity() {
         );
     }
 }
+
+fn call_started(session: &str, id: &str) -> Value {
+    json!({"type":"call-started","sessionId":session,"toolUseId":id,"name":"Bash",
+        "promptUuid":"prompt","lastRowUuid":"row","timestamp":"2026-10-16T00:00:00Z",
+        "input":{"command":"printf PRIVATE"}})
+}
+
+fn calling(kind: &str, session: &str, id: &str) -> Value {
+    json!({"type":kind,"sessionId":session,"message":{"role":"assistant","content":[
+        {"type":"tool_use","id":id,"name":"Bash","input":{"command":"printf synthetic"}}]}})
+}
+
+/// Claude Code announces a call before its assistant record is written. Only
+/// with that record is the call evaluated, wherever in the file it stands.
+#[test]
+fn an_announced_call_is_bookkeeping_only_beside_its_assistant_record() {
+    let started = call_started("synthetic", "toolu_1");
+    let call = calling("assistant", "synthetic", "toolu_1");
+    for lines in [
+        [started.clone(), call.clone()],
+        [call.clone(), started.clone()],
+    ] {
+        let batch = acquire_lines("synthetic-announced.jsonl", &lines);
+        assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+        assert_eq!(
+            batch.accounting.coverage,
+            AccountingCoverage::CompleteSource
+        );
+        assert!(!format!("{:?}", batch.observations).contains("PRIVATE"));
+        let counts = &batch.accounting.sessions[0].counts;
+        assert_eq!((counts.native_units, counts.tool_calls), (2, 1));
+    }
+
+    // What repeats a request, a result, or another call or session is not that call.
+    let result = json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}});
+    let mut changed = vec![started.clone(); 4];
+    changed[0]["input"] = json!("printf PRIVATE");
+    changed[1]["extra"] = json!(1);
+    changed[2]["name"] = json!("");
+    changed[3].as_object_mut().unwrap().remove("lastRowUuid");
+    let alone = [
+        calling("api-request-blob", "synthetic", "toolu_1"),
+        result,
+        calling("assistant", "synthetic", "toolu_2"),
+        calling("assistant", "other", "toolu_1"),
+    ];
+    let cases = alone.map(|beside| (beside, started.clone()));
+    let cases = cases
+        .into_iter()
+        .chain(changed.into_iter().map(|started| (call.clone(), started)));
+    for (beside, started) in cases {
+        let batch = acquire_lines("synthetic-orphan.jsonl", &[beside, started.clone()]);
+        let units = batch.quarantined.iter();
+        let units = units.map(|unit| (unit.source_sequence, unit.code));
+        assert_eq!(
+            units.collect::<Vec<_>>(),
+            [(1, "unknown_discriminator")],
+            "{started}"
+        );
+    }
+}

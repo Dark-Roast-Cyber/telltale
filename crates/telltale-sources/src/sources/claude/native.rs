@@ -7,7 +7,7 @@ use crate::acquisition::{
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::acquisition::containment::{
@@ -117,6 +117,23 @@ pub(crate) struct ClaudeReader<'a> {
     states_session: bool,
     /// The records whose types were restored, by position.
     restored: BTreeSet<u64>,
+    /// The calls of assistant records, see [`call_key`].
+    calls: HashSet<[u8; 16]>,
+}
+
+/// The calls of a source that are told apart. Past them a `call-started` record
+/// can be listed though its call is evaluated.
+const MAX_CALL_KEYS: usize = 1024 * 1024;
+
+/// A call by the session and the ID that a record states for it.
+fn call_key(record: &Value, id: &str) -> [u8; 16] {
+    let session = record["sessionId"].as_str().unwrap_or_default();
+    let mut digest = Sha256::new();
+    digest.update((session.len() as u64).to_le_bytes());
+    digest.update(session.as_bytes());
+    digest.update(id.as_bytes());
+    let digest = digest.finalize();
+    std::array::from_fn(|at| digest[at])
 }
 
 impl<'a> ClaudeReader<'a> {
@@ -131,7 +148,17 @@ impl<'a> ClaudeReader<'a> {
             observed: 0,
             states_session: false,
             restored: BTreeSet::new(),
+            calls: HashSet::new(),
         }
+    }
+
+    /// Whether a record only announces a call that an assistant record holds,
+    /// before or after it. One of a call that was never written has the only
+    /// trace of it, so it is no bookkeeping.
+    fn announces_known_call(&self, value: &Value) -> bool {
+        value["toolUseId"]
+            .as_str()
+            .is_some_and(|id| self.calls.contains(&call_key(value, id)))
     }
 }
 
@@ -154,6 +181,15 @@ impl RecordReader for ClaudeReader<'_> {
         if !self.strict {
             if restore_types(value) {
                 self.restored.insert(self.observed);
+            }
+            if value["type"] == "assistant" {
+                let blocks = content_blocks(value).into_iter().flatten();
+                let calls = blocks.filter(|block| block["type"] == "tool_use");
+                for id in calls.filter_map(|block| block["id"].as_str()) {
+                    if self.calls.len() < MAX_CALL_KEYS {
+                        self.calls.insert(call_key(value, id));
+                    }
+                }
             }
             self.states_session = self.states_session
                 || matches!(
@@ -189,7 +225,8 @@ impl RecordReader for ClaudeReader<'_> {
         let mut ownership = claude_session(value, &mut containment);
         let discriminator = claude_discriminator(value);
         let conversational = discriminator.is_none_or(is_known_claude_discriminator);
-        let is_bookkeeping = is_claude_bookkeeping(envelope, discriminator);
+        let is_bookkeeping = is_claude_bookkeeping(envelope, discriminator)
+            && (discriminator != Some("call-started") || self.announces_known_call(value));
         let says_something = conversational
             && !is_bookkeeping
             && !matches!(discriminator, None | Some("session_meta"));
@@ -568,7 +605,7 @@ fn is_claude_bookkeeping(envelope: &Map<String, Value>, kind: Option<&str>) -> b
                         && tools.iter().all(|tool| bounded_str(Some(tool)))
                 });
     }
-    // No published source defines the next three; their shapes come from current
+    // No published source defines the next four; their shapes come from current
     // transcripts. Their identifiers are never projected.
     if kind == "session-owner" {
         // The account and organization that own the session, and in later releases
@@ -594,6 +631,26 @@ fn is_claude_bookkeeping(envelope: &Map<String, Value>, kind: Option<&str>) -> b
             && ["credential", "provider"]
                 .iter()
                 .all(|key| bounded_identifier(envelope.get(*key)));
+    }
+    if kind == "call-started" {
+        // A call that is about to run, with its input. The assistant record that
+        // holds the call is the one that is read.
+        let keys = [
+            "type",
+            "sessionId",
+            "toolUseId",
+            "name",
+            "promptUuid",
+            "lastRowUuid",
+            "timestamp",
+            "input",
+        ];
+        return has_exact_keys(envelope, &keys)
+            && has_session_id(envelope)
+            && keys[2..7]
+                .iter()
+                .all(|key| bounded_identifier(envelope.get(*key)))
+            && envelope.get("input").is_some_and(Value::is_object);
     }
     if kind == "agent-setting" {
         // The named agent configuration the session runs with.
