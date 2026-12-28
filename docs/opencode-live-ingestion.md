@@ -308,6 +308,11 @@ A chain is not found this way:
 - by a custom modifier without a `link`, or by a process-chain rule. Neither of them
   looks back.
 
+The state remembers which chains it reported, up to 1,024 hashes for one session and
+32,768 for all, the oldest going first. Where it no longer has those of a session, the
+content of the detection decides: nothing is sent again, but a new chain whose event
+says the same as one that was sent is not reported either.
+
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,
 so unseen late or backdated rows in the unfinished overlap are not skipped.

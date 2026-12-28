@@ -564,3 +564,65 @@ fn a_state_with_a_match_for_each_record_of_a_call_repeats_nothing() {
     assert!(earlier.is_news(&mut state));
     assert!(!earlier.is_news(&mut state));
 }
+
+/// What a scan does with a detection that completes a chain begun before it.
+fn joins(state: &mut ScanState, found: &Detection, link: &str) -> bool {
+    let (event, matches, links) = (&found.event, &found.matches, [short(link)]);
+    let routine = BTreeSet::new();
+    let news = state.links_are_news("source", event, &routine, matches, &links);
+    if news {
+        state.report_links("source".into(), event, &routine, matches, &links);
+    }
+    *state = reloaded(state);
+    news
+}
+
+/// More links and matches than the state may hold, of all sessions together and of
+/// one. A link that it dropped is not reported again; one that is new is, as long as
+/// the state has what was reported of its session.
+#[test]
+fn a_link_the_state_dropped_is_not_news() {
+    let forgotten = "telltale:forgotten_v1:";
+    let flood = (0..40).map(|session| many(&format!("s{session}"), 0..1_000));
+    let flood = flood.collect::<Vec<_>>();
+    let long = [many("long", 0..SESSION_HASHES + 500)];
+    for (sessions, kept) in [(&flood[..], true), (&long[..], false)] {
+        let mut state = ScanState::default();
+        for session in sessions {
+            assert!(joins(&mut state, session, "first"));
+            // The next match of a long session pushes the link out of its entry.
+            if !kept {
+                let next = many("long", 0..SESSION_HASHES + 501);
+                assert!(next.is_news(&mut state));
+            }
+        }
+        // An earlier release dropped hashes as well and left no mark.
+        let mut upgraded = reloaded(&state);
+        let seen = &mut upgraded.seen_detection_fingerprints;
+        let before = seen.len();
+        seen.retain(|key| !key.starts_with(forgotten));
+        assert_eq!(seen.len() < before, kept);
+        for scan in 0..6 {
+            for session in sessions {
+                assert!(!joins(&mut upgraded, session, "first"), "{scan}");
+            }
+        }
+        let settled = state.canonical_bytes().unwrap();
+        for scan in 0..6 {
+            for session in sessions {
+                assert!(!joins(&mut state, session, "first"), "{scan}");
+            }
+        }
+        assert!(state.canonical_bytes().unwrap() == settled);
+        // The first session was dropped, the last one was not.
+        assert!(!joins(&mut state, &sessions[0], "second"));
+        if kept {
+            assert!(joins(&mut state, &sessions[39], "second"));
+            assert!(!joins(&mut state, &sessions[39], "second"));
+        }
+        // New content is news in any case.
+        let more = many(&sessions[0].event.session_id, 5_000..5_010);
+        assert!(joins(&mut state, &more, "third"));
+        assert!(!joins(&mut state, &more, "third"));
+    }
+}

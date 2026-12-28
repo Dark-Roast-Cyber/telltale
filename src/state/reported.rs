@@ -19,6 +19,11 @@
 //! out, nor what known content is found to hold in a later scan. That a shell ran,
 //! which the shell rule says of every command, is nothing shown.
 //!
+//! A chain that began before a read can be news without showing it, so there a link
+//! that was not reported decides ([`ScanState::links_are_news`]). This holds only
+//! while the state has every hash of the session. Once some were dropped, a new link
+//! with known content is not told from a reported one, and nothing is repeated.
+//!
 //! An entry holds one hash per match and per other value, and the highest
 //! severity and score. When an outbox gives a delivery up, all entries go, since
 //! any of them may be of what was lost. Entries live among the detection
@@ -43,6 +48,9 @@ const HELD_BACK: &str = "telltale:held_back_v1:";
 const LAST_MATCHES: &str = "telltale:last_matches_v1:";
 /// Followed by the name of the outbox and of the deliveries it gave up.
 const GIVEN_UP: &str = "telltale:given_up_v1:";
+/// Followed by the key of a session whose entry was dropped, so that a later one does
+/// not have all that was reported.
+const FORGOTTEN: &str = "telltale:forgotten_v1:";
 const KEY: usize = 32;
 const HEADER: usize = PREFIX.len() + KEY + 1 + 16 + 1 + 1 + 1 + 16 + 1;
 const HASH: usize = 32;
@@ -237,20 +245,55 @@ impl ScanState {
         shown.any(|hash| !known.contains(hash.as_str()))
     }
 
-    /// Whether each of these links was reported for the session of a detection.
-    pub(crate) fn knows_links(
-        &self,
+    /// Whether a detection is news for these links: one was not reported for its
+    /// session. Where the state no longer has all that were, a link it does not have
+    /// says nothing, and the content decides as for any detection.
+    pub(crate) fn links_are_news(
+        &mut self,
         source_fingerprint: &str,
         event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
         matches: &DetectionMatches,
         links: &[[u8; 16]],
     ) -> bool {
         let said = Said::of(event, source_fingerprint, matches);
+        let forgotten = format!("{FORGOTTEN}{}", said.key);
         let entry = self.reported_of(&said.key);
         let entry = entry.and_then(|entry| Entry::parse(entry));
+        // A full entry may have dropped some.
+        let has_all = entry.as_ref().is_some_and(|entry| {
+            entry.hashes().count() < SESSION_HASHES
+                && !self.seen_detection_fingerprints.contains(&forgotten)
+        });
+        let no_entry = entry.is_none();
         let known = entry.iter().flat_map(Entry::hashes).collect::<HashSet<_>>();
-        let mut links = links.iter().map(hex::encode);
-        links.all(|link| known.contains(link.as_str()))
+        let mut unknown = links.iter().map(hex::encode);
+        if unknown.all(|link| known.contains(link.as_str())) {
+            return false;
+        }
+        if has_all {
+            return true;
+        }
+        let new = self.is_new_detection(
+            source_fingerprint.to_owned(),
+            event,
+            routine_evidence_rules,
+            Some(matches),
+        );
+        if !new {
+            // An entry made from now on does not have them either.
+            if no_entry {
+                self.seen_detection_fingerprints.insert(forgotten);
+            }
+            return false;
+        }
+        let known = self.was_reported(&said);
+        if known {
+            let content =
+                super::detection_content(event, source_fingerprint, routine_evidence_rules);
+            self.record_held_back(&content);
+        }
+        !known
     }
 
     /// Records a detection that is reported for these links, whether or not it shows
@@ -380,6 +423,9 @@ impl ScanState {
                 .collect::<Vec<_>>();
             for entry in dropped {
                 self.seen_detection_fingerprints.remove(&entry);
+                let key = entry[PREFIX.len()..].split(':').next();
+                let forgotten = key.map(|key| format!("{FORGOTTEN}{key}"));
+                self.seen_detection_fingerprints.extend(forgotten);
             }
         }
         self.seen_detection_fingerprints.insert(format!(

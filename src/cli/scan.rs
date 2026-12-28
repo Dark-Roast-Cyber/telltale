@@ -965,9 +965,11 @@ fn run_scan_part(
     // re-examine changed session sources, so leave it to full scans.
     activities.extend(mcp_scan.events);
     let mcp_servers = mcp_scan.servers;
+    let routine_rules = routine_evidence_rule_ids(&rule_set);
     let joined = join_looked_back(
-        &state,
+        &mut state,
         &mut source_fingerprints,
+        &routine_rules,
         &allowlist,
         &mut detections,
         &mut detection_matches,
@@ -1076,7 +1078,7 @@ fn run_scan_part(
         }
     }
     let evidence = EvidenceIdentity {
-        routine_rules: routine_evidence_rule_ids(&rule_set),
+        routine_rules,
         matches: detection_matches,
         unevaluated: unevaluated_units,
         unread: unread_records,
@@ -1742,8 +1744,9 @@ struct Joined {
 /// its session has without its earlier rows. The others tell nothing new, so what
 /// was read decides alone.
 fn join_looked_back(
-    state: &ScanState,
+    state: &mut ScanState,
     source_fingerprints: &mut ScanSourceFingerprints,
+    routine_rules: &BTreeSet<String>,
     allowlist: &crate::allowlist::Allowlist,
     detections: &mut Vec<(Source, Event)>,
     matches: &mut BTreeMap<String, DetectionMatches>,
@@ -1761,7 +1764,8 @@ fn join_looked_back(
     for (source, earlier) in looked_back {
         let fingerprint = source_fingerprints.get(&source);
         let (hides, event) = suppressed(&source, &earlier.event);
-        if state.knows_links(&fingerprint, &event, &earlier.matches, &earlier.links) {
+        let (matches_now, links) = (&earlier.matches, &earlier.links);
+        if !state.links_are_news(&fingerprint, &event, routine_rules, matches_now, links) {
             continue;
         }
         let id = earlier.event.event_id.clone();

@@ -233,3 +233,137 @@ fn a_store_without_the_session_index_is_not_looked_back_at() {
     steps.run(1, 60, UPLOAD);
     assert_eq!(steps.chains(), [false]);
 }
+
+/// A flood of other sessions pushes what was reported of one out of the state. That
+/// its links are then unknown is no reason to report it again.
+#[test]
+fn a_chain_is_not_repeated_when_the_state_no_longer_knows_its_links() {
+    let steps = Steps::new();
+    steps.run(0, 0, HARVEST);
+    steps.pass(50);
+    steps.run(1, 60, UPLOAD);
+    assert_eq!(steps.chains(), [true]);
+    for minute in 61..67 {
+        let state = fs::read(&steps.harness.state).unwrap();
+        let mut state = serde_json::from_slice::<Value>(&state).unwrap();
+        let seen = state["seen_detection_fingerprints"].as_array_mut();
+        let seen = seen.unwrap();
+        let before = seen.len();
+        seen.retain(|key| !key.as_str().unwrap().starts_with("telltale:reported_v1:"));
+        assert!(seen.len() < before || minute > 61);
+        fs::write(&steps.harness.state, state.to_string()).unwrap();
+        // The other session gives the scan something to read.
+        let id = format!("other_{minute}");
+        let time = T0 + minute * MINUTE;
+        let call = assistant(call("shell", &id, "ls", time, Some("ok")));
+        message(&steps.writer, &id, "ses_other", minute, time, call);
+        assert!(!steps.chains().contains(&true), "{minute}");
+    }
+}
+
+/// An allowlist that hides the first step hides the joined detection too, as it names
+/// a rule of it. The step read now is then reported for itself.
+#[test]
+fn an_allowlisted_first_step_hides_no_later_one() {
+    let first = "suppressions:\n- name: known\n  rule_ids: [credential.cloud_harvest]\n";
+    let all = "suppressions:\n- name: known\n  session_ids: [ses_steps]\n";
+    for (case, list, expected) in [
+        (
+            "the first step",
+            first,
+            &[("high", false), ("informational", true)][..],
+        ),
+        ("the session", all, &[("informational", true)]),
+    ] {
+        let steps = Steps::new();
+        let path = steps.harness.temp.path().join("allowlist.yaml");
+        fs::write(&path, list).unwrap();
+        let found = || {
+            let seen = fs::read_to_string(&steps.harness.log);
+            let seen = seen.unwrap_or_default().lines().count();
+            let options = ["--allowlist", path.to_str().unwrap()];
+            assert!(steps.harness.scan_with(&options).status.success());
+            let events = steps.harness.events().split_off(seen).into_iter();
+            let mut found = events
+                .filter(|event| event["event_type"] == "detection")
+                .filter(|event| event["session_id"] == "ses_steps")
+                .map(|event| {
+                    let has = |name: &str, value: &str| {
+                        let list = event[name].as_array().unwrap();
+                        list.iter().any(|item| item == value)
+                    };
+                    let severity = event["severity"].as_str().unwrap().to_owned();
+                    (severity, has("tags", "suppressed"), has("rule_ids", CHAIN))
+                })
+                .collect::<Vec<_>>();
+            found.sort();
+            found
+        };
+        steps.run(0, 0, HARVEST);
+        assert_eq!(found(), [("informational".into(), true, false)], "{case}");
+        steps.pass(50);
+        steps.run(1, 60, UPLOAD);
+        let now = found();
+        let expected = expected.iter().map(|(severity, hidden)| {
+            // Only what the allowlist hides has the chain.
+            ((*severity).to_owned(), *hidden, *hidden)
+        });
+        assert_eq!(now, expected.collect::<Vec<_>>(), "{case}");
+        for _ in 0..3 {
+            assert!(found().is_empty(), "{case}");
+        }
+    }
+}
+
+/// An allowlist entry for the first step takes nothing from the later one: its alert is
+/// that of a store that is not looked back at.
+#[test]
+fn an_allowlisted_first_step_weakens_no_later_one() {
+    let later = |indexed: bool| {
+        let steps = Steps::new();
+        if !indexed {
+            let drop = "drop index session_message_session_seq_idx";
+            steps.writer.execute(drop, []).unwrap();
+        }
+        let path = steps.harness.temp.path().join("allowlist.yaml");
+        let list = "suppressions:\n- name: known\n  rule_ids: [credential.cloud_harvest]\n";
+        fs::write(&path, list).unwrap();
+        let options = ["--allowlist", path.to_str().unwrap()];
+        let scan = || assert!(steps.harness.scan_with(&options).status.success());
+        steps.run(0, 0, HARVEST);
+        scan();
+        steps.pass(50);
+        let seen = steps.harness.events().len();
+        steps.run(1, 60, UPLOAD);
+        scan();
+        let events = steps.harness.events().split_off(seen).into_iter();
+        let mut events = events
+            .filter(|event| event["event_type"] == "detection")
+            .filter(|event| event["session_id"] == "ses_steps")
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1 + usize::from(indexed));
+        events.retain(|event| {
+            let tags = event["tags"].as_array().unwrap();
+            !tags.iter().any(|tag| tag == "suppressed")
+        });
+        let [event] = &mut events[..] else {
+            panic!("{events:?}")
+        };
+        // What is another in every store or scan.
+        let event = event.as_object_mut().unwrap();
+        for name in ["event_id", "observed_at", "ingested_at", "source_path_hash"] {
+            assert!(event.remove(name).is_some(), "{name}");
+        }
+        for item in event["evidence"].as_array_mut().unwrap() {
+            if item["field"] == "canonical_observation_id" {
+                item.as_object_mut().unwrap().remove("hash");
+            }
+        }
+        event.clone()
+    };
+    let found = later(true);
+    assert_eq!(found["severity"], "high");
+    let evidence = found["evidence"].as_array().unwrap();
+    assert!(evidence.iter().any(|item| item["field"] == "command"));
+    assert_eq!(found, later(false));
+}
