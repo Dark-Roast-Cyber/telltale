@@ -424,6 +424,10 @@ pub(crate) fn bounded_file_bytes(
     path: &std::path::Path,
     cap: usize,
 ) -> Result<Vec<u8>, BoundedReadError> {
+    bounded_bytes(open_by_name(path)?, cap)
+}
+
+fn open_by_name(path: &std::path::Path) -> Result<fs::File, BoundedReadError> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -450,7 +454,7 @@ pub(crate) fn bounded_file_bytes(
             return Err(BoundedReadError::NonRegularSource);
         }
     }
-    bounded_bytes(file, cap)
+    Ok(file)
 }
 
 /// `bounded_file_bytes` for a source coordinate opened under the trust anchors
@@ -502,15 +506,6 @@ fn open_anchored(
     Ok(file)
 }
 
-/// `bounded_file_bytes` for a transcript coordinate (see `open_anchored`).
-pub(crate) fn anchored_file_bytes(
-    root: Option<&telltale_discover::discovery::DiscoveryRoot>,
-    path: &std::path::Path,
-    cap: usize,
-) -> Result<Vec<u8>, BoundedReadError> {
-    bounded_bytes(open_anchored(root, path)?, cap)
-}
-
 /// An already-resolved (canonical) path opened without following any link or
 /// blocking (`telltale-discover`'s `open_resolved_file`), checked to be a
 /// regular file. A link anywhere in the path, including one swapped in after
@@ -534,12 +529,34 @@ fn open_resolved(path: &std::path::Path) -> Result<fs::File, BoundedReadError> {
     Ok(file)
 }
 
-/// `bounded_file_bytes` for an already-resolved path (see `open_resolved`).
-pub(crate) fn resolved_file_bytes(
+/// Reads the start of a regular file that a source names, opened as the source
+/// was but without following a final link. `most` says by the length of the file
+/// how many bytes are read; `None` reads none of it and is over the limit. Also
+/// returned is whether that was all of the file.
+pub(crate) fn file_beside(
+    access: crate::acquisition::SourceAccess<'_>,
     path: &std::path::Path,
-    cap: usize,
-) -> Result<Vec<u8>, BoundedReadError> {
-    bounded_bytes(open_resolved(path)?, cap)
+    most: impl FnOnce(u64) -> Option<usize>,
+) -> Result<(Vec<u8>, bool), BoundedReadError> {
+    use crate::acquisition::SourceAccess;
+    let file = match access {
+        SourceAccess::Direct(direct) => open_confined(direct.root, path),
+        SourceAccess::Anchored(anchored) => open_anchored(anchored.root, path),
+        SourceAccess::Resolved | SourceAccess::Large(_) => open_resolved(path),
+        SourceAccess::ByName => open_by_name(path),
+    }?;
+    let metadata = file.metadata().map_err(BoundedReadError::from_io)?;
+    if !metadata.is_file() {
+        return Err(BoundedReadError::NonRegularSource);
+    }
+    let most = most(metadata.len()).ok_or(BoundedReadError::LimitExceeded)?;
+    let mut bytes = Vec::new();
+    file.take(most as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(BoundedReadError::from_io)?;
+    let whole = bytes.len() <= most;
+    bytes.truncate(most);
+    Ok((bytes, whole))
 }
 
 fn bounded_bytes(file: fs::File, cap: usize) -> Result<Vec<u8>, BoundedReadError> {

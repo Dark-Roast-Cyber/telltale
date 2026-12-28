@@ -685,6 +685,85 @@ pub(crate) fn with_joined_result(
     with_result_of(body, result, blocks, ResultText::Direct, bounds)
 }
 
+/// The longest saved text of which redaction reads all. Of a longer one only text
+/// from its start is kept.
+pub(crate) const WHOLE_SAVED_BYTES: usize = 1024 * 1024;
+/// Lines of a saved text are kept or left out together up to this size.
+const SAVED_BLOCK_BYTES: usize = 8 * 1024;
+
+/// Of a result that its harness saved to a file.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedResult {
+    /// What stands for the file in the record.
+    pub(crate) notice: String,
+    pub(crate) read: SavedText,
+}
+
+/// What was read of the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SavedText {
+    Whole,
+    /// More than [`WHOLE_SAVED_BYTES`], and not to the end.
+    Start,
+    Unread,
+}
+
+/// [`with_source_result`] for the `text` of a saved result. Where it is replaced, as
+/// it is too long, the call keeps those of its lines that have room and are safe
+/// beside what is left out, or else the notice.
+pub(crate) fn with_saved_result(
+    body: ToolObservation,
+    text: &serde_json::Value,
+    saved: &SavedResult,
+    bounds: ValueBounds,
+) -> Result<ToolObservation, ObservationError> {
+    let is_silent = |body: &ToolObservation| body.result_or_text() == Some(&JsonValue::Null);
+    let mut body = if saved.read == SavedText::Unread {
+        let notice = saved.notice.as_str().into();
+        with_source_result(body, &notice, ResultText::Direct, bounds)?.with_replaced_values()?
+    } else {
+        with_source_result(body, text, ResultText::Direct, bounds)?
+    };
+    if is_silent(&body) {
+        let blocks = line_blocks(text.as_str().unwrap_or_default(), saved.read);
+        body = body.with_result_text_of(&blocks, text_room(bounds))?;
+    }
+    if is_silent(&body) {
+        let notice = serde_json::json!([{"type": "text", "text": saved.notice}]);
+        body = body.with_result_text_of(&notice, text_room(bounds))?;
+    }
+    Ok(body)
+}
+
+/// The lines of a text as content blocks. A line end stands between the texts of a
+/// list, so the list says what the text does. No line is divided: half of one can
+/// hold a part of a secret that nothing tells, so a line that has no room is left
+/// out whole.
+fn line_blocks(text: &str, read: SavedText) -> serde_json::Value {
+    let mut blocks = Vec::new();
+    let JsonValue::String(text) = JsonValue::string(text) else {
+        return blocks.into();
+    };
+    // A list that is not over this is taken for all there is, and can be shorter
+    // than what was read once it is normalized.
+    if read != SavedText::Whole && text.len() <= WHOLE_SAVED_BYTES {
+        return blocks.into();
+    }
+    let mut lines = text.split('\n');
+    let mut open = lines.next().unwrap_or_default().to_owned();
+    let mut close = |text| blocks.push(serde_json::json!({"type": "text", "text": text}));
+    for line in lines {
+        if open.len() + line.len() < SAVED_BLOCK_BYTES {
+            open.push('\n');
+            open.push_str(line);
+        } else {
+            close(std::mem::replace(&mut open, line.to_owned()));
+        }
+    }
+    close(open);
+    blocks.into()
+}
+
 fn with_result_of(
     body: ToolObservation,
     result: &serde_json::Value,
@@ -710,15 +789,19 @@ fn with_result_of(
         bounds,
     )?;
     // The text goes last: it takes only the room the values leave.
-    let room = match bounds {
+    body.with_result_text_of(blocks, text_room(bounds))
+}
+
+/// The room for the text kept of a result, with the values it is kept beside.
+fn text_room(bounds: ValueBounds) -> usize {
+    match bounds {
         ValueBounds::Replace | ValueBounds::OmitText | ValueBounds::Listed(None) => {
             SEMANTIC_MAX_TOTAL_BYTES
         }
         ValueBounds::FitTo(room) | ValueBounds::Listed(Some(room)) => room,
         ValueBounds::Small => SMALL_VALUES_BYTES,
         ValueBounds::Fit | ValueBounds::Whole | ValueBounds::Strict => 0,
-    };
-    body.with_result_text_of(blocks, room)
+    }
 }
 
 /// The strict conversion decides every value it admits, so an in-bound call
