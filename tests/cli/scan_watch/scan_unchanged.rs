@@ -165,7 +165,7 @@ fn a_session_that_is_another_file_or_changed_is_read() {
 
     let records = |home: &Home| {
         let state = fs::read_to_string(home.state()).unwrap();
-        state.matches("telltale:read_source_v1:").count()
+        state.matches("telltale:read_source_v2:").count()
     };
     assert_eq!(records(&home), 3);
     fs::remove_file(home.session("d.jsonl")).unwrap();

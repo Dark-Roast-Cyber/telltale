@@ -1397,6 +1397,7 @@ fn run_scan_part(
                 );
             }
             if latch_changed {
+                state.seal_read_sources();
                 save_sink_failure_episode_latch(
                     &state,
                     config.execution.state_path,

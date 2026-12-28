@@ -5,49 +5,91 @@
 //! from: the files, what they were evaluated with, and the position it was read from.
 //! It says that this state has everything such a read gives. So the entries go when
 //! something is taken out of the state that only reading gives again
-//! ([`ScanState::forget_what_was_given_up`]), and when a release scanned with the
-//! state that does not know them. There is one for each source of the last scan.
+//! ([`ScanState::forget_what_was_given_up`]). And they hold only for the state that
+//! was saved with them, of which a seal keeps a hash: whatever another release or
+//! command changes in it, everything is read again. There is one for each source of the
+//! last scan. One that is there twice, or not in this form, is none.
 //!
 //! Entries live among the detection fingerprints, so the state schema does not change
 //! and earlier releases keep them unread.
 
+use sha2::{Digest, Sha256};
+
 use super::ScanState;
 
+/// What all keys of this module start with, also those of another version.
+const ANY: &str = "telltale:read_source";
 /// Followed by the hash of the path and that of what its read followed from.
-const PREFIX: &str = "telltale:read_source_v1:";
-/// Followed by the time of the last scan that knew the entries. Every release notes
-/// the time of a scan with the sources it found.
-const AS_OF: &str = "telltale:read_sources_as_of_v1@";
+const PREFIX: &str = "telltale:read_source_v2:";
+/// Followed by the hash of the state without this key.
+const SEAL: &str = "telltale:read_sources_seal_v2:";
 
-impl ScanState {
-    fn last_scan(&self) -> Option<u64> {
-        let observations = self.source_observations.values();
-        observations.map(|seen| seen.last_seen_unix_ms).max()
+/// Takes in what is written to it.
+struct Hashing(Sha256);
+
+impl std::io::Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
     }
 
-    /// Forgets all entries if the last scan did not know them. Call this once the
-    /// state is loaded, before [`Self::seal_read_sources`] vouches for them.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether `text` is a hash as entries have them.
+fn is_hash(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl ScanState {
+    /// Takes the seals out.
+    fn unseal(&mut self) -> Vec<String> {
+        let seen = &mut self.seen_detection_fingerprints;
+        let seals = seen.range(SEAL.to_owned()..);
+        let seals = seals.take_while(|key| key.starts_with(SEAL));
+        let seals = seals.cloned().collect::<Vec<_>>();
+        seals.iter().for_each(|seal| _ = seen.remove(seal));
+        seals
+    }
+
+    /// The seal of the state, which has none.
+    fn seal(&self) -> Option<String> {
+        let mut hashing = Hashing(Sha256::new());
+        serde_json::to_writer(&mut hashing, self).ok()?;
+        Some(format!("{SEAL}{}", hex::encode(hashing.0.finalize())))
+    }
+
+    /// Forgets all entries unless the state is the one that was saved with them. Call
+    /// this once it is loaded, before [`Self::seal_read_sources`] vouches for them.
     pub(crate) fn check_read_sources(&mut self) {
-        let sealed = super::key_from(&self.seen_detection_fingerprints, AS_OF);
-        let known = self.last_scan().map(|at| format!("{AS_OF}{at}"));
-        if sealed.is_none() || sealed != known {
+        let seals = self.unseal();
+        let holds = matches!(&seals[..], [seal] if self.seal().as_ref() == Some(seal));
+        if !holds {
             self.forget_read_sources();
         }
     }
 
-    /// Notes that the scan that is about to save this state knew the entries.
+    /// Vouches for the entries, just before the state is saved.
     pub(crate) fn seal_read_sources(&mut self) {
-        let any = super::key_from(&self.seen_detection_fingerprints, PREFIX).is_some();
-        let sealed = self.last_scan().filter(|_| any);
-        let seen = &mut self.seen_detection_fingerprints;
-        seen.retain(|key| !key.starts_with(AS_OF));
-        seen.extend(sealed.map(|at| format!("{AS_OF}{at}")));
+        self.unseal();
+        if super::key_from(&self.seen_detection_fingerprints, PREFIX).is_some() {
+            let seal = self.seal();
+            self.seen_detection_fingerprints.extend(seal);
+        }
     }
 
-    /// Whether the source at a path was read whole as `mark` says.
-    pub(crate) fn has_read_source(&self, path: &str, mark: &str) -> bool {
-        self.seen_detection_fingerprints
-            .contains(&format!("{PREFIX}{path}:{mark}"))
+    /// What reading the source at a path whole followed from.
+    pub(crate) fn read_source(&self, path: &str) -> Option<&str> {
+        let prefix = format!("{PREFIX}{path}:");
+        let seen = self.seen_detection_fingerprints.range(prefix.clone()..);
+        let mut marks = seen.map_while(|key| key.strip_prefix(&prefix));
+        let mark = marks.next().filter(|mark| is_hash(mark));
+        mark.filter(|_| marks.next().is_none())
     }
 
     pub(crate) fn note_read_source(&mut self, path: &str, mark: &str) {
@@ -73,6 +115,6 @@ impl ScanState {
 
     pub(super) fn forget_read_sources(&mut self) {
         self.seen_detection_fingerprints
-            .retain(|key| !key.starts_with(PREFIX) && !key.starts_with(AS_OF));
+            .retain(|key| !key.starts_with(ANY));
     }
 }

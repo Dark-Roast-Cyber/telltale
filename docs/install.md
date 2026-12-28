@@ -595,8 +595,9 @@ A source is read again when any of these holds:
 
 Every source is read again after another Telltale version was installed, and when the
 rules, settings, policy, allowlist, `--client` selection, output destinations, project
-roots or MCP servers are others than before, or an earlier release scanned with the
-state in between. With `--emit-session-risk-summary`, all sources of a client are read
+roots or MCP servers are others than before, or anything else changed the state in
+between, as another release or `telltale cursor reset` does. So it is each time the
+running program cannot read its own file, as after it was replaced. With `--emit-session-risk-summary`, all sources of a client are read
 when one of them changed or came or went; with `--baseline-deviation-scoring`, all are
 read when the baselines changed.
 

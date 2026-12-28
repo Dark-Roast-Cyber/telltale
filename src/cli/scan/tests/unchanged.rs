@@ -49,7 +49,9 @@ fn another_program_reads_everything_again() {
     settle();
     let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
     let run = |version: &str| {
-        let runtime = serde_json::json!({"package_version": version});
+        let runtime = serde_json::json!({
+            "package_version": version, "executable": {"sha256": "synthetic"},
+        });
         with_config(directory, &sinks, &rules, None, |config| {
             let effective = config.execution.effective_configuration;
             counts(&scan(described(config, &runtime, effective)))
@@ -59,6 +61,32 @@ fn another_program_reads_everything_again() {
     assert_eq!(run("1"), (0, 1));
     assert_eq!(run("2"), (1, 0));
     assert_eq!(run("2"), (0, 1));
+}
+
+/// Where a program cannot read its own file, it may be another one than the last, which
+/// could not either.
+#[test]
+fn a_program_that_does_not_know_itself_reads_everything() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    session(directory, "one.jsonl", false, &attack("one"));
+    settle();
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let run = |sha256: serde_json::Value| {
+        let executable = serde_json::json!({"path_hash": "synthetic", "sha256": sha256});
+        let runtime = serde_json::json!({"executable": executable});
+        with_config(directory, &sinks, &rules, None, |config| {
+            let effective = config.execution.effective_configuration;
+            counts(&scan(described(config, &runtime, effective)))
+        })
+    };
+    let known = || "synthetic".into();
+    assert_eq!(run(serde_json::Value::Null), (1, 0));
+    assert_eq!(run(serde_json::Value::Null), (1, 0));
+    assert_eq!(run(known()), (1, 0));
+    assert_eq!(run(known()), (0, 1));
+    assert_eq!(run(serde_json::Value::Null), (1, 0));
+    assert_eq!(run(known()), (1, 0));
 }
 
 /// How much waits in the outbox is part of what the summary shows, but not of what a

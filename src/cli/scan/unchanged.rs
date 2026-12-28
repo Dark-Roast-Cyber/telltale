@@ -24,12 +24,19 @@ use sha2::{Digest, Sha256};
 use telltale_sources::acquisition::{AccountingCoverage, resume_descriptor};
 
 /// Whether a scan keeps and uses what was read. A dry run and a history pass save no
-/// state, and a backfill has everything reported again.
+/// state, and a backfill has everything reported again. A program that cannot tell what
+/// it is, as one that was replaced while it runs, may be another than the last.
 pub(super) fn applies(config: &ScanConfig<'_>, save_policy: StateSavePolicy) -> bool {
     save_policy == StateSavePolicy::Always
         && !config.execution.dry_run
         && !config.history
         && !config.backfill
+        && knows_itself(config.execution.runtime)
+}
+
+fn knows_itself(runtime: &serde_json::Value) -> bool {
+    let program = runtime.pointer("/executable/sha256");
+    program.is_some_and(serde_json::Value::is_string)
 }
 
 /// What the result of reading a source follows from beside the source.
@@ -248,7 +255,7 @@ impl Sources {
             let sources = &self.index[path];
             self.before
                 .get(path)
-                .is_some_and(|mark| state.has_read_source(&path_key(path), mark))
+                .is_some_and(|mark| state.read_source(&path_key(path)) == Some(mark))
                 // The clock can have changed.
                 && !sources.iter().any(|source| {
                     state.source_backlog_unfinished(source)
