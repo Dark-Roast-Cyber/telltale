@@ -243,6 +243,48 @@ fn managed(root: &std::path::Path) -> String {
 
 #[cfg(unix)]
 #[test]
+fn every_state_keeps_to_the_sizes() {
+    use crate::look;
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    look::check(&mut runtime, "settings-telltale");
+    runtime.update(|app, _| {
+        change(app, "hooks.state_dir", json!("~/hooks"));
+        let page = app.page_mut::<Page>();
+        let groups = view::groups(page.settings.value.as_ref().unwrap(), &[]);
+        page.expanded = groups.into_iter().map(|(title, _)| title).collect();
+    });
+    look::check(&mut runtime, "undo-hooks.state_dir");
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        let outputs = page.outputs.value.get_or_insert_default();
+        outputs.warnings.push("A warning".into());
+        page.tab = Tab::Outputs;
+    });
+    look::check(&mut runtime, "outputs-edit");
+    runtime.update(|app, _| app.page_mut::<Page>().tab = Tab::App);
+    look::check(&mut runtime, "app-source");
+}
+
+#[cfg(unix)]
+#[test]
+fn every_control_ends_at_one_edge() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    runtime.frame(1.0);
+    let elements = runtime.elements();
+    // A field's own box: what is typed in ends before it.
+    let is_control = |key: &&str| key.starts_with("control-");
+    let controls = elements
+        .iter()
+        .filter(|element| element.key.as_deref().filter(is_control).is_some());
+    let edges: Vec<f32> = controls.map(|e| e.rect[0] + e.rect[2]).collect();
+    assert!(edges.len() > 15, "{edges:?}");
+    assert!(edges.iter().all(|edge| *edge == edges[0]), "{edges:?}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_switch_saves_only_its_own_key() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());

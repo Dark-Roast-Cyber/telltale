@@ -21,6 +21,8 @@ mod features;
 mod harness;
 mod inert;
 mod jobs;
+#[cfg(test)]
+mod look;
 mod monitor;
 mod ui;
 

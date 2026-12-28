@@ -29,7 +29,7 @@ pub static FEATURE: Feature = Feature {
     init,
     open,
     view,
-    actions: Some(actions),
+    actions: None,
     badge: None,
 };
 
@@ -194,7 +194,7 @@ impl Agent {
             (count, _) => ui::count(count as usize, "session file"),
         };
         if let Some(at) = self.last_finding {
-            about.push_str(&format!("  ·  Last finding {}", ui::ago_words(at)));
+            about.push_str(&format!(" · Last finding {}", ui::ago_words(at)));
         }
         about
     }
@@ -237,17 +237,6 @@ fn is_offered(app: &App, id: &str) -> bool {
         .any(|feature| feature.id == id && app.available(feature))
 }
 
-fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
-    if app.page::<Page>().reader.is_open() || !is_offered(app, "hooks") {
-        return row();
-    }
-    Button::new("Hooks")
-        .variant(ButtonVariant::Ghost)
-        .on_press(|app: &mut App, tx: &mut Tx| app.open("hooks", tx))
-        .build(k)
-        .key("agents-hooks")
-}
-
 fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     if page.reader.is_open() {
@@ -276,7 +265,7 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
     let (found, others): (Vec<&Agent>, Vec<&Agent>) = agents
         .iter()
         .partition(|agent| agent.presence == Presence::Found);
-    let mut content = col().gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::SECTION);
     content = if found.is_empty() {
         content.child(
             text("No agents found on this computer.")
@@ -301,13 +290,12 @@ fn agent_row(agent: &Agent, scanned: bool, k: &Kit) -> El {
     let about = agent.about(scanned);
     let hooks = agent.hooks.map(hooks_label);
     let id = agent.id.clone();
-    let mut control = row().gap(8.0).center_y();
+    let mut control = row().gap(ui::NEAR).center_y();
     if let (Some(label), Some(install)) = (hooks, agent.hooks) {
-        control = control
-            .child(ui::dot(install_color(k, install)))
-            .child(text(label).font(k.ty.small_medium).color(k.c.text_muted));
+        control = control.child(ui::status(k, install_color(k, install), label));
     }
-    control = control.child(rune::icon(&glyphs::CHEVRON_RIGHT, 14.0).color(k.c.icon_muted));
+    let open = rune::icon(&glyphs::CHEVRON_RIGHT, k.text_size(ui::ICON_SMALL));
+    control = control.child(open.color(k.c.icon_muted));
     let mut label = format!("{}, {about}", agent.name);
     if let Some(hooks) = hooks {
         label.push_str(&format!(", {hooks}"));
@@ -353,30 +341,29 @@ fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
     });
     if open {
         let rows = others.iter().map(|agent| {
-            let mut line = row()
-                .w_full()
-                .min_h(32.0)
-                .px(14.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(agent.name.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_muted)
-                        .grow(1.0)
-                        .truncate(),
-                );
+            let mut line = ui::item(k, ui::COMPACT).py(ui::TIGHT).child(
+                text(agent.name.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .truncate(),
+            );
             let remark = match (agent.presence, agent.supported) {
                 (Presence::Unclear, _) => Some("Could not be checked"),
                 (_, false) => None,
                 (_, true) => Some("Supported"),
             };
             if let Some(remark) = remark {
-                line = line.child(text(remark).font(k.ty.small).color(k.c.text_faint));
+                line = line.child(ui::small(k, remark));
             }
             line.key(format!("other-{}", agent.id))
         });
-        section = section.child(rune::el().w_full().pt(8.0).child(ui::section(k, "", rows)));
+        section = section.child(
+            rune::el()
+                .w_full()
+                .pt(ui::NEAR)
+                .child(ui::section(k, "", rows)),
+        );
     }
     section.build(k)
 }
@@ -385,7 +372,7 @@ fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
 fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App, &mut Tx)) -> El {
     row()
         .w_full()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .center_y()
         .child(
             IconButton::new(&glyphs::CHEVRON_LEFT)
@@ -407,7 +394,7 @@ fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App, &mut Tx)) -> El {
 }
 
 fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
-    let mut content = col().gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::SECTION);
     content = content.child(head(k, "agent-back", &agent.name, |app, tx| {
         select(app, tx, None)
     }));
@@ -424,17 +411,10 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
     let about = agent.about(app.events.health.is_some());
     let mut facts = vec![ui::setting(k, "Sessions", &about, read)];
     if let Some(install) = agent.hooks {
-        let mut control = row()
-            .gap(8.0)
-            .center_y()
-            .child(ui::dot(install_color(k, install)))
-            .child(
-                text(install.label())
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_muted),
-            );
+        let state = ui::status(k, install_color(k, install), install.label());
+        let mut control = row().gap(ui::INSET).center_y().child(state);
         if is_offered(app, "hooks") {
-            control = control.child(rune::el().w(4.0)).child(
+            control = control.child(
                 Button::new("Open hooks")
                     .variant(ButtonVariant::Neutral)
                     .on_press(|app: &mut App, tx: &mut Tx| app.open("hooks", tx))
@@ -447,19 +427,13 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
     content = content.child(ui::section(k, "", facts));
     if !sources.is_empty() {
         let rows = sources.iter().map(|source| {
-            col()
-                .w_full()
-                .px(14.0)
-                .py(10.0)
-                .gap(2.0)
-                .child(
-                    text(location(source))
-                        .font(k.ty.mono)
-                        .color(k.c.text_base)
-                        .wrap_anywhere()
-                        .selectable(true),
-                )
-                .child(text(source.id).font(k.ty.small).color(k.c.text_faint))
+            let place = text(location(source))
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .wrap_anywhere()
+                .selectable(true);
+            let words = col().grow(1.0).min_w(0.0).gap(ui::HAIR).child(place);
+            ui::item(k, ui::TWO_LINES).child(words.child(ui::small(k, source.id)))
         });
         content = content.child(ui::section(k, "Where Telltale looks", rows));
     }

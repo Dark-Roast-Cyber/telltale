@@ -237,32 +237,24 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             k,
             "No findings",
             "Risky agent activity shows up here.",
-            Some(scan_button(app, k)),
+            Some(super::overview::scan_button(
+                app,
+                k,
+                ButtonVariant::Contrast,
+            )),
         );
     }
     let selected = page
         .selected
         .as_deref()
         .and_then(|id| app.events.finding(id));
-    let wide = ui::is_wide("findings-body");
+    let wide = ui::is_wide(k, "findings-body");
     let narrow = !wide || selected.is_some();
     let list = col()
         .child(filters(app, k, layer, narrow))
         .child(list(app, k));
     let detail = selected.map(|finding| detail::pane(app, k, finding, wide));
     ui::split(k, "findings-body", list, detail, |app| select(app, None))
-}
-
-fn scan_button(app: &App, k: &Kit) -> El {
-    Button::new(if app.scanning {
-        "Scanning\u{2026}"
-    } else {
-        "Scan now"
-    })
-    .disabled(app.scanning)
-    .on_press(|app: &mut App, tx: &mut Tx| app.scan(tx))
-    .build(k)
-    .key("scan-now")
 }
 
 /// The search and the filters: in one line, or in a `narrow` list in two.
@@ -336,43 +328,50 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
         })
         .build(k, layer);
 
-    let search = if narrow {
-        search
-    } else {
-        rune::el().grow(1.0).min_w(200.0).child(search)
-    };
-    let mut filters = row()
-        .key("findings-filters")
-        .w_full()
-        .flex_wrap()
-        .px(12.0)
-        .py(8.0)
-        .gap(4.0)
-        .center_y()
-        .child(search)
-        .child(severity)
-        .child(client)
-        .child(window);
-    if filter.suppressed || app.events.findings().any(|finding| finding.suppressed) {
+    let has_suppressed =
+        filter.suppressed || app.events.findings().any(|finding| finding.suppressed);
+    let mut suppressed = has_suppressed.then(|| {
         let (icon, label) = if filter.suppressed {
             (&glyphs::EYE, "Hide suppressed")
         } else {
             (&glyphs::EYE_OFF, "Show suppressed")
         };
-        filters = filters.child(
-            IconButton::new(icon)
-                .variant(IconButtonVariant::Ghost)
-                .label(label)
-                .help(label)
-                .on_press(|app: &mut App| {
-                    let filter = &mut app.page_mut::<Page>().filter;
-                    filter.suppressed = !filter.suppressed;
-                })
-                .build(k)
-                .key("findings-suppressed"),
-        );
-    }
-    filters
+        IconButton::new(icon)
+            .variant(IconButtonVariant::Ghost)
+            .label(label)
+            .help(label)
+            .on_press(|app: &mut App| {
+                let filter = &mut app.page_mut::<Page>().filter;
+                filter.suppressed = !filter.suppressed;
+            })
+            .build(k)
+            .key("findings-suppressed")
+    });
+    // The menus fill the second line, so there it goes beside the search.
+    let beside_search = suppressed.take_if(|_| narrow);
+    let search = rune::el().grow(1.0).min_w(0.0).child(search);
+    let search = row()
+        .gap(ui::TIGHT)
+        .center_y()
+        .child(search)
+        .children(beside_search);
+    row()
+        .key("findings-filters")
+        .w_full()
+        .flex_wrap()
+        .px(ui::INSET)
+        .py(ui::NEAR)
+        .gap(ui::TIGHT)
+        .center_y()
+        .child(if narrow {
+            search.w_full()
+        } else {
+            search.grow(1.0).min_w(200.0)
+        })
+        .child(severity)
+        .child(client)
+        .child(window)
+        .children(suppressed)
 }
 
 fn list(app: &App, k: &Kit) -> El {
@@ -400,14 +399,14 @@ fn list(app: &App, k: &Kit) -> El {
         .role("listbox")
         .label("Findings")
         .w_full()
-        .px(8.0)
-        .pb(8.0)
+        .px(ui::NEAR)
+        .pb(ui::NEAR)
         .focus_group()
         .reveal_selected(true)
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
             shown.len(),
-            ui::ROW_HEIGHT,
+            k.text_size(ui::TWO_LINES),
             move |_: &App, index, key| key(keys[index].id()),
             move |app: &App, index| finding_row(app, &kit, &rows[index]),
         )

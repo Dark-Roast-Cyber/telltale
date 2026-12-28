@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::testing::{app, runtime, settle};
 use crate::events::testing::{batch, detection, id, suppress};
+use crate::look;
 
 const HOUR: Duration = Duration::hours(1);
 
@@ -46,6 +47,69 @@ fn a_count_opens_its_findings() {
     }
     assert!(runtime.find(&id("one")).is_some(), "the finding is listed");
     assert!(runtime.find(&id("two")).is_none(), "the filter is applied");
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), Some("/no/such/telltale"));
+    app.events.apply(batch(vec![]));
+    let mut runtime = runtime(app);
+    look::check(&mut runtime, "scan-now");
+    runtime.update(|app, tx| {
+        let one = detection("one", "high", HOUR, |_| {});
+        app.receive(batch(vec![one, detection("two", "low", HOUR, |_| {})]), tx);
+        app.events.health = Some(Health {
+            at: OffsetDateTime::now_utc(),
+            ok: false,
+            errors: 1,
+            rules: 40,
+            sources: [("codex".to_owned(), 3)].into(),
+        });
+    });
+    look::check(&mut runtime, "overview-chart");
+}
+
+#[test]
+fn few_findings_look_like_few() {
+    assert_eq!(bar_height(1, 1), CHART_HEIGHT / 4.0);
+    assert_eq!(bar_height(3, 9), CHART_HEIGHT / 3.0);
+    assert_eq!(bar_height(9, 9), CHART_HEIGHT);
+    assert_eq!(bar_height(1, 5_000), 2.0);
+}
+
+/// The button that started the first scan goes away with the empty page.
+#[test]
+fn after_the_first_scan_the_focus_is_not_on_the_monitor_switch() {
+    let focused = |runtime: &rune::Runtime<App>| {
+        let elements = runtime.elements();
+        let focused = elements.iter().find(|element| element.focused);
+        focused.and_then(|element| element.key.clone())
+    };
+    let first = id("one");
+    for (page, next) in [("overview", "scan-now"), ("findings", first.as_str())] {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        runtime.update(|app, tx| {
+            app.receive(batch(vec![]), tx);
+            app.open(page, tx);
+        });
+        settle(&mut runtime, |app| app.events.is_shown_whole());
+        runtime.update(|_, tx| tx.focus("scan-now", true));
+        runtime.frame(0.2);
+        runtime.key(rune::Key::Text(" ".into()).into());
+        runtime.frame(0.3);
+        assert!(runtime.state.scanning);
+        assert_eq!(focused(&runtime).as_deref(), Some("scan-now"), "{page}");
+        settle(&mut runtime, |app| !app.scanning);
+        let one = detection("one", "high", HOUR, |_| {});
+        runtime.update(|app, tx| app.receive(batch(vec![one]), tx));
+        runtime.frame(0.4);
+        runtime.frame(1.0);
+        assert_eq!(focused(&runtime).as_deref(), Some(next), "{page}");
+        runtime.key(rune::Key::Text(" ".into()).into());
+        assert!(!runtime.state.monitor.is_on());
+    }
 }
 
 #[test]

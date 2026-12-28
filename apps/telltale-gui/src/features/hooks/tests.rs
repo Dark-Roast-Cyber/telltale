@@ -3,6 +3,7 @@ use std::path::Path;
 
 use super::*;
 use crate::app::testing;
+use crate::look;
 
 const STATUS: &str = r#"{"schema":"telltale_hooks.status.v1","configuration":{"origin":null,"valid":true,"error_code":null,"mode":"observe"},"harnesses":[{"name":"claude-code","installed_scopes":["user"],"settings":[{"scope":"user","path_sha256":"a","state":"present"}]},{"name":"new-agent","installed_scopes":[],"settings":[]}],"evaluator":"not_running","telemetry":{"state":"active","complete":true,"last_decision_at":"2026-11-26T12:35:00Z","error_counts":{"payload_invalid_json":2},"rejected_counts":{}}}"#;
 const GRANTS_LIST: &str = r#"{"grants_enabled":true,"root":"/r","grants":[{"id":"g-1","scope":"user","project":null,"harness":"claude-code","tool":"Bash","rule_ids":["a.b"],"created_at":"","from_record":"tth:1"}],"left_out":[]}"#;
@@ -47,6 +48,20 @@ fn opened(root: &Path) -> rune::Runtime<App> {
 
 fn calls(root: &Path) -> String {
     std::fs::read_to_string(root.join("calls")).unwrap()
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = opened(root.path());
+    look::check(&mut runtime, "revoke-g-1");
+    runtime.update(|app, _| setup::open(app, "claude-code"));
+    look::check(&mut runtime, "setup-dialog");
+    testing::settle_all(&mut runtime);
+    look::check(&mut runtime, "setup-target");
+    runtime.update(|app, _| app.page_mut::<Page>().setup = None);
+    reread(&mut runtime, root.path(), "config show\n");
+    look::check(&mut runtime, "hooks-retry");
 }
 
 #[test]

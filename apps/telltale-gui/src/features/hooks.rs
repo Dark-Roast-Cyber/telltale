@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use rune::{El, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Kit, SegmentedControl, Select, SelectOption, SelectState,
-    Switch,
+    Button, ButtonVariant, Callout, Kit, SegmentedControl, Select, SelectAppearance, SelectOption,
+    SelectState, Switch,
 };
 use serde::Deserialize;
 use serde_yaml::Value;
@@ -141,10 +141,16 @@ fn load_status(app: &mut App) {
             return;
         }
         // The status names a class of error; the check says which file.
-        app.run(["hooks", "check"], |app, output, _| {
-            let problem = output.and_then(Output::text).err();
-            app.page_mut::<Page>().problem = problem.map(|reason| ui::plain(&reason));
-        });
+        let Some(cli) = app.cli.clone() else { return };
+        let environment = app.environment.clone();
+        app.spawn(
+            move || config::check(&cli, &environment).err(),
+            |app, reason, _| {
+                let reason = reason.map(|reason| ui::plain(&reason));
+                let unknown = || "Config files may show the reason.".to_owned();
+                app.page_mut::<Page>().problem = Some(reason.unwrap_or_else(unknown));
+            },
+        );
     });
 }
 
@@ -243,7 +249,7 @@ fn is_offered(app: &App, id: &str) -> bool {
 
 fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     let checking = app.page::<Page>().checking;
-    let mut actions = row().gap(4.0).center_y();
+    let mut actions = row().gap(ui::TIGHT).center_y();
     if is_offered(app, "agents") {
         actions = actions.child(
             Button::new("Agents")
@@ -272,7 +278,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             None => ui::loading(k),
         };
     };
-    let mut content = col().gap(ui::GAP + 8.0);
+    let mut content = col().gap(ui::SECTION);
     if !status.configuration.valid {
         content = content.child(invalid(app, k));
     } else if let Some(error) = &page.settings.error {
@@ -363,35 +369,14 @@ fn mode(page: &Page, status: &Status, k: &Kit) -> El {
     )
 }
 
-/// One line: does the configuration load, is the evaluator up, is it used.
+/// Is the evaluator up, is it used, and does the configuration load.
 fn state(status: &Status, k: &Kit) -> El {
-    let valid = status.configuration.valid;
-    let mut words = vec![if valid {
-        "Configuration valid".to_owned()
-    } else {
-        "Configuration not valid".to_owned()
-    }];
-    words.extend(evaluator(&status.evaluator));
+    let mut words: Vec<String> = evaluator(&status.evaluator).into_iter().collect();
     let last = status.telemetry.last_decision_at.as_deref();
     if let Some(at) = last.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()) {
         words.push(format!("Last call checked {}", ui::ago_words(at)));
     }
-    let mut line = row()
-        .w_full()
-        .min_h(40.0)
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
-        .center_y()
-        .child(ui::dot(if valid { k.c.success.fg } else { k.c.danger.fg }))
-        .child(
-            text(words.join("  ·  "))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
+    let mut side = row().gap(ui::GAP).center_y();
     let errors: u64 = status.telemetry.error_counts.values().sum();
     if errors > 0 {
         let codes: Vec<_> = status
@@ -400,7 +385,7 @@ fn state(status: &Status, k: &Kit) -> El {
             .iter()
             .map(|(code, count)| format!("{} × {count}", inert_line(code).replace('_', " ")))
             .collect();
-        line = line.child(
+        side = side.child(
             text(ui::count(errors as usize, "error"))
                 .key("hooks-errors")
                 .font(k.ty.small_medium)
@@ -408,7 +393,13 @@ fn state(status: &Status, k: &Kit) -> El {
                 .help(codes.join(", ")),
         );
     }
-    line
+    let (color, word) = if status.configuration.valid {
+        (k.c.success.fg, "Configuration valid")
+    } else {
+        (k.c.danger.fg, "Configuration not valid")
+    };
+    let side = side.child(ui::status(k, color, word));
+    ui::setting(k, "Status", &words.join(" · "), side)
 }
 
 fn evaluator(state: &str) -> Option<String> {
@@ -426,9 +417,10 @@ fn evaluator(state: &str) -> Option<String> {
 fn harness_row(page: &Page, harness: &Harness, k: &Kit) -> El {
     let install = harness.install();
     let color = match install {
-        Install::Installed => k.c.success.fg,
-        Install::Altered | Install::Unknown => k.c.warning.fg,
-        Install::Missing => k.c.icon_muted,
+        Install::Installed => Some(k.c.success.fg),
+        Install::Altered | Install::Unknown => Some(k.c.warning.fg),
+        // Most agents have no hooks, so only the others say what they have.
+        Install::Missing => None,
     };
     let id = harness.name.clone();
     let name = page.name(&id);
@@ -439,23 +431,14 @@ fn harness_row(page: &Page, harness: &Harness, k: &Kit) -> El {
         about = inert_line(note);
     }
     let action = Button::new("Set up")
-        .variant(ButtonVariant::Neutral)
+        .variant(ButtonVariant::GhostMuted)
         .on_press(move |app: &mut App, _: &mut Tx| setup::open(app, &id))
         .build(k)
-        .label(format!("Set up {name}"))
+        .label(format!("Set up {name}, {}", install.label().to_lowercase()))
         .key(format!("setup-{}", harness.name));
-    let control = row()
-        .gap(8.0)
-        .center_y()
-        .child(ui::dot(color))
-        .child(
-            text(install.label())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
-        .child(rune::el().w(4.0))
-        .child(action);
-    ui::setting(k, &name, &about, control)
+    let status = color.map(|color| ui::status(k, color, install.label()));
+    let control = row().gap(ui::NEAR).center_y().children(status);
+    ui::setting(k, &name, &about, control.child(action))
 }
 
 fn behavior(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -525,6 +508,8 @@ fn choice(
         .disabled(page.saving.is_some())
         .open_state(state, move |app: &mut App| access(app.page_mut::<Page>()))
         .on_choose(move |app: &mut App, value, _| set(app, key, value.into()))
+        .appearance(SelectAppearance::Field)
+        .width(k.text_size(ui::FIELD))
         .build(k, layer);
     ui::setting(k, known.label, known.help, select)
 }

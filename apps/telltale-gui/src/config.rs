@@ -195,31 +195,43 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Every configuration file, machine-wide first, in the order Telltale reads
-/// them. A folder that cannot be read is left out here; [`check`] reports it.
+/// them. A folder that cannot be read is left out here; [`unreadable`] and
+/// [`check`] report it.
 pub fn list(environment: &Environment) -> Vec<ConfigFile> {
-    FOLDERS
-        .iter()
-        .flat_map(|folder| {
-            let system = environment
-                .system_config
-                .as_deref()
-                .map(|root| (root, false));
-            system
+    folders(environment)
+        .flat_map(|(folder, path, editable)| {
+            yaml_files(&path)
+                .unwrap_or_default()
                 .into_iter()
-                .chain([(environment.user_config.as_path(), true)])
-                .flat_map(move |(root, editable)| {
-                    yaml_files(&root.join(folder.name))
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|path| path.is_file() || path.is_symlink())
-                        .map(move |path| ConfigFile {
-                            folder: folder.name,
-                            path,
-                            editable,
-                        })
+                .filter(|path| path.is_file() || path.is_symlink())
+                .map(move |path| ConfigFile {
+                    folder,
+                    path,
+                    editable,
                 })
         })
         .collect()
+}
+
+/// The first folder that is there but cannot be read.
+pub fn unreadable(environment: &Environment) -> Option<PathBuf> {
+    folders(environment)
+        .map(|(_, path, _)| path)
+        .find(|path| yaml_files(path).is_err())
+}
+
+/// The name and place of each folder, and whether its files can be changed.
+fn folders(environment: &Environment) -> impl Iterator<Item = (&'static str, PathBuf, bool)> {
+    let system = environment.system_config.as_deref();
+    let roots = move || {
+        let system = system.map(|root| (root, false));
+        system
+            .into_iter()
+            .chain([(&*environment.user_config, true)])
+    };
+    FOLDERS.iter().flat_map(move |folder| {
+        roots().map(|(root, editable)| (folder.name, root.join(folder.name), editable))
+    })
 }
 
 /// The entries Telltale would load from `directory`. As in Telltale, only a

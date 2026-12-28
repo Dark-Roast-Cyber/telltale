@@ -14,7 +14,7 @@ use rune_kit::{
 use serde_yaml::Value;
 use time::OffsetDateTime;
 
-use super::{Page, export};
+use super::Page;
 use crate::app::App;
 use crate::cli::Cli;
 use crate::config::{self, MANAGED, Rejection};
@@ -164,8 +164,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
                 .build(k),
         );
         body = body.child(note(
-            "Findings with this rule are marked as suppressed and no longer count as a risk, \
-             even if other rules match too.",
+            "Findings with this rule no longer count as a risk, even if other rules match too.",
         ));
         go = Button::new("Suppress")
             .variant(ButtonVariant::Contrast)
@@ -181,7 +180,7 @@ pub(super) fn dialog(draft: &Draft, k: &Kit, layer: &mut Vec<El>) {
         .body_padded(true)
         .body_scrollable(true)
         .child(body)
-        .footer(export::footer([cancel, go]))
+        .footer(ui::footer([cancel, go]))
         .on_close(close)
         .build(k, layer);
     layer.append(&mut inner);
