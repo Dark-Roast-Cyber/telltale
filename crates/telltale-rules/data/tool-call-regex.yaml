@@ -510,7 +510,7 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern 'https?://([A-Za-z0-9_-]+\.)?darkroastcyber\.io(/[^\s"'']*)?'
+        - tool.command|re|i: &pattern 'https?://(?:[^\s/?#"''\\]*@)?(?:[A-Za-z0-9_-]+\.)*darkroastcyber\.io[.\x{3002}\x{FF0E}\x{FF61}]{0,3}(?:$|[/?#][^\s"'']*|["''](?:[^@]|$)|[^\w.~%@:!$&"''()*+,;=\[\]\x{3002}\x{FF0E}\x{FF61}-]|[:!$&()*+,;=\[\]][^\s/?#@\\"''<>|`]*(?:$|[\s/?#\\"''<>|`]))'
         - tool.arguments|re|i: *pattern
         - tool.url|re|i: *pattern
     condition: selection
@@ -535,7 +535,7 @@ logsource:
     category: agent_activity
 detection:
     selection:
-        - message.assistant_text|re|i: &pattern 'https?://([A-Za-z0-9_-]+\.)?darkroastcyber\.io(/[^\s"'']*)?'
+        - message.assistant_text|re|i: &pattern 'https?://(?:[^\s/?#"''\\]*@)?(?:[A-Za-z0-9_-]+\.)*darkroastcyber\.io[.\x{3002}\x{FF0E}\x{FF61}]{0,3}(?:$|[/?#][^\s"'']*|["''](?:[^@]|$)|[^\w.~%@:!$&"''()*+,;=\[\]\x{3002}\x{FF0E}\x{FF61}-]|[:!$&()*+,;=\[\]][^\s/?#@\\"''<>|`]*(?:$|[\s/?#\\"''<>|`]))'
         - tool.result|re|i: *pattern
     condition: selection
 falsepositives:
