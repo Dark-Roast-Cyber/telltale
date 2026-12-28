@@ -1,10 +1,21 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.9.0-rc.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.9.0-rc.1) is a prerelease of the next stable release, published as release ID `500341120` from `f634ee563a1723641277583ae3dda0343306802c`; see the [0.9.0 migration guide](docs/migrations/0.9.0.md) before adopting it. [`v0.8.6`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6) is the current stable release, published as release ID `491177542` from `b3f904d5aeeb9e2c5a594beb679c009c8454c65c`. See the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513) for its open gates, and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for earlier 0.8 verification results. `v0.8.5` is the previous stable, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`; five-platform native verification passed in run `49076024386`. `v0.8.4` is published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.9.0-rc.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.9.0-rc.1) is a prerelease of the next stable release, published as release ID `500341120` from `f634ee563a1723641277583ae3dda0343306802c`; native verification of all seven archives passed in run `52234687475`; see the [0.9.0 migration guide](docs/migrations/0.9.0.md) before adopting it. [`v0.8.6`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6) is the current stable release, published as release ID `491177542` from `b3f904d5aeeb9e2c5a594beb679c009c8454c65c`. See the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513) for its open gates, and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for earlier 0.8 verification results. `v0.8.5` is the previous stable, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`; five-platform native verification passed in run `49076024386`. `v0.8.4` is published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## 0.9.0-rc.1 — published prerelease (2026-12-28)
+## Unreleased (since 0.9.0-rc.1)
+
+- Fixed, detection: events and action records no longer mask words of the bundled rules'
+  own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
+  pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules
+  are reworded, because redaction masks words such as "credential" in any text;
+  redaction itself is unchanged, so a custom rule's text is masked as before. Rule
+  names, titles, scores and matches do not change. The
+  bundled rule set's fingerprint does, and with it every `semantic_identity`. Coming from
+  0.8.6 that is the one change of 0.9.0; coming from 0.9.0-rc.1 it is another one. A search for the old wording has to be updated.
+
+## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 
 Candidate for 0.9.0. Read the [0.9.0 migration guide](docs/migrations/0.9.0.md) first.
 What most users notice:
@@ -107,14 +118,6 @@ The Event 3.0 and action record schemas are unchanged.
 - Added, embedding: `SourceScan::backlog_unfinished` tells a host that an OpenCode store
   has more to read, so that it scans again at once. The CLI warns of the same with
   `source_backlog_unfinished`.
-- Fixed, detection: events and action records no longer mask words of the bundled rules'
-  own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
-  pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules
-  are reworded, because redaction masks words such as "credential" in any text;
-  redaction itself is unchanged, so a custom rule's text is masked as before. Rule
-  names, titles, scores and matches do not change. The
-  bundled rule set's fingerprint does; every `semantic_identity` already changes once in
-  this release. A search for the old wording has to be updated.
 - Fixed, detection: a command that took the place of an identical one in a rewritten session
   file is reported. It was taken for the first one, although it ran at another time.
 - Fixed, `telltale status`: a store in a retired format stays an attention reason when only a

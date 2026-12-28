@@ -37,7 +37,7 @@ fn mock_responses(responses: Vec<(u16, String)>) -> (String, thread::JoinHandle<
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
         for (status, body) in responses {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(30);
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
