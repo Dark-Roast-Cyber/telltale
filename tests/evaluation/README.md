@@ -129,9 +129,9 @@ found in the story.
   - A native search tool's pattern is searched on Codex and OpenClaw only, where
     the search is a shell command.
   - Codex keeps MCP arguments as one text, and all of it is searched. Elsewhere
-    only top-level strings under certain keys are: `url`, `uri`, `href` and
-    `endpoint` on every source; `command` on all but Copilot; and `cmd`,
-    `file_path` or `path` on some. Where a source knows both names, `cmd` is
+    only top-level strings under certain keys are: `url`, `uri`, `href`,
+    `endpoint` and `command` on every source; and `cmd`, `file_path` or `path` on
+    some. Where a source knows both names, `cmd` is
     searched only without a `command`, and `path` only without a `file_path`.
     Nested arguments, lists, numbers and other keys are not searched.
 - Codex sessions are paginated rollouts of version 0.163.0, with the completed

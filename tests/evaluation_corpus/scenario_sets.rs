@@ -55,7 +55,7 @@ const MISSING: &[(&str, &[&str])] = &[];
 /// one, is only recorded.
 const MCP_SEARCHED: &[(&str, &[&[&str]])] = &[
     ("claude.projects", &[&["command", "cmd"], &["file_path"]]),
-    ("copilot.session_events", &[]),
+    ("copilot.session_events", &[&["command", "cmd"]]),
     (
         "openclaw.agents",
         &[&["command", "cmd"], &["file_path", "path"]],
