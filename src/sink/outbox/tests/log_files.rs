@@ -582,3 +582,21 @@ fn an_unread_log_with_the_identity_of_a_recorded_one_is_refused() {
     journal.add_stale_origin(&older);
     journal.assert_refused("was never read", "Set a new delivery.outbox_path");
 }
+
+/// It is read, and deleted like any other once there are enough later ones.
+#[test]
+fn a_later_log_with_the_identity_of_a_recorded_one_is_pruned_like_any_other() {
+    let mut journal = Journal::new();
+    let event = journal.write();
+    let active = journal.log_path.clone();
+    journal.record_as_an_earlier_release(&active);
+    journal.add_stale_origin(&active);
+    assert_eq!(journal.reconcile(), Ok(1));
+    assert!(journal.is_pending(&event));
+    journal.write();
+    journal.reconcile().expect("ingest");
+    let report = journal
+        .outbox
+        .prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!((report.pruned, report.protected), (3, 0), "{report:?}");
+}

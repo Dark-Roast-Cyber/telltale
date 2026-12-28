@@ -1897,13 +1897,23 @@ fn settle_generations(
             return Ok(settled);
         }
     }
-    for file in reused {
+    // What was read from a deleted file with the same identity is not in this one. An
+    // interrupted prune keeps its origins, which protect the file.
+    for file in &generations[position + 1..] {
+        if metadata.iter().any(|record| {
+            record.generation_id == file.identity
+                && record.lifecycle == GenerationLifecycle::PrunePending
+        }) {
+            continue;
+        }
         transaction
             .execute(
                 "DELETE FROM event_origins WHERE generation_id = ?1",
                 params![file.identity],
             )
             .map_err(|error| storage_error("forget the origins of a deleted log", error))?;
+    }
+    for file in reused {
         transaction
             .execute(
                 "UPDATE journal_generations
