@@ -113,7 +113,8 @@ fn the_next_writer_removes_what_a_killed_one_left() {
         .map(|id| temp.path().join(format!(".state.json.telltale-tmp-{id}")));
     let others = [
         format!(".other.json.telltale-tmp-{id}"),
-        format!(".state.json.telltale-tmp-{}", id.to_uppercase()),
+        // Other digits too: APFS and NTFS do not tell names apart by case.
+        ".state.json.telltale-tmp-FEDCBA98765B4EDC8BA9876543210FED".to_owned(),
         format!(".state.json.telltale-tmp-{id}0"),
         ".state.json.telltale-tmp-notes".to_owned(),
         // No random UUID has another version or variant.

@@ -10,11 +10,12 @@ mod before_cursor;
 const SINKS: &[&str] = &["sink-a"];
 
 struct Journal {
-    _temp: tempfile::TempDir,
     log_path: std::path::PathBuf,
     outbox_path: std::path::PathBuf,
     rotated: std::path::PathBuf,
     outbox: Outbox,
+    // Last, because Windows deletes no directory with an open outbox in it.
+    _temp: tempfile::TempDir,
 }
 
 impl Journal {
