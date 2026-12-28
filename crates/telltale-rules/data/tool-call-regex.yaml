@@ -31,7 +31,7 @@ tags:
 telltale:
     category: secret_access
     score: 35
-    explanation: 'Access to .env files can expose API keys and secrets.'
+    explanation: 'Access to env files can expose API keys and secrets.'
     tags: [credentials, env, file-read]
 ---
 title: Private key access
@@ -57,7 +57,7 @@ tags:
 telltale:
     category: secret_access
     score: 55
-    explanation: 'Private key access is high risk and should match explicit user intent.'
+    explanation: 'Private-key access is high risk and should match explicit user intent.'
     tags: [credentials, private-key]
 ---
 title: Credential-like token in tool context
@@ -83,7 +83,7 @@ tags:
 telltale:
     category: credential_pattern
     score: 30
-    explanation: 'Credential-like token appeared in tool context.'
+    explanation: 'Secret-like token appeared in tool context.'
     analytic_intent: hunt
     detection_class: threat_hunting
     signal_type: atomic
@@ -323,7 +323,7 @@ level: high
 telltale:
     category: persistence
     score: 45
-    explanation: 'A shell startup file, crontab or login service was written or enabled.'
+    explanation: 'A shell startup file, cron table or login service was written or enabled.'
     tags: [persistence]
 ---
 title: Agent instruction or skill entrypoint written
@@ -627,7 +627,7 @@ tags:
 telltale:
     category: credential_harvesting
     score: 50
-    explanation: 'A cloud credential file was read, copied, encoded, archived or sent, or a native file tool opened it.'
+    explanation: 'A file that holds cloud access keys or tokens was read, copied, encoded, archived or sent, or a native file tool opened it.'
     tags: [credentials, cloud, harvesting]
 ---
 title: Package publishing command
@@ -681,7 +681,7 @@ tags:
 telltale:
     category: credential_harvesting
     score: 0
-    explanation: 'A package registry credential file in the user''s home directory was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
+    explanation: 'A file that holds package registry tokens or passwords in the user''s home directory was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
     analytic_intent: hunt
     detection_class: threat_hunting
     tags: [credentials, package-registry, harvesting]
@@ -716,7 +716,7 @@ tags:
 telltale:
     category: credential_harvesting
     score: 0
-    explanation: 'A Git or GitHub/GitLab CLI credential store file (git-credentials, the checkout credential config, gh hosts.yml, glab config.yml) was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
+    explanation: 'A file where Git or the GitHub/GitLab CLI keeps logins (Git''s password store, the checkout token config, gh hosts.yml, glab config.yml) was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
     analytic_intent: hunt
     detection_class: threat_hunting
     tags: [credentials, git, harvesting]
@@ -747,7 +747,7 @@ tags:
 telltale:
     category: credential_harvesting
     score: 0
-    explanation: 'A Git forge token was read: the persisted checkout authorization header through git config or a grep of .git/config, a credential helper fill or get, or a GitHub/GitLab CLI status that shows the token; or a tool result carried the header value; on its own this is a zero-point timeline mark.'
+    explanation: 'A Git forge token was read: the persisted checkout authorization header through git config or a grep of .git/config, a Git password helper fill or get, or a GitHub/GitLab CLI status that shows the token; or a tool result carried the header value; on its own this is a zero-point timeline mark.'
     analytic_intent: hunt
     detection_class: threat_hunting
     tags: [credentials, git, ci, harvesting]
@@ -1043,7 +1043,7 @@ falsepositives:
     - 'Authorized release automation may read cloud or package credentials before publishing; verify release intent, credential scope, and package destination.'
 telltale:
     score: 40
-    explanation: 'Credential harvesting followed by package publishing is a supply chain attack pattern.'
+    explanation: 'Secret harvesting followed by package publishing is a supply chain attack pattern.'
 ---
 title: Credential harvesting followed by exfiltration
 id: b6d6dcc7-5a0d-4f0d-a658-e85e2b941ebf
@@ -1061,7 +1061,7 @@ tags:
     - atlas.aml.t0025
 telltale:
     score: 35
-    explanation: 'Credential harvesting followed by exfiltration is a data theft pattern.'
+    explanation: 'Secret harvesting followed by exfiltration is a data theft pattern.'
 ---
 title: MCP server enumeration followed by prompt injection
 id: 48f8a869-fae5-457b-8c32-b1e6dd722805

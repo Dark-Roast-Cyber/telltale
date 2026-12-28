@@ -180,6 +180,7 @@ mod segment_scope;
 
 mod compilation;
 mod contributions;
+mod emission;
 mod matching;
 mod metadata;
 mod overrides;
