@@ -1097,6 +1097,15 @@ pub fn project_event3(
     })
 }
 
+/// Whether an event that was added to is still one a consumer reads.
+#[doc(hidden)]
+pub fn is_exportable(event: &Event) -> bool {
+    serde_json::to_vec(event).is_ok_and(|bytes| {
+        bytes.len() <= telltale_schema::event::EVENT3_MAX_INPUT_BYTES
+            && telltale_schema::event::Event3Record::from_json(&bytes).is_ok()
+    })
+}
+
 /// What a session's rule detection is built from.
 struct SharedFields<'a> {
     evaluation: &'a CanonicalSourceEvaluation,

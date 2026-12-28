@@ -211,6 +211,8 @@ fn a_host_loses_nothing_whatever_is_written_between_its_windows() {
         named: 200,
         untimed: 1_000,
         sessions: 3,
+        look_back_rows: (256, 10_000),
+        look_back_bytes: (1 << 20, 16 << 20),
     };
     let seeds = std::env::var("TELLTALE_INTERLEAVING_SEEDS")
         .map_or(40, |seeds| seeds.parse::<u64>().unwrap());

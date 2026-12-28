@@ -2030,8 +2030,16 @@ source, return `None`.
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
   above. Expect actions from overlapping reads again and deduplicate with replay
-  identity or source-bound coordinates. Chains whose earlier steps fall before
-  the window are not reconstructed.
+  identity or source-bound coordinates.
+- A complete token also looks back at what the selected sessions did before. Where
+  a selected call completes a chain that began up to ten calls earlier, the scan has
+  the chain, and the actions of those earlier calls again, with the identities they
+  had. A host that knows them by `delivery_aliases()` delivers only what is new.
+  The rest of the scan, such as counts, quarantined units and the next token, says
+  nothing of the earlier calls. Bootstrap, cut and older drain tokens do not look
+  back, so a chain that begins before their selection is not found; the
+  [limits](opencode-live-ingestion.md#chains-that-began-before-the-overlap) are those
+  of the CLI.
 - Resumed reads evaluate bounded windows and issue cut tokens until the
   selection completes, which `backlog_unfinished()` tells.
 - These resumed acquisition failures are atomic, with `coverage() == None` and

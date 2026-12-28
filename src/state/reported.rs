@@ -237,6 +237,43 @@ impl ScanState {
         shown.any(|hash| !known.contains(hash.as_str()))
     }
 
+    /// Whether each of these links was reported for the session of a detection.
+    pub(crate) fn knows_links(
+        &self,
+        source_fingerprint: &str,
+        event: &Event,
+        matches: &DetectionMatches,
+        links: &[[u8; 16]],
+    ) -> bool {
+        let said = Said::of(event, source_fingerprint, matches);
+        let entry = self.reported_of(&said.key);
+        let entry = entry.and_then(|entry| Entry::parse(entry));
+        let known = entry.iter().flat_map(Entry::hashes).collect::<HashSet<_>>();
+        let mut links = links.iter().map(hex::encode);
+        links.all(|link| known.contains(link.as_str()))
+    }
+
+    /// Records a detection that is reported for these links, whether or not it shows
+    /// them.
+    pub(crate) fn report_links(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        matches: &DetectionMatches,
+        links: &[[u8; 16]],
+    ) {
+        let mut said = Said::of(event, &source_fingerprint, matches);
+        for link in links.iter().map(hex::encode) {
+            if !said.hashes.contains(&link) {
+                said.hashes.push(link);
+            }
+        }
+        let rules = routine_evidence_rules;
+        self.should_emit_detection(source_fingerprint, event, rules, Some(matches));
+        self.record_reported(&said);
+    }
+
     /// Every entry, for [`Self::forget_reported_since`].
     pub(crate) fn reported_entries(&self) -> BTreeSet<String> {
         self.reported().cloned().collect()

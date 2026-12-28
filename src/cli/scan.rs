@@ -840,6 +840,7 @@ fn run_scan_part(
     let mut detection_matches = BTreeMap::new();
     let mut unevaluated_units = BTreeMap::new();
     let mut unread_records = BTreeMap::new();
+    let mut looked_back = Vec::new();
     let read_sources = admitted.clone();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
@@ -892,6 +893,8 @@ fn run_scan_part(
                 .into_iter()
                 .map(|matches| (matches.event_id.clone(), matches)),
         );
+        let earlier = result.looked_back.into_iter();
+        looked_back.extend(earlier.map(|earlier| (source.clone(), earlier)));
         let failure = result.failure.as_ref();
         let unread = failure
             .filter(|failure| fails_by_content(failure))
@@ -962,6 +965,14 @@ fn run_scan_part(
     // re-examine changed session sources, so leave it to full scans.
     activities.extend(mcp_scan.events);
     let mcp_servers = mcp_scan.servers;
+    let joined = join_looked_back(
+        &state,
+        &mut source_fingerprints,
+        &allowlist,
+        &mut detections,
+        &mut detection_matches,
+        looked_back,
+    );
     let mut detection_flow = detection_flow_accounting(&detections);
     let mut suppressed_count = 0_usize;
     for (source, detection) in &mut detections {
@@ -1069,6 +1080,7 @@ fn run_scan_part(
         matches: detection_matches,
         unevaluated: unevaluated_units,
         unread: unread_records,
+        joined,
     };
     // A sink may not get what is reported here.
     let reported_before = state.reported_entries();
@@ -1713,6 +1725,74 @@ struct EvidenceIdentity {
     unevaluated: BTreeMap<String, Unevaluated>,
     /// What the source of each failure event holds.
     unread: BTreeMap<String, u64>,
+    /// The detections that complete a chain begun before this read, by event ID.
+    joined: BTreeMap<String, Joined>,
+}
+
+/// A link that was not reported makes its detection news, whether or not the event
+/// can show it.
+struct Joined {
+    links: Vec<[u8; 16]>,
+    /// The detection of the same session that it stands for, as it would have been
+    /// reported.
+    replaced: Option<Event>,
+}
+
+/// Puts each detection with a link that was not reported in the place of the one
+/// its session has without its earlier rows. The others tell nothing new, so what
+/// was read decides alone.
+fn join_looked_back(
+    state: &ScanState,
+    source_fingerprints: &mut ScanSourceFingerprints,
+    allowlist: &crate::allowlist::Allowlist,
+    detections: &mut Vec<(Source, Event)>,
+    matches: &mut BTreeMap<String, DetectionMatches>,
+    looked_back: Vec<(Source, telltale_core::canonical_runtime::LookedBack)>,
+) -> BTreeMap<String, Joined> {
+    let mut joined = BTreeMap::new();
+    let suppressed = |source: &Source, event: &Event| {
+        let mut event = event.clone();
+        let found = allowlist.suppression_for(source, &event);
+        if let Some(found) = &found {
+            suppress_detection(&mut event, found);
+        }
+        (found.is_some(), event)
+    };
+    for (source, earlier) in looked_back {
+        let fingerprint = source_fingerprints.get(&source);
+        let (hides, event) = suppressed(&source, &earlier.event);
+        if state.knows_links(&fingerprint, &event, &earlier.matches, &earlier.links) {
+            continue;
+        }
+        let id = earlier.event.event_id.clone();
+        let place = earlier.replaces.and_then(|replaced| {
+            let mut events = detections.iter();
+            events.position(|(_, event)| event.event_id == replaced)
+        });
+        // What the allowlist hides does not stand for what it does not.
+        let place = place
+            .map(|place| {
+                (
+                    place,
+                    suppressed(&detections[place].0, &detections[place].1),
+                )
+            })
+            .filter(|(_, (hidden, _))| *hidden == hides);
+        let replaced = match place {
+            Some((place, (_, replaced))) => {
+                detections[place].1 = earlier.event;
+                Some(replaced)
+            }
+            None => {
+                detections.push((source, earlier.event));
+                None
+            }
+        };
+        matches.insert(id.clone(), earlier.matches);
+        let links = earlier.links;
+        joined.insert(id, Joined { links, replaced });
+    }
+    joined
 }
 
 /// Whether what a source holds is why it failed. Another failure, such as of a store
@@ -1781,7 +1861,23 @@ fn select_source_events(
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
         let matches = evidence.matches.get(&detection.event_id);
-        let should_emit = backfill || {
+        let joined = evidence.joined.get(&detection.event_id).zip(matches);
+        if let (Some((joined, matches)), false) = (joined, backfill) {
+            let source_fingerprint = source_fingerprints.get(&source);
+            let rules = &evidence.routine_rules;
+            state.report_links(
+                source_fingerprint.clone(),
+                &detection,
+                rules,
+                matches,
+                &joined.links,
+            );
+            if let Some(replaced) = &joined.replaced {
+                let matches = evidence.matches.get(&replaced.event_id);
+                state.should_emit_detection(source_fingerprint, replaced, rules, matches);
+            }
+        }
+        let should_emit = backfill || joined.is_some() || {
             let source_fingerprint = source_fingerprints.get(&source);
             let id = &detection.event_id;
             match (evidence.unevaluated.get(id), evidence.unread.get(id)) {

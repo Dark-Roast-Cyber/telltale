@@ -26,6 +26,13 @@
 - Fixed, OpenCode: a command that a scan found while it ran is no longer reported again
   when it has ended. A finding in its result still is. A chain that the command completes
   can be reported at both times.
+- Fixed, OpenCode: a chain is found when its first step ran more than ten minutes before
+  the last scan, such as a credential read followed by an upload much later. A scan that is
+  up to date now looks back at the last ten calls of each session that has something new.
+  Embedding hosts can get the action of such a first step again, with the same identity.
+  See [chains that began before the
+  overlap](docs/opencode-live-ingestion.md#chains-that-began-before-the-overlap) for what
+  is still missed, such as while a backlog is read.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

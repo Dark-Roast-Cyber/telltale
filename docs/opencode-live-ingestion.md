@@ -280,6 +280,34 @@ still evaluated, and reasoning that was not searched is listed as
   `LimitExceeded` on every read. In any store, a row over the SQLite admission
   bounds below fails the same way.
 
+### Chains that began before the overlap
+
+A chain can count the calls between its steps and set no time limit. When the
+cursor is up to date, a scan therefore looks back at each session it selects a
+message of: at every message between the selected ones, and before them at the
+messages with the last ten tool calls. If a selected call completes a chain that
+began there, the session's detection has both steps, and it is reported once.
+Earlier messages count for nothing else: not for activity, counts, baselines or
+quarantine.
+
+What was selected comes first. Earlier messages take only the room it leaves, and
+a scan reads at most 256 messages or 1 MiB of them for one session and 10,000
+messages or 16 MiB for all, the sessions that changed last first. It stops at a
+message it cannot read whole. A session whose limit falls between its selected
+messages is evaluated as it was selected. No warning says that a limit was
+reached.
+
+A chain is not found this way:
+
+- in the first scan, in a backfill, and while a backlog is read, by the CLI or by a
+  history scan, when a window begins between the steps and does not read the first
+  one again;
+- when a step is more than ten calls back, or one of its calls has no time;
+- when the store lacks the unique index on `(session_id, seq)` that OpenCode
+  creates, because each scan would then read the whole table;
+- by a custom modifier without a `link`, or by a process-chain rule. Neither of them
+  looks back.
+
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,
 so unseen late or backdated rows in the unfinished overlap are not skipped.

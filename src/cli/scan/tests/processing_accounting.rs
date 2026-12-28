@@ -30,6 +30,7 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
             sessions_left_out: Default::default(),
             session_positions: None,
             detection_matches: Vec::new(),
+            looked_back: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,
         }
@@ -78,6 +79,7 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         sessions_left_out: Default::default(),
         session_positions: None,
         detection_matches: Vec::new(),
+        looked_back: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -191,6 +193,7 @@ fn source_processing_counts_the_messages_a_unit_stands_for() {
         sessions_left_out: Default::default(),
         session_positions: None,
         detection_matches: Vec::new(),
+        looked_back: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -232,6 +235,7 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
         sessions_left_out: Default::default(),
         session_positions: None,
         detection_matches: Vec::new(),
+        looked_back: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -561,6 +565,7 @@ fn unsupported_format_details_are_capped_and_keep_every_format() {
         sessions_left_out: Default::default(),
         session_positions: None,
         detection_matches: Vec::new(),
+        looked_back: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     }])
