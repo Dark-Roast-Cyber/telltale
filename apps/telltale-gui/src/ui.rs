@@ -74,6 +74,10 @@ pub fn kit(dark: bool) -> Kit {
     kit.c.bg_accent = color(if dark { "#7c7c80" } else { "#5c5c61" });
     kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
     kit.c.icon_weaker = kit.c.icon_muted;
+    if dark {
+        // Half a point wide around fields; the derived one cannot be seen.
+        kit.c.border_base = kit.c.text_base.alpha(0.3);
+    }
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
     kit

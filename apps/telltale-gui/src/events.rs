@@ -371,16 +371,26 @@ impl Rules {
     }
 }
 
-/// Loads the rule titles again. Without them findings show rule ids.
+/// Loads the rule titles again. Without them findings show rule ids, so with a
+/// configuration that does not load, the titles are those of Telltale's own rules.
 pub fn load_rules(app: &mut App) {
     if app.events.rules.is_loading() {
         return;
     }
     let ticket = app.events.rules.begin();
-    app.run(["rules", "catalog"], move |app, output, _| {
-        let rules = output.and_then(Rules::read);
+    let done = move |app: &mut App, rules| {
         app.events.rules.finish(ticket, rules);
         app.events.revision += 1;
+    };
+    app.run(["rules", "catalog"], move |app, output, _| {
+        let error = match output.and_then(Rules::read) {
+            Ok(rules) => return done(app, Ok(rules)),
+            Err(error) => error,
+        };
+        let own = ["rules", "catalog", "--no-local-config"];
+        app.run(own, move |app, output, _| {
+            done(app, output.and_then(Rules::read).map_err(|_| error));
+        });
     });
 }
 
@@ -786,6 +796,30 @@ mod tests {
             detection("four", "low", HOUR, bare),
         ]));
         assert_eq!(events.findings().len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_configuration_that_does_not_load_leaves_telltales_own_titles() {
+        use crate::app::testing::{app, runtime, settle_all};
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let script = r#"#!/bin/sh
+if [ "$3" = --no-local-config ]; then
+  echo '{"entries": [{"id": "a.read", "title": "Reads a"}]}'
+else
+  echo 'error: invalid rule' >&2; exit 1
+fi"#;
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        runtime.update(|app, _| load_rules(app));
+        settle_all(&mut runtime);
+        assert_eq!(
+            runtime.state.events.rules().title("a.read"),
+            Some("Reads a")
+        );
     }
 
     #[test]
