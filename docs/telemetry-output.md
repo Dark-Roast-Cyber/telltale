@@ -1109,7 +1109,7 @@ cannot read the log:
 | `not all of it was read` | A rotated file sorts before the log that was read last, but the outbox does not have all its events. Someone put it there or changed it, or a release up to 0.9.0-rc.1 named it so while durable delivery was off. | Use a new outbox: it reads this file too. If you move the file away instead, delivery goes on, but the events that are only in it are never sent. |
 | `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
 | `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
-| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last, or a log between them is missing. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
+| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last, or the names show that a log between them is missing. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
 | `different canonical JSONL journal` | The path of the local JSONL has changed. | Set it back, or use a new outbox. |
 | `is damaged or empty` | A line in the middle of the named log is no Telltale record. A new outbox does not help, because it reads the same line. | Delete that line as shown below. |
 | `then cut the original to its first` | The log, or a rotated one, ends with bytes that are no record. | Stop Telltale, copy the file, and cut the original to the length that the message names. |
@@ -1143,15 +1143,17 @@ read and sent, so the receiver gets their events a second time. But best-effort 
 deletes rotated files beyond `keep`. If the log was rotated more often than that, the file
 that was read last is gone, and you need a new outbox.
 
-A warning, `was never read, so its events were not sent`, comes once for a file that a
-release up to 0.9.0-rc.1 passed over without telling. Delivery goes on. A new outbox sends
-the events of that file too, as long as the file is there.
+A warning, `was never read, so its events were not sent`, comes for a file that a release
+up to 0.9.0-rc.1 passed over without telling, once and again if its length changes.
+Delivery goes on. A new outbox sends the events of that file too, as long as the file is
+there.
 
 Two changes do not stop anything. A rotated log file that was read completely can be
 deleted by hand: its events are in the outbox, and a warning says that it is gone. And a
 new log file can get the file identity of a deleted one, which some file systems do at
-once. It is read from its start if it comes after the log that was read last and no log
-between them is missing.
+once. It is read from its start if it comes after the log that was read last and the names
+show no missing log between them. The names count the logs of a day, so a log that is
+missing at the end of one day is not noticed when the next day begins with its first name.
 
 Do not change rotated logs. Telltale notices when the end of one that was read no longer
 is what it read, as when an event was added. It does not notice a change that keeps the
