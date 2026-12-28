@@ -138,6 +138,45 @@ fn a_small_source_that_grows_before_it_is_read_is_known_as_a_large_one() {
     assert_eq!(run(), (2, 0));
 }
 
+/// A small file is in its place while the scan decides which part reads it, and the large
+/// one is back for the read. That is the file the scan saw first, but the part that read
+/// it is that of the small ones.
+#[test]
+fn a_large_source_that_is_read_with_the_small_ones_is_not_noted() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    session(directory, "a.jsonl", false, &attack("s"));
+    let moved = |name: &str, large: bool| {
+        let file = session(directory, "b.jsonl", large, &attack("s"));
+        let folder = directory.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::rename(file, folder.join("b.jsonl")).unwrap();
+        folder
+    };
+    let place = moved(".claude/projects/later", true);
+    let other = moved("other", false);
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let state = directory.join("state.json");
+    let run = || {
+        settle();
+        with_config(directory, &sinks, &rules, None, |config| {
+            counts(&scan(summing_up(config, &state, false)))
+        })
+    };
+    let exchange = || -> Box<dyn FnOnce()> {
+        let (place, other) = (place.clone(), other.clone());
+        Box::new(move || swap(&place, &other))
+    };
+    let nothing = || -> Box<dyn FnOnce()> { Box::new(|| {}) };
+    let steps = [[nothing(), exchange()], [exchange(), nothing()]];
+    assert_eq!(around_reads(steps, run), (2, 0));
+    let marks = std::fs::read_to_string(&state).unwrap();
+    let marks = marks.matches("telltale:read_source_v2:").count();
+    assert_eq!(marks, 1, "only that of the small one");
+    // The small one is read as well, as they were summed up together.
+    assert_eq!(run(), (2, 0));
+}
+
 /// The state is asked for the sessions of each source a few times, however many are
 /// drawn in one after the other.
 #[test]
