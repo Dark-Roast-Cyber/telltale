@@ -1,4 +1,5 @@
 use super::*;
+use crate::acquisition::RecordReader;
 
 #[test]
 fn skipped_or_unknown_record_payloads_remain_opaque() {
@@ -583,4 +584,45 @@ fn a_call_with_half_a_character_in_its_id_is_read_and_joined_to_nothing() {
         _ => None,
     });
     assert_eq!(calls.collect::<Vec<_>>(), [(true, None), (true, None)]);
+}
+
+/// What a record states as its session can be as long as the record. It is read once,
+/// however many calls stand beside it, and not at all where it is no usable ID.
+#[test]
+fn a_session_id_is_read_once_for_all_calls_of_a_record() {
+    use super::super::native::{CALL_SESSIONS, ClaudeReader};
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic-sessions.jsonl".into(),
+    };
+    let blocks = (0..1_000)
+        .map(|at| json!({"type":"tool_use","id":format!("toolu_{at}"),"name":"Bash","input":{}}));
+    let mut call = json!({"type":"assistant","sessionId":"s".repeat(4_000),
+        "message":{"role":"assistant","content":blocks.collect::<Vec<_>>()}});
+    let mut reader = ClaudeReader::new(&source, crate::acquisition::SourceAccess::ByName, false);
+    CALL_SESSIONS.set(0);
+    reader.observe(&mut call);
+    assert_eq!(CALL_SESSIONS.get(), 1);
+    let mut started = call_started(&"s".repeat(4_000), "toolu_999");
+    reader.observe(&mut started);
+    assert!(reader.read(&started).unwrap().is_bookkeeping);
+    assert_eq!(CALL_SESSIONS.get(), 2);
+
+    // Two sessions, and what is no identifier.
+    let mut conflicting = call.clone();
+    conflicting["message"]["sessionId"] = json!("other");
+    let mut long = call.clone();
+    long["sessionId"] = json!("s".repeat(100_000));
+    let mut damaged = call;
+    damaged["sessionId"] = json!({"id": "synthetic"});
+    let mut without = started;
+    without["sessionId"] = json!(["synthetic"]);
+    CALL_SESSIONS.set(0);
+    for record in [&mut conflicting, &mut long, &mut damaged, &mut without] {
+        reader.observe(record);
+        let _ = reader.read(record);
+    }
+    assert_eq!(CALL_SESSIONS.get(), 0);
 }

@@ -121,7 +121,7 @@ pub(crate) struct ClaudeReader<'a> {
     states_session: bool,
     /// The records whose types were restored, by position.
     restored: BTreeSet<u64>,
-    /// The calls of assistant records, see [`call_key`].
+    /// The calls of assistant records, see [`SessionCalls`].
     calls: HashSet<[u8; 16]>,
 }
 
@@ -129,15 +129,32 @@ pub(crate) struct ClaudeReader<'a> {
 /// can be listed though its call is evaluated.
 const MAX_CALL_KEYS: usize = 1024 * 1024;
 
-/// A call by the session and the ID that a record states for it.
-fn call_key(record: &Value, id: &str) -> [u8; 16] {
-    let session = record["sessionId"].as_str().unwrap_or_default();
-    let mut digest = Sha256::new();
-    digest.update((session.len() as u64).to_le_bytes());
-    digest.update(session.as_bytes());
-    digest.update(id.as_bytes());
-    let digest = digest.finalize();
-    std::array::from_fn(|at| digest[at])
+#[cfg(test)]
+thread_local! {
+    /// How often a session ID was read for the calls beside it.
+    pub(crate) static CALL_SESSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The calls of a session, whose ID is read once for all calls of a record.
+struct SessionCalls(Sha256);
+
+impl SessionCalls {
+    /// `None` for a session whose ID cannot be used.
+    fn of(session: Option<&str>) -> Option<Self> {
+        let session = session.filter(|id| !is_session_marker(id))?;
+        #[cfg(test)]
+        CALL_SESSIONS.set(CALL_SESSIONS.get() + 1);
+        let mut digest = Sha256::new();
+        digest.update((session.len() as u64).to_le_bytes());
+        digest.update(session.as_bytes());
+        Some(Self(digest))
+    }
+
+    /// The key of the call `id`.
+    fn key(&self, id: &str) -> [u8; 16] {
+        let digest = self.0.clone().chain_update(id.as_bytes()).finalize();
+        std::array::from_fn(|at| digest[at])
+    }
 }
 
 impl<'a> ClaudeReader<'a> {
@@ -159,10 +176,12 @@ impl<'a> ClaudeReader<'a> {
     /// Whether a record only announces a call that an assistant record holds,
     /// before or after it. One of a call that was never written has the only
     /// trace of it, so it is no bookkeeping.
-    fn announces_known_call(&self, value: &Value) -> bool {
-        value["toolUseId"]
-            .as_str()
-            .is_some_and(|id| is_call_id(id) && self.calls.contains(&call_key(value, id)))
+    fn announces_known_call(&self, value: &Value, session: Option<&str>) -> bool {
+        let id = value["toolUseId"].as_str().filter(|id| is_call_id(id));
+        id.is_some_and(|id| {
+            let calls = SessionCalls::of(session);
+            calls.is_some_and(|calls| self.calls.contains(&calls.key(id)))
+        })
     }
 }
 
@@ -186,20 +205,22 @@ impl RecordReader for ClaudeReader<'_> {
             if restore_types(value) {
                 self.restored.insert(self.observed);
             }
-            if value["type"] == "assistant" {
-                let blocks = content_blocks(value).into_iter().flatten();
-                let calls = blocks.filter(|block| block["type"] == "tool_use");
-                for id in calls.filter_map(|block| block["id"].as_str()) {
-                    if self.calls.len() < MAX_CALL_KEYS {
-                        self.calls.insert(call_key(value, id));
-                    }
+            let blocks = content_blocks(value).filter(|_| value["type"] == "assistant");
+            let calls = blocks.into_iter().flatten();
+            let calls = calls.filter(|block| block["type"] == "tool_use");
+            let ids = calls.filter_map(|block| block["id"].as_str());
+            let mut ids = ids.filter(|id| is_call_id(id)).peekable();
+            if !self.states_session || ids.peek().is_some() {
+                let session = claude_session(value, &mut Containment::default());
+                let session = session.ok().flatten();
+                self.states_session |= session.is_some();
+                if ids.peek().is_some()
+                    && let Some(calls) = SessionCalls::of(session.as_deref())
+                {
+                    let room = MAX_CALL_KEYS.saturating_sub(self.calls.len());
+                    self.calls.extend(ids.take(room).map(|id| calls.key(id)));
                 }
             }
-            self.states_session = self.states_session
-                || matches!(
-                    claude_session(value, &mut Containment::default()),
-                    Ok(Some(_))
-                );
         }
         self.observed += 1;
     }
@@ -230,7 +251,11 @@ impl RecordReader for ClaudeReader<'_> {
         let discriminator = claude_discriminator(value);
         let conversational = discriminator.is_none_or(is_known_claude_discriminator);
         let is_bookkeeping = is_claude_bookkeeping(envelope, discriminator)
-            && (discriminator != Some("call-started") || self.announces_known_call(value));
+            && (discriminator != Some("call-started")
+                || self.announces_known_call(
+                    value,
+                    ownership.as_ref().ok().and_then(Option::as_deref),
+                ));
         let says_something = conversational
             && !is_bookkeeping
             && !matches!(discriminator, None | Some("session_meta"));
