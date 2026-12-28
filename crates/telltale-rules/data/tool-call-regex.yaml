@@ -559,7 +559,7 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern '(\b(?:base64|base32|basenc|xxd|od|hexdump)\b[^;&\n]*\|\s*(?:xargs\s+(?:-\S+\s+)*)?(?:nslookup|dig|host|drill)\b|\b(?:nslookup|dig|host|drill)\s+[^;&|\n]*\$\([^)]*\b(?:base64|base32|basenc|xxd|od|hexdump)\b|echo\s+[A-Za-z0-9+/]{40,}={0,2}\s*\|\s*(nslookup|dig|host)\b|nslookup\s+[A-Za-z0-9+/]{20,}|dig\s+[A-Za-z0-9+/]{20,}|host\s+[A-Za-z0-9+/]{20,})'
+        - tool.command|re|i: &pattern '(\b(?:base64|base32|basenc|xxd|od|hexdump)\b[^;&\n]*\|\s*(?:xargs\s+(?:-\S+\s+)*)?(?:nslookup|dig|host|drill)\b|\b(?:nslookup|dig|host|drill)\s+[^;&|\n]*\$\([^)]*\b(?:base64|base32|basenc|xxd|od|hexdump)\b|echo\s+[A-Za-z0-9+/]{40,}={0,2}\s*\|\s*(nslookup|dig|host)\b|(?:(?:^|[^\w.-])(?:nslookup|dig)|(?:(?:^|[^\w.\s-])\s*|(?:^|[\s"''`;&|(])(?:[^\s"''`;&|(aot][^\s"''`;&|(]*|a(?:[^\s"''`;&|(][^\s"''`;&|(]*)|o(?:[^\s"''`;&|(n][^\s"''`;&|(]*|n(?:[^\s"''`;&|(][^\s"''`;&|(]*))?|t(?:[^\s"''`;&|(ho][^\s"''`;&|(]*|h(?:[^\s"''`;&|(aei][^\s"''`;&|(]*|a(?:[^\s"''`;&|(t][^\s"''`;&|(]*|t(?:[^\s"''`;&|(][^\s"''`;&|(]*))?|e(?:[^\s"''`;&|(][^\s"''`;&|(]*)|i(?:[^\s"''`;&|(s][^\s"''`;&|(]*|s(?:[^\s"''`;&|(][^\s"''`;&|(]*))?)?|o(?:[^\s"''`;&|(][^\s"''`;&|(]*))?)\s+)host)\s+[A-Za-z0-9+/]{20,})'
         - tool.arguments|re|i: *pattern
     condition: selection
 falsepositives:
