@@ -199,6 +199,9 @@ fn a_member_named_as_the_tools_calls_none() {
         format!("await other[\"x\"].{call};"),
         format!("await this.#{call};"),
         format!("await other.globalThis.{call};"),
+        format!("await other?.globalThis?.{call};"),
+        format!("await (other).{call};"),
+        format!("await (other.globalThis).{call};"),
         r#"await tools.sleep(1); other["tools"].exec_command({cmd: "id"});"#.to_owned(),
         r#"await tools.sleep(1); other?.["tools"].exec_command({cmd: "id"});"#.to_owned(),
         r#"await tools.sleep(1); other[tools].exec_command({cmd: "id"});"#.to_owned(),
@@ -212,6 +215,14 @@ fn a_member_named_as_the_tools_calls_none() {
         format!("other.x; {call};"),
         format!("other?.x ? {call} : 0;"),
         format!("globalThis.{call};"),
+        format!("await globalThis?.{call};"),
+        format!("await (globalThis).{call};"),
+        format!("await ((globalThis))?.{call};"),
+        format!("const all = [...globalThis.{call}];"),
+        format!("other.x; window.{call};"),
+        format!("self.{call};"),
+        format!("global.{call};"),
+        format!("this.{call};"),
     ] {
         assert_eq!(commands(&script), ["id"], "{script}");
     }

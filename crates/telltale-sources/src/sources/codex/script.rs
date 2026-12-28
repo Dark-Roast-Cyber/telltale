@@ -81,29 +81,52 @@ enum Token<'s> {
 /// of the global `tools`, not of what another object holds under that name.
 fn called_tool<'s>(tokens: &[Token<'s>], at: usize) -> Option<&'s str> {
     let tools = at.checked_sub(3)?;
-    match &tokens[..tools] {
-        // What is spread is no member.
-        [
-            ..,
-            Token::Other(b'.'),
-            Token::Other(b'.'),
-            Token::Other(b'.'),
-        ] => {}
-        [Token::Word("globalThis"), Token::Other(b'.')] => {}
-        [.., before, Token::Word("globalThis"), Token::Other(b'.')]
-            if *before != Token::Other(b'.') => {}
-        [.., Token::Other(b'.' | b'#')] => return None,
-        _ => {}
-    }
     match tokens.get(tools..=at)? {
         [
             Token::Word("tools"),
             Token::Other(b'.'),
             Token::Word(name),
             Token::Open(b'(', _),
-        ] => Some(name),
+        ] if is_global(&tokens[..tools]) => Some(name),
         _ => None,
     }
+}
+
+/// Whether a name after `before` is global: a member of no object, or of the global
+/// one, which can be in brackets.
+fn is_global(before: &[Token<'_>]) -> bool {
+    const DOT: Token<'_> = Token::Other(b'.');
+    let is_member = |before: &[Token<'_>]| {
+        // What is spread is no member.
+        matches!(before, [.., Token::Other(b'.' | b'#')]) && !before.ends_with(&[DOT, DOT, DOT])
+    };
+    if !is_member(before) {
+        return true;
+    }
+    let Some(object) = before.strip_suffix(&[DOT]) else {
+        return false;
+    };
+    let mut object = object.strip_suffix(&[Token::Other(b'?')]).unwrap_or(object);
+    let mut brackets = 0;
+    while let [inner @ .., Token::Close] = object {
+        object = inner;
+        brackets += 1;
+    }
+    let [
+        before @ ..,
+        Token::Word("globalThis" | "window" | "self" | "global" | "this"),
+    ] = object
+    else {
+        return false;
+    };
+    let mut before = before;
+    for _ in 0..brackets {
+        let [outer @ .., Token::Open(b'(', _)] = before else {
+            return false;
+        };
+        before = outer;
+    }
+    !is_member(before)
 }
 
 /// The value of the object's own member `key`, if that is one literal and no other
