@@ -107,14 +107,18 @@ mod sqlite_cursors;
 fn the_next_writer_removes_what_a_killed_one_left() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("state.json");
-    let id = "0123456789abcdef0123456789abcdef";
-    let left = [id, "ffffffffffffffffffffffffffffffff"]
+    let id = "0123456789ab4def8123456789abcdef";
+    let new = || uuid::Uuid::new_v4().simple().to_string();
+    let left = [id.to_owned(), new(), new()]
         .map(|id| temp.path().join(format!(".state.json.telltale-tmp-{id}")));
     let others = [
         format!(".other.json.telltale-tmp-{id}"),
         format!(".state.json.telltale-tmp-{}", id.to_uppercase()),
         format!(".state.json.telltale-tmp-{id}0"),
         ".state.json.telltale-tmp-notes".to_owned(),
+        // No random UUID has another version or variant.
+        ".state.json.telltale-tmp-0123456789ab1def8123456789abcdef".to_owned(),
+        ".state.json.telltale-tmp-0123456789ab4defc123456789abcdef".to_owned(),
     ];
     for path in left
         .iter()
@@ -124,7 +128,7 @@ fn the_next_writer_removes_what_a_killed_one_left() {
         std::fs::write(path, "{").expect("file");
     }
     // Not a file, so not one of ours. It does not keep the others from going.
-    let directory = format!(".state.json.telltale-tmp-{}", id.replace('0', "a"));
+    let directory = format!(".state.json.telltale-tmp-{}", id.replace('0', "b"));
     std::fs::create_dir(temp.path().join(&directory)).expect("directory");
 
     let lock = StateLock::acquire(&path).expect("lock");
@@ -144,6 +148,28 @@ fn the_next_writer_removes_what_a_killed_one_left() {
     );
 }
 
+/// A file that someone has linked is not only ours any more.
+#[cfg(unix)]
+#[test]
+fn linked_temp_files_are_left() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let name = || {
+        let id = uuid::Uuid::new_v4().simple();
+        temp.path().join(format!(".state.json.telltale-tmp-{id}"))
+    };
+    let (hard, symbolic, plain) = (name(), name(), name());
+    let kept = temp.path().join("kept");
+    std::fs::write(&kept, "{").expect("file");
+    std::fs::write(&plain, "{").expect("file");
+    std::fs::hard_link(&kept, &hard).expect("hard link");
+    std::os::unix::fs::symlink(&kept, &symbolic).expect("symbolic link");
+    let lock = StateLock::acquire(&path).expect("lock");
+    lock.remove_abandoned_temp_files(&path);
+    assert!(hard.exists() && symbolic.is_symlink() && kept.exists());
+    assert!(!plain.exists());
+}
+
 /// A scan that cannot remove them saves its state, or says why it could not.
 #[cfg(unix)]
 #[test]
@@ -154,7 +180,7 @@ fn a_temp_file_that_cannot_be_removed_hides_nothing() {
     let lock = StateLock::acquire(&path).expect("lock");
     let left = temp
         .path()
-        .join(".state.json.telltale-tmp-0123456789abcdef0123456789abcdef");
+        .join(".state.json.telltale-tmp-0123456789ab4def8123456789abcdef");
     std::fs::write(&left, "{").expect("file");
     let mode = |mode| {
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(mode)).expect("mode");
@@ -181,7 +207,7 @@ fn a_temp_file_that_is_held_open_does_not_keep_the_state_from_being_saved() {
     let path = temp.path().join("state.json");
     let left = temp
         .path()
-        .join(".state.json.telltale-tmp-0123456789abcdef0123456789abcdef");
+        .join(".state.json.telltale-tmp-0123456789ab4def8123456789abcdef");
     std::fs::write(&left, "{").expect("file");
     let holder = std::fs::OpenOptions::new()
         .read(true)

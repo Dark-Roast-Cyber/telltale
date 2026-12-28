@@ -1214,7 +1214,7 @@ impl StateLock {
         static TOLD: std::sync::Once = std::sync::Once::new();
         let removed = self
             .verify_lock()
-            .and_then(|()| Ok(remove_abandoned_temp_files(path)?));
+            .and_then(|()| remove_abandoned_temp_files(path));
         if let Err(error) = removed {
             TOLD.call_once(|| {
                 let warning =

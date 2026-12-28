@@ -731,9 +731,10 @@ fn temp_prefix(target: &OsStr) -> OsString {
 }
 
 /// Remove the temporary files that killed writers of `target` left beside it: regular
-/// files with exactly the names that [`TempFile`] gives. The caller holds the lock that
-/// every writer of `target` takes. All are tried; the first error is returned.
-pub(crate) fn remove_abandoned_temp_files(target: &Path) -> io::Result<()> {
+/// files with exactly the names that [`TempFile`] gives and with no other link. The
+/// caller holds the lock that every writer of `target` takes. All are tried; the first
+/// error is returned.
+pub(crate) fn remove_abandoned_temp_files(target: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let Some(prefix) = target.file_name().map(temp_prefix) else {
         return Ok(());
     };
@@ -744,14 +745,21 @@ pub(crate) fn remove_abandoned_temp_files(target: &Path) -> io::Result<()> {
         let id = name
             .as_encoded_bytes()
             .strip_prefix(prefix.as_encoded_bytes());
+        // Digits 13 and 17 are the version and the variant of a random UUID.
         let ours = id.is_some_and(|id| {
             id.len() == 32
                 && id
                     .iter()
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                && id[12] == b'4'
+                && matches!(id[16], b'8' | b'9' | b'a' | b'b')
         });
-        if ours && entry.file_type()?.is_file() {
-            result = result.and(fs::remove_file(entry.path()));
+        let path = entry.path();
+        // This is an error for a directory and for a link.
+        if ours && matches!(safe_path_info(&path), Ok(Some(_))) {
+            let removed = stable_file_identity(&path)
+                .and_then(|identity| remove_verified_file(&path, &identity));
+            result = result.and(removed);
         }
     }
     result
