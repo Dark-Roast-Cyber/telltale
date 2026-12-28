@@ -148,6 +148,7 @@ fn install_generation_state(
     ensure_generation_metadata(&transaction, &path_hash, generations)?;
     if let Some((generation, offset)) = cursor {
         let snapshot = JournalSnapshot {
+            name: String::new(),
             identity: generation.identity.clone(),
             bytes: fs::read(&generation.path)?,
         };

@@ -41,6 +41,9 @@
   Unless the outbox already has all its events, the scan is refused with the name of the
   file. A file that an earlier release passed over is named once in a warning. A true
   copy of a log that was read can now take its place.
+- Changed, output: when a line in the middle of the local JSONL is damaged or empty,
+  durable delivery names the file and the line and says how to go on without losing
+  another event.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

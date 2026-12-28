@@ -667,6 +667,7 @@ impl Outbox {
                 .map_err(|error| storage_error("read JSONL generation", error))?;
             let is_unfinished = bytes.last().is_some_and(|byte| *byte != b'\n');
             snapshots.push(JournalSnapshot {
+                name: file_name(&generation.path),
                 identity: stable_file_identity(&generation.path)
                     .map_err(|error| storage_error("identify JSONL generation", error))?,
                 bytes,
@@ -1469,6 +1470,7 @@ fn generation_is_eligible(
         ));
     }
     let snapshot = JournalSnapshot {
+        name: file_name(&candidate.path),
         identity: candidate.identity.clone(),
         bytes: candidate_bytes,
     };
@@ -1509,6 +1511,7 @@ fn generation_is_eligible(
                 candidate_index,
                 cursor_index,
                 cursor_snapshot: &JournalSnapshot {
+                    name: file_name(&cursor_generation.path),
                     identity: cursor_generation.identity.clone(),
                     bytes,
                 },
@@ -1631,6 +1634,7 @@ fn generation_origins_match(
 
 #[derive(Debug)]
 struct JournalSnapshot {
+    name: String,
     identity: String,
     bytes: Vec<u8>,
 }
@@ -1877,7 +1881,7 @@ fn settle_generations(
             }
             continue;
         }
-        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+        let name = file_name(&file.path);
         // With origins it is a new file with the identity of one that was read.
         if record.is_none() || has_origins(transaction, &file.identity)? {
             return Err(storage_message(format!(
@@ -1891,7 +1895,7 @@ fn settle_generations(
                 params![told],
             )
             .map_err(|error| storage_error("record what was told", error))?;
-        settled.unread.push(name.into_owned());
+        settled.unread.push(name);
     }
 
     // A file system can give a new file the identity of a deleted one.
@@ -2020,8 +2024,12 @@ fn read_generation(
     let bytes = open_pinned_read(&file.path)
         .and_then(|mut file| file.snapshot())
         .map_err(|error| storage_error("read JSONL generation", error))?;
-    let identity = file.identity.clone();
-    parse_generation(&JournalSnapshot { identity, bytes }, 0)
+    let snapshot = JournalSnapshot {
+        name: file_name(&file.path),
+        identity: file.identity.clone(),
+        bytes,
+    };
+    parse_generation(&snapshot, 0)
 }
 
 /// Whether the first event in this file is one that was read from its start. Another
@@ -2336,6 +2344,8 @@ fn scan_jsonl_generation_capacity(
         .map_err(|_| storage_message("durable JSONL capacity scan bound is too large"))?;
     let mut offset = start_offset;
     let mut line = Vec::with_capacity(CAPACITY_READ_CHUNK_BYTES);
+    let mut line_start = start_offset;
+    let name = file_name(file.path());
     while offset < length {
         let remaining = length - offset;
         let read_length = usize::try_from(remaining.min(read_chunk_size))
@@ -2362,7 +2372,14 @@ fn scan_jsonl_generation_capacity(
                         "canonical JSONL uses an invalid line ending",
                     ));
                 }
-                account_unread_payload(connection, &line, seen_payloads, &mut inspection.base)?;
+                account_unread_payload(
+                    connection,
+                    &line,
+                    (&name, line_start),
+                    seen_payloads,
+                    &mut inspection.base,
+                )?;
+                line_start += line.len() as u64 + 1;
                 line.clear();
             } else {
                 let next_length = line
@@ -2399,11 +2416,12 @@ fn scan_jsonl_generation_capacity(
 fn account_unread_payload(
     connection: &Connection,
     bytes: &[u8],
+    (name, start): (&str, u64),
     seen_payloads: &mut BTreeMap<String, Vec<u8>>,
     usage: &mut CapacityUsage,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let payload = canonical_payload_from_bytes(bytes)
-        .map_err(|error| storage_error("malformed non-tail canonical JSONL record", error))?;
+        .map_err(|_| damaged_line(name, &format!("byte {start}")))?;
     if event_is_already_stored(connection, &payload)? {
         return Ok(());
     }
@@ -2684,6 +2702,20 @@ fn build_reconciliation_plan(
     })
 }
 
+/// A line in the middle that is no record. Says what to do without what is in it.
+fn damaged_line(name: &str, place: &str) -> Box<dyn std::error::Error> {
+    storage_message(format!(
+        "malformed JSONL record: {name} {place} is damaged or empty. Stop Telltale, copy the file, delete only this line in the file itself. A new outbox does not help"
+    ))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn parse_generation(
     snapshot: &JournalSnapshot,
     offset: usize,
@@ -2721,8 +2753,11 @@ fn parse_generation(
                 "canonical JSONL uses an invalid line ending",
             ));
         }
-        let mut payload = canonical_payload_from_bytes(line)
-            .map_err(|error| storage_error("malformed non-tail canonical JSONL record", error))?;
+        let mut payload = canonical_payload_from_bytes(line).map_err(|_| {
+            let before = &snapshot.bytes[..cursor];
+            let number = before.iter().filter(|byte| **byte == b'\n').count() + 1;
+            damaged_line(&snapshot.name, &format!("line {number}"))
+        })?;
         payload.generation_id = Some(snapshot.identity.clone());
         payload.generation_offset = Some(
             u64::try_from(cursor)

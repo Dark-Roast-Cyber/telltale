@@ -1110,6 +1110,7 @@ These states stop every scan, because Telltale cannot tell which events it has r
 | `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
 | `reappeared as` | A rotated file has the identity of a log file that was deleted earlier, and a later file is missing or it is older than what was read last. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
 | `different canonical JSONL journal` | The path of the local JSONL has changed. | Set it back, or use a new outbox. |
+| `is damaged or empty` | A line in the middle of the named log is no Telltale record. A new outbox does not help, because it reads the same line. | Delete that line as shown below. |
 | `then cut the original to its first` | The log, or a rotated one, ends with bytes that are no record. | Stop Telltale, copy the file, and cut the original to the length that the message names. |
 
 To use a new outbox, stop Telltale and set `delivery.outbox_path` to a path that does
@@ -1117,6 +1118,18 @@ not exist yet. The next scan reads all log files that are there and sends all th
 events, so the receiver gets those again that it already has. Events that still wait in
 the old outbox and are in no log file any more are not sent. Keep the old outbox until
 you know that you do not need them.
+
+To delete a damaged line, stop Telltale and copy the log to another directory. Then write
+the copy back without that line, here line 12. This works on Linux and macOS:
+
+```sh
+cp -p telltale-events.jsonl /another/directory/damaged.jsonl
+LC_ALL=C sed '12d' /another/directory/damaged.jsonl > telltale-events.jsonl
+```
+
+The log has to stay the same file, so do not use `sed -i` or an editor that saves a new
+file. All other events are read. If more than one line is damaged, the next scan names the
+next one. Keep the copy: when two records ran together in that line, both are only there.
 
 You can switch to best-effort delivery and back. The log files written in between are then
 read and sent, so the receiver gets their events a second time. But best-effort delivery

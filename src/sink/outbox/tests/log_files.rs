@@ -292,7 +292,7 @@ fn a_foreign_file_among_the_new_logs_is_refused() {
     let (mut journal, _) = rotations_without_the_outbox(3);
     let files = journal.files();
     fs::write(&files[files.len() - 2].path, "{\"other\":1}\n").expect("foreign file");
-    journal.assert_refused("malformed non-tail", "");
+    journal.assert_refused("line 1 is damaged or empty", "A new outbox does not help");
     // The same for the file that the cursor is in.
     let (mut journal, _) = rotations_without_the_outbox(3);
     let files = journal.files();
@@ -599,4 +599,60 @@ fn a_later_log_with_the_identity_of_a_recorded_one_is_pruned_like_any_other() {
         .outbox
         .prune_eligible_rotations(&journal.log_path, 0);
     assert_eq!((report.pruned, report.protected), (3, 0), "{report:?}");
+}
+
+/// The message says which line. Without it, all other events are read, before and after
+/// it, as long as the file stays the same one.
+#[test]
+fn a_damaged_or_empty_line_can_be_deleted_as_told() {
+    for damaged in ["\n", "{\"timestamp\":\"20\n", "\u{0}\u{0}\n"] {
+        for rotated in [false, true] {
+            let mut journal = Journal::new();
+            let events = [(); 2].map(|()| marked_event("TT_BESIDE"));
+            let path = journal.log_path.clone();
+            let read = fs::read(&path).expect("log");
+            let [first, second] = events.each_ref().map(line);
+            let log = [&read[..], &first, damaged.as_bytes(), &second].concat();
+            fs::write(&path, log).expect("damaged log");
+            let last = rotated.then(|| journal.write());
+            let files = journal.files();
+            let file = &files[files.len() - 1 - usize::from(rotated)].path;
+            let name = file.file_name().expect("name").to_string_lossy();
+            let place = format!("{name} line 3 is damaged or empty");
+            journal.assert_refused(&place, "A new outbox does not help");
+            let mut new =
+                Outbox::open(named_private_outbox_path(&journal._temp, "new")).expect("new");
+            let error = new.reconcile_jsonl(&journal.log_path, SINKS);
+            assert!(error.expect_err("refused").to_string().contains(&place));
+
+            fs::write(file, [&read[..], &first, &second].concat()).expect("line deleted");
+            assert_eq!(journal.reconcile(), Ok(2 + usize::from(rotated)));
+            assert!(
+                events
+                    .iter()
+                    .chain(&last)
+                    .all(|event| journal.is_pending(event))
+            );
+        }
+    }
+}
+
+/// The check before a write reads the same lines and says the same.
+#[test]
+fn a_damaged_line_is_also_named_before_a_write() {
+    let journal = Journal::new();
+    let read = fs::read(&journal.log_path).expect("log");
+    fs::write(&journal.log_path, [&read[..], b"\n"].concat()).expect("empty line");
+    let next = event3_durable_batch(&[marked_event("TT_NEXT")]).expect("batch");
+    let limits = capacity_limits(100, 1 << 20);
+    let checked =
+        journal
+            .outbox
+            .check_capacity_for_payloads(&journal.log_path, &next.payloads, limits);
+    let error = checked.expect_err("refused").to_string();
+    let place = format!("events.jsonl byte {} is damaged or empty", read.len());
+    assert!(
+        error.contains(&place) && error.contains("does not help"),
+        "{error}"
+    );
 }
