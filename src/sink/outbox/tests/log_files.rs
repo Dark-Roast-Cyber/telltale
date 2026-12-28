@@ -1,7 +1,7 @@
 //! Log files that come, go and change beside the outbox: what is certain goes on, and
 //! everything else is refused with what a person can do.
 
-use super::super::{Settled, settle_generations};
+use super::super::{GENERATIONS_READ, Settled, settle_generations};
 use super::*;
 
 const SINKS: &[&str] = &["sink-a"];
@@ -137,6 +137,10 @@ impl Journal {
         let after = read_generation_metadata(&self.outbox.connection).expect("records");
         assert_eq!(after, records);
     }
+}
+
+fn line_text(event: &Event) -> String {
+    String::from_utf8(line(event)).expect("text")
 }
 
 fn line(event: &Event) -> Vec<u8> {
@@ -401,7 +405,7 @@ fn a_replaced_rotated_log_is_refused() {
     let aside = journal._temp.path().join("aside");
     fs::write(&aside, copy.concat()).expect("edited copy");
     fs::rename(&aside, &journal.rotated).expect("replace");
-    journal.assert_refused("was never read", "Set a new delivery.outbox_path");
+    journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
 }
 
 /// Everything in it is in the outbox, so nothing is passed over.
@@ -428,11 +432,11 @@ fn an_unknown_log_before_the_cursor_is_refused_until_a_new_outbox_reads_it() {
         let mut journal = Journal::new();
         journal.older_log(&[&fs::read(&journal.rotated).expect("log"), text].concat());
         journal.assert_refused("events-2020-01-01.jsonl", "Set a new delivery.outbox_path");
-        journal.assert_refused("was never read", "its events are never sent");
+        journal.assert_refused("not all of it was read", "its unread events are never sent");
     }
     let mut journal = Journal::new();
     let older = journal.older_log(&whole);
-    journal.assert_refused("was never read", "Set a new delivery.outbox_path");
+    journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
     journal.outbox = Outbox::open(named_private_outbox_path(&journal._temp, "new")).expect("new");
     assert_eq!(journal.reconcile(), Ok(3));
     assert!(journal.is_pending(&unread));
@@ -586,7 +590,7 @@ fn an_unread_log_with_the_identity_of_a_recorded_one_is_refused() {
     let older = journal.older_log(&line(&marked_event("TT_UNREAD")));
     journal.record_as_an_earlier_release(&older);
     journal.add_stale_origin(&older);
-    journal.assert_refused("was never read", "Set a new delivery.outbox_path");
+    journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
 }
 
 /// It is read, and deleted like any other once there are enough later ones.
@@ -661,4 +665,79 @@ fn a_damaged_line_is_also_named_before_a_write() {
         error.contains(&place) && error.contains("does not help"),
         "{error}"
     );
+}
+
+/// The end of a log that was read is enough to know it again.
+#[test]
+fn a_log_that_was_read_is_not_read_again() {
+    let mut journal = Journal::new();
+    // Longer than what is looked at first.
+    let mut long = marked_event("TT_LONG");
+    long.tags = vec!["x".repeat(500); 200];
+    append_jsonl_events(&journal.log_path, &[long]).expect("long event");
+    journal.reconcile().expect("ingest");
+    journal.write();
+    journal.reconcile().expect("ingest");
+    let before = GENERATIONS_READ.get();
+    assert_eq!(journal.reconcile(), Ok(0));
+    assert_eq!(GENERATIONS_READ.get() - before, 1, "only the active log");
+}
+
+/// What was changed in the rotated log, which was read: an event added, a change that
+/// makes it longer or not, and the start of an event added.
+fn changes(whole: &str) -> [String; 4] {
+    let edit = |to| whole.replacen("\"shell\"", to, 1);
+    let changes = [
+        [whole, &line_text(&marked_event("TT_ADDED"))].concat(),
+        edit("\"shells\""),
+        edit("\"shelf\""),
+        [whole, "{\"timest"].concat(),
+    ];
+    assert!(changes.iter().all(|changed| changed != whole));
+    changes
+}
+
+/// It is the same file and starts as it did, but the outbox does not have all of it.
+#[test]
+fn what_is_changed_in_a_log_that_was_read_is_not_passed_over() {
+    for index in 0..4 {
+        let mut journal = Journal::new();
+        let whole = fs::read_to_string(&journal.rotated).expect("log");
+        fs::write(&journal.rotated, &changes(&whole)[index]).expect("change in place");
+        journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
+    }
+    // An event that the outbox has from another file is not lost.
+    let mut journal = Journal::new();
+    let both = [&journal.rotated, &journal.log_path].map(|path| fs::read(path).expect("log"));
+    fs::write(&journal.rotated, both.concat()).expect("known event added");
+    let before = GENERATIONS_READ.get();
+    assert_eq!(journal.reconcile(), Ok(0));
+    assert_eq!(journal.reconcile(), Ok(0));
+    assert_eq!(GENERATIONS_READ.get() - before, 3, "read in full once");
+}
+
+/// What the end of a log does not show: another content of the same length before it.
+/// Such a file is at least never deleted.
+#[test]
+fn a_log_that_was_changed_before_its_end_is_not_pruned() {
+    let mut journal = Journal::new();
+    let first = fs::read_to_string(&journal.log_path).expect("log");
+    append_jsonl_events(&journal.log_path, &[marked_event("TT_LAST")]).expect("event");
+    journal.reconcile().expect("ingest");
+    let name = journal.write();
+    assert_eq!(journal.reconcile(), Ok(1));
+    assert!(journal.is_pending(&name));
+    let files = journal.files();
+    let path = &files[files.len() - 2].path;
+    let whole = fs::read_to_string(path).expect("log");
+    assert!(whole.starts_with(&first));
+    let changed = whole.replacen("\"shell\"", "\"shelf\"", 1);
+    assert_ne!(changed, whole);
+    fs::write(path, changed).expect("change in place");
+    assert_eq!(journal.reconcile(), Ok(0));
+    let report = journal
+        .outbox
+        .prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!((report.pruned, report.warnings.len()), (1, 1), "{report:?}");
+    assert!(path.exists());
 }

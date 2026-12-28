@@ -18,6 +18,7 @@ use crate::event::{
     Event, NATIVE_SCHEMA_VERSION, PrivacySanitizer, SanitizationContext,
     check_serialized_event_markers, serialize_event_for_emission,
 };
+use telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
 use telltale_sources::journal;
 
 use crate::file_lock::{
@@ -1863,7 +1864,7 @@ fn settle_generations(
             .iter()
             .find(|record| record.generation_id == file.identity);
         if record.is_some_and(|record| record.lifecycle != GenerationLifecycle::Present)
-            || starts_with_a_recorded_event(transaction, file)?
+            || ends_with_a_recorded_event(transaction, file)?
         {
             continue;
         }
@@ -1882,10 +1883,10 @@ fn settle_generations(
             continue;
         }
         let name = file_name(&file.path);
-        // With origins it is a new file with the identity of one that was read.
+        // With origins it was changed, or is a new file with the identity of a deleted one.
         if record.is_none() || has_origins(transaction, &file.identity)? {
             return Err(storage_message(format!(
-                "{name} sorts before the log last read but was never read. Set a new delivery.outbox_path to send all logs. If you move it away instead, its events are never sent"
+                "{name} sorts before the log last read, but not all of it was read. Set a new delivery.outbox_path to send all logs. If you move it away, its unread events are never sent"
             )));
         }
         // It has been so since an earlier release, so it does not stop delivery now.
@@ -2021,6 +2022,8 @@ fn stored_records(
 fn read_generation(
     file: &JsonlGeneration,
 ) -> Result<GenerationProgress, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    GENERATIONS_READ.set(GENERATIONS_READ.get() + 1);
     let bytes = open_pinned_read(&file.path)
         .and_then(|mut file| file.snapshot())
         .map_err(|error| storage_error("read JSONL generation", error))?;
@@ -2032,34 +2035,45 @@ fn read_generation(
     parse_generation(&snapshot, 0)
 }
 
-/// Whether the first event in this file is one that was read from its start. Another
-/// file with the same identity has another one there.
-fn starts_with_a_recorded_event(
+/// Whether the last record of this file is stored and was read from this very place.
+/// Everything before it was then read as well, and nothing was added. It does not show
+/// that something before it was replaced by as many other bytes; pruning compares every
+/// record and leaves such a file.
+fn ends_with_a_recorded_event(
     connection: &Connection,
     file: &JsonlGeneration,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let mut statement = connection
-        .prepare("SELECT event_id FROM event_origins WHERE generation_id = ?1 AND byte_offset = 0")
-        .map_err(|error| storage_error("read the origins of a log", error))?;
-    let recorded = statement
-        .query_map(params![file.identity], |row| row.get::<_, String>(0))
-        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-        .map_err(|error| storage_error("read the origins of a log", error))?;
-    if recorded.is_empty() {
+    let read_error = |error| storage_error("read the end of a JSONL generation", error);
+    let mut opened = open_pinned_read(&file.path).map_err(read_error)?;
+    let length = opened.length();
+    let mut size = 16 * 1024;
+    let (offset, line) = loop {
+        let start = length.saturating_sub(size);
+        let mut end = opened
+            .read_range(start, (length - start) as usize)
+            .map_err(read_error)?;
+        if end.pop() != Some(b'\n') {
+            return Ok(false);
+        }
+        match end.iter().rposition(|byte| *byte == b'\n') {
+            Some(before) => break (start + before as u64 + 1, end.split_off(before + 1)),
+            None if start == 0 => break (0, end),
+            None if size > EVENT3_MAX_INPUT_BYTES as u64 => return Ok(false),
+            None => size *= 8,
+        }
+    };
+    let Ok(payload) = canonical_payload_from_bytes(&line) else {
         return Ok(false);
-    }
-    let mut opened = open_pinned_read(&file.path)
-        .map_err(|error| storage_error("open JSONL generation", error))?;
-    // The ID is among the first members, so this is enough.
-    let length = opened.length().min(8 * 1024) as usize;
-    let start = opened
-        .read_range(0, length)
-        .map_err(|error| storage_error("read JSONL generation", error))?;
-    let start = String::from_utf8_lossy(&start);
-    let first = start.lines().next().unwrap_or_default();
-    Ok(recorded
-        .iter()
-        .any(|id| first.contains(&format!("\"event_id\":\"{id}\""))))
+    };
+    let was_read = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_origins
+             WHERE event_id = ?1 AND generation_id = ?2 AND byte_offset = ?3)",
+            params![payload.event_id, file.identity, offset as i64],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| storage_error("read the origins of a log", error))?;
+    Ok(was_read && matches!(event_is_already_stored(connection, &payload), Ok(true)))
 }
 
 /// Whether any event was read from this file.
