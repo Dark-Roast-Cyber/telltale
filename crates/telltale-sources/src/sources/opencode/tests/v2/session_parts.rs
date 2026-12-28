@@ -747,6 +747,17 @@ fn a_damaged_position_does_not_hide_the_parts_of_the_running_step() {
         damage("msg_old", seq);
         assert_found(case);
     }
+    // The running step is the damaged one, and an older one is not.
+    damage("msg_old", &1);
+    for (case, seq) in [
+        ("running: text", &"zz" as &dyn rusqlite::ToSql),
+        ("running: bytes", &b"zz".as_slice()),
+        ("running: fraction", &0.5),
+        ("running: negative", &-9),
+    ] {
+        damage("msg_running", seq);
+        assert_found(case);
+    }
     // No step of the session has a position left.
     for (old, running) in [(-1, -2), (-4, -3)] {
         damage("msg_old", &old);

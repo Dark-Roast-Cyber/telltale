@@ -162,15 +162,20 @@ pub(super) fn late_messages(
 /// [`MAX_ORDINAL`] is never read, so it does not place its message, and a
 /// message costs no more than the parts before that; [`strays`] reports it.
 ///
-/// A position is an integer from zero on, though SQLite sorts text above it. Of a
-/// session whose steps have none, the one stored last stands for the newest.
+/// A position is an integer from zero on, though SQLite sorts text above it. The
+/// running step can be one that has none, so of those the one stored last is looked
+/// at beside the newest by position.
 fn late_sql(order: &str) -> String {
     format!(
         "select id, max(newest) as newest, own from ( \
            select m.rowid as id, m.time_updated as own, p.time_updated as newest \
-           from (select rowid as id, max(case when typeof(seq) = 'integer' and seq >= 0 \
-                   then seq else rowid - 9223372036854775807 end) from session_message \
-                 where type = 'assistant' group by session_id) as step \
+           from (select rowid as id, max(seq) from session_message \
+                 where type = 'assistant' and typeof(seq) = 'integer' and seq >= 0 \
+                 group by session_id \
+                 union all \
+                 select max(rowid), null from session_message \
+                 where type = 'assistant' and not (typeof(seq) = 'integer' and seq >= 0) \
+                 group by session_id) as step \
            cross join session_message m on m.rowid = step.id \
            cross join session_part p on p.message_id = m.id and p.session_id = m.session_id \
              and p.ordinal between 0 and {MAX_ORDINAL} \
