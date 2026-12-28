@@ -1034,13 +1034,21 @@ is the durable record. Local JSONL serializes the complete batch before opening
 the file, holds a permanent sidecar lock across
 rotation and append, flushes and synchronizes the file before returning, and
 therefore before scanner state commit. Empty batches return before lock,
-rotation, or file creation. A trailing partial record is refused
-rather than silently concatenated or discarded. Without durable delivery,
-repair or replace the file before retrying. With durable delivery, preserve the
-generation and follow the recovery boundary below. On Unix, file creation and
+rotation, or file creation. On Unix, file creation and
 rotation also sync the parent directory. On Windows, writable file handles are
 flushed and renames use write-through semantics; parent-directory durability is
 not asserted.
+
+A write that fails halfway, as on a full disk, is undone: the file is cut back to what
+it was, and the scan fails. If the disk refuses the synchronization instead, the bytes
+stay, because they can already be stored or read; the scan fails with a warning, and
+what the next scan finds again is in the log twice. A process that is killed while it
+writes can leave whole records, which are then in the log twice too, and a last one
+without its end. The next scan removes that unfinished record, or adds the line end if
+nothing else is missing, and says so on stderr. It does this only if what follows the
+last line end is certainly the start of a Telltale record, or a valid one. Anything else
+is kept and the write is refused; the error names the byte from which on you have to
+remove it.
 
 ## Delivery Guarantees
 

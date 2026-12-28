@@ -312,3 +312,4 @@ mod jsonl_reconciliation;
 mod pruning_safety;
 mod schema_migration;
 mod storage_safety;
+mod unfinished_lines;

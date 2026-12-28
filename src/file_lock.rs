@@ -784,19 +784,34 @@ pub(crate) fn atomic_rename_no_replace(
 pub(crate) fn open_append(
     path: &Path,
 ) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
-    open_append_after(path, || {})
+    open_append_after(path, false, || {})
 }
 
-/// [`open_append`], with `between` run after the check and before the open.
+/// [`open_append`] for a file that may have to be cut back in the same handle. On
+/// Windows a handle that can only append cannot do that, so there the caller has to
+/// go to the end before it writes.
+pub(crate) fn open_log(path: &Path) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
+    open_append_after(path, true, || {})
+}
+
+/// What the open log is now.
+pub(crate) fn log_file_info(file: &File) -> Result<FileInfo, Box<dyn std::error::Error>> {
+    safe_file_info(file, true)
+}
+
+/// [`open_append`], or [`open_log`] when it `can_cut`, with `between` run after the
+/// check and before the open.
 fn open_append_after(
     path: &Path,
+    can_cut: bool,
     between: impl FnOnce(),
 ) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
     // Kept open until the end; see `FileInfo::is_unchanged_since`.
     let checked = open_checked(path)?;
     between();
     let mut options = OpenOptions::new();
-    options.create(true).append(true).read(true).write(true);
+    options.create(true).read(true).write(true);
+    options.append(!(cfg!(windows) && can_cut));
     configure_no_follow(&mut options);
     configure_mode(&mut options, 0o640);
     let file = options.open(path)?;

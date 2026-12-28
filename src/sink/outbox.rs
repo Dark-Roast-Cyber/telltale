@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::jsonl::JsonlGeneration;
+use super::jsonl::{JsonlGeneration, Tail, repair_tail};
 use super::{DeliveryError, DeliveryErrorClass};
 use crate::event::{
     Event, NATIVE_SCHEMA_VERSION, PrivacySanitizer, SanitizationContext,
@@ -551,7 +551,9 @@ impl Outbox {
     /// Reconcile complete canonical JSONL records from the persisted cursor.
     /// Event rows, per-sink rows, and cursor advancement share one SQLite
     /// transaction; a malformed record or storage failure therefore leaves the
-    /// cursor at its previous committed position.
+    /// cursor at its previous committed position. An unfinished last line is put
+    /// right once the cursor before it is committed, also in a rotated file, which
+    /// would otherwise hide all later ones.
     pub(crate) fn reconcile_jsonl(
         &mut self,
         log_path: &Path,
@@ -559,8 +561,39 @@ impl Outbox {
     ) -> Result<ReconcileResult, Box<dyn std::error::Error>> {
         let sink_ids = validate_sink_ids(sink_ids, false)?;
         let path_hash = journal_path_hash(log_path);
-        let _log_lock = SidecarLock::acquire_lock_only(log_path)
+        let log_lock = SidecarLock::acquire_lock_only(log_path)
             .map_err(|error| storage_error("lock canonical JSONL", error))?;
+        let mut result = ReconcileResult {
+            ingested_events: 0,
+            ingested_bytes: 0,
+        };
+        loop {
+            let (ingested, unfinished) =
+                self.ingest_complete_records(log_path, &sink_ids, &path_hash, &log_lock)?;
+            result.ingested_events += ingested.ingested_events;
+            result.ingested_bytes += ingested.ingested_bytes;
+            let Some((path, confirmed)) = unfinished else {
+                return Ok(result);
+            };
+            match repair_tail(&path, &log_lock, confirmed)
+                .map_err(|error| storage_error("repair the end of the JSONL", error))?
+            {
+                Tail::Repaired => {}
+                // What is stored can still be delivered. The next batch is refused.
+                Tail::Whole | Tail::Refused(_) => return Ok(result),
+            }
+        }
+    }
+
+    /// Ingest up to the first line without a line end. Returns the file it is in and
+    /// where it starts, if there is one.
+    fn ingest_complete_records(
+        &mut self,
+        log_path: &Path,
+        sink_ids: &[String],
+        path_hash: &str,
+        log_lock: &SidecarLock,
+    ) -> Result<(ReconcileResult, Option<(PathBuf, u64)>), Box<dyn std::error::Error>> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -570,9 +603,9 @@ impl Outbox {
             .map_err(|error| storage_error("discover JSONL generations", error))?;
 
         let namespace = journal_namespace(&transaction)?;
-        ensure_journal_path(&transaction, &path_hash)?;
-        ensure_sink_identities(&transaction, &sink_ids)?;
-        ensure_generation_metadata(&transaction, &path_hash, &generations)?;
+        ensure_journal_path(&transaction, path_hash)?;
+        ensure_sink_identities(&transaction, sink_ids)?;
+        ensure_generation_metadata(&transaction, path_hash, &generations)?;
 
         if generations.is_empty() {
             if current_cursor.is_some() {
@@ -583,10 +616,11 @@ impl Outbox {
             transaction
                 .commit()
                 .map_err(|error| storage_error("commit empty JSONL ingest", error))?;
-            return Ok(ReconcileResult {
+            let nothing = ReconcileResult {
                 ingested_events: 0,
                 ingested_bytes: 0,
-            });
+            };
+            return Ok((nothing, None));
         }
 
         let snapshots = generations
@@ -606,26 +640,30 @@ impl Outbox {
             .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
 
         let plan =
-            build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, &path_hash)?;
+            build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, path_hash)?;
         if plan.advance {
             for payload in &plan.payloads {
-                insert_payload_transaction(&transaction, payload, &sink_ids)?;
+                insert_payload_transaction(&transaction, payload, sink_ids)?;
             }
             if let Some(cursor) = plan.cursor.as_ref() {
                 write_ingest_cursor(&transaction, cursor)?;
             }
         }
 
-        _log_lock
+        log_lock
             .verify_lock()
             .map_err(|error| storage_error("verify canonical JSONL lock", error))?;
         transaction
             .commit()
             .map_err(|error| storage_error("commit JSONL ingest", error))?;
-        Ok(ReconcileResult {
+        let ingested = ReconcileResult {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,
-        })
+        };
+        let unfinished = plan
+            .unfinished
+            .map(|(index, start)| (generations[index].path.clone(), start));
+        Ok((ingested, unfinished))
     }
 
     /// Reconcile durable generation state with the files on disk and remove
@@ -1551,6 +1589,8 @@ struct ReconciliationPlan {
     cursor: Option<IngestCursor>,
     advance: bool,
     ingested_bytes: usize,
+    /// The generation whose last line has no line end, and where that line starts.
+    unfinished: Option<(usize, u64)>,
 }
 
 #[derive(Debug)]
@@ -1902,7 +1942,7 @@ fn verify_cursor_against_file(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let length = file.length();
     let offset = cursor.byte_offset;
-    if offset > length || cursor.observed_length < offset || length < cursor.observed_length {
+    if offset > length || cursor.observed_length < offset {
         return Err(storage_message("durable JSONL generation was truncated"));
     }
     if offset > 0 {
@@ -2045,7 +2085,10 @@ fn scan_jsonl_generation_capacity(
     }
 
     if !line.is_empty() && !is_last_generation {
-        return Err(storage_message("malformed non-tail canonical JSONL record"));
+        return Err(storage_message(format!(
+            "malformed non-tail canonical JSONL record: a rotated log ends, from byte {} on, with something that is not an unfinished Telltale record. Remove what follows that byte to go on",
+            length - line.len() as u64
+        )));
     }
     Ok(())
 }
@@ -2287,7 +2330,10 @@ fn build_reconciliation_plan(
     let mut ingested_bytes = 0_usize;
     let mut final_index = start_index;
     let mut final_offset = start_offset;
-    let mut advance = current_cursor.is_none();
+    // A cursor of an older release can count an unfinished last line as seen.
+    let mut advance =
+        current_cursor.is_none_or(|cursor| cursor.observed_length != cursor.byte_offset);
+    let mut unfinished = None;
 
     for (index, snapshot) in snapshots.iter().enumerate().skip(start_index) {
         let offset = if index == start_index {
@@ -2311,6 +2357,7 @@ fn build_reconciliation_plan(
         final_index = index;
         final_offset = progress.next_offset;
         if !progress.complete {
+            unfinished = Some(index);
             break;
         }
     }
@@ -2330,6 +2377,7 @@ fn build_reconciliation_plan(
         cursor,
         advance,
         ingested_bytes,
+        unfinished: unfinished.map(|index| (index, final_offset as u64)),
     })
 }
 
@@ -2399,8 +2447,6 @@ fn make_cursor(
 ) -> Result<IngestCursor, Box<dyn std::error::Error>> {
     let byte_offset = u64::try_from(offset)
         .map_err(|_| storage_message("durable ingest cursor offset is too large"))?;
-    let observed_length = u64::try_from(snapshot.bytes.len())
-        .map_err(|_| storage_message("durable JSONL generation is too large"))?;
     let window_start = offset.saturating_sub(CURSOR_INTEGRITY_WINDOW);
     let prefix_end = offset.min(CURSOR_INTEGRITY_WINDOW);
     let prefix_hash: [u8; 32] = Sha256::digest(&snapshot.bytes[..prefix_end]).into();
@@ -2410,7 +2456,9 @@ fn make_cursor(
         journal_path_hash: bounded_cursor_text(path_hash, "journal path hash")?,
         generation_id: bounded_cursor_text(&snapshot.identity, "generation identity")?,
         byte_offset,
-        observed_length,
+        // What follows the last line end is no record. It must not count as seen, or
+        // an older release takes its removal for lost records.
+        observed_length: byte_offset,
         window_start: u64::try_from(window_start)
             .map_err(|_| storage_message("durable ingest window offset is too large"))?,
         prefix_hash,
@@ -2429,9 +2477,6 @@ fn verify_cursor_against_snapshot(
     let window_start = usize::try_from(cursor.window_start)
         .map_err(|_| storage_message("durable ingest cursor integrity window is invalid"))?;
     if offset > snapshot.bytes.len() || observed_length < offset {
-        return Err(storage_message("durable JSONL generation was truncated"));
-    }
-    if snapshot.bytes.len() < observed_length {
         return Err(storage_message("durable JSONL generation was truncated"));
     }
     if offset > 0 && snapshot.bytes.get(offset - 1) != Some(&b'\n') {
@@ -2454,6 +2499,11 @@ fn verify_cursor_against_snapshot(
         ));
     }
     Ok(())
+}
+
+/// Whether a line of the local JSONL holds a record that reconciliation takes.
+pub(crate) fn is_canonical_record(line: &[u8]) -> bool {
+    canonical_payload_from_bytes(line).is_ok()
 }
 
 fn canonical_payload_from_bytes(

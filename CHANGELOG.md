@@ -24,6 +24,12 @@
   clock was wrong, days or years ahead. A retry more than 24 hours ahead is due at once.
 - Fixed, scan: the temporary state files that a killed scan left are removed by the next
   scan. Each was as large as the state file, and they stayed for ever.
+- Fixed, output: a local JSONL that ends in the middle of a record, as after a full disk
+  or a killed scan, no longer stops every later scan. After a write that fails halfway the
+  log is cut back to what it was. What a killed process left is removed by the next scan
+  with a warning, or gets its line end if only that is missing. Any other end of the log
+  is still refused, and the error now says from which byte on. With durable delivery,
+  removing such a line by hand is no longer taken for lost events.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

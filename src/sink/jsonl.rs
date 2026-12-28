@@ -1,18 +1,19 @@
 //! The local JSONL sink: the canonical first write, with append, tail repair
 //! and date-based rotation.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::event::{Event, PrivacySanitizer, SanitizationContext, serialize_event_for_emission};
-use crate::file_lock::{
-    RotationNamespace, SidecarLock, atomic_rename_no_replace, open_append, safe_path_info,
-    sync_parent,
-};
+use crate::file_lock::{RotationNamespace, SidecarLock, atomic_rename_no_replace, sync_parent};
 use crate::sink::EventSink;
 use telltale_sources::journal;
+
+mod tail;
+#[cfg(test)]
+pub(crate) use tail::faults;
+pub(crate) use tail::{Tail, repair_tail};
 
 pub(crate) fn serialize_jsonl_events(
     events: &[Event],
@@ -24,40 +25,6 @@ pub(crate) fn serialize_jsonl_events(
         bytes.push(b'\n');
     }
     Ok(bytes)
-}
-
-fn append_jsonl_bytes(path: &Path, bytes: &[u8]) -> Result<bool, Box<dyn std::error::Error>> {
-    ensure_jsonl_tail(path)?;
-    let (mut file, created, info) = open_append(path)?;
-    file.write_all(bytes)?;
-    file.flush()?;
-    file.sync_all()?;
-    let current = safe_path_info(path)?.ok_or("log target disappeared during append")?;
-    if current.identity != info.identity || current.links != info.links {
-        return Err("log target changed during append".into());
-    }
-    Ok(created)
-}
-
-fn ensure_jsonl_tail(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mut file = match OpenOptions::new().read(true).open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let length = file.metadata()?.len();
-    if length == 0 {
-        return Ok(());
-    }
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0u8; 1];
-    file.read_exact(&mut last)?;
-    if last[0] != b'\n' {
-        return Err(
-            "local JSONL ends with a partial record; repair or replace it before retrying".into(),
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -72,8 +39,8 @@ pub(crate) fn append_jsonl_events(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let _lock = SidecarLock::acquire_lock_only(path)?;
-    let created = append_jsonl_bytes(path, &bytes)?;
+    let lock = SidecarLock::acquire_lock_only(path)?;
+    let created = tail::append(path, &bytes, &lock)?;
     if created {
         sync_parent(path)?;
     }
@@ -158,13 +125,17 @@ impl LocalJsonlSink {
             rotation_components(&self.path)?;
         }
         let lock = SidecarLock::acquire_lock_only(&self.path)?;
-        ensure_jsonl_tail(&self.path)?;
+        // With an outbox, reconciliation has done this, and has seen to it that
+        // nothing it read is touched.
+        if let Tail::Refused(reason) = repair_tail(&self.path, &lock, 0)? {
+            return Err(reason.into());
+        }
         let rotated = if self.rotation.is_enabled() {
             maybe_rotate_with_mode(&self.path, &self.rotation, self.preserve_rotated)?
         } else {
             false
         };
-        let created = append_jsonl_bytes(&self.path, bytes)?;
+        let created = tail::append(&self.path, bytes, &lock)?;
         if rotated || created {
             sync_parent(&self.path)?;
         }
