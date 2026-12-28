@@ -52,6 +52,7 @@ struct Match {
 }
 
 fn report(app: &mut App, report: Report) {
+    app.end_notice();
     app.page_mut::<Page>().report = Some(report);
 }
 

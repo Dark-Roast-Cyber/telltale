@@ -195,6 +195,11 @@ impl App {
         self.show_notice(message.into(), false, tx);
     }
 
+    /// Takes the message away, for a result that says more.
+    pub fn end_notice(&mut self) {
+        self.notice = None;
+    }
+
     /// Shows a failure for a few seconds.
     pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
         self.show_notice(message.into(), true, tx);

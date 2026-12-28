@@ -8,7 +8,9 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Dialog, Kit, ScrollBar};
+use rune_kit::{
+    Button, ButtonVariant, Collapsible, CopyButton, Dialog, Kit, Link, LinkVariant, ScrollBar,
+};
 
 use super::Page;
 use crate::app::App;
@@ -192,8 +194,9 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         (None, None) => col().w_full().h(160.0).child(ui::loading(k)),
     };
     let docs = format!("{DOCS}/{}.md", setup.harness);
-    let guide = Button::new("Read the guide")
-        .variant(ButtonVariant::Ghost)
+    // A link starts where the text above it does.
+    let guide = Link::new("Read the guide")
+        .variant(LinkVariant::Muted)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if tx.open_url(&docs).is_err() {
                 app.fail("The guide could not be opened.", tx);
@@ -217,6 +220,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             row()
                 .w_full()
                 .gap(ui::NEAR)
+                .center_y()
                 .child(guide)
                 .child(rune::spacer())
                 .child(done),
@@ -263,7 +267,10 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
     }
     body = body.child(second);
     if let Some(guide) = guide {
-        body = body.child(step(guide.then));
+        // One sentence is a step like the others; two need their full stops.
+        let then = guide.then;
+        let single = then.strip_suffix('.').filter(|then| !then.contains(". "));
+        body = body.child(step(single.unwrap_or(then)));
     }
     let harnesses = page
         .status
@@ -403,14 +410,12 @@ fn notes(setup: &Setup, printed: &Printed, k: &Kit) -> Option<El> {
             }
         });
     if setup.notes_open {
-        notes = notes.child(
-            text(printed.notes.clone())
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .pt(ui::TIGHT)
-                .wrap()
-                .selectable(true),
-        );
+        // Each line is a sentence of its own.
+        let lines = printed.notes.lines().map(|line| {
+            let line = ui::note(k, ui::capitalized(line));
+            line.color(k.c.text_muted).selectable(true)
+        });
+        notes = notes.child(col().w_full().pt(ui::TIGHT).gap(ui::NEAR).children(lines));
     }
     Some(notes.build(k))
 }

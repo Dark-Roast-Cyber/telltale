@@ -43,6 +43,8 @@ pub const ICON_SMALL: f32 = 14.0;
 
 /// The widest a column of settings or prose gets.
 pub const READABLE: f32 = 760.0;
+/// A field at the end of a [`setting`], for [`Kit::text_size`].
+pub const FIELD: f32 = 168.0;
 
 pub fn kit(dark: bool) -> Kit {
     let color = |value| hex(value).expect("a literal colour");
@@ -274,7 +276,16 @@ pub fn plain(error: &str) -> String {
         .replace(&staged, "")
         .replace(" '<path>'", "")
         .replace(" 'deployment:<path>:0'", "")
-        .replace(" <path>", "");
+        .replace(" <path>", "")
+        // The usual one; a later document is worth its number.
+        .replace(": rule document 1: ", ": ");
+    // A named file goes first: "rules.d/a.yaml: ...".
+    if let Some((_, named)) = text.split_once("'deployment:")
+        && let Some((place, message)) = named.split_once("': ")
+    {
+        let file = place.rsplit_once(':').map_or(place, |(file, _)| file);
+        text = format!("{file}: {message}");
+    }
     for prefix in [
         "telltale hooks: ",
         "config: ",
@@ -293,7 +304,11 @@ pub fn plain(error: &str) -> String {
     {
         text = message.to_owned();
     }
-    let text = inert_line(&text);
+    // Its documentation is not on this computer.
+    if let Some((message, _)) = text.rsplit_once("; see docs/") {
+        text = message.to_owned();
+    }
+    let text = inert_line(&text.replace('`', ""));
     // A setting's key keeps its spelling.
     let first_word = text.split_whitespace().next().unwrap_or_default();
     if first_word.contains(['.', '_']) {
@@ -401,16 +416,36 @@ pub fn is_wide(k: &Kit, key: &'static str) -> bool {
 /// A list, and beside it what is open. Escape closes that. The list keeps its
 /// place in the tree, and with it the scroll position and the focus.
 pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn(&mut App)) -> El {
-    let body = row().key(key).w_full().grow(1.0).min_h(0.0);
+    let is_open = detail.is_some();
+    let [least, most] = LIST_WIDTHS.map(|width| k.text_size(width));
+    let share = |list: El| list.w_frac(LIST_SHARE).min_w(least).max_w(most);
+    let body = panes(k, key, list, share, detail);
+    if is_open {
+        body.on_escape(move |app: &mut App, _| close(app))
+    } else {
+        body
+    }
+}
+
+/// A [`split`] with a list of another `width`, which Escape leaves alone.
+pub fn beside(k: &Kit, key: &'static str, list: El, width: f32, detail: Option<El>) -> El {
+    panes(k, key, list, |list| list.w(width), detail)
+}
+
+fn panes(
+    k: &Kit,
+    key: &'static str,
+    list: El,
+    sized: impl FnOnce(El) -> El,
+    detail: Option<El>,
+) -> El {
+    let mut body = row().key(key).w_full().grow(1.0).min_h(0.0);
     let list = list.key(format!("{key}-list")).h_full().min_w(0.0);
     let Some(detail) = detail else {
         return body.child(list.grow(1.0));
     };
-    let mut body = body.on_escape(move |app: &mut App, _| close(app));
     if is_wide(k, key) {
-        let [least, most] = LIST_WIDTHS.map(|width| k.text_size(width));
-        let list = list.w_frac(LIST_SHARE).min_w(least).max_w(most);
-        body = body.child(list).child(line_down(k));
+        body = body.child(sized(list)).child(line_down(k));
     }
     body.child(detail)
 }
@@ -633,7 +668,15 @@ mod tests {
             ),
             (
                 "telltale: pipeline_build_failed: x\n  caused by: unknown field `a` at line 2 column 1",
-                "Unknown field `a` at line 2 column 1",
+                "Unknown field a at line 2 column 1",
+            ),
+            (
+                "invalid rule document 'deployment:rules.d/a.yaml:0': rule document 1: expected a chain (`correlation`); see docs/rule-format.md",
+                "rules.d/a.yaml: expected a chain (correlation)",
+            ),
+            (
+                "invalid rule document 'deployment:<path>:0': rule document 2: not a rule",
+                "Invalid rule document: rule document 2: not a rule",
             ),
         ];
         for (message, told) in cases {

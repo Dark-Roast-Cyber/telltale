@@ -53,9 +53,9 @@ impl Monitor {
             });
             ui.send(move |app, tx| {
                 app.monitor.advance(run, end);
-                if let MonitorState::Failed(reason) = &app.monitor.state {
-                    let reason = crate::ui::plain(reason);
-                    app.fail(format!("Live monitoring stopped. {reason}"), tx);
+                // The sidebar keeps the reason.
+                if matches!(app.monitor.state, MonitorState::Failed(_)) {
+                    app.fail("Live monitoring stopped with an error.", tx);
                 }
             });
         });

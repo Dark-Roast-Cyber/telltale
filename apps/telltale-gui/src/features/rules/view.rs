@@ -401,7 +401,10 @@ fn definition(page: &Page, id: &str, k: &Kit) -> El {
 pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     let mut bar = row().gap(ui::INSET).center_y();
-    if let (Some(on), Some(snapshot)) = (page.community(), &page.rules.value) {
+    // Settings has this switch too, so it can go where it would be cut off.
+    let least = k.text_size(440.0);
+    let fits = rune::memo::layout_with("rules-body", move |rect| rect[2] >= least).unwrap_or(true);
+    if let (true, Some(on), Some(snapshot)) = (fits, page.community(), &page.rules.value) {
         let switch = Switch::new(on)
             .key("rules-community")
             .label("Community rules");

@@ -110,7 +110,7 @@ fn grant_row(page: &Page, grant: &Grant, k: &Kit) -> El {
         Some(project) => inert_line(project),
         None => "Everywhere".into(),
     };
-    let about = format!("{place}  ·  {}", inert_line(&grant.rule_ids.join(", ")));
+    let about = format!("{place} · {}", inert_line(&grant.rule_ids.join(", ")));
     let (id, described) = (grant.id.clone(), what.clone());
     let revoke = Button::new("Revoke")
         .variant(ButtonVariant::Neutral)

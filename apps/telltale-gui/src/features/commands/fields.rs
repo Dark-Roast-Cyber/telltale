@@ -28,7 +28,7 @@ pub fn view(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -> El {
         content = content.child(field(k, layer, command, form, arg));
     }
     let folds = !first.is_empty();
-    if !rest.is_empty() {
+    if !rest.is_empty() && (folds || rest.len() >= MANY) {
         content = content.child(more(k, command, form, folds, rest.len()));
     }
     if form.more || !folds {
@@ -45,7 +45,7 @@ pub fn view(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -> El {
     ui::pane(k, "command-form", content)
 }
 
-/// Folds the other options, filters them, and clears the form.
+/// Folds the other options and filters them.
 fn more(k: &Kit, command: &str, form: &Form, folds: bool, count: usize) -> El {
     let mut head = row().w_full().gap(ui::NEAR).center_y();
     if folds {
@@ -84,16 +84,21 @@ fn more(k: &Kit, command: &str, form: &Form, folds: bool, count: usize) -> El {
         (filter, None)
     };
     head = head.child(row().grow(1.0).min_w(0.0).children(beside));
-    if !form.is_empty() {
-        let owner = command.to_owned();
-        let clear = Button::new("Clear")
-            .variant(ButtonVariant::GhostMuted)
-            .on_press(move |app: &mut App, _: &mut Tx| form_mut(app, &owner).clear())
-            .build(k)
-            .key("command-clear");
-        head = head.child(clear);
-    }
     col().w_full().gap(ui::NEAR).child(head).children(under)
+}
+
+/// Empties the form, once something is filled in.
+pub fn clear(k: &Kit, command: &str, form: &Form) -> Option<El> {
+    if form.is_empty() {
+        return None;
+    }
+    let owner = command.to_owned();
+    let clear = Button::new("Clear")
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(move |app: &mut App, _: &mut Tx| form_mut(app, &owner).clear())
+        .build(k)
+        .key("command-clear");
+    Some(clear)
 }
 
 fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -> El {
@@ -166,6 +171,7 @@ fn field(k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form, arg: usize) -
                     }
                 })
                 .appearance(SelectAppearance::Field)
+                .match_trigger_width()
                 .fill()
                 .build(k, layer)
         }
@@ -212,10 +218,11 @@ fn caption(k: &Kit, spec: &ArgSpec) -> El {
     }
     let mut caption = col().gap(ui::HAIR).child(name);
     if !spec.help.is_empty() {
+        let help = spec.help.replace('`', "");
         caption = caption.child(
-            ui::small(k, spec.help.clone())
+            ui::small(k, help.clone())
                 .truncate()
-                .help_when_truncated(spec.help.clone()),
+                .help_when_truncated(help),
         );
     }
     caption
