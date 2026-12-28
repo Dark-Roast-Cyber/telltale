@@ -82,6 +82,46 @@ fn a_store_is_read_as_stamped_from_exactly_its_files() {
         assert!(!is_of(&whole, files), "{files:?}");
     }
     assert!(!is_of(&alone, &[&store, &wal, &shm]));
+
+    // Another index that publishes the same.
+    let lasting = || {
+        std::thread::sleep(Duration::from_millis(60));
+        stamp().unwrap().lasting(&mut AlongHashes::default())
+    };
+    let known = lasting();
+    assert!(known.is_some());
+    assert_eq!(lasting(), known);
+    of("copy", 4096);
+    std::fs::rename(path.with_file_name("copy"), path.with_file_name("s.db-shm")).unwrap();
+    assert_ne!(lasting(), known);
+}
+
+/// A pipe among the stored results is not opened, which its writer would notice.
+#[cfg(unix)]
+#[test]
+fn a_pipe_beside_a_session_is_not_opened() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().canonicalize().unwrap();
+    let results = project.join("s/tool-results");
+    std::fs::create_dir_all(&results).unwrap();
+    let session = project.join("s.jsonl");
+    std::fs::write(&session, "synthetic").unwrap();
+    let pipe = results.join("r.txt");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    std::thread::scope(|scope| {
+        // Waits until someone opens the pipe to read it.
+        let writer = scope.spawn(|| std::fs::File::options().write(true).open(&pipe).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        let stamp = lasting(&session);
+        std::thread::sleep(Duration::from_millis(100));
+        let was_opened = writer.is_finished();
+        if !was_opened {
+            std::fs::File::open(&pipe).unwrap();
+        }
+        assert!(!was_opened);
+        assert_eq!(stamp, None);
+    });
 }
 
 /// A file written so recently that another write could leave the same times has no

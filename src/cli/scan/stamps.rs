@@ -176,8 +176,12 @@ impl FileStamp {
     }
 
     /// Whether the readers, which follow no link in a resolved path, would open this
-    /// file now.
+    /// file now. Only a regular file is opened: a writer to a pipe would notice.
     fn is_reached_without_links(&self) -> bool {
+        let file = self.path.symlink_metadata();
+        if !file.is_ok_and(|file| file.is_file()) {
+            return false;
+        }
         let file = open_resolved_file(&self.path);
         file.is_ok_and(|file| {
             file.is_some_and(|file| {
@@ -330,6 +334,8 @@ impl Stamp {
                 &read_along,
             ],
         );
+        #[cfg(unix)]
+        hash_parts(&mut hasher, [format!("{:?}", self.shm).as_bytes()]);
         Some(hasher.finalize().into())
     }
 }

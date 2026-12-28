@@ -572,9 +572,11 @@ they would not be reported again. The summary counts these sources in
 
 A source is read again when any of these holds:
 
-- it, or a file read with it (`-wal` and `-shm` of a SQLite store, stored tool results
-  of Claude Code), changed in size, times or identity, was replaced, or has more than
-  one hard link;
+- it, or a file read with it (`-wal` of a SQLite store, stored tool results of Claude
+  Code), changed in size, times or identity, was replaced, or has more than one hard
+  link;
+- the `-shm` of a SQLite store was replaced or tells of another commit. Its times do not
+  count, as every reader changes them;
 - it was written less than 50 milliseconds before the scan, or 2 seconds on a file
   system that only keeps seconds, because a later write could leave the same time;
 - the last scan could not read it, read it only in part, or replaced or left out some
