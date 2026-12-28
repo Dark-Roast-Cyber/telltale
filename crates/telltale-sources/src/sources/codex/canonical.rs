@@ -740,12 +740,14 @@ fn reads_result_block(observation: &CanonicalObservationV2, block: usize) -> boo
     }
 }
 
-/// Whether an argv is also given as a command.
+/// Whether an argv, or the one command of a script, is also given as a command.
 #[derive(Clone, Copy, PartialEq)]
 enum CommandView {
     Quoted,
     /// It has no room beside what else the record holds.
     Omitted,
+    /// The command of the script has no room beside the script, which holds it.
+    InScript,
 }
 
 fn tool_observation(
@@ -972,6 +974,13 @@ fn tool_observation(
     let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
     let admitted_keys = ["command", "cmd"].map(|key| (key, admitted(key)));
     let path_admitted = admitted("file_path");
+    // A script that writes out one command says which one it runs. Of several, none
+    // is the command of the call.
+    let script = body.operation().filter(|script| script.replaces_command());
+    let script_command = match script.map(|script| script.commands()) {
+        Some([command]) if view != CommandView::InScript => Some(command.clone()),
+        _ => None,
+    };
     let mut builder = common_builder(
         record,
         options,
@@ -1015,7 +1024,8 @@ fn tool_observation(
     }
 
     let argument_view = fields.arguments.as_ref().and_then(parsed_argument_view);
-    let command = fields.command.clone().or_else(|| {
+    let of_script = script_command.is_some();
+    let command = fields.command.clone().or(script_command).or_else(|| {
         argument_command(fields.arguments.as_ref(), argument_view.as_ref(), |key| {
             admitted_keys.contains(&(key, true))
         })
@@ -1042,7 +1052,18 @@ fn tool_observation(
     // Completed commands and local shell calls report argv only. A shell-quoted
     // rendering gives command selectors a view of it; argv stays structured.
     let Some(command) = quoted.filter(|_| !has_command) else {
-        return Ok(builder.build()?);
+        return match builder.build() {
+            Err(error) if error.bound_dimension().is_some() && of_script => tool_observation(
+                record,
+                options,
+                fields,
+                stage,
+                child_ordinal,
+                bounds,
+                CommandView::InScript,
+            ),
+            built => Ok(built?),
+        };
     };
     let built = builder
         .facet(

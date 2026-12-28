@@ -535,6 +535,14 @@ Codex adapter notes:
 - A completed item's record holds the ID of the rollout's root session
   (`session.root_id`). Where a rollout holds more than is kept of it, a record
   without room for all of its values goes without that ID.
+- A code-mode script (`exec`, `multi_tool_use.parallel`) is JavaScript, not shell
+  input, and is never run or evaluated. Read of it are the commands of the shell
+  tools and the patches of `apply_patch` that it calls as `tools.<name>(…)`, where
+  each is written out as one string. A command that the script puts together, takes
+  from a variable or a template with values, or calls under another name is not
+  read. The command of a script that writes out exactly one is evaluated as a
+  direct call's is; the script tool still counts as no shell. A script whose
+  brackets or strings do not close is evaluated as command text.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
