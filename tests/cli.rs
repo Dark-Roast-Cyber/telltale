@@ -31,6 +31,16 @@ use tempfile::tempdir;
 /// Rules the CLI loads without local config: bundled core rules plus the
 /// embedded community package. Computed through the embedding facade so a
 /// community refresh does not rewrite every count, and so CLI and facade agree.
+/// Takes from a saved state which files were read, which differs by when they were
+/// written and by where the log is.
+fn remove_read_sources(state: &mut Value) {
+    let seen = state["seen_detection_fingerprints"].as_array_mut();
+    seen.expect("fingerprints").retain(|key| {
+        let key = key.as_str().expect("fingerprint");
+        !key.starts_with("telltale:read_source")
+    });
+}
+
 fn default_rule_count() -> usize {
     telltale_core::Pipeline::builder()
         .build()

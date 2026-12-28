@@ -97,6 +97,7 @@ mod baseline_snapshots;
 mod counted_units;
 mod deduplication;
 mod held_back;
+mod read_sources;
 mod reported;
 mod schema_validation;
 mod sqlite_cursors;

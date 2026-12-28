@@ -271,6 +271,8 @@ pub(crate) struct SinkSet {
     durable_sink_ids: Vec<String>,
     durable_capacity_limits: outbox::CapacityLimits,
     durable_replay_active: bool,
+    /// See [`Self::destinations`].
+    destinations: String,
     #[cfg(test)]
     durable_capacity_scan_limit: Option<u64>,
 }
@@ -278,6 +280,12 @@ pub(crate) struct SinkSet {
 impl SinkSet {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// A hash of where events go and how, which is another when a sink is added or
+    /// sends elsewhere. It holds no credential.
+    pub(crate) fn destinations(&self) -> &str {
+        &self.destinations
     }
 
     pub(crate) fn enable_persistent_replay_with_capacity(

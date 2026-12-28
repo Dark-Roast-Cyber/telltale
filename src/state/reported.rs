@@ -285,6 +285,9 @@ impl ScanState {
                 return false;
             }
         }
+        // What was held back is found only by reading.
+        self.forget_read_sources();
+        let seen = &mut self.seen_detection_fingerprints;
         let held_back = seen
             .iter()
             .filter_map(|key| key.strip_prefix(HELD_BACK).map(str::to_owned))

@@ -212,7 +212,8 @@ struct ScanCommandArgs {
     #[arg(long)]
     backfill: bool,
 
-    /// Reparse all discovered sources to rebuild precise baseline/source-observation state.
+    /// Reparse all discovered sources, also those unchanged since the last scan, to
+    /// rebuild precise baseline/source-observation state.
     /// Drops the baseline contributions of the selected clients' source identities that are
     /// no longer supported. Detection duplicate suppression still uses existing state.
     #[arg(long)]

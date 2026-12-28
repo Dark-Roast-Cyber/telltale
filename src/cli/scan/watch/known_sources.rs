@@ -1,8 +1,8 @@
 //! What watch knows of each source, so that a new session file costs one read
 //! and not one of every session. A notification can name a directory only, or a
 //! file of a directory that was filled before it was watched. So watch looks for
-//! what is new or no longer the file it was, and leaves out what is unchanged.
-//! Whatever is in doubt counts as changed.
+//! what is new or no longer the file it was (`stamps`), and leaves out what is
+//! unchanged. Whatever is in doubt counts as changed.
 //!
 //! A source that could not be read, as when another program locks a store for long,
 //! may never change again. It is read again without a change after the waits that
@@ -10,141 +10,7 @@
 use super::large_sources::{MIN_RETRY_WAIT, retry_wait};
 use super::*;
 use crate::cli::scan::ReadSource;
-use std::rc::Rc;
-use std::time::SystemTime;
-use telltale_schema::clients::ClientId;
-use telltale_sources::acquisition::files_read_along;
-
-/// The sources by canonical path. A file that more than one client or source ID
-/// finds is one source for each.
-pub(super) type SourceIndex = BTreeMap<PathBuf, Vec<Source>>;
-
-/// What tells whether a file and what is read with it are as they were.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Stamp {
-    /// As which sources it is read.
-    identities: Vec<(ClientId, String)>,
-    file: FileStamp,
-    /// The write-ahead log of a SQLite store, which holds its latest commits, and
-    /// what of them is published to readers.
-    wal: Option<FileStamp>,
-    published: Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]>,
-    along: Rc<Vec<FileStamp>>,
-}
-
-/// A copy put in the place of a file can have its size and time, but is another
-/// file.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct FileStamp {
-    path: PathBuf,
-    bytes: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64),
-    #[cfg(not(unix))]
-    identity: String,
-    /// When anything of it changed, which no program sets.
-    #[cfg(unix)]
-    changed: (i64, i64),
-}
-
-/// It cannot be told whether a file is as it was.
-struct InDoubt;
-
-impl FileStamp {
-    /// `None` if there is no such file. One with a further name can be changed
-    /// where nothing is watched, so it is always in doubt.
-    fn of(path: &Path) -> Result<Option<Self>, InDoubt> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        let file = match std::fs::metadata(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(InDoubt),
-        };
-        #[cfg(unix)]
-        if file.nlink() > 1 && file.is_file() {
-            return Err(InDoubt);
-        }
-        Ok(Some(Self {
-            path: path.to_path_buf(),
-            bytes: file.len(),
-            modified: file.modified().map_err(|_| InDoubt)?,
-            #[cfg(unix)]
-            identity: (file.dev(), file.ino()),
-            // Refuses a file with a further name.
-            #[cfg(not(unix))]
-            identity: crate::file_lock::stable_file_identity(path).map_err(|_| InDoubt)?,
-            #[cfg(unix)]
-            changed: (file.ctime(), file.ctime_nsec()),
-        }))
-    }
-}
-
-/// The files read along with the sources of `client` in `directory`, as they are;
-/// `None` if that cannot be told.
-pub(super) fn stamps_along(client: ClientId, directory: &Path) -> Option<Vec<FileStamp>> {
-    let files = files_read_along(client, directory).ok()?;
-    let mut files = files
-        .iter()
-        .map(|file| FileStamp::of(file).ok()?)
-        .collect::<Option<Vec<_>>>()?;
-    files.sort_unstable_by(|one, other| one.path.cmp(&other.path));
-    Some(files)
-}
-
-/// The files read along with the sources of a client in a directory.
-type Along = BTreeMap<(ClientId, PathBuf), Option<Rc<Vec<FileStamp>>>>;
-
-impl Stamp {
-    fn of(path: &Path, sources: &[Source], along: &mut Along) -> Result<Self, InDoubt> {
-        let store = sources
-            .iter()
-            .any(|source| source.kind == SourceKind::Sqlite);
-        let mut stamp = Self {
-            identities: sources
-                .iter()
-                .map(|source| (source.client, source.source_id.clone()))
-                .collect(),
-            file: FileStamp::of(path)?.ok_or(InDoubt)?,
-            wal: None,
-            published: None,
-            along: Rc::default(),
-        };
-        if store {
-            stamp.wal = FileStamp::of(&sqlite_sidecar_path(path, "-wal"))?;
-            stamp.published = sqlite_commit_sample(path);
-            let shm = sqlite_sidecar_path(path, "-shm");
-            if stamp.published.is_none() && shm.symlink_metadata().is_ok() {
-                return Err(InDoubt);
-            }
-        }
-        for source in sources {
-            let directory = path.parent().unwrap_or(path);
-            let files = along
-                .entry((source.client, directory.to_path_buf()))
-                .or_insert_with(|| stamps_along(source.client, directory).map(Rc::new));
-            let files = files.as_ref().ok_or(InDoubt)?;
-            if !files.is_empty() {
-                stamp.along = Rc::clone(files);
-            }
-        }
-        Ok(stamp)
-    }
-}
-
-/// The sources as they were when `stamp` took them, by canonical path; `None` for
-/// one in doubt.
-pub(super) type Stamps = BTreeMap<PathBuf, Option<Stamp>>;
-
-pub(super) fn stamps(index: &SourceIndex) -> Stamps {
-    let mut along = Along::new();
-    let mut stamp = |path: &Path, sources: &[Source]| Stamp::of(path, sources, &mut along).ok();
-    index
-        .iter()
-        .map(|(path, sources)| (path.clone(), stamp(path, sources)))
-        .collect()
-}
+use crate::cli::scan::stamps::{Stamp, Stamps};
 
 struct Known {
     /// As it was before it was last read, or when watch started; `None` if it is

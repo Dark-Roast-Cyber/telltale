@@ -32,6 +32,7 @@ use telltale_sources::acquisition::{
     BoundedUnit, MISSING_END_CODES, QuarantinedUnit, is_unusable_session,
 };
 
+mod read_sources;
 mod reported;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";

@@ -659,6 +659,12 @@ pub(crate) fn build_sink_set(
         );
     }
 
+    // `SecretValue` shows no inline secret.
+    let destinations = format!(
+        "{outputs_config_present} {specs:?} {delivery:?} {:?} {:?}",
+        cli.log_path, cli.splunk_hec_endpoint
+    );
+    sinks.destinations = telltale_schema::event::evidence_hash(&destinations);
     Ok(sinks)
 }
 

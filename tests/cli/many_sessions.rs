@@ -46,7 +46,8 @@ impl Home {
             .env("HOME", &self.root)
             .args(["scan", "--no-local-config", "--once", "--client", client])
             .args(["--install-inventory-disabled", "--fail-on-source-errors"])
-            .arg("--root")
+            // Has every source read although it is unchanged.
+            .args(["--rebuild-baselines", "--root"])
             .arg(&self.root)
             .arg("--log-path")
             .arg(self.root.join("events.jsonl"))

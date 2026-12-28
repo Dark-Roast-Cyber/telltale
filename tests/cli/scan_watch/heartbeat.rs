@@ -175,8 +175,10 @@ fn assert_single_heartbeat(events: &[Value], context: &str) {
 }
 
 fn assert_only_observation_times_refreshed(before: &[u8], after: &[u8], started: u64, ended: u64) {
-    let before: Value = serde_json::from_slice(before).expect("state before scan");
+    let mut before: Value = serde_json::from_slice(before).expect("state before scan");
     let mut after: Value = serde_json::from_slice(after).expect("state after scan");
+    remove_read_sources(&mut before);
+    remove_read_sources(&mut after);
     let observations = after["source_observations"]
         .as_object_mut()
         .expect("source observations");

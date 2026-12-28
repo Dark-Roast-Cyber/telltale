@@ -140,6 +140,8 @@ telltale:
                 "--no-local-config",
                 "--emit-activity",
                 "--install-inventory-disabled",
+                // Has the store read although it is unchanged.
+                "--rebuild-baselines",
                 "--no-default-rules",
                 "--root",
             ])
@@ -183,6 +185,7 @@ telltale:
         (summary, saved)
     };
     let semantic_state = |mut saved: Value| {
+        remove_read_sources(&mut saved);
         for (key, timestamp) in [
             ("sqlite_ingestion_cursors", "observed_at_unix_ms"),
             ("source_observations", "last_seen_unix_ms"),

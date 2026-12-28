@@ -1,4 +1,5 @@
 use super::*;
+use telltale_schema::clients::ClientId;
 
 fn source(path: &Path, client: ClientId, kind: SourceKind) -> Source {
     let (source_id, path) = ("synthetic".to_string(), path.to_path_buf());

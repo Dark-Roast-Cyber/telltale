@@ -2473,6 +2473,8 @@ telltale:
             .arg(&log_path)
             .args(["--state-path"])
             .arg(&state_path)
+            // Has the session read although it is unchanged.
+            .arg("--rebuild-baselines")
             .output()
             .expect("run partial policy scan")
     };
