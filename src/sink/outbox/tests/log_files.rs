@@ -904,3 +904,22 @@ fn one_more_best_effort_rotation_needs_a_new_outbox() {
         journal.assert_rows(&rows);
     }
 }
+
+/// Its new end was read from that very place, but more was read behind it, so what is
+/// before can be another event.
+#[test]
+fn a_shorter_log_that_ends_with_a_recorded_event_is_not_passed_over() {
+    let mut journal = Journal::new();
+    let first = fs::read(&journal.log_path).expect("log");
+    let [other, second, third] =
+        ["TT_ROTATION_SECOND_26", "TT_B", "TT_C"].map(|name| line(&marked_event(name)));
+    assert_eq!(other.len(), first.len());
+    fs::write(&journal.log_path, [&first[..], &second, &third].concat()).expect("log");
+    assert_eq!(journal.reconcile(), Ok(2));
+    journal.write();
+    assert_eq!(journal.reconcile(), Ok(1));
+    let files = journal.files();
+    let rotated = &files[files.len() - 2].path;
+    fs::write(rotated, [other, second].concat()).expect("change in place");
+    journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
+}

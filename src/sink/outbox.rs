@@ -2049,8 +2049,8 @@ fn read_generation(
     parse_generation(&snapshot, 0)
 }
 
-/// Whether the last record of this file is stored and was read from this very place.
-/// Everything before it was then read as well, and nothing was added. It does not show
+/// Whether the last record of this file is stored and was read from this very place, and
+/// nothing was read behind it. Then nothing was added, and what is before it was read. It does not show
 /// that something before it was replaced by as many other bytes; pruning compares every
 /// record and leaves such a file.
 fn ends_with_a_recorded_event(
@@ -2082,7 +2082,9 @@ fn ends_with_a_recorded_event(
     let was_read = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM event_origins
-             WHERE event_id = ?1 AND generation_id = ?2 AND byte_offset = ?3)",
+             WHERE event_id = ?1 AND generation_id = ?2 AND byte_offset = ?3)
+             AND NOT EXISTS(SELECT 1 FROM event_origins
+             WHERE generation_id = ?2 AND byte_offset > ?3)",
             params![payload.event_id, file.identity, offset as i64],
             |row| row.get::<_, bool>(0),
         )
