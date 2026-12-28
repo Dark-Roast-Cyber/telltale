@@ -15,6 +15,11 @@
   reads](docs/install.md#what-a-repeated-scan-reads).
 - Fixed, output: after more than `keep` + 1 log rotations on one day, or once the clock had
   been ahead, each rotation deleted the newest rotated log instead of the oldest one.
+- Fixed, output: when the connection to Splunk HEC or Elasticsearch broke off or timed
+  out within the body of a successful answer, durable delivery held the event as
+  `blocked`, and best-effort delivery did not try again. Both now retry it, as after no
+  answer. Splunk HEC can then store an event twice. Events that are already blocked still
+  need `telltale delivery retry-blocked`.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

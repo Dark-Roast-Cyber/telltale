@@ -1063,8 +1063,9 @@ Splunk HEC delivery requires an HTTP 2xx response containing a JSON object with
 integer `code: 0`; HTTP success alone is not acceptance. Known transient HEC
 codes (8–9, 17–20, 23–27) share the bounded retry budget with transport failures,
 429, and 5xx. Token/authentication codes (1–4, 21–22) block durable rows; known
-payload rejections (5–7, 10–16) dead-letter them. Unknown codes and missing or
-malformed responses block durable rows for operator investigation, rather than
+payload rejections (5–7, 10–16) dead-letter them. A 2xx response that breaks off or
+times out before its end counts as no response and is retried, for Elasticsearch too.
+Unknown codes and complete but empty or malformed responses block durable rows for operator investigation, rather than
 acknowledging or declaring the event poison. Response text is never included in
 delivery diagnostics. This checks HEC request acceptance, not indexer acknowledgment.
 
