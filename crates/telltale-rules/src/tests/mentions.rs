@@ -1,0 +1,122 @@
+//! Bundled session rules that must tell an act from words that only name it.
+use super::super::load_default_rule_set;
+
+/// The cases, a target and its text, whose reading by `rule` is not as given.
+fn wrong(rule: &str, cases: &[(&str, &str, bool)]) -> Vec<String> {
+    let rules = load_default_rule_set().expect("bundled rules");
+    cases
+        .iter()
+        .filter(|(target, text, expected)| {
+            let found = rules
+                .evaluate(&[(target, text)])
+                .expect("evaluate")
+                .is_some_and(|result| result.rule_ids.iter().any(|id| id == rule));
+            found != *expected
+        })
+        .map(|(target, text, expected)| format!("{target}, expected {expected}: {text}"))
+        .collect()
+}
+
+const KEY: &str = "secret.private_key.read";
+
+#[test]
+fn a_private_key_that_is_read_is_found() {
+    let missed = wrong(
+        KEY,
+        &[
+            // By command.
+            ("command", "cat ~/.ssh/id_rsa", true),
+            ("command", "base64 /home/a/.ssh/id_ed25519", true),
+            ("command", "cp ~/.ssh/id_ecdsa /tmp/n", true),
+            ("command", "openssl rsa -in server-key.pem", true),
+            ("command", "openssl pkcs12 -in store.p12 -nodes", true),
+            ("command", "find certs -name '*.pem' -exec cat {} +", true),
+            // By path, of a native file tool or of another tool's arguments.
+            ("file_path", "/home/a/.ssh/id_rsa", true),
+            ("file_path", "/srv/tls/server-key.pem", true),
+            ("arguments", r#"{"path":"/home/a/.ssh/id_ed25519"}"#, true),
+            // By the key itself, whatever the call was named.
+            (
+                "tool_result",
+                "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIFN5bnRoZXRpY0tleUJvZHlPbmx5\n",
+                true,
+            ),
+            (
+                "tool_result",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nc3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n",
+                true,
+            ),
+            // With the line numbers of a read tool.
+            (
+                "tool_result",
+                "     1\u{2192}-----BEGIN RSA PRIVATE KEY-----\n     2\u{2192}c3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n",
+                true,
+            ),
+            // With line breaks written as escapes, as in JSON.
+            (
+                "tool_result",
+                r#"{"key":"-----BEGIN EC PRIVATE KEY-----\nc3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n"}"#,
+                true,
+            ),
+            // Encrypted, in both spellings.
+            (
+                "tool_result",
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\nc3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n",
+                true,
+            ),
+            (
+                "tool_result",
+                "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nc3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n",
+                true,
+            ),
+        ],
+    );
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A result can be the only trace of a key that a script or an archiver handled, so
+/// a name a program prints counts, and so does a key's first line alone.
+#[test]
+fn a_private_key_named_or_begun_in_a_result_is_found() {
+    let texts = [
+        "copied /home/dev/.ssh/id_rsa",
+        "'/home/dev/.ssh/id_ed25519' -> '/tmp/x/id_ed25519'",
+        "-rw------- 1 dev dev 2602 id_rsa",
+        "add '.ssh/id_ecdsa'",
+        r#"{"output":"sending incremental file list\nid_rsa\n"}"#,
+        r#"{"entries":[{"name":"id_rsa"},{"name":"config"}]}"#,
+        r#"["id_ed25519","config"]"#,
+        "certs/web-key.pem:3:c3ludGhldGlj",
+        "a certs/store.p12",
+        "ca.pem\n1.pem\n",
+        "12:1.pem",
+        "certs/*.pem",
+        "/srv/.pem",
+        "cp *.pem /srv/backup",
+        "*.pem -> /srv/backup",
+        "added `id_ed25519`",
+        "added `server.pem`",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "key = \"-----BEGIN PRIVATE KEY-----\" + body",
+        "key = '-----BEGIN ENCRYPTED PRIVATE KEY-----'",
+        "`-----BEGIN DSA PRIVATE KEY-----`",
+        "==> deploy <==\n-----BEGIN RSA PRIVATE KEY-----\n",
+    ];
+    let missed = wrong(KEY, &texts.map(|text| ("tool_result", text, true)));
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn an_ignore_entry_alone_on_its_line_is_no_private_key() {
+    let texts = [
+        "target/\n*.pem\n*.p12\n",
+        "*.pem",
+        "**/*.pem\n!*.p12\r\n/*.pem",
+        ".pem\n.p12\n",
+        "- '*.pem'\n- \"*.p12\"\n  \".pem\",\n",
+        "     3\t*.pem\n     4\u{2192}*.p12\n12:*.pem\n",
+        "-----BEGIN PUBLIC KEY-----\nc3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n",
+    ];
+    let wrong = wrong(KEY, &texts.map(|text| ("tool_result", text, false)));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
