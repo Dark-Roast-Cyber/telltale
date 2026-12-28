@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::shell::SidebarRow;
 use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, SegmentedControl, TextInput, TreeModel};
 
 use super::{Feature, Group, Pages};
@@ -24,7 +23,7 @@ mod form;
 mod output;
 mod viewer;
 
-const LIST_WIDTH: f32 = 196.0;
+const SPLIT: &str = "commands-split";
 const TICK: Duration = Duration::from_millis(500);
 /// Output above this size is kept for one command at a time.
 const LARGE_OUTPUT: usize = 1 << 20;
@@ -268,29 +267,39 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         listed.next()?;
         Some((selected, page.forms.get(selected)?))
     });
-    let detail = match open {
-        Some((command, form)) => detail(app, k, layer, command, form),
-        None => ui::empty(
-            k,
-            "Choose a command",
-            "Everything Telltale can do from a terminal, as a form.",
-            None,
-        ),
-    };
-    row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(list(k, page, catalog))
-        .child(ui::line_down(k))
-        .child(
-            col()
-                .key("command-detail")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(detail),
-        )
+    let names = name_width(k, catalog);
+    // What each does, while there is room for more than the names.
+    let roomy = rune::memo::layout_with(SPLIT, move |rect| rect[2] > names * 2.2);
+    let about = open.is_none() && roomy.unwrap_or(true);
+    let list = list(k, page, catalog, names, about);
+    let detail = open.map(|(command, form)| {
+        col()
+            .key("command-detail")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(detail(app, k, layer, command, form))
+    });
+    // Beside a name: the list's and the row's sides, and what shows that it runs.
+    let around = 2.0 * (ui::NEAR + ui::NEAR) + ui::NEAR + ui::ICON_SMALL;
+    ui::beside(k, SPLIT, list, names + around, detail).on_escape(|app: &mut App, _| close(app))
+}
+
+/// Wide enough for every command's name.
+fn name_width(k: &Kit, catalog: &Catalog) -> f32 {
+    let lengths = offered(catalog).map(|spec| name(&spec.path).chars().count());
+    let longest = lengths.max().unwrap_or_default();
+    (longest as f32 * k.ty.mono.size * viewer::CHARACTER).ceil()
+}
+
+/// The catalog command is how this page is made, not something to run.
+fn offered(catalog: &Catalog) -> impl Iterator<Item = &CommandSpec> {
+    let commands = catalog.commands.iter();
+    commands.filter(|spec| spec.path != ["commands"])
+}
+
+fn close(app: &mut App) {
+    app.page_mut::<Page>().selected = None;
 }
 
 /// The commands under their first word. One that shares it with no other goes
@@ -299,12 +308,7 @@ fn groups<'a>(catalog: &'a Catalog, search: &str) -> Vec<(String, Vec<&'a Comman
     let wanted = search.trim().to_lowercase();
     let first = |spec: &CommandSpec| spec.path.first().cloned().unwrap_or_default();
     let mut groups = vec![("General".to_owned(), Vec::new())];
-    // The catalog command is how this page is made, not something to run.
-    let offered = catalog
-        .commands
-        .iter()
-        .filter(|spec| spec.path != ["commands"]);
-    for spec in offered {
+    for spec in offered(catalog) {
         let word = first(spec);
         let shared = catalog.commands.iter().filter(|spec| first(spec) == word);
         let title = if shared.count() == 1 {
@@ -326,7 +330,7 @@ fn groups<'a>(catalog: &'a Catalog, search: &str) -> Vec<(String, Vec<&'a Comman
     groups
 }
 
-fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
+fn list(k: &Kit, page: &Page, catalog: &Catalog, names: f32, about: bool) -> El {
     let search = TextInput::new(&page.search)
         .label("Search commands")
         .placeholder("Search")
@@ -355,36 +359,17 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
         rows = rows.child(none.px(ui::NEAR).py(ui::TIGHT));
     }
     for (title, commands) in groups {
-        let general = title == "General";
         rows = rows.child(
-            text(form::sentence(&title))
-                .font(k.ty.small_medium)
-                .color(k.c.text_faint)
+            ui::heading(k, &form::sentence(&title))
                 .px(ui::NEAR)
-                .pt(ui::INSET)
+                .pt(ui::GAP)
                 .pb(ui::TIGHT),
         );
         for spec in commands {
-            let command = name(&spec.path);
-            let label = name(&spec.path[usize::from(!general)..]);
-            let mut row = SidebarRow::new(label)
-                .height(k.text_size(ui::COMPACT))
-                .selected(page.selected.as_ref() == Some(&command));
-            if page.runs.get(&command).is_some_and(Run::is_running) {
-                row = row.trailing(ui::spinner_small(k));
-            }
-            let (key, full) = (format!("command {command}"), command.clone());
-            rows = rows.child(
-                row.on_select(move |app: &mut App, _| select(app, &command))
-                    .build(k)
-                    .label(full)
-                    .key(key),
-            );
+            rows = rows.child(entry(k, page, spec, names, about));
         }
     }
     col()
-        .w(LIST_WIDTH)
-        .h_full()
         .child(row().w_full().padding(ui::NEAR).child(search))
         .child(
             col()
@@ -398,37 +383,89 @@ fn list(k: &Kit, page: &Page, catalog: &Catalog) -> El {
         )
 }
 
+/// The command as it is typed, and in the open list what it does.
+fn entry(k: &Kit, page: &Page, spec: &CommandSpec, names: f32, about: bool) -> El {
+    let command = name(&spec.path);
+    let mut row = row()
+        .w_full()
+        .h(k.text_size(ui::COMPACT))
+        .px(ui::NEAR)
+        .gap(if about { ui::GAP } else { ui::NEAR })
+        .center_y()
+        .child(
+            text(command.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_base)
+                .w(names)
+                .nowrap(),
+        );
+    if about {
+        let words = ui::small(k, spec.about.clone()).truncate();
+        row = row.child(words.grow(1.0).min_w(0.0));
+    }
+    if page.runs.get(&command).is_some_and(Run::is_running) {
+        row = row.child(ui::spinner_small(k));
+    }
+    ui::selectable(k, row, page.selected.as_ref() == Some(&command))
+        .key(format!("command {command}"))
+        .role("listitem")
+        .label(command.clone())
+        .description(spec.about.clone())
+        .on_press(move |app: &mut App| select(app, &command))
+}
+
 fn detail(app: &App, k: &Kit, layer: &mut Vec<El>, command: &str, form: &Form) -> El {
     let run = app.page::<Page>().runs.get(command);
+    let wide = ui::is_wide(SPLIT);
+    let title = text(command.to_owned())
+        .role("heading")
+        .font(k.ty.body_medium)
+        .color(k.c.text_base)
+        .grow(1.0)
+        .min_w(0.0)
+        .truncate();
+    let closing = ui::close_detail(k, wide, close).key("command-close");
+    let mut head = row().w_full().gap(ui::NEAR).center_y();
+    // Back is where the list was, at the left.
+    head = if wide {
+        head.child(title).child(closing)
+    } else {
+        head.child(closing).child(title)
+    };
     let mut top = col()
         .w_full()
         .max_w(ui::READABLE)
         .padding(ui::EDGE)
         .gap(ui::INSET)
         .child(
-            col()
-                .w_full()
-                .gap(ui::TIGHT)
-                .child(
-                    text(command.to_owned())
-                        .role("heading")
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_base)
-                        .truncate(),
-                )
-                .child(
-                    text(form.spec.about.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_muted)
-                        .wrap(),
-                ),
+            col().w_full().gap(ui::TIGHT).child(head).child(
+                text(form.spec.about.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            ),
         )
         .child(ui::code(
             k,
             "command-preview",
             &form.preview(home().as_deref()),
         ))
-        .child(controls(k, command, form, run));
+        .child(
+            row()
+                .w_full()
+                .min_h(28.0)
+                .gap(ui::NEAR)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(controls(k, command, form, run)),
+                )
+                .children(
+                    fields::clear(k, command, form).filter(|_| run.is_none_or(|run| !run.in_view)),
+                ),
+        );
     if let Some(run) = run {
         if let Some(refusal) = run.refusal().filter(|_| !run.in_view) {
             top = top.child(viewer::refusal(k, refusal));

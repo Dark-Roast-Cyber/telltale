@@ -15,6 +15,8 @@ use crate::ui;
 /// A line of output, and a row of a table, before text scaling.
 const ROW: f32 = 20.0;
 const TABLE_ROW: f32 = 24.0;
+/// A monospaced character is a little over half as wide as it is tall.
+pub const CHARACTER: f32 = 0.62;
 /// Characters a column shows at most.
 const MAX_COLUMN: usize = 60;
 /// How much room messages get beside the output.
@@ -153,7 +155,12 @@ pub fn refusal(k: &Kit, errors: &Lines) -> El {
         .collect();
     let said = said.join("\n");
     let said = said.strip_prefix("error: ").unwrap_or(&said);
-    text(said.to_owned())
+    let said = if said.contains('\n') {
+        said.to_owned()
+    } else {
+        ui::plain(said)
+    };
+    text(said)
         .key("command-refusal")
         .role("alert")
         .font(k.ty.ui)
@@ -263,8 +270,7 @@ fn model_mut<'a>(app: &'a mut App, command: &str) -> Option<&'a mut TreeModel<No
 /// Columns as wide as their longest value, scrolled sideways when they do not
 /// fit.
 fn table(k: &Kit, command: &str, table: &Table) -> El {
-    // A monospaced character is a little over half as wide as it is tall.
-    let character = k.ty.mono.size * 0.62;
+    let character = k.ty.mono.size * CHARACTER;
     let widths: Vec<f32> = table
         .widths
         .iter()

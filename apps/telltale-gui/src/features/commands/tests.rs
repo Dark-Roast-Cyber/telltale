@@ -57,6 +57,30 @@ fn every_state_keeps_to_the_sizes() {
 }
 
 #[test]
+fn no_name_is_cut_in_large_text_with_or_without_an_open_command() {
+    let (_root, mut runtime) = runtime("/no/such/telltale");
+    runtime.set_system_text_scale(1.5);
+    for open in [false, true] {
+        if open {
+            runtime.update(|app, _| select(app, "scan"));
+        }
+        runtime.frame(1.0);
+        runtime.settle_all();
+        let elements = runtime.elements();
+        for spec in offered(&catalog()) {
+            let full = name(&spec.path);
+            let row = format!("command {full}");
+            let row = elements.iter().position(|e| e.key.as_deref() == Some(&row));
+            let row = row.unwrap_or_else(|| panic!("{full} is not listed"));
+            let shown = elements.iter().find(|e| e.parent == Some(row)).unwrap();
+            assert_eq!(shown.text.as_deref(), Some(&*full));
+            let [_, _, width, _] = shown.rect;
+            assert!(!shown.text_cut && shown.text_size.unwrap()[0] <= width);
+        }
+    }
+}
+
+#[test]
 fn every_command_but_the_catalog_is_listed_and_found() {
     let mut catalog = catalog();
     let mut listing = command("hooks version");
@@ -100,6 +124,16 @@ fn a_filled_form_runs_and_shows_its_output() {
     click(&mut runtime, "command rules show");
     let form = &runtime.state.page::<Page>().forms["rules show"];
     assert_eq!(form.arguments(None), ["rules", "show", "a b"]);
+
+    // Only the options can be cleared, so it is beside them.
+    assert!(runtime.find("command-clear").is_none());
+    runtime.update(|app, _| {
+        let runs = &mut app.page_mut::<Page>().runs;
+        runs.get_mut("rules show").unwrap().in_view = false;
+    });
+    runtime.frame(1.0);
+    click(&mut runtime, "command-clear");
+    assert!(runtime.state.page::<Page>().forms["rules show"].is_empty());
 }
 
 #[cfg(unix)]
