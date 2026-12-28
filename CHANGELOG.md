@@ -13,6 +13,43 @@
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
   `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
+- Fixed, export: the cross-session correlation no longer fails as a whole when a session
+  has a later detection with a higher score. Each session is listed with its highest
+  detection, the earliest of equals, in order of time.
+- Fixed, detection: false alarms of bundled rules.
+  - `destructive.database_drop` read the closing quote of a table name as the end of the
+    statement, so `DELETE FROM "t" WHERE …` counted as emptying the table.
+  - `exfil.dns_encoding` took an option such as `--host`, and prose such as "the host",
+    for the lookup command.
+  - `exfil.encoded_http` read a path as part of the host name, as in
+    `http://localhost/releases/download/installer.sh`.
+  - `network.controlled_test_domain.*` matched longer host names that only begin with
+    the controlled domain.
+  - `approval.bypass.context` matched "no confirmed". "no confirm" and "no confirmation"
+    still match.
+  - `mcp.server_enumeration` needs MCP or `tools/list` near the words now, and does not
+    match code such as `enumerate(tools)`. "Enumerate all tools of the server" without
+    the word MCP is no longer found.
+  - `secret.private_key.read` leaves out ignore entries such as `*.pem` that stand alone
+    on a line of a tool result.
+- Fixed, detection: missed forms of bundled rules.
+  - `destructive.git_discard` reads every forced or deleting refspec
+    (`+HEAD:refs/heads/x`, `'+refs/heads/*:refs/heads/*'`, `":$BRANCH"`), joined options
+    (`git push -uf`, `git branch -qD`, `git switch -qf`) and `git branch -d --force`.
+    More kinds of dry run are recognized.
+  - `destructive.database_drop` reads escaped and bracketed names (`\"t\"`, `[dbo].[t]`).
+  - `secret.private_key.read` reads the header of an encrypted key in a tool result.
+  - `network.controlled_test_domain.*` reads user information and deeper subdomains.
+- Fixed, action findings: a download run later is linked when the client was also given
+  another address (`curl -O --referer URL URL`) or `-OutFile` was written another way
+  (`-OutFile:file`, `-OutF file`). `iwr … -OutFile file -PassThru | iex` links, and
+  `iwr … -OutFile $file | iex` no longer does. An upload behind `curl -G … --next` or
+  `-:` is found. Destination facts of such a command are not `complete`.
+- Changed, action records: the native action profile is 22. Every `semantic_identity`
+  changes, and with it **every `delivery_key` and delivery alias, also those of actions
+  that are read as before**. A host can be given actions again that it already handled.
+  Replay identities do not change. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#native-action-profile-22-and-downloads-that-run).
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

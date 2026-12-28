@@ -1064,6 +1064,14 @@ Three scores exist and must stay distinct: native finding risk
   Native profile 7 adds the `tool_kind` target to the action view for rules that
   select it; the bundled predicates read as in profile 6, and semantic
   identities change from profile 6 while replay identities do not.
+  Native profile 22 reads three things differently. The file a download is saved to is
+  named by what the client requests, not by an option's address (`--referer`), and by
+  every spelling of `-OutFile`; whether a cmdlet passes its response on is read apart
+  from that name. Each curl request between `--next` or `-:` has its own `-G`, and such
+  a command's destination facts are never `complete`. Semantic identities change from
+  profile 21, and with them every `delivery_key` and delivery alias, also of actions
+  that are read as before: a host can be given an action again that it handled. Replay
+  identities do not change.
   Action semantics 3 adds the rule scope `recorded_exclusion`: a custom rule with
   it on `command` selects from the quote-free reading (and each inner command's)
   and judges its exclusion on the recorded text, so a separator or quote inside a
