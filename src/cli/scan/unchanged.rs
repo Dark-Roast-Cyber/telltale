@@ -205,6 +205,14 @@ impl Sources {
         self.keys.get(&source.path).map(PathBuf::as_path)
     }
 
+    /// Whether `source` was one that is read after all others, before anything was read.
+    pub(super) fn is_large(&self, source: &Source) -> bool {
+        let stamp = self
+            .key(source)
+            .and_then(|key| self.stamps.get(key)?.as_ref());
+        stamp.is_some_and(|stamp| parts::is_large_at(source, stamp.bytes()))
+    }
+
     /// Runs `read`, which reads `source`, and gives its [`Self::key`] and how far what
     /// it names reaches if it can be noted: if all it was read from is what was looked
     /// at before.

@@ -427,6 +427,11 @@ impl Stamp {
         Some(hasher.finalize().into())
     }
 
+    /// The size of the file.
+    pub(super) fn bytes(&self) -> u64 {
+        self.file.bytes
+    }
+
     /// Whether every file that the source could be read along with is known.
     fn knows_all_along(&self) -> bool {
         self.along.own.is_some() && self.along.any.is_some()

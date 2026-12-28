@@ -12,7 +12,12 @@ use telltale_sources::acquisition::{MAX_WHOLE_SOURCE_BYTES, reads_large_sources}
 
 /// Whether the source is read after all others.
 pub(super) fn is_large(source: &Source) -> bool {
-    reads_large_sources(source) && size(source) > MAX_WHOLE_SOURCE_BYTES as u64
+    is_large_at(source, size(source))
+}
+
+/// The same for a source that had this size.
+pub(super) fn is_large_at(source: &Source, bytes: u64) -> bool {
+    reads_large_sources(source) && bytes > MAX_WHOLE_SOURCE_BYTES as u64
 }
 
 fn size(source: &Source) -> u64 {

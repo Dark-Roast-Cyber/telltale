@@ -12,7 +12,6 @@
 //! nothing to those of the others.
 
 use super::super::canonical::CanonicalProcessingResult;
-use super::super::parts::is_large;
 use super::super::{ScanState, Source, takes_part_in_summary};
 use super::{Sources, hash_parts, short};
 use crate::state::EarlierSessions;
@@ -135,7 +134,7 @@ impl Shared {
         let joins = |source: &Source| {
             let touched = self.touched.get(&source.source_id);
             touched.is_some_and(|touched| touched.has_one_of(&state.earlier_sessions(source)))
-                && !is_large(source)
+                && !own.is_large(source)
         };
         let joining = left_out.iter().filter(|(_, source, _)| joins(source));
         let paths = joining.filter_map(|(_, source, _)| own.key(source));

@@ -676,7 +676,13 @@ fn run_scan_part(
             )
         };
         match &own_sources {
-            Some(own) => own.read(source, read),
+            Some(own) => {
+                let (result, as_known) = own.read(source, read);
+                // One that grew or shrank belongs to the other part, whose summaries
+                // the state knows it for.
+                let is_here = own.is_large(source) == so_far.is_some();
+                (result, as_known.filter(|_| is_here))
+            }
             None => (read(), None),
         }
     };
