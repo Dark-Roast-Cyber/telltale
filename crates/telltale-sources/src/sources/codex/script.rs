@@ -1,0 +1,416 @@
+//! The calls that a code-mode script writes out. Codex runs the script, which is
+//! JavaScript; nothing of it is run or evaluated here. It is split into tokens, so
+//! that strings, comments and nested values are told from calls, and a value is
+//! taken only where it is one literal.
+
+use telltale_schema::observation::ToolKind;
+
+use super::tools::TOOLS;
+
+/// What a script calls, in its order.
+pub(super) enum ScriptCall {
+    /// The command of a shell tool.
+    Command(String),
+    /// The text that `apply_patch` starts with. An interpolated template has the
+    /// source of what it interpolates.
+    Patch(String),
+}
+
+/// The calls of `script` that state a literal. `None` if it cannot be read: its
+/// brackets do not match, or it takes more reading than [`Work`] allows.
+pub(super) fn literal_calls(script: &str) -> Option<Vec<ScriptCall>> {
+    let mut work = Work::for_script(script);
+    let tokens = Lexer::read(script, &mut work)?;
+    let mut calls = Vec::new();
+    for at in 0..tokens.len() {
+        let Some(name) = called_tool(&tokens, at) else {
+            continue;
+        };
+        if name == "apply_patch" {
+            if let Some(Token::Text { value, .. }) = tokens.get(at + 1) {
+                calls.push(ScriptCall::Patch(value.clone()));
+            }
+            continue;
+        }
+        let shell = TOOLS
+            .iter()
+            .find(|spec| spec.name() == name && spec.kind() == ToolKind::Shell);
+        let keys = shell.map(|spec| spec.operand_keys());
+        let keys = keys.iter().flatten().find(|(role, _)| *role == "command");
+        if let Some((_, [key])) = keys
+            && let Some(command) = literal_member(&tokens, at + 1, key, &mut work)?
+        {
+            calls.push(ScriptCall::Command(command));
+        }
+    }
+    Some(calls)
+}
+
+/// Reading left for one script.
+struct Work(usize);
+
+impl Work {
+    fn for_script(script: &str) -> Self {
+        Self(script.len().saturating_mul(8).saturating_add(1024))
+    }
+
+    fn charge(&mut self, bytes: usize) -> Option<()> {
+        self.0 = self.0.checked_sub(bytes)?;
+        Some(())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Token<'s> {
+    /// A name, a keyword or a number.
+    Word(&'s str),
+    /// A string or a template, with its escapes read.
+    Text {
+        value: String,
+        interpolated: bool,
+    },
+    /// A bracket, or the start of what a template interpolates, with the position
+    /// of its [`Token::Close`]. One that the end of an unclosed text leaves open
+    /// has none.
+    Open(u8, Option<usize>),
+    Close,
+    Other(u8),
+}
+
+/// The name of the tool that is called with the bracket at `at`.
+fn called_tool<'s>(tokens: &[Token<'s>], at: usize) -> Option<&'s str> {
+    match tokens.get(at.checked_sub(3)?..=at)? {
+        [
+            Token::Word("tools"),
+            Token::Other(b'.'),
+            Token::Word(name),
+            Token::Open(b'(', _),
+        ] => Some(name),
+        _ => None,
+    }
+}
+
+/// The value of the object's own member `key`, if that is one literal and no other
+/// member can replace it. The outer `None` is spent [`Work`].
+fn literal_member(
+    tokens: &[Token<'_>],
+    object: usize,
+    key: &str,
+    work: &mut Work,
+) -> Option<Option<String>> {
+    let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
+        return Some(None);
+    };
+    // Otherwise the object is a part of the argument.
+    if !matches!(tokens.get(end + 1), Some(Token::Close | Token::Other(b','))) {
+        return Some(None);
+    }
+    let ends = |at: usize| at >= end || tokens[at] == Token::Other(b',');
+    let mut found = None;
+    let mut stated = 0;
+    let mut at = object + 1;
+    while at < end {
+        let name = match &tokens[at] {
+            Token::Word(name) => Some(*name),
+            Token::Text {
+                value,
+                interpolated: false,
+            } => Some(value.as_str()),
+            _ => None,
+        };
+        let has_value = tokens[at + 1] == Token::Other(b':');
+        if name == Some(key) {
+            stated += 1;
+            found = match tokens.get(at + 2) {
+                Some(Token::Text {
+                    value,
+                    interpolated: false,
+                }) if has_value && ends(at + 3) => Some(value),
+                _ => None,
+            };
+        } else if name.is_none() || !has_value && !ends(at + 1) {
+            // A computed or spread member, or an accessor, can be of any name.
+            found = None;
+        }
+        while !ends(at) {
+            work.charge(1)?;
+            at = match tokens[at] {
+                Token::Open(_, Some(close)) => close,
+                _ => at,
+            } + 1;
+        }
+        at += 1;
+    }
+    Some(found.filter(|_| stated == 1).cloned())
+}
+
+/// What is open where the lexer stands.
+struct Frame {
+    /// The position of its [`Token::Open`].
+    open: usize,
+    closed_by: u8,
+    /// The template whose interpolation this is, and where that starts.
+    template: Option<(usize, usize)>,
+}
+
+struct Lexer<'s, 'w> {
+    script: &'s str,
+    at: usize,
+    tokens: Vec<Token<'s>>,
+    open: Vec<Frame>,
+    work: &'w mut Work,
+}
+
+/// How a string or a part of a template ends.
+enum TextEnd {
+    Closed,
+    Interpolates,
+    /// The script ends in it.
+    Unclosed,
+}
+
+impl<'s, 'w> Lexer<'s, 'w> {
+    fn read(script: &'s str, work: &'w mut Work) -> Option<Vec<Token<'s>>> {
+        let mut lexer = Self {
+            script,
+            at: 0,
+            tokens: Vec::new(),
+            open: Vec::new(),
+            work,
+        };
+        while let Some(byte) = lexer.byte(0) {
+            let before = lexer.at;
+            let goes_on = lexer.token(byte)?;
+            lexer.work.charge(lexer.at - before)?;
+            if !goes_on {
+                // A call that a text never leaves was not made. Elsewhere the text
+                // may be none, and hide the calls after it.
+                let mut open = lexer.open.iter();
+                let in_call = open.any(|frame| called_tool(&lexer.tokens, frame.open).is_some());
+                return in_call.then_some(lexer.tokens);
+            }
+        }
+        lexer.open.is_empty().then_some(lexer.tokens)
+    }
+
+    fn byte(&self, ahead: usize) -> Option<u8> {
+        self.script.as_bytes().get(self.at + ahead).copied()
+    }
+
+    /// Reads what starts with `byte`; `false` if the script ends in a text. `None`
+    /// if it is no script.
+    fn token(&mut self, byte: u8) -> Option<bool> {
+        match byte {
+            _ if byte.is_ascii_whitespace() => self.at += 1,
+            b'/' if self.byte(1) == Some(b'/') => {
+                let rest = &self.script[self.at..];
+                self.at += rest.find('\n').unwrap_or(rest.len());
+            }
+            b'/' if self.byte(1) == Some(b'*') => {
+                self.at += self.script[self.at + 2..].find("*/")? + 4;
+            }
+            b'/' if self.starts_value() => match self.regex_len()? {
+                Some(len) => {
+                    self.at += len;
+                    // It is a value that no reader asks for.
+                    self.tokens.push(Token::Word("/"));
+                }
+                None => {
+                    self.at += 1;
+                    self.tokens.push(Token::Other(byte));
+                }
+            },
+            b'"' | b'\'' | b'`' => {
+                self.at += 1;
+                let text = self.tokens.len();
+                self.tokens.push(Token::Text {
+                    value: String::new(),
+                    interpolated: false,
+                });
+                return self.text(text, byte);
+            }
+            b'(' | b'[' | b'{' => {
+                let closed_by = match byte {
+                    b'(' => b')',
+                    b'[' => b']',
+                    _ => b'}',
+                };
+                self.open(byte, closed_by, None);
+                self.at += 1;
+            }
+            b')' | b']' | b'}' => {
+                let frame = self.open.pop().filter(|frame| frame.closed_by == byte)?;
+                let close = Some(self.tokens.len());
+                if let Token::Open(_, end) = &mut self.tokens[frame.open] {
+                    *end = close;
+                }
+                self.tokens.push(Token::Close);
+                self.at += 1;
+                if let Some((text, start)) = frame.template {
+                    let source = &self.script[start..self.at];
+                    self.work.charge(source.len())?;
+                    self.push(text, source);
+                    return self.text(text, b'`');
+                }
+            }
+            _ if is_name(byte) => {
+                let rest = &self.script.as_bytes()[self.at..];
+                let len = rest.iter().position(|byte| !is_name(*byte));
+                let end = self.at + len.unwrap_or(rest.len());
+                self.tokens.push(Token::Word(&self.script[self.at..end]));
+                self.at = end;
+            }
+            _ => {
+                self.tokens.push(Token::Other(byte));
+                self.at += 1;
+            }
+        }
+        Some(true)
+    }
+
+    fn open(&mut self, byte: u8, closed_by: u8, template: Option<(usize, usize)>) {
+        self.open.push(Frame {
+            open: self.tokens.len(),
+            closed_by,
+            template,
+        });
+        self.tokens.push(Token::Open(byte, None));
+    }
+
+    fn push(&mut self, text: usize, part: &str) {
+        if let Token::Text { value, .. } = &mut self.tokens[text] {
+            value.push_str(part);
+        }
+    }
+
+    /// Reads on in the text at `text` until `quote`, or until a template
+    /// interpolates.
+    fn text(&mut self, text: usize, quote: u8) -> Option<bool> {
+        let mut read = String::new();
+        let end = self.text_part(quote, &mut read)?;
+        self.push(text, &read);
+        if matches!(end, TextEnd::Interpolates) {
+            if let Token::Text { interpolated, .. } = &mut self.tokens[text] {
+                *interpolated = true;
+            }
+            self.open(b'$', b'}', Some((text, self.at)));
+            self.at += 2;
+        }
+        Some(!matches!(end, TextEnd::Unclosed))
+    }
+
+    fn text_part(&mut self, quote: u8, read: &mut String) -> Option<TextEnd> {
+        while let Some(c) = self.script[self.at..].chars().next() {
+            match c {
+                _ if c == char::from(quote) => {
+                    self.at += 1;
+                    return Some(TextEnd::Closed);
+                }
+                '$' if quote == b'`' && self.byte(1) == Some(b'{') => {
+                    return Some(TextEnd::Interpolates);
+                }
+                // No string goes over a line, so this is none.
+                '\n' if quote != b'`' => return None,
+                '\\' => {
+                    self.at += 1;
+                    self.escape(read);
+                }
+                _ => {
+                    self.at += c.len_utf8();
+                    read.push(c);
+                }
+            }
+        }
+        Some(TextEnd::Unclosed)
+    }
+
+    /// Reads what follows a backslash. An escape that is none stands for itself.
+    fn escape(&mut self, read: &mut String) {
+        let rest = &self.script[self.at..];
+        let Some(c) = rest.chars().next() else {
+            return;
+        };
+        self.at += c.len_utf8();
+        let plain = match c {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'v' => '\u{b}',
+            '0' => '\0',
+            // The line goes on.
+            '\n' => return,
+            'x' | 'u' => match self.code(c) {
+                Some(code) => code,
+                None => c,
+            },
+            _ => c,
+        };
+        read.push(plain);
+    }
+
+    /// The character of a `\x` or `\u` escape; half of one is replaced.
+    fn code(&mut self, kind: char) -> Option<char> {
+        let hex = |digits: &str| {
+            let is_hex = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit());
+            is_hex.then(|| u32::from_str_radix(digits, 16).ok())?
+        };
+        let rest = &self.script[self.at..];
+        let (code, len) = if kind == 'x' {
+            (hex(rest.get(..2)?)?, 2)
+        } else if let Some(braced) = rest.strip_prefix('{') {
+            let end = braced.bytes().take(9).position(|byte| byte == b'}')?;
+            (hex(&braced[..end])?, end + 2)
+        } else {
+            let first = hex(rest.get(..4)?)?;
+            let second = rest.get(4..10).and_then(|next| next.strip_prefix("\\u"));
+            match second.and_then(hex) {
+                Some(second)
+                    if (0xd800..0xdc00).contains(&first) && (0xdc00..0xe000).contains(&second) =>
+                {
+                    (0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00), 10)
+                }
+                _ => (first, 4),
+            }
+        };
+        self.at += len;
+        Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
+    }
+
+    /// Whether a value can start here, so that a slash is no division.
+    fn starts_value(&self) -> bool {
+        match self.tokens.last() {
+            Some(Token::Word(word)) => matches!(
+                *word,
+                "return" | "typeof" | "case" | "in" | "of" | "await" | "void" | "delete" | "else"
+            ),
+            Some(Token::Text { .. } | Token::Close) => false,
+            Some(Token::Open(..) | Token::Other(_)) | None => true,
+        }
+    }
+
+    /// The length of the regular expression that starts here, if it ends on its
+    /// line. The outer `None` is spent [`Work`].
+    fn regex_len(&mut self) -> Option<Option<usize>> {
+        let rest = &self.script.as_bytes()[self.at..];
+        let (mut in_class, mut escaped) = (false, false);
+        for (at, byte) in rest.iter().enumerate().skip(1) {
+            self.work.charge(1)?;
+            match byte {
+                b'\n' => break,
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'[' => in_class = true,
+                b']' => in_class = false,
+                b'/' if !in_class => return Some(Some(at + 1)),
+                _ => {}
+            }
+        }
+        Some(None)
+    }
+}
+
+fn is_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+}

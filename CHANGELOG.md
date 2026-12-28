@@ -16,6 +16,10 @@
 - Fixed, sources: commands of Copilot CLI's `powershell` tool, of its MCP tools and of
   tools that Telltale does not know are evaluated as commands, as those of the other
   clients are. Sessions with such calls can have new findings.
+- Fixed, sources: a command that a Codex script writes out for a shell tool is read
+  whole when it holds a brace, and wherever it stands among the call's options. Text in
+  strings, comments and patches of the script, and a command that is only partly
+  written out, are no longer taken for a command of the script.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and
