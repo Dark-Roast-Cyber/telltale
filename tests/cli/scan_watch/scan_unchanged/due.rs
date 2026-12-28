@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod summaries;
+
 /// Has a further name for a file made elsewhere, which leaves it in doubt.
 #[cfg(unix)]
 fn link_elsewhere(home: &Home, path: &Path) {

@@ -62,6 +62,7 @@ use parts::{ScanReport, ScanTotals, run_scan_with_recorder};
 use processing::{
     SourceProcessingStatus, should_stage_sqlite_ingestion_cursors, sqlite_progress_candidate,
 };
+use unchanged::summaries::Shared;
 use watch::LargeAdmission;
 
 use discovery::{
@@ -585,8 +586,10 @@ fn run_scan_part(
         Default::default()
     };
     let mcp_servers = so_far.map_or(&mcp_scan.servers, |so_far| &so_far.report.mcp_servers);
+    let applies = unchanged::applies(&config, save_policy);
+    let salt = (applies && config.execution.emit_session_risk_summary).then(|| state.unit_salt().0);
     // Taken before anything is read, so that a change meanwhile remains one.
-    let own_sources = unchanged::applies(&config, save_policy).then(|| {
+    let own_sources = applies.then(|| {
         let basis = unchanged::Basis {
             config: &config,
             effective_configuration: &effective_configuration,
@@ -597,8 +600,7 @@ fn run_scan_part(
             mcp_servers,
             baselines: &state.baseline_snapshots,
         };
-        let all = so_far.map_or(&sources, |so_far| &so_far.report.sources);
-        unchanged::Sources::before_read(&basis, &state, all, &sources)
+        unchanged::Sources::before_read(&basis, &state, &sources)
     });
     if let Some(own) = &own_sources
         && !config.rebuild_baselines
@@ -607,6 +609,11 @@ fn run_scan_part(
     {
         unchanged = own.unchanged(&state, observed_at_unix_ms);
     }
+    // A part that reads a large source sums it up by itself.
+    let mut shared = own_sources
+        .as_ref()
+        .zip(salt.filter(|_| so_far.is_none()))
+        .map(|(own, salt)| Shared::before_read(salt, &state, &sources, own, &unchanged));
     let large_source_bytes = LargeSourceBytes::admitted_by(config.execution.max_source_bytes);
     if let Some(large) = config.large_sources {
         let allowlist = format!("{allowlist:?}");
@@ -624,15 +631,56 @@ fn run_scan_part(
     let mut outcomes =
         so_far.map_or_else(Default::default, |so_far| so_far.report.outcomes.clone());
     // Sources in selection order, less any deferred just before acquisition.
-    let mut admitted = Vec::with_capacity(sources.len());
-    let mut processed_sources = Vec::with_capacity(sources.len());
+    let mut read = Vec::with_capacity(sources.len());
+    let mut left_out_so_far = Vec::new();
     let mut read_whole = Vec::new();
     let mut unchanged_source_count = 0;
     // Whether this scan can speak for every source.
     let mut whole_inventory = !targeted;
     let mut unchanged_errors = 0;
     let mut reads = Vec::with_capacity(sources.len());
-    for source in &sources {
+    let read_source = |source: &Source| {
+        let read = || {
+            canonical::process_canonical_source(
+                source,
+                &state,
+                canonical::CanonicalProcessingOptions {
+                    mcp_servers,
+                    risk_thresholds: config.execution.risk_thresholds,
+                    large_source_bytes,
+                    dry_run: config.execution.dry_run,
+                    backfill: config.backfill,
+                    history: config.history,
+                    baseline_deviation: BaselineDeviationConfig {
+                        enabled: config.execution.emit_activity
+                            && config.execution.baseline_deviation_scoring,
+                        ..BaselineDeviationConfig::default()
+                    },
+                    pre_policy_rules: pre_policy_rules
+                        .as_ref()
+                        .and_then(|rules| rules.as_ref().ok())
+                        .map(std::sync::Arc::as_ref),
+                    tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
+                        telltale_core::canonical_runtime::SourceTokenization {
+                            rules,
+                            pre_policy_rules: pre_policy.as_deref(),
+                        }
+                    }),
+                },
+                observed_at.clone(),
+                &rules,
+                config
+                    .execution
+                    .process_chain
+                    .map(|rules| (rules, &process_config)),
+            )
+        };
+        match &own_sources {
+            Some(own) => own.read(source, read),
+            None => (read(), None),
+        }
+    };
+    for (place, source) in sources.iter().enumerate() {
         if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
             source_admission.defer(bytes);
             deferred_clients.insert(source.client);
@@ -680,61 +728,63 @@ fn run_scan_part(
             continue;
         }
         if let Some(errors) = left_out {
-            whole_inventory &= errors.is_some();
-            unchanged_errors += errors.unwrap_or_default();
-            unchanged_source_count += 1;
-            // One that failed is never left out, so this one is not seen at all,
-            // as a deferred one, or was read well.
-            if errors.is_some() {
-                outcomes.read.push((source.client, false));
-            } else {
-                deferred_clients.insert(source.client);
-                outcomes.undecided.insert(source.client);
-            }
+            left_out_so_far.push((place, source, *errors));
             continue;
         }
-        admitted.push(source);
-        let read = || {
-            canonical::process_canonical_source(
-                source,
-                &state,
-                canonical::CanonicalProcessingOptions {
-                    mcp_servers,
-                    risk_thresholds: config.execution.risk_thresholds,
-                    large_source_bytes,
-                    dry_run: config.execution.dry_run,
-                    backfill: config.backfill,
-                    history: config.history,
-                    baseline_deviation: BaselineDeviationConfig {
-                        enabled: config.execution.emit_activity
-                            && config.execution.baseline_deviation_scoring,
-                        ..BaselineDeviationConfig::default()
-                    },
-                    pre_policy_rules: pre_policy_rules
-                        .as_ref()
-                        .and_then(|rules| rules.as_ref().ok())
-                        .map(std::sync::Arc::as_ref),
-                    tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
-                        telltale_core::canonical_runtime::SourceTokenization {
-                            rules,
-                            pre_policy_rules: pre_policy.as_deref(),
-                        }
-                    }),
-                },
-                observed_at.clone(),
-                &rules,
-                config
-                    .execution
-                    .process_chain
-                    .map(|rules| (rules, &process_config)),
-            )
-        };
-        let (result, as_known) = match &own_sources {
-            Some(own) => own.read(source, read),
-            None => (read(), None),
-        };
+        let (result, as_known) = read_source(source);
         read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
-        processed_sources.push(result);
+        if let Some(shared) = &mut shared {
+            shared.add(
+                (place, source),
+                &state,
+                &result,
+                config.execution.emit_activity,
+            );
+        }
+        read.push((place, source, result));
+    }
+    // What was read tells which others are of the same sessions.
+    while let Some((shared, own)) = shared.as_mut().zip(own_sources.as_ref()) {
+        let joining = shared.joining(&state, own, &left_out_so_far);
+        if joining.is_empty() {
+            break;
+        }
+        unchanged.retain(|path, _| !joining.contains(path));
+        let joins = |source: &Source| own.key(source).is_some_and(|path| joining.contains(path));
+        let (joined, rest) = left_out_so_far
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, source, _)| joins(source));
+        left_out_so_far = rest;
+        for (place, source, _) in joined {
+            let (result, as_known) = read_source(source);
+            read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
+            shared.add(
+                (place, source),
+                &state,
+                &result,
+                config.execution.emit_activity,
+            );
+            read.push((place, source, result));
+        }
+    }
+    // Events are in the order of the sources, whichever was read first.
+    read.sort_unstable_by_key(|(place, ..)| *place);
+    let (admitted, processed_sources): (Vec<_>, Vec<_>) = read
+        .into_iter()
+        .map(|(_, source, result)| (source, result))
+        .unzip();
+    for (_, source, errors) in left_out_so_far {
+        whole_inventory &= errors.is_some();
+        unchanged_errors += errors.unwrap_or_default();
+        unchanged_source_count += 1;
+        // One that failed is never left out, so this one is not seen at all,
+        // as a deferred one, or was read well.
+        if errors.is_some() {
+            outcomes.read.push((source.client, false));
+        } else {
+            deferred_clients.insert(source.client);
+            outcomes.undecided.insert(source.client);
+        }
     }
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
@@ -1229,6 +1279,21 @@ fn run_scan_part(
     } else {
         // Whatever this one evaluated them with, the state has that now.
         unchanged::forget(&mut state, read_sources);
+    }
+    match (&shared, so_far) {
+        (Some(shared), _) => shared.note(&mut state, &sources, |source| {
+            let left_out = own_sources.as_ref().and_then(|own| own.key(source));
+            left_out.is_some_and(|path| unchanged.contains_key(path))
+                || large_sources.contains(source)
+        }),
+        // They gave nothing to the summaries of the others.
+        (None, Some(_)) if applies && config.execution.emit_session_risk_summary => {
+            sources
+                .iter()
+                .for_each(|source| state.note_sessions(source, &BTreeSet::new()));
+        }
+        // The next scan has to read what this one summed up without noting it.
+        _ => state.retain_sessions(&[]),
     }
     state.seal_read_sources();
     let prepared_state = if should_save {
@@ -2550,6 +2615,10 @@ fn session_risk_summaries_for_scan(
     }
 }
 
+fn takes_part_in_summary(event: &Event) -> bool {
+    matches!(event.event_type.as_str(), "activity" | "detection") && event.session_id != "scanner"
+}
+
 fn summarize_session_risk_events(
     activities: &[(Source, Event)],
     detections: &[(Source, Event)],
@@ -2559,9 +2628,7 @@ fn summarize_session_risk_events(
         BTreeMap::new();
 
     for (source, event) in activities.iter().chain(detections.iter()) {
-        if !matches!(event.event_type.as_str(), "activity" | "detection")
-            || event.session_id == "scanner"
-        {
+        if !takes_part_in_summary(event) {
             continue;
         }
         let contribution_score =

@@ -598,8 +598,10 @@ Every source is read again after another Telltale version was installed, and whe
 rules, settings, policy, allowlist, `--client` selection, output destinations, project
 roots or MCP servers are others than before, or anything else changed the state in
 between, as another release or `telltale cursor reset` does. So it is each time the
-running program cannot read its own file, as after it was replaced. With `--emit-session-risk-summary`, all sources of a client are read
-when one of them changed or came or went; with `--baseline-deviation-scoring`, all are
+running program cannot read its own file, as after it was replaced. With
+`--emit-session-risk-summary`, a source that changed, came or went has the others read
+that share a session with it, now or in the last scan. One with findings in more than 64
+sessions counts as sharing all of them. With `--baseline-deviation-scoring`, all are
 read when the baselines changed.
 
 `--dry-run`, `--history` and `--backfill` always read everything. So does

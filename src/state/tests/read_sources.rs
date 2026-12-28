@@ -1,6 +1,7 @@
 //! What the state keeps of the sources that were read whole.
 
 use super::*;
+use crate::state::EarlierSessions;
 use sha2::{Digest, Sha256};
 
 fn source(name: &str) -> Source {
@@ -132,4 +133,74 @@ fn entries_go_when_an_outbox_gave_something_up() {
         state.forget_what_was_given_up(given_up);
         assert!(!has(&reloaded(&state), "a", "one"));
     }
+}
+
+/// The sessions of a source are known only from an entry that holds all of them.
+#[test]
+fn sessions_are_known_up_to_a_number_and_from_a_whole_entry() {
+    let sessions = |count: usize| (0..count).map(|at| hash(&at.to_string())).collect();
+    let mut state = scanned(5);
+    for (count, is_known) in [(0, true), (1, true), (64, true), (65, false)] {
+        state.note_sessions(&source("a"), &sessions(count));
+        state.seal_read_sources();
+        let earlier = reloaded(&state).earlier_sessions(&source("a"));
+        let expected = if is_known {
+            EarlierSessions::Known(sessions(count))
+        } else {
+            EarlierSessions::Unknown
+        };
+        assert_eq!(earlier, expected, "{count}");
+    }
+    state.note_sessions(&source("a"), &sessions(2));
+    let earlier = |state: &ScanState| state.earlier_sessions(&source("a"));
+    let entry = |state: &ScanState| {
+        let seen = &state.seen_detection_fingerprints;
+        super::super::key_from(seen, "telltale:read_source_sessions_v2:").unwrap()
+    };
+    let entry = entry(&state);
+    let one = &entry[..entry.len() - 33];
+    for damaged in [
+        one.to_owned(),
+        entry[..entry.len() - 1].to_owned(),
+        format!("{entry}{},", hash("more")),
+        entry.replace(":02:", ":01:"),
+        entry.replace(":02:", ":+2:"),
+        entry.replace(":02:", ":"),
+    ] {
+        let mut state = reloaded(&scanned(5));
+        state.seen_detection_fingerprints.insert(damaged.clone());
+        assert_eq!(earlier(&state), EarlierSessions::Unknown, "{damaged}");
+        // Beside a good one.
+        state.seen_detection_fingerprints.insert(entry.clone());
+        assert_eq!(earlier(&state), EarlierSessions::Unknown, "{damaged}");
+    }
+    // Only one that the last scan did not find gave nothing.
+    let mut state = scanned(5);
+    assert_eq!(earlier(&state), EarlierSessions::Unknown);
+    assert_eq!(state.earlier_sessions(&source("c")), EarlierSessions::New);
+    state.source_observations.clear();
+    assert_eq!(
+        state.earlier_sessions(&source("c")),
+        EarlierSessions::Unknown
+    );
+}
+
+#[test]
+fn sessions_are_kept_for_the_sources_that_are_there() {
+    let mut state = scanned(5);
+    let sessions = |name: &str| BTreeSet::from([hash(name)]);
+    for name in ["a", "b"] {
+        state.note_sessions(&source(name), &sessions(name));
+    }
+    let gone = state.sessions_of_gone(&[source("a")]);
+    let group = "claude.projects".to_owned();
+    assert_eq!(gone, [(group, EarlierSessions::Known(sessions("b")))]);
+    state.retain_sessions(&[source("a")]);
+    let known = |state: &ScanState, name: &str| {
+        state.earlier_sessions(&source(name)) == EarlierSessions::Known(sessions(name))
+    };
+    assert!(known(&state, "a") && !known(&state, "b"));
+    state.retain_sessions(&[]);
+    assert!(!known(&state, "a"));
+    assert!(has(&state, "a", "one"), "what was read is another matter");
 }
