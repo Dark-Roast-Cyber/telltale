@@ -25,7 +25,8 @@
   finding that such a command now matches in one more place is reported once more.
 - Fixed, sources: a record whose text was cut inside a character, which JavaScript then
   writes as an escape that is no character (`\ud83d` alone), is read. It was left out
-  whole, with any call in it. The cut character is read as U+FFFD.
+  whole, with any call in it. The cut character is read as U+FFFD. An ID that holds one
+  is not used to join records, and its record is listed.
 - Fixed, sources: a Claude Code tool result that was saved to a file over 64 KiB is
   evaluated at its start and its end, or, over 1 MiB, at its start. Only the preview in
   the session was, and nothing said so: such a result is now listed with

@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::acquisition::containment::{
-    has_block, is_result, is_session_marker, lacks_session, own_session_marker, restore_calls,
-    restore_type,
+    has_block, is_call_id, is_result, is_session_marker, lacks_session, own_session_marker,
+    restore_calls, restore_type,
 };
 use crate::acquisition::opened::{Read, note};
 use crate::acquisition::transcript::InjectedText;
@@ -162,7 +162,7 @@ impl<'a> ClaudeReader<'a> {
     fn announces_known_call(&self, value: &Value) -> bool {
         value["toolUseId"]
             .as_str()
-            .is_some_and(|id| self.calls.contains(&call_key(value, id)))
+            .is_some_and(|id| is_call_id(id) && self.calls.contains(&call_key(value, id)))
     }
 }
 

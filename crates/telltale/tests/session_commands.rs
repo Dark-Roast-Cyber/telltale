@@ -40,10 +40,17 @@ impl Found {
 }
 
 fn found(client: ClientId, source_id: &str, lines: &[Value]) -> Found {
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let (found, listed) = found_in(client, source_id, &text);
+    assert!(listed.is_empty(), "{listed:?}");
+    found
+}
+
+/// What a session file of this text gives, and the codes of what is listed.
+fn found_in(client: ClientId, source_id: &str, text: &str) -> (Found, Vec<String>) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("synthetic.jsonl");
-    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    std::fs::write(&path, body).unwrap();
+    std::fs::write(&path, text).unwrap();
     let source = Source {
         client,
         source_id: source_id.into(),
@@ -57,7 +64,6 @@ fn found(client: ClientId, source_id: &str, lines: &[Value]) -> Found {
         .unwrap();
     let scan = &scans[0];
     assert!(scan.failure().is_none(), "{:?}", scan.failure());
-    assert!(scan.quarantined().is_empty(), "{:?}", scan.quarantined());
     let sorted = |rules: &[String]| {
         let mut rules = rules.to_vec();
         rules.sort();
@@ -74,10 +80,12 @@ fn found(client: ClientId, source_id: &str, lines: &[Value]) -> Found {
         })
         .collect();
     let actions = scan.action_findings.iter();
-    Found {
+    let found = Found {
         detections,
         actions: actions.map(|action| sorted(action.rule_ids())).collect(),
-    }
+    };
+    let listed = scan.quarantined().iter();
+    (found, listed.map(|unit| unit.code.to_string()).collect())
 }
 
 fn copilot(request: Value) -> Found {
@@ -205,5 +213,83 @@ fn half_a_character_in_codex_arguments_hides_no_command() {
     assert!(whole.is_one(&[WIPES, SHELL], 70), "{whole:?}");
     for rest in [r"ok \ud83d", r"\udc00 ok"] {
         assert_eq!(call(rest), whole, "{rest}");
+    }
+}
+
+/// An ID with half a character cannot be used, as others that are damaged: the record
+/// is listed, and its command read all the same.
+#[test]
+fn half_a_character_in_an_id_hides_no_command() {
+    let call = |id: &str, name: &str| json!({"type": "tool_use", "id": id, "name": name, "input": {"command": WIPE}});
+    type Lines = fn(&dyn Fn(&str, &str) -> Value, &str, &str) -> Vec<Value>;
+    let clients: [(ClientId, &str, Lines); 5] = [
+        (ClientId::Claude, "claude.projects", |call, session, id| {
+            vec![
+                json!({"type": "assistant", "uuid": "a1", "sessionId": session,
+                "timestamp": time(1),
+                "message": {"role": "assistant", "content": [call(id, "Bash")]}}),
+            ]
+        }),
+        (ClientId::Qwen, "qwen.projects", |call, session, id| {
+            vec![
+                json!({"type": "assistant", "sessionId": session, "timestamp": time(1),
+                "content": [call(id, "run_shell_command")]}),
+            ]
+        }),
+        (
+            ClientId::Copilot,
+            "copilot.session_events",
+            |_, session, id| {
+                vec![
+                    json!({"id": "e0", "type": "session.start", "timestamp": time(0),
+                    "data": {"sessionId": session, "version": 1}}),
+                    json!({"id": "e1", "type": "assistant.message", "timestamp": time(1),
+                    "data": {"content": "", "toolRequests": [{"toolCallId": id, "name": "bash",
+                        "type": "function", "arguments": {"command": WIPE}}]}}),
+                ]
+            },
+        ),
+        (ClientId::Codex, "codex.sessions", |_, session, id| {
+            vec![
+                json!({"timestamp": time(0), "type": "session_meta", "payload": {"id": session,
+                    "timestamp": time(0), "cwd": "/synthetic", "originator": "synthetic",
+                    "cli_version": "0.163.0", "source": "cli"}}),
+                json!({"timestamp": time(1), "type": "response_item", "payload": {
+                    "type": "function_call", "name": "exec_command", "call_id": id,
+                    "arguments": json!({"cmd": WIPE}).to_string()}}),
+            ]
+        }),
+        (ClientId::Pi, "pi.sessions", |_, session, id| {
+            vec![
+                json!({"type": "session", "version": 3, "id": session, "timestamp": time(0),
+                    "cwd": "/synthetic"}),
+                json!({"type": "message", "id": "m1", "parentId": null, "timestamp": time(1),
+                    "message": {"role": "assistant", "content": [{"type": "toolCall", "id": id,
+                        "name": "bash", "arguments": {"command": WIPE}}]}}),
+            ]
+        }),
+    ];
+    for (client, source_id, lines) in clients {
+        let read = |session: &str, id: &str| {
+            let lines = lines(&call, session, id);
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            found_in(client, source_id, &text.replace("HALF", r"\ud83d"))
+        };
+        let (whole, listed) = read(SESSION, "call-1");
+        assert!(whole.is_one(&[WIPES, SHELL], 70), "{source_id}: {whole:?}");
+        assert!(listed.is_empty(), "{source_id}: {listed:?}");
+        let code = match client {
+            ClientId::Copilot => "invalid_copilot_tool_request",
+            _ => "unusable_call_id",
+        };
+        let (found, listed) = read(SESSION, "call-HALF");
+        assert_eq!(found, whole, "{source_id}: call");
+        assert!(listed.contains(&code.to_owned()), "{source_id}: {listed:?}");
+        let (found, listed) = read("session-HALF", "call-1");
+        assert_eq!(found, whole, "{source_id}: session");
+        assert!(
+            listed.contains(&"unusable_session_id".to_owned()),
+            "{source_id}: {listed:?}"
+        );
     }
 }

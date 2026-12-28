@@ -540,3 +540,47 @@ fn an_announced_call_is_bookkeeping_only_beside_its_assistant_record() {
         );
     }
 }
+
+/// An ID with half a character is none, so no result and no announcement is joined
+/// by it. The call is read as any other.
+#[test]
+fn a_call_with_half_a_character_in_its_id_is_read_and_joined_to_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("synthetic-half.jsonl"),
+    };
+    let lines = [
+        calling("assistant", "synthetic", "ONE"),
+        calling("assistant", "synthetic", "OTHER"),
+        call_started("synthetic", "ONE"),
+        call_started("synthetic", "NAMED"),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let text = text
+        .replace("OTHER", r"\ue000\ud801")
+        .replace("ONE", r"\ud800\ue001");
+    let text = text.replace("NAMED", "\u{fffd}d800\u{fffd}\u{e001}");
+    std::fs::write(&source.path, text).unwrap();
+    let batch = acquire_source(&source, options()).unwrap();
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code));
+    let expected = [
+        (0, "unusable_call_id"),
+        (1, "unusable_call_id"),
+        (2, "unknown_discriminator"),
+        (3, "unknown_discriminator"),
+    ];
+    assert_eq!(units.collect::<Vec<_>>(), expected);
+    let calls = batch.observations.iter().filter_map(|of| match of.body() {
+        ObservationBody::Tool(tool) => {
+            Some((tool.arguments().is_some(), of.correlation().call_id()))
+        }
+        _ => None,
+    });
+    assert_eq!(calls.collect::<Vec<_>>(), [(true, None), (true, None)]);
+}
