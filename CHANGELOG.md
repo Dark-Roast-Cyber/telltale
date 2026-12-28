@@ -23,6 +23,9 @@
   0.8.6 that is the one change of 0.9.0; coming from 0.9.0-rc.1 it is another one. A search for the old wording has to be updated.
 - Fixed, OpenCode: a damaged position in one message no longer hides late tool results of
   its session. A result stored while a step still ran could stay unread until the step ended.
+- Fixed, OpenCode: a command that a scan found while it ran is no longer reported again
+  when it has ended. A finding in its result still is. A chain that the command completes
+  can be reported at both times.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

@@ -20,7 +20,8 @@ use telltale_rules::{
 };
 use telltale_schema::event::{Evidence, PrivacySanitizer, SanitizationContext, evidence_hash};
 use telltale_schema::observation::{
-    CanonicalObservationV2, JsonValue, ObservationBody, ObservationFamily, ObservationStage,
+    CanonicalObservationV2, IdentityBasis, IdentityCoordinateValue, JsonValue, ObservationBody,
+    ObservationFamily, ObservationStage,
 };
 use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -234,6 +235,78 @@ pub(crate) struct MatchId {
     pub(crate) occurrence: usize,
     /// `None` without a time.
     pub(crate) hash: Option<[u8; 16]>,
+    /// The place of the call's request, where this is a later record of the same call
+    /// and the rule matched the same text of the request there; see
+    /// [`RequestMatches`].
+    pub(crate) request: Option<usize>,
+}
+
+/// The requests a rule matched, to tell a later record of the same call that says
+/// no more. A store that writes a call in one place shows the request alone while
+/// the call runs, and with its result once it has ended. What the rule matched in
+/// the request is then no news.
+///
+/// It is the same call only by its message, its place there, its ID and its tool,
+/// and the same match only if the rule matched the same fields with the same
+/// text, each of them a field of the request. A session file that grows needs none
+/// of this: all that a record says comes at once.
+#[derive(Default)]
+struct RequestMatches(BTreeMap<ShortHash, (ShortHash, usize)>);
+
+impl RequestMatches {
+    /// The place of the request that a match with a time repeats. `text` identifies
+    /// its fields and their text.
+    fn repeated(
+        &mut self,
+        observation: &CanonicalObservationV2,
+        matched: Unheld,
+        text: ShortHash,
+    ) -> Option<usize> {
+        let of_request = |selector| {
+            !matches!(
+                selector,
+                super::SelectorId::CompatToolResult
+                    | super::SelectorId::CompatAssistantContext
+                    | super::SelectorId::CompatUserContext
+            )
+        };
+        if !matched.selectors().all(of_request) {
+            return None;
+        }
+        let call = native_call(observation)?;
+        if observation.stage() != ObservationStage::ToolRequested {
+            let (request, occurrence) = self.0.get(&call)?;
+            return (*request == text).then_some(*occurrence);
+        }
+        if self.0.len() < MAX_MATCH_IDS {
+            self.0.insert(call, (text, matched.occurrence));
+        }
+        None
+    }
+}
+
+/// Identifies a call by its native record, its place in it, its ID and its tool.
+fn native_call(observation: &CanonicalObservationV2) -> Option<ShortHash> {
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return None;
+    };
+    let IdentityBasis::StableSourceCoordinate {
+        domain,
+        coordinate_value: IdentityCoordinateValue::NativeId(record),
+        child_ordinal,
+        ..
+    } = observation.identity_basis()
+    else {
+        return None;
+    };
+    observation.session_id()?;
+    let call = observation.correlation().call_id()?;
+    let mut id = match_id(domain);
+    for part in [record.as_str(), call.value(), tool.name()?] {
+        add_part(&mut id, part.as_bytes());
+    }
+    id.update(child_ordinal.to_le_bytes());
+    Some(short(id))
 }
 
 /// Every link of the modifiers a session triggers. A link can join matches that
@@ -827,7 +900,7 @@ impl RuleV1SessionEvaluation {
                         evidence_digest(&mut id, field, &hash, &observation_id);
                     }
                 }
-                add_match_id(&mut detector.match_ids, unheld.occurrence, id, time);
+                add_match_id(&mut detector.match_ids, *unheld, id, time, None);
             }
             detector.digest = hex::encode(digest.finalize());
         }
@@ -1215,9 +1288,10 @@ fn match_id(rule_id: &str) -> Sha256 {
 /// Adds a match, of which `id` has the fields, to the last ones.
 fn add_match_id(
     ids: &mut VecDeque<MatchId>,
-    occurrence: usize,
+    matched: Unheld,
     mut id: Sha256,
     time: Option<OffsetDateTime>,
+    request: Option<usize>,
 ) {
     let hash = time.map(|time| {
         id.update(time.unix_timestamp_nanos().to_le_bytes());
@@ -1226,7 +1300,11 @@ fn add_match_id(
     if ids.len() == MAX_MATCH_IDS {
         ids.pop_front();
     }
-    ids.push_back(MatchId { occurrence, hash });
+    ids.push_back(MatchId {
+        occurrence: matched.occurrence,
+        hash,
+        request,
+    });
 }
 
 /// Whether a session has to show the modifier's steps linked.
@@ -1423,6 +1501,7 @@ struct DetectorReading<'a> {
     unshown: Vec<Unheld>,
     /// [`evidence_digest`] over the matches so far.
     digest: Sha256,
+    requests: RequestMatches,
 }
 
 /// The sanitized text and hash of each field some rule matched in one
@@ -1476,6 +1555,7 @@ impl<'a> DetectorReading<'a> {
             matched: Vec::new(),
             unshown: Vec::new(),
             digest: Sha256::new(),
+            requests: RequestMatches::default(),
         })
     }
 
@@ -1548,7 +1628,11 @@ impl<'a> DetectorReading<'a> {
         };
         let mut digest = self.digest.clone();
         let mut id = match_id(&self.aggregate.detector_id);
+        let (mut text, mut fields) = (Sha256::new(), 0);
         let mut identify = |field: &str, hash: &str| {
+            add_part(&mut text, field.as_bytes());
+            add_part(&mut text, hash.as_bytes());
+            fields += 1;
             evidence_digest(&mut digest, field, hash, observation.observation_id());
             evidence_digest(&mut id, field, hash, observation.observation_id());
         };
@@ -1567,7 +1651,11 @@ impl<'a> DetectorReading<'a> {
         self.digest = digest;
         let time = observation.occurred_at();
         let time = time.and_then(|time| OffsetDateTime::parse(time.as_str(), &Rfc3339).ok());
-        add_match_id(&mut self.aggregate.match_ids, occurrence, id, time);
+        // A field without text can hold anything.
+        let request = (time.is_some() && fields == unheld.selectors().count())
+            .then(|| self.requests.repeated(observation, unheld, short(text)))
+            .flatten();
+        add_match_id(&mut self.aggregate.match_ids, unheld, id, time, request);
         self.aggregate.group.matches += 1;
         self.aggregate.group.width = self.aggregate.group.width.max(paths.len());
         self.aggregate.evidence_count += shown.as_ref().map_or(paths.len(), Vec::len);
@@ -1688,6 +1776,7 @@ impl RuleTallies {
                 matched: occurrences,
                 unshown,
                 digest: Sha256::new(),
+                requests: RequestMatches::default(),
             });
         }
         finish_session(plan, readings, unevaluated, session, reported, budget)

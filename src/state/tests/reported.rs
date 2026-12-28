@@ -533,3 +533,34 @@ fn another_match_with_known_content_is_news_once() {
     assert!(news(&mut old, &run("2", "low", true)));
     assert!(!news(&mut old, &run("2", "low", true)));
 }
+
+/// A finished call says its request twice. The request's match now stands for both,
+/// where 0.9.0-rc.1 and earlier gave the later record a match of its own.
+#[test]
+fn a_state_with_a_match_for_each_record_of_a_call_repeats_nothing() {
+    let running = [("1", "one")];
+    let finished = |of_later: &'static str| {
+        let mut finished = detection("s", &[("1", "one"), ("1-ended", "one")]);
+        let shown = vec![short("1\0one"), short(of_later)];
+        finished.matches.shown_by.insert(RULE.into(), shown.clone());
+        finished.matches.shown = shown;
+        finished
+    };
+    let (earlier, now) = (finished("1-ended\0one"), finished("1\0one"));
+    // Reported by an earlier release, while it ran or after it ended.
+    for reported in [&detection("s", &running), &earlier] {
+        let mut state = ScanState::default();
+        assert!(reported.is_news(&mut state));
+        state = reloaded(&state);
+        assert!(!now.is_news(&mut state));
+        // The earlier release again, which knows what it reported itself.
+        let known = std::ptr::eq(reported, &raw const earlier);
+        assert_eq!(earlier.is_news(&mut state), !known);
+        assert!(!now.is_news(&mut state));
+    }
+    // An earlier release takes up a state of this one: it repeats the call once.
+    let mut state = ScanState::default();
+    assert!(now.is_news(&mut state));
+    assert!(earlier.is_news(&mut state));
+    assert!(!earlier.is_news(&mut state));
+}
