@@ -11,10 +11,9 @@ fn cut(source: &Source, escape: &str) {
         let text = std::fs::read_to_string(&source.path).unwrap();
         assert!(text.contains(HALF));
         std::fs::write(&source.path, text.replace(HALF, escape)).unwrap();
-        return;
     }
     #[cfg(feature = "opencode-sqlite")]
-    {
+    if source.kind != SourceKind::Jsonl {
         let (table, column) = match source.client {
             ClientId::OpenCode => ("session_message", "data"),
             _ => ("transcript_events", "event_json"),
