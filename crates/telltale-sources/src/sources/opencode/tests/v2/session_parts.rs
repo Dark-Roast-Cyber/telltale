@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::acquisition::{ResumePosition, SourceRead, acquire_resumable, resume_descriptor};
+use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
 use crate::sources::opencode::session_part::{self, Late, UNPLACED};
 
 const PART_TABLE: &str = "
@@ -696,5 +697,59 @@ fn part_queries_use_the_primary_key() {
                 "{sql}\n{plan}"
             );
         }
+    }
+}
+
+/// SQLite sorts text above every number, so a damaged position would pass for the
+/// newest one and hide the step that still runs.
+#[test]
+fn a_damaged_position_does_not_hide_the_parts_of_the_running_step() {
+    let store = store();
+    store.call_message("msg_old", 1, T0, T0);
+    store.call_message("msg_running", 2, T0 + MINUTE, T0 + MINUTE);
+    store.message_in(
+        "ses_synthetic",
+        "msg_newest",
+        3,
+        T0 + 60 * MINUTE,
+        user("newest", T0),
+    );
+    store.part("msg_running", 1, T0 + 61 * MINUTE, call("call_late"));
+    // The part is not among the ones stored last.
+    let bounds = Bounds {
+        recent_parts: 0,
+        ..PRODUCTION
+    };
+    let damage = |id: &str, seq: &dyn rusqlite::ToSql| {
+        let sql = "update session_message set seq = ?2 where id = ?1";
+        let changed = store.connection.execute(sql, rusqlite::params![id, seq]);
+        assert_eq!(changed, Ok(1));
+    };
+    let assert_found = |case: &str| {
+        let read = store.resume(&[at("session_part", T0 + 60 * MINUTE)]);
+        let batch = with_bounds(bounds, || store.read(read)).unwrap();
+        assert_eq!(
+            batch.progress.high_water(),
+            Some(T0 + 61 * MINUTE),
+            "{case}"
+        );
+        let late = identities(&batch).into_keys();
+        let late = late.filter(|(message, child, _)| (&**message, *child) == ("msg_running", 1));
+        assert!(late.count() > 0, "{case}");
+    };
+    assert_found("undamaged");
+    for (case, seq) in [
+        ("text", &"zz" as &dyn rusqlite::ToSql),
+        ("bytes", &b"zz".as_slice()),
+        ("fraction", &7.5),
+    ] {
+        damage("msg_old", seq);
+        assert_found(case);
+    }
+    // No step of the session has a position left.
+    for (old, running) in [(-1, -2), (-4, -3)] {
+        damage("msg_old", &old);
+        damage("msg_running", &running);
+        assert_found("negative");
     }
 }
