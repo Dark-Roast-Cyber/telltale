@@ -632,7 +632,7 @@ fn run_scan_part(
         so_far.map_or_else(Default::default, |so_far| so_far.report.outcomes.clone());
     // Sources in selection order, less any deferred just before acquisition.
     let mut read = Vec::with_capacity(sources.len());
-    let mut left_out_so_far = Vec::new();
+    let mut left_out_so_far = BTreeMap::new();
     let mut read_whole = Vec::new();
     let mut unchanged_source_count = 0;
     // Whether this scan can speak for every source.
@@ -734,43 +734,45 @@ fn run_scan_part(
             continue;
         }
         if let Some(errors) = left_out {
-            left_out_so_far.push((place, source, *errors));
+            left_out_so_far.insert(place, (source, *errors));
             continue;
         }
         let (result, as_known) = read_source(source);
         read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
         if let Some(shared) = &mut shared {
-            shared.add(
-                (place, source),
-                &state,
-                &result,
-                config.execution.emit_activity,
-            );
+            shared.add((place, source), &result, config.execution.emit_activity);
         }
         read.push((place, source, result));
     }
     // What was read tells which others are of the same sessions.
-    while let Some((shared, own)) = shared.as_mut().zip(own_sources.as_ref()) {
-        let joining = shared.joining(&state, own, &left_out_so_far);
-        if joining.is_empty() {
-            break;
+    if let Some((shared, own)) = shared.as_mut().zip(own_sources.as_ref()) {
+        // A file can be more than one source, which are left out together or not at all.
+        let mut places = BTreeMap::<&Path, Vec<usize>>::new();
+        for (place, (source, _)) in &left_out_so_far {
+            shared.leave_out((*place, source), &state, own);
+            let path = own
+                .key(source)
+                .expect("a source that was left out is known");
+            places.entry(path).or_default().push(*place);
         }
-        unchanged.retain(|path, _| !joining.contains(path));
-        let joins = |source: &Source| own.key(source).is_some_and(|path| joining.contains(path));
-        let (joined, rest) = left_out_so_far
-            .into_iter()
-            .partition::<Vec<_>, _>(|(_, source, _)| joins(source));
-        left_out_so_far = rest;
-        for (place, source, _) in joined {
-            let (result, as_known) = read_source(source);
-            read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
-            shared.add(
-                (place, source),
-                &state,
-                &result,
-                config.execution.emit_activity,
-            );
-            read.push((place, source, result));
+        while let Some(joining) = shared.next() {
+            let Some((source, _)) = left_out_so_far.get(&joining) else {
+                continue;
+            };
+            let path = own
+                .key(source)
+                .expect("a source that was left out is known");
+            unchanged.remove(path);
+            for place in places.remove(path).unwrap_or_default() {
+                let Some((source, _)) = left_out_so_far.remove(&place) else {
+                    continue;
+                };
+                let (result, as_known) = read_source(source);
+                read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
+                shared.touch_earlier(source, &state);
+                shared.add((place, source), &result, config.execution.emit_activity);
+                read.push((place, source, result));
+            }
         }
     }
     // Events are in the order of the sources, whichever was read first.
@@ -779,7 +781,7 @@ fn run_scan_part(
         .into_iter()
         .map(|(_, source, result)| (source, result))
         .unzip();
-    for (_, source, errors) in left_out_so_far {
+    for (source, errors) in left_out_so_far.into_values() {
         whole_inventory &= errors.is_some();
         unchanged_errors += errors.unwrap_or_default();
         unchanged_source_count += 1;

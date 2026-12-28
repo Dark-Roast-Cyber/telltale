@@ -137,3 +137,37 @@ fn a_small_source_that_grows_before_it_is_read_is_known_as_a_large_one() {
     session(directory, "b.jsonl", false, &download);
     assert_eq!(run(), (2, 0));
 }
+
+/// The state is asked for the sessions of each source a few times, however many are
+/// drawn in one after the other.
+#[test]
+fn a_chain_of_sources_is_followed_without_asking_for_all_each_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let of = |session: usize| attack(&format!("chain-{session}"));
+    let length = 60;
+    for at in 0..length {
+        // The file names are not in the order of the chain.
+        let name = format!("{:02}.jsonl", at * 7 % length);
+        session(directory, &name, false, &(of(at) + &of(at + 1)));
+    }
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let state = directory.join("state.json");
+    let run = || {
+        settle();
+        with_config(directory, &sinks, &rules, None, |config| {
+            counts(&scan(summing_up(config, &state, false)))
+        })
+    };
+    assert_eq!(run(), (length, 0));
+    session(
+        directory,
+        "00.jsonl",
+        false,
+        &(of(0) + &of(1) + &of(1).replace("u-chain", "v-chain")),
+    );
+    crate::state::SESSION_LOOKUPS.set(0);
+    assert_eq!(run(), (length, 0));
+    let lookups = crate::state::SESSION_LOOKUPS.get();
+    assert!(lookups <= 4 * length, "{lookups}");
+}

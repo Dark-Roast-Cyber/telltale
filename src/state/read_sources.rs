@@ -87,6 +87,12 @@ fn written(sessions: &BTreeSet<String>) -> String {
     format!("{:02}:{}", sessions.len(), hashes.collect::<String>())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the sessions of a source were looked for.
+    pub(crate) static SESSION_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// To which sessions a source gave something in the last scan.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EarlierSessions {
@@ -105,6 +111,8 @@ impl ScanState {
     }
 
     fn known_sessions(&self, source_key: &str) -> EarlierSessions {
+        #[cfg(test)]
+        SESSION_LOOKUPS.set(SESSION_LOOKUPS.get() + 1);
         let entry = self.only_entry(&sessions_prefix(source_key));
         let sessions = entry.and_then(parse_sessions);
         sessions.map_or(EarlierSessions::Unknown, EarlierSessions::Known)

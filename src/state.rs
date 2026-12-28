@@ -33,6 +33,8 @@ use telltale_sources::acquisition::{
 };
 
 mod read_sources;
+#[cfg(test)]
+pub(crate) use read_sources::SESSION_LOOKUPS;
 pub(crate) use read_sources::{EarlierSessions, is_told_apart};
 mod reported;
 

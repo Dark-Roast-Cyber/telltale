@@ -35,30 +35,30 @@ fn joined<'a>(
     left_out: &[&'a str],
     read: &dyn Fn(&str) -> &'static [usize],
 ) -> Vec<&'a str> {
-    let mut touched = Touched::default();
-    let add = |touched: &mut Touched, name: &str| {
-        touched.add(state.earlier_sessions(&source(name)));
+    let mut closure = Closure::default();
+    let id = "claude.projects";
+    let read_one = |closure: &mut Closure, name: &str| {
         let sessions = read(name).iter().map(|session| hash(*session));
-        touched.sessions.extend(sessions);
+        closure.touch(id, EarlierSessions::Known(sessions.collect()));
+        closure.touch(id, state.earlier_sessions(&source(name)));
     };
     let sources = there.iter().map(|name| source(name)).collect::<Vec<_>>();
-    for (_, earlier) in state.sessions_of_gone(&sources) {
-        touched.add(earlier);
+    for (source_id, earlier) in state.sessions_of_gone(&sources) {
+        closure.touch(&source_id, earlier);
     }
     for name in there.iter().filter(|name| !left_out.contains(name)) {
-        add(&mut touched, name);
+        read_one(&mut closure, name);
     }
-    let mut joined = Vec::new();
-    loop {
-        let joins = |name: &&&str| {
-            !joined.contains(*name) && touched.has_one_of(&state.earlier_sessions(&source(name)))
-        };
-        let Some(name) = left_out.iter().find(joins) else {
-            return joined;
-        };
-        joined.push(*name);
-        add(&mut touched, name);
+    for (place, name) in left_out.iter().enumerate() {
+        closure.leave_out(place, id, state.earlier_sessions(&source(name)));
     }
+    let mut joined = BTreeSet::new();
+    while let Some(place) = closure.next() {
+        if joined.insert(place) {
+            read_one(&mut closure, left_out[place]);
+        }
+    }
+    joined.into_iter().map(|place| left_out[place]).collect()
 }
 
 #[test]
@@ -110,10 +110,44 @@ fn a_source_whose_sessions_are_not_known_is_one_of_every_session() {
     // Left out, changed and gone.
     assert_eq!(
         joined(&state, &all, &["b", "none", "unknown"], &|_| &[]),
-        ["unknown", "b"]
+        ["b", "unknown"]
     );
     assert_eq!(joined(&state, &all, &all[..3], &|_| &[]), ["a", "b"]);
     assert_eq!(joined(&state, &all[..3], &all[..3], &|_| &[]), ["a", "b"]);
     // Where nothing was given, nothing is summed up otherwise.
     assert!(joined(&state, &all, &["a", "b", "unknown"], &|_| &[]).is_empty());
+}
+
+/// However long a chain is and however many are unknown, each source is found once for
+/// each of its sessions, and once more if any session can be touched.
+#[test]
+fn a_source_is_found_a_few_times_at_most() {
+    let id = "claude.projects";
+    let of = |sessions: &[usize]| {
+        EarlierSessions::Known(sessions.iter().map(|session| hash(*session)).collect())
+    };
+    for unknown in [0, 1, 500] {
+        let mut closure = Closure::default();
+        for at in 0..1_000 {
+            closure.leave_out(at, id, of(&[at, at + 1]));
+        }
+        for at in 0..unknown {
+            closure.leave_out(1_000 + at, id, EarlierSessions::Unknown);
+        }
+        closure.touch(id, of(&[0]));
+        let (mut found, mut visits) = (BTreeSet::new(), 0);
+        while let Some(place) = closure.next() {
+            visits += 1;
+            if found.insert(place) {
+                let earlier = if place < 1_000 {
+                    of(&[place, place + 1])
+                } else {
+                    EarlierSessions::Unknown
+                };
+                closure.touch(id, earlier);
+            }
+        }
+        assert_eq!(found.len(), 1_000 + unknown);
+        assert!(visits <= 3 * 1_000 + 2 * unknown, "{visits}");
+    }
 }

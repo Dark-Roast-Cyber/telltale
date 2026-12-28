@@ -5,8 +5,8 @@
 //! What a source gives is known once it was read, and what it gave from the hashes of
 //! sessions that the state has (`state::read_sources`). A changed source can go on with
 //! another session, and one that is read for it holds more, so this goes on until no
-//! source is added ([`Shared::joining`]). Hashes only choose what is read. Where they are
-//! not known, the source counts as one of every session of its source ID.
+//! source is added ([`Closure`]). Hashes only choose what is read. Where they are not
+//! known, the source counts as one of every session of its source ID.
 //!
 //! A large source is read in a part of the scan that has its own summaries, so it gives
 //! nothing to those of the others.
@@ -17,31 +17,81 @@ use super::{Sources, hash_parts, short};
 use crate::state::EarlierSessions;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// The sessions of a source ID that may be summed up otherwise than by the last scan.
+/// Finds the sources of each session that may be summed up otherwise than by the last
+/// scan. A session is looked at once, and so is each source for each of its sessions.
 #[derive(Default)]
-struct Touched {
-    sessions: BTreeSet<String>,
-    /// Whether it can be any session.
-    any: bool,
+struct Closure {
+    /// The sessions by source ID, and the source IDs of which it can be any session.
+    touched: BTreeSet<(String, String)>,
+    any: BTreeSet<String>,
+    /// What was added to them and not looked at; `None` stands for any session.
+    added: Vec<(String, Option<String>)>,
+    /// The sources that were left out, by the place they have in the scan: those of a
+    /// session, those of which nothing is known, and all that gave anything.
+    of_session: BTreeMap<(String, String), Vec<usize>>,
+    unknown: BTreeMap<String, Vec<usize>>,
+    giving: BTreeMap<String, Vec<usize>>,
+    /// Those that were found and not given out, each perhaps more than once.
+    found: Vec<usize>,
 }
 
-impl Touched {
-    fn add(&mut self, earlier: EarlierSessions) {
+impl Closure {
+    fn touch(&mut self, source_id: &str, earlier: EarlierSessions) {
         match earlier {
             EarlierSessions::New => {}
-            EarlierSessions::Known(sessions) => self.sessions.extend(sessions),
-            EarlierSessions::Unknown => self.any = true,
+            EarlierSessions::Known(sessions) => {
+                for session in sessions {
+                    let session = (source_id.to_owned(), session);
+                    if self.touched.insert(session.clone()) {
+                        self.added.push((session.0, Some(session.1)));
+                    }
+                }
+            }
+            EarlierSessions::Unknown => {
+                if self.any.insert(source_id.to_owned()) {
+                    self.added.push((source_id.to_owned(), None));
+                }
+            }
         }
     }
 
-    fn has_one_of(&self, earlier: &EarlierSessions) -> bool {
+    /// Has the source at `place` found once one of its sessions is touched. Call this
+    /// before [`Self::next`].
+    fn leave_out(&mut self, place: usize, source_id: &str, earlier: EarlierSessions) {
+        let source_id = || source_id.to_owned();
         match earlier {
-            EarlierSessions::Known(sessions) if sessions.is_empty() => false,
-            EarlierSessions::Known(sessions) => self.any || !self.sessions.is_disjoint(sessions),
-            _ => self.any || !self.sessions.is_empty(),
+            EarlierSessions::Known(sessions) => {
+                if !sessions.is_empty() {
+                    self.giving.entry(source_id()).or_default().push(place);
+                }
+                for session in sessions {
+                    let places = self.of_session.entry((source_id(), session));
+                    places.or_default().push(place);
+                }
+            }
+            _ => {
+                self.giving.entry(source_id()).or_default().push(place);
+                self.unknown.entry(source_id()).or_default().push(place);
+            }
         }
+    }
+
+    /// The place of a source to read; it may have been given before.
+    fn next(&mut self) -> Option<usize> {
+        while self.found.is_empty() {
+            let (source_id, session) = self.added.pop()?;
+            let found = &mut self.found;
+            if let Some(session) = session {
+                found.extend(self.unknown.remove(&source_id).unwrap_or_default());
+                let places = self.of_session.remove(&(source_id, session));
+                found.extend(places.unwrap_or_default());
+            } else {
+                found.extend(self.giving.remove(&source_id).unwrap_or_default());
+            }
+        }
+        self.found.pop()
     }
 }
 
@@ -54,7 +104,7 @@ struct Given {
 
 pub(in crate::cli::scan) struct Shared {
     salt: String,
-    touched: BTreeMap<String, Touched>,
+    closure: Closure,
     /// By the place of the source in the scan.
     given: BTreeMap<usize, Given>,
 }
@@ -68,22 +118,20 @@ impl Shared {
         own: &Sources,
         left_out: &BTreeMap<PathBuf, Option<u64>>,
     ) -> Self {
-        let mut touched = BTreeMap::<String, Touched>::new();
+        let mut closure = Closure::default();
         let is_left_out = |source: &Source| {
             let path = own.key(source);
             path.is_some_and(|path| left_out.contains_key(path))
         };
         for source in sources.iter().filter(|source| !is_left_out(source)) {
-            let earlier = state.earlier_sessions(source);
-            let sessions = touched.entry(source.source_id.clone());
-            sessions.or_default().add(earlier);
+            closure.touch(&source.source_id, state.earlier_sessions(source));
         }
         for (source_id, earlier) in state.sessions_of_gone(sources) {
-            touched.entry(source_id).or_default().add(earlier);
+            closure.touch(&source_id, earlier);
         }
         Self {
             salt,
-            touched,
+            closure,
             given: BTreeMap::new(),
         }
     }
@@ -92,7 +140,6 @@ impl Shared {
     pub(in crate::cli::scan) fn add(
         &mut self,
         (place, source): (usize, &Source),
-        state: &ScanState,
         result: &CanonicalProcessingResult,
         emit_activity: bool,
     ) {
@@ -114,31 +161,37 @@ impl Shared {
             short(hasher)
         });
         let sessions = sessions.collect::<BTreeSet<_>>();
-        let touched = self.touched.entry(source.source_id.clone());
-        let touched = touched.or_default();
-        // One that is added to the others can be of further sessions.
-        touched.add(state.earlier_sessions(source));
-        touched.sessions.extend(sessions.iter().cloned());
+        let known = EarlierSessions::Known(sessions.clone());
+        self.closure.touch(&source.source_id, known);
         let whole = result.failure.is_none();
         self.given.insert(place, Given { sessions, whole });
     }
 
-    /// The paths of those of `left_out` that are of a session that has to be summed up
-    /// again.
-    pub(in crate::cli::scan) fn joining(
-        &self,
+    /// Has [`Self::next`] give the source at `place` once it has to be read. A large one
+    /// gave nothing.
+    pub(in crate::cli::scan) fn leave_out(
+        &mut self,
+        (place, source): (usize, &Source),
         state: &ScanState,
         own: &Sources,
-        left_out: &[(usize, &Source, Option<u64>)],
-    ) -> BTreeSet<PathBuf> {
-        let joins = |source: &Source| {
-            let touched = self.touched.get(&source.source_id);
-            touched.is_some_and(|touched| touched.has_one_of(&state.earlier_sessions(source)))
-                && !own.is_large(source)
-        };
-        let joining = left_out.iter().filter(|(_, source, _)| joins(source));
-        let paths = joining.filter_map(|(_, source, _)| own.key(source));
-        paths.map(Path::to_path_buf).collect()
+    ) {
+        if !own.is_large(source) {
+            let earlier = state.earlier_sessions(source);
+            self.closure.leave_out(place, &source.source_id, earlier);
+        }
+    }
+
+    /// One that is read after all can have given something to further sessions.
+    pub(in crate::cli::scan) fn touch_earlier(&mut self, source: &Source, state: &ScanState) {
+        let earlier = state.earlier_sessions(source);
+        self.closure.touch(&source.source_id, earlier);
+    }
+
+    /// The place of a source that was left out so far and is of a session that has to be
+    /// summed up again; it may have been given before. [`Self::add`] what it gives before
+    /// the next.
+    pub(in crate::cli::scan) fn next(&mut self) -> Option<usize> {
+        self.closure.next()
     }
 
     /// Notes what the sources gave to the summaries of this scan. `keeps` tells which
