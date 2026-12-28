@@ -1,7 +1,7 @@
 //! A last line without a line end, in the active log and in a rotated one, and what
 //! an older release noted of it.
 
-use super::super::GENERATIONS_READ;
+use super::super::{GENERATIONS_READ, LOGS_SETTLED};
 use super::*;
 use crate::sink::jsonl::faults::{self, Fault};
 
@@ -134,9 +134,12 @@ fn many_unfinished_logs_are_read_twice_at_most() {
     }
     fs::write(&log_path, line(&marked_event("TT_ACTIVE"))).expect("active log");
     let before = GENERATIONS_READ.get();
+    let settled = LOGS_SETTLED.get();
     let result = outbox.reconcile_jsonl(&log_path, &["sink-a"]);
     assert_eq!(result.expect("ingest").ingested_events, events.len() + 1);
     assert_eq!(GENERATIONS_READ.get() - before, 2 * events.len() + 1);
+    // What is before the cursor is looked at once, not for each repair.
+    assert_eq!(LOGS_SETTLED.get() - settled, 1);
     // What was read before is not read again.
     outbox
         .reconcile_jsonl(&log_path, &["sink-a"])

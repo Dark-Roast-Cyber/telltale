@@ -579,9 +579,11 @@ impl Outbox {
             ingested_events: 0,
             ingested_bytes: 0,
         };
+        let mut is_settled = false;
         loop {
-            let (ingested, unfinished) =
-                self.ingest_complete_records(log_path, &sink_ids, &path_hash, &log_lock)?;
+            let (ingested, unfinished) = self
+                .ingest_complete_records(log_path, &sink_ids, &path_hash, &log_lock, is_settled)?;
+            is_settled = true;
             result.ingested_events += ingested.ingested_events;
             result.ingested_bytes += ingested.ingested_bytes;
             let Some((path, confirmed)) = unfinished else {
@@ -598,13 +600,15 @@ impl Outbox {
     }
 
     /// Ingest up to the first line without a line end. Returns the file it is in and
-    /// where it starts, if there is one.
+    /// where it starts, if there is one. The records of the files `is_settled` once and
+    /// holds while the log is locked.
     fn ingest_complete_records(
         &mut self,
         log_path: &Path,
         sink_ids: &[String],
         path_hash: &str,
         log_lock: &SidecarLock,
+        is_settled: bool,
     ) -> Result<(ReconcileResult, Option<UnfinishedLine>), Box<dyn std::error::Error>> {
         let transaction = self
             .connection
@@ -625,14 +629,20 @@ impl Outbox {
         {
             return Err(storage_message(CURSOR_FILE_GONE));
         }
-        let settled = settle_generations(
-            &transaction,
-            log_path,
-            path_hash,
-            &generations,
-            current_cursor.as_ref(),
-        )?;
-        ensure_generation_metadata(&transaction, path_hash, &generations)?;
+        let settled = if is_settled {
+            validate_generation_metadata_readonly(&transaction, path_hash, &generations, false)?;
+            Settled::default()
+        } else {
+            let settled = settle_generations(
+                &transaction,
+                log_path,
+                path_hash,
+                &generations,
+                current_cursor.as_ref(),
+            )?;
+            ensure_generation_metadata(&transaction, path_hash, &generations)?;
+            settled
+        };
 
         if generations.is_empty() {
             if current_cursor.is_some() {
@@ -1848,6 +1858,8 @@ fn settle_generations(
     generations: &[JsonlGeneration],
     cursor: Option<&IngestCursor>,
 ) -> Result<Settled, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    LOGS_SETTLED.set(LOGS_SETTLED.get() + 1);
     // Everything after the cursor will be read from its start, and nothing before it.
     let Some((cursor, position)) = cursor.and_then(|cursor| {
         let is_cursor = |file: &JsonlGeneration| file.identity == cursor.generation_id;
@@ -2093,7 +2105,11 @@ fn has_origins(
 }
 
 #[cfg(test)]
-thread_local!(static GENERATIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+thread_local! {
+    /// How many log files were read in full.
+    static GENERATIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LOGS_SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Ingest form: validate, then record every unrecorded generation as present
 /// in the caller's transaction.
