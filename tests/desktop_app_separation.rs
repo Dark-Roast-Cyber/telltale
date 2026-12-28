@@ -41,6 +41,77 @@ fn telltale_builds_without_the_desktop_app() {
     }
 }
 
+/// Adds every target that `make <name>` runs to `reached`, and returns the
+/// first command among them that does more to the desktop app than audit it.
+fn app_command(makefile: &str, name: &str, reached: &mut Vec<String>) -> Option<String> {
+    if reached.iter().any(|other| other == name) {
+        return None;
+    }
+    reached.push(name.to_owned());
+    let mut lines = makefile.lines();
+    let mut next = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some((names, needs)) = line.split_once(':') else {
+            continue;
+        };
+        if line.starts_with('\t') || !names.split_whitespace().any(|other| other == name) {
+            continue;
+        }
+        next.extend(needs.split_whitespace());
+        for command in lines.clone().map_while(|line| line.strip_prefix('\t')) {
+            let audits = ["cargo audit ", "cargo deny "];
+            let is_app = [
+                "telltale-gui",
+                "GUI_MANIFEST",
+                "package-gui",
+                "gui-contract",
+            ];
+            if is_app.iter().any(|app| command.contains(app))
+                && !audits.iter().any(|audit| command.starts_with(audit))
+            {
+                return Some(format!("{name}: {command}"));
+            }
+            if command.contains("$(MAKE)") {
+                next.extend(command.split_whitespace());
+            }
+        }
+    }
+    next.into_iter()
+        .find_map(|name| app_command(makefile, name, reached))
+}
+
+#[test]
+fn building_installing_and_releasing_leave_the_desktop_app_out() {
+    let makefile = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("Makefile"));
+    let makefile = makefile.replace("\\\n", " ");
+    let targets = || {
+        let names = makefile.lines().filter_map(|line| line.split_once(':'));
+        names
+            .map(|(name, _)| name)
+            .filter(|name| !name.contains(char::is_whitespace) && !name.starts_with(['.', '#']))
+    };
+    // Without a name, make runs the first one.
+    let ships = ["all", "build", "install", "package-", "release"];
+    let shipping = targets().filter(|name| ships.iter().any(|start| name.starts_with(start)));
+    let shipping: Vec<_> = targets().take(1).chain(shipping).collect();
+    assert!(shipping.contains(&"install") && shipping.contains(&"release-preflight"));
+    for name in shipping {
+        assert_eq!(app_command(&makefile, name, &mut Vec::new()), None);
+    }
+    // It is found behind a prerequisite and behind another make; an audit is
+    // not one.
+    let found = |change: &str| {
+        let changed = makefile.replace("\ninstall: build\n", change);
+        assert_ne!(changed, makefile);
+        app_command(&changed, "install", &mut Vec::new()).is_some()
+    };
+    assert!(found(
+        "\ninstall: build more\nmore: gui-package\ninstall:\n"
+    ));
+    assert!(found("\ninstall: build\n\t@$(MAKE) gui-check\n"));
+    assert!(!found("\ninstall: build gui-security\n"));
+}
+
 #[test]
 fn installers_and_releases_leave_the_desktop_app_out() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
