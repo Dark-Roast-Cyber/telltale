@@ -8,6 +8,7 @@ use crate::cli::scan::canonical::tests::interleaving::around_reads;
 use crate::rules::RuleInputs;
 use std::sync::Mutex;
 
+mod large_summaries;
 #[cfg(unix)]
 mod saved_results;
 
