@@ -224,37 +224,25 @@ fn rotate_file(
     config: &RotationConfig,
     preserve_rotated: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let date = current_date_utc();
-    let mut final_path = rotated_path(path, &date)?;
-
-    // If the date-stamped file already exists (same-day rotation), append a counter.
-    let mut counter = 1;
-    while final_path.exists() {
-        final_path = rotated_with_counter(path, &date, counter)?;
-        counter += 1;
-    }
-
-    atomic_rename_no_replace(path, &final_path)?;
+    // Whatever has a name of the pattern takes it, also what is never cleaned up.
+    let newest = rotated_entries(path)?.pop();
+    let newest = newest.map(|entry| (entry.date, entry.counter));
+    let (date, counter) = match journal::next_rotation(newest, &current_date_utc()) {
+        Ok(next) => next,
+        // Only a file that Telltale did not name has such a counter. Events matter more
+        // than the size of the log.
+        Err(error) => {
+            eprintln!("warning: the local JSONL is not rotated: {error}");
+            return Ok(false);
+        }
+    };
+    atomic_rename_no_replace(path, &journal::rotated_path(path, &date, counter)?)?;
 
     if !preserve_rotated {
         cleanup_rotated_files(path, config.keep)?;
     }
     sync_parent(path)?;
     Ok(true)
-}
-
-/// Generate the rotated file path: `telltale-events-2026-06-21.jsonl`
-fn rotated_path(active: &Path, date: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    Ok(journal::rotated_path(active, date, 0)?)
-}
-
-/// Generate a counter-suffixed rotated path: `telltale-events-2026-06-21.1.jsonl`
-fn rotated_with_counter(
-    active: &Path,
-    date: &str,
-    counter: usize,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    Ok(journal::rotated_path(active, date, counter)?)
 }
 
 fn rotation_components(active: &Path) -> Result<(String, String), Box<dyn std::error::Error>> {
@@ -268,6 +256,7 @@ struct RotatedFileEntry {
     date: String,
     counter: usize,
     path: PathBuf,
+    is_file: bool,
 }
 
 /// Parse a rotated file name into its date and counter components.
@@ -277,35 +266,43 @@ fn parse_rotated_name(name: &str, stem: &str, ext: &str) -> Option<(String, usiz
     journal::parse_rotated_name(name, stem, ext)
 }
 
+/// Everything with a name of the exact built-in rotation pattern, oldest first:
+/// by date, and within a day by the number of the counter.
+fn rotated_entries(active: &Path) -> Result<Vec<RotatedFileEntry>, Box<dyn std::error::Error>> {
+    let parent = active
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (stem, ext) = rotation_components(active)?;
+
+    let mut rotated = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((date, counter)) = name
+            .to_str()
+            .and_then(|name| parse_rotated_name(name, &stem, &ext))
+        else {
+            continue;
+        };
+        rotated.push(RotatedFileEntry {
+            date,
+            counter,
+            path: entry.path(),
+            is_file: entry.file_type().is_ok_and(|kind| kind.is_file()),
+        });
+    }
+    rotated.sort();
+    Ok(rotated)
+}
+
 /// Delete rotated files beyond `keep`, oldest-first.
 /// Only matches the exact built-in rotation pattern to avoid deleting
 /// externally-managed files (e.g., logrotate's `telltale-events-20260621.jsonl`).
 fn cleanup_rotated_files(active: &Path, keep: usize) -> Result<(), Box<dyn std::error::Error>> {
-    let parent = active.parent().unwrap_or_else(|| Path::new("."));
-    let (stem, ext) = rotation_components(active)?;
-
-    let entries: Vec<_> = fs::read_dir(parent)?.collect::<Result<_, _>>()?;
-    let mut rotated: Vec<RotatedFileEntry> = entries
-        .into_iter()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            // Skip directories and symlinks — only manage regular files.
-            let file_type = entry.file_type().ok()?;
-            if !file_type.is_file() {
-                return None;
-            }
-            let (date, counter) = parse_rotated_name(name, &stem, &ext)?;
-            Some(RotatedFileEntry {
-                date,
-                counter,
-                path: entry.path(),
-            })
-        })
-        .collect();
-
-    // Sort by (date, counter) so same-day files order correctly numerically.
-    rotated.sort();
+    let mut rotated = rotated_entries(active)?;
+    // Skip directories and symlinks — only manage regular files.
+    rotated.retain(|entry| entry.is_file);
 
     let to_delete = if keep == 0 {
         &rotated[..]

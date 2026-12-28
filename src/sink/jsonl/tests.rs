@@ -3,8 +3,8 @@ use std::path::Path;
 use tempfile::tempdir;
 
 use super::{
-    LocalJsonlSink, RotationConfig, cleanup_rotated_files, date_from_days_since_epoch,
-    maybe_rotate_with_mode, parse_rotated_name, rotated_path,
+    LocalJsonlSink, RotationConfig, cleanup_rotated_files, date_from_days_since_epoch, journal,
+    maybe_rotate_with_mode, parse_rotated_name,
 };
 use crate::sink::test_support::make_health_event;
 use crate::sink::{EventSink, emit_events};
@@ -93,6 +93,89 @@ fn non_durable_rotation_keeps_only_the_configured_number_of_generations() {
         1,
         "non-durable rotation must retain its existing keep policy"
     );
+}
+
+/// The events of each write, by the files that are left, oldest first.
+fn kept_after_each_write(directory: &Path, archives: &[&str], keep: usize) -> Vec<Vec<usize>> {
+    for name in archives {
+        std::fs::write(directory.join(name), "{}\n").expect("archive");
+    }
+    let log_path = directory.join("telltale-events.jsonl");
+    let rotation = RotationConfig {
+        max_size_bytes: 1,
+        keep,
+    };
+    let sink = LocalJsonlSink::with_rotation(&log_path, rotation);
+    let events = [(); 14].map(|()| make_health_event());
+    let kept = events.iter().map(|event| {
+        sink.emit(std::slice::from_ref(event)).expect("emit event");
+        let files = super::discover_jsonl_generations(&log_path).expect("discover files");
+        let files = files.iter().map(|file| std::fs::read_to_string(&file.path));
+        let found = files.filter_map(|text| {
+            let text = text.expect("log");
+            events
+                .iter()
+                .position(|event| text.contains(&event.event_id))
+        });
+        found.collect()
+    });
+    kept.collect()
+}
+
+/// The counters of the day go past 9 and the first names become free again.
+#[test]
+fn rotation_deletes_the_oldest_archive() {
+    let newest = |count: usize| (count.saturating_sub(2)..=count).collect::<Vec<_>>();
+    for archives in [
+        &[][..],
+        // The clock was ahead for a time.
+        &["telltale-events-2999-01-01.jsonl"],
+        &[
+            "telltale-events-2999-01-01.2.jsonl",
+            "telltale-events-2999-01-01.9.jsonl",
+        ],
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let kept = kept_after_each_write(temp.path(), archives, 2);
+        for (count, kept) in kept.into_iter().enumerate() {
+            assert_eq!(kept, newest(count), "{archives:?}: write {count}");
+        }
+    }
+}
+
+/// No file can come after this one. The log grows, and nothing is lost or replaced.
+#[test]
+fn a_log_that_cannot_be_rotated_is_still_written() {
+    let temp = tempdir().expect("tempdir");
+    let last = format!("telltale-events-2999-01-01.{}.jsonl", usize::MAX);
+    let kept = kept_after_each_write(temp.path(), &[&last], 2);
+    assert_eq!(kept.len(), 14);
+    let log = std::fs::read_to_string(temp.path().join("telltale-events.jsonl")).expect("log");
+    assert_eq!(log.lines().count(), 14);
+    assert_eq!(
+        std::fs::read(temp.path().join(last)).expect("archive"),
+        b"{}\n"
+    );
+}
+
+/// A directory is never deleted, and its name is not used again.
+#[test]
+fn rotation_goes_on_beside_a_directory_with_a_name_of_the_pattern() {
+    let temp = tempdir().expect("tempdir");
+    let directory = temp.path().join("telltale-events-2999-01-01.1.jsonl");
+    std::fs::create_dir(&directory).expect("directory");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let rotation = RotationConfig {
+        max_size_bytes: 1,
+        keep: 1,
+    };
+    let sink = LocalJsonlSink::with_rotation(&log_path, rotation);
+    for _ in 0..4 {
+        sink.emit(&[make_health_event()]).expect("emit event");
+    }
+    let names = super::rotated_entries(&log_path).expect("names");
+    let names = names.iter().map(|entry| (entry.counter, entry.is_file));
+    assert_eq!(names.collect::<Vec<_>>(), [(1, false), (4, true)]);
 }
 
 #[test]
@@ -225,7 +308,7 @@ fn non_utf8_active_name_fails_before_rotation() {
 #[test]
 fn rotated_path_uses_date_and_extension() {
     let active = Path::new("/tmp/logs/telltale-events.jsonl");
-    let rotated = rotated_path(active, "2026-06-21").expect("rotated path");
+    let rotated = journal::rotated_path(active, "2026-06-21", 0).expect("rotated path");
     assert_eq!(
         rotated,
         Path::new("/tmp/logs/telltale-events-2026-06-21.jsonl")
