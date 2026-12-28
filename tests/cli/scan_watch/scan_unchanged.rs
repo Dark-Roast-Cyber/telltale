@@ -225,7 +225,7 @@ fn a_scan_reports_the_same_as_one_that_reads_everything() {
         ],
     ];
     type Step<'a> = (&'a str, &'a dyn Fn());
-    let steps: [Step<'_>; 9] = [
+    let steps: [Step<'_>; 10] = [
         ("first", &|| {}),
         ("nothing", &|| {}),
         ("append", &|| home.append("b.jsonl", &attack("harmless"))),
@@ -245,9 +245,10 @@ fn a_scan_reports_the_same_as_one_that_reads_everything() {
         ("rename", &|| {
             fs::rename(home.session("c.jsonl"), home.session("f.jsonl")).unwrap()
         }),
+        // The step before changed the baselines, so with these scored all is read.
         ("nothing again", &|| {}),
+        ("still nothing", &|| {}),
     ];
-    let mut left_out = [0; 3];
     for (step, change) in steps {
         change();
         for (at, options) in sets.iter().enumerate() {
@@ -267,10 +268,14 @@ fn a_scan_reports_the_same_as_one_that_reads_everything() {
             assert_eq!(events, all, "{step} {options:?}");
             assert_eq!(summary["source_counts"], full["source_counts"]);
             assert_eq!(counts(&full).1, 0);
-            left_out[at] += counts(&summary).1;
+            if step == "still nothing" {
+                // Windows reads the store each time. That keeps no session from being
+                // left out, whatever is scored.
+                let expected = if cfg!(unix) { (0, 5) } else { (1, 4) };
+                assert_eq!(counts(&summary), expected, "{options:?}");
+            }
         }
     }
-    assert!(left_out.iter().all(|count| *count > 0), "{left_out:?}");
 }
 
 /// Everything is read again when anything it is evaluated with is another, once.
@@ -573,8 +578,29 @@ fn a_result_behind_a_link_is_read_once_the_link_is_gone() {
     assert_eq!(home.next(&[]), (4, 0));
     fs::remove_file(&results).unwrap();
     fs::rename(&stored, &results).unwrap();
-    assert_eq!(home.next(&[]), (1, 3));
+    // The link was beside every session of the project.
+    assert_eq!(home.next(&[]), (4, 0));
     assert_eq!(home.next(&[]), (0, 4));
+}
+
+/// The other way round it was read, and cannot be any more, wherever below the
+/// project the link is.
+#[cfg(unix)]
+#[test]
+fn a_result_that_was_read_is_in_doubt_once_it_is_behind_a_link() {
+    for linked in ["s/tool-results", "s"] {
+        let home = Home::new();
+        home.write("s.jsonl", &spilling("s", "r.txt"));
+        home.write("s/tool-results/r.txt", "synthetic result");
+        assert_eq!(home.next(&[]), (4, 0));
+        assert_eq!(home.next(&[]), (0, 4));
+        let (directory, elsewhere) = (home.session(linked), home.temp.path().join("elsewhere"));
+        fs::rename(&directory, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &directory).unwrap();
+        for _ in 0..2 {
+            assert_eq!(home.next(&[]), (4, 0), "{linked}");
+        }
+    }
 }
 
 /// A result that is named and not read whole, for whatever reason, has the session

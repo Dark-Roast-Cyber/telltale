@@ -18,9 +18,7 @@
 //! once they save the state.
 
 use super::canonical::CanonicalProcessingResult;
-use super::stamps::{
-    AlongHashes, SourceIndex, Stamps, hash_parts, index_of, reads_as_stamped, stamps,
-};
+use super::stamps::{AlongHashes, SourceIndex, Stamps, hash_parts, reads_as_stamped, stamps};
 use super::*;
 use sha2::{Digest, Sha256};
 use telltale_sources::acquisition::{AccountingCoverage, resume_descriptor};
@@ -116,6 +114,9 @@ impl Basis<'_> {
 
 /// The sources of a scan or a part of one, as they are before any is read.
 pub(super) struct Sources {
+    /// Which file each source is, by the path it was found at. A path can lead
+    /// elsewhere later, so this is asked only once.
+    keys: BTreeMap<PathBuf, PathBuf>,
     index: SourceIndex,
     stamps: Stamps,
     /// The hash of each that is settled, without its position.
@@ -166,7 +167,13 @@ impl Sources {
             (group, <[u8; 32]>::from(hasher.finalize()))
         });
         let members = members.collect::<BTreeMap<_, _>>();
-        let index = index_of(own.iter().cloned());
+        let mut keys = BTreeMap::<PathBuf, PathBuf>::new();
+        let mut index = SourceIndex::new();
+        for source in own {
+            let key = keys.entry(source.path.clone());
+            let key = key.or_insert_with(|| canonical_path(&source.path));
+            index.entry(key.clone()).or_default().push(source.clone());
+        }
         let mut along = AlongHashes::default();
         let stamps = stamps(&index);
         let marks = stamps.iter().filter_map(|(path, stamp)| {
@@ -183,6 +190,7 @@ impl Sources {
         });
         let mut sources = Self {
             marks: marks.collect(),
+            keys,
             index,
             stamps,
             before: BTreeMap::new(),
@@ -194,11 +202,18 @@ impl Sources {
         sources
     }
 
-    /// Runs `read`, which reads `source`, and says whether it can be noted: whether all
-    /// it was read from was opened, and is what was looked at before.
-    pub(super) fn read<T>(&self, source: &Source, read: impl FnOnce() -> T) -> (T, bool) {
-        let stamp = self.stamps.get(&canonical_path(&source.path));
-        reads_as_stamped(stamp.and_then(Option::as_ref), read)
+    /// The file that `source` was before anything was read.
+    pub(super) fn key(&self, source: &Source) -> Option<&Path> {
+        self.keys.get(&source.path).map(PathBuf::as_path)
+    }
+
+    /// Runs `read`, which reads `source`, and gives its [`Self::key`] if it can be
+    /// noted: if all it was read from was opened, and is what was looked at before.
+    pub(super) fn read<T>(&self, source: &Source, read: impl FnOnce() -> T) -> (T, Option<&Path>) {
+        let key = self.key(source);
+        let stamp = key.and_then(|key| self.stamps.get(key)?.as_ref());
+        let (result, as_stamped) = reads_as_stamped(stamp, read);
+        (result, key.filter(|_| as_stamped))
     }
 
     /// The entry of a source, with the position that the state has now; `None` if it
@@ -265,13 +280,13 @@ impl Sources {
     }
 
     /// Notes in `state` what was read, after the state took everything else in.
-    /// `whole` are the sources that were [`read_whole`] and as [`Self::read`] tells, and
-    /// `rest` those that the
-    /// first part of a scan left out: of any other nothing is known any more.
+    /// `whole` has what [`Self::read`] gave for each source that was [`read_whole`], and
+    /// `rest` those that the first part of a scan left out: of any other nothing is
+    /// known any more.
     pub(super) fn note(
         &self,
         state: &mut ScanState,
-        whole: &[&Source],
+        whole: &[&Path],
         rest: Option<&BTreeMap<PathBuf, Option<u64>>>,
     ) {
         if let Some(rest) = rest {
@@ -279,16 +294,16 @@ impl Sources {
             let rest = rest.collect::<BTreeSet<_>>();
             state.retain_read_sources(|path| rest.contains(path));
         }
-        let mut read = BTreeMap::<PathBuf, usize>::new();
-        for source in whole {
-            *read.entry(canonical_path(&source.path)).or_default() += 1;
+        let mut read = BTreeMap::<&Path, usize>::new();
+        for path in whole {
+            *read.entry(path).or_default() += 1;
         }
         for (path, sources) in &self.index {
             if rest.is_some_and(|rest| rest.contains_key(path)) {
                 continue;
             }
             // Each of the sources that share a file.
-            let whole = read.get(path) == Some(&sources.len());
+            let whole = read.get(path.as_path()) == Some(&sources.len());
             // Once a read moved the position, the next one starts at another record and
             // can count what it finds of a session anew.
             let after = self.mark(path, state);

@@ -6,7 +6,7 @@
 //! asks for them, so the observer is kept by thread. Without one nothing is done.
 
 use std::cell::RefCell;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -15,12 +15,59 @@ use std::rc::Rc;
 pub enum Read<'a> {
     /// A file was opened by a resolved path. It is not read yet.
     File(&'a Path, &'a File),
-    /// A SQLite store was read by this name from these files, in any order: the store,
-    /// its write-ahead log and its index. None where they cannot be told.
-    Store(&'a Path, &'a [Metadata]),
-    /// A file that the source names was not read, or not whole. The source is
-    /// evaluated without it.
+    /// A SQLite store was read by this name. The files are in any order: the store, its
+    /// write-ahead log and its index, and any that another thread opened meanwhile.
+    Store(&'a Path, &'a [OpenFile]),
+    /// A file that the source names was not read, or not whole, and the source is
+    /// evaluated without it. Or it cannot be told which files were read.
     Missed,
+}
+
+/// A regular file that is open, as `fstat` tells it. Times are in seconds and
+/// nanoseconds.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpenFile {
+    pub device: u64,
+    pub inode: u64,
+    pub links: u64,
+    pub bytes: u64,
+    pub modified: (i64, i64),
+    pub changed: (i64, i64),
+}
+
+#[cfg(unix)]
+impl OpenFile {
+    /// `None` if `descriptor` is of something else, or closed. It is only asked by its
+    /// number: whoever closes a descriptor of a store drops the locks SQLite has on it.
+    /// The path below `/dev/fd` would not do either, as macOS gives another device for
+    /// it.
+    #[doc(hidden)]
+    // The types differ by platform.
+    #[allow(clippy::unnecessary_cast)]
+    pub fn of(descriptor: std::os::fd::RawFd) -> std::io::Result<Option<Self>> {
+        let mut file = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        // SAFETY: `file` is as large as is written, and any number may be asked for.
+        if unsafe { libc::fstat(descriptor, file.as_mut_ptr()) } != 0 {
+            let error = std::io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::EBADF) => Ok(None),
+                _ => Err(error),
+            };
+        }
+        // SAFETY: `fstat` filled it, and zeroes are valid as well.
+        let file = unsafe { file.assume_init() };
+        Ok(
+            (file.st_mode & libc::S_IFMT == libc::S_IFREG).then_some(Self {
+                device: file.st_dev as u64,
+                inode: file.st_ino as u64,
+                links: file.st_nlink as u64,
+                bytes: file.st_size as u64,
+                modified: (file.st_mtime as i64, file.st_mtime_nsec as i64),
+                changed: (file.st_ctime as i64, file.st_ctime_nsec as i64),
+            }),
+        )
+    }
 }
 
 type Observer = Rc<dyn Fn(Read<'_>)>;
@@ -35,16 +82,27 @@ pub fn observe_reads<T>(observer: Observer, read: impl FnOnce() -> T) -> T {
     struct Restore(Option<Observer>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            OBSERVER.set(self.0.take());
+            replace(self.0.take());
         }
     }
-    let _restore = Restore(OBSERVER.replace(Some(observer)));
+    let _restore = Restore(replace(Some(observer)));
     read()
 }
 
+/// A thread that ends can read a source when it has no observer any more, and then
+/// none is told.
+fn replace(observer: Option<Observer>) -> Option<Observer> {
+    let earlier = OBSERVER.try_with(|current| current.replace(observer));
+    earlier.ok().flatten()
+}
+
+fn observer() -> Option<Observer> {
+    let observer = OBSERVER.try_with(|current| current.borrow().clone());
+    observer.ok().flatten()
+}
+
 pub(crate) fn note(read: Read<'_>) {
-    let observer = OBSERVER.with_borrow(Clone::clone);
-    if let Some(observer) = observer {
+    if let Some(observer) = observer() {
         observer(read);
     }
 }
@@ -57,7 +115,6 @@ mod store {
     use super::*;
     use rusqlite::{Connection, OpenFlags};
     use std::collections::BTreeMap;
-    use std::ffi::OsString;
     use std::ops::{Deref, DerefMut};
     use std::path::PathBuf;
 
@@ -67,13 +124,15 @@ mod store {
     pub(crate) struct Store {
         connection: Connection,
         /// While it is observed: its name, and the files that were open before.
-        observed: Option<(PathBuf, BTreeMap<OsString, Metadata>)>,
+        observed: Option<(PathBuf, Option<OpenFiles>)>,
     }
+
+    /// The regular files this process has open, by descriptor.
+    type OpenFiles = BTreeMap<i32, OpenFile>;
 
     impl Store {
         pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
-            let is_observed = OBSERVER.with_borrow(Option::is_some);
-            let observed = is_observed.then(|| (path.to_owned(), open_files()));
+            let observed = observer().map(|_| (path.to_owned(), open_files()));
             let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             Ok(Self {
                 connection,
@@ -98,44 +157,39 @@ mod store {
 
     impl Drop for Store {
         fn drop(&mut self) {
+            let Some((path, before)) = self.observed.take() else {
+                return;
+            };
             // The connection is closed after this.
-            if let Some((path, before)) = self.observed.take() {
-                let mut files = open_files();
-                files.retain(|descriptor, file| {
-                    let earlier = before.get(descriptor);
-                    earlier.is_none_or(|earlier| !is_same_file(earlier, file))
-                });
-                note(Read::Store(&path, &files.into_values().collect::<Vec<_>>()));
-            }
+            let (Some(before), Some(mut files)) = (before, open_files()) else {
+                return note(Read::Missed);
+            };
+            // The number of one that another thread closed is used again for the next.
+            files.retain(|descriptor, file| {
+                let identity = |file: &OpenFile| (file.device, file.inode);
+                before.get(descriptor).map(identity) != Some(identity(file))
+            });
+            note(Read::Store(&path, &files.into_values().collect::<Vec<_>>()));
         }
     }
 
-    /// A descriptor that another thread closed is used again for the next file.
+    /// `None` if any of them cannot be told. One that another thread closed meanwhile
+    /// is none of the store, whose files are open all the time.
     #[cfg(unix)]
-    fn is_same_file(one: &Metadata, other: &Metadata) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        (one.dev(), one.ino()) == (other.dev(), other.ino())
+    fn open_files() -> Option<OpenFiles> {
+        let mut files = OpenFiles::new();
+        for entry in std::fs::read_dir("/dev/fd").ok()? {
+            let descriptor = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            if let Some(file) = OpenFile::of(descriptor).ok()? {
+                files.insert(descriptor, file);
+            }
+        }
+        Some(files)
     }
 
     #[cfg(not(unix))]
-    fn is_same_file(_: &Metadata, _: &Metadata) -> bool {
-        true
-    }
-
-    /// The regular files this process has open, by descriptor.
-    #[cfg(unix)]
-    fn open_files() -> BTreeMap<OsString, Metadata> {
-        let entries = std::fs::read_dir("/dev/fd").into_iter().flatten().flatten();
-        let files = entries.filter_map(|entry| {
-            let file = std::fs::metadata(entry.path()).ok()?;
-            file.is_file().then(|| (entry.file_name(), file))
-        });
-        files.collect()
-    }
-
-    #[cfg(not(unix))]
-    fn open_files() -> BTreeMap<OsString, Metadata> {
-        BTreeMap::new()
+    fn open_files() -> Option<OpenFiles> {
+        None
     }
 }
 

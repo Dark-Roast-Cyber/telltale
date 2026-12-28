@@ -3,6 +3,8 @@
 
 use super::large_parts::{attack, log_to, session, with_config};
 use super::*;
+#[cfg(unix)]
+use crate::cli::scan::canonical::tests::interleaving::around_reads;
 use crate::rules::RuleInputs;
 use std::sync::Mutex;
 
@@ -176,11 +178,7 @@ fn read_next_after_a_swap(directory: &Path, project: &Path, client: ClientId) ->
     let sinks = log_to(directory, None);
     let run = || {
         with_config(directory, &sinks, &rules, None, |config| {
-            fn of<'a>(mut config: ScanConfig<'a>, clients: &'a [ClientId]) -> ScanConfig<'a> {
-                config.execution.clients = clients;
-                config
-            }
-            counts(&scan(of(config, &[client])))
+            counts(&scan(of_client(config, &[client])))
         })
     };
     settle();
@@ -194,7 +192,7 @@ fn read_next_after_a_swap(directory: &Path, project: &Path, client: ClientId) ->
         move || swap(&project, &other)
     };
     let swap_back = swap_both.clone();
-    let read = canonical::tests::interleaving::around_read(swap_both, swap_back, run);
+    let read = around_reads([[Box::new(swap_both), Box::new(swap_back)]], run);
     assert_eq!(read, (1, 0));
     run().0
 }
@@ -227,20 +225,127 @@ fn a_store_put_in_place_for_the_read_only_is_not_taken_for_the_one_it_replaced()
     std::fs::create_dir_all(&project).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     let store = rusqlite::Connection::open(project.join("opencode.db")).unwrap();
-    store
-        .execute_batch(
-            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
-             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
-                 seq INTEGER, time_updated INTEGER, data TEXT);
-             INSERT INTO session_v2 VALUES ('s', 'build', NULL);
-             INSERT INTO session_message VALUES ('m', 's', 'user', 1, 1791849600001,
-                 '{\"time\":{\"created\":1791849600001},\"text\":\"synthetic\",\"files\":[],\"agents\":[]}');",
-        )
-        .unwrap();
+    store.execute_batch(STORE).unwrap();
     drop(store);
     std::fs::copy(project.join("opencode.db"), other.join("opencode.db")).unwrap();
     let read = read_next_after_a_swap(directory, &project, ClientId::OpenCode);
     assert_eq!(read, 1);
+}
+
+/// One of two sessions is read from the file of the other, because its directory is a
+/// link to the other one for that time only. It is not taken for read.
+#[cfg(unix)]
+#[test]
+fn a_session_read_from_the_file_of_another_is_not_taken_for_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let projects = directory.join(".claude/projects");
+    for name in ["0", "a", "b"] {
+        let project = projects.join(name);
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("one.jsonl"), attack(name)).unwrap();
+    }
+    settle();
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let run = || {
+        with_config(directory, &sinks, &rules, None, |config| {
+            counts(&scan(config))
+        })
+    };
+    let (one, aside) = (projects.join("a"), directory.join("aside"));
+    let redirect = {
+        let (one, other, aside) = (one.clone(), projects.join("b"), aside.clone());
+        move || {
+            std::fs::rename(&one, &aside).unwrap();
+            std::os::unix::fs::symlink(&other, &one).unwrap();
+        }
+    };
+    let restore = move || {
+        std::fs::remove_file(&one).unwrap();
+        std::fs::rename(&aside, &one).unwrap();
+    };
+    // Before anything is done for the second source, and right after its read.
+    let nothing = || Box::new(|| {});
+    let read = around_reads(
+        [
+            [nothing(), Box::new(redirect)],
+            [nothing(), Box::new(restore)],
+        ],
+        run,
+    );
+    assert_eq!(read, (3, 0));
+    let found = || {
+        let log = std::fs::read_to_string(directory.join("events.jsonl"));
+        log.unwrap().contains("\"session_id\":\"a\"")
+    };
+    assert!(!found());
+    assert_eq!(run(), (1, 2));
+    assert!(found());
+    assert_eq!(run(), (0, 3));
+}
+
+/// A store is read with a write-ahead log that is there for the read only.
+#[cfg(unix)]
+#[test]
+fn a_store_read_with_a_log_that_was_not_there_is_not_taken_for_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let (project, live) = (
+        directory.join(".local/share/opencode"),
+        directory.join("live"),
+    );
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&live).unwrap();
+    let writer = rusqlite::Connection::open(live.join("opencode.db")).unwrap();
+    writer
+        .execute_batch(&format!(
+            "PRAGMA journal_mode = wal; PRAGMA wal_autocheckpoint = 0; {STORE}
+             PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO session_message SELECT 'earlier', session_id, type, 0,
+                 time_updated - 1, data FROM session_message;"
+        ))
+        .unwrap();
+    std::fs::copy(live.join("opencode.db"), project.join("opencode.db")).unwrap();
+    let log = directory.join("log");
+    std::fs::copy(live.join("opencode.db-wal"), &log).unwrap();
+    settle();
+    let (sinks, rules) = (log_to(directory, None), RuleInputs::default());
+    let run = || {
+        with_config(directory, &sinks, &rules, None, |config| {
+            counts(&scan(of_client(config, &[ClientId::OpenCode])))
+        })
+    };
+    let remove_beside = {
+        let project = project.clone();
+        move || {
+            for name in ["opencode.db-wal", "opencode.db-shm"] {
+                std::fs::remove_file(project.join(name)).unwrap();
+            }
+        }
+    };
+    assert_eq!(run(), (1, 0));
+    remove_beside();
+    let put = move || {
+        std::fs::copy(&log, project.join("opencode.db-wal")).unwrap();
+    };
+    let read = around_reads([[Box::new(put), Box::new(remove_beside)]], run);
+    assert_eq!(read, (1, 0));
+    assert_eq!(run(), (1, 0));
+}
+
+/// An OpenCode store of one message.
+#[cfg(unix)]
+const STORE: &str = "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+        seq INTEGER, time_updated INTEGER, data TEXT);
+    INSERT INTO session_v2 VALUES ('s', 'build', NULL);
+    INSERT INTO session_message VALUES ('m', 's', 'user', 1, 1791849600001,
+        '{\"time\":{\"created\":1791849600001},\"text\":\"synthetic\",\"files\":[],\"agents\":[]}');";
+
+#[cfg(unix)]
+fn of_client<'a>(mut config: ScanConfig<'a>, clients: &'a [ClientId]) -> ScanConfig<'a> {
+    config.execution.clients = clients;
+    config
 }
 
 /// A session over 128 MiB is read in a part of its own, which notes it by itself.

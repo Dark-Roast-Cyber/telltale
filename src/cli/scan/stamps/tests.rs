@@ -33,6 +33,57 @@ fn a_time_is_settled_once_a_later_write_has_another() {
     assert!(unsettled(now + Duration::from_secs(60)).is_zero());
 }
 
+/// A store was read as it was stamped only if just its files were opened. One more can
+/// be another thread's, or the one that was read in place of the store.
+#[cfg(unix)]
+#[test]
+fn a_store_is_read_as_stamped_from_exactly_its_files() {
+    use std::os::fd::AsRawFd;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("s.db");
+    let of = |name: &str, bytes: usize| {
+        let file = path.with_file_name(name);
+        std::fs::write(&file, vec![1; bytes]).unwrap();
+        let file = std::fs::File::open(file).unwrap();
+        OpenFile::of(file.as_raw_fd()).unwrap().unwrap()
+    };
+    let stamp = || {
+        let source = Source {
+            client: ClientId::OpenCode,
+            kind: SourceKind::Sqlite,
+            source_id: "synthetic".to_string(),
+            path: path.clone(),
+        };
+        stamps(&index_of([source])).into_values().next().unwrap()
+    };
+    let is_of = |stamp: &Stamp, files: &[&OpenFile]| {
+        let files = files.iter().map(|file| **file);
+        let mut opened = Opened::default();
+        opened.add(Read::Store(&path, &files.collect::<Vec<_>>()));
+        stamp.is_of(&opened)
+    };
+    let (store, other, empty) = (of("s.db", 9), of("other", 9), of("empty", 0));
+    let alone = stamp().unwrap();
+    assert!(is_of(&alone, &[&store]));
+    for files in [&[][..], &[&other], &[&store, &other], &[&store, &empty]] {
+        assert!(!is_of(&alone, files), "{files:?}");
+    }
+    let (wal, shm) = (of("s.db-wal", 9), of("s.db-shm", 4096));
+    let whole = stamp().unwrap();
+    assert!(is_of(&whole, &[&shm, &store, &wal]));
+    for files in [
+        &[&store, &wal][..],
+        &[&store, &shm],
+        &[&wal, &shm],
+        &[&store, &wal, &other],
+        &[&store, &other, &shm],
+        &[&store, &wal, &shm, &other],
+    ] {
+        assert!(!is_of(&whole, files), "{files:?}");
+    }
+    assert!(!is_of(&alone, &[&store, &wal, &shm]));
+}
+
 /// A file written so recently that another write could leave the same times has no
 /// lasting stamp, nor does a session read along with one.
 #[test]

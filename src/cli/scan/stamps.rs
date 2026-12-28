@@ -5,14 +5,19 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
+use telltale_discover::discovery::open_resolved_file;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::files_read_along;
+#[cfg(unix)]
+use telltale_sources::acquisition::opened::OpenFile;
 use telltale_sources::acquisition::opened::{Read, observe_reads};
 
 /// The leading bytes of `-shm`: both wal-index header copies, which every
@@ -43,6 +48,10 @@ pub(super) struct Stamp {
     /// what of them is published to readers.
     wal: Option<FileStamp>,
     published: Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]>,
+    /// The file that `published` is from. Every reader writes to it, so it has no
+    /// stamp.
+    #[cfg(unix)]
+    shm: Option<(u64, u64)>,
     along: Rc<Vec<FileStamp>>,
 }
 
@@ -88,6 +97,11 @@ pub(super) fn hash_parts<'a>(hasher: &mut Sha256, parts: impl IntoIterator<Item 
     }
 }
 
+#[cfg(unix)]
+fn identity(file: &std::fs::Metadata) -> (u64, u64) {
+    (file.dev(), file.ino())
+}
+
 impl FileStamp {
     /// `None` if there is no such file. One with a further name can be changed
     /// where nothing is watched, so it is always in doubt.
@@ -127,8 +141,6 @@ impl FileStamp {
         #[cfg(not(unix))] identity: String,
     ) -> Result<Self, InDoubt> {
         #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        #[cfg(unix)]
         if file.nlink() > 1 && file.is_file() {
             return Err(InDoubt);
         }
@@ -137,7 +149,7 @@ impl FileStamp {
             bytes: file.len(),
             modified: file.modified().map_err(|_| InDoubt)?,
             #[cfg(unix)]
-            identity: (file.dev(), file.ino()),
+            identity: identity(file),
             #[cfg(not(unix))]
             identity,
             #[cfg(unix)]
@@ -145,13 +157,33 @@ impl FileStamp {
         })
     }
 
-    /// Whether both are of one file in the same condition, whatever its name.
-    fn is_same(&self, other: &Self) -> bool {
-        let named = Self {
-            path: other.path.clone(),
-            ..self.clone()
-        };
-        named == *other
+    /// Whether it is of `file`, which is open and whose name is not known.
+    #[cfg(unix)]
+    fn is_of(&self, file: &OpenFile) -> bool {
+        let (seconds, nanoseconds) = file.modified;
+        // One of an earlier time than any clock tells has no lasting stamp either.
+        let since = u64::try_from(seconds)
+            .ok()
+            .zip(u32::try_from(nanoseconds).ok());
+        let modified = since.map(|(seconds, nanoseconds)| {
+            SystemTime::UNIX_EPOCH + Duration::new(seconds, nanoseconds)
+        });
+        file.links == 1
+            && self.identity == (file.device, file.inode)
+            && self.bytes == file.bytes
+            && self.changed == file.changed
+            && Some(self.modified) == modified
+    }
+
+    /// Whether the readers, which follow no link in a resolved path, would open this
+    /// file now.
+    fn is_reached_without_links(&self) -> bool {
+        let file = open_resolved_file(&self.path);
+        file.is_ok_and(|file| {
+            file.is_some_and(|file| {
+                Self::of_open(&self.path, &file).is_ok_and(|file| file == *self)
+            })
+        })
     }
 
     /// Whether a later change would show. The time a program can set says nothing
@@ -225,11 +257,19 @@ impl Stamp {
             file: FileStamp::of(path)?.ok_or(InDoubt)?,
             wal: None,
             published: None,
+            #[cfg(unix)]
+            shm: None,
             along: Rc::default(),
         };
         if store {
             stamp.wal = FileStamp::of(&sqlite_sidecar_path(path, "-wal"))?;
-            stamp.published = sqlite_commit_sample(path);
+            if let Some((_file, sample)) = read_commit_sample(path) {
+                stamp.published = Some(sample);
+                #[cfg(unix)]
+                {
+                    stamp.shm = Some(identity(&_file.metadata().map_err(|_| InDoubt)?));
+                }
+            }
             let shm = sqlite_sidecar_path(path, "-shm");
             if stamp.published.is_none() && shm.symlink_metadata().is_ok() {
                 return Err(InDoubt);
@@ -249,7 +289,8 @@ impl Stamp {
     }
 
     /// Stands for this stamp once the process has ended. `None` if a change right
-    /// after it was taken could leave the same one: nothing would tell of it.
+    /// after it was taken could leave the same one: nothing would tell of it. `None`
+    /// also if a file read along is behind a link, where it would not be read.
     pub(super) fn lasting(&self, along: &mut AlongHashes) -> Option<[u8; 32]> {
         let hash_all = |files: &[FileStamp]| {
             let mut hasher = Sha256::new();
@@ -263,7 +304,11 @@ impl Stamp {
         };
         let read_along = Rc::as_ptr(&self.along);
         let read_along = along.0.entry(read_along);
-        let read_along = (*read_along.or_insert_with(|| hash_all(&self.along)))?;
+        let read_along = (*read_along.or_insert_with(|| {
+            let mut files = self.along.iter();
+            let are_read = files.all(FileStamp::is_reached_without_links);
+            are_read.then(|| hash_all(&self.along))?
+        }))?;
         let mut hasher = Sha256::new();
         for (client, source_id) in &self.identities {
             hash_parts(
@@ -294,7 +339,8 @@ impl Stamp {
 struct Opened {
     files: Vec<FileStamp>,
     /// Those of each read of a store. Their names are not known.
-    stores: Vec<Vec<FileStamp>>,
+    #[cfg(unix)]
+    stores: Vec<Vec<OpenFile>>,
     in_doubt: bool,
 }
 
@@ -306,12 +352,7 @@ impl Opened {
                 Err(InDoubt) => self.in_doubt = true,
             },
             #[cfg(unix)]
-            Read::Store(path, files) => {
-                let files = files.iter();
-                // One in doubt is missing then.
-                let files = files.filter_map(|file| FileStamp::from_metadata(path, file).ok());
-                self.stores.push(files.collect());
-            }
+            Read::Store(_, files) => self.stores.push(files.to_vec()),
             #[cfg(not(unix))]
             Read::Store(..) => self.in_doubt = true,
             Read::Missed => self.in_doubt = true,
@@ -344,14 +385,24 @@ impl Stamp {
             at.is_ok_and(|at| self.along[at] == *file)
         };
         let mut files = opened.files.iter();
-        let mut stores = opened.stores.iter();
-        !opened.in_doubt
-            && (opened.files.contains(&self.file) || !opened.stores.is_empty())
-            && files.all(|file| *file == self.file || along(file))
-            && stores.all(|files| {
-                let holds = |known: &FileStamp| files.iter().any(|file| file.is_same(known));
-                holds(&self.file) && self.wal.as_ref().is_none_or(holds)
-            })
+        let is_read = opened.files.contains(&self.file);
+        #[cfg(unix)]
+        let is_read = (is_read || !opened.stores.is_empty())
+            && opened.stores.iter().all(|files| self.is_store_of(files));
+        !opened.in_doubt && is_read && files.all(|file| *file == self.file || along(file))
+    }
+
+    /// Whether `files` are the store, its log and its index, and no other: one more
+    /// can be a log that was not there before, or belong to another thread, and then
+    /// it cannot be told which of them was read.
+    #[cfg(unix)]
+    fn is_store_of(&self, files: &[OpenFile]) -> bool {
+        let holds = |known: &FileStamp| files.iter().any(|file| known.is_of(file));
+        let holds_shm = |shm| files.iter().any(|file| (file.device, file.inode) == shm);
+        files.len() == 1 + usize::from(self.wal.is_some()) + usize::from(self.shm.is_some())
+            && holds(&self.file)
+            && self.wal.as_ref().is_none_or(holds)
+            && self.shm.is_none_or(holds_shm)
     }
 }
 
@@ -372,12 +423,17 @@ pub(super) fn stamps(index: &SourceIndex) -> Stamps {
 /// missing or shorter file means there is nothing to compare, and so does one that is
 /// no regular file, whose open could wait.
 pub(super) fn sqlite_commit_sample(database: &Path) -> Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]> {
+    read_commit_sample(database).map(|(_, sample)| sample)
+}
+
+/// [`sqlite_commit_sample`], with the file it is from.
+fn read_commit_sample(database: &Path) -> Option<(std::fs::File, [u8; SQLITE_COMMIT_SAMPLE_LEN])> {
     use std::io::Read;
     let mut sample = [0; SQLITE_COMMIT_SAMPLE_LEN];
     let shm = sqlite_sidecar_path(database, "-shm");
     let (mut file, _) = crate::file_lock::open_regular_input(&shm).ok()?;
     file.read_exact(&mut sample).ok()?;
-    Some(sample)
+    Some((file, sample))
 }
 
 pub(super) fn sqlite_sidecar_path(database: &Path, suffix: &str) -> PathBuf {

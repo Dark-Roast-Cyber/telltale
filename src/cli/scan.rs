@@ -645,9 +645,11 @@ fn run_scan_part(
             });
             continue;
         }
-        let left_out = (!unchanged.is_empty())
-            .then(|| unchanged.get(&canonical_path(&source.path)))
-            .flatten();
+        let left_out = match &own_sources {
+            Some(own) => own.key(source).and_then(|path| unchanged.get(path)),
+            None if unchanged.is_empty() => None,
+            None => unchanged.get(&canonical_path(&source.path)),
+        };
         // One this watch never asked for is left out as a smaller one. Of any other
         // `LargeSources` knows whether there is more to read, and its errors. A scan
         // without it leaves out only what was read whole.
@@ -727,13 +729,11 @@ fn run_scan_part(
                     .map(|rules| (rules, &process_config)),
             )
         };
-        let (result, can_be_noted) = match &own_sources {
+        let (result, as_known) = match &own_sources {
             Some(own) => own.read(source, read),
-            None => (read(), false),
+            None => (read(), None),
         };
-        if can_be_noted && unchanged::read_whole(source, &result) {
-            read_whole.push(source);
-        }
+        read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
         processed_sources.push(result);
     }
     recorder.enter(ScanPhase::DetectionAssembly);
