@@ -7,10 +7,11 @@ use super::session_message::{
     OpenCodeSessionMessageExtraction, extract_session_messages, ordered_sessions,
     require_session_message_schema,
 };
+use crate::acquisition::opened::Store;
 use crate::acquisition::{SourceRead, TranscriptOrderBudget};
 use crate::source_read::{SourceReadError, limit_error};
 use crate::sources::sqlite_session::commit_with;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::Value;
 use telltale_schema::observation::LOCAL_MAX_STRING_BYTES;
 use telltale_schema::source::Source;
@@ -57,7 +58,7 @@ pub(crate) fn extract_opencode_native_source(
     read: SourceRead,
     transcript_order: Option<&TranscriptOrderBudget>,
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
-    let mut conn = Connection::open_with_flags(&source.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut conn = Store::open(&source.path)?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = conn.transaction()?;
     // The schema check is the first read of the snapshot, so a concurrent

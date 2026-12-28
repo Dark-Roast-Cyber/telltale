@@ -492,7 +492,8 @@ The scan also says so on stderr and names the cursor reset.
 Scans resume on their own once OpenCode writes a message at or after the cursor.
 Changes the store lost before that point stay unevaluated. `--backfill` reads the
 newest bootstrap window without the cursor and stages no cursor or baseline.
-`--rebuild-baselines` rebuilds baseline snapshots only. For an explicitly accepted
+`--rebuild-baselines` reads unchanged stores too, from the cursor, and rebuilds
+baseline snapshots only. For an explicitly accepted
 history gap, use the targeted cursor reset below, not deletion of the state file:
 deleting the file discards every other source's state as well.
 The check does not detect a replaced store whose newest message is at

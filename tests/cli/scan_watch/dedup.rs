@@ -15,7 +15,8 @@ fn repeated_scans_suppress_duplicate_detections() {
     assert_source_processing_accounting(&first_summary);
     assert_detection_flow_accounting(&first_summary, 41, 0);
 
-    let second_summary = run_scan(&[]);
+    // Has every source read although it is unchanged.
+    let second_summary = run_scan(&["--rebuild-baselines"]);
     assert_eq!(second_summary["detection_count"], 41);
     assert_eq!(second_summary["emitted_count"], 0);
     assert_source_processing_accounting(&second_summary);
@@ -71,7 +72,12 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
         run_fixture_scan(
             &log_path,
             &state_path,
-            &["--emit-activity", "--install-inventory-disabled"],
+            &[
+                "--emit-activity",
+                "--install-inventory-disabled",
+                // Has every source read although it is unchanged.
+                "--rebuild-baselines",
+            ],
         )
     };
 
@@ -92,7 +98,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
             .is_some_and(|count| count > 0)
     );
     let first_log = fs::read_to_string(&log_path).expect("first log");
-    let first_state: Value =
+    let mut first_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("first state"))
             .expect("first state json");
     let first_events = log_events(&log_path);
@@ -144,9 +150,11 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
         first_log,
         "telltale must not duplicate first-scan telemetry"
     );
-    let second_state: Value =
+    let mut second_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("second state"))
             .expect("second state json");
+    remove_read_sources(&mut first_state);
+    remove_read_sources(&mut second_state);
     // A cursor's observation time is refreshed by every successful read;
     // its position is the dedup state.
     let positions = |state: &Value| {

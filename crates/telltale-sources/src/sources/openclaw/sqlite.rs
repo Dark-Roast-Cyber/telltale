@@ -36,6 +36,7 @@ use telltale_schema::observation::CorrelationId;
 use telltale_schema::source::Source;
 
 use crate::acquisition::containment::own_session_marker;
+use crate::acquisition::opened::Store;
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{QuarantinedUnit, RetainedBound, stated_session};
 use crate::compression::{ZstdError, decode_zstd_metered};
@@ -121,8 +122,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
     // Opened like the OpenCode scan reader: discovery has already resolved
     // the path without following links. SQLITE_OPEN_NOFOLLOW would also
     // refuse a symlink anywhere in the path (such as macOS /var).
-    let mut connection =
-        Connection::open_with_flags(&source.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut connection = Store::open(&source.path)?;
     connection.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = connection.transaction()?;
     let rows = read_rows(&snapshot, source, with_seqs)?;

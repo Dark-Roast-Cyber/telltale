@@ -165,6 +165,8 @@ pub(super) struct ScanReport {
     pub(super) large_sources: Vec<Source>,
     pub(super) outcomes: ClientOutcomes,
     pub(super) mcp_servers: Vec<telltale_core::inventory::McpServerInventory>,
+    /// The project roots that the first part found.
+    pub(super) workspace_roots: Vec<PathBuf>,
     pub(super) totals: ScanTotals,
     pub(super) health: Event,
     pub(super) activity_count: usize,

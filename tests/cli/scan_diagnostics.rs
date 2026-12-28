@@ -180,6 +180,7 @@ impl Side {
         let mut state: Value =
             serde_json::from_str(&fs::read_to_string(&self.state).expect("state")).expect("json");
         normalize(&mut state);
+        remove_read_sources(&mut state);
         let salted = ["telltale:unit_salt_v1:", "telltale:reported_units_v1:"];
         let seen = state["seen_detection_fingerprints"].as_array_mut();
         for key in seen.expect("fingerprints") {

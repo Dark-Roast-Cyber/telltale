@@ -13,8 +13,8 @@
 //!
 //! `known_sources` tells which of all sources a scan looks at. Of a large one that
 //! it was told to look at once, what is known here decides.
-use super::known_sources::{FileStamp, stamps_along};
 use super::*;
+use crate::cli::scan::stamps::{FileStamp, stamps_along, unsettled};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -87,22 +87,9 @@ impl Stamp {
         }
     }
 
-    /// How long until no change could leave the same one, zero once none can. A
-    /// file system counts time in steps: in seconds if that is all it tells, and
-    /// else in those of the clock, of up to 16 milliseconds.
+    /// How long until no change could leave the same one, zero once none can.
     fn unsettled(&self) -> Duration {
-        let Some(modified) = self.modified else {
-            return Duration::ZERO;
-        };
-        let since = modified.duration_since(SystemTime::UNIX_EPOCH);
-        let step = if since.map_or(0, |since| since.subsec_nanos()) == 0 {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(50)
-        };
-        // One of a later time was set by hand or another clock, and is as far away.
-        let age = SystemTime::now().duration_since(modified);
-        step.saturating_sub(age.unwrap_or_else(|ahead| ahead.duration()))
+        self.modified.map_or(Duration::ZERO, unsettled)
     }
 }
 

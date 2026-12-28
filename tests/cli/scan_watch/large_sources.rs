@@ -221,7 +221,9 @@ fn a_large_session_is_read_after_the_others_are_saved() {
     assert!(running);
     assert_eq!(sessions(), ["small"]);
 
-    let output = source_failure_scan(&root, &log, &state).output().unwrap();
+    // Has the small one read although it is unchanged.
+    let mut scan = source_failure_scan(&root, &log, &state);
+    let output = scan.arg("--rebuild-baselines").output().unwrap();
     assert_success(&output);
     assert_eq!(sessions(), ["small", "large"]);
     // One summary covers both.

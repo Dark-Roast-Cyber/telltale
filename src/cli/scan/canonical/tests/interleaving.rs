@@ -13,7 +13,7 @@ use super::*;
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use telltale_sources::acquisition::{OPENCODE_SQLITE_RESUME_OVERLAP_MS, SourceRead};
 
@@ -44,6 +44,35 @@ pub(in crate::cli::scan::canonical) fn window_limit() -> usize {
     LIMITS
         .get()
         .map_or(MAX_DRAIN_WINDOWS_PER_SCAN, |(_, windows)| windows)
+}
+
+type Once = Box<dyn FnOnce()>;
+
+thread_local! {
+    /// What happens before and after each of the next reads of a source.
+    static AROUND: RefCell<VecDeque<[Once; 2]>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Runs `test`, with the steps before and after each of the first reads in it.
+#[cfg(unix)]
+pub(in crate::cli::scan) fn around_reads<T, const N: usize>(
+    steps: [[Once; 2]; N],
+    test: impl FnOnce() -> T,
+) -> T {
+    AROUND.set(steps.into_iter().collect());
+    let result = test();
+    assert!(AROUND.take().is_empty(), "too few sources were read");
+    result
+}
+
+pub(in crate::cli::scan) fn during_read<T>(read: impl FnOnce() -> T) -> T {
+    let Some([before, after]) = AROUND.with_borrow_mut(VecDeque::pop_front) else {
+        return read();
+    };
+    before();
+    let result = read();
+    after();
+    result
 }
 
 /// xorshift64*, so a failing seed replays anywhere.

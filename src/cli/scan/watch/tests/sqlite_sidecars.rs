@@ -261,7 +261,7 @@ fn an_unsuitable_shm_is_unknown_and_never_waited_for() {
         let (database, index) = (database.clone(), index.clone());
         std::thread::spawn(move || {
             let sample = sqlite_commit_sample(&database).is_some();
-            let known = known_sources::stamps(&index)[&database].is_some();
+            let known = stamps(&index)[&database].is_some();
             send.send((sample, known)).unwrap();
         });
         let seen = receive.recv_timeout(Duration::from_secs(20));

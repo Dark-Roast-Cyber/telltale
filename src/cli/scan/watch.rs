@@ -48,8 +48,12 @@ pub(super) use large_sources::{Admission as LargeAdmission, ReadResult};
 #[cfg(any(target_os = "macos", windows, test))]
 mod source_metadata;
 
+use super::stamps::{
+    SQLITE_COMMIT_SAMPLE_LEN, SourceIndex, index_of, sqlite_commit_sample, sqlite_sidecar_path,
+    stamps,
+};
 use busy::Busy;
-use known_sources::{KnownSources, SourceIndex, stamps};
+use known_sources::KnownSources;
 
 /// When `watch` decides to run a scan.
 #[derive(Clone, Copy)]
@@ -87,10 +91,6 @@ const SQLITE_COMMIT_RECHECK_DELAYS: [Duration; 4] = [
     Duration::from_secs(3),
     Duration::from_secs(10),
 ];
-/// The leading bytes of `-shm`: both wal-index header copies, which every
-/// published commit rewrites, compared as opaque bytes. The reader marks that
-/// follow change whenever a reader, including the watcher's own scan, starts.
-const SQLITE_COMMIT_SAMPLE_LEN: usize = 96;
 
 /// The startup snapshot and subsequent scan results, never reread on idle wakeups.
 struct WatchHeartbeat {
@@ -536,6 +536,7 @@ pub(crate) fn run_watch(
         history: false,
         backfill: false,
         rebuild_baselines: false,
+        fail_on_source_errors: false,
         max_sources: None,
         // Diagnostics records cover `scan` only.
         diagnostics: None,
@@ -961,18 +962,6 @@ struct SqliteCommitRecheck {
     next: usize,
 }
 
-/// A plain read of the leading `-shm` bytes; never opens the database. A
-/// missing or shorter file means there is nothing to compare, and so does one that is
-/// no regular file, whose open could wait.
-fn sqlite_commit_sample(database: &Path) -> Option<[u8; SQLITE_COMMIT_SAMPLE_LEN]> {
-    use std::io::Read;
-    let mut sample = [0; SQLITE_COMMIT_SAMPLE_LEN];
-    let shm = sqlite_sidecar_path(database, "-shm");
-    let (mut file, _) = crate::file_lock::open_regular_input(&shm).ok()?;
-    file.read_exact(&mut sample).ok()?;
-    Some(sample)
-}
-
 /// Whether an indexed file is a SQLite store.
 fn is_sqlite(index: &SourceIndex, path: &Path) -> Option<bool> {
     let sqlite = |source: &Source| source.kind == SourceKind::Sqlite;
@@ -1187,12 +1176,6 @@ fn watch_event_is_relevant(event: &NotifyEvent, filter: &WatchPathFilter) -> boo
                 .any(|path| filter.normalize(path).is_some()))
 }
 
-fn sqlite_sidecar_path(database: &Path, suffix: &str) -> PathBuf {
-    let mut path = database.as_os_str().to_os_string();
-    path.push(suffix);
-    path.into()
-}
-
 fn watch_paths_equal(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
@@ -1262,13 +1245,7 @@ fn watch_index_from_sources(
     mut discovery: SourceDiscoveryAccounting,
 ) -> (SourceIndex, SourceDiscoveryAccounting) {
     discovery.operational_source_count = sources.len();
-    let mut index = SourceIndex::new();
-    for source in sources {
-        let key = source.path.canonicalize();
-        let key = key.unwrap_or_else(|_| source.path.clone());
-        index.entry(key).or_default().push(source);
-    }
-    (index, discovery)
+    (index_of(sources), discovery)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
-//! Scan execution: selects new or changed sources from scanner state, runs each
-//! through the shared canonical source runtime, applies allowlists, health and
-//! summaries, writes events to the sinks, and then installs the new state.
+//! Scan execution: leaves out the sources that scanner state tells are `unchanged`,
+//! runs each other through the shared canonical source runtime, applies allowlists,
+//! health and summaries, writes events to the sinks, and then installs the new state.
 //!
 //! State is installed only after required durable output succeeds. Source
 //! processing semantics belong in `telltale-core::canonical_runtime`, not here.
@@ -50,6 +50,8 @@ mod diagnostics;
 mod discovery;
 mod parts;
 mod processing;
+mod stamps;
+mod unchanged;
 mod unsupported;
 pub(super) mod watch;
 
@@ -161,6 +163,8 @@ pub(crate) struct ScanConfig<'a> {
     /// deduplicated within this run only. Scan state is never read or written.
     pub(crate) history: bool,
     pub(crate) rebuild_baselines: bool,
+    /// Whether a failure of any source is asked for, so that each is read.
+    pub(crate) fail_on_source_errors: bool,
     pub(crate) max_sources: Option<usize>,
     /// Opt-in diagnostics records; `None` when every category is off.
     pub(crate) diagnostics: Option<ScanDiagnosticsOptions<'a>>,
@@ -202,9 +206,10 @@ pub(super) fn iteration_budget_exhausted(remaining: &mut Option<u32>) -> bool {
 
 /// Which sources a scan should parse and detect against.
 enum ScanTargets {
-    /// Discover and scan every source under the configured root.
+    /// Discover every source under the configured root, and scan them. `scan` leaves
+    /// out those that the scanner state tells are unchanged, and watch none.
     Full,
-    /// Discover every source and scan all but these, which watch knows to be
+    /// Discover every source and scan all but these, which this watch knows to be
     /// unchanged. Each comes with the scanner errors it is known to give, or
     /// `None` if this process never read it.
     Changed {
@@ -484,6 +489,7 @@ fn run_scan_part(
     };
     let first_run = saved_state.is_none();
     let mut state = saved_state.unwrap_or_default();
+    state.check_read_sources();
     // Watch may leave out what it never read only once a scan told what there is.
     if !state.has_inventory() && unchanged.values().any(Option::is_none) {
         unchanged.clear();
@@ -579,6 +585,28 @@ fn run_scan_part(
         Default::default()
     };
     let mcp_servers = so_far.map_or(&mcp_scan.servers, |so_far| &so_far.report.mcp_servers);
+    // Taken before anything is read, so that a change meanwhile remains one.
+    let own_sources = unchanged::applies(&config, save_policy).then(|| {
+        let basis = unchanged::Basis {
+            config: &config,
+            effective_configuration: &effective_configuration,
+            rules: &rule_set.compatibility_export(),
+            allowlist: &allowlist,
+            workspace_roots: so_far
+                .map_or(&workspace_roots, |so_far| &so_far.report.workspace_roots),
+            mcp_servers,
+            baselines: &state.baseline_snapshots,
+        };
+        let all = so_far.map_or(&sources, |so_far| &so_far.report.sources);
+        unchanged::Sources::before_read(&basis, &state, all, &sources)
+    });
+    if let Some(own) = &own_sources
+        && !config.rebuild_baselines
+        && !config.fail_on_source_errors
+        && so_far.is_none()
+    {
+        unchanged = own.unchanged(&state, observed_at_unix_ms);
+    }
     let large_source_bytes = LargeSourceBytes::admitted_by(config.execution.max_source_bytes);
     if let Some(large) = config.large_sources {
         let allowlist = format!("{allowlist:?}");
@@ -598,6 +626,7 @@ fn run_scan_part(
     // Sources in selection order, less any deferred just before acquisition.
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
+    let mut read_whole = Vec::new();
     let mut unchanged_source_count = 0;
     // Whether this scan can speak for every source.
     let mut whole_inventory = !targeted;
@@ -616,12 +645,19 @@ fn run_scan_part(
             });
             continue;
         }
-        let left_out = (!unchanged.is_empty())
-            .then(|| unchanged.get(&canonical_path(&source.path)))
-            .flatten();
+        let left_out = match &own_sources {
+            Some(own) => own.key(source).and_then(|path| unchanged.get(path)),
+            None if unchanged.is_empty() => None,
+            None => unchanged.get(&canonical_path(&source.path)),
+        };
         // One this watch never asked for is left out as a smaller one. Of any other
-        // `LargeSources` knows whether there is more to read, and its errors.
-        if so_far.is_none() && left_out != Some(&None) && parts::is_large(source) {
+        // `LargeSources` knows whether there is more to read, and its errors. A scan
+        // without it leaves out only what was read whole.
+        let left_out_as_small = match left_out {
+            None => false,
+            Some(errors) => errors.is_none() || config.large_sources.is_none(),
+        };
+        if so_far.is_none() && !left_out_as_small && parts::is_large(source) {
             // Not seen by this part, as a deferred one.
             deferred_clients.insert(source.client);
             let admission = config.large_sources.map_or(LargeAdmission::Read, |large| {
@@ -658,39 +694,47 @@ fn run_scan_part(
             continue;
         }
         admitted.push(source);
-        processed_sources.push(canonical::process_canonical_source(
-            source,
-            &state,
-            canonical::CanonicalProcessingOptions {
-                mcp_servers,
-                risk_thresholds: config.execution.risk_thresholds,
-                large_source_bytes,
-                dry_run: config.execution.dry_run,
-                backfill: config.backfill,
-                history: config.history,
-                baseline_deviation: BaselineDeviationConfig {
-                    enabled: config.execution.emit_activity
-                        && config.execution.baseline_deviation_scoring,
-                    ..BaselineDeviationConfig::default()
+        let read = || {
+            canonical::process_canonical_source(
+                source,
+                &state,
+                canonical::CanonicalProcessingOptions {
+                    mcp_servers,
+                    risk_thresholds: config.execution.risk_thresholds,
+                    large_source_bytes,
+                    dry_run: config.execution.dry_run,
+                    backfill: config.backfill,
+                    history: config.history,
+                    baseline_deviation: BaselineDeviationConfig {
+                        enabled: config.execution.emit_activity
+                            && config.execution.baseline_deviation_scoring,
+                        ..BaselineDeviationConfig::default()
+                    },
+                    pre_policy_rules: pre_policy_rules
+                        .as_ref()
+                        .and_then(|rules| rules.as_ref().ok())
+                        .map(std::sync::Arc::as_ref),
+                    tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
+                        telltale_core::canonical_runtime::SourceTokenization {
+                            rules,
+                            pre_policy_rules: pre_policy.as_deref(),
+                        }
+                    }),
                 },
-                pre_policy_rules: pre_policy_rules
-                    .as_ref()
-                    .and_then(|rules| rules.as_ref().ok())
-                    .map(std::sync::Arc::as_ref),
-                tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
-                    telltale_core::canonical_runtime::SourceTokenization {
-                        rules,
-                        pre_policy_rules: pre_policy.as_deref(),
-                    }
-                }),
-            },
-            observed_at.clone(),
-            &rules,
-            config
-                .execution
-                .process_chain
-                .map(|rules| (rules, &process_config)),
-        ));
+                observed_at.clone(),
+                &rules,
+                config
+                    .execution
+                    .process_chain
+                    .map(|rules| (rules, &process_config)),
+            )
+        };
+        let (result, as_known) = match &own_sources {
+            Some(own) => own.read(source, read),
+            None => (read(), None),
+        };
+        read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
+        processed_sources.push(result);
     }
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
@@ -796,6 +840,7 @@ fn run_scan_part(
     let mut detection_matches = BTreeMap::new();
     let mut unevaluated_units = BTreeMap::new();
     let mut unread_records = BTreeMap::new();
+    let read_sources = admitted.clone();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -1166,6 +1211,7 @@ fn run_scan_part(
     let mut first_event = emitted_events.first().map(|event| event.event_id.clone());
     let mut sink_failures: Vec<SinkFailure> = Vec::new();
     let mut alert_persistence_error = None;
+    let mut sources_forgotten = false;
     let should_save = if config.execution.dry_run || config.history {
         false
     } else {
@@ -1174,6 +1220,17 @@ fn run_scan_part(
             Some(probe) => !emitted_events.is_empty() || probe.changed(&state),
         }
     };
+    if let Some(own) = &own_sources {
+        own.note(
+            &mut state,
+            &read_whole,
+            so_far.is_none().then_some(&unchanged),
+        );
+    } else {
+        // Whatever this one evaluated them with, the state has that now.
+        unchanged::forget(&mut state, read_sources);
+    }
+    state.seal_read_sources();
     let prepared_state = if should_save {
         recorder.enter(ScanPhase::StateSave);
         Some(state.prepare_atomic_save(config.execution.state_path)?)
@@ -1219,13 +1276,20 @@ fn run_scan_part(
                         && crate::file_lock::is_lock_busy(&*error) => {}
                 Err(error) => return Err(crate::sink::after_write(error)),
             }
-            sink_failures.extend(
-                config
-                    .execution
-                    .sinks
-                    .deliver_best_effort(&emitted_events)
-                    .map_err(crate::sink::after_write)?,
-            );
+            let failures = config
+                .execution
+                .sinks
+                .deliver_best_effort(&emitted_events)
+                .map_err(crate::sink::after_write)?;
+            // The outbox delivers later to the others.
+            if let Some(own) = &own_sources
+                && !failures.is_empty()
+            {
+                own.forget(&mut state, &unchanged);
+                state.seal_read_sources();
+                sources_forgotten = true;
+            }
+            sink_failures.extend(failures);
         } else {
             // The same order as `SinkSet::deliver`, timed in two parts.
             config
@@ -1242,6 +1306,10 @@ fn run_scan_part(
                 verify_lock()?;
                 if !config.execution.sinks.all_received(&sink_failures) {
                     state.forget_reported_since(reported_before);
+                    if let Some(own) = &own_sources {
+                        own.forget(&mut state, &unchanged);
+                        state.seal_read_sources();
+                    }
                     prepared_state = state.prepare_atomic_save(config.execution.state_path)?;
                 }
                 prepared_state.install_replace(config.execution.state_path)?;
@@ -1314,7 +1382,7 @@ fn run_scan_part(
             }
         }
         if persist_episode_latch {
-            let mut latch_changed = observation.cleared;
+            let mut latch_changed = observation.cleared || sources_forgotten;
             for (sink, identity) in &selection.episode_keys {
                 let identity = if alerts_accepted {
                     identity.as_deref()
@@ -1349,6 +1417,7 @@ fn run_scan_part(
         large_sources,
         outcomes,
         mcp_servers,
+        workspace_roots,
         totals,
         health,
         activity_count,
@@ -1389,6 +1458,10 @@ fn report_scan(
         &report.detection_flow,
         report.rule_count,
     );
+    // There are sources, and all are as they were. Watch keeps what it always said.
+    if config.large_sources.is_none() && source_processing.unchanged_source_count > 0 {
+        warnings.retain(|warning| warning["code"] != "no_sources_selected");
+    }
     if session_store_environment_ignored(config.execution.root, config.execution.clients, &|name| {
         std::env::var_os(name)
     }) {
@@ -2107,7 +2180,7 @@ impl StateChangeProbe {
 
 #[derive(Default)]
 struct SourceProcessingAccounting {
-    /// Sources a watch scan left out because they are unchanged. They are not
+    /// Sources left out because they are unchanged. They are covered, but not
     /// selected.
     unchanged_source_count: usize,
     selected_source_count: usize,

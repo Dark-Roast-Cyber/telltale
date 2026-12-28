@@ -43,6 +43,12 @@ That rule applies to both `baseline_snapshots` and
 `baseline_source_contributions`. A hashed host in current schema remains
 valid. Raw labels are not echoed in the rejection.
 
+Which sources a scan read whole is kept among `seen_detection_fingerprints`, in
+entries that start with `telltale:read_source`: a hash of the path, and a hash of what
+the read followed from. They hold no path. A state without them, as an earlier release
+writes it, has every source read once. An earlier release keeps the entries unread, and
+they count no more once it has scanned.
+
 OpenCode v2 unfinished windows optionally carry `draining: true` plus
 `continue_after_time_updated`, the raw cut independent of the monotone
 `last_time_updated` checkpoint. A cut must be an integer no greater than the

@@ -100,6 +100,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
         },
         backfill: false,
         rebuild_baselines: false,
+        fail_on_source_errors: false,
         max_sources: None,
         diagnostics: None,
         large_sources: None,

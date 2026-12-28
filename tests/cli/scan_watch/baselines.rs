@@ -14,6 +14,8 @@ fn scan_once_persists_incremental_baseline_snapshots() {
                 "scan",
                 "--once",
                 "--allow-fixtures",
+                // Has every source read although it is unchanged.
+                "--rebuild-baselines",
                 "--root",
                 "tests/fixtures/benign_baselines",
                 "--log-path",

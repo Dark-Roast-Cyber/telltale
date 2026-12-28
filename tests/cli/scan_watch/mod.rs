@@ -15,6 +15,7 @@ mod mcp;
 #[cfg(target_os = "linux")]
 mod opencode_cursor;
 mod opencode_relocation;
+mod scan_unchanged;
 mod selection;
 mod source_failures;
 mod summary;
