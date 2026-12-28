@@ -1522,6 +1522,9 @@ to a date-stamped rotated file and starts a fresh active file. The active file
 name stays `telltale-events.jsonl`. Rotated files are named
 `telltale-events-YYYY-MM-DD.jsonl`, with a counter suffix (`.1`, `.2`) for
 same-day rotations. Files beyond the keep count are deleted oldest-first.
+With durable delivery a file is deleted only once all its events are in the outbox. If
+Telltale is killed while it deletes one, a file of up to about the max size can stay
+beyond the keep count. Once its events are in the outbox, you can delete it by hand.
 
 For a Windows user-profile deployment with built-in rotation, set both paths on
 the same Filebeat `filestream` input.

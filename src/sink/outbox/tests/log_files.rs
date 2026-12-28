@@ -542,6 +542,12 @@ fn a_prune_that_was_interrupted_hides_no_event() {
             .outbox
             .prune_eligible_rotations(&journal.log_path, 0);
         assert_eq!(report.protected, usize::from(deleted), "{report:?}");
+        if deleted {
+            // As documented, someone can delete it.
+            let files = journal.files();
+            fs::remove_file(&files[files.len() - 2].path).expect("delete by hand");
+            assert_eq!(journal.reconcile(), Ok(0));
+        }
     }
 }
 
