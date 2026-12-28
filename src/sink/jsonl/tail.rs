@@ -13,7 +13,8 @@ use crate::file_lock::{FileInfo, SidecarLock, log_file_info, open_log, safe_path
 use crate::sink::outbox::is_canonical_record;
 
 /// The members that every release starts a record with, in this order, and what it
-/// writes there. After the schema version it is certain whose record it is.
+/// writes there. What follows the schema version is not compared: any unfinished text
+/// that starts like this at the end of our own log is taken for a record of ours.
 const RECORD_START: [(&str, Value); 8] = [
     ("timestamp", Value::Time),
     ("event_time", Value::Optional(&[])),

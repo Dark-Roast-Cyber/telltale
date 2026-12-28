@@ -27,20 +27,26 @@
 - Fixed, output: a local JSONL that ends in the middle of a record, as after a full disk
   or a killed scan, no longer stops every later scan. After a write that fails halfway the
   log is cut back to what it was. What a killed process left is removed by the next scan
-  with a warning, or gets its line end if only that is missing. Any other end of the log
-  is still refused, and the error now says what is there and how to go on. With durable delivery,
-  removing such a line by hand is no longer taken for lost events.
+  with a warning, or gets its line end if only that is missing. An unfinished line counts
+  as Telltale's if it starts as every release starts a record, up to the schema version;
+  what follows is not compared. Any other end of the log is still refused, and the error
+  now says what is there and how to go on. With durable delivery, removing such a line by
+  hand is no longer taken for lost events.
 - Fixed, output: durable delivery no longer stops for good when a new log file gets the
   file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
   a rotated log that was read completely is deleted by hand. The same holds after
-  durable delivery was off for no more rotations than `keep`. Installations that stopped
-  for the first reason go on with the next scan. Where durable delivery still refuses the
-  log, the message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
-- Fixed, output: durable delivery no longer passes over a rotated log without a word when
-  the file turns up before the log that was read last, as when it was put there by hand.
-  Unless the outbox already has all its events, the scan is refused with the name of the
-  file. A file that an earlier release passed over is named once in a warning. A true
-  copy of a log that was read can now take its place.
+  durable delivery was off for no more rotations than `keep`, also if the last one was
+  interrupted. After more rotations a new outbox is needed, and what still waited in the
+  old one is not sent if its log was deleted. Installations that stopped because of a file
+  identity go on with the next scan if no log is missing. Where durable delivery still
+  refuses the log, the message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
+- Fixed, output: durable delivery no longer passes over events without a word that turn up
+  before the log that was read last, in a file that was put there by hand or that was
+  added to after it was read. Unless the outbox already has all events of the file, the
+  scan is refused with its name. A file that an earlier release passed over is named once
+  in a warning. A true copy of a rotated log that was read can now take its place, but not
+  one of the log that was read last. A change that keeps the length of a file and its last
+  record is not noticed; such a file is kept when its turn to be deleted comes.
 - Changed, output: when a line in the middle of the local JSONL is damaged or empty,
   durable delivery names the file and the line and says how to go on without losing
   another event.
