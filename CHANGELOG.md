@@ -36,6 +36,11 @@
   durable delivery was off for no more rotations than `keep`. Installations that stopped
   for the first reason go on with the next scan. Where durable delivery still refuses the
   log, the message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
+- Fixed, output: durable delivery no longer passes over a rotated log without a word when
+  the file turns up before the log that was read last, as when it was put there by hand.
+  Unless the outbox already has all its events, the scan is refused with the name of the
+  file. A file that an earlier release passed over is named once in a warning. A true
+  copy of a log that was read can now take its place.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

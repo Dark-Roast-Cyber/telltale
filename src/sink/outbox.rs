@@ -624,7 +624,7 @@ impl Outbox {
         {
             return Err(storage_message(CURSOR_FILE_GONE));
         }
-        let deleted = settle_generations(
+        let settled = settle_generations(
             &transaction,
             path_hash,
             &generations,
@@ -679,7 +679,17 @@ impl Outbox {
         transaction
             .commit()
             .map_err(|error| storage_error("commit JSONL ingest", error))?;
-        if deleted > 0 {
+        for name in settled.unread {
+            let text = format!(
+                "warning: {name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
+            );
+            eprintln!(
+                "{}",
+                PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &text)
+            );
+        }
+        if settled.deleted > 0 {
+            let deleted = settled.deleted;
             eprintln!(
                 "warning: {deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
             );
@@ -1799,26 +1809,76 @@ fn validate_generation_metadata_readonly(
     ))
 }
 
-/// Bring the records of the log files up to date with two things that ordinary use
-/// does, where it is certain that no event is passed over. Returns how many rotated
-/// files were deleted by someone else. All other differences are left to be refused.
+/// What there is to tell once [`settle_generations`] is stored.
+#[derive(Default)]
+struct Settled {
+    /// How many rotated files were deleted by someone else.
+    deleted: usize,
+    /// Files that an earlier release recorded but never read.
+    unread: Vec<String>,
+}
+
+/// Bring the records of the log files up to date with what ordinary use does to them,
+/// where it is certain that no event is passed over. All other differences are refused,
+/// here or when the records are compared with the files.
 fn settle_generations(
     transaction: &Transaction<'_>,
     path_hash: &str,
     generations: &[JsonlGeneration],
     cursor: Option<&IngestCursor>,
-) -> Result<usize, Box<dyn std::error::Error>> {
+) -> Result<Settled, Box<dyn std::error::Error>> {
     // Everything after the cursor will be read from its start, and nothing before it.
     let Some((cursor, position)) = cursor.and_then(|cursor| {
         let is_cursor = |file: &JsonlGeneration| file.identity == cursor.generation_id;
         Some((cursor, generations.iter().position(is_cursor)?))
     }) else {
-        return Ok(0);
+        return Ok(Settled::default());
     };
     if cursor.journal_path_hash != path_hash {
-        return Ok(0);
+        return Ok(Settled::default());
     }
     let metadata = read_generation_metadata(transaction)?;
+    let mut settled = Settled::default();
+
+    for file in &generations[..position] {
+        let record = metadata
+            .iter()
+            .find(|record| record.generation_id == file.identity);
+        if record.is_some_and(|record| record.lifecycle != GenerationLifecycle::Present)
+            || starts_with_a_recorded_event(transaction, file)?
+        {
+            continue;
+        }
+        let told = format!("unread_log:{}", file.identity);
+        let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)";
+        if transaction
+            .query_row(sql, params![told], |row| row.get::<_, bool>(0))
+            .map_err(|error| storage_error("read what was told", error))?
+        {
+            continue;
+        }
+        if let Some(payloads) = stored_records(transaction, file) {
+            for payload in &payloads {
+                insert_payload_transaction(transaction, payload, &[])?;
+            }
+            continue;
+        }
+        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+        // With origins it is a new file with the identity of one that was read.
+        if record.is_none() || has_origins(transaction, &file.identity)? {
+            return Err(storage_message(format!(
+                "{name} sorts before the log last read but was never read. Set a new delivery.outbox_path to send all logs. If you move it away instead, its events are never sent"
+            )));
+        }
+        // It has been so since an earlier release, so it does not stop delivery now.
+        transaction
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, '1')",
+                params![told],
+            )
+            .map_err(|error| storage_error("record what was told", error))?;
+        settled.unread.push(name.into_owned());
+    }
 
     // A file system can give a new file the identity of a deleted one.
     let reused = generations[position + 1..].iter().filter(|file| {
@@ -1834,7 +1894,7 @@ fn settle_generations(
             .map_err(|error| storage_error("open JSONL cursor generation", error))?;
         verify_cursor_against_file(cursor, &mut file)?;
         if !nothing_is_missing(transaction, &generations[position..])? {
-            return Ok(0);
+            return Ok(settled);
         }
     }
     for file in reused {
@@ -1854,17 +1914,6 @@ fn settle_generations(
             .map_err(|error| storage_error("record a new log", error))?;
     }
 
-    // A file beside or before the cursor that the outbox does not know can be a changed
-    // copy of the missing one, and would not be read.
-    let unknown = generations[..position].iter().any(|file| {
-        !metadata
-            .iter()
-            .any(|record| record.generation_id == file.identity)
-    });
-    if unknown {
-        return Ok(0);
-    }
-    let mut deleted = 0;
     for record in metadata.iter().filter(|record| {
         record.lifecycle == GenerationLifecycle::Present
             && record.journal_path_hash == path_hash
@@ -1874,14 +1923,7 @@ fn settle_generations(
     }) {
         // The cursor leaves a file only at its end, and only for a later one. So a file
         // that events came from and that it is not in was read completely.
-        let was_read = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM event_origins WHERE generation_id = ?1)",
-                params![record.generation_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|error| storage_error("read the origins of a missing log", error))?;
-        if was_read {
+        if has_origins(transaction, &record.generation_id)? {
             transaction
                 .execute(
                     "UPDATE journal_generations SET lifecycle = 'pruned', pruned_at = ?1
@@ -1889,10 +1931,10 @@ fn settle_generations(
                     params![unix_seconds(), record.generation_id],
                 )
                 .map_err(|error| storage_error("record a deleted log", error))?;
-            deleted += 1;
+            settled.deleted += 1;
         }
     }
-    Ok(deleted)
+    Ok(settled)
 }
 
 /// Whether the names of the files from the cursor on show that none between them is
@@ -1933,13 +1975,73 @@ fn is_stored_completely(
     connection: &Connection,
     file: &JsonlGeneration,
 ) -> Result<bool, Box<dyn std::error::Error>> {
+    let progress = read_generation(file)?;
+    Ok(progress.complete
+        && generation_origins_match(connection, &file.identity, &progress.payloads)?)
+}
+
+/// The records of a file if the outbox holds each of them, from whatever file.
+fn stored_records(
+    connection: &Connection,
+    file: &JsonlGeneration,
+) -> Option<Vec<Event3DurablePayload>> {
+    let progress = read_generation(file).ok()?;
+    let is_stored = |payload| matches!(event_is_already_stored(connection, payload), Ok(true));
+    (progress.complete && progress.payloads.iter().all(is_stored)).then_some(progress.payloads)
+}
+
+fn read_generation(
+    file: &JsonlGeneration,
+) -> Result<GenerationProgress, Box<dyn std::error::Error>> {
     let bytes = open_pinned_read(&file.path)
         .and_then(|mut file| file.snapshot())
         .map_err(|error| storage_error("read JSONL generation", error))?;
     let identity = file.identity.clone();
-    let progress = parse_generation(&JournalSnapshot { identity, bytes }, 0)?;
-    Ok(progress.complete
-        && generation_origins_match(connection, &file.identity, &progress.payloads)?)
+    parse_generation(&JournalSnapshot { identity, bytes }, 0)
+}
+
+/// Whether the first event in this file is one that was read from its start. Another
+/// file with the same identity has another one there.
+fn starts_with_a_recorded_event(
+    connection: &Connection,
+    file: &JsonlGeneration,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut statement = connection
+        .prepare("SELECT event_id FROM event_origins WHERE generation_id = ?1 AND byte_offset = 0")
+        .map_err(|error| storage_error("read the origins of a log", error))?;
+    let recorded = statement
+        .query_map(params![file.identity], |row| row.get::<_, String>(0))
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|error| storage_error("read the origins of a log", error))?;
+    if recorded.is_empty() {
+        return Ok(false);
+    }
+    let mut opened = open_pinned_read(&file.path)
+        .map_err(|error| storage_error("open JSONL generation", error))?;
+    // The ID is among the first members, so this is enough.
+    let length = opened.length().min(8 * 1024) as usize;
+    let start = opened
+        .read_range(0, length)
+        .map_err(|error| storage_error("read JSONL generation", error))?;
+    let start = String::from_utf8_lossy(&start);
+    let first = start.lines().next().unwrap_or_default();
+    Ok(recorded
+        .iter()
+        .any(|id| first.contains(&format!("\"event_id\":\"{id}\""))))
+}
+
+/// Whether any event was read from this file.
+fn has_origins(
+    connection: &Connection,
+    generation_id: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_origins WHERE generation_id = ?1)",
+            params![generation_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage_error("read the origins of a log", error))
 }
 
 /// Ingest form: validate, then record every unrecorded generation as present

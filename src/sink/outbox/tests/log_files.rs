@@ -1,6 +1,7 @@
 //! Log files that come, go and change beside the outbox: what is certain goes on, and
 //! everything else is refused with what a person can do.
 
+use super::super::{Settled, settle_generations};
 use super::*;
 
 const SINKS: &[&str] = &["sink-a"];
@@ -79,6 +80,45 @@ impl Journal {
             )
             .expect("origin in the deleted file");
         active
+    }
+
+    /// A log with an older name than all others.
+    fn older_log(&self, text: &[u8]) -> std::path::PathBuf {
+        let path = self._temp.path().join("events-2020-01-01.jsonl");
+        fs::write(&path, text).expect("older log");
+        path
+    }
+
+    fn record_as_an_earlier_release(&self, path: &std::path::Path) {
+        self.outbox
+            .connection
+            .execute(
+                "INSERT INTO journal_generations
+                 SELECT ?1, value, 1, 'present', NULL FROM meta WHERE key = 'journal_path_hash'",
+                [self.identity(path)],
+            )
+            .expect("record");
+    }
+
+    /// Where an event was in the deleted file whose identity this one has.
+    fn add_stale_origin(&self, path: &std::path::Path) {
+        self.outbox
+            .connection
+            .execute(
+                "INSERT INTO event_origins SELECT event_id, ?1, 0 FROM events LIMIT 1",
+                [self.identity(path)],
+            )
+            .expect("stale origin");
+    }
+
+    fn settle(&mut self) -> Settled {
+        let files = self.files();
+        let cursor = self.outbox.ingest_cursor().expect("cursor");
+        let transaction = self.outbox.connection.transaction().expect("transaction");
+        let hash = journal_path_hash(&self.log_path);
+        let settled = settle_generations(&transaction, &hash, &files, cursor.as_ref());
+        transaction.commit().expect("commit");
+        settled.expect("settled")
     }
 
     fn is_pending(&self, event: &Event) -> bool {
@@ -341,11 +381,11 @@ fn a_missing_log_that_was_not_read_to_its_end_is_refused() {
     fs::rename(&aside, partly_read).expect("move back");
     assert_eq!(journal.reconcile(), Ok(2));
 
-    // It turned up behind the cursor, so none of it was read.
+    // An earlier release has recorded it without reading it.
     let mut journal = Journal::new();
-    let older = journal._temp.path().join("events-2020-01-01.jsonl");
-    fs::write(&older, line(&marked_event("TT_NEVER_READ"))).expect("older log");
-    journal.reconcile().expect("registered only");
+    let older = journal.older_log(&line(&marked_event("TT_NEVER_READ")));
+    journal.record_as_an_earlier_release(&older);
+    journal.reconcile().expect("goes on");
     fs::remove_file(&older).expect("delete");
     journal.assert_refused(state, "new delivery.outbox_path");
 }
@@ -361,7 +401,93 @@ fn a_replaced_rotated_log_is_refused() {
     let aside = journal._temp.path().join("aside");
     fs::write(&aside, copy.concat()).expect("edited copy");
     fs::rename(&aside, &journal.rotated).expect("replace");
-    journal.assert_refused("missing present generation", "not a copy");
+    journal.assert_refused("was never read", "Set a new delivery.outbox_path");
+}
+
+/// Everything in it is in the outbox, so nothing is passed over.
+#[test]
+fn a_true_copy_of_a_log_that_was_read_takes_its_place() {
+    let mut journal = Journal::new();
+    let aside = journal._temp.path().join("aside");
+    fs::copy(&journal.rotated, &aside).expect("copy");
+    fs::rename(&aside, &journal.rotated).expect("replace");
+    assert_eq!(journal.reconcile(), Ok(0));
+    // It is a log like any other now, and is deleted once there are enough later ones.
+    let report = journal
+        .outbox
+        .prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!((report.pruned, report.protected), (1, 0), "{report:?}");
+}
+
+/// The cursor is past such a file, so its events would never be sent.
+#[test]
+fn an_unknown_log_before_the_cursor_is_refused_until_a_new_outbox_reads_it() {
+    let unread = marked_event("TT_UNREAD");
+    let whole = line(&unread);
+    for text in [&whole[..], &whole[..whole.len() / 2], b"{\"other\":1}\n"] {
+        let mut journal = Journal::new();
+        journal.older_log(&[&fs::read(&journal.rotated).expect("log"), text].concat());
+        journal.assert_refused("events-2020-01-01.jsonl", "Set a new delivery.outbox_path");
+        journal.assert_refused("was never read", "its events are never sent");
+    }
+    let mut journal = Journal::new();
+    let older = journal.older_log(&whole);
+    journal.assert_refused("was never read", "Set a new delivery.outbox_path");
+    journal.outbox = Outbox::open(named_private_outbox_path(&journal._temp, "new")).expect("new");
+    assert_eq!(journal.reconcile(), Ok(3));
+    assert!(journal.is_pending(&unread));
+    // The other way: the old outbox goes on without the file.
+    journal.outbox = Outbox::open(&journal.outbox_path).expect("old");
+    fs::rename(older, journal._temp.path().join("aside")).expect("move away");
+    assert_eq!(journal.reconcile(), Ok(0));
+}
+
+/// Releases up to 0.9.0-rc.1 recorded such a file and never read it. That is told once
+/// and stops nothing.
+#[test]
+fn a_log_that_an_earlier_release_passed_over_is_told_once() {
+    // One with nothing in it, or read before outboxes stored where events came from,
+    // is not told.
+    for (case, told) in [("unread", 1), ("empty", 0), ("read", 0)] {
+        let mut journal = Journal::new();
+        let older = journal.older_log(&match case {
+            "unread" => line(&marked_event("TT_PASSED_OVER")),
+            "empty" => Vec::new(),
+            _ => fs::read(&journal.rotated).expect("log"),
+        });
+        journal.record_as_an_earlier_release(&older);
+        for expected in [told, 0] {
+            assert_eq!(journal.settle().unread.len(), expected);
+        }
+        let next = journal.write();
+        assert_eq!(journal.reconcile(), Ok(1));
+        assert!(journal.is_pending(&next));
+        assert!(older.exists());
+    }
+}
+
+/// The clock was ahead and is right again. Every later log still sorts after the ones
+/// there are, so none turns up before the cursor.
+#[test]
+fn a_clock_that_went_back_hides_no_log() {
+    for always_durable in [true, false] {
+        let mut journal = Journal::new();
+        let ahead = journal._temp.path().join("events-2099-12-31.jsonl");
+        fs::rename(&journal.rotated, ahead).expect("rotated by a wrong clock");
+        journal.reconcile().expect("the same file");
+        let mut events = Vec::new();
+        for _ in 0..4 {
+            events.push(journal.write());
+            if always_durable {
+                assert_eq!(journal.reconcile(), Ok(1));
+            }
+        }
+        journal.reconcile().expect("durable again");
+        assert!(events.iter().all(|event| journal.is_pending(event)));
+        let files = journal.files();
+        let name = files[files.len() - 2].path.file_name().expect("name");
+        assert_eq!(name, "events-2099-12-31.4.jsonl");
+    }
 }
 
 /// Restored in place from an older backup, or edited.
@@ -444,4 +570,15 @@ fn a_rotated_log_that_cannot_be_deleted_is_deleted_later() {
         .prune_eligible_rotations(&journal.log_path, 0);
     assert_eq!((report.pruned, report.warnings.len()), (2, 0), "{report:?}");
     assert!(!journal.rotated.exists());
+}
+
+/// Best-effort delivery deletes logs that the outbox still has as present. A release
+/// that took free counters again could put a new file with such an identity here.
+#[test]
+fn an_unread_log_with_the_identity_of_a_recorded_one_is_refused() {
+    let mut journal = Journal::new();
+    let older = journal.older_log(&line(&marked_event("TT_UNREAD")));
+    journal.record_as_an_earlier_release(&older);
+    journal.add_stale_origin(&older);
+    journal.assert_refused("was never read", "Set a new delivery.outbox_path");
 }

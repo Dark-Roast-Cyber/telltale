@@ -1104,7 +1104,8 @@ These states stop every scan, because Telltale cannot tell which events it has r
 | The message contains | What happened | What you can do |
 | --- | --- | --- |
 | `missing present generation (the one last read)` | The log file that was read last is gone, so nothing shows what was read of the later ones. | Move the file itself back if you have it; a copy has another file identity. Otherwise use a new outbox. |
-| `missing present generation` | Another log file is gone or was replaced, and nothing shows that all of it was read. | The same. |
+| `missing present generation` | Another log file is gone, and nothing shows that all of it was read. | The same. |
+| `was never read` | A rotated file sorts before the log that was read last, but its events are not in the outbox. Someone put it there, replaced a rotated log with a changed one, or a release up to 0.9.0-rc.1 named it so while durable delivery was off. | Use a new outbox: it reads this file too. If you move the file away instead, delivery goes on, but the events that are only in it are never sent. |
 | `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
 | `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
 | `reappeared as` | A rotated file has the identity of a log file that was deleted earlier, and a later file is missing or it is older than what was read last. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
@@ -1121,6 +1122,10 @@ You can switch to best-effort delivery and back. The log files written in betwee
 read and sent, so the receiver gets their events a second time. But best-effort delivery
 deletes rotated files beyond `keep`. If the log was rotated more often than that, the file
 that was read last is gone, and you need a new outbox.
+
+A warning, `was never read, so its events were not sent`, comes once for a file that a
+release up to 0.9.0-rc.1 passed over without telling. Delivery goes on. A new outbox sends
+the events of that file too, as long as the file is there.
 
 Two changes do not stop anything. A rotated log file that was read completely can be
 deleted by hand: its events are in the outbox, and a warning says that it is gone. And a
