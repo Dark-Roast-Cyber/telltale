@@ -780,7 +780,7 @@ rules:
     reason: "PowerShell -> Rubeus - Kerberos attack tool"
     source_severity: 3
   - id: procchain.credaccess.reg_hive_export
-    title: "cmd exported a registry hive that holds secrets"
+    title: "cmd exported a credential registry hive"
     category: credential_access
     severity: high
     score: 58
@@ -793,7 +793,7 @@ rules:
       - "\\bsave\\b.*\\b(sam|security|system)\\b"
       - "\\bexport\\b.*\\b(sam|security)\\b"
   - id: procchain.credaccess.reg_hive_export_ps
-    title: "PowerShell exported a registry hive that holds secrets"
+    title: "PowerShell exported a credential registry hive"
     category: credential_access
     severity: high
     score: 58
@@ -4165,7 +4165,7 @@ standalone:
     patterns:
       - "\\s+-e(nc|ncodedcommand|c|n)?\\s+[A-Za-z0-9+/=]{16,}"
   - id: procchain.credaccess.credential_dump_command
-    title: "Password-dumping command line observed"
+    title: "Credential-dumping command line observed"
     category: credential_access
     severity: critical
     score: 85
@@ -4428,7 +4428,7 @@ correlations:
       - any_category:
           - discovery
   - id: procchain.correlation.rmm_then_credential_or_evasion
-    title: "RMM agent spawned PowerShell before secret access or defence tampering"
+    title: "RMM agent spawned PowerShell before credential access or defence tampering"
     category: command_and_control
     severity: high
     score: 60

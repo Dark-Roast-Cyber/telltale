@@ -503,7 +503,7 @@ EXPLICIT: list[dict] = [
         tier="high", technique="T1003.002",
         reason="cmd -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline password and hash extraction",
         cmdline_any=[r"\bsave\b.*\b(sam|security|system)\b", r"\bexport\b.*\b(sam|security)\b"],
-        title="cmd exported a registry hive that holds secrets",
+        title="cmd exported a credential registry hive",
     ),
     dict(
         id="procchain.credaccess.reg_hive_export_ps",
@@ -511,7 +511,7 @@ EXPLICIT: list[dict] = [
         tier="high", technique="T1003.002",
         reason="PowerShell -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline password and hash extraction",
         cmdline_any=[r"\bsave\b.*\b(sam|security|system)\b", r"\bexport\b.*\b(sam|security)\b"],
-        title="PowerShell exported a registry hive that holds secrets",
+        title="PowerShell exported a credential registry hive",
     ),
     dict(
         id="procchain.persistence.reg_run_key",
@@ -1342,7 +1342,7 @@ STANDALONE = [
     ),
     dict(
         id="procchain.credaccess.credential_dump_command",
-        title="Password-dumping command line observed",
+        title="Credential-dumping command line observed",
         category="credential_access", tier="critical", confidence="high",
         mitre=["T1003.001"],
         reason="Command line names a password-dumping technique or tool",
@@ -1536,7 +1536,7 @@ CORRELATIONS = [
     ),
     dict(
         id="procchain.correlation.rmm_then_credential_or_evasion",
-        title="RMM agent spawned PowerShell before secret access or defence tampering",
+        title="RMM agent spawned PowerShell before credential access or defence tampering",
         category="command_and_control", tier="high", score=60, confidence="medium",
         mitre=["T1219", "T1003"],
         reason="A remote monitoring agent spawned an interpreter and secret-access or defence-evasion behaviour followed on the same host",

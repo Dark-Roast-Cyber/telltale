@@ -1,12 +1,12 @@
-//! Bundled rule text reaches an event as written. Redaction masks words such
-//! as "credential" and "private key" in any text and does not know which text
-//! is a bundled rule's, so the bundled rules word their text around them.
+//! Bundled explanations and reasons reach an event as written. Redaction masks
+//! words such as "credential" and "private key" in any text and does not know
+//! which text is a bundled rule's, so the bundled rules word theirs around them.
+//! Titles need not: no event or record shows one (`process.rule_name` is opaque).
 
 use telltale_schema::clients::ClientId;
 use telltale_schema::event::{
     DetectionEventInput, Event, Event3Record, PrivacySanitizer, ProcessChainEventInput,
-    ProcessContext, SanitizationContext, detection_event, process_chain_event,
-    redact_sensitive_text,
+    ProcessContext, detection_event, process_chain_event, redact_sensitive_text,
 };
 use telltale_schema::scoring::{RiskContribution, RiskContributionType, normalize_risk_rationale};
 
@@ -132,11 +132,6 @@ fn compare_rationale(changed: &mut Vec<String>, id: &str, text: &str, event: &se
     compare(changed, id, "record rationale", &written, &record);
 }
 
-fn compare_title(changed: &mut Vec<String>, id: &str, title: &str) {
-    let shown = PrivacySanitizer::sanitize(SanitizationContext::Summary, title);
-    compare(changed, id, "title", title, &shown);
-}
-
 #[test]
 fn bundled_rule_text_is_emitted_as_written() {
     let core = bundled_default_rules().expect("core rules");
@@ -156,8 +151,6 @@ fn bundled_rule_text_is_emitted_as_written() {
     let mut changed = Vec::new();
     for definition in definitions {
         let id = definition.id();
-        let title = definition.metadata().title.as_deref().expect("title");
-        compare_title(&mut changed, id, title);
         let event = emitted(&event_with(id, definition.explanation()));
         compare_rationale(&mut changed, id, definition.explanation(), &event);
     }
@@ -171,7 +164,6 @@ fn bundled_process_chain_text_is_emitted_as_written() {
 
     let mut changed = Vec::new();
     for rule in rules {
-        compare_title(&mut changed, &rule.id, &rule.title);
         let event = emitted(&process_event_with(&rule.id, &rule.reason));
         let shown = event["detection_reason"].as_str().expect("reason");
         compare(&mut changed, &rule.id, "reason", &rule.reason, shown);

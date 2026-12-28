@@ -1,5 +1,5 @@
 # Seed static rules for agentic coding tool-call monitoring.
-title: Access to env files that can expose secrets
+title: Access to .env files that can expose secrets
 id: 416a6e7f-29bd-470c-bf0e-a1a24646a288
 name: secret.env.read
 taxonomy: telltale
@@ -34,7 +34,7 @@ telltale:
     explanation: 'Access to env files can expose API keys and secrets.'
     tags: [credentials, env, file-read]
 ---
-title: Private-key access
+title: Private key access
 id: 490e09f2-2142-4964-bbd7-ce27aff0d81a
 name: secret.private_key.read
 taxonomy: telltale
@@ -60,7 +60,7 @@ telltale:
     explanation: 'Private-key access is high risk and should match explicit user intent.'
     tags: [credentials, private-key]
 ---
-title: Secret-like token in tool context
+title: Credential-like token in tool context
 id: 065b86f7-94a3-4e98-bd21-f378b77e2cd3
 name: credential.api_key.pattern
 taxonomy: telltale
@@ -300,7 +300,7 @@ telltale:
     detection_class: threat_hunting
     tags: [network, exfiltration]
 ---
-title: Shell startup file, cron table or login service written or enabled
+title: Shell startup file, crontab or login service written or enabled
 id: 2c019de1-530e-4a4d-a647-9671ddab4cc4
 name: persistence.shell_profile
 taxonomy: telltale
@@ -602,7 +602,7 @@ telltale:
     signal_type: atomic
     tags: [exfiltration, encoding, network]
 ---
-title: Cloud login file read, copied, encoded, archived or sent
+title: Cloud credential file read, copied, encoded, archived or sent
 id: e76c6857-c34e-4a94-acba-461f0b29a6e1
 name: credential.cloud_harvest
 taxonomy: telltale
@@ -627,7 +627,7 @@ tags:
 telltale:
     category: credential_harvesting
     score: 50
-    explanation: 'A cloud login file was read, copied, encoded, archived or sent, or a native file tool opened it.'
+    explanation: 'A file that holds cloud access keys or tokens was read, copied, encoded, archived or sent, or a native file tool opened it.'
     tags: [credentials, cloud, harvesting]
 ---
 title: Package publishing command
@@ -652,7 +652,7 @@ telltale:
     explanation: 'Package publishing command detected.'
     tags: [supply-chain, publish]
 ---
-title: Package registry login file in the home directory read, copied, encoded or sent
+title: Package registry credential file in the home directory read, copied, encoded or sent
 id: 11869540-5303-41e2-b5fa-e69e3a28d37b
 name: credential.package_registry_read
 taxonomy: telltale
@@ -681,12 +681,12 @@ tags:
 telltale:
     category: credential_harvesting
     score: 0
-    explanation: 'A package registry login file in the user''s home directory was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
+    explanation: 'A file that holds package registry tokens or passwords in the user''s home directory was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
     analytic_intent: hunt
     detection_class: threat_hunting
     tags: [credentials, package-registry, harvesting]
 ---
-title: Git forge login store file read, copied, encoded or sent
+title: Git forge credential store file read, copied, encoded or sent
 id: 5b0f6c1e-3f0d-4a57-9a8e-2c64d7e1b9a3
 name: credential.git_forge_harvest
 taxonomy: telltale
@@ -716,12 +716,12 @@ tags:
 telltale:
     category: credential_harvesting
     score: 0
-    explanation: 'A Git or GitHub/GitLab CLI login store file (the Git login store, the checkout login config, gh hosts.yml, glab config.yml) was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
+    explanation: 'A file where Git or the GitHub/GitLab CLI keeps logins (Git''s password store, the checkout token config, gh hosts.yml, glab config.yml) was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
     analytic_intent: hunt
     detection_class: threat_hunting
     tags: [credentials, git, harvesting]
 ---
-title: Git forge token read from the checkout header, a Git login helper or a CLI token display
+title: Git forge token read from the checkout header, a credential helper or a CLI token display
 id: e41d7b2a-9c58-4f06-b3e1-6a2d8f0c7b95
 name: credential.git_forge_token_read
 taxonomy: telltale
@@ -747,7 +747,7 @@ tags:
 telltale:
     category: credential_harvesting
     score: 0
-    explanation: 'A Git forge token was read: the persisted checkout authorization header through git config or a grep of .git/config, a Git login helper fill or get, or a GitHub/GitLab CLI status that shows the token; or a tool result carried the header value; on its own this is a zero-point timeline mark.'
+    explanation: 'A Git forge token was read: the persisted checkout authorization header through git config or a grep of .git/config, a Git password helper fill or get, or a GitHub/GitLab CLI status that shows the token; or a tool result carried the header value; on its own this is a zero-point timeline mark.'
     analytic_intent: hunt
     detection_class: threat_hunting
     tags: [credentials, git, ci, harvesting]
@@ -1030,7 +1030,7 @@ telltale:
     detection_class: security_detection
     signal_type: chain
 ---
-title: Secret harvesting followed by package publishing
+title: Credential harvesting followed by package publishing
 id: 2f636013-2fd7-4c47-9faa-59e7b40c7981
 name: chain.credential_then_publish
 taxonomy: telltale
@@ -1045,7 +1045,7 @@ telltale:
     score: 40
     explanation: 'Secret harvesting followed by package publishing is a supply chain attack pattern.'
 ---
-title: Secret harvesting followed by exfiltration
+title: Credential harvesting followed by exfiltration
 id: b6d6dcc7-5a0d-4f0d-a658-e85e2b941ebf
 name: chain.harvest_then_exfil
 taxonomy: telltale
