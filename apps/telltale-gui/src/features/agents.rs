@@ -29,7 +29,7 @@ pub static FEATURE: Feature = Feature {
     init,
     open,
     view,
-    actions: Some(actions),
+    actions: None,
     badge: None,
 };
 
@@ -194,7 +194,7 @@ impl Agent {
             (count, _) => ui::count(count as usize, "session file"),
         };
         if let Some(at) = self.last_finding {
-            about.push_str(&format!("  ·  Last finding {}", ui::ago_words(at)));
+            about.push_str(&format!(" · Last finding {}", ui::ago_words(at)));
         }
         about
     }
@@ -235,17 +235,6 @@ fn is_offered(app: &App, id: &str) -> bool {
     FEATURES
         .iter()
         .any(|feature| feature.id == id && app.available(feature))
-}
-
-fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
-    if app.page::<Page>().reader.is_open() || !is_offered(app, "hooks") {
-        return row();
-    }
-    Button::new("Hooks")
-        .variant(ButtonVariant::Ghost)
-        .on_press(|app: &mut App, tx: &mut Tx| app.open("hooks", tx))
-        .build(k)
-        .key("agents-hooks")
 }
 
 fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {

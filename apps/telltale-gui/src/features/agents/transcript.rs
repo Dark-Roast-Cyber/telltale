@@ -290,6 +290,9 @@ fn explain(reason: &str) -> String {
         .unwrap_or(reason);
     match code {
         "source_missing" => "The file is not there.".into(),
+        "no discovered source holds records of the session" => {
+            "No session with this ID was found.".into()
+        }
         "session_record_cursor_changed" => {
             "The session changed while you were reading it. Open it again.".into()
         }
@@ -479,12 +482,11 @@ pub(super) fn view(app: &App, k: &Kit) -> El {
     let Some(session) = &app.page::<Page>().reader.session else {
         return rune::el();
     };
-    let bar = row().w_full().px(ui::EDGE).py(ui::INSET).child(head(
-        k,
-        "session-back",
-        &session.title,
-        close,
-    ));
+    // Where the head of the agent's page is.
+    let bar = ui::column(head(k, "session-back", &session.title, close))
+        .px(ui::EDGE)
+        .pt(ui::EDGE)
+        .pb(ui::INSET);
     let body = match &session.state {
         State::Loading(_) if session.records.is_empty() => ui::loading(k),
         State::Failed(reason) if session.records.is_empty() => {
@@ -525,10 +527,17 @@ fn records(session: &Session, k: &Kit) -> El {
                 let Some(session) = &app.page::<Page>().reader.session else {
                     return row();
                 };
-                match session.records.get(index) {
-                    Some(record) => record_row(record, &kit),
-                    None => end(session, &kit),
-                }
+                let Some(record) = session.records.get(index) else {
+                    return end(session, &kit);
+                };
+                // A time that the record above has too says nothing new.
+                let above = index.checked_sub(1).map(|above| &session.records[above]);
+                let above = above.and_then(Record::clock);
+                record_row(
+                    record,
+                    record.clock().filter(|at| above.as_ref() != Some(at)),
+                    &kit,
+                )
             },
         );
     col()
@@ -541,7 +550,7 @@ fn records(session: &Session, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
-fn record_row(record: &Record, k: &Kit) -> El {
+fn record_row(record: &Record, at: Option<String>, k: &Kit) -> El {
     let who = match record.kind.as_str() {
         "user_message" => "User".to_owned(),
         "assistant_message" => "Assistant".to_owned(),
@@ -559,7 +568,7 @@ fn record_row(record: &Record, k: &Kit) -> El {
         line = line.child(ui::small(k, crate::inert::name(tool)).truncate());
     }
     line = line.child(rune::spacer());
-    if let Some(at) = record.occurred_at.as_deref().and_then(clock) {
+    if let Some(at) = at {
         line = line.child(ui::small(k, at));
     }
     let mut body = inert(&record.text, MAX_TEXT);
@@ -570,41 +579,43 @@ fn record_row(record: &Record, k: &Kit) -> El {
     if is_blank {
         body = "No text recorded".into();
     }
-    col()
-        .role("listitem")
+    let body = text(body)
+        .font(if is_blank {
+            k.ty.small
+        } else if is_tool {
+            k.ty.mono
+        } else {
+            k.ty.ui
+        })
+        .color(if is_blank {
+            k.c.text_faint
+        } else {
+            k.c.text_base
+        })
         .w_full()
+        .wrap_anywhere()
+        .selectable(true);
+    ui::column(col().gap(ui::TIGHT).child(line).child(body))
+        .role("listitem")
         .px(ui::EDGE)
         .py(ui::INSET)
-        .gap(ui::TIGHT)
-        .child(line)
-        .child(
-            text(body)
-                .font(if is_blank {
-                    k.ty.small
-                } else if is_tool {
-                    k.ty.mono
-                } else {
-                    k.ty.ui
-                })
-                .color(if is_blank {
-                    k.c.text_faint
-                } else {
-                    k.c.text_base
-                })
-                .w_full()
-                .max_w(ui::READABLE)
-                .wrap_anywhere()
-                .selectable(true),
-        )
 }
 
-/// The date and time on the user's own clock.
-fn clock(at: &str) -> Option<String> {
-    OffsetDateTime::parse(at, &Rfc3339).ok().map(ui::local_time)
+impl Record {
+    /// The date and time on the user's own clock.
+    fn clock(&self) -> Option<String> {
+        let at = OffsetDateTime::parse(self.occurred_at.as_deref()?, &Rfc3339);
+        at.ok().map(ui::local_time)
+    }
 }
 
+/// The last row: whether there is more.
 fn end(session: &Session, k: &Kit) -> El {
-    let mut line = ui::item(k, ui::TWO_LINES).px(ui::EDGE).gap(ui::INSET);
+    ui::column(end_line(session, k)).px(ui::EDGE)
+}
+
+fn end_line(session: &Session, k: &Kit) -> El {
+    let mut line = ui::item(k, ui::TWO_LINES).px(0.0).gap(ui::INSET);
     if let State::Failed(reason) = &session.state {
         return line.child(ui::note(k, reason).grow(1.0).min_w(0.0));
     }
