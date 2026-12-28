@@ -167,10 +167,10 @@ fn facts(k: &Kit, finding: &Finding) -> El {
         .selectable(true)
         .item_el("Agent", value(k, agent_name(&common.client)));
     if let Some(tool) = finding.tool() {
-        facts = facts.item_el("Tool", value(k, inert_line(tool)));
+        facts = facts.item_el("Tool", named(k, tool));
     }
     if let Some(model) = &common.model {
-        facts = facts.item_el("Model", value(k, inert_line(model)));
+        facts = facts.item_el("Model", named(k, model));
     }
     if !finding.suppressed {
         facts = facts.item("Risk score", common.risk_score.to_string());
@@ -178,9 +178,19 @@ fn facts(k: &Kit, finding: &Finding) -> El {
     facts
         .item_el(
             "Session",
-            copyable(k, "copy-session", "session id", &common.session_id),
+            copyable(k, "copy-session", "session ID", &common.session_id),
         )
         .build(k)
+}
+
+/// A name from the session. For a hidden one the pointer shows its hash, which
+/// is the same wherever that name occurs.
+fn named(k: &Kit, name: &str) -> El {
+    let shown = value(k, crate::inert::name(name));
+    if crate::inert::hidden(name).is_some() {
+        return shown.help(name.to_owned());
+    }
+    shown
 }
 
 /// A value from the session, which may be one long word.
@@ -340,8 +350,8 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
     let list = list
         .item("Reported", ui::local_time(finding.observed))
         .item_el(
-            "Finding id",
-            copyable(k, "copy-finding", "finding id", finding.id()),
+            "Finding ID",
+            copyable(k, "copy-finding", "finding ID", finding.id()),
         );
     content.child(list.build(k))
 }

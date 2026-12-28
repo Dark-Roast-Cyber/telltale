@@ -480,7 +480,11 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .label("Read-only"),
         );
     } else if selected && app.unsaved.is_some() {
-        row = row.trailing(ui::dot(k.c.bg_accent).help("Not saved").label("Not saved"));
+        row = row.trailing(
+            ui::dot(k.c.icon_accent)
+                .help("Not saved")
+                .label("Not saved"),
+        );
     }
     let open = file.clone();
     row.on_select(move |app: &mut App, tx| select(app, open.clone(), tx))
@@ -527,6 +531,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let title = col()
         .grow(1.0)
         .min_w(160.0)
+        .gap(2.0)
         .child(
             text(name.clone())
                 .font(k.ty.ui_medium)

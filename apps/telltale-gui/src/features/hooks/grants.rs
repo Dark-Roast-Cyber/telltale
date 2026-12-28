@@ -104,7 +104,6 @@ fn note(k: &Kit, words: &str) -> El {
     text(words.to_owned())
         .font(k.ty.small)
         .color(k.c.text_faint)
-        .px(4.0)
         .wrap()
 }
 
