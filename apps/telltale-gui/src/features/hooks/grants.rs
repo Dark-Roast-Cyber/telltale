@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, col, text};
+use rune::{El, col};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Deserialize;
 
@@ -53,8 +53,8 @@ pub(super) fn section(app: &App, k: &Kit) -> Option<El> {
     let on = page.is_on(GRANTS);
     if on && let Some(error) = &page.grants.error {
         let words = format!("The grants could not be read: {}", ui::plain(error));
-        let section = col().w_full().gap(8.0).child(ui::heading(k, "Grants"));
-        return Some(section.child(note(k, &words)));
+        let section = col().w_full().gap(ui::NEAR).child(ui::heading(k, "Grants"));
+        return Some(section.child(ui::note(k, &words)));
     }
     let grants = page.grants.current()?;
     if !on && grants.grants.is_empty() && grants.left_out.is_empty() {
@@ -75,20 +75,20 @@ pub(super) fn section(app: &App, k: &Kit) -> Option<El> {
         )
         .key(format!("left-out-{}", file.path))
     }));
-    let mut section = col().w_full().gap(8.0);
+    let mut section = col().w_full().gap(ui::NEAR);
     section = if rows.is_empty() {
         section.child(ui::heading(k, "Grants"))
     } else {
         section.child(ui::section(k, "Grants", rows))
     };
     if !on {
-        return Some(section.child(note(k, "Grants are off, so these allow nothing.")));
+        return Some(section.child(ui::note(k, "Grants are off, so these allow nothing.")));
     }
     let program = app.cli.as_ref()?.program().to_string_lossy();
     let program = harness::in_terminal(&program, cfg!(windows));
     Some(
         section
-            .child(note(
+            .child(ui::note(
                 k,
                 "To always allow a stopped call, run this in a terminal. The record ID ends the call's message.",
             ))
@@ -98,13 +98,6 @@ pub(super) fn section(app: &App, k: &Kit) -> Option<El> {
                 &format!("{program} hooks allow RECORD --project"),
             )),
     )
-}
-
-fn note(k: &Kit, words: &str) -> El {
-    text(words.to_owned())
-        .font(k.ty.small)
-        .color(k.c.text_faint)
-        .wrap()
 }
 
 fn grant_row(page: &Page, grant: &Grant, k: &Kit) -> El {
@@ -117,7 +110,7 @@ fn grant_row(page: &Page, grant: &Grant, k: &Kit) -> El {
         Some(project) => inert_line(project),
         None => "Everywhere".into(),
     };
-    let about = format!("{place}  ·  {}", inert_line(&grant.rule_ids.join(", ")));
+    let about = format!("{place} · {}", inert_line(&grant.rule_ids.join(", ")));
     let (id, described) = (grant.id.clone(), what.clone());
     let revoke = Button::new("Revoke")
         .variant(ButtonVariant::Neutral)

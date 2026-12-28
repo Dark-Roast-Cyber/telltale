@@ -1,10 +1,10 @@
 //! The look the pages share. Use these before building anything new, so pages
 //! stay alike.
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, hex, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
-    Button, ButtonVariant, CopyButton, IconButton, IconButtonVariant, Kit, PaletteSeed, ScrollBar,
-    Spinner, glyphs,
+    Button, ButtonVariant, CopyButton, DescriptionList, IconButton, IconButtonVariant, Kit,
+    PaletteSeed, ScrollBar, Spinner, glyphs,
 };
 use time::OffsetDateTime;
 
@@ -12,10 +12,39 @@ use crate::app::App;
 use crate::config::MANAGED;
 use crate::events::{Finding, Rules, Severity, inert_line};
 
-/// Space around and between page content.
+// The only spaces. `look.rs` fails a page that uses another one.
+/// Between a line and the smaller one about it.
+pub const HAIR: f32 = 2.0;
+/// Between things that are read as one.
+pub const TIGHT: f32 = 4.0;
+/// Between neighbours: buttons, a dot and its word, a heading and its card.
+pub const NEAR: f32 = 8.0;
+/// Inside a card, a tile or a row of a list, at the sides.
+pub const INSET: f32 = 12.0;
+/// Between the parts of a detail, a form or a dialog.
 pub const GAP: f32 = 16.0;
+/// Around a page's content.
+pub const EDGE: f32 = 20.0;
+/// Between the sections of a page.
+pub const SECTION: f32 = 24.0;
+
+// The lowest a row gets, for [`Kit::text_size`]: it grows with the text.
+/// A line in a long or minor list.
+pub const COMPACT: f32 = 28.0;
+/// An entry of the sidebar.
+pub const NAVIGATION: f32 = 32.0;
+/// A row of a card with one line.
+pub const SETTING: f32 = 48.0;
+/// A row with a line and a smaller one about it.
+pub const TWO_LINES: f32 = 52.0;
+
+/// An icon that only supports a text. Rune's controls draw the others at 16.
+pub const ICON_SMALL: f32 = 14.0;
+
 /// The widest a column of settings or prose gets.
 pub const READABLE: f32 = 760.0;
+/// A field at the end of a [`setting`], for [`Kit::text_size`].
+pub const FIELD: f32 = 168.0;
 
 pub fn kit(dark: bool) -> Kit {
     let color = |value| hex(value).expect("a literal colour");
@@ -45,6 +74,10 @@ pub fn kit(dark: bool) -> Kit {
     kit.c.bg_accent = color(if dark { "#7c7c80" } else { "#5c5c61" });
     kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
     kit.c.icon_weaker = kit.c.icon_muted;
+    if dark {
+        // Half a point wide around fields; the derived one cannot be seen.
+        kit.c.border_base = kit.c.text_base.alpha(0.3);
+    }
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
     kit
@@ -71,8 +104,18 @@ pub fn pane(k: &Kit, key: &str, content: El) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(content.padding(GAP + 4.0))
+        .child(content.padding(EDGE))
         .scroll_bar(k)
+}
+
+/// A line between what is above and below it.
+pub fn line_across(k: &Kit) -> El {
+    el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden()
+}
+
+/// A line between what is left and right of it.
+pub fn line_down(k: &Kit) -> El {
+    el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden()
 }
 
 /// Titled rows in one rounded card.
@@ -84,11 +127,11 @@ pub fn section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
         .border(1.0, k.c.border_weak);
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
-            card = card.child(el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden());
+            card = card.child(line_across(k));
         }
         card = card.child(row);
     }
-    let mut section = col().w_full().gap(8.0);
+    let mut section = col().w_full().gap(NEAR);
     if !title.is_empty() {
         section = section.child(heading(k, title));
     }
@@ -102,38 +145,63 @@ pub fn heading(k: &Kit, title: &str) -> El {
         .color(k.c.text_muted)
 }
 
-/// One row of a [`section`]: a label, one line about it, and a control.
-pub fn setting(k: &Kit, label: &str, about: &str, control: El) -> El {
-    let mut caption = col().grow(1.0).min_w(0.0).gap(2.0).child(
-        text(label.to_owned())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .truncate(),
-    );
-    if !about.is_empty() {
-        caption = caption.child(
-            text(about.to_owned())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap(),
-        );
+/// The name of something that can be set or chosen.
+pub fn label(k: &Kit, label: impl Into<String>) -> El {
+    text(label.into())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base)
+        .truncate()
+}
+
+/// Small words about what is above or beside them.
+pub fn small(k: &Kit, words: impl Into<String>) -> El {
+    text(words.into()).font(k.ty.small).color(k.c.text_faint)
+}
+
+/// [`small`] words that can take several lines.
+pub fn note(k: &Kit, words: impl Into<String>) -> El {
+    small(k, words).wrap()
+}
+
+/// A [`label`] and, unless it is empty, a [`note`] below. It takes the room
+/// that what is beside it leaves.
+pub fn caption(k: &Kit, name: &str, about: &str) -> El {
+    let caption = col().grow(1.0).min_w(0.0).gap(HAIR).child(label(k, name));
+    if about.is_empty() {
+        return caption;
     }
+    caption.child(note(k, about))
+}
+
+/// An empty row of a [`section`], at least `height` before text scaling.
+pub fn item(k: &Kit, height: f32) -> El {
     row()
         .w_full()
-        .min_h(48.0)
-        .px(14.0)
-        .py(8.0)
-        .gap(GAP)
+        .min_h(k.text_size(height))
+        .px(INSET)
+        .py(NEAR)
+        .gap(NEAR)
         .center_y()
-        .child(caption)
+}
+
+/// One row of a [`section`]: a label, one line about it, and a control.
+pub fn setting(k: &Kit, label: &str, about: &str, control: El) -> El {
+    item(k, if about.is_empty() { SETTING } else { TWO_LINES })
+        .gap(GAP)
+        .child(caption(k, label, about))
         .child(control)
+}
+
+/// The buttons at the foot of a dialog.
+pub fn footer(buttons: impl IntoIterator<Item = El>) -> El {
+    row().w_full().justify_end().gap(NEAR).children(buttons)
 }
 
 /// A page or pane with nothing to show, and what to do about it.
 pub fn empty(k: &Kit, title: &str, body: &str, action: Option<El>) -> El {
     let mut content = col()
         .max_w(360.0)
-        .gap(6.0)
+        .gap(NEAR)
         .items_center()
         .child(
             text(title.to_owned())
@@ -148,13 +216,22 @@ pub fn empty(k: &Kit, title: &str, body: &str, action: Option<El>) -> El {
                 .wrap(),
         );
     if let Some(action) = action {
-        content = content.child(el().pt(10.0).child(action));
+        content = content.child(el().pt(NEAR).child(action));
     }
     centered(content)
 }
 
 pub fn loading(k: &Kit) -> El {
-    centered(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
+    centered(spinner(k, 18.0))
+}
+
+/// Beside a text; [`loading`] stands alone.
+pub fn spinner_small(k: &Kit) -> El {
+    spinner(k, 14.0)
+}
+
+fn spinner(k: &Kit, size: f32) -> El {
+    Spinner::new().size(size).color(k.c.icon_muted).build(k)
 }
 
 /// A load that failed, with a way to try again.
@@ -168,7 +245,7 @@ pub fn failed(k: &Kit, reason: &str) -> El {
         return empty(k, "This could not be loaded", &plain(reason), Some(retry));
     }
     let actions = row()
-        .gap(8.0)
+        .gap(NEAR)
         .child(open_files(k, "failed-files"))
         .child(retry);
     empty(k, CONFIG_PROBLEM, &plain(reason), Some(actions))
@@ -177,7 +254,7 @@ pub fn failed(k: &Kit, reason: &str) -> El {
 /// What every page calls a configuration Telltale refuses.
 pub const CONFIG_PROBLEM: &str = "The configuration does not load";
 
-fn is_about_config(reason: &str) -> bool {
+pub fn is_about_config(reason: &str) -> bool {
     ["invalid ", "config: ", "unknown field "]
         .iter()
         .any(|start| reason.starts_with(start))
@@ -203,7 +280,16 @@ pub fn plain(error: &str) -> String {
         .replace(&staged, "")
         .replace(" '<path>'", "")
         .replace(" 'deployment:<path>:0'", "")
-        .replace(" <path>", "");
+        .replace(" <path>", "")
+        // The usual one; a later document is worth its number.
+        .replace(": rule document 1: ", ": ");
+    // A named file goes first: "rules.d/a.yaml: ...".
+    if let Some((_, named)) = text.split_once("'deployment:")
+        && let Some((place, message)) = named.split_once("': ")
+    {
+        let file = place.rsplit_once(':').map_or(place, |(file, _)| file);
+        text = format!("{file}: {message}");
+    }
     for prefix in [
         "telltale hooks: ",
         "config: ",
@@ -222,7 +308,11 @@ pub fn plain(error: &str) -> String {
     {
         text = message.to_owned();
     }
-    let text = inert_line(&text);
+    // Its documentation is not on this computer.
+    if let Some((message, _)) = text.rsplit_once("; see docs/") {
+        text = message.to_owned();
+    }
+    let text = inert_line(&text.replace('`', ""));
     // A setting's key keeps its spelling.
     let first_word = text.split_whitespace().next().unwrap_or_default();
     if first_word.contains(['.', '_']) {
@@ -278,50 +368,33 @@ pub fn severity_color(k: &Kit, severity: Severity) -> Color {
 
 /// A dot and the severity's name.
 pub fn severity(k: &Kit, severity: Severity) -> El {
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(dot(severity_color(k, severity)))
-        .child(
-            text(severity.label())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted),
-        )
+    status(k, severity_color(k, severity), severity.label())
+}
+
+/// A dot and what its colour means.
+pub fn status(k: &Kit, color: Color, word: &'static str) -> El {
+    let word = text(word).font(k.ty.small_medium).color(k.c.text_muted);
+    row().gap(NEAR).center_y().child(dot(color)).child(word)
 }
 
 pub fn dot(color: Color) -> El {
     el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
 }
 
-/// Two lines after a dot, and something at the end: a row of any list. The
-/// caller adds the key and the press.
-pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: String, end: El) -> El {
-    let title = text(title).font(k.ty.ui_medium).color(ink).truncate();
-    let about = text(about)
-        .font(k.ty.small)
-        .color(k.c.text_faint)
-        .truncate();
-    let words = col().grow(1.0).min_w(0.0).gap(2.0);
-    row()
-        .w_full()
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
+/// Two lines after a dot: a row of any list. The caller adds the key, the
+/// press and what is at the end.
+pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: El) -> El {
+    let words = col().grow(1.0).min_w(0.0).gap(HAIR);
+    item(k, TWO_LINES)
         .child(dot(mark))
-        .child(words.child(title).child(about))
-        .child(end)
+        .child(words.child(label(k, title).color(ink)).child(about))
 }
-
-/// The height of a [`selectable`] row.
-pub const ROW_HEIGHT: f32 = 52.0;
 
 /// An [`entry`] that opens beside its list, reached with the arrow keys.
 pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
     entry
         .focusable(true)
         .focus_selected(selected)
-        .min_h(ROW_HEIGHT)
-        .px(10.0)
         .radius(k.radius.md)
         .fill(if selected {
             k.c.layer_02
@@ -331,30 +404,73 @@ pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
         .hover(k.c.hover)
 }
 
+// For [`Kit::text_size`], too.
 /// Below this width an open detail replaces its list.
 const SPLIT_WIDTH: f32 = 720.0;
-const LIST_WIDTH: f32 = 340.0;
+/// A list beside its detail gets this share, within these widths.
+const LIST_SHARE: f32 = 0.4;
+const LIST_WIDTHS: [f32; 2] = [340.0, 440.0];
 
 /// Whether the [`split`] named `key` has room for a list and its detail.
-pub fn is_wide(key: &'static str) -> bool {
-    rune::memo::layout_with(key, |rect| rect[2] >= SPLIT_WIDTH).unwrap_or(true)
+pub fn is_wide(k: &Kit, key: &'static str) -> bool {
+    let least = k.text_size(SPLIT_WIDTH);
+    rune::memo::layout_with(key, move |rect| rect[2] >= least).unwrap_or(true)
 }
 
 /// A list, and beside it what is open. Escape closes that. The list keeps its
 /// place in the tree, and with it the scroll position and the focus.
 pub fn split(k: &Kit, key: &'static str, list: El, detail: Option<El>, close: fn(&mut App)) -> El {
-    let body = row().key(key).w_full().grow(1.0).min_h(0.0);
+    let is_open = detail.is_some();
+    let [least, most] = LIST_WIDTHS.map(|width| k.text_size(width));
+    let share = |list: El| list.w_frac(LIST_SHARE).min_w(least).max_w(most);
+    let body = panes(k, key, list, share, detail);
+    if is_open {
+        body.on_escape(move |app: &mut App, _| close(app))
+    } else {
+        body
+    }
+}
+
+/// A [`split`] with a list of another `width`, which Escape leaves alone.
+pub fn beside(k: &Kit, key: &'static str, list: El, width: f32, detail: Option<El>) -> El {
+    panes(k, key, list, |list| list.w(width), detail)
+}
+
+fn panes(
+    k: &Kit,
+    key: &'static str,
+    list: El,
+    sized: impl FnOnce(El) -> El,
+    detail: Option<El>,
+) -> El {
+    let mut body = row().key(key).w_full().grow(1.0).min_h(0.0);
     let list = list.key(format!("{key}-list")).h_full().min_w(0.0);
     let Some(detail) = detail else {
         return body.child(list.grow(1.0));
     };
-    let mut body = body.on_escape(move |app: &mut App, _| close(app));
-    if is_wide(key) {
-        body = body
-            .child(list.w(LIST_WIDTH))
-            .child(el().w(1.0).h_full().fill(k.c.border_weak).a11y_hidden());
+    if is_wide(k, key) {
+        body = body.child(sized(list)).child(line_down(k));
     }
     body.child(detail)
+}
+
+/// The top of a [`split`]'s detail: its title, a line about it, and the button
+/// from [`close_detail`].
+pub fn detail_head(k: &Kit, title: String, about: El, close: El, wide: bool) -> El {
+    let title = text(title)
+        .role("heading")
+        .font(k.ty.body_medium)
+        .color(k.c.text_base)
+        .wrap_anywhere()
+        .selectable(true);
+    let words = col().grow(1.0).min_w(0.0).gap(TIGHT);
+    let words = words.child(title).child(about);
+    let head = row().w_full().gap(NEAR);
+    if wide {
+        head.child(words).child(close)
+    } else {
+        head.child(close).child(words)
+    }
 }
 
 /// The button of a [`split`]'s detail that goes back to the list.
@@ -378,27 +494,48 @@ pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
     let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
     let label = format!("{title}, {about}, {when}");
     let mark = severity_color(k, finding.severity);
-    let when = text(when).font(k.ty.small).color(k.c.text_faint);
-    entry(k, mark, title, k.c.text_base, about, when).label(label)
+    // Below the title, which needs the width.
+    let about = row()
+        .w_full()
+        .gap(NEAR)
+        .child(small(k, about).grow(1.0).min_w(0.0).truncate())
+        .child(small(k, when));
+    entry(k, mark, title, k.c.text_base, about).label(label)
+}
+
+/// Short facts in a detail, each after its label.
+pub fn facts(key: &str) -> DescriptionList {
+    DescriptionList::new()
+        .key(key)
+        .label_width(96.0)
+        .selectable(true)
+}
+
+/// A value of [`facts`], which may be one long word.
+pub fn value(k: &Kit, value: impl Into<String>) -> El {
+    text(value.into())
+        .font(k.ty.ui)
+        .color(k.c.text_base)
+        .min_w(0.0)
+        .wrap_anywhere()
+        .selectable(true)
+}
+
+/// A control level with the first line of a text in `font`, which it does not
+/// make higher.
+pub fn on_line(font: TextStyle, control: El) -> El {
+    row().h(font.line_height).center_y().child(control)
 }
 
 /// A label over a value that can be selected and copied.
 pub fn field(k: &Kit, label: &str, value: &str) -> El {
-    col()
-        .w_full()
-        .gap(2.0)
-        .child(
-            text(label.to_owned())
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .child(
-            text(value.to_owned())
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .wrap()
-                .selectable(true),
-        )
+    col().w_full().gap(HAIR).child(note(k, label)).child(
+        text(value.to_owned())
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap()
+            .selectable(true),
+    )
 }
 
 /// Selectable code or output with a copy button.
@@ -406,8 +543,8 @@ pub fn code(k: &Kit, key: &str, value: &str) -> El {
     row()
         .key(key.to_owned())
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(INSET)
+        .gap(NEAR)
         .radius(k.radius.md)
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_weak)
@@ -420,21 +557,22 @@ pub fn code(k: &Kit, key: &str, value: &str) -> El {
                 .wrap_anywhere()
                 .selectable(true),
         )
-        .child(CopyButton::new(value).help("Copy").build(k))
+        .child(on_line(
+            k.ty.mono,
+            CopyButton::new(value).help("Copy").build(k),
+        ))
 }
 
-/// How long ago, in one short word: "now", "5m", "3h", "2d", or a date.
+/// How long ago, in one short word: "now", "5m", "3h", "2d", "5w".
 pub fn ago(at: OffsetDateTime) -> String {
     since(at, OffsetDateTime::now_utc())
 }
 
-/// [`ago`] in a sentence: "just now", "5m ago", "on 1970-01-01".
+/// [`ago`] in a sentence: "just now", "5m ago".
 pub fn ago_words(at: OffsetDateTime) -> String {
-    let word = ago(at);
-    match word.as_str() {
+    match ago(at).as_str() {
         "now" => "just now".into(),
-        date if date.contains('-') => format!("on {date}"),
-        _ => format!("{word} ago"),
+        word => format!("{word} ago"),
     }
 }
 
@@ -445,7 +583,7 @@ fn since(at: OffsetDateTime, now: OffsetDateTime) -> String {
         minutes @ 1..60 => format!("{minutes}m"),
         minutes @ 60..1440 => format!("{}h", minutes / 60),
         minutes @ 1440..43200 => format!("{}d", minutes / 1440),
-        _ => at.date().to_string(),
+        minutes => format!("{}w", minutes / 10080),
     }
 }
 
@@ -507,7 +645,7 @@ mod tests {
         let words = [-30, 20, 90, 3 * 3600, 50 * 3600]
             .map(|seconds| since(now - Duration::seconds(seconds), now));
         assert_eq!(words, ["now", "now", "1m", "3h", "2d"]);
-        assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "1970-01-01");
+        assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "57w");
     }
 
     #[test]
@@ -534,7 +672,15 @@ mod tests {
             ),
             (
                 "telltale: pipeline_build_failed: x\n  caused by: unknown field `a` at line 2 column 1",
-                "Unknown field `a` at line 2 column 1",
+                "Unknown field a at line 2 column 1",
+            ),
+            (
+                "invalid rule document 'deployment:rules.d/a.yaml:0': rule document 1: expected a chain (`correlation`); see docs/rule-format.md",
+                "rules.d/a.yaml: expected a chain (correlation)",
+            ),
+            (
+                "invalid rule document 'deployment:<path>:0': rule document 2: not a rule",
+                "Invalid rule document: rule document 2: not a rule",
             ),
         ];
         for (message, told) in cases {

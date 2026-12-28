@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, DescriptionList, Kit};
+use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Kit};
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
 use super::super::rules;
@@ -28,7 +28,6 @@ const BOOKKEEPING: [&str; 3] = ["canonical_observation_id", "allowlist", "tool_k
 /// The open finding. `beside` is false when it replaces the list.
 pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
     let close = ui::close_detail(k, beside, |app| select(app, None)).key("finding-close");
-    let mut head = row().w_full().gap(8.0).center_y();
     let state = if finding.suppressed {
         text("Suppressed")
             .font(k.ty.small_medium)
@@ -36,33 +35,21 @@ pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
     } else {
         ui::severity(k, finding.severity)
     };
-    let when = text(ui::local_time(finding.at))
-        .font(k.ty.small)
-        .color(k.c.text_faint);
-    head = if beside {
-        head.child(state)
-            .child(when)
-            .child(rune::spacer())
-            .child(close)
-    } else {
-        head.child(close).child(state).child(when)
-    };
-    let title = text(finding.title(app.events.rules()))
-        .role("heading")
-        .font(k.ty.body_medium)
-        .color(k.c.text_base)
+    let when = ui::small(k, ui::local_time(finding.at));
+    let about = row().gap(ui::NEAR).center_y().child(state).child(when);
+    let title = finding.title(app.events.rules());
+    let why = text(reason(finding))
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
         .wrap_anywhere()
         .selectable(true);
-    let mut content = col().w_full().max_w(ui::READABLE).gap(ui::GAP).child(
-        col().w_full().gap(6.0).child(head).child(title).child(
-            text(reason(finding))
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .wrap_anywhere()
-                .selectable(true),
-        ),
-    );
-    content = content.child(actions(app, k, finding));
+    let mut content = col()
+        .w_full()
+        .max_w(ui::READABLE)
+        .gap(ui::GAP)
+        .child(ui::detail_head(k, title, about, close, beside))
+        .child(why)
+        .child(actions(app, k, finding));
     let (leading, more) = evidence(finding, app);
     if !leading.is_empty() {
         content = content.child(shown_evidence(k, "evidence", &leading, MAX_EXCERPT));
@@ -140,32 +127,30 @@ fn evidence<'a>(
     (unique, more)
 }
 
+/// Values of one kind that follow each other share their label.
 fn shown_evidence(k: &Kit, key: &str, evidence: &[&Event3Evidence], max_chars: usize) -> El {
-    let blocks = evidence.iter().enumerate().map(|(index, evidence)| {
+    let mut numbers = 0..;
+    let kinds = evidence.chunk_by(|one, next| one.field == next.field);
+    let kinds = kinds.map(|alike| {
+        let values = alike.iter().zip(&mut numbers).map(|(evidence, number)| {
+            let value = inert(&evidence.redacted_value, max_chars);
+            ui::code(k, &format!("{key}-{number}"), &value)
+        });
+        let values = col().w_full().gap(ui::NEAR).children(values);
         col()
             .w_full()
-            .gap(4.0)
-            .child(
-                text(ui::words(&evidence.field))
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            )
-            .child(ui::code(
-                k,
-                &format!("{key}-{index}"),
-                &inert(&evidence.redacted_value, max_chars),
-            ))
+            .gap(ui::TIGHT)
+            .child(ui::small(k, ui::words(&alike[0].field)))
+            .child(values)
     });
-    col().w_full().gap(10.0).children(blocks)
+    let kinds: Vec<El> = kinds.collect();
+    col().w_full().gap(ui::INSET).children(kinds)
 }
 
 fn facts(k: &Kit, finding: &Finding) -> El {
     let common = finding.record.common();
-    let mut facts = DescriptionList::new()
-        .key("finding-facts")
-        .label_width(96.0)
-        .selectable(true)
-        .item_el("Agent", value(k, agent_name(&common.client)));
+    let mut facts =
+        ui::facts("finding-facts").item_el("Agent", ui::value(k, agent_name(&common.client)));
     if let Some(tool) = finding.tool() {
         facts = facts.item_el("Tool", named(k, tool));
     }
@@ -186,29 +171,24 @@ fn facts(k: &Kit, finding: &Finding) -> El {
 /// A name from the session. For a hidden one the pointer shows its hash, which
 /// is the same wherever that name occurs.
 fn named(k: &Kit, name: &str) -> El {
-    let shown = value(k, crate::inert::name(name));
+    let shown = ui::value(k, crate::inert::name(name));
     if crate::inert::hidden(name).is_some() {
         return shown.help(name.to_owned());
     }
     shown
 }
 
-/// A value from the session, which may be one long word.
-fn value(k: &Kit, value: String) -> El {
-    text(value)
-        .font(k.ty.ui)
-        .color(k.c.text_base)
-        .min_w(0.0)
-        .wrap_anywhere()
-        .selectable(true)
-}
-
 /// A long id on one line, with a button that copies all of it.
 fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
+    let copy = CopyButton::new(value)
+        .label(format!("Copy {what}"))
+        .help(format!("Copy {what}"))
+        .build(k)
+        .key(key.to_owned());
     row()
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
+        .gap(ui::TIGHT)
         .center_y()
         .child(
             text(inert_line(value))
@@ -216,13 +196,7 @@ fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
                 .color(k.c.text_base)
                 .truncate_middle(),
         )
-        .child(
-            CopyButton::new(value)
-                .label(format!("Copy {what}"))
-                .help(format!("Copy {what}"))
-                .build(k)
-                .key(key.to_owned()),
-        )
+        .child(ui::on_line(k.ty.ui, copy))
 }
 
 fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
@@ -232,7 +206,7 @@ fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
         .on_press(export::open_timeline)
         .build(k)
         .key("finding-timeline");
-    let mut actions = row().w_full().flex_wrap().gap(8.0).child(timeline);
+    let mut actions = row().w_full().flex_wrap().gap(ui::NEAR).child(timeline);
     if !finding.suppressed {
         // Telltale checks its allowlist for single detections only.
         let possible = matches!(finding.record.family(), Event3Family::Detection(_));
@@ -281,21 +255,19 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
             .map(|reason| format!("+{}", reason.points()))
     };
     let matched = finding.rule_ids.iter().map(|id| {
-        let mut line = row().w_full().px(14.0).py(8.0).gap(8.0).center_y().child(
+        let mut line = ui::item(k, ui::TWO_LINES).child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(ui::HAIR)
                 .child(
                     text(inert_line(rules.title(id).unwrap_or(id)))
-                        .font(k.ty.ui)
+                        .font(k.ty.ui_medium)
                         .color(k.c.text_base)
                         .wrap(),
                 )
                 .child(
-                    text(inert_line(id))
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
+                    ui::small(k, inert_line(id))
                         .wrap_anywhere()
                         .selectable(true),
                 ),
@@ -307,14 +279,14 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
     });
     let mut content = col()
         .w_full()
-        .pt(8.0)
+        .pt(ui::NEAR)
         .gap(ui::GAP)
         .child(ui::section(k, "Rules", matched));
     if !more.is_empty() {
         content = content.child(
             col()
                 .w_full()
-                .gap(8.0)
+                .gap(ui::NEAR)
                 .child(ui::heading(k, "More evidence"))
                 .child(shown_evidence(k, "more-evidence", more, MAX_VALUE)),
         );
@@ -328,10 +300,7 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
         let reports = latest.map(|report| earlier(k, report));
         content = content.child(ui::section(k, &title, reports));
     }
-    let mut list = DescriptionList::new()
-        .key("finding-more")
-        .label_width(96.0)
-        .selectable(true);
+    let mut list = ui::facts("finding-more");
     let (attack, atlas) = techniques(finding);
     let categories: Vec<_> = finding
         .categories
@@ -344,7 +313,7 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
         ("ATLAS", atlas),
     ] {
         if !values.is_empty() {
-            list = list.item_el(label, value(k, values.join(", ")));
+            list = list.item_el(label, ui::value(k, values.join(", ")));
         }
     }
     let list = list
@@ -367,12 +336,8 @@ fn earlier(k: &Kit, report: &Report) -> El {
         1 => "1 rule".to_owned(),
         count => format!("{count} rules"),
     };
-    let line = |words: String| text(words).font(k.ty.small).color(k.c.text_muted);
-    row()
-        .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
+    let line = |words: String| ui::small(k, words).color(k.c.text_muted);
+    ui::item(k, ui::COMPACT)
         .child(line(format!("{standing} \u{b7} {rules}")).grow(1.0))
         .child(line(ui::local_time(report.observed)))
 }

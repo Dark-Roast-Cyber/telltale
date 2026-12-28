@@ -13,7 +13,7 @@ use rune::{
     col, row, text,
 };
 use rune_kit::shell::{self, PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Switch, Toast, ToastRegion};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, Link, LinkVariant, Switch, Toast, ToastRegion};
 
 use crate::cli::{Cancel, Catalog, Cli, Output};
 use crate::config;
@@ -26,6 +26,8 @@ use crate::ui;
 
 const APP_ID: &str = "ai.agentarchaeology.telltale-gui";
 const NOTICE_SECONDS: f64 = 6.0;
+/// The least and the most, before text scaling.
+const SIDEBAR_WIDTHS: [f32; 2] = [180.0, 300.0];
 /// How long quitting lets changes to the configuration finish. Each can take
 /// over a second, and several can wait; the window is already gone.
 const SAVE_WAIT: Duration = Duration::from_secs(10);
@@ -46,7 +48,12 @@ pub struct Confirm {
     pub run: Action,
 }
 
+/// One message, for [`App::end_notice`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoticeId(u64);
+
 struct Notice {
+    id: NoticeId,
     text: String,
     error: bool,
     until: f64,
@@ -61,6 +68,8 @@ pub struct App {
     pub events: Events,
     pub monitor: Monitor,
     pub scanning: bool,
+    /// The last scan was started with the keyboard.
+    scanned_by_keys: bool,
     /// The monitor starts again once it has stopped.
     restarting: bool,
     /// What has changes that leaving would lose, by name. A page sets and
@@ -72,6 +81,7 @@ pub struct App {
     sidebar: PaneState,
     confirm: Option<Confirm>,
     notice: Option<Notice>,
+    last_notice: NoticeId,
     following: Option<Cancel>,
     /// Jobs whose result has not been applied, and how many of them change
     /// files. Quitting waits for them.
@@ -97,14 +107,16 @@ impl App {
             events: Events::default(),
             monitor: Monitor::default(),
             scanning: false,
+            scanned_by_keys: false,
             restarting: false,
             unsaved: None,
             pages,
             current: FEATURES[0].id,
             jobs: Jobs::new(),
-            sidebar: PaneState::new(208.0).range(180.0, 300.0),
+            sidebar: scaled(PaneState::new(208.0), 1.0),
             confirm: None,
             notice: None,
+            last_notice: NoticeId::default(),
             following: None,
             working: Cell::default(),
             saving: Cell::default(),
@@ -174,13 +186,25 @@ impl App {
         args: impl IntoIterator<Item = impl Into<OsString>>,
         done: impl FnOnce(&mut App, Result<Output, String>, &mut Tx) + Send + 'static,
     ) -> Cancel {
+        self.run_within(None, args, done)
+    }
+
+    /// [`Self::run`] for a command that is stopped after `limit`.
+    pub fn run_within(
+        &self,
+        limit: Option<Duration>,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+        done: impl FnOnce(&mut App, Result<Output, String>, &mut Tx) + Send + 'static,
+    ) -> Cancel {
         let cancel = Cancel::default();
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
         let (cli, stop) = (self.cli.clone(), cancel.clone());
         self.spawn(
             move || match cli {
                 None => Err("Telltale is not installed.".to_owned()),
-                Some(cli) => cli.run(args, &stop).map_err(|error| error.to_string()),
+                Some(cli) => cli
+                    .finish(cli.command(args), &stop, limit)
+                    .map_err(|error| error.to_string()),
             },
             done,
         );
@@ -192,6 +216,17 @@ impl App {
         self.show_notice(message.into(), false, tx);
     }
 
+    /// [`Self::notify`] about work whose result ends the message.
+    pub fn progress(&mut self, message: impl Into<String>, tx: &mut Tx) -> NoticeId {
+        self.notify(message, tx);
+        self.last_notice
+    }
+
+    /// Takes that message away. Another one that came after it stays.
+    pub fn end_notice(&mut self, id: NoticeId) {
+        self.notice.take_if(|notice| notice.id == id);
+    }
+
     /// Shows a failure for a few seconds.
     pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
         self.show_notice(message.into(), true, tx);
@@ -201,7 +236,13 @@ impl App {
         let until = tx.clock() + NOTICE_SECONDS;
         // It can quote a file name or another program's message.
         let text = events::inert_line(&text.replace('\n', " "));
-        self.notice = Some(Notice { text, error, until });
+        self.last_notice.0 += 1;
+        self.notice = Some(Notice {
+            id: self.last_notice,
+            text,
+            error,
+            until,
+        });
         tx.wake_at(until);
     }
 
@@ -322,6 +363,15 @@ impl App {
         if batch.blocked && !self.events.blocked && self.events.ready {
             self.fail(events::BLOCKED, tx);
         }
+        // The first results take the place of an empty page and its button. Its
+        // focus would go to the next control, the switch for live monitoring.
+        if tx.focused() == Some("scan-now") {
+            let next = match self.current {
+                "findings" => "findings-rows",
+                _ => "scan-now",
+            };
+            tx.focus_when_shown(next, self.scanned_by_keys);
+        }
         let fresh = self.events.apply(batch);
         let worst = fresh
             .iter()
@@ -378,6 +428,7 @@ impl App {
             return;
         }
         self.scanning = true;
+        self.scanned_by_keys = tx.by_keys();
         self.notify("Scanning…", tx);
         self.run(
             ["scan", "--once", "--summary", "counts"],
@@ -495,15 +546,15 @@ fn shown(app: &App) -> impl Iterator<Item = &'static Feature> {
 }
 
 fn sidebar(app: &App, k: &Kit) -> El {
-    let mut sidebar = Sidebar::new().label("Pages").row_gap(2.0);
+    let mut sidebar = Sidebar::new().label("Pages").row_gap(ui::HAIR);
     for group in [Group::Monitor, Group::Manage] {
         if group == Group::Manage {
-            sidebar = sidebar.child(col().h(12.0));
+            sidebar = sidebar.child(col().h(ui::INSET));
         }
         for feature in shown(app).filter(|feature| feature.group == group) {
             let mut row = SidebarRow::new(feature.title)
                 .icon(feature.icon)
-                .height(32.0)
+                .height(k.text_size(ui::NAVIGATION))
                 .selected(app.current == feature.id)
                 .on_select(|app: &mut App, tx| app.open(feature.id, tx));
             if let Some(count) = feature.badge.and_then(|badge| badge(app)) {
@@ -524,12 +575,6 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
         MonitorState::Stopping => "Stopping…",
         MonitorState::Failed(_) => "Stopped with an error",
     };
-    let failed = matches!(app.monitor.state, MonitorState::Failed(_));
-    let ink = if failed {
-        k.c.danger.fg
-    } else {
-        k.c.text_faint
-    };
     let mut switch = Switch::new(app.monitor.is_on() || app.restarting)
         .key("monitor-switch")
         .label("Live monitoring")
@@ -538,30 +583,63 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     if app.cli.is_some() && app.monitor.state != MonitorState::Stopping {
         switch = switch.on_toggle(App::toggle_monitor);
     }
-    let caption = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text("Live monitoring")
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .wrap(),
-        )
-        .child(text(status).font(k.ty.small).color(ink).truncate());
-    let caption = match &app.monitor.state {
-        MonitorState::Failed(reason) => caption.help(reason.clone()),
-        _ => caption,
+    let mut switch = switch.build(k);
+    let status = match &app.monitor.state {
+        MonitorState::Failed(reason) if !app.restarting => {
+            // Said, not shown.
+            switch = switch.description(ui::plain(reason));
+            Link::new(status)
+                .font(k.ty.small)
+                .variant(LinkVariant::Danger)
+                .truncate()
+                .on_press(ask_about_monitor)
+                .build(k)
+                .role("button")
+                .radius(k.radius.sm)
+                .key("monitor-problem")
+        }
+        _ => ui::small(k, status).truncate(),
     };
+    let caption = ui::caption(k, "Live monitoring", "").child(status);
     row()
         .key("monitor")
         .w_full()
-        .px(8.0)
-        .py(8.0)
-        .gap(8.0)
+        .padding(ui::NEAR)
+        .gap(ui::NEAR)
         .center_y()
         .child(caption)
-        .child(switch.build(k))
+        .child(switch)
+}
+
+/// Says why live monitoring stopped, and offers what can be done about it.
+fn ask_about_monitor(app: &mut App, _: &mut Tx) {
+    let MonitorState::Failed(reason) = &app.monitor.state else {
+        return;
+    };
+    let about_config = ui::is_about_config(reason);
+    app.ask(Confirm {
+        title: "Live monitoring stopped".into(),
+        body: ui::plain(reason),
+        action: if about_config {
+            "Open config files".into()
+        } else {
+            "Try again".into()
+        },
+        danger: false,
+        run: Rc::new(move |app, tx| {
+            if about_config {
+                app.open("files", tx);
+            } else {
+                app.start_monitor();
+            }
+        }),
+    });
+}
+
+/// The sidebar as it is drawn and dragged: larger text needs a wider one.
+fn scaled(sidebar: PaneState, scale: f32) -> PaneState {
+    let [least, most] = SIDEBAR_WIDTHS.map(|width| width * scale);
+    sidebar.range(least, most).with_width(sidebar.width())
 }
 
 /// Shown on every page when there is no `telltale` to run.
@@ -644,11 +722,17 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .build(k);
         layer.push(ToastRegion::new().toast(toast).build(k));
     }
+    let scale = k.text_size(1.0);
+    let pane = scaled(app.sidebar, scale);
+    let content = sidebar(app, k);
     let shell = SplitView::new(main)
         .sidebar(
-            &app.sidebar,
-            |app: &mut App| &mut app.sidebar,
-            sidebar(app, k),
+            &pane,
+            move |app: &mut App| {
+                app.sidebar = scaled(app.sidebar, scale);
+                &mut app.sidebar
+            },
+            content,
         )
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
@@ -688,14 +772,7 @@ fn confirm_dialog(confirm: &Confirm, k: &Kit, layer: &mut Vec<El>) {
                 .color(k.c.text_muted)
                 .wrap(),
         )
-        .footer(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(cancel)
-                .child(go),
-        )
+        .footer(ui::footer([cancel, go]))
         .on_close(|app: &mut App| app.confirm = None)
         .build(k, layer);
 }
@@ -778,6 +855,7 @@ pub mod testing {
     use rune::Env;
 
     use super::*;
+    use crate::look;
 
     /// Stands in for a telltale that accepts everything. macOS has it only here.
     #[cfg(unix)]
@@ -824,6 +902,91 @@ pub mod testing {
         runtime.frame(0.1);
     }
 
+    /// [`settle`] until no job is left.
+    pub fn settle_all(runtime: &mut rune::Runtime<App>) {
+        settle(runtime, |app| app.working.get() == 0);
+    }
+
+    #[test]
+    fn large_text_fits_the_sidebar() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), None));
+        runtime.set_system_text_scale(1.5);
+        runtime.update(|app, _| app.monitor.state = MonitorState::Failed("x".into()));
+        runtime.frame(1.0);
+        let elements = runtime.elements();
+        for words in ["Live monitoring", "Stopped with an error"] {
+            let find = |element: &&rune::ElementInfo| element.text.as_deref() == Some(words);
+            let element = elements.iter().find(find).unwrap();
+            let [_, _, width, height] = element.rect;
+            assert!(!element.text_cut && width > 0.0 && height < 40.0);
+        }
+    }
+
+    #[test]
+    fn the_sidebar_can_be_dragged_over_its_whole_range() {
+        for scale in [1.0, 1.5] {
+            let root = tempfile::tempdir().unwrap();
+            let mut runtime = runtime(app(root.path(), None));
+            runtime.set_system_text_scale(scale);
+            runtime.frame(1.0);
+            let width = |runtime: &rune::Runtime<App>| {
+                let elements = runtime.elements();
+                let key =
+                    |element: &&rune::ElementInfo| element.key.as_deref() == Some("sidebar-pane");
+                elements.iter().find(key).unwrap().rect[2]
+            };
+            let [least, most] = SIDEBAR_WIDTHS.map(|width| width * scale);
+            let start = width(&runtime);
+            let (x, y) = runtime.find("sidebar-grip").unwrap();
+            runtime.pointer_move(x, y);
+            runtime.pointer_down(x, y);
+            for wanted in [least, least + 20.0, most] {
+                runtime.pointer_move(x + wanted - start, y);
+                runtime.settle_all();
+                runtime.frame(1.0);
+                assert_eq!(width(&runtime), wanted, "from {start} at {scale}");
+            }
+            runtime.pointer_up(x + most - start, y);
+        }
+    }
+
+    #[test]
+    fn why_monitoring_stopped_can_be_read_without_a_pointer() {
+        use rune::Key;
+        let refused = "invalid rule document 'deployment:rules.d/a.yaml:0': not a rule";
+        let cases = [
+            (refused, "rules.d/a.yaml: not a rule", "files"),
+            (
+                "telltale did not start: x",
+                "Telltale did not start: x",
+                "overview",
+            ),
+        ];
+        for (reason, told, page) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+            runtime.update(|app, _| app.monitor.state = MonitorState::Failed(reason.into()));
+            runtime.frame(1.0);
+            let find = |runtime: &rune::Runtime<App>, key: &str| {
+                let mut elements = runtime.elements().into_iter();
+                elements.find(|element| element.key.as_deref() == Some(key))
+            };
+            let switch = find(&runtime, "monitor-switch").unwrap();
+            assert_eq!(switch.description.as_deref(), Some(told));
+            runtime.focus_by_role("button", "Stopped with an error");
+            assert!(find(&runtime, "monitor-problem").unwrap().focused);
+            runtime.key(Key::Enter.into());
+            look::check(&mut runtime, "confirm-go");
+            let elements = runtime.elements();
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(told)));
+            runtime.click("confirm-go");
+            assert_eq!(runtime.state.current, page);
+            let tried_again = !matches!(runtime.state.monitor.state, MonitorState::Failed(_));
+            assert_eq!(tried_again, page == "overview");
+        }
+    }
+
     #[test]
     fn every_page_draws_before_anything_has_loaded() {
         let root = tempfile::tempdir().unwrap();
@@ -831,8 +994,16 @@ pub mod testing {
         for feature in FEATURES {
             runtime.update(|app, _| app.current = feature.id);
             runtime.frame(0.1);
-            assert!(runtime.find(&format!("page-{}", feature.id)).is_some());
+            look::check(&mut runtime, &format!("page-{}", feature.id));
         }
+        runtime.update(|app, tx| {
+            app.unsaved = Some("a.yaml".into());
+            app.open("rules", tx);
+            app.fail("It broke.", tx);
+        });
+        look::check(&mut runtime, "confirm-go");
+        runtime.update(|app, _| (app.cli, app.confirm) = (None, None));
+        look::check(&mut runtime, "choose-program");
     }
 
     /// Every file below `folder` with its contents.

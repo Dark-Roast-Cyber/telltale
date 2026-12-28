@@ -3,6 +3,7 @@ use rune::{Key, Runtime};
 use super::data::tests::sample;
 use super::*;
 use crate::app::testing;
+use crate::look;
 
 /// The page over the sample rules. Its `telltale` is missing, so a save fails.
 fn page(root: &std::path::Path) -> Runtime<App> {
@@ -33,6 +34,61 @@ fn turn(enabled: bool) -> Edit {
         enabled: Some(enabled),
         score: None,
     }
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = page(root.path());
+    look::check(&mut runtime, "rules-rows");
+    for id in ["a.read", "chain.c"] {
+        runtime.update(|app, _| {
+            select(app, Some(id.into()));
+            let page = app.page_mut::<Page>();
+            page.definition_open = true;
+            page.definition.value = Some((id.into(), "id: a".into()));
+        });
+        look::check(&mut runtime, &format!("rule-detail-switch-{id}"));
+    }
+    runtime.update(|app, _| tools::report_for_test(app));
+    look::check(&mut runtime, "rules-report-dialog");
+}
+
+#[test]
+fn the_whole_address_of_a_reference_is_shown() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = page(root.path());
+    runtime.set_viewport((720.0, 720.0), 1.0);
+    let hidden_host = format!("https://github.com{}@evil.example/a", "/a".repeat(60));
+    let reordered = "https://evil.example/\u{202e}moc.buhtig".to_owned();
+    let cut = format!("https://{}@evil.example/", "a".repeat(400));
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        let rules = &mut page.rules.value.as_mut().unwrap().rules;
+        let rule = rules.iter_mut().find(|rule| rule.entry.id == "a.read");
+        rule.unwrap().entry.references = vec![hidden_host.clone(), reordered, cut];
+        select(app, Some("a.read".into()));
+    });
+    look::check(&mut runtime, "rule-reference-0");
+    let elements = runtime.elements();
+    let shown = |words: &str| {
+        let text = |element: &&rune::ElementInfo| {
+            let text = element.text.as_ref();
+            text.is_some_and(|text| text.contains(words))
+        };
+        elements.iter().find(text).unwrap()
+    };
+    let link = shown("@evil.example/a");
+    assert_eq!(link.text.as_deref(), hidden_host.strip_prefix("https://"));
+    let detail = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("rule"));
+    let right = |element: &rune::ElementInfo| element.rect[0] + element.rect[2];
+    assert!(!link.text_cut && right(link) <= right(detail.unwrap()));
+    // These cannot be read as they are, so they do not open.
+    shown(r"\u{202e}");
+    assert!(runtime.find("rule-reference-1").is_none());
+    assert!(runtime.find("rule-reference-2").is_none());
 }
 
 #[test]

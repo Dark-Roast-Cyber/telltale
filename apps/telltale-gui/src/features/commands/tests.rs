@@ -5,6 +5,7 @@ use super::*;
 use crate::app::testing;
 #[cfg(unix)]
 use crate::features::commands::form::Value;
+use crate::look;
 
 /// The page over the synthetic catalog, with `program` as `telltale`.
 fn runtime(program: &str) -> (tempfile::TempDir, Runtime<App>) {
@@ -38,6 +39,51 @@ fn fill(runtime: &mut Runtime<App>, command: &str, values: &[(&str, &str)]) {
         }
     });
     runtime.frame(0.1);
+}
+
+#[test]
+fn every_state_keeps_to_the_sizes() {
+    let (_root, mut runtime) = runtime("/no/such/telltale");
+    look::check(&mut runtime, "command-list");
+    let names: Vec<_> = catalog().commands.iter().map(|c| name(&c.path)).collect();
+    for name in names.iter().filter(|name| *name != "commands") {
+        runtime.update(|app, _| {
+            select(app, name);
+            let form = app.page_mut::<Page>().forms.get_mut(name).unwrap();
+            form.more = true;
+        });
+        look::check(&mut runtime, &format!("detail {name}"));
+    }
+}
+
+#[test]
+fn no_name_is_cut_in_large_text_with_or_without_an_open_command() {
+    let (_root, mut runtime) = runtime("/no/such/telltale");
+    runtime.set_system_text_scale(1.5);
+    for open in [false, true] {
+        if open {
+            runtime.update(|app, _| select(app, "scan"));
+            // With less room, the open command takes the place of the list.
+            runtime.frame(1.0);
+            runtime.settle_all();
+            assert!(runtime.find("detail scan").is_some());
+            assert!(runtime.find("command scan").is_none());
+            runtime.set_viewport((1600.0, 900.0), 1.0);
+        }
+        runtime.frame(1.0);
+        runtime.settle_all();
+        let elements = runtime.elements();
+        for spec in offered(&catalog()) {
+            let full = name(&spec.path);
+            let row = format!("command {full}");
+            let row = elements.iter().position(|e| e.key.as_deref() == Some(&row));
+            let row = row.unwrap_or_else(|| panic!("{full} is not listed"));
+            let shown = elements.iter().find(|e| e.parent == Some(row)).unwrap();
+            assert_eq!(shown.text.as_deref(), Some(&*full));
+            let [_, _, width, _] = shown.rect;
+            assert!(!shown.text_cut && shown.text_size.unwrap()[0] <= width);
+        }
+    }
 }
 
 #[test]
@@ -84,6 +130,16 @@ fn a_filled_form_runs_and_shows_its_output() {
     click(&mut runtime, "command rules show");
     let form = &runtime.state.page::<Page>().forms["rules show"];
     assert_eq!(form.arguments(None), ["rules", "show", "a b"]);
+
+    // Only the options can be cleared, so it is beside them.
+    assert!(runtime.find("command-clear").is_none());
+    runtime.update(|app, _| {
+        let runs = &mut app.page_mut::<Page>().runs;
+        runs.get_mut("rules show").unwrap().in_view = false;
+    });
+    runtime.frame(1.0);
+    click(&mut runtime, "command-clear");
+    assert!(runtime.state.page::<Page>().forms["rules show"].is_empty());
 }
 
 #[cfg(unix)]
@@ -140,7 +196,7 @@ fn a_refusal_stays_beside_the_form_and_a_result_opens() {
     end(&mut runtime, "a note worth reading\n", "and a message\n");
     assert!(runtime.find("command-refusal").is_none());
     assert!(runtime.find("output-text").is_some());
-    assert!(runtime.find("output-errors").is_some());
+    look::check(&mut runtime, "output-errors");
 }
 
 #[test]
@@ -172,7 +228,7 @@ fn every_shape_of_output_opens_and_can_be_read_as_text() {
             ended(app, "export".into(), id, Ok(output));
         });
         testing::settle(&mut runtime, |app| run(app, "export").shown().is_some());
-        assert!(runtime.find(key).is_some(), "{key}");
+        look::check(&mut runtime, key);
         if key != "output-text" {
             click(&mut runtime, "output-as-text");
         }

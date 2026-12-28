@@ -13,7 +13,7 @@ use rune_kit::{
 use super::data::{Rule, Snapshot, Source};
 use super::{CATEGORY, Page, SEVERITY, STATE, tools};
 use crate::app::App;
-use crate::events::Severity;
+use crate::events::{Severity, inert_line};
 use crate::ui::{self, GAP};
 
 pub const ON: &str = "on";
@@ -59,7 +59,7 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(filters(page, snapshot, k, layer))
         .child(list(k, shown));
     let detail = page.selected.as_deref();
-    let detail = detail.map(|id| details(page, id, k, ui::is_wide("rules-body")));
+    let detail = detail.map(|id| details(page, id, k, ui::is_wide(k, "rules-body")));
     ui::split(k, "rules-body", list, detail, |app| {
         super::select(app, None)
     })
@@ -100,9 +100,9 @@ fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El
         .w_full()
         .flex_wrap()
         .center_y()
-        .px(12.0)
-        .py(8.0)
-        .gap(4.0)
+        .px(ui::INSET)
+        .py(ui::NEAR)
+        .gap(ui::TIGHT)
         .child(col().grow(1.0).min_w(200.0).child(search))
         .child(filter(page, STATE, "Any state", states, k, layer))
         .child(filter(page, SEVERITY, "Any severity", severities, k, layer))
@@ -158,7 +158,7 @@ fn list(k: &Kit, shown: Rc<[String]>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows(
             shown.len(),
-            ui::ROW_HEIGHT,
+            k.text_size(ui::TWO_LINES),
             move |_: &App, index| Cow::Owned(row_key(&ids[index])),
             move |app: &App, index| rule_row(app.page::<Page>(), &shown[index], &kit),
         );
@@ -167,8 +167,8 @@ fn list(k: &Kit, shown: Rc<[String]>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(8.0)
-        .pb(8.0)
+        .px(ui::NEAR)
+        .pb(ui::NEAR)
         .scroll(ScrollSpec::default())
         .child(rows)
         .scroll_bar(k)
@@ -192,7 +192,8 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
     let title = rule.title().to_owned();
     let switch = rule_switch(page, rule, "rule-switch", k);
     let label = format!("{title}, {about}");
-    let row = ui::entry(k, dot, title, ink, about, switch);
+    let about = ui::small(k, about).truncate();
+    let row = ui::entry(k, dot, title, ink, about).child(switch);
     ui::selectable(k, row, page.selected.as_deref() == Some(id))
         .key(row_key(id))
         .role("listitem")
@@ -225,36 +226,21 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
             .grow(1.0)
             .min_w(0.0)
             .h_full()
-            .child(row().w_full().justify_end().padding(8.0).child(close))
+            .child(row().w_full().justify_end().padding(ui::NEAR).child(close))
             .child(ui::empty(k, "This rule is not loaded", id, None));
     };
     let entry = &rule.entry;
-    let mut kind = row().gap(8.0).center_y();
+    let mut kind = row().gap(ui::NEAR).center_y();
     if let Some(severity) = rule.severity {
         kind = kind.child(ui::severity(k, severity));
     }
     let category = category_name(category_id(rule));
-    let kind = kind.child(text(category).font(k.ty.small).color(k.c.text_faint));
-    let title = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(4.0)
-        .child(
-            text(rule.title().to_owned())
-                .role("heading")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .wrap(),
-        )
-        .child(kind);
+    let kind = kind.child(ui::small(k, category));
+    let title = rule.title().to_owned();
     let mut body = col()
         .w_full()
         .gap(GAP)
-        .child(if wide {
-            row().w_full().gap(8.0).child(title).child(close)
-        } else {
-            row().w_full().gap(8.0).child(close).child(title)
-        })
+        .child(ui::detail_head(k, title, kind, close, wide))
         .child(controls(page, rule, k))
         .child(ui::field(k, "What it looks for", &entry.explanation));
     if !entry.when_all_categories.is_empty() {
@@ -284,17 +270,19 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .chain(&entry.atlas_tags)
         .map(|id| id.strip_prefix("atlas:").unwrap_or(id))
         .collect();
+    let mut facts = ui::facts("rule-facts");
     if !techniques.is_empty() {
-        body = body.child(ui::field(k, "Techniques", &techniques.join(", ")));
+        facts = facts.item_el("Techniques", ui::value(k, techniques.join(", ")));
     }
     let source = match &rule.source {
         Source::Core => "Core rules",
         Source::Community => "Community rules",
         Source::Package(name) | Source::File(name) => name,
     };
-    body = body
-        .child(ui::field(k, "Source", source))
-        .child(ui::field(k, "Rule ID", id));
+    let facts = facts
+        .item_el("Source", ui::value(k, source))
+        .item_el("Rule ID", ui::value(k, id));
+    body = body.child(facts.build(k));
     if !entry.references.is_empty() {
         let links = entry.references.iter().enumerate();
         let links = links.map(|(index, url)| reference(k, index, url));
@@ -358,21 +346,20 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
 }
 
 fn links_field(k: &Kit, label: &str, links: impl Iterator<Item = El>) -> El {
-    let label = text(label.to_owned())
-        .font(k.ty.small)
-        .color(k.c.text_faint);
     col()
         .w_full()
-        .gap(4.0)
+        .gap(ui::HAIR)
         .items_start()
-        .child(label)
+        .child(ui::small(k, label))
         .children(links)
 }
 
-/// Rules can come from others, so only web pages open.
+/// Rules can come from others, so only a web page opens, and only when its whole
+/// address can be read as it is: a short form could hide whose page it is.
 fn reference(k: &Kit, index: usize, url: &str) -> El {
-    let Some(shown) = url.strip_prefix("https://") else {
-        return text(url.to_owned())
+    let shown = inert_line(url);
+    let Some(shown) = shown.strip_prefix("https://").filter(|_| shown == url) else {
+        return text(shown)
             .font(k.ty.ui)
             .color(k.c.text_muted)
             .wrap_anywhere()
@@ -412,8 +399,11 @@ fn definition(page: &Page, id: &str, k: &Kit) -> El {
 /// Community rules and the tools, in the title bar.
 pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
-    let mut bar = row().gap(12.0).center_y();
-    if let (Some(on), Some(snapshot)) = (page.community(), &page.rules.value) {
+    let mut bar = row().gap(ui::INSET).center_y();
+    // Settings has this switch too, so it can go where it would be cut off.
+    let least = k.text_size(440.0);
+    let fits = rune::memo::layout_with("rules-body", move |rect| rect[2] >= least).unwrap_or(true);
+    if let (true, Some(on), Some(snapshot)) = (fits, page.community(), &page.rules.value) {
         let switch = Switch::new(on)
             .key("rules-community")
             .label("Community rules");
@@ -424,7 +414,7 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     let trigger = Button::new("Tools")
         .variant(ButtonVariant::Ghost)
-        .trailing(icon(&glyphs::CHEVRON_DOWN, 14.0).color(k.c.icon_muted))
+        .trailing(icon(&glyphs::CHEVRON_DOWN, k.text_size(ui::ICON_SMALL)).color(k.c.icon_muted))
         .expanded(page.tools.is_open())
         .build(k)
         .key("rules-tools");

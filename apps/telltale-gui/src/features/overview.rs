@@ -30,6 +30,9 @@ pub static FEATURE: Feature = Feature {
 const RECENT: usize = 5;
 const CHART_HEIGHT: f32 = 72.0;
 const BAR_WIDTH: f32 = 12.0;
+/// A bar of this many findings is the lowest that fills the chart, so that few
+/// findings look like few.
+const LEAST_SCALE: usize = 4;
 /// Without live monitoring, a scan older than this leaves a gap.
 const STALE: Duration = Duration::days(1);
 
@@ -55,7 +58,7 @@ fn actions(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     scan_button(app, k, ButtonVariant::Neutral)
 }
 
-fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
+pub(super) fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
     let label = if app.scanning {
         "Scanning\u{2026}"
     } else {
@@ -63,7 +66,8 @@ fn scan_button(app: &App, k: &Kit, variant: ButtonVariant) -> El {
     };
     Button::new(label)
         .variant(variant)
-        .disabled(app.scanning)
+        // Not `disabled`, which would hand the focus to another control.
+        .aria_disabled(app.scanning)
         .on_press(|app: &mut App, tx: &mut Tx| app.scan(tx))
         .build(k)
         .key("scan-now")
@@ -160,12 +164,12 @@ fn view(app: &App, k: &Kit, _: &mut Vec<El>) -> El {
     let now = OffsetDateTime::now_utc();
     let tally = Tally::of(app.events.findings(), window, now);
     let mut content = col()
-        .gap(ui::GAP + 8.0)
+        .gap(ui::SECTION)
         .child(headline(app, k, &tally))
         .child(
             col()
                 .w_full()
-                .gap(8.0)
+                .gap(ui::NEAR)
                 .child(counts(k, &tally, window))
                 .child(chart(k, &tally, window)),
         );
@@ -250,7 +254,7 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
         .key("overview-headline")
         .grow(1.0)
         .min_w(240.0)
-        .gap(12.0)
+        .gap(ui::INSET)
         .center_y()
         .child(icon(glyph, k.text_size(24.0)).color(color))
         .child(
@@ -278,7 +282,7 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
     row()
         .w_full()
         .flex_wrap()
-        .gap(12.0)
+        .gap(ui::INSET)
         .center_y()
         .child(state)
         .child(windows)
@@ -306,9 +310,8 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
                 .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
-                .px(12.0)
-                .py(10.0)
-                .gap(2.0)
+                .padding(ui::INSET)
+                .gap(ui::HAIR)
                 .radius(k.radius.lg)
                 .fill(k.c.layer_01)
                 .border(1.0, k.c.border_weak)
@@ -326,17 +329,22 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
     let line = |tiles: Vec<El>| {
         let count = tiles.len() as f32;
         row()
-            .min_w(count * k.text_size(84.0) + (count - 1.0) * 8.0)
+            .min_w(count * k.text_size(84.0) + (count - 1.0) * ui::NEAR)
             .grow(count)
-            .gap(8.0)
+            .gap(ui::NEAR)
             .children(tiles)
     };
     row()
         .w_full()
         .flex_wrap()
-        .gap(8.0)
+        .gap(ui::NEAR)
         .child(line(tiles))
         .child(line(rest))
+}
+
+/// How high `count` findings are drawn when the highest bar has `most`.
+fn bar_height(count: usize, most: usize) -> f32 {
+    (CHART_HEIGHT * count as f32 / most.max(LEAST_SCALE) as f32).max(2.0)
 }
 
 /// Findings over time, the worst at the foot of each bar. The tiles above are
@@ -344,7 +352,6 @@ fn counts(k: &Kit, tally: &Tally, window: Window) -> El {
 fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
     let sums = tally.bars.iter().map(|bar| bar.iter().sum::<usize>());
     let most = sums.max().unwrap_or_default();
-    let height = |count: usize| (CHART_HEIGHT * count as f32 / most.max(1) as f32).max(2.0);
     let span = match window {
         Window::Day => "hour",
         Window::Week => "6 hours",
@@ -374,7 +381,7 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
             let parts = parts.filter(|(_, count)| **count > 0);
             let parts = parts.map(|(severity, count)| {
                 el().w_full()
-                    .h(height(*count))
+                    .h(bar_height(*count, most))
                     .fill(ui::severity_color(k, severity))
             });
             // The full height takes the pointer, so an empty bar explains itself.
@@ -389,12 +396,8 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
         });
     let mut bars: Vec<El> = bars.collect();
     bars.reverse();
-    let edge = |value: &str| {
-        text(value.to_owned())
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-    };
     let total: usize = tally.severities.iter().sum();
+    let side = || row().grow(1.0).flex_basis(0.0);
     col()
         .key("overview-chart")
         .role("img")
@@ -405,20 +408,24 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
             tally.urgent()
         ))
         .w_full()
-        .padding(12.0)
-        .gap(6.0)
+        .padding(ui::INSET)
+        .gap(ui::NEAR)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak)
-        .child(row().w_full().h(CHART_HEIGHT).gap(3.0).children(bars))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted))
         .child(
+            col()
+                .w_full()
+                .child(row().w_full().h(CHART_HEIGHT).gap(ui::HAIR).children(bars))
+                .child(ui::line_across(k)),
+        )
+        .child(
+            // Equal sides keep the middle one in the middle.
             row()
                 .w_full()
-                .justify_between()
-                .child(edge(&format!("{} ago", window.label())))
-                .child(edge(&format!("Peak {most} per {span}")))
-                .child(edge("Now")),
+                .child(side().child(ui::small(k, format!("{} ago", window.label()))))
+                .child(ui::small(k, format!("Peak {most} per {span}")))
+                .child(side().justify_end().child(ui::small(k, "Now"))),
         )
 }
 
@@ -428,7 +435,6 @@ fn recent_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
         .key(format!("recent-{id}"))
         .role("button")
         .focusable(true)
-        .px(14.0)
         .hover(k.c.hover)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             findings::show(app, Target::Finding(id.clone()), tx);

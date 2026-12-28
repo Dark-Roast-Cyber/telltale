@@ -3,12 +3,12 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use rune::{El, FileDialogOptions, Tx, col, row, text};
+use rune::{El, FileDialogOptions, Tx, col, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 use serde::Deserialize;
 
 use super::Page;
-use crate::app::App;
+use crate::app::{App, NoticeId};
 use crate::cli::{Cancel, Output};
 use crate::ui;
 
@@ -51,14 +51,16 @@ struct Match {
     rule_ids: Vec<String>,
 }
 
-fn report(app: &mut App, report: Report) {
+/// Shows `report` in place of the notice that said it was on its way.
+fn report(app: &mut App, progress: NoticeId, report: Report) {
+    app.end_notice(progress);
     app.page_mut::<Page>().report = Some(report);
 }
 
 pub fn check(app: &mut App, tx: &mut Tx) {
-    app.notify("Checking rules…", tx);
-    app.run(["rules", "validate"], |app, output, _| {
-        report(app, checked(output.and_then(Output::json)));
+    let progress = app.progress("Checking rules…", tx);
+    app.run(["rules", "validate"], move |app, output, _| {
+        report(app, progress, checked(output.and_then(Output::json)));
     });
 }
 
@@ -106,10 +108,11 @@ pub fn test_file(tx: &mut Tx) {
 fn test(app: &mut App, path: &Path, tx: &mut Tx) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = name.into_owned();
-    app.notify(format!("Testing {name}…"), tx);
+    let progress = app.progress(format!("Testing {name}…"), tx);
     let args: [OsString; 3] = ["rules".into(), "test".into(), path.into()];
     app.run(args, move |app, output, _| {
-        report(app, tested(&name, output.and_then(Output::json)));
+        let result = output.and_then(Output::json);
+        report(app, progress, tested(&name, result));
     });
 }
 
@@ -183,7 +186,7 @@ fn export_to(app: &mut App, path: &Path) {
 
 pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
     let close = |app: &mut App| app.page_mut::<Page>().report = None;
-    let mut body = col().w_full().gap(12.0).child(
+    let mut body = col().w_full().gap(ui::INSET).child(
         text(report.summary.clone())
             .font(k.ty.ui)
             .color(k.c.text_muted)
@@ -203,14 +206,40 @@ pub fn dialog(report: &Report, k: &Kit, layer: &mut Vec<El>) {
         .fit()
         .body_padded(true)
         .child(body)
-        .footer(row().w_full().justify_end().child(done))
+        .footer(ui::footer([done]))
         .on_close(close)
         .build(k, layer);
 }
 
 #[cfg(test)]
+pub fn report_for_test(app: &mut App) {
+    let output = r#"{"rule_count": 3, "notices": [{"rule_id": "a", "message": "Left out"}]}"#;
+    let checked = checked(Ok(serde_json::from_str(output).unwrap()));
+    report(app, NoticeId::default(), checked);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_ends_its_own_notice_and_no_other() {
+        use crate::app::testing;
+        for fails_meanwhile in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let app = testing::app(root.path(), Some("/no/such/telltale"));
+            let mut runtime = testing::runtime(app);
+            runtime.update(|app, tx| {
+                check(app, tx);
+                if fails_meanwhile {
+                    app.fail("It broke.", tx);
+                }
+            });
+            testing::settle(&mut runtime, |app| app.page::<Page>().report.is_some());
+            let notice = runtime.find("notice").is_some();
+            assert_eq!(notice, fails_meanwhile);
+        }
+    }
 
     #[test]
     fn a_check_reports_the_count_and_each_notice() {

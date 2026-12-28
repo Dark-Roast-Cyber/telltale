@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rune::{El, FileDialogOptions, Tx, col, row, text};
+use rune::{El, FileDialogOptions, Tx, col, row};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Select, SelectOption, SelectState};
 use time::format_description::well_known::Rfc3339;
 
@@ -113,21 +113,16 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             app.page_mut::<Page>().export.format = Some(id.to_owned());
         })
         .build(k, &mut inner);
-    let mut body = col().w_full().gap(8.0).child(
+    let mut body = col().w_full().gap(ui::NEAR).child(
         row()
             .w_full()
             .center_y()
-            .child(
-                text("Format")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .grow(1.0),
-            )
+            .child(ui::caption(k, "Format", ""))
             .child(select),
     );
     let is_searched = !page.search.text.trim().is_empty();
     let about = about(&page.filter, is_searched);
-    body = body.child(text(about).font(k.ty.small).color(k.c.text_faint).wrap());
+    body = body.child(ui::note(k, about));
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(close)
@@ -145,24 +140,20 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         .body_padded(true)
         .body_scrollable(true)
         .child(body)
-        .footer(footer([cancel, save]))
+        .footer(ui::footer([cancel, save]))
         .on_close(close)
         .build(k, layer);
     layer.append(&mut inner);
 }
 
-pub(super) fn footer(buttons: impl IntoIterator<Item = El>) -> El {
-    row().w_full().justify_end().gap(8.0).children(buttons)
-}
-
 /// What an export holds, and where that differs from the page.
 fn about(filter: &Filter, is_searched: bool) -> String {
-    let mut about = scope(filter);
+    let mut about = scope(filter) + ".";
     if !filter.suppressed {
-        about.push_str(". Includes suppressed findings");
+        about.push_str(" Includes suppressed findings.");
     }
     if is_searched {
-        about.push_str(". The search text is not applied");
+        about.push_str(" Ignores the search.");
     }
     about
 }
@@ -293,13 +284,15 @@ fn close_timeline(app: &mut App) {
 }
 
 fn timeline_dialog(timeline: &Load<String>, k: &Kit, layer: &mut Vec<El>) {
+    // In the middle of the dialog, as on a page.
+    let waiting = || col().w_full().h(400.0);
     let body = match (&timeline.value, &timeline.error) {
         (Some(lines), _) => ui::code(k, "timeline-text", lines),
-        (None, Some(error)) => text(error.clone())
-            .font(k.ty.ui)
-            .color(k.c.text_muted)
-            .wrap(),
-        (None, None) => col().w_full().h(120.0).child(ui::loading(k)),
+        (None, Some(error)) => {
+            let title = "The timeline could not be loaded";
+            waiting().child(ui::empty(k, title, &ui::plain(error), None))
+        }
+        (None, None) => waiting().child(ui::loading(k)),
     };
     Dialog::new("timeline", "Session timeline")
         .open(true)
@@ -346,10 +339,10 @@ mod tests {
     #[test]
     fn the_dialog_says_where_an_export_differs_from_the_page() {
         let mut filter = Filter::default();
-        assert!(about(&filter, false).ends_with(". Includes suppressed findings"));
+        assert!(about(&filter, false).ends_with(". Includes suppressed findings."));
         filter.suppressed = true;
-        assert_eq!(about(&filter, false), scope(&filter));
-        assert!(about(&filter, true).ends_with("search text is not applied"));
+        assert_eq!(about(&filter, false), scope(&filter) + ".");
+        assert!(about(&filter, true).ends_with(". Ignores the search."));
     }
 
     #[test]
