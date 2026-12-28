@@ -16,6 +16,7 @@ struct Host {
     source: Source,
     token: Option<ResumeToken>,
     known: BTreeSet<String>,
+    options: DetailedEvaluationOptions,
 }
 
 impl Host {
@@ -43,6 +44,7 @@ impl Host {
             source,
             token: None,
             known: BTreeSet::new(),
+            options: DetailedEvaluationOptions::default(),
         }
     }
 
@@ -65,19 +67,19 @@ impl Host {
     /// Scans to the end of the store. Gives each scan, and the commands of the
     /// actions that no earlier one had.
     fn scan(&mut self) -> (Vec<SourceScan>, Vec<String>) {
-        let options = DetailedEvaluationOptions::default();
         let pipeline = Pipeline::builder().build().unwrap();
         let (mut scans, mut new) = (Vec::new(), Vec::new());
         for _ in 0..8 {
             let scan = pipeline
-                .scan_source_detailed_resuming(&self.source, self.token.as_ref(), &options)
+                .scan_source_detailed_resuming(&self.source, self.token.as_ref(), &self.options)
                 .unwrap();
             assert!(scan.failure().is_none(), "{:?}", scan.failure());
             self.token = scan.resume_token().cloned();
             for (record, action) in scan.action_records().iter().zip(&scan.action_findings) {
                 let aliases = record.delivery_aliases();
                 if !aliases.iter().any(|alias| self.known.contains(alias)) {
-                    new.push(action.evidence()[0].redacted_value().to_owned());
+                    let shown = action.evidence().first();
+                    new.push(shown.map_or("", |item| item.redacted_value()).to_owned());
                 }
                 self.known.extend(aliases);
             }
@@ -156,4 +158,55 @@ fn a_scan_has_no_earlier_action_without_a_chain() {
         .map(|action| action.timeline_index())
         .collect::<Vec<_>>();
     assert_eq!(seen, [0], "the only call selected");
+}
+
+/// Process chains are found in what a scan selected, whatever it looks back at, and
+/// each action still names its own event.
+#[test]
+fn a_host_gets_the_process_chains_of_the_selected_calls_alone() {
+    let process = |scan: &SourceScan| {
+        let actions = scan.action_findings.iter();
+        let actions = actions.filter(|action| action.detector_kind() == "process_chain");
+        let mut found = actions
+            .map(|action| {
+                let event = action.session_event_index().map(|at| &scan.events[at]);
+                let named = event.is_none_or(|event| event.event_type == "process_chain");
+                assert!(named, "{action:?}");
+                (
+                    action.observation_id().to_owned(),
+                    action.rule_ids().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        found.sort();
+        let events = scan.events.iter();
+        let events = events.filter(|event| event.event_type == "process_chain");
+        (found, events.count())
+    };
+    let run = |first: &str| {
+        let mut host = Host::new();
+        host.options.process_chain = true;
+        host.run("steps", 1, 1, first);
+        let (scans, _) = host.scan();
+        let earlier = process(&scans[0]);
+        host.run("other", 1, 40, "ls");
+        host.scan();
+        host.run("steps", 2, 50, &format!("{UPLOAD}; cmd.exe /c hostname"));
+        let (scans, _) = host.scan();
+        (earlier, scans.into_iter().next().unwrap())
+    };
+    let (earlier, joined) = run(&format!("{HARVEST}; cmd.exe /c whoami"));
+    assert!(!earlier.0.is_empty() && earlier.1 > 0);
+    assert!(has_chain(&joined));
+    let (_, plain) = run("ls");
+    assert!(!has_chain(&plain));
+    assert!(process(&plain).1 > 0);
+    assert_eq!(process(&joined), process(&plain));
+    for action in &joined.action_findings {
+        let event = action.session_event_index().map(|at| &joined.events[at]);
+        let event = event.expect("an event of the action");
+        assert_eq!(event.session_id, "steps");
+        let rules = action.rule_ids().iter();
+        assert!(rules.into_iter().all(|rule| event.rule_ids.contains(rule)));
+    }
 }

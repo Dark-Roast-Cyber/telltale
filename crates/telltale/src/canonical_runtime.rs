@@ -1032,16 +1032,12 @@ fn finish_batch_with_work(
     let mut result = report(source, &batch, context, detailed, work, evaluated, compare)?;
     // The result stands, whatever comes of the sessions' earlier rows.
     if !batch.look_back.is_empty() && result.interruption.is_none() {
-        let found = look_back::sessions(source, instance, &batch, context, &result, work);
-        match detailed {
-            None => result.looked_back = found,
-            Some(_) if found.is_empty() => {}
-            Some(_) => {
-                let batch = look_back::with_sessions(batch, &found, &result);
-                let whole =
-                    finish_batch_with_work(source, instance, batch, context, detailed, work);
-                result = look_back::better(result, whole.ok());
-            }
+        let found = look_back::sessions(source, instance, &batch, context, detailed, &result, work);
+        if detailed.is_some() {
+            result = look_back::joined(result, found);
+        } else {
+            let found = found.into_iter().map(|found| found.looked_back);
+            result.looked_back = found.collect();
         }
     }
     Ok(result)

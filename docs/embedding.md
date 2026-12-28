@@ -2035,6 +2035,8 @@ source, return `None`.
   a selected call completes a chain that began up to ten calls earlier, the scan has
   the chain, and the actions of those earlier calls again, with the identities they
   had. A host that knows them by `delivery_aliases()` delivers only what is new.
+  Process-chain findings come from the selected calls alone, and their
+  `timeline_index` counts only those.
   The rest of the scan, such as counts, quarantined units and the next token, says
   nothing of the earlier calls. Bootstrap, cut and older drain tokens do not look
   back, so a chain that begins before their selection is not found; the

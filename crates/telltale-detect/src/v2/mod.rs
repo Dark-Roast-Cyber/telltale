@@ -15,7 +15,7 @@ pub use actions::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, ActionModifierSemantics, CanonicalActionFinding,
     ContextOptions, DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions,
-    NativeProfileNotice, ReplayIdentity, SemanticProvenance, SessionRecordLink,
+    NativeProfileNotice, ReplayIdentity, SemanticProvenance, SessionRecordLink, names_event,
     native_profile_notices,
 };
 pub use control::{ScanControl, ScanStop};

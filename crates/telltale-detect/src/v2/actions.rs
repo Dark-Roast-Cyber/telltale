@@ -790,6 +790,12 @@ impl ActionFinding {
     }
 }
 
+/// `action` with another [`ActionFinding::session_event_index`].
+#[doc(hidden)]
+pub fn names_event(action: ActionFinding, index: Option<usize>) -> ActionFinding {
+    action.with_session_event_index(index)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ActionRule {
     matcher: RuleV1ContentMatcher,

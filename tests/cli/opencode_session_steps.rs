@@ -261,6 +261,32 @@ fn a_chain_is_not_repeated_when_the_state_no_longer_knows_its_links() {
     }
 }
 
+/// What a process-chain rule finds in an earlier message was reported when that was
+/// read.
+#[test]
+fn an_earlier_process_chain_is_not_reported_again() {
+    let steps = Steps::new();
+    steps.run(0, 0, &format!("{HARVEST}; cmd.exe /c whoami"));
+    let of_steps = |seen: usize| {
+        let events = steps.harness.events().split_off(seen);
+        let mut kinds = Vec::new();
+        for event in events {
+            if event["session_id"] == "ses_steps" && event["event_type"] != "activity" {
+                kinds.push(event["event_type"].as_str().unwrap().to_owned());
+            }
+        }
+        kinds.sort();
+        kinds
+    };
+    steps.scan();
+    assert_eq!(of_steps(0), ["detection", "process_chain"]);
+    steps.pass(50);
+    let seen = steps.harness.events().len();
+    steps.run(1, 60, UPLOAD);
+    assert_eq!(steps.chains(), [true]);
+    assert_eq!(of_steps(seen), ["detection"]);
+}
+
 /// An allowlist that hides the first step hides the joined detection too, as it names
 /// a rule of it. The step read now is then reported for itself.
 #[test]

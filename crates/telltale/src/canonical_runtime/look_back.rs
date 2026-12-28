@@ -4,12 +4,17 @@
 //! session with earlier rows is then evaluated once more together with them, in the
 //! room that is left. That reading counts only where a selected row completes a chain
 //! whose first step is an earlier one, and any failure of it is as if there were no
-//! earlier rows. Process chains are not looked for here.
+//! earlier rows. Process chains are not looked for here: those of the selected rows
+//! are in the result already, and stay as they are.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use telltale_detect::v2::{DetectionMatches, is_exportable, links_begun_in};
+use telltale_detect::v2::event3::ProjectedOccurrence;
+use telltale_detect::v2::{
+    ActionFinding, DetailedEvaluationOptions, DetectionMatches, OutputOmissions, is_exportable,
+    links_begun_in, names_event,
+};
 use telltale_schema::event::{EVIDENCE_OMITTED_FIELD, Evidence};
 use telltale_schema::observation::CanonicalObservationV2;
 use telltale_sources::acquisition::{EarlierObservation, TranscriptPositions};
@@ -26,7 +31,16 @@ pub struct LookedBack {
     /// if it has one of which `event` says everything. One that says more stays beside
     /// `event`.
     pub replaces: Option<String>,
-    session: String,
+}
+
+/// [`LookedBack`] with what a detailed scan reports beside it.
+pub(super) struct Found {
+    pub(super) looked_back: LookedBack,
+    occurrences: Vec<ProjectedOccurrence>,
+    /// The ordinary actions of the session with its earlier rows, if all are there.
+    actions: Option<Vec<ActionFinding>>,
+    /// Matches that the event does not show.
+    omitted: usize,
 }
 
 type Sessions<'a> = BTreeMap<&'a str, Vec<&'a EarlierObservation>>;
@@ -47,57 +61,62 @@ pub(super) fn sessions(
     instance: &CorrelationId,
     batch: &AcquisitionBatch,
     context: SourceContext<'_>,
+    detailed: Option<&DetailedEvaluationOptions>,
     result: &SourceResult,
     work: &EvaluationWorkBudget,
-) -> Vec<LookedBack> {
+) -> Vec<Found> {
     let earlier = by_session(batch);
     let mut selected = BTreeMap::<_, Vec<_>>::new();
-    for observation in &batch.observations {
+    for (index, observation) in batch.observations.iter().enumerate() {
         if let Some(session) = observation.session_id()
             && earlier.contains_key(session.value())
         {
-            selected
-                .entry(session.value())
-                .or_default()
-                .push(observation);
+            let position = batch.transcript_positions.get(index);
+            let selected = selected.entry(session.value()).or_default();
+            selected.push((observation, position));
         }
     }
     let mut found = Vec::new();
     for (session, selected) in selected {
         let earlier = &earlier[session];
-        let mut observations = earlier
+        let mut rows = earlier
             .iter()
-            .map(|earlier| &earlier.observation)
+            .map(|earlier| (&earlier.observation, earlier.position))
             .chain(selected)
-            .cloned()
             .collect::<Vec<_>>();
-        observations.sort_by_key(|observation| observation.source().source_sequence());
+        rows.sort_by_key(|(observation, _)| observation.source().source_sequence());
+        let (observations, positions) = rows.into_iter().map(|(row, at)| (row.clone(), at)).unzip();
         let ids = earlier.iter().map(|earlier| &earlier.observation);
         let ids = ids.map(CanonicalObservationV2::observation_id).collect();
-        let looked_back =
-            session_with(source, instance, &observations, &ids, context, result, work);
-        found.extend(
-            looked_back.map(|(mut event, mut matches, links)| LookedBack {
-                replaces: replaced(result, &mut event, &mut matches),
-                event,
-                matches,
-                links,
-                session: session.to_owned(),
-            }),
-        );
+        let rows = AcquisitionBatch {
+            observations,
+            transcript_positions: match &batch.transcript_positions {
+                TranscriptPositions::Rows { unfound, .. } => TranscriptPositions::Rows {
+                    positions,
+                    unfound: unfound.clone(),
+                },
+                other => other.clone(),
+            },
+            ..without_rows(batch)
+        };
+        found.extend(session_with(
+            source, instance, &rows, &ids, context, detailed, result, work,
+        ));
     }
     found
 }
 
+#[expect(clippy::too_many_arguments, reason = "one session of one evaluation")]
 fn session_with(
     source: &Source,
     instance: &CorrelationId,
-    observations: &[CanonicalObservationV2],
+    rows: &AcquisitionBatch,
     earlier: &BTreeSet<&str>,
     context: SourceContext<'_>,
+    detailed: Option<&DetailedEvaluationOptions>,
     result: &SourceResult,
     work: &EvaluationWorkBudget,
-) -> Option<(Event, DetectionMatches, Vec<[u8; 16]>)> {
+) -> Option<Found> {
     let context = SourceContext {
         process: None,
         ..context
@@ -105,19 +124,19 @@ fn session_with(
     let config = context.tokenization.map(|tokens| tokens.rules.config());
     let tokenized = config.map(|config| {
         let charge = &mut |bytes| work.charge(bytes);
-        telltale_schema::tokenization::tokenize(observations, config, charge)
+        telltale_schema::tokenization::tokenize(&rows.observations, config, charge)
     });
     let tokenized = tokenized.transpose().ok()?;
     let observations = tokenized
         .as_ref()
-        .map_or(observations, |tokenized| &tokenized.observations);
+        .map_or(&*rows.observations, |tokenized| &tokenized.observations);
     let input = CanonicalSourceInput {
         client: source.client,
         source_id: &source.source_id,
         source_instance: Some(instance),
         observations,
     };
-    let evaluation = evaluate(input, context, tokenized.as_ref(), None, work).ok()?;
+    let evaluation = evaluate(input, context, tokenized.as_ref(), detailed, work).ok()?;
     if evaluation.interruption().is_some() || !evaluation.unevaluated().is_empty() {
         return None;
     }
@@ -141,11 +160,32 @@ fn session_with(
         risk_thresholds: context.risk_thresholds,
     };
     let mut projected = project_event3(&evaluation, &context).ok()?;
-    let (event, matches) = projected
-        .events
-        .pop()
-        .zip(projected.detection_matches.pop())?;
-    (event.event_id == matches.event_id).then_some((event, matches, links))
+    let mut event = projected.events.pop()?;
+    let mut matches = projected.detection_matches.pop()?;
+    if event.event_id != matches.event_id || !projected.events.is_empty() {
+        return None;
+    }
+    let mut actions = projected.action_findings;
+    let whole = has_all_actions(&projected.omissions)
+        && detailed.is_some()
+        && crate::session_records::link_actions(rows, &mut actions).is_ok();
+    Some(Found {
+        looked_back: LookedBack {
+            replaces: replaced(result, &mut event, &mut matches),
+            event,
+            matches,
+            links,
+        },
+        occurrences: projected.occurrences,
+        actions: whole.then_some(actions),
+        omitted: projected.omissions.evidence_matches,
+    })
+}
+
+fn has_all_actions(omissions: &OutputOmissions) -> bool {
+    let mut omissions = *omissions;
+    omissions.evidence_matches = 0;
+    omissions.is_empty()
 }
 
 /// The session's detection in `result`, if `event` takes over all it says.
@@ -225,122 +265,90 @@ fn says_all_of(event: &Event, other: &Event) -> bool {
             .all(|rule| event.rule_ids.contains(rule))
 }
 
-/// `batch` with the earlier rows of the sessions in `found`, accounted for as in
-/// `result`: they were counted when they were read first.
-pub(super) fn with_sessions(
-    mut batch: AcquisitionBatch,
-    found: &[LookedBack],
-    result: &SourceResult,
-) -> AcquisitionBatch {
-    let found = found
-        .iter()
-        .map(|found| found.session.as_str())
-        .collect::<BTreeSet<_>>();
-    let positions = std::mem::take(&mut batch.transcript_positions);
-    let selected = std::mem::take(&mut batch.observations);
-    let mut rows = std::mem::take(&mut batch.look_back)
-        .into_iter()
-        .map(|earlier| (earlier.observation, earlier.position))
-        .filter(|(row, _)| {
-            row.session_id()
-                .is_some_and(|id| found.contains(id.value()))
-        })
-        .collect::<Vec<_>>();
-    let places = (0..selected.len()).map(|index| positions.get(index));
-    rows.extend(selected.into_iter().zip(places));
-    // The order of the acquisition.
-    rows.sort_by(|(left, _), (right, _)| {
-        let key = |row: &CanonicalObservationV2| row.source().source_sequence();
-        let session =
-            |row: &CanonicalObservationV2| row.session_id().map(|id| id.value().to_owned());
-        (session(left), key(left)).cmp(&(session(right), key(right)))
-    });
-    let (observations, places) = rows.into_iter().unzip();
-    batch.observations = observations;
-    batch.transcript_positions = match positions {
-        TranscriptPositions::Rows { unfound, .. } => TranscriptPositions::Rows {
-            positions: places,
-            unfound,
-        },
-        other => other,
-    };
-    batch.accounting = result.accounting.clone();
-    batch.quarantined = result.quarantined.clone();
-    batch.bounded = result.bounded.clone();
-    batch
-}
-
-/// The findings of `whole`, if it has all of `result`, and `result` otherwise.
-pub(super) fn better(result: SourceResult, whole: Option<SourceResult>) -> SourceResult {
-    match whole.and_then(|whole| with_all_of(whole, &result)) {
-        Some(whole) => SourceResult {
-            events: whole.events,
-            occurrences: whole.occurrences,
-            action_findings: whole.action_findings,
-            detection_matches: whole.detection_matches,
-            omissions: whole.omissions,
-            ..result
-        },
-        None => result,
-    }
-}
-
-fn with_all_of(mut whole: SourceResult, result: &SourceResult) -> Option<SourceResult> {
-    let mut omissions = whole.omissions;
-    omissions.evidence_matches = result.omissions.evidence_matches;
-    if whole.interruption.is_some()
-        || whole.completion != result.completion
-        || whole.visibility_limits != result.visibility_limits
-        || whole.quarantined != result.quarantined
-        || omissions != result.omissions
-    {
-        return None;
-    }
-    let mut places = BTreeMap::new();
-    for (place, matches) in whole.detection_matches.iter().enumerate() {
-        let mut events = whole.events.iter();
-        let event = events.position(|event| event.event_id == matches.event_id)?;
-        places.insert(whole.events[event].session_id.clone(), (event, place));
-    }
-    for (before, known) in rule_detections(result) {
-        let (event, matches) = *places.get(&before.session_id)?;
-        let event = &mut whole.events[event];
-        let matches = &mut whole.detection_matches[matches];
-        if !take_over(event, matches, before, known) {
-            return None;
+/// `result` with the detections in `found`, and with the ordinary actions of their
+/// sessions. Nothing else changes: what process chains there are, and what is said of
+/// the source, comes from the selected rows.
+pub(super) fn joined(mut result: SourceResult, found: Vec<Found>) -> SourceResult {
+    let whole = has_all_actions(&result.omissions);
+    for found in found {
+        let LookedBack {
+            event,
+            matches,
+            replaces,
+            ..
+        } = found.looked_back;
+        let mut events = result.events.iter();
+        let place = replaces.and_then(|id| events.position(|event| event.event_id == id));
+        let known = &mut result.detection_matches;
+        let place = match place {
+            Some(place) => {
+                let before = std::mem::replace(&mut result.events[place], event);
+                known.retain(|matches| matches.event_id != before.event_id);
+                let shown_before = &mut result.occurrences;
+                shown_before.retain(|occurrence| occurrence.finding_index != place);
+                let omitted = &mut result.omissions.evidence_matches;
+                *omitted = omitted.saturating_sub(omitted_matches(&before));
+                place
+            }
+            None => {
+                result.events.push(event);
+                result.events.len() - 1
+            }
+        };
+        known.push(matches);
+        result.omissions.evidence_matches += found.omitted;
+        let occurrences = found.occurrences.into_iter();
+        result.occurrences.extend(occurrences.map(|mut occurrence| {
+            occurrence.finding_index = place;
+            occurrence
+        }));
+        if let Some(actions) = found.actions.filter(|_| whole) {
+            let actions = actions.into_iter().map(|action| {
+                let event = action.session_event_index().map(|_| place);
+                names_event(action, event)
+            });
+            add_actions(&mut result.action_findings, actions.collect());
         }
     }
-    let mut events = BTreeMap::<_, Vec<_>>::new();
-    for event in &whole.events {
-        let kind = (
-            &event.session_id,
-            &event.event_type,
-            event.process.is_some(),
-        );
-        events.entry(kind).or_default().push(event);
-    }
-    let mut actions = BTreeMap::<_, Vec<_>>::new();
-    for action in &whole.action_findings {
-        let known = actions.entry(action.observation_id()).or_default();
+    let order = |occurrence: &ProjectedOccurrence| {
+        let timeline = occurrence.timeline_index;
+        (occurrence.finding_index, timeline.is_none(), timeline)
+    };
+    result.occurrences.sort_by(|a, b| {
+        let ids = || a.observation_id.cmp(&b.observation_id);
+        order(a).cmp(&order(b)).then_with(ids)
+    });
+    result
+}
+
+/// The matches that a detection says it does not show: each has two items.
+fn omitted_matches(event: &Event) -> usize {
+    let items = event.evidence.iter();
+    let items = items.filter(|item| item.field == EVIDENCE_OMITTED_FIELD);
+    let counts = items.filter_map(|item| item.redacted_value.parse::<usize>().ok());
+    counts.sum::<usize>() / 2
+}
+
+/// Puts the ordinary actions of a session in the place of those it has. One of which
+/// the others do not say everything stays.
+fn add_actions(actions: &mut Vec<ActionFinding>, session: Vec<ActionFinding>) {
+    let mut others = BTreeMap::<_, Vec<_>>::new();
+    for action in &session {
+        let known = others.entry(action.observation_id()).or_default();
         known.push(action);
     }
-    let has_events = result.events.iter().all(|event| {
-        let kind = (
-            &event.session_id,
-            &event.event_type,
-            event.process.is_some(),
-        );
-        let mut events = events.get(&kind).into_iter().flatten();
-        events.any(|other| says_all_of(other, event))
-    });
-    let has_actions = result.action_findings.iter().all(|action| {
-        let mut others = actions.get(action.observation_id()).into_iter().flatten();
+    let is_said = |action: &ActionFinding| {
+        let mut others = others.get(action.observation_id()).into_iter().flatten();
         others.any(|other| {
             let rules = other.rule_ids();
             other.detector_kind() == action.detector_kind()
                 && other.replay_identity() == action.replay_identity()
                 && action.rule_ids().iter().all(|rule| rules.contains(rule))
         })
-    });
-    (has_events && has_actions).then_some(whole)
+    };
+    let said = actions.iter().map(is_said).collect::<Vec<_>>();
+    let place = said.iter().position(|said| *said).unwrap_or(actions.len());
+    let mut said = said.into_iter();
+    actions.retain(|_| !said.next().unwrap_or_default());
+    actions.splice(place..place, session);
 }
