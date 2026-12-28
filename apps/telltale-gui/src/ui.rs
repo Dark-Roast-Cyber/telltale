@@ -254,7 +254,7 @@ pub fn failed(k: &Kit, reason: &str) -> El {
 /// What every page calls a configuration Telltale refuses.
 pub const CONFIG_PROBLEM: &str = "The configuration does not load";
 
-fn is_about_config(reason: &str) -> bool {
+pub fn is_about_config(reason: &str) -> bool {
     ["invalid ", "config: ", "unknown field "]
         .iter()
         .any(|start| reason.starts_with(start))

@@ -55,6 +55,43 @@ fn every_state_keeps_to_the_sizes() {
 }
 
 #[test]
+fn the_whole_address_of_a_reference_is_shown() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = page(root.path());
+    runtime.set_viewport((720.0, 720.0), 1.0);
+    let hidden_host = format!("https://github.com{}@evil.example/a", "/a".repeat(60));
+    let reordered = "https://evil.example/\u{202e}moc.buhtig".to_owned();
+    let cut = format!("https://{}@evil.example/", "a".repeat(400));
+    runtime.update(|app, _| {
+        let page = app.page_mut::<Page>();
+        let rules = &mut page.rules.value.as_mut().unwrap().rules;
+        let rule = rules.iter_mut().find(|rule| rule.entry.id == "a.read");
+        rule.unwrap().entry.references = vec![hidden_host.clone(), reordered, cut];
+        select(app, Some("a.read".into()));
+    });
+    look::check(&mut runtime, "rule-reference-0");
+    let elements = runtime.elements();
+    let shown = |words: &str| {
+        let text = |element: &&rune::ElementInfo| {
+            let text = element.text.as_ref();
+            text.is_some_and(|text| text.contains(words))
+        };
+        elements.iter().find(text).unwrap()
+    };
+    let link = shown("@evil.example/a");
+    assert_eq!(link.text.as_deref(), hidden_host.strip_prefix("https://"));
+    let detail = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("rule"));
+    let right = |element: &rune::ElementInfo| element.rect[0] + element.rect[2];
+    assert!(!link.text_cut && right(link) <= right(detail.unwrap()));
+    // These cannot be read as they are, so they do not open.
+    shown(r"\u{202e}");
+    assert!(runtime.find("rule-reference-1").is_none());
+    assert!(runtime.find("rule-reference-2").is_none());
+}
+
+#[test]
 fn a_switch_shows_its_new_state_at_once_and_goes_back_when_saving_fails() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = page(root.path());

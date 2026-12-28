@@ -35,6 +35,8 @@ const HISTORY_EVENTS: usize = 20_000;
 const HISTORY_BYTES: usize = 32 * 1024 * 1024;
 const BATCH_EVENTS: usize = 500;
 const POLL: Duration = Duration::from_secs(1);
+/// Longest that `telltale` may take to list its rules.
+const RULES_ANSWER: Duration = Duration::from_secs(20);
 /// Newest findings of its session that a report is compared with.
 const RECENT_REPORTS: usize = 64;
 /// Replaced reports a finding remembers. An open finding is followed by their
@@ -374,6 +376,11 @@ impl Rules {
 /// Loads the rule titles again. Without them findings show rule ids, so with a
 /// configuration that does not load, the titles are those of Telltale's own rules.
 pub fn load_rules(app: &mut App) {
+    load_rules_within(app, RULES_ANSWER);
+}
+
+/// Both attempts have `limit`: until they end, no other load starts.
+fn load_rules_within(app: &mut App, limit: Duration) {
     if app.events.rules.is_loading() {
         return;
     }
@@ -382,13 +389,13 @@ pub fn load_rules(app: &mut App) {
         app.events.rules.finish(ticket, rules);
         app.events.revision += 1;
     };
-    app.run(["rules", "catalog"], move |app, output, _| {
+    app.run_within(Some(limit), ["rules", "catalog"], move |app, output, _| {
         let error = match output.and_then(Rules::read) {
             Ok(rules) => return done(app, Ok(rules)),
             Err(error) => error,
         };
         let own = ["rules", "catalog", "--no-local-config"];
-        app.run(own, move |app, output, _| {
+        app.run_within(Some(limit), own, move |app, output, _| {
             done(app, output.and_then(Rules::read).map_err(|_| error));
         });
     });
@@ -820,6 +827,22 @@ fi"#;
             runtime.state.events.rules().title("a.read"),
             Some("Reads a")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_telltale_that_hangs_does_not_end_loading_rules_for_good() {
+        use crate::app::testing::{app, runtime, script, settle};
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        script(&program, "#!/bin/sh\nexec sleep 60\n");
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        for _ in 0..2 {
+            runtime.update(|app, _| load_rules_within(app, Duration::from_millis(200)));
+            assert!(runtime.state.events.rules.is_loading());
+            settle(&mut runtime, |app| !app.events.rules.is_loading());
+            assert!(runtime.state.events.rules.error.is_some());
+        }
     }
 
     #[test]

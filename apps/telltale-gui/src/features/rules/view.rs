@@ -13,7 +13,7 @@ use rune_kit::{
 use super::data::{Rule, Snapshot, Source};
 use super::{CATEGORY, Page, SEVERITY, STATE, tools};
 use crate::app::App;
-use crate::events::Severity;
+use crate::events::{Severity, inert_line};
 use crate::ui::{self, GAP};
 
 pub const ON: &str = "on";
@@ -354,21 +354,20 @@ fn links_field(k: &Kit, label: &str, links: impl Iterator<Item = El>) -> El {
         .children(links)
 }
 
-/// Rules can come from others, so only web pages open.
+/// Rules can come from others, so only a web page opens, and only when its whole
+/// address can be read as it is: a short form could hide whose page it is.
 fn reference(k: &Kit, index: usize, url: &str) -> El {
-    let Some(shown) = url.strip_prefix("https://") else {
-        return text(url.to_owned())
+    let shown = inert_line(url);
+    let Some(shown) = shown.strip_prefix("https://").filter(|_| shown == url) else {
+        return text(shown)
             .font(k.ty.ui)
             .color(k.c.text_muted)
             .wrap_anywhere()
             .selectable(true);
     };
     let target = url.to_owned();
-    let label = shown.to_owned();
-    // One line: the start says whose page it is, the end which one.
     Link::new(shown)
-        .label_with(|font, color| text(label).font(font).color(color).truncate_middle())
-        .help(url)
+        .wrap_anywhere()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if tx.open_url(&target).is_err() {
                 app.fail("This link could not be opened.", tx);

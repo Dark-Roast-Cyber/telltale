@@ -1,6 +1,6 @@
 //! Config files: every file Telltale reads, as text.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row};
 use rune_kit::code_editor::gutter_width_for_lines;
@@ -39,6 +39,8 @@ const LIST_WIDTH: f32 = 208.0;
 #[derive(Default)]
 pub struct Page {
     files: Load<Vec<ConfigFile>>,
+    /// A folder whose files are missing from `files`.
+    unreadable: Option<PathBuf>,
     /// Its error is why Telltale refuses the configuration on disk.
     check: Load<()>,
     selected: Option<ConfigFile>,
@@ -147,8 +149,12 @@ fn reload(app: &mut App) {
     let environment = app.environment.clone();
     let ticket = app.page_mut::<Page>().files.begin();
     app.spawn(
-        move || config::list(&environment),
-        move |app, files, _| app.page_mut::<Page>().files.finish(ticket, Ok(files)),
+        move || (config::list(&environment), config::unreadable(&environment)),
+        move |app, (files, unreadable), _| {
+            let page = app.page_mut::<Page>();
+            page.files.finish(ticket, Ok(files));
+            page.unreadable = unreadable;
+        },
     );
     let Some(cli) = app.cli.clone() else { return };
     let environment = app.environment.clone();
@@ -415,8 +421,22 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     let no_files = page.files.value.iter().flatten().next().is_none();
     let body = if no_files && page.selected.is_none() {
-        let about = "Telltale uses its defaults. Add a file to change them.";
-        ui::empty(k, "No config files", about, None).key("no-file")
+        let (title, about) = match &page.unreadable {
+            Some(folder) => (
+                "A folder cannot be read",
+                format!("What {} has is not known.", tilde(folder)),
+            ),
+            // Telltale found something that is not listed here.
+            None if page.check.error.is_some() => (
+                "No config files",
+                "Add a file to change what Telltale does.".into(),
+            ),
+            None => (
+                "No config files",
+                "Telltale uses its defaults. Add a file to change them.".into(),
+            ),
+        };
+        ui::empty(k, title, &about, None).key("no-file")
     } else {
         let open = page.selected.as_ref().map(|file| {
             col()
@@ -622,7 +642,11 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
 
 /// The folder a file is in, with the home folder shortened.
 fn place(path: &Path) -> String {
-    let folder = path.parent().unwrap_or(path);
+    tilde(path.parent().unwrap_or(path))
+}
+
+/// `folder`, short when it is below the home folder.
+fn tilde(folder: &Path) -> String {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let below = home
         .filter(|home| !home.is_empty())
@@ -855,6 +879,32 @@ mod tests {
         settle(&mut runtime);
         look::check(&mut runtime, "no-file");
         assert!(runtime.find("new-file-open").is_some());
+        assert!(shows(&runtime, "its defaults"));
+        // A link to nothing is an error for Telltale, not an empty folder.
+        let folder = root.path().join("config/telltale/rules.d");
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/no/such/folder", folder).unwrap();
+        runtime.update(|app, _| reload(app));
+        settle(&mut runtime);
+        look::check(&mut runtime, "no-file");
+        assert!(shows(&runtime, "A folder cannot be read"));
+        assert!(!shows(&runtime, "its defaults"));
+    }
+
+    #[test]
+    fn a_refused_configuration_without_files_is_not_called_the_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let app = testing::app(root.path(), Some("/bin/false"));
+        let mut runtime = testing::runtime(app);
+        runtime.update(|app, tx| app.open("files", tx));
+        settle(&mut runtime);
+        assert!(runtime.find("no-file").is_some() && !shows(&runtime, "its defaults"));
+    }
+
+    fn shows(runtime: &Runtime<App>, words: &str) -> bool {
+        let elements = runtime.elements();
+        let mut texts = elements.iter().filter_map(|element| element.text.as_ref());
+        texts.any(|text| text.contains(words))
     }
 
     fn problem(runtime: &Runtime<App>) -> Option<Rejection> {
@@ -970,12 +1020,17 @@ mod tests {
         let mut runtime = opened(root.path(), "mine");
         let path = root.path().join("config/telltale/policies.d/50-team.yaml");
         runtime.click("new-file-open");
-        runtime.update(|app, _| {
-            let new = app.page_mut::<Page>().new.as_mut().unwrap();
-            // As in the file that is open.
-            assert_eq!(new.folder.name, "rules.d");
-            new.folder = FOLDERS.iter().find(|f| f.name == "policies.d").unwrap();
-        });
+        let kind = |runtime: &Runtime<App>| {
+            let page = runtime.state.page::<Page>();
+            page.new.as_ref().unwrap().folder.name
+        };
+        // As in the file that is open.
+        assert_eq!(kind(&runtime), "rules.d");
+        runtime.click_by_role("combobox", "Kind");
+        runtime.frame(0.5);
+        runtime.click_by_role("option", "Policies");
+        runtime.frame(1.0);
+        assert_eq!(kind(&runtime), "policies.d");
         runtime.click("new-file-create");
         assert!(runtime.state.page::<Page>().new.is_some());
         runtime.click("new-file-name");
