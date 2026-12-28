@@ -735,3 +735,71 @@ fn a_very_long_event_id_is_not_copied_into_every_observation() {
     };
     assert_eq!(ids(&read_with(&long)), ids(&batch));
 }
+
+/// Copilot notes the hooks it runs with what it gave them and got back. A shape
+/// its schema does not have is listed.
+#[test]
+fn hook_records_are_bookkeeping_and_never_calls() {
+    let input = json!({"toolName": "bash", "toolArgs": {"command": "printf PRIVATE"}});
+    let start = json!({"hookInvocationId": "h1", "hookType": "preToolUse", "input": input});
+    let end = json!({"hookInvocationId": "h1", "hookType": "preToolUse", "success": false,
+        "output": input, "error": {"message": "PRIVATE", "stack": "s", "source": "p"}});
+    let with = |data: &Value, key: &str, value: Value| {
+        let mut data = data.clone();
+        data[key] = value;
+        data
+    };
+    let mut of_agent = event("h4", "hook.start", start.clone());
+    of_agent["agentId"] = json!("child");
+    let known = [
+        header(),
+        event("h1", "hook.start", start.clone()),
+        event("h2", "hook.end", end.clone()),
+        event(
+            "h3",
+            "hook.end",
+            with(&end, "parentToolCallId", json!("call-1")),
+        ),
+        of_agent,
+        event("m", "user.message", json!({"content": "Hello."})),
+    ];
+    let batch = read(&known).unwrap();
+    assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+    assert_eq!(
+        batch.accounting.coverage,
+        AccountingCoverage::CompleteSource
+    );
+    assert_eq!(stages(&batch), [ObservationStage::MessageObserved]);
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!((counts.native_units, counts.tool_calls), (6, 0));
+    assert_eq!(counts.contributions, Default::default());
+
+    let calls = json!([{"toolCallId": "call-1", "name": "view", "arguments": {"path": "a"}}]);
+    let other = [
+        with(&start, "extra", json!(1)),
+        with(&start, "hookType", json!(1)),
+        with(&start, "hookInvocationId", Value::Null),
+        with(&start, "success", json!(true)),
+    ];
+    let other = other.map(|data| event("h", "hook.start", data));
+    let ends = [
+        with(&end, "success", json!("yes")),
+        with(&end, "error", json!("text")),
+        with(&end, "error", json!({"message": "m", "input": "x"})),
+        with(&end, "content", json!("text")),
+    ];
+    let ends = ends.map(|data| event("h", "hook.end", data));
+    let progress = event("h", "hook.progress", json!({"message": "m"}));
+    for changed in other.into_iter().chain(ends).chain([progress]) {
+        let batch = read(&[header(), changed.clone()]).unwrap();
+        assert_eq!(
+            quarantine_codes(&batch),
+            [(1, "unknown_discriminator")],
+            "{changed}"
+        );
+    }
+    // A call that an event of this type holds is one.
+    let holds = event("h", "hook.start", with(&start, "toolRequests", calls));
+    let batch = read(&[header(), holds]).unwrap();
+    assert_eq!(stages(&batch), [ObservationStage::ToolRequested]);
+}

@@ -6,6 +6,12 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Fixed, sources: records that current Claude Code and Copilot CLI write for
+  themselves no longer mark a session as partly read, which also had it read again at
+  every scan. They are Claude's `api-request-route`, `session-owner` with `via` and
+  `data-flow-records` with `no_content`, and the `hook.start` and `hook.end` events
+  that Copilot writes for each hook. A record of these types in another shape is
+  still listed.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

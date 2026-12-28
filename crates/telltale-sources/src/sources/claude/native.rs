@@ -568,15 +568,30 @@ fn is_claude_bookkeeping(envelope: &Map<String, Value>, kind: Option<&str>) -> b
                         && tools.iter().all(|tool| bounded_str(Some(tool)))
                 });
     }
-    // No published source defines the next two; their shapes come from current
+    // No published source defines the next three; their shapes come from current
     // transcripts. Their identifiers are never projected.
     if kind == "session-owner" {
-        // The account and organization that own the session.
-        return has_exact_keys(
-            envelope,
-            &["type", "sessionId", "accountUuid", "organizationUuid"],
-        ) && has_session_id(envelope)
-            && ["accountUuid", "organizationUuid"]
+        // The account and organization that own the session, and in later releases
+        // how they were told.
+        let keys = [
+            "type",
+            "sessionId",
+            "accountUuid",
+            "organizationUuid",
+            "via",
+        ];
+        let keys = &keys[..if envelope.contains_key("via") { 5 } else { 4 }];
+        return has_exact_keys(envelope, keys)
+            && has_session_id(envelope)
+            && keys[2..]
+                .iter()
+                .all(|key| bounded_identifier(envelope.get(*key)));
+    }
+    if kind == "api-request-route" {
+        // Which kind of credential and provider a request went to, by name.
+        return has_exact_keys(envelope, &["type", "sessionId", "credential", "provider"])
+            && has_session_id(envelope)
+            && ["credential", "provider"]
                 .iter()
                 .all(|key| bounded_identifier(envelope.get(*key)));
     }
@@ -780,6 +795,7 @@ fn is_data_flow_item(item: &Value) -> bool {
             "tool_name",
             "inner_call_index",
             "no_message",
+            "no_content",
             "implicit",
             "carried",
             "server",
@@ -803,7 +819,7 @@ fn is_data_flow_item(item: &Value) -> bool {
         && item
             .get("inner_call_index")
             .is_none_or(|index| index.as_u64().is_some_and(|index| index < 1 << 31))
-        && ["no_message", "implicit", "carried"]
+        && ["no_message", "no_content", "implicit", "carried"]
             .iter()
             .all(|key| optional_bool(key))
         && item.get("server").is_none_or(is_data_flow_server)

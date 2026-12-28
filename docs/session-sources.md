@@ -401,7 +401,10 @@ request is quarantined without dropping the event's other requests; a request
 with replaced values still counts as a call but adds no tool usage. A
 child-agent event counts as an `other` record, and its requests are not
 counted as calls. Known
-bookkeeping is ignored; unknown or unsupported records are quarantined. Reads
+bookkeeping is ignored; unknown or unsupported records are quarantined.
+`hook.start` and `hook.end`, which Copilot writes for every hook it runs, are
+bookkeeping when they have the shape of its bundled event schema. Their input
+and output can repeat a call or its result and are never read. Reads
 are whole-source, using the shared JSONL reader for session records and bounded
 investigation. Workspace coordinates, PID, shell exit code, and structured
 or detailed results are not mapped. System and reasoning text are ignored.
@@ -716,10 +719,12 @@ Claude Code adapter notes:
   envelopes (`sessionId`, `bridgeSessionId`, `lastSequenceNum`,
   `ownerAccountUuid`, `ownerOrganizationUuid`) and `tools-used` envelopes
   (`sessionId` and up to 64 tool-name strings) are bookkeeping too, as are
-  exact `session-owner` envelopes (`sessionId` and non-empty `accountUuid`
-  and `organizationUuid` strings) and exact `agent-setting` envelopes
+  exact `session-owner` envelopes (`sessionId`, non-empty `accountUuid` and
+  `organizationUuid` strings and an optional `via` string), exact
+  `api-request-route` envelopes (`sessionId` and non-empty `credential` and
+  `provider` strings) and exact `agent-setting` envelopes
   (`sessionId` and a non-empty `agentSetting` string). No published source
-  defines the last two; their shapes come from current transcripts. Version 1
+  defines the last three; their shapes come from current transcripts. Version 1
   `data-flow-records` (call, event and response identifiers with tool and
   server names, up to 16,384 items), `data-flow-incomplete` (numeric codes)
   and `derived-from` (source sessions and how each was derived) entries, and

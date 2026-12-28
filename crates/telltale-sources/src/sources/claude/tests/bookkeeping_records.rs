@@ -116,6 +116,8 @@ fn current_bookkeeping_records_count_as_other() {
 {"type":"tools-used","sessionId":"synthetic","tools":["Bash","Read"]}
 {"type":"tools-used","sessionId":"synthetic","tools":[]}
 {"type":"session-owner","sessionId":"synthetic","accountUuid":"account-synthetic","organizationUuid":"org-synthetic"}
+{"type":"session-owner","sessionId":"synthetic","accountUuid":"account-synthetic","organizationUuid":"org-synthetic","via":"login"}
+{"type":"api-request-route","sessionId":"synthetic","credential":"login","provider":"anthropic"}
 {"type":"agent-setting","sessionId":"synthetic","agentSetting":"agent-synthetic"}
 "#,
     )
@@ -128,8 +130,8 @@ fn current_bookkeeping_records_count_as_other() {
     );
     assert_eq!(batch.observations.len(), 1);
     let counts = &batch.accounting.sessions[0].counts;
-    assert_eq!(counts.native_units, 6);
-    assert_eq!(counts.record_counts.other, 5);
+    assert_eq!(counts.native_units, 8);
+    assert_eq!(counts.record_counts.other, 7);
 }
 
 #[test]
@@ -164,6 +166,8 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
             "accountUuid":account,"organizationUuid":organization})
     };
     let agent = |setting: Value| json!({"type":"agent-setting","sessionId":"synthetic","agentSetting":setting});
+    let route = json!({"type":"api-request-route","sessionId":"synthetic",
+        "credential":"login","provider":"anthropic"});
     let lines = [
         json!({"type":"user","sessionId":"synthetic","content":"valid turn"}),
         extra_bridge,                       // 1: a tool call beside its keys is one
@@ -187,6 +191,14 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
         agent(json!(7)),                    // 19
         json!({"type":"agent-setting","sessionId":"synthetic","agentSetting":"a","extra":1}), // 20
         json!({"type":"agent-setting","agentSetting":"agent"}), // 21
+        with_key(owner(json!("account"), json!("org")), "via", json!("")), // 22
+        with_key(owner(json!("account"), json!("org")), "via", json!({})), // 23
+        with_key(owner(json!("account"), json!("org")), "extra", json!("a")), // 24
+        route.clone(),                      // 25: accepted
+        with_key(route.clone(), "provider", json!(1)), // 26
+        with_key(route.clone(), "credential", json!(format!("{at_limit}x"))), // 27
+        with_key(route.clone(), "url", json!("https://fixture.invalid")), // 28
+        json!({"type":"api-request-route","sessionId":"synthetic","provider":"p"}), // 29
     ];
     let text = lines
         .iter()
@@ -219,6 +231,13 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
             (19, "unknown_discriminator"),
             (20, "unknown_discriminator"),
             (21, "unknown_discriminator"),
+            (22, "unknown_discriminator"),
+            (23, "unknown_discriminator"),
+            (24, "unknown_discriminator"),
+            (26, "unusable_session_metadata"),
+            (27, "unknown_discriminator"),
+            (28, "unknown_discriminator"),
+            (29, "unknown_discriminator"),
         ],
     );
     assert_eq!(batch.observations.len(), 3);
@@ -260,6 +279,7 @@ fn data_flow_and_lineage_records_count_as_other() {
         data_flow(json!([
             call,
             {"tool_use_id":"toolu_synthetic02","tool_name":"Read","no_message":true},
+            {"tool_use_id":"toolu_synthetic10","tool_name":"Read","no_content":true},
             {"tool_use_id":"toolu_synthetic03","tool_name":"","inner_call_index":2,
              "implicit":true,"carried":false},
             {"tool_use_id":"toolu_synthetic04","tool_name":"mcp__synthetic__lookup",
@@ -359,24 +379,25 @@ fn data_flow_and_lineage_records_require_their_native_envelopes() {
         data_flow(json!(vec![call.clone(); 16_385])),
         data_flow(json!([{"response_id":"msg_a","listed":vec!["msg_b"; 65]}])),
         data_flow(json!("not an array")),
-        // 19-22: nested objects.
+        // 19-23: nested objects and flags.
         data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
             "server":{"type":"unknown","command":"synthetic"}}])),
         data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
             "server":{"type":"client_configured","transport":"pipe"}}])),
         data_flow(json!([{"event_id":"evt","touched":{"kind":"file","id":null,"action":"read"}}])),
         data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash","web":[[9]]}])),
-        // 23-25: data-flow-incomplete.
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash","no_content":"text"}])),
+        // 24-26: data-flow-incomplete.
         with_key(incomplete.clone(), "codes", json!([0])),
         with_key(incomplete.clone(), "codes", json!(["code"])),
         with_key(incomplete, "reason", json!("synthetic")),
-        // 26-29: derived-from.
+        // 27-30: derived-from.
         derived(json!({"type":"claude_code_session","id":"s","via":"teleported"})),
         derived(json!({"type":"claude_code_session","id":null,"via":"fork"})),
         derived(json!({"type":"claude_code_session","id":"s","via":"fork","prompt":"x"})),
         json!({"type":"derived-from","v":1,"sessionId":DATA_FLOW_SESSION,
                "sessions":vec![json!({"type":"unknown","id":null,"via":"fork"}); 65]}),
-        // 30-33: fork-context-ref.
+        // 31-34: fork-context-ref.
         with_key(fork.clone(), "contextLength", json!(-1)),
         with_key(fork.clone(), "parentLastUuid", json!(&long)),
         with_key(fork.clone(), "content", json!("synthetic")),
@@ -393,7 +414,7 @@ fn data_flow_and_lineage_records_require_their_native_envelopes() {
             .iter()
             .map(|unit| (unit.source_sequence, unit.code))
             .collect::<Vec<_>>(),
-        (1..=33)
+        (1..=34)
             .map(|sequence| (sequence, "unknown_discriminator"))
             .collect::<Vec<_>>(),
     );
