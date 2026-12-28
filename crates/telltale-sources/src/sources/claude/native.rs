@@ -1276,8 +1276,7 @@ pub(crate) fn spilled_results(transcript: &Path, reach: Reach) -> std::io::Resul
     let mut results = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
-        // No other name is that of a session.
-        if entry.file_name().to_str().is_some_and(is_plain_name) {
+        if can_be_plain_name(&entry.file_name()) {
             results.append(&mut results_of(&entry.path())?);
         }
     }
@@ -1300,6 +1299,13 @@ fn results_of(session: &Path) -> std::io::Result<Vec<PathBuf>> {
     }
     let entries = std::fs::read_dir(results)?;
     entries.map(|entry| Ok(entry?.path())).collect()
+}
+
+/// Whether some file system could find what has this name by a plain one. It may ignore
+/// case, what is not ASCII, and dots and spaces at the end.
+fn can_be_plain_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_none_or(|name| !name.is_ascii() || is_plain_name(name.trim_end_matches(['.', ' '])))
 }
 
 fn is_plain_name(name: &str) -> bool {

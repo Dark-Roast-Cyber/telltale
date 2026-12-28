@@ -54,7 +54,6 @@ thread_local! {
 }
 
 /// Runs `test`, with the steps before and after each of the first reads in it.
-#[cfg(unix)]
 pub(in crate::cli::scan) fn around_reads<T, const N: usize>(
     steps: [[Once; 2]; N],
     test: impl FnOnce() -> T,

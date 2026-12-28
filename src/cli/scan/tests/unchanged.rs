@@ -3,13 +3,11 @@
 
 use super::large_parts::{attack, log_to, session, with_config};
 use super::*;
-#[cfg(unix)]
 use crate::cli::scan::canonical::tests::interleaving::around_reads;
 use crate::rules::RuleInputs;
 use std::sync::Mutex;
 
 mod large_summaries;
-#[cfg(unix)]
 mod saved_results;
 
 fn scan(config: ScanConfig<'_>) -> parts::ScanReport {
@@ -193,7 +191,6 @@ fn a_change_while_the_scan_runs_is_read_by_the_next() {
 }
 
 /// Swaps two directories.
-#[cfg(unix)]
 fn swap(one: &Path, other: &Path) {
     let aside = one.with_extension("aside");
     std::fs::rename(one, &aside).unwrap();

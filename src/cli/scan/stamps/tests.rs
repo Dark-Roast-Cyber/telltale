@@ -226,3 +226,40 @@ fn a_file_that_is_not_settled_has_no_lasting_stamp() {
     #[cfg(not(unix))]
     assert_eq!(lasting(&session), Some(known));
 }
+
+/// A name can be too much like another, but never too little: some file system takes
+/// each of these for the same.
+#[test]
+fn a_file_is_surely_missing_only_if_none_has_a_name_like_it() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let stamp = FileStamp::of(file.path()).unwrap().unwrap();
+    let lacks = |there: &[&str], name: &str| {
+        let results = Path::new("/projekt \u{e9}/s/tool-results");
+        let files = there.iter().map(|name| FileStamp {
+            path: results.join(name),
+            ..stamp.clone()
+        });
+        let files = files.collect();
+        let listing = Listing {
+            files,
+            ..Listing::default()
+        };
+        listing.surely_lacks(&results.join(name))
+    };
+    assert!(lacks(&[], "r.txt"));
+    assert!(lacks(&["other.txt", "r.json", "rr.txt"], "r.txt"));
+    for like in [
+        "r.txt",
+        "R.txt",
+        "r.TXT",
+        "r.txt.",
+        "r.txt. ",
+        "\u{ff52}.txt",
+        "e\u{301}",
+        "\u{212a}",
+    ] {
+        assert!(!lacks(&["other.txt", like], "r.txt"), "{like}");
+    }
+    assert!(!lacks(&["LONGNA~1.TXT"], "r.txt"));
+    assert!(!lacks(&["other.txt"], "OTHER~1.TXT"));
+}

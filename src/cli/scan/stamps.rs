@@ -76,6 +76,7 @@ impl Along {
 #[derive(Debug, Default)]
 struct Listing {
     files: Vec<FileStamp>,
+    names: OnceCell<Option<BTreeSet<String>>>,
     lasting: OnceCell<Option<[u8; 32]>>,
 }
 
@@ -93,6 +94,20 @@ impl Listing {
         at.ok().map(|at| &self.files[at])
     }
 
+    /// Whether `path` could lead to none of the files on any file system. Some ignore
+    /// case, some normalise names, and Windows drops dots and spaces at the end. So a
+    /// file in any of the folders that could have the same name counts, and one whose
+    /// name is not ASCII could have every name.
+    fn surely_lacks(&self, path: &Path) -> bool {
+        let names = self.names.get_or_init(|| {
+            let names = self.files.iter().map(|file| loose_name(&file.path));
+            names.collect()
+        });
+        let name = loose_name(path);
+        name.zip(names.as_ref())
+            .is_some_and(|(name, names)| !names.contains(&name))
+    }
+
     /// Stands for the files once the process has ended; `None` if a change could leave
     /// the same, or if one is where it would not be read, as behind a link.
     fn lasting(&self) -> Option<[u8; 32]> {
@@ -102,6 +117,14 @@ impl Listing {
             are_read.then(|| lasting(&self.files))?
         })
     }
+}
+
+/// The name of a file without what a file system may ignore; `None` if it could be the
+/// same as any other: one that is not ASCII, or a short name that Windows made.
+fn loose_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let is_plain = name.is_ascii() && !name.contains('~');
+    is_plain.then(|| name.trim_end_matches(['.', ' ']).to_ascii_lowercase())
 }
 
 /// A copy put in the place of a file can have its size and time, but is another
@@ -337,8 +360,10 @@ impl Stamp {
         }
         let listing = |client, reach| {
             let files = stamps_along(client, path, reach)?;
-            let lasting = OnceCell::new();
-            Some(Rc::new(Listing { files, lasting }))
+            Some(Rc::new(Listing {
+                files,
+                ..Listing::default()
+            }))
         };
         // One file can be of several clients. Only one of them reads others along.
         let clients = sources.iter().map(|source| source.client);
@@ -481,10 +506,13 @@ impl Stamp {
         // be back by now.
         let paths = opened.files.iter().map(|file| &*file.path);
         let paths = paths.collect::<BTreeSet<_>>();
+        let surely_lacks = |path: &Path| along.is_some_and(|along| along.surely_lacks(path));
         let is_told = |path: &Path| {
             let is_opened = paths.contains(path);
             let was_there = along.is_some_and(|along| along.at(path).is_some());
-            is_opened != opened.absent.contains(path) && is_opened == was_there
+            is_opened != opened.absent.contains(path)
+                && is_opened == was_there
+                && (is_opened || surely_lacks(path))
         };
         let is_read = opened.files.contains(&self.file);
         #[cfg(unix)]
@@ -492,7 +520,7 @@ impl Stamp {
             && opened.stores.iter().all(|files| self.is_store_of(files));
         let has_size = |(path, _, bytes): &(PathBuf, Reach, Option<u64>)| {
             let was = along.and_then(|along| along.at(path));
-            was.map(|file| file.bytes) == *bytes
+            was.map(|file| file.bytes) == *bytes && (bytes.is_some() || surely_lacks(path))
         };
         let is_told =
             opened.named.iter().all(|(path, _)| is_told(path)) && opened.sizes.iter().all(has_size);
