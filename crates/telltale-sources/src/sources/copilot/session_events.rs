@@ -600,11 +600,17 @@ impl Unit<'_> {
             let tool = declare(TOOLS, tool);
             let operation = tool.operation();
             let command = operation.and_then(|op| op.commands().first()).cloned();
-            // No tool table lists a call without a name.
-            let stated = arguments.filter(|_| call.name.is_none());
-            let stated = stated.and_then(|arguments| text(arguments, "command"));
-            let replaced = !replaced_arguments(&tool, &["command"]).is_empty();
-            let command = command.or(stated.filter(|_| !replaced).map(ToOwned::to_owned));
+            // The arguments of a tool that no table lists are not known, so a command
+            // is taken by the keys that shell tools take it under.
+            let stated = arguments.filter(|_| operation.is_none());
+            let command = command.or_else(|| {
+                let replaced = replaced_arguments(&tool, &["command", "cmd"]);
+                ["command", "cmd"]
+                    .into_iter()
+                    .filter(|key| !replaced.contains(key))
+                    .find_map(|key| text(stated?, key))
+                    .map(ToOwned::to_owned)
+            });
             let resource = operation
                 .and_then(|op| {
                     op.read_paths()

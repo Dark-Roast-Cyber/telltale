@@ -13,6 +13,9 @@
   that Copilot writes for each hook. A record of these types in another shape is
   still listed. So is Claude's `call-started`, unless the file also holds the
   assistant record of that call.
+- Fixed, sources: commands of Copilot CLI's `powershell` tool, of its MCP tools and of
+  tools that Telltale does not know are evaluated as commands, as those of the other
+  clients are. Sessions with such calls can have new findings.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

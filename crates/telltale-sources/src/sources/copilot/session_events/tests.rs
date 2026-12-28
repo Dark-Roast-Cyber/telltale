@@ -803,3 +803,87 @@ fn hook_records_are_bookkeeping_and_never_calls() {
     let batch = read(&[header(), holds]).unwrap();
     assert_eq!(stages(&batch), [ObservationStage::ToolRequested]);
 }
+
+/// A command is taken by its key from a call whose arguments no table describes,
+/// and says nothing about what kind of tool that is.
+#[test]
+fn commands_of_unlisted_tools_are_facets_without_a_kind() {
+    let long = "x".repeat(LOCAL_MAX_STRING_BYTES * 64);
+    let mcp = json!({"mcpServerName": "docs", "mcpToolName": "run"});
+    let cases = [
+        (
+            "powershell",
+            json!({"command": "a"}),
+            Some(telltale_schema::observation::ToolKind::Shell),
+            Some("a"),
+        ),
+        (
+            "later",
+            json!({"command": "a", "cmd": "b"}),
+            None,
+            Some("a"),
+        ),
+        ("later", json!({"cmd": "b"}), None, Some("b")),
+        (
+            "later",
+            json!({"command": ["a"], "cmd": "b"}),
+            None,
+            Some("b"),
+        ),
+        ("later", json!({"command": 1}), None, None),
+        ("later", json!({"input": {"command": "a"}}), None, None),
+        // One that is replaced for its size is not copied; the other key is its own.
+        ("later", json!({"command": long}), None, None),
+        (
+            "later",
+            json!({"command": long, "cmd": "b"}),
+            None,
+            Some("b"),
+        ),
+        (
+            "view",
+            json!({"path": "p", "command": "a"}),
+            Some(telltale_schema::observation::ToolKind::FileRead),
+            None,
+        ),
+        (
+            "task",
+            json!({"prompt": "p", "cmd": "a"}),
+            Some(telltale_schema::observation::ToolKind::Delegate),
+            None,
+        ),
+    ];
+    let with_mcp = |mut request: Value| {
+        for (key, value) in mcp.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    for (name, arguments, kind, command) in cases {
+        let request = json!({"toolCallId": "c", "name": name, "arguments": arguments});
+        let mut requests = vec![(request.clone(), name)];
+        if kind.is_none() {
+            let mut nameless = request.clone();
+            nameless.as_object_mut().unwrap().remove("name");
+            requests.push((nameless, ""));
+            requests.push((with_mcp(request), "mcp__docs__run"));
+        }
+        for (request, name) in requests {
+            let shown = request.to_string();
+            let shown = &shown[..shown.len().min(200)];
+            let data = json!({"content": "", "toolRequests": [request]});
+            let batch = read(&[header(), event("a", "assistant.message", data)]).unwrap();
+            let [call] = batch.observations.as_slice() else {
+                panic!("one call: {shown}")
+            };
+            let ObservationBody::Tool(tool) = call.body() else {
+                panic!("a tool: {shown}")
+            };
+            assert_eq!(tool.name().unwrap_or_default(), name, "{shown}");
+            assert_eq!(tool.operation().map(|of| of.kind()), kind, "{shown}");
+            let facet = call.facets().get("command.text");
+            let facet = facet.map(|facet| facet.value().clone());
+            assert_eq!(facet, command.map(JsonValue::string), "{shown}");
+        }
+    }
+}

@@ -388,6 +388,11 @@ is quarantined, and a mismatch leaves that call's later completion unlinked.
 Reported status and text are kept, but denial is not evidence of execution.
 A failed call's text is its `error.message`, read when it has no result
 content.
+`bash` and `powershell` take their command in `command`. For a tool that no
+table lists, an MCP tool and a call without a name, the text under `command`,
+otherwise under `cmd`, is evaluated as the command; the tool still counts as of
+no known kind. Text that a call sends to a running shell is not evaluated as a
+command.
 MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
 and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
 same file is identified by envelope `agentId`. Its evidence-bearing records
