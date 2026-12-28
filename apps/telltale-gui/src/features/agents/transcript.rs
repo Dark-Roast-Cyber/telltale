@@ -585,7 +585,7 @@ fn record_row(record: &Record, k: &Kit) -> El {
         .child(text(who).font(k.ty.small_medium).color(k.c.text_muted));
     if let Some(tool) = &record.tool_name {
         line = line.child(
-            text(inert_line(tool))
+            text(crate::inert::name(tool))
                 .font(k.ty.small)
                 .color(k.c.text_faint)
                 .truncate(),

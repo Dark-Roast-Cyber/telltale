@@ -21,8 +21,10 @@ fn a_tally_counts_the_window_without_suppressed_findings() {
     );
     assert_eq!(tally.severities, [0, 1, 0, 1, 0]);
     assert_eq!(tally.urgent(), 1);
-    let bar = |urgent, other| Bar { urgent, other };
-    assert_eq!(tally.bars[5..], [bar(1, 0), bar(0, 1)]);
+    // 30 hours ago is five bars of six hours before the last.
+    let none = [0; 5];
+    let last = [[0, 1, 0, 0, 0], none, none, none, none, [0, 0, 0, 1, 0]];
+    assert_eq!(tally.bars[22..], last);
 }
 
 #[test]
