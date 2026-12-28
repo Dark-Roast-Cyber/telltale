@@ -8,6 +8,9 @@ use crate::cli::scan::canonical::tests::interleaving::around_reads;
 use crate::rules::RuleInputs;
 use std::sync::Mutex;
 
+#[cfg(unix)]
+mod saved_results;
+
 fn scan(config: ScanConfig<'_>) -> parts::ScanReport {
     let mut recorder = ScanRecorder::disabled();
     let policy = StateSavePolicy::Always;

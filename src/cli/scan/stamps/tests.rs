@@ -9,7 +9,7 @@ fn lasting(path: &Path) -> Option<[u8; 32]> {
     };
     let stamps = stamps(&index_of([source]));
     let stamp = stamps.into_values().next().unwrap()?;
-    stamp.lasting(&mut AlongHashes::default())
+    stamp.lasting(Some(Reach::Any))
 }
 
 fn set_modified(path: &Path, time: SystemTime) {
@@ -60,7 +60,7 @@ fn a_store_is_read_as_stamped_from_exactly_its_files() {
         let files = files.iter().map(|file| **file);
         let mut opened = Opened::default();
         opened.add(Read::Store(&path, &files.collect::<Vec<_>>()));
-        stamp.is_of(&opened)
+        stamp.reach_of(&opened).is_ok()
     };
     let (store, other, empty) = (of("s.db", 9), of("other", 9), of("empty", 0));
     let alone = stamp().unwrap();
@@ -86,7 +86,7 @@ fn a_store_is_read_as_stamped_from_exactly_its_files() {
     // Another index that publishes the same.
     let lasting = || {
         std::thread::sleep(Duration::from_millis(60));
-        stamp().unwrap().lasting(&mut AlongHashes::default())
+        stamp().unwrap().lasting(None)
     };
     let known = lasting();
     assert!(known.is_some());
@@ -94,6 +94,73 @@ fn a_store_is_read_as_stamped_from_exactly_its_files() {
     of("copy", 4096);
     std::fs::rename(path.with_file_name("copy"), path.with_file_name("s.db-shm")).unwrap();
     assert_ne!(lasting(), known);
+}
+
+/// What a source names counts as read only if each file was then what the stamp holds:
+/// the same file, or none.
+#[test]
+fn what_a_source_names_must_be_as_it_was_stamped() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().canonicalize().unwrap();
+    let results = project.join("s/tool-results");
+    std::fs::create_dir_all(&results).unwrap();
+    let write = |path: PathBuf, text: &str| {
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let session = write(project.join("s.jsonl"), "synthetic");
+    let result = write(results.join("r.txt"), "synthetic");
+    let elsewhere = write(project.join("elsewhere.txt"), "synthetic");
+    let gone = results.join("gone.txt");
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "synthetic".to_string(),
+        path: session.clone(),
+    };
+    let stamp = stamps(&index_of([source])).into_values().next();
+    let stamp = stamp.unwrap().unwrap();
+    let open = |path: &Path| std::fs::File::open(path).unwrap();
+    let (file, saved, other) = (open(&session), open(&result), open(&elsewhere));
+    let read = |more: &[Read<'_>]| {
+        let mut opened = Opened::default();
+        opened.add(Read::File(&session, &file));
+        more.iter().for_each(|read| opened.add(*read));
+        stamp.reach_of(&opened)
+    };
+    let (own, any) = (Reach::Own, Reach::Any);
+    let named = Read::Named(&result, own);
+    let named_gone = Read::Named(&gone, own);
+    let is_open = Read::File(&result, &saved);
+    assert_eq!(read(&[]), Ok(None));
+    assert_eq!(read(&[named, is_open]), Ok(Some(own)));
+    assert_eq!(read(&[Read::Named(&result, any), is_open]), Ok(Some(any)));
+    assert_eq!(read(&[named_gone, Read::Absent(&gone)]), Ok(Some(own)));
+    let size = |path, bytes| Read::Sized(path, own, bytes);
+    assert_eq!(
+        read(&[size(&result, Some(9)), named, is_open]),
+        Ok(Some(own))
+    );
+    assert_eq!(read(&[size(&gone, None)]), Ok(Some(own)));
+    for doubt in [
+        // Nothing tells what became of it.
+        &[named][..],
+        &[named_gone],
+        &[named, is_open, Read::Missed],
+        // It was there when the stamp was taken, or was not.
+        &[named, Read::Absent(&result)],
+        &[named, is_open, named, Read::Absent(&result)],
+        &[named_gone, Read::File(&gone, &saved)],
+        // Another file by that name, and one that is not named.
+        &[named, Read::File(&result, &other)],
+        &[named, is_open, Read::File(&elsewhere, &other)],
+        // The room that was planned for it is that of another file.
+        &[size(&result, Some(8)), named, is_open],
+        &[size(&result, None), named, is_open],
+        &[size(&gone, Some(9)), named_gone, Read::Absent(&gone)],
+    ] {
+        assert_eq!(read(doubt), Err(InDoubt));
+    }
 }
 
 /// A pipe among the stored results is not opened, which its writer would notice.

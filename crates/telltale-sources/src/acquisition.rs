@@ -1527,14 +1527,17 @@ impl ObservationSink for Counted<'_> {
     }
 }
 
-/// The files that the sources of `client` in `directory` may be read along with.
+/// The files that a source of `client` at the resolved path `source` can be read along
+/// with, if all it names are within `reach`. Whatever keeps them from being told, as a
+/// link or a directory that may not be read, is an error.
 #[doc(hidden)]
 pub fn files_read_along(
     client: ClientId,
-    directory: &std::path::Path,
+    source: &std::path::Path,
+    reach: opened::Reach,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results(directory),
+        ClientId::Claude => crate::sources::claude::native::spilled_results(source, reach),
         _ => Ok(Vec::new()),
     }
 }

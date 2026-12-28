@@ -37,7 +37,9 @@
   `source_processing.unchanged_source_count` counts these sources, and the record and
   detection counts of the summary hold only what was read. After another version,
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
-  `--fail-on-source-errors` read everything at any time. See [what a repeated scan
+  `--fail-on-source-errors` read everything at any time. A tool result that Claude Code
+  stores beside a session has only the sessions read again that can name it, not all of
+  the project. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft

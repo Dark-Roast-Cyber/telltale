@@ -572,9 +572,11 @@ they would not be reported again. The summary counts these sources in
 
 A source is read again when any of these holds:
 
-- it, or a file read with it (`-wal` of a SQLite store, stored tool results of Claude
-  Code), changed in size, times or identity, was replaced, or has more than one hard
-  link;
+- it, or a file it can be read with, changed in size, times or identity, was replaced,
+  or has more than one hard link. Such files are the `-wal` of a SQLite store, and for a
+  Claude Code session that names a stored tool result all stored results of that
+  session. One whose records name another session, as after it was resumed, can be read
+  with those of every session of its project;
 - the `-shm` of a SQLite store was replaced or tells of another commit. Its times do not
   count, as every reader changes them;
 - it was written less than 50 milliseconds before the scan, or 2 seconds on a file
@@ -585,10 +587,9 @@ A source is read again when any of these holds:
   one was replaced or came at that moment, or this cannot be told. So a SQLite store in
   WAL mode is read once more after a scan that created its `-wal` and `-shm`. On
   Windows a store is always read, which does not have the other sources read again;
-- it is a Claude Code session that names a stored tool result which was not read whole:
-  one that is missing, too long, no text or behind a link;
-- it is a Claude Code session of a project in which a stored tool result is behind a
-  link now;
+- it is a Claude Code session that names a stored tool result which was read only in
+  part, or whose folder is behind a link or cannot be read. One that is missing or no
+  text has the session read again once that changes;
 - the last read of an OpenCode store reached newer messages. The next scan starts
   there and reads once more;
 - a sink did not get its events, or durable delivery gave an event up.

@@ -50,7 +50,7 @@ mod source_metadata;
 
 use super::stamps::{
     SQLITE_COMMIT_SAMPLE_LEN, SourceIndex, index_of, sqlite_commit_sample, sqlite_sidecar_path,
-    stamps,
+    stamps_with_all_along as stamps,
 };
 use busy::Busy;
 use known_sources::KnownSources;

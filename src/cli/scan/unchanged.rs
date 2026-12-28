@@ -18,9 +18,10 @@
 //! once they save the state.
 
 use super::canonical::CanonicalProcessingResult;
-use super::stamps::{AlongHashes, SourceIndex, Stamps, hash_parts, reads_as_stamped, stamps};
+use super::stamps::{SourceIndex, Stamps, hash_parts, reads_as_stamped, stamps};
 use super::*;
 use sha2::{Digest, Sha256};
+use telltale_sources::acquisition::opened::Reach;
 use telltale_sources::acquisition::{AccountingCoverage, resume_descriptor};
 
 /// Whether a scan keeps and uses what was read. A dry run and a history pass save no
@@ -126,15 +127,23 @@ pub(super) struct Sources {
     keys: BTreeMap<PathBuf, PathBuf>,
     index: SourceIndex,
     stamps: Stamps,
-    /// The hash of each that is settled, without its position.
-    marks: BTreeMap<PathBuf, [u8; 32]>,
+    /// The hash of each that is settled, without its position, if the files it names
+    /// reach that far.
+    marks: BTreeMap<(PathBuf, Named), [u8; 32]>,
     /// The entry of each with the position it is read from.
-    before: BTreeMap<PathBuf, String>,
+    before: BTreeMap<(PathBuf, Named), String>,
     /// Whether sources of one client and ID are left out all or none.
     together: bool,
 }
 
 type Group = (ClientId, String);
+
+/// How far the files reach that a source names beside it, `None` if it names none. It
+/// follows from its content. So an entry that holds for a source as it is now was noted
+/// with what the source names now.
+type Named = Option<Reach>;
+
+const NAMED: [Named; 3] = [None, Some(Reach::Own), Some(Reach::Any)];
 
 fn group(source: &Source) -> Group {
     (source.client, source.source_id.clone())
@@ -181,10 +190,13 @@ impl Sources {
             let key = key.or_insert_with(|| canonical_path(&source.path));
             index.entry(key.clone()).or_default().push(source.clone());
         }
-        let mut along = AlongHashes::default();
         let stamps = stamps(&index);
-        let marks = stamps.iter().filter_map(|(path, stamp)| {
-            let stamp = stamp.as_ref()?.lasting(&mut along)?;
+        let known = stamps
+            .iter()
+            .filter_map(|(path, stamp)| Some((path, stamp.as_ref()?)));
+        let each = known.flat_map(|(path, stamp)| NAMED.map(|named| (path, stamp, named)));
+        let marks = each.filter_map(|(path, stamp, named)| {
+            let stamp = stamp.lasting(named)?;
             let mut hasher = Sha256::new();
             hash_parts(&mut hasher, [&basis[..], &stamp]);
             for source in &index[path] {
@@ -193,7 +205,7 @@ impl Sources {
                 let members = members.get(&group(source));
                 hash_parts(&mut hasher, [found, members.map_or(&[], |hash| &hash[..])]);
             }
-            Some((path.clone(), hasher.finalize().into()))
+            Some(((path.clone(), named), hasher.finalize().into()))
         });
         let mut sources = Self {
             marks: marks.collect(),
@@ -203,8 +215,8 @@ impl Sources {
             before: BTreeMap::new(),
             together,
         };
-        let paths = sources.index.keys();
-        let before = paths.filter_map(|path| Some((path.clone(), sources.mark(path, state)?)));
+        let keys = sources.marks.keys();
+        let before = keys.filter_map(|key| Some((key.clone(), sources.mark(key, state)?)));
         sources.before = before.collect();
         sources
     }
@@ -214,21 +226,26 @@ impl Sources {
         self.keys.get(&source.path).map(PathBuf::as_path)
     }
 
-    /// Runs `read`, which reads `source`, and gives its [`Self::key`] if it can be
-    /// noted: if all it was read from was opened, and is what was looked at before.
-    pub(super) fn read<T>(&self, source: &Source, read: impl FnOnce() -> T) -> (T, Option<&Path>) {
+    /// Runs `read`, which reads `source`, and gives its [`Self::key`] and how far what
+    /// it names reaches if it can be noted: if all it was read from is what was looked
+    /// at before.
+    pub(super) fn read<T>(
+        &self,
+        source: &Source,
+        read: impl FnOnce() -> T,
+    ) -> (T, Option<(&Path, Named)>) {
         let key = self.key(source);
         let stamp = key.and_then(|key| self.stamps.get(key)?.as_ref());
-        let (result, as_stamped) = reads_as_stamped(stamp, read);
-        (result, key.filter(|_| as_stamped))
+        let (result, named) = reads_as_stamped(stamp, read);
+        (result, key.zip(named.ok()))
     }
 
     /// The entry of a source, with the position that the state has now; `None` if it
     /// is in doubt.
-    fn mark(&self, path: &Path, state: &ScanState) -> Option<String> {
+    fn mark(&self, key: &(PathBuf, Named), state: &ScanState) -> Option<String> {
         let mut hasher = Sha256::new();
-        hash_parts(&mut hasher, [&self.marks.get(path)?[..]]);
-        for source in &self.index[path] {
+        hash_parts(&mut hasher, [&self.marks.get(key)?[..]]);
+        for source in &self.index[&key.0] {
             let streams = resume_descriptor(source).map_or(&[][..], |known| known.streams());
             for stream in streams {
                 let position = (
@@ -253,9 +270,9 @@ impl Sources {
     ) -> BTreeMap<PathBuf, Option<u64>> {
         let is_unchanged = |path: &Path| {
             let sources = &self.index[path];
-            self.before
-                .get(path)
-                .is_some_and(|mark| state.read_source(&path_key(path)) == Some(mark))
+            let marks = NAMED.map(|named| self.before.get(&(path.to_path_buf(), named)));
+            let known = state.read_source(&path_key(path));
+            known.is_some_and(|known| marks.into_iter().flatten().any(|mark| mark == known))
                 // The clock can have changed.
                 && !sources.iter().any(|source| {
                     state.source_backlog_unfinished(source)
@@ -293,7 +310,7 @@ impl Sources {
     pub(super) fn note(
         &self,
         state: &mut ScanState,
-        whole: &[&Path],
+        whole: &[(&Path, Named)],
         rest: Option<&BTreeMap<PathBuf, Option<u64>>>,
     ) {
         if let Some(rest) = rest {
@@ -301,20 +318,27 @@ impl Sources {
             let rest = rest.collect::<BTreeSet<_>>();
             state.retain_read_sources(|path| rest.contains(path));
         }
-        let mut read = BTreeMap::<&Path, usize>::new();
-        for path in whole {
-            *read.entry(path).or_default() += 1;
+        let mut read = BTreeMap::<&Path, (usize, Named)>::new();
+        for (path, named) in whole {
+            let (count, furthest) = read.entry(path).or_default();
+            *count += 1;
+            *furthest = (*furthest).max(*named);
         }
         for (path, sources) in &self.index {
             if rest.is_some_and(|rest| rest.contains_key(path)) {
                 continue;
             }
             // Each of the sources that share a file.
-            let whole = read.get(path.as_path()) == Some(&sources.len());
+            let read = read.get(path.as_path());
+            let read = read.filter(|(count, _)| *count == sources.len());
+            let key = read.map(|(_, named)| (path.clone(), *named));
             // Once a read moved the position, the next one starts at another record and
             // can count what it finds of a session anew.
-            let after = self.mark(path, state);
-            match after.filter(|after| whole && self.before.get(path) == Some(after)) {
+            let after = key.and_then(|key| {
+                let after = self.mark(&key, state)?;
+                (self.before.get(&key) == Some(&after)).then_some(after)
+            });
+            match after {
                 Some(mark) => state.note_read_source(&path_key(path), &mark),
                 None => state.forget_read_source(&path_key(path)),
             }

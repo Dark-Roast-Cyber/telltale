@@ -5,6 +5,8 @@ use super::watch_changed_only::{HARMLESS, attack};
 use super::*;
 use std::path::PathBuf;
 
+mod due;
+
 /// A home with sessions, and the state and log of the scans of it.
 struct Home {
     temp: tempfile::TempDir,
@@ -576,10 +578,11 @@ fn a_result_behind_a_link_is_read_once_the_link_is_gone() {
     fs::create_dir_all(results.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&stored, &results).unwrap();
     assert_eq!(home.next(&[]), (4, 0));
+    // It could be another one at any time.
+    assert_eq!(home.next(&[]), (1, 3));
     fs::remove_file(&results).unwrap();
     fs::rename(&stored, &results).unwrap();
-    // The link was beside every session of the project.
-    assert_eq!(home.next(&[]), (4, 0));
+    assert_eq!(home.next(&[]), (1, 3));
     assert_eq!(home.next(&[]), (0, 4));
 }
 
@@ -598,34 +601,34 @@ fn a_result_that_was_read_is_in_doubt_once_it_is_behind_a_link() {
         fs::rename(&directory, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &directory).unwrap();
         for _ in 0..2 {
-            assert_eq!(home.next(&[]), (4, 0), "{linked}");
+            assert_eq!(home.next(&[]), (1, 3), "{linked}");
         }
     }
 }
 
-/// A result that is named and not read whole, for whatever reason, has the session
-/// read each time.
+/// A result that is missing or no text is so until another file is there. Nothing is
+/// told of it, so its session is left out. One that is only read in part is told of.
 #[test]
-fn a_session_whose_stored_result_is_not_read_is_always_read() {
+fn a_session_whose_stored_result_is_not_read_is_read_once_that_changes() {
     let home = Home::new();
     home.write("s.jsonl", &spilling("s", "r.txt"));
     assert_eq!(home.next(&[]), (4, 0));
-    assert_eq!(home.next(&[]), (1, 3), "missing");
+    assert_eq!(home.next(&[]), (0, 4), "missing");
     let result = home.session("s/tool-results/r.txt");
     fs::create_dir_all(result.parent().unwrap()).unwrap();
-    for (what, bytes) in [
-        ("no text", vec![0xff; 10]),
-        ("too long", vec![b'x'; 64 << 20]),
+    for (what, bytes, again) in [
+        ("no text", vec![0xff; 10], (0, 4)),
+        ("too long", vec![b'x'; 64 << 20], (1, 3)),
+        ("no text again", vec![0xff; 10], (0, 4)),
     ] {
         fs::write(&result, bytes).unwrap();
-        // Any session of the project could name it.
-        assert_eq!(home.next(&[]), (4, 0), "{what}");
-        assert_eq!(home.next(&[]), (1, 3), "{what} again");
+        assert_eq!(home.next(&[]), (1, 3), "{what}");
+        assert_eq!(home.next(&[]), again, "{what} again");
     }
     fs::write(&result, "synthetic result").unwrap();
     // One that no session names does not matter.
     fs::write(result.with_file_name("other.txt"), [0xff]).unwrap();
-    assert_eq!(home.next(&[]), (4, 0));
+    assert_eq!(home.next(&[]), (1, 3));
     assert_eq!(home.next(&[]), (0, 4));
 }
 
