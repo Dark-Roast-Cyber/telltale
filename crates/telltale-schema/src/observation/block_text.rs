@@ -171,7 +171,7 @@ pub(super) fn beside_a_cut(
     let named = cut.named(&kept);
     let mut read = BTreeSet::new();
     let mut joined = BTreeSet::new();
-    let mut readings = None;
+    let mut shown_whole = None;
     // What is withheld in one round can be the name of what is read next.
     for round in 0.. {
         let before = kept.clone();
@@ -199,16 +199,8 @@ pub(super) fn beside_a_cut(
         }
         cut.withhold_misnamed(&mut joined, &mut kept, allowance);
         if kept == before && kept.contains(&true) {
-            let readings = readings.get_or_insert_with(|| cut.readings(&kept));
-            for (divided, parts) in readings {
-                let divided = divided
-                    .as_ref()
-                    .map(|(complete, places)| Cut { complete, places });
-                divided
-                    .as_ref()
-                    .unwrap_or(&cut)
-                    .withhold_shown(parts, &mut kept);
-            }
+            let shown_whole = shown_whole.get_or_insert_with(|| cut.shown_whole());
+            cut.withhold_shown(shown_whole, &mut kept);
         }
         if kept == before {
             break;
@@ -219,19 +211,6 @@ pub(super) fn beside_a_cut(
         .filter_map(|((shown, kept), index)| (*shown && !kept).then_some(index))
         .collect()
 }
-
-/// The pieces in which a text is read that redaction cannot divide.
-const PIECE_BYTES: usize = 1_000;
-/// Where the first piece ends in each of two readings. A break can part a name from its
-/// value, but where one reading has a break the other has none for half a piece around.
-const FIRST_PIECES: [usize; 2] = [PIECE_BYTES, PIECE_BYTES / 2];
-
-/// The words that redaction shows around some texts of a list.
-type ShownPart = (Range<usize>, HashSet<String>);
-
-/// A list that was read in place of the complete one, with its texts' places, and what
-/// was shown.
-type Reading = (Option<(String, Vec<Range<usize>>)>, Vec<ShownPart>);
 
 /// The texts of a list, `complete` with a newline between them, and the place of
 /// each.
@@ -284,131 +263,44 @@ impl Cut<'_> {
         }
     }
 
-    /// The texts that redaction cannot divide, of those that can stand beside a kept
-    /// one. It reads nothing after such a one, so the list itself does not tell what it
-    /// shows there.
-    fn undivided(&self) -> Vec<bool> {
-        let texts = self.places.iter().map(|place| {
-            place.len() > PIECE_BYTES
-                && place.start < NAMED_BYTES + MAX_MULTILINE_INPUT_BYTES
-                && redact_multiline_full(&self.complete[place.clone()]).1
-        });
-        texts.collect()
+    /// What redaction shows of the complete list, read in parts of as many texts as it
+    /// reads at once, and how many texts, from the first, that is known of.
+    fn shown_whole(&self) -> (HashSet<String>, usize) {
+        let mut shown = HashSet::new();
+        let mut first = 0;
+        while first < self.places.len() {
+            let start = self.places[first].start;
+            let end = NAMED_BYTES.min(start + MAX_MULTILINE_INPUT_BYTES);
+            let next = self.places.partition_point(|place| place.end <= end);
+            if next <= first {
+                break;
+            }
+            let part = &self.complete[start..self.places[next - 1].end];
+            let (part, left_out) = redact_multiline_full(part);
+            if left_out {
+                break;
+            }
+            shown.extend(words(&part).map(str::to_owned));
+            first = next;
+        }
+        (shown, first)
     }
 
-    /// The list with a line break after the first `shift` bytes of each `undivided`
-    /// text, and then after each [`PIECE_BYTES`]. Pieces of letters and digits alone, as
-    /// of one long token, are left out between others: they hold no name with a value.
-    fn divided(&self, undivided: &[bool], shift: usize) -> (String, Vec<Range<usize>>) {
-        let is_plain = |piece: &&str| piece.bytes().all(|byte| byte.is_ascii_alphanumeric());
-        let mut divided = String::new();
-        let mut places = Vec::with_capacity(self.places.len());
-        for (place, is_undivided) in self.places.iter().zip(undivided) {
-            if !places.is_empty() {
-                divided.push('\n');
-            }
-            let start = divided.len();
-            let mut rest = &self.complete[place.clone()];
-            let mut pieces = Vec::new();
-            let mut bytes = shift;
-            while *is_undivided && rest.len() > bytes {
-                let (piece, after) = rest.split_at(floor_char_boundary(rest, bytes));
-                pieces.push(piece);
-                (rest, bytes) = (after, PIECE_BYTES);
-            }
-            pieces.push(rest);
-            for at in 0..pieces.len() {
-                let around = at
-                    .checked_sub(1)
-                    .and_then(|before| pieces.get(before..at + 2));
-                if around.is_some_and(|around| around.iter().all(is_plain)) {
-                    continue;
-                }
-                if at > 0 {
-                    divided.push('\n');
-                }
-                divided.push_str(pieces[at]);
-            }
-            places.push(start..divided.len());
+    /// Withholds each text with a word that redaction shows of the kept texts, but
+    /// nowhere of the complete list. This asks for no reason, so it also finds what
+    /// the other checks, each of which reads for one, do not.
+    fn withhold_shown(&self, whole: &(HashSet<String>, usize), kept: &mut [bool]) {
+        let (whole, known) = whole;
+        let texts = self.places.iter().zip(&*kept).filter(|(_, kept)| **kept);
+        let texts = texts.map(|(place, _)| &self.complete[place.clone()]);
+        let alone = redact_multiline_full(&texts.collect::<Vec<_>>().join("\n")).0;
+        let more = words(&alone).filter(|word| !whole.contains(*word));
+        let more = more.collect::<HashSet<_>>();
+        if more.is_empty() {
+            return;
         }
-        (divided, places)
-    }
-
-    /// What redaction shows of the complete list around the `kept` texts, read in parts
-    /// of as much as it reads at once: the words of each part, with the texts that it
-    /// is for. Also whether it read all of each.
-    fn shown_around(&self, kept: &[bool]) -> (Vec<ShownPart>, bool) {
-        let total = self.complete.len();
-        let mut parts = Vec::new();
-        let mut is_whole = true;
-        let mut next = 0;
-        while let Some(first) = (next..kept.len()).find(|text| kept[*text]) {
-            // Half is for what is before the text, or more where less follows it.
-            let half = MAX_MULTILINE_INPUT_BYTES / 2;
-            let to = total.min(self.places[first].start.max(half) + half);
-            let from = to.saturating_sub(MAX_MULTILINE_INPUT_BYTES);
-            let mut starts = from..to;
-            let from = starts.find(|at| self.complete.is_char_boundary(*at));
-            let from = from.unwrap_or(to);
-            let to = floor_char_boundary(self.complete, to);
-            let last = if to == total {
-                to
-            } else {
-                to - CUT_CONTEXT_BYTES
-            };
-            let end = self.places.partition_point(|place| place.end <= last);
-            next = end.max(first + 1);
-            if end > first {
-                let (shown, left_out) = redact_multiline_full(&self.complete[from..to]);
-                is_whole &= !left_out;
-                parts.push((first..end, words(&shown).map(str::to_owned).collect()));
-            }
-        }
-        (parts, is_whole)
-    }
-
-    /// What redaction shows around the `kept` texts, and the list it was read in where
-    /// that is not this one: twice, if there is a text that it cannot divide.
-    fn readings(&self, kept: &[bool]) -> Vec<Reading> {
-        let (parts, is_whole) = self.shown_around(kept);
-        if is_whole {
-            return vec![(None, parts)];
-        }
-        let undivided = self.undivided();
-        let readings = FIRST_PIECES.map(|shift| {
-            let (complete, places) = self.divided(&undivided, shift);
-            let divided = Cut {
-                complete: &complete,
-                places: &places,
-            };
-            let parts = divided.shown_around(kept).0;
-            (Some((complete, places)), parts)
-        });
-        readings.into()
-    }
-
-    /// Withholds each text with a word that redaction shows of the kept texts, but not
-    /// of the complete list around it, or that was in no part of that. This asks for no
-    /// reason, so it also finds what the other checks, each of which reads for one, do
-    /// not.
-    fn withhold_shown(&self, whole: &[ShownPart], kept: &mut [bool]) {
-        let read = |texts: Range<usize>| {
-            let texts = texts.filter(|text| kept[*text]);
-            let texts = texts.map(|text| &self.complete[self.places[text].clone()]);
-            redact_multiline_full(&texts.collect::<Vec<_>>().join("\n")).0
-        };
-        let alone = read(0..kept.len());
-        let mut compared = vec![false; kept.len()];
-        for (texts, shown) in whole {
-            let more = words(&alone).filter(|word| !shown.contains(*word));
-            let more = more.collect::<HashSet<_>>();
-            for text in texts.clone() {
-                let mut words = words(&self.complete[self.places[text].clone()]);
-                compared[text] = !words.any(|word| more.contains(word));
-            }
-        }
-        for (kept, compared) in kept.iter_mut().zip(compared) {
-            *kept &= compared;
+        for (place, kept) in self.places.iter().zip(kept).take(*known) {
+            *kept &= !words(&self.complete[place.clone()]).any(|word| more.contains(word));
         }
     }
 

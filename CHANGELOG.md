@@ -33,9 +33,6 @@
   `canonical_values_bounded`, and the coverage of its session is partial. Up to
   4 MiB of such results are read for each session, which can add a few seconds to a
   scan of it.
-- Fixed, privacy: a value could be shown when its name had been left out of a cut tool
-  result beside a very long unbroken text. It is now left out as well. 0.9.0-rc.1 is
-  affected; no 0.8 release is.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and
