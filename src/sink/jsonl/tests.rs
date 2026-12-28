@@ -303,11 +303,35 @@ fn anything_else_at_the_end_is_kept_and_refused() {
         let place = if last.len() > 1 << 20 {
             "the last line".to_owned()
         } else {
-            format!("from byte {} on", first.len())
+            format!("to its first {} bytes", first.len())
         };
         assert!(error.contains(&place), "{shown}: {error}");
         assert!(log == [&first, last].concat(), "{shown}: the log changed");
     }
+}
+
+/// A power loss can leave zeros where a record was to be. The message says what they
+/// are and what to do, and doing that is enough.
+#[test]
+fn zero_bytes_at_the_end_are_kept_until_someone_cuts_them_off() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let sink = LocalJsonlSink::new(&log_path);
+    sink.emit(&[make_health_event()]).expect("first event");
+    let whole = std::fs::read(&log_path).expect("log");
+    let damaged = [&whole[..], &[0; 4096]].concat();
+    std::fs::write(&log_path, &damaged).expect("zeros");
+    let error = sink.emit(&[make_health_event()]).expect_err("refused");
+    let error = error.to_string();
+    let advice = format!("cut the original to its first {} bytes", whole.len());
+    for text in ["4096 zero bytes, as a power loss can leave", &advice] {
+        assert!(error.contains(text), "{error}");
+    }
+    assert!(std::fs::read(&log_path).expect("log") == damaged);
+
+    std::fs::write(&log_path, &whole).expect("cut as told");
+    sink.emit(&[make_health_event()]).expect("goes on");
+    assert!(std::fs::read(&log_path).expect("log").starts_with(&whole));
 }
 
 /// A full disk: some whole records of a batch were written, then part of one.

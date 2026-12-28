@@ -231,6 +231,9 @@ pub(crate) struct ReconcileResult {
     pub(crate) ingested_bytes: usize,
 }
 
+/// The file with a last line without a line end, and where that line starts.
+type UnfinishedLine = (PathBuf, u64);
+
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub(crate) struct PruneReport {
     pub(crate) pruned: usize,
@@ -593,7 +596,7 @@ impl Outbox {
         sink_ids: &[String],
         path_hash: &str,
         log_lock: &SidecarLock,
-    ) -> Result<(ReconcileResult, Option<(PathBuf, u64)>), Box<dyn std::error::Error>> {
+    ) -> Result<(ReconcileResult, Option<UnfinishedLine>), Box<dyn std::error::Error>> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

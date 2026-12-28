@@ -1047,8 +1047,9 @@ writes can leave whole records, which are then in the log twice too, and a last 
 without its end. The next scan removes that unfinished record, or adds the line end if
 nothing else is missing, and says so on stderr. It does this only if what follows the
 last line end is certainly the start of a Telltale record, or a valid one. Anything else
-is kept and the write is refused; the error names the byte from which on you have to
-remove it.
+is kept and the write is refused, such as the zero bytes that a power loss can leave.
+The error says how many bytes at the start of the file are good: stop Telltale, copy the
+file, and cut the original to that length.
 
 ## Delivery Guarantees
 
@@ -1073,6 +1074,7 @@ codes (8–9, 17–20, 23–27) share the bounded retry budget with transport fa
 429, and 5xx. Token/authentication codes (1–4, 21–22) block durable rows; known
 payload rejections (5–7, 10–16) dead-letter them. A 2xx response that breaks off or
 times out before its end counts as no response and is retried, for Elasticsearch too.
+A response that declares no length and is cut looks like a malformed one, so it blocks.
 Unknown codes and complete but empty or malformed responses block durable rows for operator investigation, rather than
 acknowledging or declaring the event poison. Response text is never included in
 delivery diagnostics. This checks HEC request acceptance, not indexer acknowledgment.

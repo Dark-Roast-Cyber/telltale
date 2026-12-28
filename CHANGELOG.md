@@ -28,7 +28,7 @@
   or a killed scan, no longer stops every later scan. After a write that fails halfway the
   log is cut back to what it was. What a killed process left is removed by the next scan
   with a warning, or gets its line end if only that is missing. Any other end of the log
-  is still refused, and the error now says from which byte on. With durable delivery,
+  is still refused, and the error now says what is there and how to go on. With durable delivery,
   removing such a line by hand is no longer taken for lost events.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft

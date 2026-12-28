@@ -58,8 +58,13 @@ pub(crate) fn repair_tail(
     let action = if start < confirmed { None } else { judge(&end) };
     let Some(action) = action else {
         return Ok(Tail::Refused(format!(
-            "the local JSONL {} ends, from byte {start} on, with something that is not an unfinished Telltale record; it is kept. Remove what follows that byte to go on",
-            path.display()
+            "the local JSONL {} ends with {}, which Telltale did not write as part of a record; it is kept, and no event is written. To go on, stop Telltale, copy the file, and cut the original to its first {start} bytes",
+            path.display(),
+            if end.iter().all(|byte| *byte == 0) {
+                format!("{} zero bytes, as a power loss can leave", end.len())
+            } else {
+                format!("{} unknown bytes", end.len())
+            }
         )));
     };
     verify_unchanged(&file, path, info, info.length..=info.length)?;
@@ -221,45 +226,5 @@ fn warn(text: &str) {
     );
 }
 
-/// Failures of the file system, for the calling thread.
 #[cfg(test)]
-pub(crate) mod faults {
-    use std::cell::RefCell;
-    use std::io;
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(crate) enum Fault {
-        /// Write this much of the next batch, then fail.
-        Write(usize),
-        Truncate,
-        Sync,
-    }
-
-    thread_local!(static NEXT: RefCell<Vec<Fault>> = const { RefCell::new(Vec::new()) });
-
-    /// Let each of these happen once.
-    pub(crate) fn set(faults: &[Fault]) {
-        NEXT.set(faults.to_vec());
-    }
-
-    fn take(matches: impl Fn(&Fault) -> bool) -> Option<Fault> {
-        NEXT.with_borrow_mut(|next| {
-            let index = next.iter().position(matches)?;
-            Some(next.remove(index))
-        })
-    }
-
-    pub(super) fn next_write() -> Option<usize> {
-        match take(|fault| matches!(fault, Fault::Write(_)))? {
-            Fault::Write(written) => Some(written),
-            _ => None,
-        }
-    }
-
-    pub(super) fn check(fault: Fault) -> io::Result<()> {
-        match take(|next| *next == fault) {
-            Some(_) => Err(io::Error::other("synthetic failure")),
-            None => Ok(()),
-        }
-    }
-}
+pub(crate) mod faults;
