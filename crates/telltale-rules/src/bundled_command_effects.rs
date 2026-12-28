@@ -934,6 +934,104 @@ fn database_drop_tags_dropped_or_emptied_data() {
 }
 
 #[test]
+fn database_drop_ignores_a_condition_after_a_quoted_table_name() {
+    assert_matches(
+        "destructive.database_drop",
+        "command",
+        &[
+            "sqlite3 app.db 'DELETE FROM \"sessions\";'",
+            "psql -c 'DELETE FROM \"public\".\"sessions\"'",
+            "psql -c \"DELETE FROM public.sessions;\"",
+            "mysql -e 'DELETE FROM `app`.`sessions`;'",
+            "python3 -c \"c.execute('DELETE FROM sessions')\"",
+        ],
+        &[
+            "sqlite3 app.db 'DELETE FROM \"sessions\" WHERE expired = 1;'",
+            "psql -c 'DELETE FROM \"public\".\"sessions\" WHERE id = 1'",
+            "psql -c 'DELETE FROM public.\"sessions\" WHERE id = 1'",
+            "psql -c 'DELETE FROM \"sessions\" USING users WHERE id = 1'",
+            "psql -c \"DELETE FROM \\\"sessions\\\" WHERE id = 1\"",
+            "mysql -e 'DELETE FROM `sessions` WHERE id = 1'",
+            "sqlcmd -Q 'DELETE FROM [dbo].[sessions] WHERE id = 1'",
+            "psql -c 'DELETE FROM \"sessions\"\nWHERE id = 1'",
+        ],
+    );
+}
+
+/// Every way to write a table's name, alone and with a condition.
+#[test]
+fn database_drop_reads_whole_table_names() {
+    let names = [
+        "sessions",
+        "app.sessions",
+        "app . sessions",
+        "\"sessions\"",
+        "\"a\"\"b\"",
+        "\"a;b, c-d.e\"",
+        "\"o'brien\"",
+        "\"app\" . \"sessions\"",
+        "app.\"sessions\"",
+        "\"app\".sessions",
+        "`sessions`",
+        "`a``b;c`",
+        "`app` . `sessions`",
+        "[sessions]",
+        "[a]]b]",
+        "[dbo] . [a;b]",
+        "\\\"sessions\\\"",
+        "\\\"a\\\"\\\"b\\\"",
+        "\\\"app\\\".\\\"sessions\\\"",
+        "\\`sessions\\`",
+        "\"\"sessions\"\"",
+    ];
+    let emptied = names.map(|name| format!("run-sql 'DELETE FROM {name};'"));
+    let unended = names.map(|name| format!("run-sql 'delete from {name}'"));
+    let chosen = names.map(|name| format!("run-sql 'DELETE FROM {name} WHERE id = 1;'"));
+    assert_matches(
+        "destructive.database_drop",
+        "command",
+        &emptied
+            .iter()
+            .chain(&unended)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        &chosen.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+}
+
+/// What may follow a quoted name when the table is emptied.
+#[test]
+fn database_drop_reads_what_follows_a_quoted_table_name() {
+    assert_matches(
+        "destructive.database_drop",
+        "command",
+        &[
+            "psql -c 'DELETE FROM \"sessions\" RETURNING id'",
+            "psql -c 'WITH d AS (DELETE FROM \"sessions\") SELECT 1'",
+            "psql -c 'DELETE FROM \"sessions\" -- all of them'",
+            "echo DELETE FROM \"sessions\" | sqlite3 app.db",
+            "psql <<EOF\nDELETE FROM \"sessions\"\nEOF",
+            "sh -c \"psql -c \"DELETE FROM \"sessions\"\"\"",
+        ],
+        &["psql -c 'DELETE FROM \"sessions\" s WHERE s.id = 1'"],
+    );
+}
+
+#[test]
+fn database_drop_reads_escaped_and_bracketed_table_names() {
+    assert_matches(
+        "destructive.database_drop",
+        "command",
+        &[
+            "psql -c \"DELETE FROM \\\"sessions\\\"\"",
+            "psql -c \"DELETE FROM \\\"public\\\".\\\"sessions\\\";\"",
+            "sqlcmd -Q 'DELETE FROM [dbo].[sessions]'",
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn infrastructure_teardown_tags_destroyed_environments() {
     assert_matches(
         "destructive.infrastructure_teardown",

@@ -927,7 +927,7 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: '(\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\s+[\w."`]+\s*(?:;|$|["''])|\bdropdb\b|\bredis-cli\b[^;&|\n]*\bflush(?:all|db)\b|\.dropdatabase\s*\()'
+        - tool.command|re|i: '(\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\s+(?:(?:\w+|(?:\\?`(?:[^`\n]|``|\\`\\`)+`)|\[(?:[^\]\n]|\]\])+\]|\\"(?:[^"\\\n]|\\"\\"|\\[^"\n])+\\"|""[^"\n]+""|"(?:[^"\n]|"")+")\s*\.\s*)*(?:(?:\w+`?|(?:\\?`(?:[^`\n]|``|\\`\\`)+`)|\[(?:[^\]\n]|\]\])+\]|\\"(?:[^"\\\n]|\\"\\"|\\[^"\n])+\\")\s*(?:;|$|["''])|(?:""[^"\n]+""|"(?:[^"\n]|"")+")(?:\s*(?:$|[^\w\s."\\]|(?:returning|limit|order|eof|eosql|sql)\b)|"\s*(?:$|[;&|),''-]))|["`]+\s*(?:;|$|''))|\bdropdb\b|\bredis-cli\b[^;&|\n]*\bflush(?:all|db)\b|\.dropdatabase\s*\()'
     condition: selection
 falsepositives:
     - 'Resetting a local or test database is routine development work; confirm which database the command targets.'
