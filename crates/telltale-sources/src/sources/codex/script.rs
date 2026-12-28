@@ -77,9 +77,25 @@ enum Token<'s> {
     Other(u8),
 }
 
-/// The name of the tool that is called with the bracket at `at`.
+/// The name of the tool that is called with the bracket at `at`. The tools are members
+/// of the global `tools`, not of what another object holds under that name.
 fn called_tool<'s>(tokens: &[Token<'s>], at: usize) -> Option<&'s str> {
-    match tokens.get(at.checked_sub(3)?..=at)? {
+    let tools = at.checked_sub(3)?;
+    match &tokens[..tools] {
+        // What is spread is no member.
+        [
+            ..,
+            Token::Other(b'.'),
+            Token::Other(b'.'),
+            Token::Other(b'.'),
+        ] => {}
+        [Token::Word("globalThis"), Token::Other(b'.')] => {}
+        [.., before, Token::Word("globalThis"), Token::Other(b'.')]
+            if *before != Token::Other(b'.') => {}
+        [.., Token::Other(b'.' | b'#')] => return None,
+        _ => {}
+    }
+    match tokens.get(tools..=at)? {
         [
             Token::Word("tools"),
             Token::Other(b'.'),

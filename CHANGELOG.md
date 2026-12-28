@@ -18,8 +18,9 @@
   clients are. Sessions with such calls can have new findings.
 - Fixed, sources: a command that a Codex script writes out for a shell tool is read
   whole when it holds a brace, and wherever it stands among the call's options. Text in
-  strings, comments and patches of the script, and a command that is only partly
-  written out, are no longer taken for a command of the script.
+  strings, comments and patches of the script, a command that is only partly
+  written out, and one given to a member of another object that is named `tools`, are
+  no longer taken for a command of the script.
 - Fixed, sources: the command of a Codex script that writes out exactly one is
   evaluated by all rules for commands, not only by those that read whole calls. A
   finding that such a command now matches in one more place is reported once more.
