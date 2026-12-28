@@ -268,6 +268,23 @@ fn every_state_keeps_to_the_sizes() {
 
 #[cfg(unix)]
 #[test]
+fn every_control_ends_at_one_edge() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    runtime.frame(1.0);
+    let elements = runtime.elements();
+    // A field's own box: what is typed in ends before it.
+    let is_control = |key: &&str| key.starts_with("control-");
+    let controls = elements
+        .iter()
+        .filter(|element| element.key.as_deref().filter(is_control).is_some());
+    let edges: Vec<f32> = controls.map(|e| e.rect[0] + e.rect[2]).collect();
+    assert!(edges.len() > 15, "{edges:?}");
+    assert!(edges.iter().all(|edge| *edge == edges[0]), "{edges:?}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_switch_saves_only_its_own_key() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());

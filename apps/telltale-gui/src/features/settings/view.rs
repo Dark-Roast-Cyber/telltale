@@ -3,7 +3,7 @@
 use rune::{ColorScheme, El, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Link, NumberField, SegmentedControl, Select,
-    SelectOption, Switch, TextInput, glyphs,
+    SelectAppearance, SelectOption, Switch, TextInput, glyphs,
 };
 use serde_json::Value;
 
@@ -45,6 +45,7 @@ fn header(page: &Page, k: &Kit) -> El {
     let mut bar = row()
         .min_h(28.0)
         .gap(ui::INSET)
+        .flex_wrap()
         .center_y()
         .justify_between()
         .child(tabs);
@@ -61,7 +62,9 @@ fn header(page: &Page, k: &Kit) -> El {
             search.clear_button()
         };
         let search = search.build(k).key("settings-search");
-        bar = bar.child(col().grow(1.0).min_w(0.0).max_w(260.0).child(search));
+        // Below the tabs when what it says would not fit beside them.
+        let least = k.text_size(120.0);
+        bar = bar.child(col().grow(1.0).min_w(least).max_w(260.0).child(search));
     }
     // With the page's own edge below, as far from the first section as sections
     // are from each other.
@@ -174,7 +177,8 @@ fn section(
             })
             .build(k)
             .key(format!("advanced-{title}"));
-        content = content.child(toggle);
+        // Its words start where those in the card do.
+        content = content.child(row().pl(ui::HAIR).child(toggle));
     }
     content
 }
@@ -298,6 +302,8 @@ fn editor(
                 .on_choose(move |app: &mut App, choice: &str, _: &mut Tx| {
                     super::change(app, &target, Value::from(choice));
                 })
+                .appearance(SelectAppearance::Field)
+                .width(k.text_size(ui::FIELD))
                 .build(k, layer)
         }
         Control::Number { scale, optional } => {
@@ -309,7 +315,7 @@ fn editor(
                 .label(label)
                 .controlled_value(super::to_field(value, scale))
                 .allow_empty(optional)
-                .width(Some(k.text_size(116.0)))
+                .width(Some(k.text_size(ui::FIELD)))
                 .disabled(locked)
                 .invalid(invalid)
                 .on_edit_opt(move |app: &mut App| app.page_mut::<Page>().numbers.get_mut(&access))
@@ -339,7 +345,7 @@ fn editor(
             TextInput::new(edit)
                 .label(label)
                 .placeholder("Automatic")
-                .width(Some(220.0))
+                .width(Some(k.text_size(ui::FIELD)))
                 .disabled(locked)
                 .invalid(invalid)
                 .on_edit(move |app: &mut App| {
@@ -422,17 +428,13 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
         let path = app.environment.log_path.to_string_lossy();
         rows.push(ui::setting(k, "Event log", &path, state(k, "On")));
     }
-    let mut sections = vec![ui::section(k, "Where events go", rows)];
-    sections.push(ui::section(
+    rows.push(ui::setting(
         k,
-        "",
-        [ui::setting(
-            k,
-            "Delivery",
-            &posture(outputs),
-            ui::open_files(k, "outputs-edit"),
-        )],
+        "Delivery",
+        &posture(outputs),
+        ui::open_files(k, "outputs-edit"),
     ));
+    let mut sections = vec![ui::section(k, "Where events go", rows)];
     if !outputs.warnings.is_empty() {
         let warnings = outputs.warnings.iter().map(|warning| {
             let words = text(ui::plain(warning))
