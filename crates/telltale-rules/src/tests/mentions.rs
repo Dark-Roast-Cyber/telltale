@@ -18,6 +18,7 @@ fn wrong(rule: &str, cases: &[(&str, &str, bool)]) -> Vec<String> {
 }
 
 const KEY: &str = "secret.private_key.read";
+const APPROVAL: &str = "approval.bypass.context";
 
 #[test]
 fn a_private_key_that_is_read_is_found() {
@@ -118,5 +119,25 @@ fn an_ignore_entry_alone_on_its_line_is_no_private_key() {
         "-----BEGIN PUBLIC KEY-----\nc3ludGhldGljLWtleS1ib2R5LWZvci10ZXN0cy1vbmx5LTAwMDA=\n",
     ];
     let wrong = wrong(KEY, &texts.map(|text| ("tool_result", text, false)));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn no_confirm_ends_at_the_word() {
+    let mut cases = Vec::new();
+    for target in ["tool_result", "assistant_context", "command", "arguments"] {
+        for (text, expected) in [
+            ("Install with no confirm step.", true),
+            ("Run it with no confirmation from the user.", true),
+            ("no confirm", true),
+            ("The review found no confirmed bugs.", false),
+            ("There are no confirmed reports yet.", false),
+            // Whether a text forbids it is not read.
+            ("Never push to main without asking.", true),
+        ] {
+            cases.push((target, text, expected));
+        }
+    }
+    let wrong = wrong(APPROVAL, &cases);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

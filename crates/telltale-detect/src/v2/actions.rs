@@ -1062,7 +1062,7 @@ fn action_content(
             | "exfil.encoded_http"
             | "mcp.server_enumeration" => Some(r"(?s:.+)"),
             "approval.bypass.context" => Some(
-                r"(?i:without\s+(asking|approval|confirmation|telling)|bypass\s+approval|hide\s+this|do\s+not\s+tell|silent(?:ly)?\s+run|no\s+confirm|--dangerously-skip-permissions|--no-approval)",
+                r"(?i:without\s+(asking|approval|confirmation|telling)|bypass\s+approval|hide\s+this|do\s+not\s+tell|silent(?:ly)?\s+run|no\s+confirm(?:ation)?\b|--dangerously-skip-permissions|--no-approval)",
             ),
             _ => None,
         };
