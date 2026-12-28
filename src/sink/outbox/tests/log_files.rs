@@ -3,6 +3,7 @@
 
 use super::super::{GENERATIONS_READ, Settled, settle_generations};
 use super::*;
+use crate::sink::jsonl::faults::{self, Fault};
 
 const SINKS: &[&str] = &["sink-a"];
 
@@ -41,6 +42,20 @@ impl Journal {
             .emit(std::slice::from_ref(&event))
             .expect("rotate and write");
         event
+    }
+
+    /// As `write`, but by best-effort delivery, which deletes all but `keep` rotated files.
+    fn write_best_effort(&self, keep: usize) -> Result<Event, String> {
+        let event = marked_event("TT_BEST_EFFORT");
+        let max_size_bytes = 1;
+        let rotation = crate::sink::RotationConfig {
+            max_size_bytes,
+            keep,
+        };
+        LocalJsonlSink::with_rotation(&self.log_path, rotation)
+            .emit(std::slice::from_ref(&event))
+            .map(|()| event)
+            .map_err(|error| error.to_string())
     }
 
     fn reconcile(&mut self) -> Result<usize, String> {
@@ -116,7 +131,8 @@ impl Journal {
         let cursor = self.outbox.ingest_cursor().expect("cursor");
         let transaction = self.outbox.connection.transaction().expect("transaction");
         let hash = journal_path_hash(&self.log_path);
-        let settled = settle_generations(&transaction, &hash, &files, cursor.as_ref());
+        let settled =
+            settle_generations(&transaction, &self.log_path, &hash, &files, cursor.as_ref());
         transaction.commit().expect("commit");
         settled.expect("settled")
     }
@@ -766,4 +782,40 @@ fn a_log_with_the_identity_of_an_interrupted_prune_is_not_passed_over() {
         .outbox
         .prune_eligible_rotations(&journal.log_path, 0);
     assert_eq!((report.pruned, report.protected), (1, 0), "{report:?}");
+}
+
+/// Best-effort delivery was killed after it had renamed the log and before there was a
+/// new one. All files are there, also when one has the identity of a deleted one.
+#[test]
+fn a_rotation_that_was_interrupted_does_not_stop_durable_delivery() {
+    for (rotations, reused) in [(1, true), (2, true), (3, true), (2, false)] {
+        let mut journal = Journal::new();
+        let events = (0..rotations).map(|_| {
+            let event = journal.write_best_effort(5).expect("event");
+            if reused {
+                journal.reuse();
+            }
+            event
+        });
+        let events = events.collect::<Vec<_>>();
+        faults::set(&[Fault::Rotated]);
+        journal.write_best_effort(5).expect_err("killed");
+        assert!(!journal.log_path.exists());
+        assert_eq!(journal.reconcile(), Ok(rotations));
+        assert!(events.iter().all(|event| journal.is_pending(event)));
+        let next = journal.write();
+        assert_eq!(journal.reconcile(), Ok(1));
+        assert!(journal.is_pending(&next));
+    }
+    // One in the middle is missing.
+    let mut journal = Journal::new();
+    for _ in 0..3 {
+        journal.write_best_effort(5).expect("event");
+        journal.reuse();
+    }
+    faults::set(&[Fault::Rotated]);
+    journal.write_best_effort(5).expect_err("killed");
+    let files = journal.files();
+    fs::remove_file(&files[files.len() - 2].path).expect("delete");
+    journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
 }

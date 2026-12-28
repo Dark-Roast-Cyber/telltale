@@ -208,6 +208,8 @@ fn rotate_file(
         }
     };
     atomic_rename_no_replace(path, &journal::rotated_path(path, &date, counter)?)?;
+    #[cfg(test)]
+    faults::check(faults::Fault::Rotated)?;
 
     if !preserve_rotated {
         cleanup_rotated_files(path, config.keep)?;

@@ -627,6 +627,7 @@ impl Outbox {
         }
         let settled = settle_generations(
             &transaction,
+            log_path,
             path_hash,
             &generations,
             current_cursor.as_ref(),
@@ -1842,6 +1843,7 @@ struct Settled {
 /// here or when the records are compared with the files.
 fn settle_generations(
     transaction: &Transaction<'_>,
+    log_path: &Path,
     path_hash: &str,
     generations: &[JsonlGeneration],
     cursor: Option<&IngestCursor>,
@@ -1913,7 +1915,7 @@ fn settle_generations(
         let mut file = open_pinned_read(&generations[position].path)
             .map_err(|error| storage_error("open JSONL cursor generation", error))?;
         verify_cursor_against_file(cursor, &mut file)?;
-        if !nothing_is_missing(transaction, &generations[position..])? {
+        if !nothing_is_missing(transaction, log_path, &generations[position..])? {
             return Ok(settled);
         }
     }
@@ -1973,18 +1975,17 @@ fn settle_generations(
 /// only if every record in it is stored.
 fn nothing_is_missing(
     connection: &Connection,
+    log_path: &Path,
     files: &[JsonlGeneration],
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let Some(active) = files.last().filter(|file| file.is_active) else {
-        return Ok(false);
-    };
-    let (stem, extension) = journal::rotation_components(&active.path)?;
+    let (stem, extension) = journal::rotation_components(log_path)?;
     let name = |file: &JsonlGeneration| {
         journal::parse_rotated_name(file.path.file_name()?.to_str()?, &stem, &extension)
     };
-    for pair in files[..files.len() - 1].windows(2) {
-        let (Some((day, counter)), Some((next_day, next_counter))) =
-            (name(&pair[0]), name(&pair[1]))
+    // There is no active log after a rotation that was interrupted.
+    let rotated = files.iter().filter(|file| !file.is_active);
+    for pair in rotated.collect::<Vec<_>>().windows(2) {
+        let (Some((day, counter)), Some((next_day, next_counter))) = (name(pair[0]), name(pair[1]))
         else {
             return Ok(false);
         };
@@ -1993,7 +1994,7 @@ fn nothing_is_missing(
         } else {
             next_day > day && next_counter == 0
         };
-        if !follows && !is_stored_completely(connection, &pair[1])? {
+        if !follows && !is_stored_completely(connection, pair[1])? {
             return Ok(false);
         }
     }

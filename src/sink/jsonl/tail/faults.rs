@@ -8,6 +8,8 @@ pub(crate) enum Fault {
     /// Write this much of the next batch, then fail.
     Write(usize),
     Truncate,
+    /// End right after the log was renamed.
+    Rotated,
     Sync,
 }
 
@@ -32,7 +34,7 @@ pub(super) fn next_write() -> Option<usize> {
     }
 }
 
-pub(super) fn check(fault: Fault) -> io::Result<()> {
+pub(in crate::sink::jsonl) fn check(fault: Fault) -> io::Result<()> {
     match take(|next| *next == fault) {
         Some(_) => Err(io::Error::other("synthetic failure")),
         None => Ok(()),
