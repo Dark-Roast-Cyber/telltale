@@ -39,8 +39,9 @@
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
   `--fail-on-source-errors` read everything at any time. A tool result that Claude Code
   stores beside a session has only the sessions read again that can name it, not all of
-  the project. With `--emit-session-risk-summary` a changed session has only the files
-  read again that share a session with it, not all of its client. See [what a repeated scan
+  the project. With `--emit-session-risk-summary` a changed session has the files read
+  again that share a session with it. All of its kind are read, as before, if it is not
+  known which sessions a changed file held, or if these were more than 64. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft

@@ -572,6 +572,7 @@ they would not be reported again. The summary counts these sources in
 
 A source is read again when any of these holds:
 
+- its path is not valid Unicode;
 - it, or a file it can be read with, changed in size, times or identity, was replaced,
   or has more than one hard link. Such files are the `-wal` of a SQLite store, and for a
   Claude Code session that names a stored tool result all stored results of that
@@ -589,7 +590,8 @@ A source is read again when any of these holds:
   Windows a store is always read, which does not have the other sources read again;
 - it is a Claude Code session that names a stored tool result which was read only in
   part, or whose folder is behind a link or cannot be read. One that is missing or no
-  text has the session read again once that changes;
+  text has the session read again once that changes, but a missing one each time while
+  another stored result has the same name in other case or one that is not ASCII;
 - the last read of an OpenCode store reached newer messages. The next scan starts
   there and reads once more;
 - a sink did not get its events, or durable delivery gave an event up.
@@ -600,8 +602,9 @@ roots or MCP servers are others than before, or anything else changed the state 
 between, as another release or `telltale cursor reset` does. So it is each time the
 running program cannot read its own file, as after it was replaced. With
 `--emit-session-risk-summary`, a source that changed, came or went has the others read
-that share a session with it, now or in the last scan. One with findings in more than 64
-sessions counts as sharing all of them. With `--baseline-deviation-scoring`, all are
+that share a session with it, now or in the last scan. One that
+gave something to more than 64 sessions counts as sharing all of them, and so does one of
+which this is not known, as after `watch` used the state. With `--baseline-deviation-scoring`, all are
 read when the baselines changed.
 
 `--dry-run`, `--history` and `--backfill` always read everything. So does
