@@ -26,6 +26,7 @@
 //! only; detection reads a key as content only through `authored()`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use telltale_schema::clients::ClientId;
@@ -743,24 +744,15 @@ impl Excerpt {
     }
 }
 
-/// The long texts of one acquisition. Every pass over the source, and every attempt at
-/// a record, shares them: each is read, counted and redacted once, and what an attempt
-/// that is given up took stays taken.
+/// The long texts of one acquisition. Every pass over the source, every attempt at a
+/// record and every result that names one shares them: each file is read, counted and
+/// redacted once, and what an attempt that is given up took stays taken.
 #[derive(Debug, Default)]
 pub(crate) struct LongTexts {
     /// The bytes that may still be read of them.
     pub(crate) left: usize,
-    /// By the record's position in the source and the text's in the record.
-    pub(crate) taken: HashMap<(u64, usize), LongText>,
-}
-
-/// What came of one of them.
-#[derive(Clone, Debug)]
-pub(crate) struct LongText {
-    /// The bytes read of it.
-    pub(crate) bytes: usize,
-    /// `None` if it is no text.
-    pub(crate) read: Option<SavedText>,
+    /// What came of each file, `None` if it is no text.
+    pub(crate) taken: HashMap<PathBuf, Option<SavedText>>,
 }
 
 /// [`with_source_result`] for the `text` of a saved result. Where it is replaced, as

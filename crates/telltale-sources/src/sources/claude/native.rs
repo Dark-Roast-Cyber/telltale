@@ -22,9 +22,7 @@ use crate::source_read::{
     BoundedReadError, PRODUCTION_SOURCE_BYTES, SourceReadError, collect_request_strings,
     file_beside, nested_string_field,
 };
-use crate::tool_operation::{
-    Excerpt, LongText, LongTexts, SavedResult, SavedText, WHOLE_SAVED_BYTES,
-};
+use crate::tool_operation::{Excerpt, LongTexts, SavedResult, SavedText, WHOLE_SAVED_BYTES};
 use telltale_schema::observation::{
     LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_STRING_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
 };
@@ -113,8 +111,8 @@ pub(crate) struct ClaudeReader<'a> {
     access: SourceAccess<'a>,
     /// Contains nothing, as a hook journal is read.
     strict: bool,
-    /// The bytes spilled results may take. Only the second pass reads them:
-    /// the transcript is then closed, and its size known.
+    /// The bytes that spilled results may take which are read as one text. Only the
+    /// second pass reads any: the transcript is then closed, and its size known.
     spill_budget: Option<usize>,
     /// The spilled results that are too long for one text, shared by all clones.
     long_texts: Rc<RefCell<LongTexts>>,
@@ -298,7 +296,7 @@ impl RecordReader for ClaudeReader<'_> {
             (self.spill_budget.as_mut(), blocks.as_mut(), usable_session)
         {
             let access = (self.access, self.strict);
-            let long = (&mut *self.long_texts.borrow_mut(), source_sequence);
+            let long = &mut self.long_texts.borrow_mut();
             resolve_spilled_results(source, access, session_id, blocks, budget, long);
         } else if let (Some(blocks), Some(session_id)) = (&blocks, usable_session) {
             let spilled = blocks.iter().filter_map(|block| match block {
@@ -391,8 +389,13 @@ impl RecordReader for ClaudeReader<'_> {
         };
         let all = limit.saturating_sub(bytes);
         let short = usize::try_from(self.spilled.0).unwrap_or(usize::MAX);
-        self.spill_budget = Some(all);
-        self.long_texts.borrow_mut().left = all.saturating_sub(short).min(SOURCE_SPILL_BYTES);
+        let long = match self.strict {
+            true => 0,
+            false => all.saturating_sub(short).min(SOURCE_SPILL_BYTES),
+        };
+        self.spill_budget = Some(all - long);
+        self.long_texts.borrow_mut().left = long;
+        self.spilled.1 = self.spilled.1.min(all as u64);
         self.source_sequence = 0;
         Ok(false)
     }
@@ -413,8 +416,7 @@ impl RecordReader for ClaudeReader<'_> {
         if !matches!(self.access, SourceAccess::Large(_)) {
             return 0;
         }
-        let spilled = usize::try_from(self.spilled.1).unwrap_or(usize::MAX);
-        spilled.min(self.spill_budget.unwrap_or_default())
+        usize::try_from(self.spilled.1).unwrap_or(usize::MAX)
     }
 }
 
@@ -1110,9 +1112,9 @@ fn resolve_spilled_results(
     session_id: &str,
     blocks: &mut [ClaudeContentBlock],
     budget: &mut usize,
-    (long, record): (&mut LongTexts, u64),
+    long: &mut LongTexts,
 ) {
-    for (at, block) in blocks.iter_mut().enumerate() {
+    for block in blocks {
         let ClaudeContentBlock::ToolResult {
             content: Some(content),
             saved,
@@ -1132,9 +1134,8 @@ fn resolve_spilled_results(
             *content = Value::String(text);
             *saved = (!strict).then_some(SavedResult { notice, read });
         };
-        if let Some(taken) = long.taken.get(&(record, at)) {
-            *budget = budget.saturating_sub(taken.bytes);
-            match taken.read.clone() {
+        if let Some(taken) = long.taken.get(&path) {
+            match taken.clone() {
                 Some(read) => save(String::new(), read),
                 None => note(Read::Missed),
             }
@@ -1148,7 +1149,6 @@ fn resolve_spilled_results(
             is_long = read > TOOL_RESULT_MAX_TEXT_BYTES;
             let room = match is_long {
                 false => *budget,
-                true if strict => 0,
                 true => long.left,
             };
             (read <= room).then_some(read)
@@ -1164,7 +1164,12 @@ fn resolve_spilled_results(
         let read = bytes.len();
         // One can have become shorter since it was opened.
         is_long &= !whole || read > TOOL_RESULT_MAX_TEXT_BYTES;
-        *budget = budget.saturating_sub(read);
+        let left = if is_long {
+            &mut long.left
+        } else {
+            &mut *budget
+        };
+        *left = left.saturating_sub(read);
         let text = text_of(bytes, whole);
         if !is_long && whole {
             match text {
@@ -1173,27 +1178,21 @@ fn resolve_spilled_results(
             }
             continue;
         }
-        let read = LongText {
-            bytes: read,
-            read: text.map(|text| {
-                // It has no room, or it grew since it was opened.
-                if !whole && text.len() <= WHOLE_SAVED_BYTES {
-                    return SavedText::Unread;
-                }
-                let excerpt = Excerpt::of(text, whole);
-                excerpt.map_or(SavedText::Unread, |excerpt| SavedText::Long(excerpt.into()))
-            }),
-        };
-        if !matches!(read.read, Some(SavedText::Long(_))) {
+        let read = text.map(|text| {
+            // It has no room, or it grew since it was opened.
+            if !whole && text.len() <= WHOLE_SAVED_BYTES {
+                return SavedText::Unread;
+            }
+            let excerpt = Excerpt::of(text, whole);
+            excerpt.map_or(SavedText::Unread, |excerpt| SavedText::Long(excerpt.into()))
+        });
+        if !matches!(read, Some(SavedText::Long(_))) {
             note(Read::Missed);
         }
-        if let Some(text) = read.read.clone() {
+        if let Some(text) = read.clone() {
             save(String::new(), text);
         }
-        if is_long {
-            long.left = long.left.saturating_sub(read.bytes);
-            long.taken.insert((record, at), read);
-        }
+        long.taken.insert(path, read);
     }
 }
 

@@ -185,7 +185,11 @@ fn the_long_results_of_one_source_are_limited_together() {
     let short = lines(1_000);
     let source = record_of(project.path(), &[text.as_bytes(), short.as_bytes()]);
     let record = std::fs::read_to_string(&source.path).unwrap();
-    std::fs::write(&source.path, record.repeat(5)).unwrap();
+    let records = (0..5).map(|at| {
+        write_spill(project.path(), &format!("long{at}.txt"), text.as_bytes());
+        record.replace("r0.txt", &format!("long{at}.txt"))
+    });
+    std::fs::write(&source.path, records.collect::<String>()).unwrap();
     let batch = acquire_source(&source, options()).unwrap();
     assert_eq!(batch.bounded.len(), 5);
     let several = kept(&batch.observations);
@@ -231,6 +235,57 @@ fn each_long_result_is_read_and_redacted_once() {
     assert_eq!(read.iter().filter(|(text, _)| text == FIRST).count(), 40);
     assert_eq!(SPILL_READS.get(), 50);
     assert_eq!(EXCERPTS.get(), 40);
+}
+
+/// A file that several results name is read for the first of them. What it holds later
+/// is not mixed with that, and it takes nothing from the files after it.
+#[test]
+fn a_long_file_is_read_once_for_all_results_that_name_it() {
+    use super::super::native::{ClaudeReader, SPILL_READS};
+    use crate::acquisition::RecordReader;
+    let project = tempfile::tempdir().unwrap();
+    let same = format!("{FIRST}\n{}", "x".repeat(WHOLE - FIRST.len() - 2));
+    let other = format!("{LAST}\n{}", "x".repeat(100_000));
+    let source = record_of(project.path(), &[same.as_bytes(), other.as_bytes()]);
+    let record: Value = serde_json::from_slice(&std::fs::read(&source.path).unwrap()).unwrap();
+    let blocks = record["message"]["content"].as_array().unwrap();
+    let naming = |blocks: &[&Value]| {
+        let mut record = record.clone();
+        record["message"]["content"] = json!(blocks);
+        record
+    };
+    let same = &blocks[0];
+    // In one record, and in several.
+    let one = naming(&[same, same, same, same, &blocks[1]]).to_string();
+    let several = [same, same, same, same, &blocks[1]].map(|block| naming(&[block]).to_string());
+    for text in [one, several.join("\n")] {
+        std::fs::write(&source.path, format!("{text}\n")).unwrap();
+        SPILL_READS.set(0);
+        let read = kept(&acquire_source(&source, options()).unwrap().observations);
+        let texts = read.iter().map(|(text, _)| text.as_str());
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            [FIRST, FIRST, FIRST, FIRST, LAST]
+        );
+        assert_eq!(SPILL_READS.get(), 2);
+    }
+
+    // It changes between two of them, whose notices differ.
+    let access = crate::acquisition::SourceAccess::ByName;
+    let mut reader = ClaudeReader::new(&source, access, false);
+    reader.rewind(0).unwrap();
+    let mut second = same.clone();
+    let notice = second["content"].as_str().unwrap();
+    second["content"] = json!(notice.replace("synthetic preview", "other preview"));
+    let mut read = |block: &Value| {
+        let record = reader.read(&naming(&[block])).unwrap();
+        format!("{:?}", record.blocks.unwrap()[0])
+    };
+    let before = read(same);
+    write_spill(project.path(), "r0.txt", other.as_bytes());
+    let after = read(&second);
+    assert!(before.contains(FIRST) && before.contains("synthetic preview"));
+    assert_eq!(after, before.replace("synthetic preview", "other preview"));
 }
 
 /// A long result takes only what the others of the source leave, also those after it.
