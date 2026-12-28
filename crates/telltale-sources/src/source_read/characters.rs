@@ -7,12 +7,14 @@ use std::ops::Range;
 use serde::de::DeserializeOwned;
 
 /// Decodes JSON. Where that fails, halves of pairs are replaced and it is decoded
-/// once more.
+/// once more. So is JSON that is valid and has an ID with a U+FFFD, which could be
+/// that of a replaced one otherwise.
 pub(crate) fn decode<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
-    serde_json::from_slice(json).or_else(|error| match without_halves(json) {
+    let read = serde_json::from_slice(json);
+    match rewritten(json, read.is_err()) {
         Some(whole) => serde_json::from_slice(&whole),
-        None => Err(error),
-    })
+        None => read,
+    }
 }
 
 /// The text with each escaped half of a pair replaced by U+FFFD, or `None` if it has
@@ -21,9 +23,23 @@ pub(crate) fn decode<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> 
 /// of a U+FFFD that was there as well. An ID with one is unusable to every reader
 /// (see [`Containment`](crate::acquisition::containment::Containment)).
 pub(crate) fn without_halves(json: &[u8]) -> Option<Vec<u8>> {
-    std::str::from_utf8(json).ok()?;
+    rewritten(json, true)
+}
+
+/// [`without_halves`], or, if `halves` are not looked for, the text with only its IDs
+/// rewritten. `None` if there is nothing to rewrite.
+fn rewritten(json: &[u8], halves: bool) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(json).ok()?;
+    let has_mark = || {
+        ["\u{fffd}", "\\uf", "\\uF"]
+            .iter()
+            .any(|mark| text.contains(mark))
+    };
+    if !halves && !has_mark() {
+        return None;
+    }
     let mut whole = Vec::with_capacity(json.len());
-    let mut has_half = false;
+    let mut is_changed = false;
     // Whether the last member is one of IDs.
     let mut is_id = false;
     let mut at = 0;
@@ -37,9 +53,9 @@ pub(crate) fn without_halves(json: &[u8]) -> Option<Vec<u8>> {
         at = start;
         for (place, code) in unclear {
             let is_half = code != REPLACEMENT;
-            has_half |= is_half;
+            is_changed |= if halves { is_half } else { is_id && !is_name };
             whole.extend_from_slice(&json[at..place.start]);
-            if is_name || is_id {
+            if is_id && !is_name || is_name && halves {
                 whole.extend_from_slice(format!("\u{fffd}{code:04x}\u{fffd}").as_bytes());
             } else {
                 whole.extend_from_slice("\u{fffd}".as_bytes());
@@ -57,7 +73,7 @@ pub(crate) fn without_halves(json: &[u8]) -> Option<Vec<u8>> {
         }
     }
     whole.extend_from_slice(&json[at..]);
-    has_half.then_some(whole)
+    is_changed.then_some(whole)
 }
 
 /// Whether the member of this name, as it is written, holds IDs.
