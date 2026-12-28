@@ -22,6 +22,8 @@
   need `telltale delivery retry-blocked`.
 - Fixed, output: durable delivery no longer waits for a retry that was planned while the
   clock was wrong, days or years ahead. A retry more than 24 hours ahead is due at once.
+- Fixed, scan: the temporary state files that a killed scan left are removed by the next
+  scan. Each was as large as the state file, and they stayed for ever.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

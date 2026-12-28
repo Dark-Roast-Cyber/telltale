@@ -460,7 +460,9 @@ fn run_scan_part(
     let state_lock = if config.execution.dry_run || config.history {
         None
     } else {
-        Some(StateLock::acquire(config.execution.state_path)?)
+        let lock = StateLock::acquire(config.execution.state_path)?;
+        lock.remove_abandoned_temp_files(config.execution.state_path);
+        Some(lock)
     };
     if state_lock.is_some() && save_policy == StateSavePolicy::OnChange {
         // Watch tries again, so it finds out before it reads every source.

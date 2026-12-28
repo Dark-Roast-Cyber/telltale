@@ -12,7 +12,7 @@ use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 
 use super::{
-    BASELINE_STATE_VERSION, STATE_SCHEMA_VERSION, ScanSourceFingerprints, ScanState,
+    BASELINE_STATE_VERSION, STATE_SCHEMA_VERSION, ScanSourceFingerprints, ScanState, StateLock,
     baseline_snapshot_id, detection_fingerprint, source_fingerprint, state_field_names,
 };
 
@@ -101,3 +101,73 @@ mod read_sources;
 mod reported;
 mod schema_validation;
 mod sqlite_cursors;
+
+/// A process that is killed while it saves leaves its temporary file.
+#[test]
+fn the_next_writer_removes_what_a_killed_one_left() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let id = "0123456789abcdef0123456789abcdef";
+    let left = [id, "ffffffffffffffffffffffffffffffff"]
+        .map(|id| temp.path().join(format!(".state.json.telltale-tmp-{id}")));
+    let others = [
+        format!(".other.json.telltale-tmp-{id}"),
+        format!(".state.json.telltale-tmp-{}", id.to_uppercase()),
+        format!(".state.json.telltale-tmp-{id}0"),
+        ".state.json.telltale-tmp-notes".to_owned(),
+    ];
+    for path in left
+        .iter()
+        .cloned()
+        .chain(others.each_ref().map(|name| temp.path().join(name)))
+    {
+        std::fs::write(path, "{").expect("file");
+    }
+    // Not a file, so not one of ours. It does not keep the others from going.
+    let directory = format!(".state.json.telltale-tmp-{}", id.replace('0', "a"));
+    std::fs::create_dir(temp.path().join(&directory)).expect("directory");
+
+    let lock = StateLock::acquire(&path).expect("lock");
+    lock.remove_abandoned_temp_files(&path);
+    ScanState::default().save_unlocked(&path).expect("save");
+
+    let names = std::fs::read_dir(temp.path()).expect("directory");
+    let names = names.map(|entry| entry.expect("entry").file_name().into_string().unwrap());
+    let kept = ["state.json", "state.json.lock"].map(str::to_owned);
+    assert_eq!(
+        names.collect::<BTreeSet<_>>(),
+        others
+            .into_iter()
+            .chain(kept)
+            .chain([directory])
+            .collect::<BTreeSet<_>>()
+    );
+}
+
+/// A scan that cannot remove them saves its state, or says why it could not.
+#[cfg(unix)]
+#[test]
+fn a_temp_file_that_cannot_be_removed_hides_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let lock = StateLock::acquire(&path).expect("lock");
+    let left = temp
+        .path()
+        .join(".state.json.telltale-tmp-0123456789abcdef0123456789abcdef");
+    std::fs::write(&left, "{").expect("file");
+    let mode = |mode| {
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    mode(0o500);
+    lock.remove_abandoned_temp_files(&path);
+    let kept = left.exists();
+    let saved = ScanState::default().save_unlocked(&path);
+    mode(0o700);
+    // An account that may write anywhere has removed it.
+    if kept {
+        let error = saved.expect_err("the directory takes no file");
+        let error = error.downcast_ref::<std::io::Error>().expect("I/O error");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}
