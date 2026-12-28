@@ -51,6 +51,8 @@ use crate::sources::envelope::native::extract_envelope_records;
 mod accounting;
 pub(crate) mod containment;
 mod contributions;
+#[doc(hidden)]
+pub mod opened;
 mod records;
 mod sessions;
 pub(crate) mod transcript;

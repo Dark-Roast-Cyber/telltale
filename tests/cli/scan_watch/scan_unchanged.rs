@@ -112,12 +112,12 @@ fn unchanged_sessions_are_covered_without_being_read() {
     assert_eq!(counts(&first), (3, 0));
     assert_eq!(first["detection_flow"]["emitted_detection_count"], 1);
     for _ in 0..2 {
-        let again = home.scan(&["--fail-on-source-errors"]);
+        let again = home.scan(&[]);
         assert_eq!(counts(&again), (0, 3));
         assert_eq!(again["source_processing"]["parsed_record_count"], 0);
         assert_eq!(
             again["source_processing"]["selected_source_coverage"],
-            "complete"
+            "no_sources"
         );
         assert_eq!(again["source_counts"], first["source_counts"]);
         assert_eq!(again["emitted_count"], 0);
@@ -393,17 +393,18 @@ fn a_session_that_failed_or_is_damaged_is_always_read() {
     home.write("unusable.jsonl", MALFORMED_SOURCE);
     let mut seen = Vec::new();
     for round in 0..3 {
-        let output = home.command("work", &["--fail-on-source-errors"]);
-        let output = { output }.output().unwrap();
-        assert_eq!(output.status.code(), Some(3), "{round}");
-        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let summary = home.scan(&[]);
         assert_eq!(counts(&summary).1, if round == 0 { 0 } else { 3 });
         let processing = &summary["source_processing"];
         assert_eq!(processing["selected_source_coverage"], "partial");
-        // Those left out were read well, so not all of them failed.
-        let warnings = summary["diagnostic_warnings"].as_array().unwrap();
-        let mut warnings = warnings.iter();
-        assert!(!warnings.any(|warning| warning["classification"] == "suspicious_zero"));
+        // What is said of the sources that were read stays.
+        let failed = "all_selected_sources_parse_failed_or_empty".to_owned();
+        let success = processing["parse_success_source_count"].as_u64();
+        assert_eq!(
+            warning_codes(&summary).contains(&failed),
+            success == Some(0),
+            "{round}"
+        );
         let events = log_events(&home.temp.path().join("work/events.jsonl"));
         assert!(
             !events
@@ -422,6 +423,29 @@ fn a_session_that_failed_or_is_damaged_is_always_read() {
     home.write("unusable.jsonl", HARMLESS);
     assert_eq!(home.next(&[]), (2, 3));
     assert_eq!(home.next(&[]), (0, 5));
+}
+
+/// A warning about the sources that were read is given whether or not others were left
+/// out. Only that none was selected is no surprise then.
+#[test]
+fn warnings_about_what_was_read_stay_when_others_are_left_out() {
+    let home = Home::new();
+    home.scan(&[]);
+    assert_eq!(warning_codes(&home.scan(&[])), Vec::<String>::new());
+    let failed = "all_selected_sources_parse_failed_or_empty".to_owned();
+    let nothing = "selected_sources_produced_no_records".to_owned();
+    home.write("unusable.jsonl", MALFORMED_SOURCE);
+    let summary = home.scan(&[]);
+    assert_eq!(counts(&summary), (1, 3));
+    let codes = warning_codes(&summary);
+    assert!(
+        codes.contains(&failed) && codes.contains(&nothing),
+        "{codes:?}"
+    );
+    fs::remove_file(home.session("unusable.jsonl")).unwrap();
+    home.append("b.jsonl", HARMLESS);
+    let codes = warning_codes(&home.scan(&[]));
+    assert!(codes.contains(&"no_effective_detection_candidates".to_owned()));
 }
 
 /// A session over the size that is admitted is not read, so it is not known.
@@ -519,8 +543,155 @@ fn a_state_that_an_earlier_release_wrote_has_everything_read() {
     assert_eq!(summary["detection_flow"]["emitted_detection_count"], 1);
 }
 
+/// A Claude session of which one result was stored beside it.
+fn spilling(session: &str, result: &str) -> String {
+    let notice = format!(
+        "<persisted-output>\nOutput too large (90KB). Full output saved to: /x/{session}/tool-results/{result}\n\nPreview (first 2KB):\nx\n</persisted-output>"
+    );
+    let result = serde_json::json!({"type": "tool_result", "tool_use_id": "c1", "content": notice});
+    let record = serde_json::json!({
+        "type": "user", "sessionId": session, "uuid": "u-result",
+        "timestamp": "2026-12-01T10:00:01Z",
+        "message": {"role": "user", "content": [result]},
+    });
+    format!("{}{record}\n", attack(session))
+}
+
+/// The files stored beside a session are read without following a link. Once the
+/// link is the directory it led to, the file is as it was, but can be read.
+#[cfg(unix)]
+#[test]
+fn a_result_behind_a_link_is_read_once_the_link_is_gone() {
+    let home = Home::new();
+    home.write("s.jsonl", &spilling("s", "r.txt"));
+    let stored = home.temp.path().join("stored");
+    fs::create_dir_all(&stored).unwrap();
+    fs::write(stored.join("r.txt"), "synthetic result").unwrap();
+    let results = home.session("s/tool-results");
+    fs::create_dir_all(results.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&stored, &results).unwrap();
+    assert_eq!(home.next(&[]), (4, 0));
+    fs::remove_file(&results).unwrap();
+    fs::rename(&stored, &results).unwrap();
+    assert_eq!(home.next(&[]), (1, 3));
+    assert_eq!(home.next(&[]), (0, 4));
+}
+
+/// A result that is named and not read whole, for whatever reason, has the session
+/// read each time.
+#[test]
+fn a_session_whose_stored_result_is_not_read_is_always_read() {
+    let home = Home::new();
+    home.write("s.jsonl", &spilling("s", "r.txt"));
+    assert_eq!(home.next(&[]), (4, 0));
+    assert_eq!(home.next(&[]), (1, 3), "missing");
+    let result = home.session("s/tool-results/r.txt");
+    fs::create_dir_all(result.parent().unwrap()).unwrap();
+    for (what, bytes) in [
+        ("no text", vec![0xff; 10]),
+        ("too long", vec![b'x'; 64 << 20]),
+    ] {
+        fs::write(&result, bytes).unwrap();
+        // Any session of the project could name it.
+        assert_eq!(home.next(&[]), (4, 0), "{what}");
+        assert_eq!(home.next(&[]), (1, 3), "{what} again");
+    }
+    fs::write(&result, "synthetic result").unwrap();
+    // One that no session names does not matter.
+    fs::write(result.with_file_name("other.txt"), [0xff]).unwrap();
+    assert_eq!(home.next(&[]), (4, 0));
+    assert_eq!(home.next(&[]), (0, 4));
+}
+
+/// Who asks for a failure of any source has every source looked at now.
+#[test]
+fn a_strict_scan_reads_everything_and_still_notes_it() {
+    let home = Home::new();
+    let strict = ["--fail-on-source-errors"];
+    assert_eq!(home.next(&strict), (3, 0));
+    assert_eq!(home.next(&strict), (3, 0));
+    assert_eq!(home.next(&[]), (0, 3));
+}
+
+/// A store that cannot be read now fails a strict scan, however well it was read
+/// before.
+#[test]
+fn a_strict_scan_fails_for_a_store_that_was_read_and_is_locked() {
+    let home = Home::new();
+    let path = home
+        .temp
+        .path()
+        .join("home/.local/share/opencode/opencode.db");
+    let store = opencode_relocation::seed_relocated_opencode(&path);
+    let options = ["--client", "opencode"];
+    for _ in 0..3 {
+        home.scan(&options);
+    }
+    store.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let options = ["--client", "opencode", "--fail-on-source-errors"];
+    let output = home.command("work", &options).output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+}
+
+/// Sources left out are still seen: in the counts by source that a health event
+/// gives, from which `status` and others tell how many sessions there are.
+#[test]
+fn health_counts_the_sessions_that_were_left_out() {
+    let home = Home::new();
+    let options = ["--health-heartbeat-interval-seconds", "1"];
+    home.scan(&options);
+    let log = home.temp.path().join("work/events.jsonl");
+    let before = log_events(&log).len();
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(home.next(&options), (0, 3));
+    let events = log_events(&log);
+    let [health] = &events[before..] else {
+        panic!("{:?}", &events[before..]);
+    };
+    assert_eq!(health["event_type"], "health");
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["source_counts"]["claude.jsonl"], 3);
+    let status = scan_status(&log, &home.state());
+    assert_eq!(status["source_counts"]["claude.jsonl"], 3, "{status}");
+    assert_eq!(status["attention_required"], false);
+}
+
+/// A periodic scan is the same scan each time.
+#[test]
+fn a_periodic_scan_reads_what_changed_and_what_failed() {
+    let home = Home::new();
+    home.write("unusable.jsonl", MALFORMED_SOURCE);
+    let options = ["--interval-seconds", "6", "--iterations", "3"];
+    let command = home.command("work", &options);
+    let mut scan = Command::new(command.get_program());
+    scan.env_clear()
+        .current_dir(command.get_current_dir().unwrap())
+        .envs(
+            command
+                .get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
+        .args(command.get_args().filter(|arg| *arg != "--once"))
+        .stdout(Stdio::piped());
+    let mut scan = scan.spawn().unwrap();
+    let output = std::io::BufReader::new(scan.stdout.take().unwrap());
+    let mut summaries = serde_json::Deserializer::from_reader(output).into_iter::<Value>();
+    let mut next = || summaries.next().unwrap().unwrap();
+    assert_eq!(counts(&next()), (4, 0));
+    home.append("b.jsonl", &attack("harmless"));
+    let changed = next();
+    assert_eq!(counts(&changed), (2, 2));
+    assert_eq!(changed["detection_flow"]["emitted_detection_count"], 1);
+    let last = next();
+    assert_eq!(counts(&last), (1, 3));
+    assert_eq!(last["source_processing"]["parse_error_source_count"], 1);
+    assert!(scan.wait().unwrap().success());
+}
+
 /// A commit to an OpenCode store is in the log beside it first, while the store is as
-/// it was. A position that was discarded has the store read as well.
+/// it was. A position that was discarded has the store read as well. Windows does not
+/// tell which files SQLite opened, so a store is always read there.
+#[cfg(unix)]
 #[test]
 fn an_opencode_store_is_left_out_until_a_commit_or_a_cursor_reset() {
     let home = Home::new();

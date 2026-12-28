@@ -308,7 +308,7 @@ fn fail_on_source_errors_exits_three_after_partial_success_is_durable() {
 
     // Successful-source progress was installed before the failing exit.
     let output = source_failure_scan(&root, &log_path, &state_path)
-        .args(["--fail-on-source-errors", "--rebuild-baselines"])
+        .arg("--fail-on-source-errors")
         .output()
         .expect("rerun strict scan");
     assert_eq!(output.status.code(), Some(3), "{output:?}");

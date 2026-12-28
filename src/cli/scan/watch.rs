@@ -536,6 +536,7 @@ pub(crate) fn run_watch(
         history: false,
         backfill: false,
         rebuild_baselines: false,
+        fail_on_source_errors: false,
         max_sources: None,
         // Diagnostics records cover `scan` only.
         diagnostics: None,

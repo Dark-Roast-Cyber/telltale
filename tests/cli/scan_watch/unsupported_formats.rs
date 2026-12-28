@@ -350,8 +350,7 @@ fn copilot_process_logs_under_project_roots_are_reported_and_never_read() {
     let mut outputs = Vec::new();
     let mut scan = |extra: &[&str]| {
         let output = isolated_session_store_command(&home, &work, "scan")
-            // Has the session read although it is unchanged.
-            .args(["--fail-on-source-errors", "--rebuild-baselines"])
+            .arg("--fail-on-source-errors")
             .args(extra)
             .output()
             .unwrap();

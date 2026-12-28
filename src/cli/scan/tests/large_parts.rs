@@ -57,6 +57,7 @@ pub(super) fn with_config<T>(
         },
         backfill: false,
         rebuild_baselines: false,
+        fail_on_source_errors: false,
         max_sources: None,
         diagnostics: None,
         large_sources,

@@ -163,6 +163,8 @@ pub(crate) struct ScanConfig<'a> {
     /// deduplicated within this run only. Scan state is never read or written.
     pub(crate) history: bool,
     pub(crate) rebuild_baselines: bool,
+    /// Whether a failure of any source is asked for, so that each is read.
+    pub(crate) fail_on_source_errors: bool,
     pub(crate) max_sources: Option<usize>,
     /// Opt-in diagnostics records; `None` when every category is off.
     pub(crate) diagnostics: Option<ScanDiagnosticsOptions<'a>>,
@@ -600,6 +602,7 @@ fn run_scan_part(
     });
     if let Some(own) = &own_sources
         && !config.rebuild_baselines
+        && !config.fail_on_source_errors
         && so_far.is_none()
     {
         unchanged = own.unchanged(&state, observed_at_unix_ms);
@@ -623,6 +626,7 @@ fn run_scan_part(
     // Sources in selection order, less any deferred just before acquisition.
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
+    let mut read_whole = Vec::new();
     let mut unchanged_source_count = 0;
     // Whether this scan can speak for every source.
     let mut whole_inventory = !targeted;
@@ -688,39 +692,49 @@ fn run_scan_part(
             continue;
         }
         admitted.push(source);
-        processed_sources.push(canonical::process_canonical_source(
-            source,
-            &state,
-            canonical::CanonicalProcessingOptions {
-                mcp_servers,
-                risk_thresholds: config.execution.risk_thresholds,
-                large_source_bytes,
-                dry_run: config.execution.dry_run,
-                backfill: config.backfill,
-                history: config.history,
-                baseline_deviation: BaselineDeviationConfig {
-                    enabled: config.execution.emit_activity
-                        && config.execution.baseline_deviation_scoring,
-                    ..BaselineDeviationConfig::default()
+        let read = || {
+            canonical::process_canonical_source(
+                source,
+                &state,
+                canonical::CanonicalProcessingOptions {
+                    mcp_servers,
+                    risk_thresholds: config.execution.risk_thresholds,
+                    large_source_bytes,
+                    dry_run: config.execution.dry_run,
+                    backfill: config.backfill,
+                    history: config.history,
+                    baseline_deviation: BaselineDeviationConfig {
+                        enabled: config.execution.emit_activity
+                            && config.execution.baseline_deviation_scoring,
+                        ..BaselineDeviationConfig::default()
+                    },
+                    pre_policy_rules: pre_policy_rules
+                        .as_ref()
+                        .and_then(|rules| rules.as_ref().ok())
+                        .map(std::sync::Arc::as_ref),
+                    tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
+                        telltale_core::canonical_runtime::SourceTokenization {
+                            rules,
+                            pre_policy_rules: pre_policy.as_deref(),
+                        }
+                    }),
                 },
-                pre_policy_rules: pre_policy_rules
-                    .as_ref()
-                    .and_then(|rules| rules.as_ref().ok())
-                    .map(std::sync::Arc::as_ref),
-                tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
-                    telltale_core::canonical_runtime::SourceTokenization {
-                        rules,
-                        pre_policy_rules: pre_policy.as_deref(),
-                    }
-                }),
-            },
-            observed_at.clone(),
-            &rules,
-            config
-                .execution
-                .process_chain
-                .map(|rules| (rules, &process_config)),
-        ));
+                observed_at.clone(),
+                &rules,
+                config
+                    .execution
+                    .process_chain
+                    .map(|rules| (rules, &process_config)),
+            )
+        };
+        let (result, can_be_noted) = match &own_sources {
+            Some(own) => own.read(source, read),
+            None => (read(), false),
+        };
+        if can_be_noted && unchanged::read_whole(source, &result) {
+            read_whole.push(source);
+        }
+        processed_sources.push(result);
     }
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
@@ -826,11 +840,6 @@ fn run_scan_part(
     let mut detection_matches = BTreeMap::new();
     let mut unevaluated_units = BTreeMap::new();
     let mut unread_records = BTreeMap::new();
-    let read_whole = admitted.iter().zip(&processed_sources);
-    let read_whole = read_whole
-        .filter(|(source, result)| unchanged::read_whole(source, result))
-        .map(|(source, _)| *source)
-        .collect::<Vec<_>>();
     let read_sources = admitted.clone();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
@@ -1449,9 +1458,9 @@ fn report_scan(
         &report.detection_flow,
         report.rule_count,
     );
-    // Nothing found in the few that changed is no surprise. Watch counts per scan.
+    // There are sources, and all are as they were. Watch keeps what it always said.
     if config.large_sources.is_none() && source_processing.unchanged_source_count > 0 {
-        warnings.retain(|warning| warning["classification"] != "suspicious_zero");
+        warnings.retain(|warning| warning["code"] != "no_sources_selected");
     }
     if session_store_environment_ignored(config.execution.root, config.execution.clients, &|name| {
         std::env::var_os(name)
@@ -3062,7 +3071,6 @@ impl SourceProcessingAccounting {
     fn selected_source_coverage(&self) -> &'static str {
         if self.selected_source_count == 0
             && self.waiting_large_source_count == 0
-            && self.unchanged_source_count == 0
             && !self.large_source_incomplete
         {
             "no_sources"

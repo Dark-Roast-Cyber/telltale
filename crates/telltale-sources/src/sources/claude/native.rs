@@ -14,6 +14,7 @@ use crate::acquisition::containment::{
     has_block, is_result, is_session_marker, lacks_session, own_session_marker, restore_calls,
     restore_type,
 };
+use crate::acquisition::opened::{Read, note};
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     PRODUCTION_SOURCE_BYTES, SourceReadError, anchored_file_bytes, bounded_file_bytes,
@@ -961,7 +962,8 @@ fn note_spill_read(transcript: &Path) {
 /// still resolves and a notice cannot point outside that directory. The file is
 /// opened the way the transcript was (never following a final link), must be
 /// UTF-8 and fit the direct tool-result budget and the source's remaining byte
-/// budget. Otherwise the notice and its preview stay as the result.
+/// budget. Otherwise the notice and its preview stay as the result, and the
+/// scanner is told ([`Read::Missed`]).
 fn resolve_spilled_results(
     source: &Source,
     access: SourceAccess<'_>,
@@ -978,6 +980,9 @@ fn resolve_spilled_results(
             continue;
         };
         let Some(path) = spilled_file(source, session_id, content) else {
+            if spill_notice_text(content).is_some() {
+                note(Read::Missed);
+            }
             continue;
         };
         let cap = TOOL_RESULT_MAX_TEXT_BYTES.min(*budget);
@@ -990,11 +995,13 @@ fn resolve_spilled_results(
             SourceAccess::ByName => bounded_file_bytes(&path, cap),
         };
         let Ok(bytes) = bytes else {
+            note(Read::Missed);
             continue;
         };
         *budget = budget.saturating_sub(bytes.len());
-        if let Ok(text) = String::from_utf8(bytes) {
-            *content = Value::String(text);
+        match String::from_utf8(bytes) {
+            Ok(text) => *content = Value::String(text),
+            Err(_) => note(Read::Missed),
         }
     }
 }

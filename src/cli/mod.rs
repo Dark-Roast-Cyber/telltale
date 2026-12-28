@@ -192,7 +192,8 @@ struct ScanCommandArgs {
 
     /// Exit with status 3 when a source failed: a parse error, a damaged
     /// record of any client, degraded discovery such as a missing --root, or a
-    /// failed project config. The scan first completes as usual, so it persists
+    /// failed project config. Every source is read, also those unchanged since
+    /// the last scan. The scan first completes as usual, so it persists
     /// only what it would have anyway: --dry-run writes nothing, and --history
     /// writes events but never scan state. Without this flag, exit 0 means the
     /// scan completed; check diagnostic_warnings for failures.
@@ -1818,6 +1819,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 backfill,
                 history: history.is_some(),
                 rebuild_baselines,
+                fail_on_source_errors,
                 max_sources,
                 large_sources: None,
                 diagnostics: diagnostics_categories

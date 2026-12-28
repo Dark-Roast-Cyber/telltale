@@ -155,12 +155,17 @@ pub(super) fn process_canonical_source(
         large_source_bytes: processing.large_source_bytes,
     };
     let process_window = |sqlite| {
-        telltale_core::canonical_runtime::process_source(
-            source,
-            observed_at.clone(),
-            sqlite,
-            context,
-        )
+        let read = || {
+            telltale_core::canonical_runtime::process_source(
+                source,
+                observed_at.clone(),
+                sqlite,
+                context,
+            )
+        };
+        #[cfg(test)]
+        let read = || tests::interleaving::during_read(read);
+        read()
     };
     #[cfg(test)]
     let sqlite = sqlite.map(tests::interleaving::first_read);
@@ -611,4 +616,4 @@ fn adapt_result(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

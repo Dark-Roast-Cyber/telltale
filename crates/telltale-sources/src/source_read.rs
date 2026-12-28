@@ -521,6 +521,7 @@ fn open_resolved(path: &std::path::Path) -> Result<fs::File, BoundedReadError> {
     if !metadata.is_file() {
         return Err(BoundedReadError::NonRegularSource);
     }
+    crate::acquisition::opened::note(crate::acquisition::opened::Read::File(path, &file));
     Ok(file)
 }
 

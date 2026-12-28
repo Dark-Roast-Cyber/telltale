@@ -144,6 +144,14 @@ pub fn stable_file_identity(path: &Path) -> io::Result<String> {
     Ok(JournalFile::open(path)?.identity().to_owned())
 }
 
+/// [`stable_file_identity`] of a file that is open, however it was opened.
+#[doc(hidden)]
+pub fn open_file_identity(file: &File) -> io::Result<String> {
+    let info = file_metadata(file)?;
+    validate_regular(&info)?;
+    identity_token(info.identity)
+}
+
 /// Apply the journal reader's regular-file and single-link admission rule to
 /// an already opened writer handle, without reopening its path.
 pub fn validate_file(file: &File) -> io::Result<()> {

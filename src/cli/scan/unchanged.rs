@@ -4,8 +4,9 @@
 //! A scan keeps one hash for each source it read without any failure or loss
 //! (`state::read_sources`). It is of the files as they were before they were read
 //! (`stamps`), of all they were evaluated with ([`Basis`]), and of the position a
-//! store was read from. A source is left out if its hash is the same now. Whatever is
-//! in doubt is read.
+//! store was read from. It is kept only if these files are the ones that were opened,
+//! and none that the source names is missing ([`Sources::read`]). A source is left out
+//! if its hash is the same now. Whatever is in doubt is read.
 //!
 //! One source is evaluated by itself, with two exceptions. A baseline deviation
 //! compares it with the baselines of all, so these are part of the basis while that
@@ -17,7 +18,9 @@
 //! once they save the state.
 
 use super::canonical::CanonicalProcessingResult;
-use super::stamps::{AlongHashes, SourceIndex, hash_parts, index_of, stamps};
+use super::stamps::{
+    AlongHashes, SourceIndex, Stamps, hash_parts, index_of, reads_as_stamped, stamps,
+};
 use super::*;
 use sha2::{Digest, Sha256};
 use telltale_sources::acquisition::{AccountingCoverage, resume_descriptor};
@@ -114,6 +117,7 @@ impl Basis<'_> {
 /// The sources of a scan or a part of one, as they are before any is read.
 pub(super) struct Sources {
     index: SourceIndex,
+    stamps: Stamps,
     /// The hash of each that is settled, without its position.
     marks: BTreeMap<PathBuf, [u8; 32]>,
     /// The entry of each with the position it is read from.
@@ -164,21 +168,23 @@ impl Sources {
         let members = members.collect::<BTreeMap<_, _>>();
         let index = index_of(own.iter().cloned());
         let mut along = AlongHashes::default();
-        let marks = stamps(&index).into_iter().filter_map(|(path, stamp)| {
-            let stamp = stamp?.lasting(&mut along)?;
+        let stamps = stamps(&index);
+        let marks = stamps.iter().filter_map(|(path, stamp)| {
+            let stamp = stamp.as_ref()?.lasting(&mut along)?;
             let mut hasher = Sha256::new();
             hash_parts(&mut hasher, [&basis[..], &stamp]);
-            for source in &index[&path] {
+            for source in &index[path] {
                 // Events name the path as it was found.
                 let found = source.path.as_os_str().as_encoded_bytes();
                 let members = members.get(&group(source));
                 hash_parts(&mut hasher, [found, members.map_or(&[], |hash| &hash[..])]);
             }
-            Some((path, hasher.finalize().into()))
+            Some((path.clone(), hasher.finalize().into()))
         });
         let mut sources = Self {
             marks: marks.collect(),
             index,
+            stamps,
             before: BTreeMap::new(),
             together,
         };
@@ -186,6 +192,13 @@ impl Sources {
         let before = paths.filter_map(|path| Some((path.clone(), sources.mark(path, state)?)));
         sources.before = before.collect();
         sources
+    }
+
+    /// Runs `read`, which reads `source`, and says whether it can be noted: whether all
+    /// it was read from was opened, and is what was looked at before.
+    pub(super) fn read<T>(&self, source: &Source, read: impl FnOnce() -> T) -> (T, bool) {
+        let stamp = self.stamps.get(&canonical_path(&source.path));
+        reads_as_stamped(stamp.and_then(Option::as_ref), read)
     }
 
     /// The entry of a source, with the position that the state has now; `None` if it
@@ -252,7 +265,8 @@ impl Sources {
     }
 
     /// Notes in `state` what was read, after the state took everything else in.
-    /// `whole` are the sources that were [`read_whole`], and `rest` those that the
+    /// `whole` are the sources that were [`read_whole`] and as [`Self::read`] tells, and
+    /// `rest` those that the
     /// first part of a scan left out: of any other nothing is known any more.
     pub(super) fn note(
         &self,

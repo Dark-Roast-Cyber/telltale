@@ -3,6 +3,7 @@
 //! scan keeps a hash of each in the scanner state (`unchanged`). Whatever is in
 //! doubt counts as changed.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -12,6 +13,7 @@ use sha2::{Digest, Sha256};
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::files_read_along;
+use telltale_sources::acquisition::opened::{Read, observe_reads};
 
 /// The leading bytes of `-shm`: both wal-index header copies, which every
 /// published commit rewrites, compared as opaque bytes. The reader marks that
@@ -90,29 +92,66 @@ impl FileStamp {
     /// `None` if there is no such file. One with a further name can be changed
     /// where nothing is watched, so it is always in doubt.
     fn of(path: &Path) -> Result<Option<Self>, InDoubt> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
         let file = match std::fs::metadata(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(InDoubt),
         };
+        // Refuses a file with a further name.
+        #[cfg(not(unix))]
+        let identity = crate::file_lock::stable_file_identity(path).map_err(|_| InDoubt)?;
+        let stamp = Self::from_metadata(
+            path,
+            &file,
+            #[cfg(not(unix))]
+            identity,
+        );
+        stamp.map(Some)
+    }
+
+    /// Of a file that is open, whatever `path` leads to now.
+    fn of_open(path: &Path, file: &std::fs::File) -> Result<Self, InDoubt> {
+        #[cfg(not(unix))]
+        let identity = telltale_sources::journal::open_file_identity(file).map_err(|_| InDoubt)?;
+        Self::from_metadata(
+            path,
+            &file.metadata().map_err(|_| InDoubt)?,
+            #[cfg(not(unix))]
+            identity,
+        )
+    }
+
+    fn from_metadata(
+        path: &Path,
+        file: &std::fs::Metadata,
+        #[cfg(not(unix))] identity: String,
+    ) -> Result<Self, InDoubt> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
         #[cfg(unix)]
         if file.nlink() > 1 && file.is_file() {
             return Err(InDoubt);
         }
-        Ok(Some(Self {
+        Ok(Self {
             path: path.to_path_buf(),
             bytes: file.len(),
             modified: file.modified().map_err(|_| InDoubt)?,
             #[cfg(unix)]
             identity: (file.dev(), file.ino()),
-            // Refuses a file with a further name.
             #[cfg(not(unix))]
-            identity: crate::file_lock::stable_file_identity(path).map_err(|_| InDoubt)?,
+            identity,
             #[cfg(unix)]
             changed: (file.ctime(), file.ctime_nsec()),
-        }))
+        })
+    }
+
+    /// Whether both are of one file in the same condition, whatever its name.
+    fn is_same(&self, other: &Self) -> bool {
+        let named = Self {
+            path: other.path.clone(),
+            ..self.clone()
+        };
+        named == *other
     }
 
     /// Whether a later change would show. The time a program can set says nothing
@@ -247,6 +286,72 @@ impl Stamp {
             ],
         );
         Some(hasher.finalize().into())
+    }
+}
+
+/// The files that were opened while a source was read.
+#[derive(Default)]
+struct Opened {
+    files: Vec<FileStamp>,
+    /// Those of each read of a store. Their names are not known.
+    stores: Vec<Vec<FileStamp>>,
+    in_doubt: bool,
+}
+
+impl Opened {
+    fn add(&mut self, read: Read<'_>) {
+        match read {
+            Read::File(path, file) => match FileStamp::of_open(path, file) {
+                Ok(file) => self.files.push(file),
+                Err(InDoubt) => self.in_doubt = true,
+            },
+            #[cfg(unix)]
+            Read::Store(path, files) => {
+                let files = files.iter();
+                // One in doubt is missing then.
+                let files = files.filter_map(|file| FileStamp::from_metadata(path, file).ok());
+                self.stores.push(files.collect());
+            }
+            #[cfg(not(unix))]
+            Read::Store(..) => self.in_doubt = true,
+            Read::Missed => self.in_doubt = true,
+        }
+    }
+}
+
+/// Runs `read`, which reads the source that `stamp` was taken of, and says whether it
+/// read just the files that the stamp describes, as they were then. Their paths can
+/// have led elsewhere for that time only.
+pub(super) fn reads_as_stamped<T>(stamp: Option<&Stamp>, read: impl FnOnce() -> T) -> (T, bool) {
+    let opened = Rc::new(RefCell::new(Opened::default()));
+    let result = {
+        let opened = Rc::clone(&opened);
+        observe_reads(
+            Rc::new(move |read: Read<'_>| opened.borrow_mut().add(read)),
+            read,
+        )
+    };
+    let as_stamped = stamp.is_some_and(|stamp| stamp.is_of(&opened.borrow()));
+    (result, as_stamped)
+}
+
+impl Stamp {
+    fn is_of(&self, opened: &Opened) -> bool {
+        let along = |file: &FileStamp| {
+            let at = self
+                .along
+                .binary_search_by(|known| known.path.cmp(&file.path));
+            at.is_ok_and(|at| self.along[at] == *file)
+        };
+        let mut files = opened.files.iter();
+        let mut stores = opened.stores.iter();
+        !opened.in_doubt
+            && (opened.files.contains(&self.file) || !opened.stores.is_empty())
+            && files.all(|file| *file == self.file || along(file))
+            && stores.all(|files| {
+                let holds = |known: &FileStamp| files.iter().any(|file| file.is_same(known));
+                holds(&self.file) && self.wal.as_ref().is_none_or(holds)
+            })
     }
 }
 

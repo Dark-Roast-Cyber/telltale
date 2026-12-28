@@ -46,6 +46,36 @@ pub(in crate::cli::scan::canonical) fn window_limit() -> usize {
         .map_or(MAX_DRAIN_WINDOWS_PER_SCAN, |(_, windows)| windows)
 }
 
+thread_local! {
+    /// What happens before and after the next source is read.
+    static AROUND: RefCell<Option<[Once; 2]>> = const { RefCell::new(None) };
+}
+
+type Once = Box<dyn FnOnce()>;
+
+/// Runs `test`, with `before` and `after` around the first read of a source in it.
+#[cfg(unix)]
+pub(in crate::cli::scan) fn around_read<T>(
+    before: impl FnOnce() + 'static,
+    after: impl FnOnce() + 'static,
+    test: impl FnOnce() -> T,
+) -> T {
+    AROUND.set(Some([Box::new(before), Box::new(after)]));
+    let result = test();
+    assert!(AROUND.take().is_none(), "no source was read");
+    result
+}
+
+pub(in crate::cli::scan) fn during_read<T>(read: impl FnOnce() -> T) -> T {
+    let Some([before, after]) = AROUND.take() else {
+        return read();
+    };
+    before();
+    let result = read();
+    after();
+    result
+}
+
 /// xorshift64*, so a failing seed replays anywhere.
 struct Random(u64);
 
