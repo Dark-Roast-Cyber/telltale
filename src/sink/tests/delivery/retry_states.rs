@@ -453,3 +453,53 @@ fn crash_after_remote_success_before_ack_replays_without_loss() {
         DeliveryState::Acked
     );
 }
+
+/// No retry is planned more than a day ahead, so a later one comes from a clock that
+/// was ahead. It is due now, after what was due before.
+#[test]
+fn a_retry_planned_by_a_wrong_clock_is_due() {
+    const DAY: i64 = 24 * 60 * 60 * 1_000;
+    let year = 365 * DAY;
+    let now = 1_800_000_000_000;
+    // (the clock when each attempt failed, the wait) and the order at `now`.
+    let planned = [
+        (now + year, 1),
+        (now - year, DAY),
+        (now, -1),
+        (now, DAY),
+        (now, 1),
+    ];
+    let directory = tempdir().expect("temporary directory");
+    let mut outbox = Outbox::open(directory.path().join("private/outbox.sqlite")).expect("outbox");
+    let events = planned.map(|(clock, wait)| {
+        let event = make_health_event();
+        outbox.insert_event(&event, &["remote"]).expect("event");
+        let update = DeliveryUpdate {
+            state: DeliveryState::Pending,
+            attempts: 1,
+            next_attempt_at: Some(clock + wait),
+            last_error_class: Some(DeliveryErrorClass::Timeout),
+            updated_at: clock,
+        };
+        outbox
+            .record_delivery_at(&event.event_id, "remote", update)
+            .expect("planned retry");
+        event.event_id
+    });
+    let mut handed_out = Vec::new();
+    while let Some(ready) = outbox.next_ready_delivery("remote", now).expect("select") {
+        let place = events.iter().position(|id| *id == ready.row.event_id);
+        handed_out.push(place.expect("known event"));
+        let update = DeliveryUpdate {
+            state: DeliveryState::Acked,
+            attempts: 2,
+            next_attempt_at: None,
+            last_error_class: None,
+            updated_at: now,
+        };
+        outbox
+            .record_delivery_at(&ready.row.event_id, "remote", update)
+            .expect("ack");
+    }
+    assert_eq!(handed_out, [1, 2, 0]);
+}

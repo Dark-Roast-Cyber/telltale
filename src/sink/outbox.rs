@@ -936,6 +936,9 @@ impl Outbox {
         now_millis: i64,
     ) -> Result<Option<ReadyDelivery>, Box<dyn std::error::Error>> {
         validate_sink_ids(&[sink_id], false)?;
+        // No retry is planned further ahead than this. One that is comes from a clock
+        // that was ahead, and is due now.
+        let latest = now_millis.saturating_add(MAX_RETRY_DELAY_MILLIS as i64);
         let row = self
             .connection
             .query_row(
@@ -944,10 +947,13 @@ impl Outbox {
                  FROM deliveries
                  WHERE sink_id = ?1
                    AND state = 'pending'
-                   AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
-                 ORDER BY COALESCE(next_attempt_at, 0), updated_at, event_id
+                   AND (next_attempt_at IS NULL OR next_attempt_at <= ?2
+                        OR next_attempt_at > ?3)
+                 ORDER BY CASE WHEN next_attempt_at > ?3 THEN ?2
+                               ELSE COALESCE(next_attempt_at, 0) END,
+                          updated_at, event_id
                  LIMIT 1",
-                params![sink_id, now_millis],
+                params![sink_id, now_millis, latest],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
