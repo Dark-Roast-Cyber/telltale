@@ -40,8 +40,10 @@
   `--fail-on-source-errors` read everything at any time. A tool result that Claude Code
   stores beside a session has only the sessions read again that can name it, not all of
   the project. With `--emit-session-risk-summary` a changed session has the files read
-  again that share a session with it. All of its kind are read, as before, if it is not
-  known which sessions a changed file held, or if these were more than 64. See [what a repeated scan
+  again that share a session with it. If it is not known which sessions a changed file
+  held, or if these were more than 64, all files of the same source ID are read that could
+  share one: not those known to add nothing to a summary, nor files over 128 MiB, which
+  have summaries of their own. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft

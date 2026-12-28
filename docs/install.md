@@ -611,9 +611,10 @@ read when the baselines changed.
 `--fail-on-source-errors`, because it asks whether each source can be read now. To
 have an ordinary scan do so, use `--rebuild-baselines`: findings that were reported
 stay reported. A change that leaves size, times and identity as they were is only
-found this way. On
-Windows that includes a file rewritten in place with its old size and its modification
-time set back.
+found this way. So is a stored tool result that was away only while its session was
+read, if an administrator had given it a Windows short name without a `~` and the
+session names it by that. On Windows that includes a file rewritten in place with its
+old size and its modification time set back.
 
 In source builds after `v0.7.5`, `--emit-activity` checks known user MCP
 configuration files under `--root`, but does not recursively search that root

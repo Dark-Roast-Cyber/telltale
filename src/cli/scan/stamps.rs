@@ -120,7 +120,8 @@ impl Listing {
 }
 
 /// The name of a file without what a file system may ignore; `None` if it could be the
-/// same as any other: one that is not ASCII, or a short name that Windows made.
+/// same as any other: one that is not ASCII, or a short name that Windows made, which has
+/// a `~`. One without it, which only an administrator can set by hand, is not looked for.
 fn loose_name(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let is_plain = name.is_ascii() && !name.contains('~');
