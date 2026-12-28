@@ -20,8 +20,9 @@ format.
   qualification gates, see the
   [v0.8.6 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6)
   and the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513).
-- `0.9.0` is in release candidates. No 0.9 candidate is published yet; the workspace
-  is prepared at `0.9.0-rc.1`, which is unpublished source preparation. Stable
+- `0.9.0` is in release candidates.
+  [`v0.9.0-rc.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.9.0-rc.1)
+  is a prerelease tagged at `f634ee563a1723641277583ae3dda0343306802c`. Stable
   `v0.9.0` requires separate qualification and a reviewed stable-version
   promotion. See the [0.9.0 migration guide](migrations/0.9.0.md).
 - `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has
