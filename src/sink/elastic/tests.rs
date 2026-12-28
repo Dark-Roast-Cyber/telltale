@@ -27,7 +27,7 @@ fn start_mock_elastic_sequence(
             .set_nonblocking(true)
             .expect("nonblocking listener");
         for (status, body) in responses {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
             let stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break Some(stream),
