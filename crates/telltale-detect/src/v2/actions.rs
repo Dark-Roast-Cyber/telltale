@@ -4504,17 +4504,14 @@ fn downloaded_artifacts(
                                         && !token.starts_with("--")
                                         && token[1..].contains('O'))
                             }
-                            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
-                                token.eq_ignore_ascii_case("-OutFile")
-                            }
                             _ => false,
                         }
                 })
                 .count();
-            if bindings > 1 {
+            if bindings + request.out_files.len() > 1 {
                 return None;
             }
-            let mut artifact = None;
+            let mut artifact = request.out_files.first().map(|file| (*file).to_owned());
             for (i, token) in t.iter().enumerate().skip(1) {
                 let next = || t.get(i + 1).cloned();
                 if token == ">" || token == "1>" {
@@ -4572,12 +4569,6 @@ fn downloaded_artifacts(
                             };
                             break;
                         }
-                    }
-                    "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm"
-                        if token.eq_ignore_ascii_case("-OutFile") =>
-                    {
-                        artifact = next();
-                        break;
                     }
                     _ => {}
                 }
@@ -4863,12 +4854,19 @@ fn download_stdout(
         return Ok(true);
     }
     let client = super::http::client_name(&tokens[0]);
-    // A PowerShell web cmdlet without `-OutFile` passes the response on.
+    // A PowerShell web cmdlet passes the response on unless it saves it.
     if matches!(
         client.as_str(),
         "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm"
     ) {
-        return Ok(artifacts.is_empty());
+        // Whether the saved file's name is known is another question.
+        charge_tokens(tokens, budget)?;
+        let request = super::http::request(tokens);
+        return Ok(if request.out_files.is_empty() {
+            artifacts.is_empty()
+        } else {
+            request.passes_response_on()
+        });
     }
     if client != "curl" {
         return Ok(false);

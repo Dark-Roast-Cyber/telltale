@@ -113,6 +113,10 @@ pub(crate) struct Request<'a> {
     /// each may be that option's value.
     pub(crate) doubtful: Vec<&'a str>,
     unknown_option: bool,
+    /// What a cmdlet's `-OutFile` names.
+    pub(crate) out_files: Vec<&'a str>,
+    /// `-PassThru`: the response also goes to the next command.
+    pass_through: bool,
 }
 
 /// The data options of one curl request, up to `--next` or the end.
@@ -124,6 +128,13 @@ struct CurlData {
 }
 
 impl<'a> Request<'a> {
+    /// Whether a cmdlet hands its response to the next command: a saved one only
+    /// with `-PassThru`. An empty `-OutFile` saves nothing.
+    pub(crate) fn passes_response_on(&self) -> bool {
+        let nothing = |file: &&str| file.is_empty() || file.eq_ignore_ascii_case("$null");
+        self.pass_through || self.out_files.iter().all(nothing)
+    }
+
     /// Ends one curl request, at `--next`, `-:` or the last word: its data options
     /// say nothing about the next one.
     fn end(&mut self, options: &mut CurlData) {
@@ -851,6 +862,8 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
         let (name, attached) = name
             .split_once(':')
             .map_or((name, None), |(name, value)| (name, Some(value)));
+        // After `-Name:` the value may stand in the next word.
+        let attached = attached.filter(|value| !value.is_empty());
         let lower = name.to_ascii_lowercase();
         let Some((parameter, takes_value, abbreviated)) = powershell_parameter(&lower) else {
             request.unread = true;
@@ -865,6 +878,9 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
         // Every proxy parameter (credentials included) means a proxy is in use.
         request.unread |= abbreviated || parameter.starts_with("proxy");
         if !takes_value {
+            // Only a literal `$false` is known to switch it off.
+            request.pass_through |= parameter == "passthru"
+                && !attached.is_some_and(|value| value.eq_ignore_ascii_case("$false"));
             continue;
         }
         // The value: attached, or the next word, through the end of an
@@ -920,12 +936,19 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
             // A session can carry a proxy.
             "unixsocket" | "websession" => request.unread = true,
             "headers" => request.header_table(values),
+            "outfile" => request.out_files.push(first),
             "maximumredirection" => request.redirects = first != "0",
             _ => {}
         }
     }
     // A GET, HEAD or OPTIONS body is sent as a query.
     request.upload |= body && !read_method;
+    // An unclosed bracket in a value hides the parameters after it.
+    if request.out_files.is_empty() {
+        let named = |word: &String| word.eq_ignore_ascii_case("-OutFile");
+        let file = tokens.iter().skip_while(|word| !named(word)).nth(1);
+        request.out_files.extend(file.map(String::as_str));
+    }
     request
 }
 
