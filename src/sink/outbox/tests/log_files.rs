@@ -741,3 +741,29 @@ fn a_log_that_was_changed_before_its_end_is_not_pruned() {
     assert_eq!((report.pruned, report.warnings.len()), (1, 1), "{report:?}");
     assert!(path.exists());
 }
+
+/// Killed while it deleted a log. If that has happened, a new log can have the identity,
+/// so the note that it was to be deleted does not say that this one was read.
+#[test]
+fn a_log_with_the_identity_of_an_interrupted_prune_is_not_passed_over() {
+    let interrupted = || {
+        let mut journal = Journal::new();
+        let id = journal.identity(&journal.rotated);
+        let marked = mark_generation_prune_pending(&mut journal.outbox.connection, &id);
+        assert!(marked.expect("mark"));
+        journal
+    };
+    for index in 0..4 {
+        let mut journal = interrupted();
+        let whole = fs::read_to_string(&journal.rotated).expect("log");
+        fs::write(&journal.rotated, &changes(&whole)[index]).expect("another content");
+        journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
+    }
+    // It was not deleted yet, so that is done now.
+    let mut journal = interrupted();
+    assert_eq!(journal.reconcile(), Ok(0));
+    let report = journal
+        .outbox
+        .prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!((report.pruned, report.protected), (1, 0), "{report:?}");
+}

@@ -1863,7 +1863,8 @@ fn settle_generations(
         let record = metadata
             .iter()
             .find(|record| record.generation_id == file.identity);
-        if record.is_some_and(|record| record.lifecycle != GenerationLifecycle::Present)
+        // That it was to be deleted does not say that it is still the same file.
+        if record.is_some_and(|record| record.lifecycle == GenerationLifecycle::Pruned)
             || ends_with_a_recorded_event(transaction, file)?
         {
             continue;
