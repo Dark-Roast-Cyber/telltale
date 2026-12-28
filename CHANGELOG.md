@@ -30,6 +30,11 @@
   with a warning, or gets its line end if only that is missing. Any other end of the log
   is still refused, and the error now says what is there and how to go on. With durable delivery,
   removing such a line by hand is no longer taken for lost events.
+- Fixed, output: durable delivery no longer stops for good when a new log file gets the
+  file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
+  a rotated log that was read completely is deleted by hand. Installations that stopped
+  for the first reason go on with the next scan. Where durable delivery still refuses the
+  log, the message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

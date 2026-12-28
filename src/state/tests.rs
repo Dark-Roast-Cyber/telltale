@@ -171,3 +171,28 @@ fn a_temp_file_that_cannot_be_removed_hides_nothing() {
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }
+
+/// Windows does not delete a file that another process holds open without sharing that.
+#[cfg(windows)]
+#[test]
+fn a_temp_file_that_is_held_open_does_not_keep_the_state_from_being_saved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let left = temp
+        .path()
+        .join(".state.json.telltale-tmp-0123456789abcdef0123456789abcdef");
+    std::fs::write(&left, "{").expect("file");
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(&left)
+        .expect("holder");
+    let lock = StateLock::acquire(&path).expect("lock");
+    lock.remove_abandoned_temp_files(&path);
+    assert!(left.exists());
+    ScanState::default().save_unlocked(&path).expect("save");
+    drop(holder);
+    lock.remove_abandoned_temp_files(&path);
+    assert!(!left.exists());
+}

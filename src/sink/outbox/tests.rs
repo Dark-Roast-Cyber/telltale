@@ -309,6 +309,7 @@ mod event_rows;
 mod generation_retention;
 mod health;
 mod jsonl_reconciliation;
+mod log_files;
 mod pruning_safety;
 mod schema_migration;
 mod storage_safety;

@@ -32,6 +32,11 @@ use storage::{storage_delivery_error, storage_error, storage_message};
 
 const CURSOR_INTEGRITY_WINDOW: usize = 4 * 1024;
 const MAX_CURSOR_TEXT: usize = 128;
+// These say what a person can do, and have to fit the 200 bytes of a diagnostic.
+const TRUNCATED_LOG: &str = "durable JSONL generation was truncated: the log is shorter than what was read of it. Set a new delivery.outbox_path to go on";
+const CHANGED_LOG: &str = "durable JSONL generation integrity check failed: the log was changed after it was read. Set a new delivery.outbox_path to go on";
+const CURSOR_IN_A_LINE: &str = "durable ingest cursor is not at a complete line boundary: the log was changed or replaced after it was read. Set a new delivery.outbox_path to go on";
+const OTHER_LOG_PATH: &str = "durable outbox is bound to a different canonical JSONL journal: the log path has changed. Set it back or set a new delivery.outbox_path";
 const MAX_RETRY_DELAY_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_CAPACITY_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const CAPACITY_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -608,6 +613,12 @@ impl Outbox {
         let namespace = journal_namespace(&transaction)?;
         ensure_journal_path(&transaction, path_hash)?;
         ensure_sink_identities(&transaction, sink_ids)?;
+        let deleted = settle_generations(
+            &transaction,
+            path_hash,
+            &generations,
+            current_cursor.as_ref(),
+        )?;
         ensure_generation_metadata(&transaction, path_hash, &generations)?;
 
         if generations.is_empty() {
@@ -659,6 +670,11 @@ impl Outbox {
         transaction
             .commit()
             .map_err(|error| storage_error("commit JSONL ingest", error))?;
+        if deleted > 0 {
+            eprintln!(
+                "warning: {deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
+            );
+        }
         let ingested = ReconcileResult {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,
@@ -1666,9 +1682,7 @@ fn verify_journal_path_for_capacity(
     };
     let persisted = validate_journal_path_hash(&persisted)?;
     if persisted != path_hash {
-        return Err(storage_message(
-            "durable outbox is bound to a different canonical JSONL journal",
-        ));
+        return Err(storage_message(OTHER_LOG_PATH));
     }
     Ok(true)
 }
@@ -1724,8 +1738,9 @@ fn validate_generation_metadata(
                 "durable generation metadata belongs to a different JSONL journal",
             ));
         }
-        let present = observed.contains(&record.generation_id);
-        if !persisted.insert(record.generation_id) {
+        let generation_id = record.generation_id;
+        let present = observed.contains(&generation_id);
+        if !persisted.insert(generation_id.clone()) {
             return Err(storage_message(
                 "durable JSONL generation metadata is invalid or ambiguous",
             ));
@@ -1733,13 +1748,19 @@ fn validate_generation_metadata(
         match record.lifecycle {
             GenerationLifecycle::Present if !present => {
                 return Err(storage_message(
-                    "durable JSONL generation metadata contains a missing present generation",
+                    "durable JSONL generation metadata contains a missing present generation: a log file is gone or replaced. Move it back (not a copy) or set a new delivery.outbox_path",
                 ));
             }
             GenerationLifecycle::Pruned if present => {
-                return Err(storage_message(
-                    "pruned durable JSONL generation reappeared",
-                ));
+                let name = generations
+                    .iter()
+                    .find(|generation| generation.identity == generation_id)
+                    .and_then(|generation| generation.path.file_name())
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                return Err(storage_message(format!(
+                    "pruned durable JSONL generation reappeared as {name}, which has the identity of a deleted log. Move it elsewhere or set a new delivery.outbox_path"
+                )));
             }
             GenerationLifecycle::Present
             | GenerationLifecycle::PrunePending
@@ -1767,6 +1788,96 @@ fn validate_generation_metadata_readonly(
     Err(storage_message(
         "durable JSONL generation metadata is missing an observed generation",
     ))
+}
+
+/// Bring the records of the log files up to date with two things that ordinary use
+/// does, where it is certain that no event is passed over. Returns how many rotated
+/// files were deleted by someone else. All other differences are left to be refused.
+fn settle_generations(
+    transaction: &Transaction<'_>,
+    path_hash: &str,
+    generations: &[JsonlGeneration],
+    cursor: Option<&IngestCursor>,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    // Everything after the cursor will be read from its start, and nothing before it.
+    let Some((cursor, position)) = cursor.and_then(|cursor| {
+        let is_cursor = |file: &JsonlGeneration| file.identity == cursor.generation_id;
+        Some((cursor, generations.iter().position(is_cursor)?))
+    }) else {
+        return Ok(0);
+    };
+    if cursor.journal_path_hash != path_hash {
+        return Ok(0);
+    }
+    let metadata = read_generation_metadata(transaction)?;
+
+    // A file system can give a new file the identity of a deleted one.
+    if let Some(active) = generations.last().filter(|file| file.is_active)
+        && position + 1 < generations.len()
+        && metadata.iter().any(|record| {
+            record.generation_id == active.identity
+                && record.journal_path_hash == path_hash
+                && record.lifecycle == GenerationLifecycle::Pruned
+        })
+    {
+        let mut file = open_pinned_read(&generations[position].path)
+            .map_err(|error| storage_error("open JSONL cursor generation", error))?;
+        verify_cursor_against_file(cursor, &mut file)?;
+        transaction
+            .execute(
+                "DELETE FROM event_origins WHERE generation_id = ?1",
+                params![active.identity],
+            )
+            .map_err(|error| storage_error("forget the origins of a deleted log", error))?;
+        transaction
+            .execute(
+                "UPDATE journal_generations
+                 SET lifecycle = 'present', pruned_at = NULL, observed_at = ?1
+                 WHERE generation_id = ?2",
+                params![unix_seconds(), active.identity],
+            )
+            .map_err(|error| storage_error("record a new log", error))?;
+    }
+
+    // A file beside or before the cursor that the outbox does not know can be a changed
+    // copy of the missing one, and would not be read.
+    let unknown = generations[..position].iter().any(|file| {
+        !metadata
+            .iter()
+            .any(|record| record.generation_id == file.identity)
+    });
+    if unknown {
+        return Ok(0);
+    }
+    let mut deleted = 0;
+    for record in metadata.iter().filter(|record| {
+        record.lifecycle == GenerationLifecycle::Present
+            && record.journal_path_hash == path_hash
+            && generations
+                .iter()
+                .all(|file| file.identity != record.generation_id)
+    }) {
+        // The cursor leaves a file only at its end, and only for a later one. So a file
+        // that events came from and that it is not in was read completely.
+        let was_read = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM event_origins WHERE generation_id = ?1)",
+                params![record.generation_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| storage_error("read the origins of a missing log", error))?;
+        if was_read {
+            transaction
+                .execute(
+                    "UPDATE journal_generations SET lifecycle = 'pruned', pruned_at = ?1
+                     WHERE generation_id = ?2",
+                    params![unix_seconds(), record.generation_id],
+                )
+                .map_err(|error| storage_error("record a deleted log", error))?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 /// Ingest form: validate, then record every unrecorded generation as present
@@ -1946,16 +2057,14 @@ fn verify_cursor_against_file(
     let length = file.length();
     let offset = cursor.byte_offset;
     if offset > length || cursor.observed_length < offset {
-        return Err(storage_message("durable JSONL generation was truncated"));
+        return Err(storage_message(TRUNCATED_LOG));
     }
     if offset > 0 {
         let previous = file
             .read_range(offset - 1, 1)
             .map_err(|error| storage_error("verify JSONL cursor boundary", error))?;
         if previous.as_slice() != b"\n" {
-            return Err(storage_message(
-                "durable ingest cursor is not at a complete line boundary",
-            ));
+            return Err(storage_message(CURSOR_IN_A_LINE));
         }
     }
 
@@ -1971,9 +2080,7 @@ fn verify_cursor_against_file(
     let prefix_hash = hash_file_range(file, 0, prefix_end)?;
     let window_hash = hash_file_range(file, cursor.window_start, offset)?;
     if prefix_hash != cursor.prefix_hash || window_hash != cursor.window_hash {
-        return Err(storage_message(
-            "durable JSONL generation integrity check failed",
-        ));
+        return Err(storage_message(CHANGED_LOG));
     }
     Ok(())
 }
@@ -2089,7 +2196,9 @@ fn scan_jsonl_generation_capacity(
 
     if !line.is_empty() && !is_last_generation {
         return Err(storage_message(format!(
-            "malformed non-tail canonical JSONL record: a rotated log ends, from byte {} on, with something that is not an unfinished Telltale record. Remove what follows that byte to go on",
+            "malformed non-tail canonical JSONL record: {} ends with {} unknown bytes. Stop Telltale, copy it, then cut the original to its first {} bytes",
+            file.path().file_name().unwrap_or_default().display(),
+            line.len(),
             length - line.len() as u64
         )));
     }
@@ -2394,9 +2503,7 @@ fn parse_generation(
         ));
     }
     if offset > 0 && snapshot.bytes.get(offset - 1) != Some(&b'\n') {
-        return Err(storage_message(
-            "durable ingest cursor is not at a complete line boundary",
-        ));
+        return Err(storage_message(CURSOR_IN_A_LINE));
     }
 
     let mut cursor = offset;
@@ -2480,12 +2587,10 @@ fn verify_cursor_against_snapshot(
     let window_start = usize::try_from(cursor.window_start)
         .map_err(|_| storage_message("durable ingest cursor integrity window is invalid"))?;
     if offset > snapshot.bytes.len() || observed_length < offset {
-        return Err(storage_message("durable JSONL generation was truncated"));
+        return Err(storage_message(TRUNCATED_LOG));
     }
     if offset > 0 && snapshot.bytes.get(offset - 1) != Some(&b'\n') {
-        return Err(storage_message(
-            "durable ingest cursor is not at a complete line boundary",
-        ));
+        return Err(storage_message(CURSOR_IN_A_LINE));
     }
     let expected_window_start = offset.saturating_sub(CURSOR_INTEGRITY_WINDOW);
     if window_start != expected_window_start || window_start > offset {
@@ -2497,9 +2602,7 @@ fn verify_cursor_against_snapshot(
     let prefix_hash: [u8; 32] = Sha256::digest(&snapshot.bytes[..prefix_end]).into();
     let window_hash: [u8; 32] = Sha256::digest(&snapshot.bytes[window_start..offset]).into();
     if prefix_hash != cursor.prefix_hash || window_hash != cursor.window_hash {
-        return Err(storage_message(
-            "durable JSONL generation integrity check failed",
-        ));
+        return Err(storage_message(CHANGED_LOG));
     }
     Ok(())
 }
@@ -2776,9 +2879,7 @@ fn ensure_journal_path(
         .optional()
         .map_err(|error| storage_error("read journal path identity", error))?;
     match existing {
-        Some(existing) if existing != path_hash => Err(storage_message(
-            "outbox is bound to a different canonical JSONL journal",
-        )),
+        Some(existing) if existing != path_hash => Err(storage_message(OTHER_LOG_PATH)),
         Some(_) => Ok(()),
         None => transaction
             .execute(

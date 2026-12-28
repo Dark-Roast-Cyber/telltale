@@ -22,7 +22,7 @@ pub(crate) enum Tail {
     /// It does now.
     Repaired,
     /// It does not, and what is there is neither part of a record nor a record. It
-    /// is left as it is. Holds what to tell the user.
+    /// is left as it is. Holds what to tell the user, which has to fit a diagnostic.
     Refused(String),
 }
 
@@ -50,21 +50,20 @@ pub(crate) fn repair_tail(
     }
     let start = info.length - end.len() as u64;
     if line.is_none() && start > 0 {
-        return Ok(Tail::Refused(format!(
-            "the last line of the local JSONL {} has no line end and is longer than any Telltale record; it is kept. Remove that line to go on",
-            path.display()
-        )));
+        return Ok(Tail::Refused(
+            "the last line of the local JSONL has no end and is too long for a Telltale record. Stop Telltale, copy the log, then remove that line".into(),
+        ));
     }
     let action = if start < confirmed { None } else { judge(&end) };
     let Some(action) = action else {
+        let what = if end.iter().all(|byte| *byte == 0) {
+            "zero bytes, as after a power loss"
+        } else {
+            "bytes that are no Telltale record"
+        };
         return Ok(Tail::Refused(format!(
-            "the local JSONL {} ends with {}, which Telltale did not write as part of a record; it is kept, and no event is written. To go on, stop Telltale, copy the file, and cut the original to its first {start} bytes",
-            path.display(),
-            if end.iter().all(|byte| *byte == 0) {
-                format!("{} zero bytes, as a power loss can leave", end.len())
-            } else {
-                format!("{} unknown bytes", end.len())
-            }
+            "the local JSONL ends with {} {what}. Stop Telltale, copy the log, then cut the original to its first {start} bytes",
+            end.len()
         )));
     };
     verify_unchanged(&file, path, info, info.length..=info.length)?;
@@ -83,7 +82,9 @@ pub(crate) fn repair_tail(
         }
     };
     sync(&file)?;
-    warn(&format!("{told} from {}", path.display()));
+    warn(&format!(
+        "the local JSONL did not end with a whole line: {told}"
+    ));
     Ok(Tail::Repaired)
 }
 
@@ -124,17 +125,15 @@ pub(super) fn append(
     if let Err(error) = write(&mut file, bytes) {
         if let Err(undo) = undo_write(&mut file, path, info, bytes, lock) {
             warn(&format!(
-                "part of a batch may be left at the end of {}: {undo}",
-                path.display()
+                "part of a batch may be left at the end of the local JSONL: {undo}"
             ));
         }
         return Err(error.into());
     }
     if let Err(error) = sync(&file) {
-        warn(&format!(
-            "events were added to {} but may not be stored safely; what the next scan finds again is there twice",
-            path.display()
-        ));
+        warn(
+            "events were added to the local JSONL but may not be stored safely; what the next scan finds again is there twice",
+        );
         return Err(error.into());
     }
     let current = safe_path_info(path)?.ok_or("log target disappeared during append")?;

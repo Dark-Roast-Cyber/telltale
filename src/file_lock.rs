@@ -231,6 +231,10 @@ pub(crate) struct PinnedFile {
 }
 
 impl PinnedFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn length(&self) -> u64 {
         self.info.length
     }

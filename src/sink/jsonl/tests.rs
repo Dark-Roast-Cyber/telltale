@@ -324,7 +324,7 @@ fn zero_bytes_at_the_end_are_kept_until_someone_cuts_them_off() {
     let error = sink.emit(&[make_health_event()]).expect_err("refused");
     let error = error.to_string();
     let advice = format!("cut the original to its first {} bytes", whole.len());
-    for text in ["4096 zero bytes, as a power loss can leave", &advice] {
+    for text in ["4096 zero bytes, as after a power loss", &advice] {
         assert!(error.contains(text), "{error}");
     }
     assert!(std::fs::read(&log_path).expect("log") == damaged);
@@ -696,3 +696,51 @@ fn date_from_days_since_epoch_matches_known_dates() {
 
 #[cfg(test)]
 mod privacy;
+
+/// A log shipper that opens the log without sharing its deletion. Telltale can still
+/// add to the log and cut it. It cannot rename it, so that write fails, and the first
+/// one after the reader is gone succeeds.
+#[cfg(windows)]
+#[test]
+fn a_reader_without_delete_sharing_costs_no_event() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_AND_WRITE: u32 = 1 | 2;
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let line = || super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+    let [first, second, third] = [line(), line(), line()];
+    std::fs::write(&log_path, [&first[..], &first[..30]].concat()).expect("cut line");
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(READ_AND_WRITE)
+        .open(&log_path)
+        .expect("reader");
+
+    let sink = LocalJsonlSink::new(&log_path);
+    sink.emit_canonical_jsonl_bytes(&second)
+        .expect("cut and add");
+    faults::set(&[Fault::Write(30)]);
+    sink.emit_canonical_jsonl_bytes(&third)
+        .expect_err("failed write");
+    let whole = [first, second].concat();
+    assert!(std::fs::read(&log_path).expect("log") == whole);
+
+    let rotation = RotationConfig {
+        max_size_bytes: 1,
+        keep: 1,
+    };
+    let rotating = LocalJsonlSink::with_rotation(&log_path, rotation);
+    rotating
+        .emit_canonical_jsonl_bytes(&third)
+        .expect_err("the log cannot be renamed");
+    assert!(std::fs::read(&log_path).expect("log") == whole);
+    drop(reader);
+    rotating
+        .emit_canonical_jsonl_bytes(&third)
+        .expect("rotated");
+    let files = super::discover_jsonl_generations(&log_path).expect("files");
+    let texts = files
+        .iter()
+        .map(|file| std::fs::read(&file.path).expect("log"));
+    assert!(texts.collect::<Vec<_>>() == [whole, third]);
+}

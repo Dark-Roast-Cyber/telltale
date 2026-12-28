@@ -112,7 +112,7 @@ fn an_unfinished_line_in_a_rotated_log_does_not_hide_the_next_file() {
         match admitted {
             Ok(()) => assert!(repaired),
             Err(error) => {
-                let place = format!("from byte {} on", line(&first).len());
+                let place = format!("to its first {} bytes", line(&first).len());
                 assert!(!repaired && error.to_string().contains(&place), "{error}");
             }
         }

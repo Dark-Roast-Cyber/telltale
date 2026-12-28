@@ -503,3 +503,51 @@ fn a_retry_planned_by_a_wrong_clock_is_due() {
     }
     assert_eq!(handed_out, [1, 2, 0]);
 }
+
+/// What waits is in the outbox, so it is sent although its log file is gone.
+#[test]
+fn events_of_a_deleted_rotated_log_are_still_sent() {
+    let directory = tempdir().expect("temporary directory");
+    let outbox_path = directory.path().join("private/outbox.sqlite");
+    let log_path = directory.path().join("events.jsonl");
+    let log = LocalJsonlSink::with_rotation(
+        &log_path,
+        RotationConfig {
+            max_size_bytes: 1,
+            keep: 5,
+        },
+    )
+    .with_durable_rotation();
+    let events = [(); 3].map(|()| make_health_event());
+    for event in &events {
+        log.emit(std::slice::from_ref(event)).expect("log");
+        Outbox::open(&outbox_path)
+            .expect("outbox")
+            .reconcile_jsonl(&log_path, &["remote"])
+            .expect("ingest");
+    }
+    let files = crate::sink::jsonl::discover_jsonl_generations(&log_path).expect("files");
+    assert_eq!(files.len(), 3);
+    for file in files.iter().filter(|file| !file.is_active) {
+        fs::remove_file(&file.path).expect("delete");
+    }
+
+    Outbox::open(&outbox_path)
+        .expect("restart")
+        .reconcile_jsonl(&log_path, &["remote"])
+        .expect("nothing unread is missing");
+    let outcomes = [(); 3].map(|()| ScriptedOutcome::Success);
+    let (sink, calls) = ScriptedDurableSink::new("remote", outcomes);
+    let sinks = durable_sink_set(&outbox_path, sink, retry_config(3, 100));
+    let failures = sinks.dispatch_durable_with_clock(&FakeClock::new(1_000));
+    assert!(failures.expect("dispatch").is_empty());
+    assert_eq!(calls.lock().expect("calls lock").len(), 3);
+    let outbox = Outbox::open(&outbox_path).expect("outbox");
+    for event in &events {
+        let row = outbox.get_delivery(&event.event_id, "remote");
+        assert_eq!(
+            row.expect("lookup").expect("row").state,
+            DeliveryState::Acked
+        );
+    }
+}

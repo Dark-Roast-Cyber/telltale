@@ -1075,8 +1075,8 @@ codes (8–9, 17–20, 23–27) share the bounded retry budget with transport fa
 payload rejections (5–7, 10–16) dead-letter them. A 2xx response that breaks off or
 times out before its end counts as no response and is retried, for Elasticsearch too.
 A response that declares no length and is cut looks like a malformed one, so it blocks.
-Unknown codes and complete but empty or malformed responses block durable rows for operator investigation, rather than
-acknowledging or declaring the event poison. Response text is never included in
+Unknown codes and complete but empty or malformed responses block durable rows for
+operator investigation, rather than acknowledging or declaring the event poison. Response text is never included in
 delivery diagnostics. This checks HEC request acceptance, not indexer acknowledgment.
 
 **Durable rollback boundary (Issue 69):** HEC response validation adds persisted
@@ -1096,6 +1096,34 @@ A restore that creates new generation files is refused even if the paths
 and bytes match. Since v0.8.0 this reports
 `durable JSONL generation metadata contains a missing present generation`.
 A copied backup is evidence for reconciliation, not a resumable durable set.
+
+#### When durable delivery refuses the log
+
+These states stop every scan, because Telltale cannot tell which events it has read:
+
+| The message contains | What happened | What you can do |
+| --- | --- | --- |
+| `missing present generation` | A log file is gone or was replaced, and nothing shows that all of it was read. | Move the file itself back; a copy has another file identity. Otherwise use a new outbox. |
+| `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
+| `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
+| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. This happens when durable delivery was off while the log was rotated two or more times. | Move that file out of the log directory; events that are only in it are then not sent. Or use a new outbox. |
+| `different canonical JSONL journal` | The path of the local JSONL has changed. | Set it back, or use a new outbox. |
+| `then cut the original to its first` | The log, or a rotated one, ends with bytes that are no record. | Stop Telltale, copy the file, and cut the original to the length that the message names. |
+
+To use a new outbox, stop Telltale and set `delivery.outbox_path` to a path that does
+not exist yet. The next scan reads all log files that are there and sends all their
+events, so the receiver gets those again that it already has. Events that still wait in
+the old outbox and are in no log file any more are not sent. Keep the old outbox until
+you know that you do not need them.
+
+Switching to best-effort delivery and back leads to one of these states once the log was
+rotated two or more times in between. To avoid that, set a new `delivery.outbox_path`
+when you switch back.
+
+Two changes do not stop anything. A rotated log file that was read completely can be
+deleted by hand: its events are in the outbox, and a warning says that it is gone. And a
+new log file can get the file identity of a deleted one, which some file systems do at
+once.
 
 There is no supported restore procedure for an earlier durable snapshot.
 If recovery is needed, preserve the complete live set and use a compatible
