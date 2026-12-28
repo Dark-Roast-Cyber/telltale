@@ -195,3 +195,15 @@ fn the_one_literal_command_of_a_codex_script_is_read_as_a_command() {
         assert!(!found.has(WIPES), "{script}: {found:?}");
     }
 }
+
+/// JavaScript cuts text by UTF-16 units and writes the half that is left as an
+/// escape. The arguments of a Codex call are JSON inside a string.
+#[test]
+fn half_a_character_in_codex_arguments_hides_no_command() {
+    let call = |rest: &str| codex_call(&format!(r#"{{"cmd":"{WIPE}","justification":"{rest}"}}"#));
+    let whole = call("ok");
+    assert!(whole.is_one(&[WIPES, SHELL], 70), "{whole:?}");
+    for rest in [r"ok \ud83d", r"\udc00 ok"] {
+        assert_eq!(call(rest), whole, "{rest}");
+    }
+}

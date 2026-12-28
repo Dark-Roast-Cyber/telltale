@@ -367,6 +367,15 @@ be reviewed before publication or reuse in another environment.
 
 ## Source Adapter Notes
 
+Session records are JSON that a harness mostly writes from JavaScript, whose text
+is UTF-16. Text that was cut by length can end or start with half of a character,
+written as an escape such as `\ud83d` alone, which strict JSON readers refuse. For
+a line or stored entry that does not decode, and for the arguments of a Codex call,
+each such half is read as U+FFFD, and the record is evaluated and not listed. In a
+member name, or in the value of a member whose name ends in `id`, a half is read as
+a private-use character of its own (U+E000 to U+E7FF), so that two IDs stay two. A
+hook journal is read strictly, and any other damage leaves the line out as before.
+
 ### Copilot CLI sources
 
 `copilot.session_events` reads the exact direct-child layout

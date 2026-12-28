@@ -23,6 +23,9 @@
 - Fixed, sources: the command of a Codex script that writes out exactly one is
   evaluated by all rules for commands, not only by those that read whole calls. A
   finding that such a command now matches in one more place is reported once more.
+- Fixed, sources: a record whose text was cut inside a character, which JavaScript then
+  writes as an escape that is no character (`\ud83d` alone), is read. It was left out
+  whole, with any call in it. The cut character is read as U+FFFD.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and
