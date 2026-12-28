@@ -12,8 +12,8 @@
   are reworded, because redaction masks words such as "credential" in any text;
   redaction itself is unchanged, so a custom rule's text is masked as before. Rule
   names, titles, scores and matches do not change. The
-  bundled rule set's fingerprint does; every `semantic_identity` already changes once in
-  0.9.0. A search for the old wording has to be updated.
+  bundled rule set's fingerprint does, and with it every `semantic_identity`. Coming from
+  0.8.6 that is the one change of 0.9.0; coming from 0.9.0-rc.1 it is another one. A search for the old wording has to be updated.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

@@ -14,7 +14,7 @@ use crate::sink::{DeliveryError, DeliveryErrorClass};
 
 /// Mock Elasticsearch answering one connection per `(status, body)` pair in
 /// order, then closing its listener. Returns each captured request body; it
-/// stops early if no request arrives within 5 seconds, so a sink that sends
+/// stops early if no request arrives within 30 seconds, so a sink that sends
 /// fewer requests fails the request-count assertion instead of hanging.
 fn start_mock_elastic_sequence(
     responses: Vec<(u16, String)>,
