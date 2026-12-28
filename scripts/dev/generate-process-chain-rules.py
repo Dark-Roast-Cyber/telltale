@@ -6,6 +6,8 @@ human-readable reasons come from the irflow-timeline process-tree rule library
 (https://github.com/r3nzsec/irflow-timeline, src/detection-rules.js). This
 script re-expresses that behavioural reference in Telltale's rule vocabulary and
 applies Telltale's own scoring model — it is not a mechanical severity copy.
+Reasons avoid words that event redaction masks, such as "credential"
+(crates/telltale-rules/src/tests/emission.rs checks them).
 
 Scoring model (see docs/process-chain-detections.md):
 
@@ -312,16 +314,16 @@ w3wp.exe|net.exe|3|IIS worker -> net - web shell enumeration|T1190
 # Credential Access
 powershell.exe|rubeus.exe|3|PowerShell -> Rubeus - Kerberos attack tool|T1558.003
 cmd.exe|rubeus.exe|3|cmd -> Rubeus - Kerberos attack tool|T1558.003
-lsass.exe|cmd.exe|3|LSASS -> cmd - credential dumping or injection|T1003.001
+lsass.exe|cmd.exe|3|LSASS -> cmd - password and hash dumping, or injection|T1003.001
 lsass.exe|powershell.exe|3|LSASS -> PowerShell - process injection into LSASS|T1003.001
 lsass.exe|rundll32.exe|3|LSASS -> rundll32 - skeleton key or SSP injection|T1003.001
 cmd.exe|procdump.exe|3|cmd -> ProcDump - LSASS memory dump|T1003.001
 powershell.exe|procdump.exe|3|PowerShell -> ProcDump - LSASS memory dump|T1003.001
-cmd.exe|mimikatz.exe|3|cmd -> Mimikatz - credential dumping|T1003.001
-powershell.exe|mimikatz.exe|3|PowerShell -> Mimikatz - credential dumping|T1003.001
-cmd.exe|sekurlsa.exe|3|cmd -> sekurlsa - credential extraction|T1003.001
-cmd.exe|lazagne.exe|3|cmd -> LaZagne - credential recovery from applications|T1555
-powershell.exe|lazagne.exe|3|PowerShell -> LaZagne - credential harvesting|T1555
+cmd.exe|mimikatz.exe|3|cmd -> Mimikatz - password and hash dumping|T1003.001
+powershell.exe|mimikatz.exe|3|PowerShell -> Mimikatz - password and hash dumping|T1003.001
+cmd.exe|sekurlsa.exe|3|cmd -> sekurlsa - password and hash extraction|T1003.001
+cmd.exe|lazagne.exe|3|cmd -> LaZagne - password recovery from applications|T1555
+powershell.exe|lazagne.exe|3|PowerShell -> LaZagne - password harvesting|T1555
 cmd.exe|wbadmin.exe|2|cmd -> wbadmin - backup-based credential extraction|T1003.003
 cmd.exe|diskshadow.exe|2|cmd -> diskshadow - NTDS.dit shadow copy|T1003.003
 cmd.exe|ntdsutil.exe|3|cmd -> ntdsutil - Active Directory database extraction|T1003.003
@@ -499,7 +501,7 @@ EXPLICIT: list[dict] = [
         id="procchain.credaccess.reg_hive_export",
         parent="cmd", child="reg", category="credential_access",
         tier="high", technique="T1003.002",
-        reason="cmd -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline credential extraction",
+        reason="cmd -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline password and hash extraction",
         cmdline_any=[r"\bsave\b.*\b(sam|security|system)\b", r"\bexport\b.*\b(sam|security)\b"],
         title="cmd exported a credential registry hive",
     ),
@@ -507,7 +509,7 @@ EXPLICIT: list[dict] = [
         id="procchain.credaccess.reg_hive_export_ps",
         parent="powershell", child="reg", category="credential_access",
         tier="high", technique="T1003.002",
-        reason="PowerShell -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline credential extraction",
+        reason="PowerShell -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline password and hash extraction",
         cmdline_any=[r"\bsave\b.*\b(sam|security|system)\b", r"\bexport\b.*\b(sam|security)\b"],
         title="PowerShell exported a credential registry hive",
     ),
@@ -1343,7 +1345,7 @@ STANDALONE = [
         title="Credential-dumping command line observed",
         category="credential_access", tier="critical", confidence="high",
         mitre=["T1003.001"],
-        reason="Command line names a credential-dumping technique or tool",
+        reason="Command line names a password-dumping technique or tool",
         match="command_line",
         patterns=[r"comsvcs\.dll.*minidump", r"\bsekurlsa\b", r"\blsadump\b", r"procdump.*lsass", r"\bmimikatz\b", r"\bpypykatz\b", r"\bnanodump\b", r"\bdcsync\b", r"\bdrsuapi\b"],
     ),
@@ -1352,7 +1354,7 @@ STANDALONE = [
         title="Active Directory database extraction observed",
         category="credential_access", tier="critical", confidence="high",
         mitre=["T1003.003"],
-        reason="Command line targets the Active Directory database for offline credential extraction",
+        reason="Command line targets the Active Directory database for offline password and hash extraction",
         match="command_line",
         patterns=[r"ntdsutil.*\bifm\b", r"wbadmin.*ntds", r"\bsecretsdump\b", r"ntds\.dit"],
     ),
@@ -1537,7 +1539,7 @@ CORRELATIONS = [
         title="RMM agent spawned PowerShell before credential access or defence tampering",
         category="command_and_control", tier="high", score=60, confidence="medium",
         mitre=["T1219", "T1003"],
-        reason="A remote monitoring agent spawned an interpreter and credential-access or defence-evasion behaviour followed on the same host",
+        reason="A remote monitoring agent spawned an interpreter and secret-access or defence-evasion behaviour followed on the same host",
         window_seconds=1800, entity="host",
         sequence=[
             dict(any_category=["command_and_control"], any_rule_id=[

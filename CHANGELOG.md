@@ -107,6 +107,14 @@ The Event 3.0 and action record schemas are unchanged.
 - Added, embedding: `SourceScan::backlog_unfinished` tells a host that an OpenCode store
   has more to read, so that it scans again at once. The CLI warns of the same with
   `source_backlog_unfinished`.
+- Fixed, detection: events and action records no longer mask words of the bundled rules'
+  own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
+  pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules
+  are reworded, because redaction masks words such as "credential" in any text;
+  redaction itself is unchanged, so a custom rule's text is masked as before. Rule
+  names, titles, scores and matches do not change. The
+  bundled rule set's fingerprint does; every `semantic_identity` already changes once in
+  this release. A search for the old wording has to be updated.
 - Fixed, detection: a command that took the place of an identical one in a rewritten session
   file is reported. It was taken for the first one, although it ran at another time.
 - Fixed, `telltale status`: a store in a retired format stays an attention reason when only a

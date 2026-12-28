@@ -612,7 +612,7 @@ rules:
     parent: cmd
     child: lazagne
     mitre: [T1555]
-    reason: "cmd -> LaZagne - credential recovery from applications"
+    reason: "cmd -> LaZagne - password recovery from applications"
     source_severity: 3
   - id: procchain.credaccess.cmd_mimikatz
     title: "cmd spawned Mimikatz"
@@ -623,7 +623,7 @@ rules:
     parent: cmd
     child: mimikatz
     mitre: [T1003.001]
-    reason: "cmd -> Mimikatz - credential dumping"
+    reason: "cmd -> Mimikatz - password and hash dumping"
     source_severity: 3
   - id: procchain.credaccess.cmd_ntdsutil
     title: "cmd spawned ntdsutil"
@@ -667,7 +667,7 @@ rules:
     parent: cmd
     child: sekurlsa
     mitre: [T1003.001]
-    reason: "cmd -> sekurlsa - credential extraction"
+    reason: "cmd -> sekurlsa - password and hash extraction"
     source_severity: 3
   - id: procchain.credaccess.lsass_cmd
     title: "LSASS spawned cmd"
@@ -678,7 +678,7 @@ rules:
     parent: lsass
     child: cmd
     mitre: [T1003.001]
-    reason: "LSASS -> cmd - credential dumping or injection"
+    reason: "LSASS -> cmd - password and hash dumping, or injection"
     source_severity: 3
   - id: procchain.credaccess.lsass_powershell
     title: "LSASS spawned PowerShell"
@@ -733,7 +733,7 @@ rules:
     parent: powershell
     child: lazagne
     mitre: [T1555]
-    reason: "PowerShell -> LaZagne - credential harvesting"
+    reason: "PowerShell -> LaZagne - password harvesting"
     source_severity: 3
   - id: procchain.credaccess.powershell_mimikatz
     title: "PowerShell spawned Mimikatz"
@@ -744,7 +744,7 @@ rules:
     parent: powershell
     child: mimikatz
     mitre: [T1003.001]
-    reason: "PowerShell -> Mimikatz - credential dumping"
+    reason: "PowerShell -> Mimikatz - password and hash dumping"
     source_severity: 3
   - id: procchain.credaccess.powershell_ntdsutil
     title: "PowerShell spawned ntdsutil"
@@ -788,7 +788,7 @@ rules:
     parent: cmd
     child: reg
     mitre: [T1003.002]
-    reason: "cmd -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline credential extraction"
+    reason: "cmd -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline password and hash extraction"
     child_command_line_any:
       - "\\bsave\\b.*\\b(sam|security|system)\\b"
       - "\\bexport\\b.*\\b(sam|security)\\b"
@@ -801,7 +801,7 @@ rules:
     parent: powershell
     child: reg
     mitre: [T1003.002]
-    reason: "PowerShell -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline credential extraction"
+    reason: "PowerShell -> reg - SAM, SECURITY, or SYSTEM hive saved to disk for offline password and hash extraction"
     child_command_line_any:
       - "\\bsave\\b.*\\b(sam|security|system)\\b"
       - "\\bexport\\b.*\\b(sam|security)\\b"
@@ -4171,7 +4171,7 @@ standalone:
     score: 85
     confidence: high
     mitre: [T1003.001]
-    reason: "Command line names a credential-dumping technique or tool"
+    reason: "Command line names a password-dumping technique or tool"
     match: command_line
     patterns:
       - "comsvcs\\.dll.*minidump"
@@ -4190,7 +4190,7 @@ standalone:
     score: 85
     confidence: high
     mitre: [T1003.003]
-    reason: "Command line targets the Active Directory database for offline credential extraction"
+    reason: "Command line targets the Active Directory database for offline password and hash extraction"
     match: command_line
     patterns:
       - "ntdsutil.*\\bifm\\b"
@@ -4434,7 +4434,7 @@ correlations:
     score: 60
     confidence: medium
     mitre: [T1219, T1003]
-    reason: "A remote monitoring agent spawned an interpreter and credential-access or defence-evasion behaviour followed on the same host"
+    reason: "A remote monitoring agent spawned an interpreter and secret-access or defence-evasion behaviour followed on the same host"
     window_seconds: 1800
     entity: host
     sequence:
