@@ -237,7 +237,11 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             k,
             "No findings",
             "Risky agent activity shows up here.",
-            Some(scan_button(app, k)),
+            Some(super::overview::scan_button(
+                app,
+                k,
+                ButtonVariant::Contrast,
+            )),
         );
     }
     let selected = page
@@ -251,18 +255,6 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(list(app, k));
     let detail = selected.map(|finding| detail::pane(app, k, finding, wide));
     ui::split(k, "findings-body", list, detail, |app| select(app, None))
-}
-
-fn scan_button(app: &App, k: &Kit) -> El {
-    Button::new(if app.scanning {
-        "Scanning\u{2026}"
-    } else {
-        "Scan now"
-    })
-    .disabled(app.scanning)
-    .on_press(|app: &mut App, tx: &mut Tx| app.scan(tx))
-    .build(k)
-    .key("scan-now")
 }
 
 /// The search and the filters: in one line, or in a `narrow` list in two.

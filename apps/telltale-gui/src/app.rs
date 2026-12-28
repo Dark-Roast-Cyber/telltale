@@ -61,6 +61,8 @@ pub struct App {
     pub events: Events,
     pub monitor: Monitor,
     pub scanning: bool,
+    /// The last scan was started with the keyboard.
+    scanned_by_keys: bool,
     /// The monitor starts again once it has stopped.
     restarting: bool,
     /// What has changes that leaving would lose, by name. A page sets and
@@ -97,6 +99,7 @@ impl App {
             events: Events::default(),
             monitor: Monitor::default(),
             scanning: false,
+            scanned_by_keys: false,
             restarting: false,
             unsaved: None,
             pages,
@@ -322,6 +325,15 @@ impl App {
         if batch.blocked && !self.events.blocked && self.events.ready {
             self.fail(events::BLOCKED, tx);
         }
+        // The first results take the place of an empty page and its button. Its
+        // focus would go to the next control, the switch for live monitoring.
+        if tx.focused() == Some("scan-now") {
+            let next = match self.current {
+                "findings" => "findings-rows",
+                _ => "scan-now",
+            };
+            tx.focus_when_shown(next, self.scanned_by_keys);
+        }
         let fresh = self.events.apply(batch);
         let worst = fresh
             .iter()
@@ -378,6 +390,7 @@ impl App {
             return;
         }
         self.scanning = true;
+        self.scanned_by_keys = tx.by_keys();
         self.notify("Scanning…", tx);
         self.run(
             ["scan", "--once", "--summary", "counts"],
