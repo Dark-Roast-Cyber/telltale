@@ -7,7 +7,7 @@ use rune_kit::code_editor::gutter_width_for_lines;
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{
     Button, ButtonVariant, Callout, CodeEditor, Dialog, IconButton, IconButtonVariant, Kit,
-    ScrollBar, TextInput, glyphs,
+    ScrollBar, Select, SelectAppearance, SelectOption, SelectState, TextInput, glyphs,
 };
 
 use super::{Feature, Group, Pages};
@@ -28,11 +28,13 @@ pub static FEATURE: Feature = Feature {
     init,
     open,
     view,
-    actions: None,
+    actions: Some(actions),
     badge: None,
 };
 
-const LIST_WIDTH: f32 = 224.0;
+const SPLIT: &str = "files-split";
+/// For [`Kit::text_size`].
+const LIST_WIDTH: f32 = 208.0;
 
 #[derive(Default)]
 pub struct Page {
@@ -70,6 +72,7 @@ struct Draft {
 
 struct NewFile {
     folder: &'static Folder,
+    folders: SelectState,
     name: TextEdit,
     problem: Option<&'static str>,
 }
@@ -410,22 +413,67 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(new) = &page.new {
         new_file_dialog(new, k, layer);
     }
-    row()
+    let no_files = page.files.value.iter().flatten().next().is_none();
+    let body = if no_files && page.selected.is_none() {
+        let about = "Telltale uses its defaults. Add a file to change them.";
+        ui::empty(k, "No config files", about, None).key("no-file")
+    } else {
+        let open = page.selected.as_ref().map(|file| {
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .child(file_pane(app, page, file, k))
+        });
+        let width = k.text_size(LIST_WIDTH);
+        ui::beside(k, SPLIT, file_list(app, page, k), width, open)
+    };
+    // What is wrong with the open draft comes first, beside its text.
+    let refused = page.draft().is_some_and(|draft| draft.problem.is_some());
+    let check = page.check.error.as_ref().filter(|_| !refused);
+    col()
         .key("files")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         // `on_key` would not hear keys typed in the editor.
         .on_key_preview(on_key)
-        .child(file_list(app, page, k))
-        .child(ui::line_down(k))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(file_pane(app, page, k)),
-        )
+        .children(check.map(|error| {
+            Callout::warning()
+                .banner()
+                .title(ui::CONFIG_PROBLEM)
+                .description(ui::plain(error))
+                .wrap_anywhere()
+                .role("alert")
+                .build(k)
+                .key("check-failed")
+        }))
+        .child(body)
+}
+
+fn actions(_: &App, k: &Kit, _: &mut Vec<El>) -> El {
+    Button::new("New file")
+        .variant(ButtonVariant::Neutral)
+        .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, ask_new))
+        .build(k)
+        .key("new-file-open")
+}
+
+/// Asks what the new file is for and what it is called.
+fn ask_new(app: &mut App, tx: &mut Tx) {
+    if app.page::<Page>().draft().is_some_and(Draft::is_changed) {
+        close(app);
+    }
+    let page = app.page_mut::<Page>();
+    let open = page.selected.as_ref().map(|file| file.folder);
+    let folder = FOLDERS.iter().find(|folder| Some(folder.name) == open);
+    page.new = Some(NewFile {
+        folder: folder.unwrap_or(&FOLDERS[0]),
+        folders: SelectState::new(),
+        name: TextEdit::new(""),
+        problem: None,
+    });
+    tx.focus_when_shown("new-file-name", false);
 }
 
 fn file_list(app: &App, page: &Page, k: &Kit) -> El {
@@ -435,37 +483,18 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
         files.push(file);
     }
     let mut list = Sidebar::new().label("Files").row_gap(ui::HAIR);
+    // Folders without a file are offered where a new one is made.
     for folder in FOLDERS {
-        let add = IconButton::new(&glyphs::PLUS)
-            .variant(IconButtonVariant::Ghost)
-            .label(format!("New file in {}", folder.title))
-            .help("New file")
-            .on_press(move |app: &mut App, tx: &mut Tx| {
-                app.leave(tx, move |app, tx| {
-                    if app.page::<Page>().draft().is_some_and(Draft::is_changed) {
-                        close(app);
-                    }
-                    app.page_mut::<Page>().new = Some(NewFile {
-                        folder,
-                        name: TextEdit::new(""),
-                        problem: None,
-                    });
-                    tx.focus_when_shown("new-file-name", false);
-                });
-            })
-            .build(k)
-            .key(format!("add-{}", folder.name))
-            // Arrow keys go through the files; they open what they reach.
-            .focus_group_item(false);
-        let rows = files
+        let rows: Vec<El> = files
             .iter()
             .filter(|file| file.folder == folder.name)
-            .map(|file| file_row(app, page, file, k));
-        let section = SidebarSection::new(folder.title).action(add).rows(rows);
-        list = list.section(section);
+            .map(|file| file_row(app, page, file, k))
+            .collect();
+        if !rows.is_empty() {
+            list = list.section(SidebarSection::new(folder.title).rows(rows));
+        }
     }
-    let list = list.build(k);
-    el().w(LIST_WIDTH).h_full().pt(ui::NEAR).child(list)
+    col().pt(ui::NEAR).child(list.build(k))
 }
 
 fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
@@ -473,6 +502,10 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let mut row = SidebarRow::new(inert_line(&file.name()))
         .height(k.text_size(ui::COMPACT))
         .selected(selected);
+    // An open file says it above its text.
+    if page.selected.is_none() && ui::is_wide(SPLIT) {
+        row = row.detail(place(&file.path));
+    }
     if !file.editable {
         row = row.trailing(
             rune::icon(&glyphs::LOCK, k.text_size(ui::ICON_SMALL))
@@ -493,35 +526,22 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
         .key(format!("file-{}", file.path.display()))
 }
 
-fn file_pane(app: &App, page: &Page, k: &Kit) -> El {
-    let check = page.check.error.as_ref().map(|reason| {
-        Callout::warning()
-            .banner()
-            .title(ui::CONFIG_PROBLEM)
-            .description(reason.clone())
-            .wrap_anywhere()
-            .role("alert")
-            .build(k)
-            .key("check-failed")
-    });
-    let mut pane = col().w_full().h_full();
-    let Some(file) = &page.selected else {
-        let empty = ui::empty(k, "No file open", "Choose a file, or add one.", None).key("no-file");
-        return pane.children(check).child(empty);
-    };
-    pane = pane.child(header(app, page, file, k));
+fn file_pane(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
+    let pane = col()
+        .w_full()
+        .h_full()
+        .child(header(app, page, file, k))
+        .child(ui::line_across(k));
     match &page.content {
         Content::Loading => pane.child(ui::loading(k).key("file-loading")),
         Content::Unreadable(reason) => {
-            pane.children(check)
-                .child(ui::empty(k, "This file cannot be opened", reason, None))
+            pane.child(ui::empty(k, "This file cannot be opened", reason, None))
         }
-        Content::Open(draft) => pane
-            .children(match &draft.problem {
-                Some(problem) => Some(problem_callout(problem, k)),
-                None => check,
-            })
-            .child(editor(file, draft, k)),
+        Content::Open(draft) => {
+            let problem = draft.problem.as_ref();
+            pane.children(problem.map(|problem| problem_callout(problem, k)))
+                .child(editor(file, draft, k))
+        }
     }
 }
 
@@ -529,18 +549,31 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     let on_disk = page.draft().is_none_or(|draft| draft.opened.is_some());
     let name = file.name();
     let path = file.path.clone();
-    let title = ui::caption(k, &name, "")
-        .min_w(160.0)
-        .child(ui::small(k, place(&file.path)).truncate());
-    let mut bar = ui::item(k, ui::TWO_LINES)
+    let title = ui::caption(k, &name, "").child(ui::small(k, place(&file.path)).truncate());
+    let mut lead = row().grow(1.0).min_w(160.0).gap(ui::NEAR).center_y();
+    if !ui::is_wide(SPLIT) {
+        lead = lead.child(
+            IconButton::new(&glyphs::CHEVRON_LEFT)
+                .variant(IconButtonVariant::Ghost)
+                .label("Back to the list")
+                .help("Back")
+                .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, |app, _| close(app)))
+                .build(k)
+                .key("file-back"),
+        );
+    }
+    // Without room beside the name, what can be done goes below it as one.
+    let bar = ui::item(k, ui::TWO_LINES)
         .key("file-header")
         .flex_wrap()
+        .justify_end()
         .px(ui::EDGE)
-        .child(title);
+        .child(lead.child(title));
+    let mut side = row().gap(ui::NEAR).center_y();
     if on_disk {
-        bar = bar.child(
+        side = side.child(
             IconButton::new(&glyphs::FOLDER)
-                .variant(IconButtonVariant::Ghost)
+                .variant(IconButtonVariant::GhostMuted)
                 .label("Show in folder")
                 .help("Show in folder")
                 .on_press(move |app: &mut App, tx: &mut Tx| {
@@ -554,7 +587,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
     }
     let saving = page.draft().is_some_and(|draft| draft.saving);
     if file.editable && on_disk {
-        bar = bar.child(
+        side = side.child(
             IconButton::new(&icons::DELETE)
                 .variant(IconButtonVariant::GhostDanger)
                 .label("Delete")
@@ -566,26 +599,25 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
         );
     }
     if !file.editable {
-        return bar.child(ui::small(k, "Read-only").nowrap());
+        return bar.child(side.child(ui::small(k, "Read-only").nowrap()));
     }
     let idle = app.unsaved.is_none() || saving;
-    bar.child(
+    let side = side.child(
         Button::new("Revert")
             .variant(ButtonVariant::Ghost)
             .disabled(idle)
             .on_press(revert)
             .build(k)
             .key("file-revert"),
-    )
-    .child(
-        Button::new(if saving { "Saving…" } else { "Save" })
-            .variant(ButtonVariant::Contrast)
-            .shortcut("cmd+s")
-            .disabled(idle)
-            .on_press(save)
-            .build(k)
-            .key("file-save"),
-    )
+    );
+    let save = Button::new(if saving { "Saving…" } else { "Save" })
+        .variant(ButtonVariant::Contrast)
+        .shortcut("cmd+s")
+        .disabled(idle)
+        .on_press(save)
+        .build(k)
+        .key("file-save");
+    bar.child(side.child(save))
 }
 
 /// The folder a file is in, with the home folder shortened.
@@ -605,7 +637,7 @@ fn problem_callout(problem: &Rejection, k: &Kit) -> El {
     let callout = match problem {
         Rejection::Refused(reason) => Callout::danger()
             .title("Not saved")
-            .description(reason.clone())
+            .description(ui::plain(reason))
             .wrap_anywhere(),
         Rejection::Changed => Callout::warning()
             .title("This file changed on disk")
@@ -677,13 +709,43 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
     if let Some(problem) = new.problem {
         name = name.description(problem);
     }
-    let mut body = col()
-        .w_full()
-        .gap(ui::NEAR)
-        .child(name.build(k).key("new-file-name").autofocus());
+    // Its menu opens above the dialog.
+    let mut menu = Vec::new();
+    let folders = FOLDERS
+        .iter()
+        .map(|folder| SelectOption::new(folder.name, folder.title));
+    let folder = Select::options("new-file-folder", folders)
+        .label("Kind")
+        .current(Some(new.folder.name))
+        .open_state(&new.folders, |app: &mut App| {
+            let new = &mut app.page_mut::<Page>().new;
+            &mut new.as_mut().expect("its dialog is open").folders
+        })
+        .on_choose(|app: &mut App, name: &str, _: &mut Tx| {
+            let picked = FOLDERS.iter().find(|folder| folder.name == name);
+            if let (Some(new), Some(picked)) = (&mut app.page_mut::<Page>().new, picked) {
+                new.folder = picked;
+                new.problem = None;
+            }
+        })
+        .appearance(SelectAppearance::Field)
+        .match_trigger_width()
+        .fill()
+        .build(k, &mut menu);
+    let field = |label: &str, control: El| {
+        let label = ui::label(k, label);
+        col().w_full().gap(ui::NEAR).child(label).child(control)
+    };
+    let name = name.build(k).key("new-file-name").autofocus();
+    let mut name = field("Name", name);
     if let Some(problem) = new.problem {
-        body = body.child(ui::small(k, problem).color(k.c.danger.fg));
+        name = name.child(ui::small(k, problem).color(k.c.danger.fg));
     }
+    let body = col()
+        .w_full()
+        .gap(ui::GAP)
+        .child(field("Kind", folder))
+        .child(name);
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| app.page_mut::<Page>().new = None)
@@ -694,7 +756,7 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
         .on_press(create)
         .build(k)
         .key("new-file-create");
-    Dialog::new("new-file", format!("New file in {}", new.folder.title))
+    Dialog::new("new-file", "New file")
         .open(true)
         .width(400.0)
         .fit()
@@ -703,6 +765,7 @@ fn new_file_dialog(new: &NewFile, k: &Kit, layer: &mut Vec<El>) {
         .footer(ui::footer([cancel, go]))
         .on_close(|app: &mut App| app.page_mut::<Page>().new = None)
         .build(k, layer);
+    layer.append(&mut menu);
 }
 
 #[cfg(all(test, unix))]
@@ -776,11 +839,22 @@ mod tests {
         runtime.update(|app, _| {
             app.page_mut::<Page>().new = Some(NewFile {
                 folder: &FOLDERS[0],
+                folders: SelectState::new(),
                 name: TextEdit::new("a"),
                 problem: Some("No"),
             });
         });
         look::check(&mut runtime, "new-file-dialog");
+    }
+
+    #[test]
+    fn without_files_the_page_says_what_applies() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = testing::runtime(testing::app(root.path(), Some(FAKE)));
+        runtime.update(|app, tx| app.open("files", tx));
+        settle(&mut runtime);
+        look::check(&mut runtime, "no-file");
+        assert!(runtime.find("new-file-open").is_some());
     }
 
     fn problem(runtime: &Runtime<App>) -> Option<Rejection> {
@@ -895,7 +969,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = opened(root.path(), "mine");
         let path = root.path().join("config/telltale/policies.d/50-team.yaml");
-        runtime.click("add-policies.d");
+        runtime.click("new-file-open");
+        runtime.update(|app, _| {
+            let new = app.page_mut::<Page>().new.as_mut().unwrap();
+            // As in the file that is open.
+            assert_eq!(new.folder.name, "rules.d");
+            new.folder = FOLDERS.iter().find(|f| f.name == "policies.d").unwrap();
+        });
         runtime.click("new-file-create");
         assert!(runtime.state.page::<Page>().new.is_some());
         runtime.click("new-file-name");
