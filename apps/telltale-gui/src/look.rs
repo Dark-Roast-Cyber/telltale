@@ -33,11 +33,23 @@ fn offences<S: 'static>(runtime: &mut Runtime<S>) -> Vec<String> {
     runtime.frame(1.0);
     let elements = runtime.elements();
     let mut found = Vec::new();
+    // Rune's buttons and sidebar rows name their parts, which a page never does.
+    let mut has_named_part = vec![false; elements.len()];
+    for part in &elements {
+        if let (Some(parent), Some("icon" | "label")) = (part.parent, part.key.as_deref()) {
+            has_named_part[parent] = true;
+        }
+    }
+    let controls: Vec<bool> = elements
+        .iter()
+        .zip(has_named_part)
+        .map(|(element, has_named_part)| is_control(element, has_named_part))
+        .collect();
     // By the parent's place.
     let mut children = vec![Vec::new(); elements.len()];
     let mut ours = Vec::with_capacity(elements.len());
     for (at, element) in elements.iter().enumerate() {
-        let inside = |parent: usize| ours[parent] && !is_control(&elements[parent]);
+        let inside = |parent: usize| ours[parent] && !controls[parent];
         let is_ours = !element.exiting && element.parent.is_none_or(inside);
         ours.push(is_ours);
         if !is_ours {
@@ -46,28 +58,35 @@ fn offences<S: 'static>(runtime: &mut Runtime<S>) -> Vec<String> {
         if let Some(parent) = element.parent {
             children[parent].push(at);
         }
-        if !is_control(element) {
+        if !controls[at] {
             sizes(element, &mut found);
         }
     }
-    let tree = Tree { elements, children };
-    for at in 0..tree.elements.len() {
+    let tree = Tree {
+        elements,
+        controls,
+        children,
+    };
+    for at in (0..tree.elements.len()).filter(|&at| ours[at]) {
         tree.headings(at, &mut found);
         tree.rows(at, &mut found);
+        tree.pressed_row(at, &mut found);
     }
     found
 }
 
 /// Whether Rune decides what is inside.
-fn is_control(element: &ElementInfo) -> bool {
+fn is_control(element: &ElementInfo, has_named_part: bool) -> bool {
+    let key = element.key.as_deref().unwrap_or_default();
     match element.role {
-        // Rows and tiles of a page can be pressed too, but are taller.
-        "button" | "listitem" => element.rect[3] <= 36.0,
+        // The trigger is a disclosure's.
+        "button" => has_named_part || key.ends_with("-trigger"),
+        "listitem" => has_named_part,
         "checkbox" | "combobox" | "link" | "radiogroup" | "spinbutton" | "switch" | "textbox"
         | "tree" => true,
         // A callout or a toast. A page's own is a text.
         "alert" | "note" | "status" => element.text_style.is_none(),
-        _ => element.key.as_deref() == Some("thumb-slot"),
+        _ => key == "thumb-slot",
     }
 }
 
@@ -119,6 +138,7 @@ fn left(element: &ElementInfo) -> f32 {
 
 struct Tree {
     elements: Vec<ElementInfo>,
+    controls: Vec<bool>,
     children: Vec<Vec<usize>>,
 }
 
@@ -184,10 +204,26 @@ impl Tree {
         }
     }
 
+    /// A row of a list that can be chosen has one of the heights, also when
+    /// Rune draws it: the page says how high it is. Other rows hold prose.
+    fn pressed_row(&self, at: usize, found: &mut Vec<String>) {
+        let row = &self.elements[at];
+        if !matches!(row.role, "listitem" | "option") || !row.focusable {
+            return;
+        }
+        let mut leaves = Vec::new();
+        self.leaves(at, &mut leaves);
+        let first = leaves.first().copied().unwrap_or(row);
+        let height = row.rect[3];
+        if lines(&leaves, first).is_some() && !ROWS.contains(&height) {
+            found.push(format!("{}: row height {height}", name(first)));
+        }
+    }
+
     /// The texts and controls in `at`, in the order they are drawn.
     fn leaves<'a>(&'a self, at: usize, leaves: &mut Vec<&'a ElementInfo>) {
         let element = &self.elements[at];
-        if element.text_style.is_some() || is_control(element) {
+        if element.text_style.is_some() || self.controls[at] {
             leaves.push(element);
         }
         for &child in &self.children[at] {
@@ -211,6 +247,7 @@ fn lines(leaves: &[&ElementInfo], first: &ElementInfo) -> Option<Vec<f32>> {
 
 mod tests {
     use rune::{Cx, El, Env, TextStyle, col, el, icon, row, text};
+    use rune_kit::shell::{Sidebar, SidebarRow};
     use rune_kit::{Kit, Spinner, glyphs};
 
     use super::*;
@@ -233,6 +270,33 @@ mod tests {
 
     fn setting(k: &Kit, label: &str) -> El {
         ui::setting(k, label, "", el())
+    }
+
+    /// A list with one row like those of the commands.
+    fn listed(k: &Kit, height: f32, change: fn(El) -> El) -> El {
+        let name = text("scan").font(k.ty.mono);
+        let entry = row().w_full().h(height).px(NEAR).gap(NEAR).center_y();
+        let entry = ui::selectable(k, change(entry.child(name)), false);
+        col().w_full().role("list").child(entry.role("listitem"))
+    }
+
+    #[test]
+    fn a_low_row_of_a_list_is_looked_into() {
+        assert_eq!(found(|k| listed(k, COMPACT, |row| row)), [""; 0]);
+        let cases: [(&str, Draw); 4] = [
+            ("row height 30", |k| listed(k, 30.0, |row| row)),
+            ("gap 6", |k| listed(k, COMPACT, |row| row.gap(6.0))),
+            ("padding 10", |k| listed(k, COMPACT, |row| row.px(10.0))),
+            ("row height 30", |k| {
+                let row = SidebarRow::new("a").height(30.0);
+                Sidebar::new().child(row.build(k)).build(k)
+            }),
+        ];
+        for (offence, draw) in cases {
+            let found = found(draw);
+            let all = found.iter().all(|found| found.contains(offence));
+            assert!(all && !found.is_empty(), "{offence}: {found:?}");
+        }
     }
 
     #[test]
