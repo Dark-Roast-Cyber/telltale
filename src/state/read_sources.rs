@@ -19,6 +19,7 @@
 //! and earlier releases keep them unread.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
@@ -57,6 +58,13 @@ fn is_hash(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether the state can tell the source at `path` from every other. It keeps a readable
+/// form of the path, in which U+FFFD stands for whatever is no text.
+pub(crate) fn is_told_apart(path: &Path) -> bool {
+    let path = path.to_str();
+    path.is_some_and(|path| !path.contains(char::REPLACEMENT_CHARACTER))
 }
 
 fn sessions_prefix(source_key: &str) -> String {
@@ -103,6 +111,9 @@ impl ScanState {
     }
 
     pub(crate) fn earlier_sessions(&self, source: &Source) -> EarlierSessions {
+        if !is_told_apart(&source.path) {
+            return EarlierSessions::Unknown;
+        }
         match self.known_sessions(&source_observation_key(source)) {
             EarlierSessions::Unknown if self.has_inventory() && !self.has_observed(source) => {
                 EarlierSessions::New
@@ -122,10 +133,11 @@ impl ScanState {
             .collect()
     }
 
-    /// Too many are not kept, so that they are unknown.
+    /// Too many are not kept, so that they are unknown, and so are those of a source that
+    /// is not told apart.
     pub(crate) fn note_sessions(&mut self, source: &Source, sessions: &BTreeSet<String>) {
         self.forget_sessions(source);
-        if sessions.len() <= MOST_SESSIONS {
+        if sessions.len() <= MOST_SESSIONS && is_told_apart(&source.path) {
             let prefix = sessions_prefix(&source_observation_key(source));
             let entry = format!("{prefix}{}", written(sessions));
             self.seen_detection_fingerprints.insert(entry);

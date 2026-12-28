@@ -182,6 +182,59 @@ fn what_is_read_together_follows_from_what_is_summed_up() {
     }
 }
 
+/// The state tells sources apart by a readable form of their paths, which these names
+/// have in common. So nothing is known of their sessions, also once one is gone.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn files_whose_names_are_no_text_are_each_of_every_session() {
+    use std::os::unix::ffi::OsStrExt;
+    let of = |name: &[u8]| std::ffi::OsStr::from_bytes(name).to_owned();
+    let [one, another] = [of(b"n\xff.jsonl"), of(b"n\xfe.jsonl")];
+    for another in [another, "n\u{fffd}.jsonl".into()] {
+        let home = Home::new();
+        let write = |name: &std::ffi::OsStr, text: &str| {
+            fs::write(home.session("").join(name), text).unwrap();
+        };
+        write(&one, &command("e", 1, 0));
+        write(&another, &command("f", 2, 0));
+        home.write("e2.jsonl", &command("e", 3, 1));
+        home.write("f2.jsonl", &command("f", 4, 1));
+        compared(&home, SUMMARIES, "first");
+        home.append("e2.jsonl", &command("e", 5, 2));
+        compared(&home, SUMMARIES, "with one");
+        home.append("f2.jsonl", &command("f", 6, 2));
+        compared(&home, SUMMARIES, "with the other");
+        fs::remove_file(home.session("").join(&one)).unwrap();
+        compared(&home, SUMMARIES, "one is gone");
+        fs::remove_file(home.session("").join(&another)).unwrap();
+        compared(&home, SUMMARIES, "the other is gone");
+    }
+}
+
+/// Those files are read each time, and no other.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_file_whose_name_is_no_text_is_always_read() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = Home::new();
+    let write = |name: &[u8], session: &str| {
+        let path = home.session("").join(std::ffi::OsStr::from_bytes(name));
+        fs::write(path, command(session, 1, 0)).unwrap();
+    };
+    write(b"n\xff.jsonl", "e");
+    write(b"n\xfe.jsonl", "f");
+    assert_eq!(home.next(&[]), (5, 0));
+    assert_eq!(home.next(&[]), (2, 3));
+    write(b"n\xfe.jsonl", "g");
+    assert_eq!(home.next(&[]), (2, 3));
+    let log = fs::read_to_string(home.temp.path().join("work/events.jsonl")).unwrap();
+    assert!(
+        ["e", "f", "g"]
+            .iter()
+            .all(|id| log.contains(&format!("\"session_id\":\"{id}\"")))
+    );
+}
+
 /// What was known of the files is not kept over a scan that does not go on with it.
 #[test]
 fn a_scan_without_summaries_leaves_nothing_known_of_sessions() {

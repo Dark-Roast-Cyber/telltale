@@ -166,8 +166,14 @@ impl Sources {
             index.entry(key.clone()).or_default().push(source.clone());
         }
         let stamps = stamps(&index);
+        // A file that the state cannot tell from another is read each time.
+        let told_apart = |path: &Path| {
+            let mut found = index[path].iter().map(|source| &*source.path);
+            crate::state::is_told_apart(path) && found.all(crate::state::is_told_apart)
+        };
         let known = stamps
             .iter()
+            .filter(|(path, _)| told_apart(path))
             .filter_map(|(path, stamp)| Some((path, stamp.as_ref()?)));
         let each = known.flat_map(|(path, stamp)| NAMED.map(|named| (path, stamp, named)));
         let marks = each.filter_map(|(path, stamp, named)| {

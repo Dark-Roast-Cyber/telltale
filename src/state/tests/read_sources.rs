@@ -204,3 +204,29 @@ fn sessions_are_kept_for_the_sources_that_are_there() {
     assert!(!known(&state, "a"));
     assert!(has(&state, "a", "one"), "what was read is another matter");
 }
+
+/// Two paths that are no text have one key, and so has a text with U+FFFD in it.
+#[cfg(unix)]
+#[test]
+fn a_source_with_a_path_like_that_of_another_has_unknown_sessions() {
+    use std::os::unix::ffi::OsStrExt;
+    let of = |path: &[u8]| Source {
+        path: std::ffi::OsStr::from_bytes(path).into(),
+        ..source("a")
+    };
+    let alike = [of(b"n\xff"), of(b"n\xfe"), of("n\u{fffd}".as_bytes())];
+    let mut state = scanned(5);
+    for source in &alike {
+        assert_eq!(state.earlier_sessions(source), EarlierSessions::Unknown);
+    }
+    state.observe_sources(&alike, 5);
+    for source in &alike {
+        state.note_sessions(source, &BTreeSet::from([hash("one")]));
+    }
+    for source in &alike {
+        assert_eq!(state.earlier_sessions(source), EarlierSessions::Unknown);
+    }
+    let gone = state.sessions_of_gone(&[source("a"), source("b")]);
+    let unknown = ("claude.projects".to_owned(), EarlierSessions::Unknown);
+    assert_eq!(gone, [unknown]);
+}
