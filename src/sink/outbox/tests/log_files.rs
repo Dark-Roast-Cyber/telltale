@@ -58,6 +58,47 @@ impl Journal {
             .map_err(|error| error.to_string())
     }
 
+    /// As a later scan does with the same outbox.
+    fn reopen(&mut self) {
+        self.outbox = Outbox::open(&self.outbox_path).expect("reopen outbox");
+    }
+
+    /// An event that waits and one that is blocked, both read before.
+    fn waiting_rows(&mut self) -> [(String, DeliveryState); 2] {
+        let mut statement = self
+            .outbox
+            .connection
+            .prepare("SELECT event_id FROM events ORDER BY rowid")
+            .expect("events");
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .expect("two events");
+        drop(statement);
+        let [pending, blocked] = ids.try_into().expect("two events");
+        record_delivery_for_test(
+            &mut self.outbox,
+            &blocked,
+            SINKS[0],
+            DeliveryState::Blocked,
+            1,
+            None,
+            None,
+        )
+        .expect("blocked");
+        [
+            (pending, DeliveryState::Pending),
+            (blocked, DeliveryState::Blocked),
+        ]
+    }
+
+    fn assert_rows(&self, rows: &[(String, DeliveryState)]) {
+        for (event_id, state) in rows {
+            let row = self.outbox.get_delivery(event_id, SINKS[0]);
+            assert_eq!(row.expect("lookup").expect("row").state, *state);
+        }
+    }
+
     fn reconcile(&mut self) -> Result<usize, String> {
         let result = self.outbox.reconcile_jsonl(&self.log_path, SINKS);
         result
@@ -230,8 +271,10 @@ fn a_reused_identity_is_refused_when_the_cursor_does_not_hold() {
     journal.assert_refused("integrity check failed", "new delivery.outbox_path");
 }
 
-/// Durable delivery was off while the log was rotated `count` times. Each new file got
-/// the identity of a file that was read and deleted before. Returns the new events.
+/// Durable delivery was off while the log was rotated `count` times, and each new file
+/// got the identity of a file that was read and deleted before. File systems do that,
+/// but not each time, so the durable writer and the records stand in for it here.
+/// Returns the new events.
 fn rotations_without_the_outbox(count: usize) -> (Journal, Vec<Event>) {
     let journal = Journal::new();
     let events = (0..count).map(|_| {
@@ -334,18 +377,6 @@ fn a_reused_identity_before_the_cursor_is_refused() {
     fs::rename(&journal.log_path, &older).expect("older name");
     append_jsonl_events(&journal.log_path, &[marked_event("TT_ACTIVE")]).expect("active log");
     journal.assert_refused("reappeared as events-2020-01-01", "move the file away");
-}
-
-/// More rotations than are kept: best-effort delivery has deleted the cursor's file.
-#[test]
-fn a_missing_cursor_file_needs_a_new_outbox() {
-    let (mut journal, _) = rotations_without_the_outbox(3);
-    let files = journal.files();
-    fs::remove_file(&files[files.len() - 4].path).expect("delete");
-    journal.assert_refused(
-        "(the one last read)",
-        "not what waits only in the old outbox",
-    );
 }
 
 /// Longer ones would lose the advice at their end.
@@ -490,18 +521,21 @@ fn a_log_that_an_earlier_release_passed_over_is_told_once() {
 /// there are, so none turns up before the cursor.
 #[test]
 fn a_clock_that_went_back_hides_no_log() {
-    for always_durable in [true, false] {
+    for keep in [None, Some(4), Some(5)] {
         let mut journal = Journal::new();
         let ahead = journal._temp.path().join("events-2099-12-31.jsonl");
         fs::rename(&journal.rotated, ahead).expect("rotated by a wrong clock");
         journal.reconcile().expect("the same file");
         let mut events = Vec::new();
         for _ in 0..4 {
-            events.push(journal.write());
-            if always_durable {
+            if let Some(keep) = keep {
+                events.push(journal.write_best_effort(keep).expect("event"));
+            } else {
+                events.push(journal.write());
                 assert_eq!(journal.reconcile(), Ok(1));
             }
         }
+        journal.reopen();
         journal.reconcile().expect("durable again");
         assert!(events.iter().all(|event| journal.is_pending(event)));
         let files = journal.files();
@@ -818,4 +852,55 @@ fn a_rotation_that_was_interrupted_does_not_stop_durable_delivery() {
     let files = journal.files();
     fs::remove_file(&files[files.len() - 2].path).expect("delete");
     journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
+}
+
+/// The log that was read last is the oldest one left, so nothing is missing.
+#[test]
+fn as_many_best_effort_rotations_as_are_kept_lose_nothing() {
+    for keep in [1, 2, 3, 5] {
+        let mut journal = Journal::new();
+        let rows = journal.waiting_rows();
+        let events = (0..keep).map(|_| journal.write_best_effort(keep).expect("event"));
+        let events = events.collect::<Vec<_>>();
+        assert_eq!(journal.files().len(), keep + 1);
+        journal.reopen();
+        assert_eq!(journal.reconcile(), Ok(keep));
+        assert!(events.iter().all(|event| journal.is_pending(event)));
+        journal.assert_rows(&rows);
+        // Later logs are written, read and deleted as before.
+        for _ in 0..=keep {
+            let next = journal.write();
+            assert_eq!(journal.reconcile(), Ok(1));
+            assert!(journal.is_pending(&next));
+            journal
+                .outbox
+                .prune_eligible_rotations(&journal.log_path, keep);
+        }
+        assert_eq!(journal.files().len(), keep + 1);
+        journal.assert_rows(&rows);
+    }
+}
+
+/// The log that was read last is deleted then, so a new outbox is needed. What waits in
+/// the old one stays there.
+#[test]
+fn one_more_best_effort_rotation_needs_a_new_outbox() {
+    for keep in [1, 2, 3, 5] {
+        let mut journal = Journal::new();
+        let rows = journal.waiting_rows();
+        let mut events = Vec::new();
+        for _ in 0..=keep {
+            events.push(journal.write_best_effort(keep).expect("event"));
+        }
+        journal.reopen();
+        // Another file can have its identity by now, which is refused as well.
+        journal.assert_refused("", "Set a new delivery.outbox_path");
+        journal.assert_rows(&rows);
+        let new = named_private_outbox_path(&journal._temp, "new");
+        journal.outbox = Outbox::open(new).expect("new outbox");
+        assert_eq!(journal.reconcile(), Ok(keep + 1));
+        assert!(events.iter().all(|event| journal.is_pending(event)));
+        journal.reopen();
+        journal.assert_rows(&rows);
+    }
 }
