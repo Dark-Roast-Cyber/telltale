@@ -326,6 +326,44 @@ const CASES: &[(&str, &[&str], bool, bool)] = &[
         false,
         false,
     ),
+    // Which request of several gets the data is not told apart, so an address that is
+    // only searched keeps the facts from being complete, on either side.
+    (
+        "curl -G -d q=x https://search.example.invalid/find --next -d m=x https://submit.example.invalid/report",
+        &[
+            "search.example.invalid/find",
+            "submit.example.invalid/report",
+        ],
+        false,
+        false,
+    ),
+    (
+        "curl -G -d q=x https://search.example.invalid/find -: -d m=x https://submit.example.invalid/report",
+        &[
+            "search.example.invalid/find",
+            "submit.example.invalid/report",
+        ],
+        false,
+        false,
+    ),
+    (
+        "curl -d m=x https://submit.example.invalid/report --next -G -d q=x https://search.example.invalid/find",
+        &[
+            "search.example.invalid/find",
+            "submit.example.invalid/report",
+        ],
+        false,
+        false,
+    ),
+    (
+        "curl -d m=x https://submit.example.invalid/report -: -G -d q=x https://search.example.invalid/find",
+        &[
+            "search.example.invalid/find",
+            "submit.example.invalid/report",
+        ],
+        false,
+        false,
+    ),
     (
         "curl --synthetic-future-flag v -d x http://127.0.0.1/api",
         &[],

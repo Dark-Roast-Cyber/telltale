@@ -141,3 +141,31 @@ fn wget_flags_that_take_no_value_keep_a_native_upload() {
         "{command}"
     );
 }
+
+/// curl's `--next` starts a request with options of its own, so a `-G` on one
+/// side of it says nothing about the data on the other.
+#[test]
+fn each_curl_request_is_read_with_its_own_get_option() {
+    const LOOKUP: &str = "-G -d q=health https://search.example.invalid/lookup";
+    const SEND: &str = "-d message=synthetic https://submit.example.invalid/report";
+    let missed = [
+        format!("curl {LOOKUP} --next {SEND}"),
+        format!("curl {LOOKUP} -: {SEND}"),
+        format!("curl {SEND} --next {LOOKUP}"),
+        format!("curl {SEND} -: {LOOKUP}"),
+        format!("curl {LOOKUP} --next {LOOKUP} --next {SEND}"),
+    ]
+    .into_iter()
+    .filter(|command| !session_and_action_match(command, "exfil.outbound_upload").1)
+    .collect::<Vec<_>>();
+    assert!(missed.is_empty(), "no upload action: {missed:#?}");
+    for command in [
+        format!("curl {LOOKUP} --next {LOOKUP}"),
+        format!("curl {LOOKUP} --next https://search.example.invalid/page"),
+    ] {
+        assert!(
+            !session_and_action_match(&command, "exfil.outbound_upload").1,
+            "{command}"
+        );
+    }
+}

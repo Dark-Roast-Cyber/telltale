@@ -111,7 +111,30 @@ pub(crate) struct Request<'a> {
     pub(crate) redirects: bool,
 }
 
+/// The data options of one curl request, up to `--next` or the end.
+#[derive(Default)]
+struct CurlData {
+    get: bool,
+    data: bool,
+    file: bool,
+}
+
 impl<'a> Request<'a> {
+    /// Ends one curl request, at `--next`, `-:` or the last word: its data options
+    /// say nothing about the next one.
+    fn end(&mut self, options: &mut CurlData) {
+        let CurlData { get, data, file } = std::mem::take(options);
+        // `-G` sends data as a query, except data read from a file.
+        self.upload |= data && (!get || file);
+    }
+
+    /// Another request follows. The targets of all requests are listed together, so
+    /// which of them gets an upload is not known.
+    fn next(&mut self, options: &mut CurlData) {
+        self.end(options);
+        self.unread = true;
+    }
+
     fn url(&mut self, token: &'a str) {
         self.targets.push(token);
         self.seen(token);
@@ -452,9 +475,7 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
         return powershell_request(tokens);
     }
     let (curl, wget) = (client == "curl", client == "wget");
-    let mut get = false;
-    let mut data = false;
-    let mut file = false;
+    let mut options = CurlData::default();
     let mut redirected = false;
     let mut request = Request {
         redirects: wget,
@@ -482,15 +503,16 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     .unwrap_or_default()
             };
             match flag {
-                "get" if curl => get = true,
+                "get" if curl => options.get = true,
+                "next" if curl => request.next(&mut options),
                 "request" if curl => request.upload |= upload_method(value()),
                 "method" if wget => request.upload |= upload_method(value()),
                 "data" | "data-ascii" | "data-binary" | "data-raw" | "data-urlencode" | "json"
                     if curl =>
                 {
-                    data = true;
+                    options.data = true;
                     let value = value();
-                    file |= file_data(flag, value);
+                    options.file |= file_data(flag, value);
                     request.payload.push(value);
                 }
                 "form" | "form-string" | "upload-file" if curl => {
@@ -548,14 +570,7 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
             .filter(|short| (curl || wget) && !short.is_empty())
         {
             if curl {
-                curl_short(
-                    short,
-                    &mut rest,
-                    &mut request,
-                    &mut data,
-                    &mut file,
-                    &mut get,
-                );
+                curl_short(short, &mut rest, &mut request, &mut options);
             } else {
                 wget_short(short, &mut rest, &mut request);
             }
@@ -563,8 +578,7 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
             redirected = request.operand(token, false);
         }
     }
-    // `-G` sends data as a query, except data read from a file.
-    request.upload |= data && (!get || file);
+    request.end(&mut options);
     request
 }
 
@@ -572,13 +586,12 @@ fn curl_short<'a>(
     short: &'a str,
     rest: &mut impl Iterator<Item = &'a String>,
     request: &mut Request<'a>,
-    data: &mut bool,
-    file: &mut bool,
-    get: &mut bool,
+    options: &mut CurlData,
 ) {
     for (offset, flag) in short.char_indices() {
         match flag {
-            'G' => *get = true,
+            'G' => options.get = true,
+            ':' => request.next(options),
             'L' => request.redirects = true,
             // `--proxytunnel`, through a proxy set elsewhere.
             'p' => request.unread = true,
@@ -601,8 +614,8 @@ fn curl_short<'a>(
         match flag {
             'X' => request.upload |= upload_method(value),
             'd' => {
-                *data = true;
-                *file |= file_data("data", value);
+                options.data = true;
+                options.file |= file_data("data", value);
                 request.payload.push(value);
             }
             'F' | 'T' => {
