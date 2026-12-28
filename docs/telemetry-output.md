@@ -532,8 +532,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   [`scan --once`](install.md#what-a-repeated-scan-reads);
   `source_processing.unchanged_source_count` counts them. They are not in
   `selected_source_count`, nor in the record and detection counts, and coverage
-  describes the selected ones. It is `complete` when every source was left out. The
-  key is absent when no source was left out. `returned_source_count` counts sources found for the
+  describes the selected ones. It is `no_sources` when every source was left out. The
+  key is absent when no source was left out. `source_counts`, here and in `health`
+  events, counts every source, also those left out. `returned_source_count` counts sources found for the
   requested clients before `max_sources`. `operational_source_count` is the capped
   count for a full scan or the number of sources in the watch index.
 - Checked discovery reports only the first error category (`invalid_root`,
@@ -585,8 +586,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   `selected_sources_produced_no_records`,
   `all_selected_sources_parse_failed_or_empty`, `no_tool_records_observed`,
   and `no_effective_detection_candidates`; the record and parse-failure
-  zeros consider only sources that were not deferred. `scan` gives none of these
-  codes when it left out unchanged sources. `Ok([])` is a parse success;
+  zeros consider only sources that were not deferred. `scan` does not
+  give `no_sources_selected` when it left out unchanged sources; the others then
+  describe the sources that were read. `Ok([])` is a parse success;
   empty sources do not imply parse failure when another source is productive,
   and repeated state-deduplicated positives do not imply zero candidates.
   These are observations only: they are not health verdicts, security alerts,

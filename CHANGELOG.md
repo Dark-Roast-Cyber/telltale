@@ -6,12 +6,12 @@
 
 ## Unreleased
 
-- Changed, scan: `telltale scan --once` no longer reads sessions that are as they were
+- Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and
   detection counts of the summary hold only what was read. After another version,
-  rules, settings or outputs, everything is read again. `--rebuild-baselines` reads
-  everything at any time. See [what a repeated scan
+  rules, settings or outputs, everything is read again. `--rebuild-baselines` and
+  `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
 
 ## 0.9.0-rc.1 — prepared source (not tagged or published)
