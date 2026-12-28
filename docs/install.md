@@ -565,9 +565,10 @@ cargo run --bin telltale -- scan --once --dry-run --root "$HOME" --client codex 
 ### What a repeated scan reads
 
 `scan --once`, and each scan of `scan --interval-seconds`, leaves out a session file
-or store that is as it was when an earlier scan with the same state file read it whole. The findings are the same as if it had
-been read: they are in the state already, so they would not be reported again. The
-summary counts these sources in `source_processing.unchanged_source_count`.
+or store that is as it was when an earlier scan with the same state file read it whole.
+The findings are the same as if it had been read: they are in the state already, so
+they would not be reported again. The summary counts these sources in
+`source_processing.unchanged_source_count`.
 
 A source is read again when any of these holds:
 
@@ -578,11 +579,14 @@ A source is read again when any of these holds:
   system that only keeps seconds, because a later write could leave the same time;
 - the last scan could not read it, read it only in part, or replaced or left out some
   of it;
-- the file that the last scan opened was not the one it had found there, because it was
-  replaced at that moment. On Windows this cannot be told of a SQLite store, so a
-  store is always read there;
+- the files that the last scan opened were not just the ones it had found there, because
+  one was replaced or came at that moment, or this cannot be told. So a SQLite store in
+  WAL mode is read once more after a scan that created its `-wal` and `-shm`. On
+  Windows a store is always read, which does not have the other sources read again;
 - it is a Claude Code session that names a stored tool result which was not read whole:
   one that is missing, too long, no text or behind a link;
+- it is a Claude Code session of a project in which a stored tool result is behind a
+  link now;
 - the last read of an OpenCode store reached newer messages. The next scan starts
   there and reads once more;
 - a sink did not get its events, or durable delivery gave an event up.
@@ -595,9 +599,10 @@ when one of them changed or came or went; with `--baseline-deviation-scoring`, a
 read when the baselines changed.
 
 `--dry-run`, `--history` and `--backfill` always read everything. So does
-`--fail-on-source-errors`, because it asks whether each source can be read now. To have an ordinary
-scan do so, use `--rebuild-baselines`: findings that were reported stay reported. A
-change that leaves size, times and identity as they were is only found this way. On
+`--fail-on-source-errors`, because it asks whether each source can be read now. To
+have an ordinary scan do so, use `--rebuild-baselines`: findings that were reported
+stay reported. A change that leaves size, times and identity as they were is only
+found this way. On
 Windows that includes a file rewritten in place with its old size and its modification
 time set back.
 
