@@ -246,22 +246,60 @@ fn written_after(last: &[u8]) -> (Result<(), String>, Vec<u8>, [Vec<u8>; 2]) {
     (result.map_err(|error| error.to_string()), log, lines)
 }
 
-/// A process that ended while it wrote leaves part of a record.
+/// The start of a record with every member that a release can put there.
+const START: &str = r#"{"timestamp":"2026-04-30T23:59:59.000Z","event_time":"at \"nöon\"","observed_at":"2026-04-30T23:59:59.000Z","ingested_at":"2026-04-30T23:59:59.000Z","time_source":"override","time_confidence":"low","time_override_reason":"unparseable_source_timestamp","schema_version":"3.0","event_id":"tellt"#;
+
+/// A process that ended while it wrote leaves part of a record, of any length.
 #[test]
 fn an_unfinished_last_record_is_removed() {
     let line = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
-    let line = String::from_utf8(line)
-        .expect("text")
-        .replacen("\"health\"", "\"héalth\"", 1)
-        .into_bytes();
-    let character = line.iter().position(|byte| *byte > 127);
-    for length in [1, 5, 20, line.len() / 2, line.len() - 2]
-        .into_iter()
-        .chain([character.expect("character of two bytes") + 1])
-    {
-        let (result, log, [first, next]) = written_after(&line[..length]);
-        result.expect("a later event is written");
-        assert!(log == [first, next].concat(), "{length} bytes");
+    let written = &line[..line.len() - 2];
+    // The rest of a record is not looked at, so a few places there are enough.
+    let early = (1..=400).step_by(3).map(|length| &written[..length]);
+    let late = [written.len() / 2, written.len()].map(|length| &written[..length]);
+    let start = START.as_bytes();
+    let every = (1..=start.len()).map(|length| &start[..length]);
+    for last in early.chain(late).chain(every) {
+        let (result, log, [first, next]) = written_after(last);
+        let shown = String::from_utf8_lossy(last);
+        result.unwrap_or_else(|error| panic!("{shown}: {error}"));
+        assert!(log == [first, next].concat(), "{shown}");
+    }
+}
+
+/// It starts like a record, but no release wrote it.
+#[test]
+fn a_last_line_that_contradicts_a_record_is_kept() {
+    for (right, wrong) in [
+        (
+            "2026-04-30T23:59:59.000Z\",\"event_time",
+            "not-a-date\",\"foreign",
+        ),
+        ("2026-04-30", "2026-04-31"),
+        ("2026-04-30T", "2026-04-30 "),
+        ("2026-04-30T23:59:59.000Z", "2026-04-30T23:59:59Z"),
+        ("event_time", "level"),
+        ("observed_at", "foreign"),
+        ("observed_at\":\"2026", "observed_at\":\"x"),
+        ("\"observed_at", " \"observed_at"),
+        ("override\"", "elsewhere\""),
+        ("low", "0.5"),
+        ("unparseable", "other"),
+        ("3.0", "2.0"),
+        (":\"3.0", ":3"),
+    ] {
+        let last = START.replacen(right, wrong, 1);
+        assert_ne!(last, START);
+        let end = last.find(wrong).expect("wrong") + wrong.len();
+        for last in [&last, &last[..end]] {
+            let (result, log, [first, _]) = written_after(last.as_bytes());
+            let error = result.expect_err(last);
+            assert!(
+                error.contains("bytes that are no Telltale record"),
+                "{error}"
+            );
+            assert!(log == [&first, last.as_bytes()].concat(), "{last}");
+        }
     }
 }
 

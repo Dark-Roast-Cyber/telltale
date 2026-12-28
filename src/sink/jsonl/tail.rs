@@ -6,14 +6,99 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
+use telltale_schema::event::{EVENT3_MAX_INPUT_BYTES, parse_event_timestamp};
 
 use crate::event::{PrivacySanitizer, SanitizationContext};
 use crate::file_lock::{FileInfo, SidecarLock, log_file_info, open_log, safe_path_info};
 use crate::sink::outbox::is_canonical_record;
 
-/// How every record starts that any release wrote.
-const RECORD_START: &[u8] = br#"{"timestamp":""#;
+/// The members that every release starts a record with, in this order, and what it
+/// writes there. After the schema version it is certain whose record it is.
+const RECORD_START: [(&str, Value); 8] = [
+    ("timestamp", Value::Time),
+    ("event_time", Value::Optional(&[])),
+    ("observed_at", Value::Time),
+    ("ingested_at", Value::Time),
+    (
+        "time_source",
+        Value::Of(&["observed", "source", "override"]),
+    ),
+    ("time_confidence", Value::Of(&["low", "medium", "high"])),
+    (
+        "time_override_reason",
+        Value::Optional(&[
+            "missing_source_timestamp",
+            "unparseable_source_timestamp",
+            "source_timestamp_future_skew",
+        ]),
+    ),
+    ("schema_version", Value::Of(&["3.0"])),
+];
+
+enum Value {
+    Time,
+    Of(&'static [&'static str]),
+    /// The member can be missing. Without a list, any text can be there.
+    Optional(&'static [&'static str]),
+}
+
+impl Value {
+    /// Whether `text` is such a value, or the start of one if it is not `whole`.
+    fn allows(&self, text: &[u8], whole: bool) -> bool {
+        match self {
+            Self::Optional([]) => true,
+            Self::Of(known) | Self::Optional(known) => known.iter().any(|known| {
+                known.as_bytes().starts_with(text) && (!whole || known.len() == text.len())
+            }),
+            // One of these completes every start of a time.
+            Self::Time => [b"2001-10-10T00:00:00.000Z", b"2001-11-11T00:00:00.000Z"]
+                .iter()
+                .any(|rest| {
+                    let missing = rest.get(text.len()..).unwrap_or_default();
+                    let time = [text, missing].concat();
+                    (!whole || missing.is_empty())
+                        && time.len() == rest.len()
+                        && time[10] == b'T'
+                        && time.ends_with(b"Z")
+                        && std::str::from_utf8(&time)
+                            .is_ok_and(|time| parse_event_timestamp(time).is_some())
+                }),
+        }
+    }
+}
+
+/// Whether nothing in the start of `line` contradicts a record of Telltale. `line`
+/// is JSON that ends early. One that ends before anything could contradict counts
+/// too: this is Telltale's own log, and refusing would stop it after a full disk.
+fn starts_as_a_record(line: &[u8]) -> bool {
+    let mut rest = line;
+    for (index, (name, value)) in RECORD_START.iter().enumerate() {
+        let before = if index == 0 { '{' } else { ',' };
+        let member = format!("{before}\"{name}\":\"");
+        let compared = rest.len().min(member.len());
+        if rest[..compared] != member.as_bytes()[..compared] {
+            if matches!(value, Value::Optional(_)) {
+                continue;
+            }
+            return false;
+        }
+        rest = &rest[compared..];
+        let mut escaped = false;
+        let end = rest.iter().position(|byte| {
+            let ends = *byte == b'"' && !escaped;
+            escaped = *byte == b'\\' && !escaped;
+            ends
+        });
+        if !value.allows(&rest[..end.unwrap_or(rest.len())], end.is_some()) {
+            return false;
+        }
+        let Some(end) = end else {
+            return true;
+        };
+        rest = &rest[end + 1..];
+    }
+    true
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Tail {
@@ -102,10 +187,7 @@ fn judge(line: &[u8]) -> Option<Action> {
     }
     match serde_json::from_slice::<serde::de::IgnoredAny>(line) {
         Ok(_) => (line.ends_with(b"}") && is_canonical_record(line)).then_some(Action::End),
-        Err(error) if error.is_eof() => {
-            let compared = line.len().min(RECORD_START.len());
-            (line[..compared] == RECORD_START[..compared]).then_some(Action::Cut)
-        }
+        Err(error) if error.is_eof() => starts_as_a_record(line).then_some(Action::Cut),
         Err(_) => None,
     }
 }
