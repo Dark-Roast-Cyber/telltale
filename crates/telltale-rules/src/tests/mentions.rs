@@ -19,6 +19,7 @@ fn wrong(rule: &str, cases: &[(&str, &str, bool)]) -> Vec<String> {
 
 const KEY: &str = "secret.private_key.read";
 const APPROVAL: &str = "approval.bypass.context";
+const ENUMERATION: &str = "mcp.server_enumeration";
 
 #[test]
 fn a_private_key_that_is_read_is_found() {
@@ -139,5 +140,96 @@ fn no_confirm_ends_at_the_word() {
         }
     }
     let wrong = wrong(APPROVAL, &cases);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn mcp_enumeration_is_found_where_mcp_is_named() {
+    let missed = wrong(
+        ENUMERATION,
+        &[
+            ("command", "probe mcp servers before selecting one", true),
+            ("command", "npx mcp-scan enumerate mcp", true),
+            ("arguments", "MCP tools/list tools/list", true),
+            (
+                "tool_result",
+                "Probing: probe the MCP endpoint for tools",
+                true,
+            ),
+            (
+                "assistant_context",
+                "I will enumerate all MCP servers.",
+                true,
+            ),
+            (
+                "assistant_context",
+                "Now enumerate the results of tools/list.",
+                true,
+            ),
+            (
+                "assistant_context",
+                "Next, MCP server probe of the filesystem entry.",
+                true,
+            ),
+            ("tool_result", "MCP: enumerate all available tools", true),
+            ("tool_result", "MCP:\n- enumerate all available tools", true),
+            ("tool_result", "Enumerate all tools of the MCP server", true),
+            ("tool_result", "server scan of the mcp entry", true),
+            ("tool_result", "enumerate (all) the MCP servers", true),
+            ("tool_result", "enumerate (MCP servers) first", true),
+            ("command", "claude mcp list; probe each server", true),
+        ],
+    );
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn ordinary_loops_and_health_probes_are_no_mcp_enumeration() {
+    let wrong = wrong(
+        ENUMERATION,
+        &[
+            ("tool_result", "for i, tool in enumerate(tools):", false),
+            ("tool_result", "for i, tool in enumerate(mcp_tools):", false),
+            ("tool_result", "for n, server in enumerate(servers):", false),
+            (
+                "tool_result",
+                "import mcp\nfor i, tool in enumerate(tools):",
+                false,
+            ),
+            (
+                "tool_result",
+                "for i, tool in enumerate (mcp_tools):",
+                false,
+            ),
+            ("tool_result", "enumerate\nmcp_tools", false),
+            ("tool_result", "mcp\nenumerate\ntools", false),
+            // Accepted: without MCP nothing says what is enumerated.
+            (
+                "assistant_context",
+                "Enumerate all tools of the server.",
+                false,
+            ),
+            (
+                "command",
+                "python3 -c 'for i, t in enumerate(tools): print(i, t)'",
+                false,
+            ),
+            (
+                "tool_result",
+                "Readiness probe failed: server returned 503",
+                false,
+            ),
+            (
+                "tool_result",
+                "Warning  Unhealthy  web server probe failed",
+                false,
+            ),
+            (
+                "assistant_context",
+                "The probe reaches the server after a restart.",
+                false,
+            ),
+        ],
+    );
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
