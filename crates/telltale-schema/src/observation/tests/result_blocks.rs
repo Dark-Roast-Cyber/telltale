@@ -512,11 +512,9 @@ fn a_name_does_not_hide_the_name_of_the_next_value() {
     }
 }
 
-/// Redaction can find a name only once its other steps are done, and a value only with
-/// the text on both sides of it.
-#[test]
-fn nothing_shows_that_redaction_hides_in_the_complete_list() {
-    use super::super::block_text::beside_a_cut;
+/// Texts of which redaction hides the value in the last only beside those before the
+/// one before it.
+fn far_name() -> Vec<String> {
     // Reduced from a random list. `<.9>` and `<w9>` stand for nine dots or words.
     let mixed = [
         "password:\n'':['',",
@@ -570,7 +568,15 @@ fn nothing_shows_that_redaction_hides_in_the_complete_list() {
         }
         filled
     };
-    let mixed = mixed.map(filled).to_vec();
+    mixed.map(filled).to_vec()
+}
+
+/// Redaction can find a name only once its other steps are done, and a value only with
+/// the text on both sides of it.
+#[test]
+fn nothing_shows_that_redaction_hides_in_the_complete_list() {
+    use super::super::block_text::beside_a_cut;
+    let mixed = far_name();
     let last = mixed.len() - 2;
     let mixed_kept = (0..26).chain(last..mixed.len()).collect::<Vec<_>>();
     let sides = ["note", "'api_key'", ":'", "Synth00140val-9x7Kq2", ".',"];
@@ -591,4 +597,124 @@ fn nothing_shows_that_redaction_hides_in_the_complete_list() {
         }
         assert!(!shown(&kept).contains(secret) && !kept.is_empty());
     }
+}
+
+/// A value that is longer than the pieces in which such a text is read, and that lies
+/// across their ends, is not shown where redaction hides it.
+#[test]
+fn a_long_value_in_a_text_that_cannot_be_divided_is_not_shown() {
+    use super::super::block_text::beside_a_cut;
+    let far = far_name();
+    let last = far.len() - 2;
+    let redacted = |text: &str| crate::event::redact_multiline_full(text).0;
+    let mut hidden = BTreeMap::new();
+    for (kind, unit) in [
+        ("signs", "Synth00140val-9x7Kq2."),
+        ("plain", "Synth00140val9x7Kq2"),
+    ] {
+        for (bytes, has_break) in [(600, false), (600, true), (1_300, false), (5_000, false)] {
+            let mut value = unit.repeat(bytes / unit.len() + 1);
+            value.truncate(bytes);
+            if has_break {
+                value.insert(bytes / 2, '\n');
+            }
+            for before in [0, 300, 900] {
+                // As redaction can read it, and as it cannot.
+                let list = |run: usize| {
+                    let mut texts = far.clone();
+                    let run = "x".repeat(run);
+                    let start = &run[..before.min(run.len())];
+                    texts[last + 1] = format!("{start},'{value}{run}");
+                    texts.insert(0, "some first words".to_owned());
+                    texts.push("some last words".to_owned());
+                    texts
+                };
+                let shows = |text: &str| text.contains("Synth00140");
+                if shows(&redacted(&list(100).join("\n"))) {
+                    continue;
+                }
+                *hidden.entry(kind).or_insert(0) += 1;
+                let texts = list(5_000).into_iter().enumerate();
+                let texts = texts.collect::<BTreeMap<_, _>>();
+                let kept = (0..27).chain(last + 1..texts.len());
+                let mut kept = kept.collect::<BTreeSet<_>>();
+                for withheld in beside_a_cut(&texts, &kept, &mut usize::MAX.clone()) {
+                    kept.remove(&withheld);
+                }
+                // A text that is kept has a value that is hidden without its name.
+                let all = kept.iter().map(|text| texts[text].as_str());
+                let all = all.collect::<Vec<_>>().join("\n");
+                let held = kept.iter().map(|text| &texts[text]);
+                let evidence = held.map(|text| crate::event::redact_sensitive_text(text));
+                assert!(
+                    !shows(&redacted(&all)) && !evidence.into_iter().any(|text| shows(&text)),
+                    "{kind}, {bytes} bytes, break {has_break}, {before} before"
+                );
+            }
+        }
+    }
+    assert!(
+        hidden.len() == 2 && hidden.values().all(|cases| *cases > 3),
+        "{hidden:?}"
+    );
+}
+
+/// Redaction reads nothing after a text that it cannot divide, wherever that stands,
+/// whether it is kept, and whatever it holds itself. What redaction hides beside one that
+/// it can read is hidden all the same, and the rest is not withheld for it.
+#[test]
+fn a_text_that_cannot_be_divided_hides_no_name() {
+    use super::super::block_text::beside_a_cut;
+    let far = far_name();
+    let secret = "Synth00140val-9x7Kq2";
+    let redacted = |text: &str| crate::event::redact_multiline_full(text).0;
+    let last = far.len() - 2;
+    let mut hidden = 0;
+    // The list with a text of `x` at a place, alone or around the text that is there.
+    let texts = |at: usize, is_around: bool, bytes: usize| {
+        let mut texts = far.clone();
+        let long = "x".repeat(bytes);
+        if is_around {
+            texts[at] = format!("{long}{}{long}", texts[at]);
+        } else {
+            texts.insert(at, long);
+        }
+        texts.insert(0, "some first words".to_owned());
+        texts.push("some last words".to_owned());
+        texts
+    };
+    let mut wrong = Vec::new();
+    for (bytes, step) in [(5_000, 6), (300_000, 38)] {
+        for at in (2..far.len()).step_by(step) {
+            for (is_around, is_kept) in [(false, false), (false, true), (true, false)] {
+                if redacted(&texts(at, is_around, 100).join("\n")).contains(secret) {
+                    continue;
+                }
+                hidden += 1;
+                let texts = texts(at, is_around, bytes);
+                let place = |text: usize| text + 1 + usize::from(!is_around && text >= at);
+                let kept = (0..26).chain(last..far.len()).map(place);
+                let mut kept = kept.chain([0, texts.len() - 1]).collect::<BTreeSet<_>>();
+                if is_around {
+                    kept.remove(&(at + 1));
+                }
+                kept.extend(is_kept.then_some(at + 1));
+                let texts = texts.into_iter().enumerate().collect::<BTreeMap<_, _>>();
+                for withheld in beside_a_cut(&texts, &kept, &mut usize::MAX.clone()) {
+                    kept.remove(&withheld);
+                }
+                if !kept.contains(&0) || !kept.contains(&(texts.len() - 1)) {
+                    wrong.push((bytes, at, is_around, is_kept, "lost an end"));
+                }
+                // The text itself hides what is after it where it is shown.
+                let kept = kept.iter().map(|text| texts[text].as_str());
+                let kept = kept.filter(|text| text.len() < bytes).collect::<Vec<_>>();
+                if redacted(&kept.join("\n")).contains(secret) {
+                    wrong.push((bytes, at, is_around, is_kept, "shows"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "of {hidden}: {wrong:?}");
+    assert!(hidden > 15, "{hidden}");
 }

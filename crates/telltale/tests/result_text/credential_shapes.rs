@@ -458,3 +458,87 @@ fn no_value_is_shown_whose_neighbours_name_was_left_out() {
     assert!(!cases.is_empty());
     check(&cases);
 }
+
+/// Texts of which the last holds the value. Redaction hides it beside all of them, but
+/// not beside the first 26 and the one before it alone.
+fn far_name() -> Vec<String> {
+    // Reduced from a random list. `<.9>` and `<w9>` stand for nine dots or words.
+    let mixed = [
+        "password:\n'':['',",
+        "'",
+        "',{''",
+        "''},''",
+        ",l,'',",
+        "'',[],'",
+        "',.,'',",
+        "'',{'''",
+        "'['']''[''[{''",
+        "'",
+        "'[",
+        "'",
+        "']''}'",
+        "'",
+        "'']''{'",
+        "'}'",
+        "'",
+        "'",
+        "'",
+        "'",
+        "'[''",
+        "'']''[''][[",
+        "'",
+        "']]''{'''",
+        "'}''",
+        "'",
+        "'[''['']",
+        ".],'Synth00099val-9x7Kq2<.213>', {'name': 'region', 'value",
+        "',\n'name': 'password'}, 'Synth00104val-9x7Kq2', 'Synth00105val-9x7Kq2<.294>', 'Synth00106val-9x7Kq2<.188> more words', null,",
+        " Synth00107val-9x7Kq2<.22>, Synth00108val-9x7Kq2<.80>, 'Synth00109val-9x7Kq2 more words', 'two Synth00110val-9x7Kq2', '<w195>', Synth00111val-9x7Kq2<.157>, '<w171>', null, 'Synth00112val-9x7Kq2<.153>', 'Synth00113val-9x7Kq2",
+        "..', Synth00114val-9x7Kq2<.83>, 'Synth00115val-9x7Kq2<.215>', 'Synth00116val-9x7Kq2', null,{'note': 'Synth00117val-9x7Kq2',",
+        " 'secrets':Synth00118val-9x7Kq2<.33>}, 'Synth00119val-9x7Kq2<.138>', 'two Synth00120val-9x7Kq2<.223>', 'Synth00121val-9x7Kq2<.53>', [\n'<w5>'], 'Synth00122val-9x7Kq2', 'two Synth00123val-9x7Kq2<.295>', Synth00124val-9x7Kq2<.10>,",
+        " {'api_key': {'api_key'=[\n]}}, 'two Synth00125val-9x7Kq2', 'Synth00126val-9x7Kq2', 'Synth00127val-9x7Kq2<.250> more words",
+        "', 'Synth00128val-9x7Kq2<.201> more words', Synth00129val-9x7Kq2<.123>,",
+        "'two Synth00130val-9x7Kq2<.263>', 'Synth00131val-9x7Kq2'",
+        ", 'Synth00132val-9x7Kq2<.40>', null, 'Synth00133val-9x7Kq2<.214>', {'name': 'api_token',\n    '",
+        "'}",
+        ",'Synth00140val-9x7Kq2",
+    ];
+    let filled = |text: &str| {
+        let mut parts = text.split('<');
+        let mut filled = parts.next().unwrap().to_owned();
+        for part in parts {
+            let (count, rest) = part.split_once('>').unwrap();
+            let (sign, count) = count.split_at(1);
+            let sign = if sign == "w" { "w " } else { sign };
+            filled += &sign.repeat(count.parse().unwrap());
+            filled += rest;
+        }
+        filled
+    };
+    mixed.map(filled).to_vec()
+}
+
+/// Redaction reads nothing after a text that it cannot divide. Of a result that is cut
+/// there, no value is given out that it hides beside a text that it can read.
+#[test]
+fn no_value_is_shown_past_a_text_that_cannot_be_divided() {
+    // The value, and one many times as long at the start of such a text.
+    let mut long = far_name();
+    let value = "Synth00140val-9x7Kq2.".repeat(239);
+    *long.last_mut().unwrap() = format!(",'{value}{}", "x".repeat(5_000));
+    for (far, tail) in [(far_name(), 16_343), (long, 9_000)] {
+        let mut blocks = vec!["w ".repeat(16_061), "x".repeat(5_000)];
+        blocks.extend(far);
+        blocks.push(format!("result-needle {}", "w ".repeat(tail)));
+        let blocks = blocks.iter().map(|text| text_block(text));
+        let blocks = json!(blocks.collect::<Vec<_>>());
+        let directory = tempfile::tempdir().unwrap();
+        let mut read = 0;
+        for (case, source) in sources(directory.path(), &blocks) {
+            let (output, _) = outputs(&source, &[synthetic()]);
+            read += usize::from(output.contains("synthetic.result"));
+            assert!(!output.contains("Synth00140val"), "{case}, {tail}");
+        }
+        assert!(read > 3, "the end is read of most: {read}");
+    }
+}
