@@ -1,6 +1,7 @@
 //! A last line without a line end, in the active log and in a rotated one, and what
 //! an older release noted of it.
 
+use super::super::GENERATIONS_READ;
 use super::*;
 use crate::sink::jsonl::faults::{self, Fault};
 
@@ -117,4 +118,28 @@ fn an_unfinished_line_in_a_rotated_log_does_not_hide_the_next_file() {
             }
         }
     }
+}
+
+/// Each repair starts again at the file it was in, and does not read later ones early.
+#[test]
+fn many_unfinished_logs_are_read_twice_at_most() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("events.jsonl");
+    let mut outbox = Outbox::open(private_outbox_path(&temp)).expect("open outbox");
+    let events = [(); 12].map(|()| marked_event("TT_MANY"));
+    for (index, event) in events.iter().enumerate() {
+        let name = format!("events-2020-01-01.{}.jsonl", index + 1);
+        let log = [line(event), line(event)[..50].to_vec()].concat();
+        fs::write(temp.path().join(name), log).expect("rotated log");
+    }
+    fs::write(&log_path, line(&marked_event("TT_ACTIVE"))).expect("active log");
+    let before = GENERATIONS_READ.get();
+    let result = outbox.reconcile_jsonl(&log_path, &["sink-a"]);
+    assert_eq!(result.expect("ingest").ingested_events, events.len() + 1);
+    assert_eq!(GENERATIONS_READ.get() - before, 2 * events.len() + 1);
+    // What was read before is not read again.
+    outbox
+        .reconcile_jsonl(&log_path, &["sink-a"])
+        .expect("nothing new");
+    assert_eq!(GENERATIONS_READ.get() - before, 2 * events.len() + 2);
 }

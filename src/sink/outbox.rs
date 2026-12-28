@@ -646,21 +646,35 @@ impl Outbox {
             return Ok((nothing, None));
         }
 
-        let snapshots = generations
-            .iter()
-            .map(|generation| {
-                let mut file = open_pinned_read(&generation.path)
-                    .map_err(|error| storage_error("open JSONL generation", error))?;
-                let bytes = file
-                    .snapshot()
-                    .map_err(|error| storage_error("read JSONL generation", error))?;
-                Ok(JournalSnapshot {
-                    identity: stable_file_identity(&generation.path)
-                        .map_err(|error| storage_error("identify JSONL generation", error))?,
-                    bytes,
-                })
+        // Nothing before the cursor is read again, and nothing after an unfinished line
+        // yet: that is put right first, and then this starts there.
+        let first = current_cursor
+            .as_ref()
+            .and_then(|cursor| {
+                generations
+                    .iter()
+                    .position(|file| file.identity == cursor.generation_id)
             })
-            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+            .unwrap_or(0);
+        let mut snapshots = Vec::new();
+        for generation in &generations[first..] {
+            #[cfg(test)]
+            GENERATIONS_READ.set(GENERATIONS_READ.get() + 1);
+            let mut file = open_pinned_read(&generation.path)
+                .map_err(|error| storage_error("open JSONL generation", error))?;
+            let bytes = file
+                .snapshot()
+                .map_err(|error| storage_error("read JSONL generation", error))?;
+            let is_unfinished = bytes.last().is_some_and(|byte| *byte != b'\n');
+            snapshots.push(JournalSnapshot {
+                identity: stable_file_identity(&generation.path)
+                    .map_err(|error| storage_error("identify JSONL generation", error))?,
+                bytes,
+            });
+            if is_unfinished {
+                break;
+            }
+        }
 
         let plan =
             build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, path_hash)?;
@@ -700,7 +714,7 @@ impl Outbox {
         };
         let unfinished = plan
             .unfinished
-            .map(|(index, start)| (generations[index].path.clone(), start));
+            .map(|(index, start)| (generations[first + index].path.clone(), start));
         Ok((ingested, unfinished))
     }
 
@@ -2053,6 +2067,9 @@ fn has_origins(
         )
         .map_err(|error| storage_error("read the origins of a log", error))
 }
+
+#[cfg(test)]
+thread_local!(static GENERATIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 /// Ingest form: validate, then record every unrecorded generation as present
 /// in the caller's transaction.
