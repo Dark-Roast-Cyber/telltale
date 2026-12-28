@@ -685,8 +685,9 @@ pub(crate) fn with_joined_result(
     with_result_of(body, result, blocks, ResultText::Direct, bounds)
 }
 
-/// The longest saved text of which redaction reads all. Of a longer one only text
-/// from its start is kept.
+/// The longest saved text that is read whole. Text from both of its ends is kept only
+/// of one under this, which is what redaction reads with a line end after it; of a
+/// longer one, text from its start.
 pub(crate) const WHOLE_SAVED_BYTES: usize = 1024 * 1024;
 /// Lines of a saved text are kept or left out together up to this size.
 const SAVED_BLOCK_BYTES: usize = 8 * 1024;
@@ -738,30 +739,36 @@ pub(crate) fn with_saved_result(
 /// The lines of a text as content blocks. A line end stands between the texts of a
 /// list, so the list says what the text does. No line is divided: half of one can
 /// hold a part of a secret that nothing tells, so a line that has no room is left
-/// out whole.
+/// out whole. An empty text is none to a list, so no block is one: the list is as long
+/// as the text, by which the end of a part is told from the end of all.
 fn line_blocks(text: &str, read: SavedText) -> serde_json::Value {
-    let mut blocks = Vec::new();
     let JsonValue::String(text) = JsonValue::string(text) else {
-        return blocks.into();
+        unreachable!("text stays text")
     };
     // A list that is not over this is taken for all there is, and can be shorter
     // than what was read once it is normalized.
     if read != SavedText::Whole && text.len() <= WHOLE_SAVED_BYTES {
-        return blocks.into();
+        return serde_json::json!([]);
     }
+    let mut blocks: Vec<String> = Vec::new();
     let mut lines = text.split('\n');
     let mut open = lines.next().unwrap_or_default().to_owned();
-    let mut close = |text| blocks.push(serde_json::json!({"type": "text", "text": text}));
     for line in lines {
-        if open.len() + line.len() < SAVED_BLOCK_BYTES {
+        if open.is_empty() || open.len() + line.len() < SAVED_BLOCK_BYTES {
             open.push('\n');
             open.push_str(line);
         } else {
-            close(std::mem::replace(&mut open, line.to_owned()));
+            blocks.push(std::mem::replace(&mut open, line.to_owned()));
         }
     }
-    close(open);
-    blocks.into()
+    match blocks.last_mut() {
+        Some(last) if open.is_empty() => last.push('\n'),
+        _ => blocks.push(open),
+    }
+    let blocks = blocks.into_iter();
+    blocks
+        .map(|text| serde_json::json!({"type": "text", "text": text}))
+        .collect()
 }
 
 fn with_result_of(

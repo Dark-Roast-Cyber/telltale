@@ -28,7 +28,7 @@
   whole, with any call in it. The cut character is read as U+FFFD. An ID that holds one
   is not used to join records, and its record is listed.
 - Fixed, sources: a Claude Code tool result that was saved to a file over 64 KiB is
-  evaluated at its start and its end, or, over 1 MiB, at its start. Only the preview in
+  evaluated at its start and its end, or, from 1 MiB on, at its start. Only the preview in
   the session was, and nothing said so: such a result is now listed with
   `canonical_values_bounded`, and the coverage of its session is partial. Up to
   4 MiB of such results are read for each session, which can add a few seconds to a

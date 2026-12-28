@@ -140,6 +140,30 @@ fn a_line_with_no_room_is_left_out_whole() {
     assert_eq!((kept, bounded), (format!("{FIRST}\n{LAST}"), true));
 }
 
+/// Empty lines hold nothing that is counted, but the text is no shorter for them.
+#[test]
+fn a_part_of_a_result_is_never_taken_for_all_of_it() {
+    let read = WHOLE + 64 * 1024;
+    // Normalized this is a third as long, and what is read just over the limit.
+    let marks = format!("{}\n", "\u{1100}\u{1161}\u{11a8}".repeat(300)).repeat(36);
+    let mut text = format!(
+        "{FIRST}\n{marks}{}\n",
+        "\u{1100}\u{1161}\u{11a8}".repeat(114)
+    );
+    let spaced = format!("\n{}\n", "x".repeat(8 * 1024));
+    while text.len() + spaced.len() < read - 100 {
+        text.push_str(&spaced);
+    }
+    text.push_str(&format!(
+        "{}\n{MIDDLE}\n",
+        "y".repeat(read - 20 - text.len())
+    ));
+    text.push_str(&spaced.repeat(10));
+    let (kept, bounded) = result(text.as_bytes());
+    assert!(bounded && kept.starts_with(FIRST));
+    assert!(!kept.contains(MIDDLE) && !kept.contains("yy"));
+}
+
 #[test]
 fn what_is_no_text_keeps_the_notice_as_it_was() {
     let mut damaged = lines(300_000).into_bytes();
