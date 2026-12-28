@@ -1839,6 +1839,10 @@ fn validate_generation_metadata_readonly(
     ))
 }
 
+/// Starts the key of the note that a file was told as unread. The identity of the file
+/// follows, and its length is the value.
+const UNREAD_LOG: &str = "unread_log:";
+
 /// What there is to tell once [`settle_generations`] is stored.
 #[derive(Default)]
 struct Settled {
@@ -1883,11 +1887,21 @@ fn settle_generations(
         {
             continue;
         }
-        let told = format!("unread_log:{}", file.identity);
-        let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)";
-        if transaction
-            .query_row(sql, params![told], |row| row.get::<_, bool>(0))
-            .map_err(|error| storage_error("read what was told", error))?
+        // Only this can be what an earlier release passed over. With origins it was
+        // changed, or it is a new file with the identity of a deleted one.
+        let was_passed_over = record
+            .is_some_and(|record| record.lifecycle == GenerationLifecycle::Present)
+            && !has_origins(transaction, &file.identity)?;
+        let told = format!("{UNREAD_LOG}{}", file.identity);
+        let length = open_pinned_read(&file.path)
+            .map_err(|error| storage_error("open JSONL generation", error))?
+            .length()
+            .to_string();
+        let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1 AND value = ?2)";
+        if was_passed_over
+            && transaction
+                .query_row(sql, params![told, length], |row| row.get::<_, bool>(0))
+                .map_err(|error| storage_error("read what was told", error))?
         {
             continue;
         }
@@ -1898,8 +1912,7 @@ fn settle_generations(
             continue;
         }
         let name = file_name(&file.path);
-        // With origins it was changed, or is a new file with the identity of a deleted one.
-        if record.is_none() || has_origins(transaction, &file.identity)? {
+        if !was_passed_over {
             return Err(storage_message(format!(
                 "{name} sorts before the log last read, but not all of it was read. Set a new delivery.outbox_path to send all logs. If you move it away, its unread events are never sent"
             )));
@@ -1907,12 +1920,13 @@ fn settle_generations(
         // It has been so since an earlier release, so it does not stop delivery now.
         transaction
             .execute(
-                "INSERT INTO meta (key, value) VALUES (?1, '1')",
-                params![told],
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![told, length],
             )
             .map_err(|error| storage_error("record what was told", error))?;
         settled.unread.push(name);
     }
+    forget_what_was_told(transaction, &generations[..position])?;
 
     // A file system can give a new file the identity of a deleted one.
     let reused = generations[position + 1..].iter().filter(|file| {
@@ -1979,6 +1993,33 @@ fn settle_generations(
         }
     }
     Ok(settled)
+}
+
+/// Drop the notes of files that are gone, or whose identity a later file has.
+fn forget_what_was_told(
+    transaction: &Transaction<'_>,
+    before_cursor: &[JsonlGeneration],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let told_error = |error| storage_error("forget what was told", error);
+    let told = transaction
+        .prepare("SELECT key FROM meta WHERE key GLOB ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![format!("{UNREAD_LOG}*")], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(told_error)?;
+    for key in told {
+        let identity = key.trim_start_matches(UNREAD_LOG);
+        if before_cursor.iter().all(|file| file.identity != identity) {
+            transaction
+                .execute("DELETE FROM meta WHERE key = ?1", params![key])
+                .map_err(told_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether the names of the files from the cursor on show that none between them is

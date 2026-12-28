@@ -923,3 +923,48 @@ fn a_shorter_log_that_ends_with_a_recorded_event_is_not_passed_over() {
     fs::write(rotated, [other, second].concat()).expect("change in place");
     journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
 }
+
+fn told_logs(journal: &Journal) -> i64 {
+    let sql = "SELECT count(*) FROM meta WHERE key GLOB 'unread_log:*'";
+    let count = journal
+        .outbox
+        .connection
+        .query_row(sql, [], |row| row.get(0));
+    count.expect("count")
+}
+
+/// What was told holds for the file as it was, and no longer than it is there.
+#[test]
+fn a_passed_over_log_is_told_again_once_it_has_changed() {
+    let mut journal = Journal::new();
+    let mut text = line(&marked_event("TT_PASSED_OVER"));
+    let older = journal.older_log(&text);
+    journal.record_as_an_earlier_release(&older);
+    assert_eq!(journal.settle().unread.len(), 1);
+    text.extend(line(&marked_event("TT_ADDED")));
+    fs::write(&older, text).expect("event added");
+    for expected in [1, 0] {
+        assert_eq!(journal.settle().unread.len(), expected);
+        assert_eq!(told_logs(&journal), 1);
+    }
+    // A later log has its identity.
+    let next = marked_event("TT_REUSED");
+    fs::write(&older, line(&next)).expect("new content");
+    journal.write();
+    fs::rename(&older, &journal.log_path).expect("active log");
+    journal.reconcile().expect("a new file");
+    assert!(journal.is_pending(&next));
+    assert_eq!(told_logs(&journal), 0);
+}
+
+/// Only a log that is recorded as there can be one that an earlier release passed over.
+#[test]
+fn an_unread_log_with_the_identity_of_an_interrupted_prune_needs_no_origins_to_be_refused() {
+    let mut journal = Journal::new();
+    let older = journal.older_log(&line(&marked_event("TT_UNREAD")));
+    journal.record_as_an_earlier_release(&older);
+    let id = journal.identity(&older);
+    let marked = mark_generation_prune_pending(&mut journal.outbox.connection, &id);
+    assert!(marked.expect("mark"));
+    journal.assert_refused("not all of it was read", "Set a new delivery.outbox_path");
+}
