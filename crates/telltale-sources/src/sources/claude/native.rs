@@ -7,8 +7,10 @@ use crate::acquisition::{
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::acquisition::containment::{
     has_block, is_call_id, is_result, is_session_marker, lacks_session, own_session_marker,
@@ -20,7 +22,9 @@ use crate::source_read::{
     BoundedReadError, PRODUCTION_SOURCE_BYTES, SourceReadError, collect_request_strings,
     file_beside, nested_string_field,
 };
-use crate::tool_operation::{SavedResult, SavedText, WHOLE_SAVED_BYTES};
+use crate::tool_operation::{
+    Excerpt, LongText, LongTexts, SavedResult, SavedText, WHOLE_SAVED_BYTES,
+};
 use telltale_schema::observation::{
     LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_STRING_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
 };
@@ -42,7 +46,7 @@ pub(crate) enum ClaudeContentBlock {
         content: Option<Value>,
         is_error: Option<bool>,
         is_error_present: bool,
-        /// Of a result that was saved to a file, whose text `content` is.
+        /// Of a result that was saved to a file. `content` is its text, if it is short.
         saved: Option<SavedResult>,
     },
     /// Reasoning and media blocks carry no text or tool facts; projection
@@ -111,7 +115,9 @@ pub(crate) struct ClaudeReader<'a> {
     strict: bool,
     /// The bytes spilled results may take. Only the second pass reads them:
     /// the transcript is then closed, and its size known.
-    spill_budget: Option<SpillBudget>,
+    spill_budget: Option<usize>,
+    /// The spilled results that are too long for one text, shared by all clones.
+    long_texts: Rc<RefCell<LongTexts>>,
     /// What the first pass found of the spilled results: the bytes of those that
     /// are read as one text, and all that are read of any.
     spilled: (u64, u64),
@@ -164,6 +170,7 @@ impl<'a> ClaudeReader<'a> {
             access,
             strict,
             spill_budget: None,
+            long_texts: Rc::default(),
             spilled: (0, 0),
             source_sequence: 0,
             observed: 0,
@@ -291,7 +298,8 @@ impl RecordReader for ClaudeReader<'_> {
             (self.spill_budget.as_mut(), blocks.as_mut(), usable_session)
         {
             let access = (self.access, self.strict);
-            resolve_spilled_results(source, access, session_id, blocks, budget);
+            let long = (&mut *self.long_texts.borrow_mut(), source_sequence);
+            resolve_spilled_results(source, access, session_id, blocks, budget, long);
         } else if let (Some(blocks), Some(session_id)) = (&blocks, usable_session) {
             let spilled = blocks.iter().filter_map(|block| match block {
                 ClaudeContentBlock::ToolResult { content, .. } => {
@@ -383,10 +391,8 @@ impl RecordReader for ClaudeReader<'_> {
         };
         let all = limit.saturating_sub(bytes);
         let short = usize::try_from(self.spilled.0).unwrap_or(usize::MAX);
-        self.spill_budget = Some(SpillBudget {
-            all,
-            long: all.saturating_sub(short).min(SOURCE_SPILL_BYTES),
-        });
+        self.spill_budget = Some(all);
+        self.long_texts.borrow_mut().left = all.saturating_sub(short).min(SOURCE_SPILL_BYTES);
         self.source_sequence = 0;
         Ok(false)
     }
@@ -408,7 +414,7 @@ impl RecordReader for ClaudeReader<'_> {
             return 0;
         }
         let spilled = usize::try_from(self.spilled.1).unwrap_or(usize::MAX);
-        spilled.min(self.spill_budget.map_or(0, |budget| budget.all))
+        spilled.min(self.spill_budget.unwrap_or_default())
     }
 }
 
@@ -1071,21 +1077,11 @@ fn note_spill_read(transcript: &Path) {
     let _ = transcript;
 }
 
-/// What spilled results may still take of a source's bytes.
-#[derive(Clone, Copy)]
-struct SpillBudget {
-    all: usize,
-    /// What the ones that are too long for one text may, at most
-    /// [`SOURCE_SPILL_BYTES`] of what the others of the source leave, wherever in it
-    /// they stand.
-    long: usize,
-}
-
 /// What is read of a file that is not read whole.
 const LONG_SPILL_BYTES: usize = WHOLE_SAVED_BYTES + 64 * 1024;
-/// What the long files of one source may take. Redaction reads all of each to tell
-/// what is safe to keep, at a few megabytes a second, and a record holds all of its
-/// own together.
+/// What the files of one source that are too long for one text may take, of what its
+/// others leave, wherever in it they stand. Redaction reads all of each to tell what is
+/// safe to keep, at a few megabytes a second.
 const SOURCE_SPILL_BYTES: usize = 4 * 1024 * 1024;
 
 /// How much is read of a spilled result of `bytes` bytes.
@@ -1113,9 +1109,10 @@ fn resolve_spilled_results(
     (access, strict): (SourceAccess<'_>, bool),
     session_id: &str,
     blocks: &mut [ClaudeContentBlock],
-    budget: &mut SpillBudget,
+    budget: &mut usize,
+    (long, record): (&mut LongTexts, u64),
 ) {
-    for block in blocks {
+    for (at, block) in blocks.iter_mut().enumerate() {
         let ClaudeContentBlock::ToolResult {
             content: Some(content),
             saved,
@@ -1130,47 +1127,72 @@ fn resolve_spilled_results(
             }
             continue;
         };
-        #[cfg(test)]
-        note_spill_read(&source.path);
-        let read = file_beside(access, &path, |bytes| {
-            let read = spill_bytes_read(bytes);
-            let room = match read {
-                ..=TOOL_RESULT_MAX_TEXT_BYTES => budget.all,
-                _ if strict => 0,
-                _ => budget.long,
-            };
-            (read <= room).then_some(read)
-        });
         let notice = spill_notice_block(content).unwrap_or_default().to_owned();
         let save = |text: String, read| {
             *content = Value::String(text);
             *saved = (!strict).then_some(SavedResult { notice, read });
         };
+        if let Some(taken) = long.taken.get(&(record, at)) {
+            *budget = budget.saturating_sub(taken.bytes);
+            match taken.read.clone() {
+                Some(read) => save(String::new(), read),
+                None => note(Read::Missed),
+            }
+            continue;
+        }
+        #[cfg(test)]
+        note_spill_read(&source.path);
+        let mut is_long = false;
+        let read = file_beside(access, &path, |bytes| {
+            let read = spill_bytes_read(bytes);
+            is_long = read > TOOL_RESULT_MAX_TEXT_BYTES;
+            let room = match is_long {
+                false => *budget,
+                true if strict => 0,
+                true => long.left,
+            };
+            (read <= room).then_some(read)
+        });
         let (bytes, whole) = match read {
             Ok((bytes, whole)) if whole || !strict => (bytes, whole),
-            Err(BoundedReadError::LimitExceeded) if !strict => {
-                note(Read::Missed);
-                save(String::new(), SavedText::Unread);
-                continue;
-            }
+            Err(BoundedReadError::LimitExceeded) if !strict => (Vec::new(), false),
             _ => {
                 note(Read::Missed);
                 continue;
             }
         };
-        budget.all = budget.all.saturating_sub(bytes.len());
-        if bytes.len() > TOOL_RESULT_MAX_TEXT_BYTES {
-            budget.long = budget.long.saturating_sub(bytes.len());
-        }
-        match text_of(bytes, whole) {
-            Some(text) if whole => save(text, SavedText::Whole),
-            Some(text) if text.len() > WHOLE_SAVED_BYTES => save(text, SavedText::Start),
-            // It grew since it was opened.
-            Some(_) => {
-                note(Read::Missed);
-                save(String::new(), SavedText::Unread);
+        let read = bytes.len();
+        // One can have become shorter since it was opened.
+        is_long &= !whole || read > TOOL_RESULT_MAX_TEXT_BYTES;
+        *budget = budget.saturating_sub(read);
+        let text = text_of(bytes, whole);
+        if !is_long && whole {
+            match text {
+                Some(text) => save(text, SavedText::Whole),
+                None => note(Read::Missed),
             }
-            None => note(Read::Missed),
+            continue;
+        }
+        let read = LongText {
+            bytes: read,
+            read: text.map(|text| {
+                // It has no room, or it grew since it was opened.
+                if !whole && text.len() <= WHOLE_SAVED_BYTES {
+                    return SavedText::Unread;
+                }
+                let excerpt = Excerpt::of(text, whole);
+                excerpt.map_or(SavedText::Unread, |excerpt| SavedText::Long(excerpt.into()))
+            }),
+        };
+        if !matches!(read.read, Some(SavedText::Long(_))) {
+            note(Read::Missed);
+        }
+        if let Some(text) = read.read.clone() {
+            save(String::new(), text);
+        }
+        if is_long {
+            long.left = long.left.saturating_sub(read.bytes);
+            long.taken.insert((record, at), read);
         }
     }
 }

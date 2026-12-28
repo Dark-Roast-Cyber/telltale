@@ -202,6 +202,37 @@ fn the_long_results_of_one_source_are_limited_together() {
     assert!(of_short.all(|read| *read == (short.clone(), false)));
 }
 
+/// A source whose results are too much together is read more than once, but its files
+/// are not.
+#[test]
+fn each_long_result_is_read_and_redacted_once() {
+    use super::super::native::SPILL_READS;
+    use crate::tool_operation::EXCERPTS;
+    let project = tempfile::tempdir().unwrap();
+    let text = format!("{FIRST}\n{}", "x".repeat(100_000));
+    let mut damaged = text.clone().into_bytes();
+    damaged[90_000] = 0xff;
+    let mut files = vec![text.as_bytes(); 50];
+    files[3] = &damaged;
+    let source = record_of(project.path(), &files);
+    // One record for each, as they are read again one by one.
+    let record: Value = serde_json::from_slice(&std::fs::read(&source.path).unwrap()).unwrap();
+    let blocks = record["message"]["content"].as_array().unwrap();
+    let records = blocks.iter().map(|block| {
+        let mut record = record.clone();
+        record["message"]["content"] = json!([block]);
+        format!("{record}\n")
+    });
+    std::fs::write(&source.path, records.collect::<String>()).unwrap();
+    SPILL_READS.set(0);
+    EXCERPTS.set(0);
+    let batch = acquire_source(&source, options()).unwrap();
+    let read = kept(&batch.observations);
+    assert_eq!(read.iter().filter(|(text, _)| text == FIRST).count(), 40);
+    assert_eq!(SPILL_READS.get(), 50);
+    assert_eq!(EXCERPTS.get(), 40);
+}
+
 /// A long result takes only what the others of the source leave, also those after it.
 #[test]
 fn a_long_result_costs_no_short_one_its_place() {
