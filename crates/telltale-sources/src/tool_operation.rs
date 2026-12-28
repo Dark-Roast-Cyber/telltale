@@ -941,7 +941,7 @@ pub(crate) fn count(client: ClientId, observations: &[CanonicalObservationV2]) -
 
 /// The top-level members of a call's arguments: an object, the JSON-encoded
 /// object some native envelopes carry as a string, or plain text.
-enum Members<'a> {
+pub(crate) enum Members<'a> {
     None,
     Object(&'a BTreeMap<String, JsonValue>),
     /// An encoded object. Each member stays raw JSON until a table asks for it,
@@ -953,7 +953,7 @@ enum Members<'a> {
 }
 
 impl<'a> Members<'a> {
-    fn of(arguments: Option<&'a JsonValue>) -> Self {
+    pub(crate) fn of(arguments: Option<&'a JsonValue>) -> Self {
         match arguments {
             Some(JsonValue::Object(members)) => Self::Object(members),
             Some(JsonValue::String(text)) => {
@@ -977,7 +977,7 @@ impl<'a> Members<'a> {
     }
 
     /// The text of an argument that is one string.
-    fn text(&self, key: &str) -> Option<String> {
+    pub(crate) fn text(&self, key: &str) -> Option<String> {
         match self {
             Self::Object(members) => match members.get(key) {
                 Some(JsonValue::String(text)) => Some(text.clone()),
@@ -1001,7 +1001,7 @@ impl<'a> Members<'a> {
     }
 
     /// The whole argument text of a call that carries no object.
-    fn raw(&self) -> Option<&str> {
+    pub(crate) fn raw(&self) -> Option<&str> {
         match self {
             Self::Raw(text) => Some(text),
             _ => None,

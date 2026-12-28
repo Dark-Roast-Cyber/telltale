@@ -975,12 +975,13 @@ fn tool_observation(
     let admitted_keys = ["command", "cmd"].map(|key| (key, admitted(key)));
     let path_admitted = admitted("file_path");
     // A script that writes out one command says which one it runs. Of several, none
-    // is the command of the call.
+    // is the command of the call, and the script itself is no shell input.
     let script = body.operation().filter(|script| script.replaces_command());
     let script_command = match script.map(|script| script.commands()) {
         Some([command]) if view != CommandView::InScript => Some(command.clone()),
         _ => None,
     };
+    let is_script = script.is_some();
     let mut builder = common_builder(
         record,
         options,
@@ -1027,7 +1028,7 @@ fn tool_observation(
     let of_script = script_command.is_some();
     let command = fields.command.clone().or(script_command).or_else(|| {
         argument_command(fields.arguments.as_ref(), argument_view.as_ref(), |key| {
-            admitted_keys.contains(&(key, true))
+            !is_script && admitted_keys.contains(&(key, true))
         })
     });
     let has_command = command.is_some();

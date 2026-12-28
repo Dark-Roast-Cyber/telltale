@@ -216,6 +216,39 @@ fn half_a_character_in_codex_arguments_hides_no_command() {
     }
 }
 
+/// A script can also be a member of the arguments. It is JavaScript there as well.
+#[test]
+fn a_codex_script_in_an_object_is_no_command_either() {
+    for (calls, wipes) in [
+        (
+            format!("const c = \"{WIPE}\"; await tools.exec_command({{cmd: c}});"),
+            false,
+        ),
+        (
+            format!("await tools.exec_command({{cmd: \"{WIPE}\"}});"),
+            true,
+        ),
+        (
+            format!(
+                "await tools.exec_command({{cmd: \"ls\"}}); await tools.exec_command({{cmd: \"{WIPE}\"}});"
+            ),
+            false,
+        ),
+    ] {
+        let text = codex_script(&calls);
+        assert_eq!(text.has(WIPES), wipes, "{calls}: {text:?}");
+        for key in ["cmd", "command"] {
+            let object = json!({key: calls});
+            let input = codex(json!({"type": "custom_tool_call", "status": "completed",
+                "call_id": "call-1", "name": "exec", "input": object}));
+            assert_eq!(input, text, "{key}: {calls}");
+            let arguments = codex(json!({"type": "function_call", "call_id": "call-1",
+                "name": "exec", "arguments": object.to_string()}));
+            assert_eq!(arguments.has(WIPES), wipes, "{key}: {calls}: {arguments:?}");
+        }
+    }
+}
+
 /// An ID with half a character cannot be used, as others that are damaged: the record
 /// is listed, and its command read all the same.
 #[test]
