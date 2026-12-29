@@ -522,14 +522,55 @@ fn a_prune_that_was_interrupted_hides_no_event() {
         let report = journal
             .outbox
             .prune_eligible_rotations(&journal.log_path, 0);
-        assert_eq!(report.protected, usize::from(deleted), "{report:?}");
-        if deleted {
-            // As documented, someone can delete it.
-            let files = journal.files();
-            fs::remove_file(&files[files.len() - 2].path).expect("delete by hand");
-            assert_eq!(journal.reconcile(), Ok(0));
-        }
+        assert_eq!(report.protected, 0, "{report:?}");
+        assert_eq!(journal.files().len(), 1);
+        assert_eq!(journal.reconcile(), Ok(0));
     }
+}
+
+/// Two files of one identity, the first deleted by a prune that was interrupted. The
+/// second has fewer records than the outbox has places for, and is one of those kept.
+fn log_after_an_interrupted_prune() -> Journal {
+    let mut journal = Journal::new();
+    fs::remove_file(&journal.rotated).expect("deleted");
+    journal.write();
+    let active = journal.reuse();
+    let connection = &journal.outbox.connection;
+    let sql = "UPDATE journal_generations SET lifecycle = 'prune_pending', pruned_at = NULL WHERE generation_id = ?1";
+    connection.execute(sql, [&active]).expect("interrupted");
+    let sql = "INSERT INTO event_origins SELECT event_id, ?1, 1000000 FROM events LIMIT 1";
+    connection.execute(sql, [&active]).expect("later place");
+    assert_eq!(journal.reconcile(), Ok(1));
+    journal.write();
+    assert_eq!(journal.reconcile(), Ok(1));
+    journal
+}
+
+/// It stays for as long as `keep` says, so this has to be settled once.
+#[test]
+fn the_log_after_an_interrupted_prune_is_compared_in_full_once() {
+    let mut journal = log_after_an_interrupted_prune();
+    assert_eq!(journal.reconcile(), Ok(0));
+    GENERATIONS_READ.set(0);
+    assert_eq!(journal.reconcile(), Ok(0));
+    assert_eq!(GENERATIONS_READ.get(), 1, "only the log read last");
+}
+
+/// What the outbox does not hold is not deleted.
+#[test]
+fn a_log_after_an_interrupted_prune_with_another_record_is_kept() {
+    let mut journal = log_after_an_interrupted_prune();
+    let file = journal.files().remove(1).path;
+    let text = [
+        fs::read(&file).expect("log"),
+        line(&marked_event("TT_ADDED")),
+    ]
+    .concat();
+    fs::write(&file, text).expect("added to");
+    let outbox = &mut journal.outbox;
+    let report = outbox.prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!(report.protected, 1, "{report:?}");
+    assert!(file.exists());
 }
 
 /// Windows does not delete a file that a reader holds open without sharing that.

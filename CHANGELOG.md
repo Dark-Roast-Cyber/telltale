@@ -61,6 +61,9 @@
   now take its place, but not one of the log that was read last. A change that keeps the
   length of a file and its last record is not noticed; such a file is kept when its turn
   to be deleted comes.
+- Fixed, output: when a scan was killed while it deleted a rotated log, and the next log
+  got the file identity of the deleted one, durable delivery kept that log for ever and
+  compared it in full in every scan. It is now deleted when its turn comes.
 - Changed, output: when a line in the middle of the local JSONL is damaged or empty,
   durable delivery names the file and the line and says how to go on without losing
   another event.

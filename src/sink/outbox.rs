@@ -1590,15 +1590,27 @@ fn generation_is_eligible_with_cursor_snapshot(
         return Ok(false);
     }
 
-    // Once the cursor has advanced beyond a complete rotated generation,
-    // every event origin in that generation must have an authoritative SQLite
-    // event row created by the same ingest transaction. This check also
+    // Every record of the file must be stored with the same bytes. This also
     // protects against an in-place mutation that preserves the filesystem
     // identity: an identity alone proves coordinated rename, not unchanged
-    // contents. Downstream acknowledgement is deliberately not part of
+    // contents. The recorded places prove less: after an interrupted prune, those
+    // of the deleted file are among them. Downstream acknowledgement is deliberately not part of
     // source-file pruning: pending, retrying, or blocked rows remain
     // replayable in SQLite.
-    generation_origins_match(connection, &candidate.identity, &progress.payloads)
+    all_are_stored(connection, &progress.payloads)
+}
+
+/// Whether the outbox holds each of these records, from whatever file.
+fn all_are_stored(
+    connection: &Connection,
+    payloads: &[Event3DurablePayload],
+) -> Result<bool, Box<dyn std::error::Error>> {
+    for payload in payloads {
+        if !event_is_already_stored(connection, payload)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn generation_origins_match(
@@ -1906,6 +1918,8 @@ fn settle_generations(
             continue;
         }
         if let Some(payloads) = stored_records(transaction, file) {
+            // With places of a deleted file, it would be compared in full each time.
+            forget_origins(transaction, &file.identity)?;
             for payload in &payloads {
                 insert_payload_transaction(transaction, payload, &[])?;
             }
@@ -1954,12 +1968,7 @@ fn settle_generations(
         }) {
             continue;
         }
-        transaction
-            .execute(
-                "DELETE FROM event_origins WHERE generation_id = ?1",
-                params![file.identity],
-            )
-            .map_err(|error| storage_error("forget the origins of a deleted log", error))?;
+        forget_origins(transaction, &file.identity)?;
     }
     for file in reused {
         transaction
@@ -1993,6 +2002,19 @@ fn settle_generations(
         }
     }
     Ok(settled)
+}
+
+fn forget_origins(
+    transaction: &Transaction<'_>,
+    generation_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    transaction
+        .execute(
+            "DELETE FROM event_origins WHERE generation_id = ?1",
+            params![generation_id],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("forget the origins of a deleted log", error))
 }
 
 /// Drop the notes of files that are gone, or whose identity a later file has.
@@ -2070,8 +2092,8 @@ fn stored_records(
     file: &JsonlGeneration,
 ) -> Option<Vec<Event3DurablePayload>> {
     let progress = read_generation(file).ok()?;
-    let is_stored = |payload| matches!(event_is_already_stored(connection, payload), Ok(true));
-    (progress.complete && progress.payloads.iter().all(is_stored)).then_some(progress.payloads)
+    let is_stored = matches!(all_are_stored(connection, &progress.payloads), Ok(true));
+    (progress.complete && is_stored).then_some(progress.payloads)
 }
 
 fn read_generation(
