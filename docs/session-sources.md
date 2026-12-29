@@ -374,8 +374,9 @@ a line or stored entry that does not decode, and for the arguments of a Codex ca
 each such half is read as U+FFFD, and the record is evaluated and not listed. In a
 member name, or in the value of a member whose name ends in `id` or `ids`, the code
 of the half stands between two U+FFFD, so that two names stay two. An ID that holds
-U+FFFD is unusable: the record is listed, its calls are evaluated, and nothing is
-joined by that ID. A hook journal is read strictly, and any other damage leaves the line out as before.
+U+FFFD is unusable: the record is listed and its calls are evaluated. Nothing is
+joined by such a call ID, and by such a session ID only records that state the same
+one. A hook journal is read strictly, and any other damage leaves the line out as before.
 
 ### Copilot CLI sources
 
