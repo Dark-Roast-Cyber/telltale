@@ -199,6 +199,26 @@ fn a_list_ends_with_its_own_bracket() {
     }
 }
 
+/// A list ends at the same place behind a URL, up to which a text is read by itself.
+#[test]
+fn a_list_behind_a_url_ends_with_its_own_bracket() {
+    let list = r#"secret: password: [\"part\\\"]V\", \"V\"] then"#;
+    let ends = |before: &str| {
+        let text = format!("{before}{list}");
+        let spans = super::super::assignment_spans(&text).into_iter();
+        let ends = spans.map(|(_, end)| end - before.len());
+        ends.collect::<Vec<_>>()
+    };
+    let alone = ends("");
+    assert_eq!(alone.last(), Some(&(list.len() - " then".len())));
+    for before in [
+        "https://host.example.invalid/x ",
+        "é \\\" https://host.example.invalid/é ",
+    ] {
+        assert_eq!(ends(before), alone, "{before}");
+    }
+}
+
 /// A backslash that is itself escaped does not escape the quote behind it.
 #[test]
 fn a_list_ends_behind_other_backslashes() {

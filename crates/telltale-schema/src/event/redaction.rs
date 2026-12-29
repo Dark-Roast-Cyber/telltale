@@ -3437,7 +3437,7 @@ fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
         };
         let mut scanner = classified.as_ref().map_or_else(
             || AssignmentScanner::new(scanned),
-            |classified| AssignmentScanner::decoded(text, classified),
+            |classified| AssignmentScanner::decoded(segment, classified),
         );
         let mut offset = 0;
         while offset < scanned.len() {
