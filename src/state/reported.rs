@@ -21,8 +21,9 @@
 //!
 //! A chain that began before a read can be news without showing it, so there a link
 //! that was not reported decides ([`ScanState::links_are_news`]). This holds only
-//! while the state has every hash of the session. Once some were dropped, a new link
-//! with known content is not told from a reported one, and nothing is repeated.
+//! while the state is sure to have every hash of the session. From [`SESSION_HASHES`]
+//! on, or once its entry was dropped, a new link with known content is not told from a
+//! reported one, and nothing is repeated.
 //!
 //! An entry holds one hash per match and per other value, and the highest
 //! severity and score. When an outbox gives a delivery up, all entries go, since

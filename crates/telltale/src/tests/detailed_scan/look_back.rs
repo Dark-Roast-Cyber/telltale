@@ -165,23 +165,28 @@ fn a_scan_has_no_earlier_action_without_a_chain() {
 #[test]
 fn a_host_gets_the_process_chains_of_the_selected_calls_alone() {
     let process = |scan: &SourceScan| {
-        let actions = scan.action_findings.iter();
-        let actions = actions.filter(|action| action.detector_kind() == "process_chain");
-        let mut found = actions
-            .map(|action| {
-                let event = action.session_event_index().map(|at| &scan.events[at]);
-                let named = event.is_none_or(|event| event.event_type == "process_chain");
-                assert!(named, "{action:?}");
-                (
-                    action.observation_id().to_owned(),
-                    action.rule_ids().to_vec(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let actions = scan.action_records().into_iter().zip(&scan.action_findings);
+        let mut found = Vec::new();
+        for (mut record, action) in actions {
+            if action.detector_kind() != "process_chain" {
+                continue;
+            }
+            let event = action.session_event_index().map(|at| &scan.events[at]);
+            let named = event.is_none_or(|event| event.event_type == "process_chain");
+            assert!(named, "{action:?}");
+            // What is another in every store or scan.
+            record.source_path_hash = "store".into();
+            record.session_event_id = None;
+            found.push((record.delivery_aliases(), format!("{record:?}")));
+        }
         found.sort();
         let events = scan.events.iter();
         let events = events.filter(|event| event.event_type == "process_chain");
-        (found, events.count())
+        let events = events.map(|event| {
+            let shown = (&event.evidence, &event.rule_ids, &event.process);
+            format!("{:?} {shown:?}", (event.risk_score, &event.event_time))
+        });
+        (found, events.collect::<Vec<_>>())
     };
     let run = |first: &str| {
         let mut host = Host::new();
@@ -196,11 +201,11 @@ fn a_host_gets_the_process_chains_of_the_selected_calls_alone() {
         (earlier, scans.into_iter().next().unwrap())
     };
     let (earlier, joined) = run(&format!("{HARVEST}; cmd.exe /c whoami"));
-    assert!(!earlier.0.is_empty() && earlier.1 > 0);
+    assert!(!earlier.0.is_empty() && !earlier.1.is_empty());
     assert!(has_chain(&joined));
     let (_, plain) = run("ls");
     assert!(!has_chain(&plain));
-    assert!(process(&plain).1 > 0);
+    assert!(!process(&plain).1.is_empty());
     assert_eq!(process(&joined), process(&plain));
     for action in &joined.action_findings {
         let event = action.session_event_index().map(|at| &joined.events[at]);
@@ -265,4 +270,75 @@ fn a_chain_event_places_all_it_shows() {
         let shown = (id, text.rule_id.clone().unwrap(), text.field.clone());
         assert!(placed.contains(&shown), "{shown:?}");
     }
+}
+
+/// A fork holds the calls of its session again, with their times and IDs, so none of
+/// them can be told from its copy, and none has a replay identity. That a scan looks
+/// back at each session by itself gives it none, and no action comes twice.
+#[test]
+fn the_calls_of_a_fork_come_once_and_without_an_identity() {
+    for (first, chains) in [(HARVEST, 2), ("ls", 1)] {
+        let mut host = Host::new();
+        host.run("steps", 1, 1, HARVEST);
+        host.run("fork", 1, 1, first);
+        host.scan();
+        host.run("other", 1, 40, "ls");
+        host.scan();
+        host.run("steps", 2, 50, UPLOAD);
+        host.run("fork", 2, 50, UPLOAD);
+        let (scans, new) = host.scan();
+        let [scan] = &scans[..] else {
+            panic!("{} scans", scans.len())
+        };
+        let with_chain = scan.events.iter();
+        let with_chain = with_chain.filter(|event| event.rule_ids.iter().any(|id| id == CHAIN));
+        assert_eq!(with_chain.count(), chains);
+        // The two uploads, and the first step of each chain.
+        assert_eq!(scan.action_findings.len(), 2 + chains, "{first}");
+        let mut calls = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        for (action, record) in scan.action_findings.iter().zip(scan.action_records()) {
+            assert!(calls.insert(action.observation_id()), "{action:?}");
+            assert!(keys.insert(record.delivery_key()), "{action:?}");
+            let upload = action
+                .rule_ids()
+                .iter()
+                .any(|id| id == "exfil.outbound_upload");
+            // Alone, the first step is no copy.
+            let unique = !upload && chains == 1;
+            assert_eq!(action.replay_identity().is_some(), unique, "{action:?}");
+            assert_eq!(record.delivery_aliases().len(), 1 + usize::from(unique));
+        }
+        // The host knows the first steps and gets both uploads.
+        assert_eq!(new.len(), 2, "{new:?}");
+        assert!(new.iter().all(|text| text.contains("drop.example.net")));
+    }
+}
+
+/// Without such a copy a call has the identity it has in a scan that does not look
+/// back.
+#[test]
+fn a_chain_changes_no_replay_identity() {
+    let upload = |first: &str| {
+        let mut host = Host::new();
+        host.run("steps", 1, 1, first);
+        host.scan();
+        host.run("other", 1, 40, "ls");
+        host.scan();
+        host.run("steps", 2, 50, UPLOAD);
+        let (scans, _) = host.scan();
+        let actions = scans[0].action_findings.iter();
+        let mut actions = actions.filter(|action| {
+            action
+                .rule_ids()
+                .iter()
+                .any(|id| id == "exfil.outbound_upload")
+        });
+        let identity = actions.next().unwrap().replay_identity().cloned();
+        assert!(actions.next().is_none());
+        (has_chain(&scans[0]), identity.unwrap())
+    };
+    let (joined, plain) = (upload(HARVEST), upload("ls"));
+    assert!(joined.0 && !plain.0);
+    assert_eq!(joined.1, plain.1);
 }

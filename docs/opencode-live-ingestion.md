@@ -100,11 +100,14 @@ own row and its parts, so a tool call or result that arrives after the cursor
 passed the message is in the next scan. That can happen to the newest assistant
 message of a session, and to an earlier one when OpenCode settles an interrupted
 Code Mode call after a restart or a client rewrites the content of a message.
-Telltale checks the newest assistant message of every session and the messages
-of the 4,096 parts stored last. The check reads them by key in every window: its
-cost grows with the number of sessions and with the parts of each one's newest
-assistant message, up to ordinal 32,767, not with the size of the stored tool
-output. A later
+Telltale checks the newest assistant message of every session, by its `seq`, and
+the messages of the 4,096 parts stored last. Of the messages whose `seq` is damaged,
+it also checks the one of each session that was stored last, because it can be the one
+still running. In every window the check goes over the assistant messages twice, in the
+index on `(session_id, type, seq)` that OpenCode creates, and reads the parts of those
+it found by key. A store without that index has its message table read twice instead.
+The cost grows with the number of messages and with the parts of those checked, up to
+ordinal 32,767, not with the size of the stored tool output. A later
 change to an older part, without an update of its message, is not noticed. A
 part that names another session than its message never moves the cursor.
 
@@ -309,9 +312,11 @@ A chain is not found this way:
   looks back.
 
 The state remembers which chains it reported, up to 1,024 hashes for one session and
-32,768 for all, the oldest going first. Where it no longer has those of a session, the
-content of the detection decides: nothing is sent again, but a new chain whose event
-says the same as one that was sent is not reported either.
+32,768 for all, the oldest going first. From 1,024 hashes of a session on, or once those
+of a session were dropped, the content of the detection decides: nothing is sent again,
+but a new chain whose event says the same as one that was sent is not reported either.
+After an upgrade, a chain can be sent once more if the earlier release had dropped the
+hashes of its session and kept new ones since.
 
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,

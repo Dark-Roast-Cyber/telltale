@@ -626,3 +626,27 @@ fn a_link_the_state_dropped_is_not_news() {
         assert!(!joins(&mut state, &more, "third"));
     }
 }
+
+/// An earlier release dropped the entry of a session, which left no mark, and made
+/// another one since. That one does not say that it lacks a link, so the chain comes
+/// once more, and then not again, also when the entry is dropped again.
+#[test]
+fn a_link_that_an_earlier_release_dropped_is_news_once() {
+    let found = many("s", 0..10);
+    let mut state = ScanState::default();
+    assert!(joins(&mut state, &found, "first"));
+    let seen = &mut state.seen_detection_fingerprints;
+    seen.retain(|key| !key.starts_with("telltale:reported_v1:"));
+    assert!(many("s", 20..30).is_news(&mut state));
+    assert!(joins(&mut state, &found, "first"));
+    for _ in 0..6 {
+        assert!(!joins(&mut state, &found, "first"));
+    }
+    for session in 0..40 {
+        assert!(many(&format!("other{session}"), 0..1_000).is_news(&mut state));
+    }
+    assert!(many("s", 40..50).is_news(&mut state));
+    for _ in 0..6 {
+        assert!(!joins(&mut state, &found, "first"));
+    }
+}

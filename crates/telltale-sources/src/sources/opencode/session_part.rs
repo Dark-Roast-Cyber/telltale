@@ -156,9 +156,9 @@ pub(super) fn late_messages(
     Ok((messages, None))
 }
 
-/// The grouping reads each message once, from the `(session_id, type, seq)`
-/// index where the store has it, so a store without indexes costs one table
-/// scan and never one per session. Only numbers are sorted. A part past
+/// The two groupings each read every message once, from the `(session_id, type, seq)`
+/// index where the store has it, so a store without indexes costs two table
+/// scans and never one per session. Only numbers are sorted. A part past
 /// [`MAX_ORDINAL`] is never read, so it does not place its message, and a
 /// message costs no more than the parts before that; [`strays`] reports it.
 ///

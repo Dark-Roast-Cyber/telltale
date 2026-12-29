@@ -13,8 +13,8 @@ use super::*;
 use telltale_detect::v2::event3::ProjectedOccurrence;
 use telltale_detect::v2::session::order_canonical_session_observations;
 use telltale_detect::v2::{
-    ActionFinding, DetailedEvaluationOptions, DetectionMatches, OutputOmissions, is_exportable,
-    links_begun_in, names_event,
+    ActionFinding, DetailedEvaluationOptions, DetectionMatches, OutputOmissions, ReplayIdentity,
+    as_reported, is_exportable, links_begun_in,
 };
 use telltale_schema::event::{
     EVIDENCE_OMITTED_FIELD, Evidence, TimelineAnchor, canonicalize_timeline_anchors,
@@ -44,6 +44,8 @@ pub(super) struct Found {
     actions: Option<Vec<ActionFinding>>,
     /// Matches that the event does not show.
     omitted: usize,
+    /// The observations of its earlier rows.
+    earlier: Vec<String>,
 }
 
 type Sessions<'a> = BTreeMap<&'a str, Vec<&'a EarlierObservation>>;
@@ -190,6 +192,7 @@ fn session_with(
         occurrences,
         actions: whole.then_some(actions),
         omitted: projected.omissions.evidence_matches,
+        earlier: earlier.iter().map(|id| (*id).to_owned()).collect(),
     })
 }
 
@@ -381,6 +384,7 @@ fn says_all_of(event: &Event, other: &Event) -> bool {
 /// the source, comes from the selected rows.
 pub(super) fn joined(mut result: SourceResult, found: Vec<Found>) -> SourceResult {
     let whole = has_all_actions(&result.omissions);
+    let identities = Identities::of(&result, &found);
     for found in found {
         let LookedBack {
             event,
@@ -416,7 +420,8 @@ pub(super) fn joined(mut result: SourceResult, found: Vec<Found>) -> SourceResul
         if let Some(actions) = found.actions.filter(|_| whole) {
             let actions = actions.into_iter().map(|action| {
                 let event = action.session_event_index().map(|_| place);
-                names_event(action, event)
+                let identity = identities.of_action(&action);
+                as_reported(action, event, identity)
             });
             add_actions(&mut result.action_findings, actions.collect());
         }
@@ -440,26 +445,91 @@ fn omitted_matches(event: &Event) -> usize {
     counts.sum::<usize>() / 2
 }
 
-/// Puts the ordinary actions of a session in the place of those it has. One of which
-/// the others do not say everything stays.
-fn add_actions(actions: &mut Vec<ActionFinding>, session: Vec<ActionFinding>) {
-    let mut others = BTreeMap::<_, Vec<_>>::new();
-    for action in &session {
-        let known = others.entry(action.observation_id()).or_default();
-        known.push(action);
+/// The replay identities of what a scan reports. A session evaluated by itself does
+/// not know the calls of the others.
+struct Identities {
+    /// What the source as a whole says of each selected call with an action.
+    selected: BTreeMap<String, Option<ReplayIdentity>>,
+    /// The earlier calls, and how many actions have each identity.
+    earlier: BTreeSet<String>,
+    counts: BTreeMap<String, usize>,
+}
+
+impl Identities {
+    fn of(result: &SourceResult, found: &[Found]) -> Self {
+        let mut identities = Self {
+            selected: BTreeMap::new(),
+            earlier: found
+                .iter()
+                .flat_map(|found| found.earlier.clone())
+                .collect(),
+            counts: BTreeMap::new(),
+        };
+        let mut count = |identity: Option<&ReplayIdentity>| {
+            if let Some(identity) = identity {
+                let count = identities.counts.entry(identity.as_str().to_owned());
+                *count.or_default() += 1;
+            }
+        };
+        for action in &result.action_findings {
+            count(action.replay_identity());
+        }
+        for action in found.iter().filter_map(|found| found.actions.as_ref()) {
+            let earlier = action.iter();
+            let earlier =
+                earlier.filter(|action| identities.earlier.contains(action.observation_id()));
+            earlier.for_each(|action| count(action.replay_identity()));
+        }
+        let selected = result.action_findings.iter();
+        let selected = selected.filter(|action| action.detector_kind() != PROCESS_CHAIN);
+        identities.selected = selected
+            .map(|action| {
+                let identity = action.replay_identity().cloned();
+                (action.observation_id().to_owned(), identity)
+            })
+            .collect();
+        identities
     }
-    let is_said = |action: &ActionFinding| {
-        let mut others = others.get(action.observation_id()).into_iter().flatten();
-        others.any(|other| {
-            let rules = other.rule_ids();
-            other.detector_kind() == action.detector_kind()
-                && other.replay_identity() == action.replay_identity()
-                && action.rule_ids().iter().all(|rule| rules.contains(rule))
-        })
+
+    /// The one that `action`, of a session evaluated by itself, is reported with.
+    fn of_action(&self, action: &ActionFinding) -> Option<ReplayIdentity> {
+        if !self.earlier.contains(action.observation_id()) {
+            return self.selected.get(action.observation_id()).cloned()?;
+        }
+        let identity = action.replay_identity()?;
+        (self.counts.get(identity.as_str()) == Some(&1)).then(|| identity.clone())
+    }
+}
+
+/// The detector of an action that no ordinary rule found.
+const PROCESS_CHAIN: &str = "process_chain";
+
+/// Puts the ordinary actions of a session in the place of those it has. A call keeps
+/// the one it has where the other does not say everything of it.
+fn add_actions(actions: &mut Vec<ActionFinding>, mut session: Vec<ActionFinding>) {
+    let key = |action: &ActionFinding| {
+        let detector = action.detector_kind().to_owned();
+        (action.observation_id().to_owned(), detector)
     };
-    let said = actions.iter().map(is_said).collect::<Vec<_>>();
-    let place = said.iter().position(|said| *said).unwrap_or(actions.len());
-    let mut said = said.into_iter();
-    actions.retain(|_| !said.next().unwrap_or_default());
+    let others = session.iter().map(|action| (key(action), action));
+    let others = others.collect::<BTreeMap<_, _>>();
+    let mut place = None;
+    let mut kept = BTreeSet::new();
+    let mut said = BTreeSet::new();
+    for (at, action) in actions.iter().enumerate() {
+        let key = key(action);
+        if let Some(other) = others.get(&key) {
+            let rules = other.rule_ids();
+            if action.rule_ids().iter().all(|rule| rules.contains(rule)) {
+                place.get_or_insert(at);
+                said.insert(key);
+            } else {
+                kept.insert(key);
+            }
+        }
+    }
+    let place = place.unwrap_or(actions.len());
+    actions.retain(|action| !said.contains(&key(action)));
+    session.retain(|action| !kept.contains(&key(action)));
     actions.splice(place..place, session);
 }
