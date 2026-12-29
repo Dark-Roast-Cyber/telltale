@@ -522,6 +522,44 @@ A chain has no `logsource`, `detection` or `level`, and its `telltale` block
 has no `category` or `tags`. Session scoring and action findings apply the same
 link.
 
+### A second chain in one session
+
+**Known limit of `scan` and `watch`:** when a chain that was reported completes again
+later in the same session, there may be no new alert. This also holds when the second
+chain has another file or another target.
+
+A detection covers a whole session and names each chain once. It is sent again when the
+session has a new match of a rule of level `medium` or higher, or of `network.download`.
+New matches of other `low` and `informational` rules do not send it again. So it depends
+on the steps of the second chain:
+
+| Second chain in the session | What you get |
+| --- | --- |
+| Another script is downloaded, then run | An alert for the download. None says that the script was run. |
+| A download piped into a shell | An alert |
+| A credential is read, then a file uploaded with `curl` or `aws s3 cp` | An alert for the upload, which names the chain |
+| A credential is read with `git credential fill`, then a file uploaded with `azcopy` or an image pushed with `docker push` | Nothing: the rules for these commands are `informational` |
+
+The first chain of each kind in a session is always new, also when a later scan finds its
+last step, and so is a chain in another session. For OpenCode, some of these second chains
+are reported when earlier calls are no longer read again, and a first chain can be
+[sent once more](opencode-live-ingestion.md#chains-that-began-before-the-overlap).
+
+Until this is fixed:
+
+- When an alert names a chain, look at the whole session, also at what came after it.
+- `telltale scan --once --history all --log-path ./history.jsonl` writes one detection for
+  a session with what it found in all of it, such as both uploads. It names the chain
+  once and does not show that a second script was run. It does not use the scan state, so
+  it lists sessions that were reported before too.
+- `--rebuild-baselines` does not help: what was held back stays held back.
+- In your own chains, a last step with a rule of level `medium` or higher is reported each
+  time.
+
+An embedding host that reads
+[action findings](embedding.md#scores-chains-and-linked-downloads) gets each of these
+chains.
+
 ## Rule packages
 
 A rule package ships namespaced rules and chains as one YAML file in
