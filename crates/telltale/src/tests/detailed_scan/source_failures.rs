@@ -1,6 +1,5 @@
 //! What a host can tell about a source that failed: why, and when to try again.
 use super::*;
-use std::time::{Duration, Instant};
 
 fn failure(source: &Source, control: &ScanControl) -> SourceScanFailure {
     failure_with(&Pipeline::builder().build().unwrap(), source, control)
@@ -67,20 +66,25 @@ fn a_file_that_may_not_be_read_is_told_from_a_lock() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let row = call("a", "2026-09-17T00:00:00Z", "ls");
-    let mut sources = vec![write_source(root.path(), "a.jsonl", "s", &[row])];
-    #[cfg(feature = "opencode-sqlite")]
-    {
-        let store = root.path().join("sessions.db");
-        std::fs::write(&store, "").unwrap();
-        sources.push(Source {
+    let store = root.path().join("sessions.db");
+    std::fs::write(&store, "").unwrap();
+    let sources = [
+        write_source(root.path(), "a.jsonl", "s", &[row]),
+        Source {
             client: ClientId::OpenCode,
             kind: SourceKind::Sqlite,
             source_id: "opencode.sqlite".into(),
             path: store,
-        });
-    }
-    for source in &sources {
-        std::fs::set_permissions(&source.path, std::fs::Permissions::from_mode(0)).unwrap();
+        },
+    ];
+    // Without the feature a store is not read at all.
+    let readable = if cfg!(feature = "opencode-sqlite") {
+        2
+    } else {
+        1
+    };
+    for source in &sources[..readable] {
+        std::fs::set_permissions(&source.path, std::fs::Permissions::from_mode(0o000)).unwrap();
         // A privileged user reads it all the same.
         if std::fs::File::open(&source.path).is_ok() {
             return;
@@ -103,6 +107,7 @@ fn a_file_that_may_not_be_read_is_told_from_a_lock() {
 #[cfg(feature = "opencode-sqlite")]
 #[test]
 fn a_locked_store_is_told_and_does_not_outlast_the_deadline() {
+    use std::time::{Duration, Instant};
     let pipeline = Pipeline::builder().build().unwrap();
     for (client, source_id) in [
         (ClientId::OpenCode, "opencode.sqlite"),
