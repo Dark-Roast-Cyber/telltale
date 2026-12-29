@@ -1092,9 +1092,9 @@ configuration, scanner state, canonical JSONL with rotations, and outbox with
 its SQLite/coordination sidecars. See the inventory and quiescing guidance in
 [controlled deployment](controlled-deployment.md#back-up-and-quiesce).
 The durable outbox records each present JSONL generation's file identity.
-A restore that creates a new file for the log that was read last is refused even if the
-path and bytes match. Since v0.8.0 this reports
-`durable JSONL generation metadata contains a missing present generation`.
+A restore that creates a new file for the log that was read last is read from its start,
+with a warning that `the log last read is gone`. Events that the outbox has are not sent
+again. Up to 0.9.0-rc.1 this stopped every scan.
 A copied backup is evidence for reconciliation, not a resumable durable set.
 
 #### When durable delivery refuses the log
@@ -1104,12 +1104,11 @@ cannot read the log:
 
 | The message contains | What happened | What you can do |
 | --- | --- | --- |
-| `missing present generation (the one last read)` | The log file that was read last is gone, so nothing shows what was read of the later ones. | Move the file itself back if you have it; a copy has another file identity. Otherwise use a new outbox. |
-| `missing present generation` | Another log file is gone, and nothing shows that all of it was read. | The same. |
+| `missing present generation` | A log file that is not the one last read is gone, and nothing shows that all of it was read. | Move the file itself back if you have it; a copy has another file identity. Otherwise use a new outbox. |
 | `not all of it was read` | A rotated file sorts before the log that was read last, but the outbox does not have all its events. Someone put it there or changed it, or a release up to 0.9.0-rc.1 named it so while durable delivery was off. | Use a new outbox: it reads this file too. If you move the file away instead, delivery goes on, but the events that are only in it are never sent. |
 | `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
 | `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
-| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last, or the names show that a log between them is missing. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
+| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
 | `different canonical JSONL journal` | The path of the local JSONL has changed. | Set it back, or use a new outbox. |
 | `is damaged or empty` | A line in the middle of the named log is no Telltale record. A new outbox does not help, because it reads the same line. | Delete that line as shown below. |
 | `then cut the original to its first` | The log, or a rotated one, ends with bytes that are no record. | Stop Telltale, copy the file, and cut the original to the length that the message names. |
@@ -1141,7 +1140,7 @@ next one. Keep the copy: when two records ran together in that line, both are on
 You can switch to best-effort delivery and back. The log files written in between are then
 read and sent, so the receiver gets their events a second time. But best-effort delivery
 deletes rotated files beyond `keep`. If the log was rotated more often than that, the file
-that was read last is gone, and you need a new outbox.
+that was read last is gone, as told below.
 
 A warning, `was never read, so its events were not sent`, comes for a file that a release
 up to 0.9.0-rc.1 passed over without telling, once and again if its length changes.
@@ -1151,9 +1150,24 @@ there.
 Two changes do not stop anything. A rotated log file that was read completely can be
 deleted by hand: its events are in the outbox, and a warning says that it is gone. And a
 new log file can get the file identity of a deleted one, which some file systems do at
-once. It is read from its start if it comes after the log that was read last and the names
-show no missing log between them. The names count the logs of a day, so a log that is
-missing at the end of one day is not noticed when the next day begins with its first name.
+once. It is read from its start if it comes after the log that was read last.
+
+A log that is missing is told once in a warning, and delivery goes on, because the events
+in it cannot be read any more:
+
+- `the log last read is gone`: durable delivery reads all logs that are left from their
+  start. Events that it has already are not sent again. What was written to the missing
+  file after the last scan read it is not sent.
+- `is missing before`: the names count the logs of a day, and a number was left out after
+  the log that was read last. Someone deleted a log that durable delivery had not read,
+  such as one from a time when it was off. Releases up to 0.9.0-rc.1 could also leave out
+  a number by themselves.
+- `the local JSONL was gone`: there are rotated logs but no active one, in either delivery
+  mode. This also comes after a scan that was killed while it rotated the log; then nothing
+  is lost.
+
+Two cases leave nothing to notice: the last log of a day, when the next day begins with its
+first name, and the active log as long as there is no rotated one.
 
 Do not change rotated logs. Telltale notices when the end of one that was read no longer
 is what it read, as when an event was added. It does not notice a change that keeps the
@@ -1184,8 +1198,30 @@ response content.
 A scan sends its events to a best-effort sink in batches. One that the receiver
 rejects for what it holds (HTTP or item status 400, 413 or 422, or an HEC payload
 rejection) is lost for that sink, but the later ones are still sent, and the first
-such error is reported. Any other failure, such as no connection, exhausted retries
-or refused credentials, ends the delivery and is the one reported. Durable single-event sends instead require exactly one
+such error is reported. The same holds when Elasticsearch takes a part of a batch and
+refuses other items for now (408, 429 or 5xx) until `max_attempts` is used up; the next
+batch then waits for as long as another attempt would have. Any other failure, such as no
+connection, a request that is refused as a whole until its attempts are used up, a batch
+of which nothing was taken, or refused credentials, ends the delivery and is the one
+reported.
+
+If the receiver answers 429 or 5xx with a `Retry-After` in seconds, the next attempt does
+not come sooner. Durable delivery waits for at most an hour because of it. A best-effort
+sink waits for up to 30 seconds, and makes no other attempt if it is asked for more. A date
+is not read.
+
+A failure of a best-effort sink says what became of its events, in `sink_failures` of the
+scan summary and in the `sink_delivery_failure` alert:
+
+| `sink_failures` | Alert | Events |
+| --- | --- | --- |
+| `event_count` | `events` | all of this delivery |
+| `refused_count` | `refused` | the receiver answered that it did not take them |
+| `uncertain_count` | `uncertain` | it may have them: an attempt got no answer, one of a gateway (5xx), or one that does not say it |
+| `not_sent_count` | `not_sent` | never sent, because an earlier batch failed |
+
+None of the last three is sent again later; durable delivery does that. The entry of a
+durable sink has no counts, because its events are in the outbox. Durable single-event sends instead require exactly one
 `index` item with the matching `_id`, a consistent `errors` flag, and status/result
 `200`/`updated` or `201`/`created` before acknowledgment. Item statuses 408, 429,
 and 5xx use the persisted retry budget; 401/403 block for operator action;
@@ -1241,33 +1277,43 @@ about 45 hours, and each further one adds up to a day. Consider before you use i
 ### Durable storage boundaries
 
 Durable admission is serialized for cooperating Telltale writers by the private
-outbox sidecar lock. A ready-work drain runs before the capacity gate, so an
-acknowledged pending row can release capacity without a restart; blocked and
-retry-delayed rows remain capacity-consuming until their normal state transition
-or an explicit blocked-delivery release. The admission lock covers recovery,
-ready-work selection, transport attempts and result commits, capacity inspection,
-JSONL append, and reconciliation. Standalone dispatch uses the same owner across
-selection, transport, and result commit, even with distinct scanner-state paths;
-admission predrain reuses its held owner without recursive locking. Contention
-fails immediately with structured `DurableStorage`: the losing invocation does
-not send, update delivery state, or prune generations. This is not a distributed
-lock service and does not prevent at-least-once crash replay duplicates.
+outbox sidecar lock. The canonical JSONL is written and the scanner state saved before
+anything is sent. Only when the queue has no room for a batch is ready work sent first,
+for at most half of the time below, so an acknowledged row can release capacity without
+a restart; blocked and retry-delayed rows remain capacity-consuming until their normal
+state transition or an explicit release. The admission lock covers recovery, selection,
+transport attempts and result commits, capacity inspection, JSONL append, and
+reconciliation, also with distinct scanner-state paths. Contention fails immediately with
+structured `DurableStorage`: the losing invocation does not send, update delivery state,
+or prune generations. This is not a distributed lock service and does not prevent
+at-least-once crash replay duplicates.
 
-Each dispatch invocation now selects at most 16 rows per sink and stops selecting
-for that sink after 100 ms. An in-flight request may finish up to its configured
-transport timeout; this is not a 100 ms cancellation deadline. Each configured
-sink receives its own share, so a large backlog in one cannot exhaust another's
-share. Unselected rows remain durable for later invocations. A full queue can
-still reject admission if the bounded drain does not free enough capacity.
-Total network time scales with configured sink count and timeouts, not backlog
-length. Reconciliation and storage costs remain separate limitations below.
+`telltale scan` begins deliveries for at most 5 seconds in all, however many sinks there
+are and also when it reads session files over 128 MiB one after the other: it sends once
+all are read and what they gave is in the local JSONL. What is left waits for the next
+scan. `telltale watch` delivers once a second, at
+most 16 events for each sink and none begun after 100 ms, so it notices changes and stop
+signals meanwhile. In both:
+
+- the sinks are served at the same time, so a slow one takes nothing from the others, and
+  another one begins each time;
+- events go out in the order they were found, a retry that is due in its own place;
+- a sink's turn ends at a failure that the next event would meet too, such as no
+  connection, 429, 5xx or refused credentials. An outage so uses up the attempts of
+  one event at a time;
+- a request under way may still take the sink's `timeout_ms`. A scan holds the state,
+  log and outbox locks until then, and another scan that starts meanwhile is refused.
+
+Total network time therefore depends on the time budget and the longest timeout, not on
+the backlog or the number of sinks. An alert about a failed sink is sent to the others
+outside this budget. Reconciliation and storage costs remain separate limitations below.
 
 Queue capacity is set under `delivery:` in `outputs.d` with
 `max_pending_events` (default 100000) and `max_pending_bytes` (default
 536870912, 512 MiB). Both must be positive, and best-effort delivery rejects
 them. They limit admission of new work into the pending queue; they are not a
 disk quota (see terminal payload retention below). Replay of already accepted
-canonical JSONL and the ready-work drain continue at or over a limit, including
+canonical JSONL and the delivery of ready work continue at or over a limit, including
 after a limit is lowered. A refusal is structured `DurableStorage` naming
 `pending_events` or `pending_bytes`:
 
@@ -1539,7 +1585,7 @@ name stays `telltale-events.jsonl`. Rotated files are named
 same-day rotations. Files beyond the keep count are deleted oldest-first.
 With durable delivery a file is deleted only once all its events are in the outbox. If
 Telltale is killed while it deletes one, a file of up to about the max size can stay
-beyond the keep count. Once its events are in the outbox, you can delete it by hand.
+beyond the keep count. A later scan deletes it when its turn comes.
 
 For a Windows user-profile deployment with built-in rotation, set both paths on
 the same Filebeat `filestream` input.

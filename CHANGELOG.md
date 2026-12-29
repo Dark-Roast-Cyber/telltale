@@ -48,10 +48,10 @@
   file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
   a rotated log that was read completely is deleted by hand. The same holds after
   durable delivery was off for no more rotations than `keep`, also if the last one was
-  interrupted. After more rotations a new outbox is needed, and what still waited in the
-  old one is not sent if its log was deleted. Installations that stopped because of a file
-  identity go on with the next scan if the names of the logs show none missing, which they
-  do not for the last logs of a day. Where durable delivery still refuses the log, the
+  interrupted. If the log last read is gone, as after more rotations or when someone
+  deletes the active log, a warning says so and all logs that are left are read again
+  without sending an event twice. Installations that stopped because of a file
+  identity go on with the next scan. Where durable delivery still refuses the log, the
   message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
 - Fixed, output: durable delivery no longer passes over events without a word that turn up
   before the log that was read last, in a file that was put there by hand or that was
@@ -61,6 +61,33 @@
   now take its place, but not one of the log that was read last. A change that keeps the
   length of a file and its last record is not noticed; such a file is kept when its turn
   to be deleted comes.
+- Fixed, output: one event that Elasticsearch refused with 429 until the attempts were used
+  up kept all later batches of a best-effort scan from being sent, and the alert spoke of
+  one failed item. Later batches are now sent if the receiver took a part of the batch.
+  The warning says how many of the events are not confirmed as delivered. The alert and
+  `sink_failures` of the scan summary also say how many of them were refused, are uncertain
+  or were never sent: `event_count`, `refused_count`, `uncertain_count` and
+  `not_sent_count` are new. See [what a failure
+  says](docs/telemetry-output.md#delivery-guarantees).
+- Added, output: a `Retry-After` in seconds is honoured, by a best-effort sink up to 30
+  seconds and by durable delivery up to an hour.
+- Fixed, output: with durable delivery, one `telltale scan` sent only the first 100 ms of
+  what waited, 1 to 4 of 300 events in a test, and in no particular order. It now sends
+  for up to 5 seconds in all, in the order the events were found. The local log is
+  written before anything is sent, sinks no longer wait for each other, and an outage uses
+  up the attempts of one event at a time instead of up to 16. While there is a backlog a
+  scan holds its locks for longer, so another one that starts meanwhile is refused more
+  often. See [durable storage
+  boundaries](docs/telemetry-output.md#durable-storage-boundaries).
+- Fixed, output: when a scan was killed while it deleted a rotated log, and the next log
+  got the file identity of the deleted one, durable delivery kept that log for ever and
+  compared it in full in every scan. It is now deleted when its turn comes.
+- Changed, output: a local JSONL that is missing is now told once in a warning. Before, its
+  events were lost without a word if durable delivery had not read them yet, such as after
+  it was off. The names of the rotated logs show it, or rotated logs without an active one.
+  The last log of a day and an active log without rotated ones still [leave nothing to
+  notice](docs/telemetry-output.md#when-durable-delivery-refuses-the-log). Such a gap no
+  longer stops delivery when a later log has the file identity of a deleted one.
 - Changed, output: when a line in the middle of the local JSONL is damaged or empty,
   durable delivery names the file and the line and says how to go on without losing
   another event.

@@ -1,7 +1,9 @@
 //! A log write that fails on a full disk, in both delivery modes.
 
 use super::*;
-use crate::sinks::{SwitchableStatusServer, accepted_hec_response, start_switchable_status_server};
+use crate::sinks::{
+    SwitchableStatusServer, accepted_hec_response, delivery_rows, start_switchable_status_server,
+};
 use std::path::PathBuf;
 use std::process::Output;
 use tempfile::TempDir;
@@ -126,6 +128,103 @@ fn a_disk_that_was_full_once_costs_no_event() {
             event["event_type"] == "detection" && line.contains("\"second\"")
         });
         assert_eq!(of_second.count(), 1);
+    }
+    stop(server);
+}
+
+/// The receiver takes everything, so one scan delivers what it found.
+#[test]
+fn one_scan_delivers_its_events_to_a_receiver_that_takes_them() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    let setup = Setup::durable(&server, "{ max_attempts: 3 }");
+    for index in 0..60 {
+        setup.session(&format!("session-{index}"));
+    }
+    let summary = setup.scan();
+    let rows = delivery_rows(&setup.path("outbox/outbox.sqlite"));
+    assert!(rows.len() > 60, "{rows:?}");
+    assert!(rows.iter().all(|row| row.0 == "acked"), "{rows:?}");
+    assert_eq!(summary["delivery"]["status"], "delivered");
+    stop(server);
+}
+
+/// Someone deletes logs while durable delivery is off. The scan that meets it says so,
+/// and no later one.
+#[test]
+fn a_missing_log_is_told_once() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    let setup = Setup::durable(&server, "{ max_attempts: 3 }");
+    let config = setup.path("conf/outputs.d/outputs.yaml");
+    let rotation = "    rotation: { max_size_bytes: 1, keep: 9 }\n";
+    let durable = fs::read_to_string(&config).expect("outputs") + rotation;
+    let log = serde_json::to_string(&setup.path("events.jsonl")).expect("path");
+    let local = format!(
+        "version: 1\nsinks:\n  - name: canonical\n    type: jsonl\n    path: {log}\n{rotation}"
+    );
+    let scan = |outputs: &str, session: &str| {
+        fs::write(&config, outputs).expect("outputs");
+        setup.session(session);
+        let output = setup.scan_command().output().expect("scan");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).expect("text")
+    };
+    let rotated = |counter: &str| {
+        let mut names = fs::read_dir(setup.temp.path()).expect("logs").flatten();
+        let name = names.find(|entry| {
+            let name = entry.file_name().into_string().expect("name");
+            name.starts_with("events-") && name.ends_with(&format!("{counter}.jsonl"))
+        });
+        name.expect("rotated log").path()
+    };
+    assert_eq!(scan(&durable, "a"), "");
+    for session in ["b", "c", "d", "e"] {
+        assert_eq!(scan(&local, session), "");
+    }
+    fs::remove_file(rotated(".2")).expect("delete a rotated log");
+    fs::remove_file(setup.path("events.jsonl")).expect("delete the active log");
+    let told = scan(&local, "f");
+    assert!(told.contains("the local JSONL was gone"), "{told}");
+    assert_eq!(scan(&local, "g"), "");
+    let told = scan(&durable, "h");
+    assert!(told.contains("is missing before events-"), "{told}");
+    assert_eq!(told.lines().count(), 1, "{told}");
+    assert_eq!(scan(&durable, "i"), "");
+    stop(server);
+}
+
+/// Someone deletes the active log while durable delivery is on. Every later scan goes on,
+/// says it once and sends nothing twice.
+#[test]
+fn a_deleted_active_log_stops_no_scan() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    for rotation in ["", "    rotation: { max_size_bytes: 1, keep: 9 }\n"] {
+        let setup = Setup::durable(&server, "{ max_attempts: 3 }");
+        let config = setup.path("conf/outputs.d/outputs.yaml");
+        let outputs = fs::read_to_string(&config).expect("outputs") + rotation;
+        fs::write(&config, outputs).expect("outputs");
+        let rows = || delivery_rows(&setup.path("outbox/outbox.sqlite")).len();
+        let requests = || server.requests.load(std::sync::atomic::Ordering::SeqCst);
+        let before = requests();
+        let scan = |session: &str| {
+            setup.session(session);
+            let output = setup.scan_command().output().expect("scan");
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stderr).expect("text")
+        };
+        for session in ["a", "b", "c"] {
+            assert_eq!(scan(session), "");
+        }
+        let known = rows();
+        fs::remove_file(setup.path("events.jsonl")).expect("delete the active log");
+        let told = scan("d");
+        assert!(told.contains("the log last read is gone"), "{told}");
+        assert_eq!(told.matches("warning: ").count(), 1, "{told}");
+        assert!(rows() > known);
+        assert_eq!(scan("e"), "");
+        assert_eq!(requests() - before, rows(), "each event is sent once");
     }
     stop(server);
 }
