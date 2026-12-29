@@ -323,6 +323,11 @@ that looks back has sent it. After an upgrade, a chain can also be sent once mor
 earlier release had dropped the hashes of its session and kept new ones since. Neither
 comes again at a later scan.
 
+When a best-effort sink fails, the local log and every other sink still get the chain,
+once. As with any detection, the sink that failed gets it later only if what the event
+says changes, such as when other evidence is no longer read. Later chains are reported as
+before.
+
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,
 so unseen late or backdated rows in the unfinished overlap are not skipped.

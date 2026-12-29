@@ -650,3 +650,42 @@ fn a_link_that_an_earlier_release_dropped_is_news_once() {
         assert!(!joins(&mut state, &found, "first"));
     }
 }
+
+/// A sink did not get a chain, but another place did. It is not sent again while its
+/// event says the same, whatever else is known of the session, and every other link
+/// is news as before.
+#[test]
+fn a_link_that_a_sink_did_not_get_is_not_news_at_every_scan() {
+    let known = detection("s", &[("1", "one")]);
+    let found = detection("s", &[("1", "one"), ("2", "two")]);
+    for known_before in [true, false] {
+        let mut state = ScanState::default();
+        assert!(!known_before || known.is_news(&mut state));
+        assert!(joins(
+            &mut state,
+            &detection("other", &[("1", "one")]),
+            "other"
+        ));
+        for scan in 0..6 {
+            let before = state.reported_entries();
+            let (event, matches) = (&found.event, &found.matches);
+            let (routine, links) = (BTreeSet::new(), [short("first")]);
+            let news = state.links_are_news("source", event, &routine, matches, &links);
+            assert_eq!(news, scan == 0, "{known_before}: {scan}");
+            if news {
+                state.report_links("source".into(), event, &routine, matches, &links);
+            }
+            state.forget_reported_since(before);
+            state = reloaded(&state);
+        }
+        // What the event says besides was not received, so what is left of it is news.
+        let less = detection("s", &[("2", "two")]);
+        assert!(joins(&mut state, &less, "first"), "{known_before}");
+        assert!(!joins(&mut state, &less, "first"), "{known_before}");
+        assert!(joins(&mut state, &less, "second"), "{known_before}");
+        assert!(!joins(&mut state, &less, "second"), "{known_before}");
+        let other = detection("other", &[("1", "one")]);
+        assert!(!joins(&mut state, &other, "other"));
+        assert!(joins(&mut state, &other, "second"));
+    }
+}
