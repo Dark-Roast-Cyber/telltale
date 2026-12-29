@@ -748,6 +748,32 @@ and correlation. A log row cannot show whether its stored `session_id` was a
 reported marker or a raw id that is literally marker text, so export reads an
 exact marker as a reported id.
 
+### What an allowlist entry covers
+
+A session has one detection, which names all the rules that matched in it. An
+allowlist suppresses it whole or not at all: nothing is taken out of a detection.
+
+- An entry with `rule_ids` or `categories` covers these rules. The detection is
+  suppressed only if each of its rules and chains is covered, by one entry or by
+  several together. Otherwise it is reported whole, with its full score, and nothing
+  in it shows that an entry matched.
+- A chain is covered only by its own ID in `rule_ids`. It has no category, and it does
+  not fall with the rules that are its steps.
+- Rules of severity `low` or `informational`, such as `execution.shell` for any shell
+  command, do not keep a detection that is covered otherwise. `network.download` is the
+  exception and has to be covered.
+- If an entry has both `rule_ids` and `categories`, one rule has to match both.
+- An entry without `rule_ids` and `categories` covers everything in the sessions it
+  matches, also what happens in them later.
+- `tool_names` is a condition on the session, not on a rule: it is compared with the
+  `tool_name` of the detection, which is the first tool call that was read of the
+  session. An entry with only `tool_names: [Bash]` therefore hides every finding of
+  each session that begins with a Bash call, and none of a session that begins with
+  another tool. Add `rule_ids`.
+
+In a session that also has a finding that is not covered, a new match of an allowlisted
+rule can report that detection again, because it is part of the same detection.
+
 **Trust boundary:** Treat `organization-rules.d`, `rules.d`, and `ui-rules.d` as
 trusted operator configuration. Protect them from untrusted or unsigned writes:
 higher tiers can fully replace bundled rules, including disabling or changing

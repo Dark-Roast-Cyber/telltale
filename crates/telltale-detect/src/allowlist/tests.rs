@@ -7,7 +7,23 @@ use telltale_schema::event::{
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
 use telltale_schema::source::Source;
 
-use super::{Allowlist, Suppression, suppress_detection};
+use super::{Allowlist, RuleCoverage, Suppression, suppress_detection};
+
+/// `routine.shell` is routine, and the others are not.
+fn rules() -> RuleCoverage {
+    let category = |(id, category): (&str, &str)| (id.to_string(), category.to_string());
+    RuleCoverage {
+        categories: [
+            ("noisy.download", "download"),
+            ("other.download", "download"),
+            ("other.secret", "secret_access"),
+            ("routine.shell", "execution"),
+        ]
+        .map(category)
+        .into(),
+        routine: ["routine.shell".to_string()].into(),
+    }
+}
 
 fn source() -> Source {
     Source {
@@ -65,11 +81,60 @@ fn suppression_requires_all_specified_criteria_to_match() {
 
     assert_eq!(
         allowlist
-            .suppression_for(&source(), &event())
+            .suppression_for(&source(), &event(), &rules())
             .expect("suppressed")
-            .name,
-        "known-fixture"
+            .names,
+        ["known-fixture"]
     );
+}
+
+/// One rule that no entry covers keeps the detection whole.
+#[test]
+fn rule_entries_suppress_only_a_detection_they_cover_whole() {
+    let found = |entries: &str, rule_ids: &[&str]| {
+        let mut event = event();
+        event.rule_ids = rule_ids.iter().map(|id| id.to_string()).collect();
+        Allowlist::from_yaml(&format!("suppressions:\n{entries}"))
+            .unwrap()
+            .suppression_for(&source(), &event, &rules())
+            .map(|found| found.names.join(" "))
+    };
+    let download = "- {name: d, rule_ids: [noisy.download]}\n";
+    let category = "- {name: c, categories: [download]}\n";
+    let chain = "- {name: h, rule_ids: [chain.synthetic]}\n";
+    let two = format!("{download}{chain}");
+    // The criteria of an entry hold for one rule, not for two of the session.
+    let crossed = "- {name: x, rule_ids: [noisy.download], categories: [secret_access]}\n";
+    let both = "- {name: b, rule_ids: [noisy.download], categories: [download]}\n";
+    let other_client = "- {name: o, clients: [claude], categories: [download]}\n";
+    let other_tool = "- {name: o, tool_names: [edit], categories: [download]}\n";
+    let session = "- {name: s, session_ids: [session-a]}\n";
+    let tool = "- {name: t, tool_names: [shell]}\n";
+    for (entries, rule_ids, expected) in [
+        (download, &["noisy.download"][..], Some("d")),
+        (download, &["noisy.download", "routine.shell"], Some("d")),
+        (download, &["noisy.download", "other.secret"], None),
+        (download, &["noisy.download", "other.download"], None),
+        (category, &["noisy.download", "other.download"], Some("c")),
+        // A chain has no category, and does not fall with its steps.
+        (category, &["noisy.download", "chain.synthetic"], None),
+        (chain, &["noisy.download", "chain.synthetic"], None),
+        (&two, &["noisy.download", "chain.synthetic"], Some("d h")),
+        // Routine activity alone is not what the entry names.
+        (download, &["routine.shell"], None),
+        (crossed, &["noisy.download", "other.secret"], None),
+        (both, &["noisy.download"], Some("b")),
+        (other_client, &["noisy.download"], None),
+        (other_tool, &["noisy.download"], None),
+        (session, &["noisy.download", "other.secret"], Some("s")),
+        (tool, &["noisy.download", "other.secret"], Some("t")),
+    ] {
+        assert_eq!(
+            found(entries, rule_ids).as_deref(),
+            expected,
+            "{entries}{rule_ids:?}"
+        );
+    }
 }
 
 fn event_in_session(session_id: &str) -> telltale_schema::event::Event {
@@ -106,7 +171,7 @@ fn session_entry_copied_from_an_event_suppresses_that_session() {
     for entry in [reported.as_str(), "MixedCaseFixture01"] {
         assert!(
             session_allowlist(entry)
-                .suppression_for(&source(), &event)
+                .suppression_for(&source(), &event, &rules())
                 .is_some(),
             "entry {entry} must suppress"
         );
@@ -119,10 +184,14 @@ fn session_stored_under_another_sessions_reported_text_is_not_suppressed() {
     let allowlist = session_allowlist(&reported);
     let impostor = event_in_session(&reported);
 
-    assert!(allowlist.suppression_for(&source(), &impostor).is_none());
+    assert!(
+        allowlist
+            .suppression_for(&source(), &impostor, &rules())
+            .is_none()
+    );
     assert!(
         session_allowlist(&reported_session_id(&impostor))
-            .suppression_for(&source(), &impostor)
+            .suppression_for(&source(), &impostor, &rules())
             .is_some(),
         "the impostor's own reported id still suppresses it"
     );
@@ -138,7 +207,7 @@ fn suppressed_detection_remains_a_detection_but_drops_risk() {
         evidence_fields: vec!["tool_result".to_string()],
     }];
     let suppression_match = super::SuppressionMatch {
-        name: "known-fixture".to_string(),
+        names: vec!["known-fixture".to_string()],
     };
 
     suppress_detection(&mut event, &suppression_match);
@@ -167,7 +236,7 @@ fn suppression_keeps_raw_matching_values_but_terminal_bytes_hide_its_name() {
     };
 
     let suppression = allowlist
-        .suppression_for(&source(), &event)
+        .suppression_for(&source(), &event, &rules())
         .expect("raw tool name must still match the allowlist");
     suppress_detection(&mut event, &suppression);
 
@@ -205,7 +274,7 @@ fn allowlist_does_not_mutate_non_detection_events() {
     suppress_detection(
         &mut event,
         &super::SuppressionMatch {
-            name: "not-applicable".to_string(),
+            names: vec!["not-applicable".to_string()],
         },
     );
     assert_eq!(event.event_type, original.event_type);

@@ -274,8 +274,8 @@ impl Finding {
         let detections = [self, older]
             .iter()
             .all(|one| matches!(one.record.family(), Event3Family::Detection(_)));
-        // One allowlisted rule suppresses a whole report. What a session did
-        // since must not hide a finding that nobody allowed.
+        // An entry can suppress a whole session, and before 0.9.0 one rule did.
+        // What a session did since must not hide a finding that nobody allowed.
         if !detections || (self.suppressed && !older.suppressed) || self.severity < older.severity {
             return false;
         }

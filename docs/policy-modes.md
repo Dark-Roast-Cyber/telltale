@@ -154,7 +154,7 @@ most 1 MiB, and `[` and `{` nest at most 128 levels deep in any configuration fi
 
 | Feature | Configuration interaction |
 | --- | --- |
-| Allowlists | Suppressed detections are logged at `informational` with the `suppressed` tag. |
+| Allowlists | A detection that the entries cover whole is logged at `informational` with the `suppressed` tag. One with a rule or chain that no entry names is reported unchanged; see [what an allowlist entry covers](install.md#what-an-allowlist-entry-covers). |
 | Analyst review | Above-threshold events carry deterministic response metadata and optional anchors; suppressed detections remain informational. |
 | Response contract | Non-suppressed emitted detections carry response metadata. Allowlist suppression clears `response`. There is no simulation mode. |
 | Operational alerts | Independent of rule category/name selection. |

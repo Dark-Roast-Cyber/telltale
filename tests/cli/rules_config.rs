@@ -2725,7 +2725,7 @@ suppressions:
   - name: fixture-custom-agent
     clients: ["codex"]
     session_ids: ["custom-agent-behavior"]
-    rule_ids: ["custom.agent.malicious_behavior"]
+    rule_ids: ["custom.agent.malicious_behavior", "approval.bypass.context"]
 "#,
     )
     .expect("allowlist fixture");

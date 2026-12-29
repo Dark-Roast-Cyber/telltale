@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
-use crate::allowlist::suppress_detection;
+use crate::allowlist::{RuleCoverage, suppress_detection};
 use crate::baseline::BaselineDeviationConfig;
 use crate::cli::historical::{JsonlEventRecord, visit_jsonl_records};
 use crate::config::load_allowlist;
@@ -989,10 +989,18 @@ fn run_scan_part(
     activities.extend(mcp_scan.events);
     let mcp_servers = mcp_scan.servers;
     let routine_rules = routine_evidence_rule_ids(&rule_set);
+    let rule_coverage = RuleCoverage {
+        categories: rule_set
+            .summaries()
+            .into_iter()
+            .map(|rule| (rule.id, rule.category))
+            .collect(),
+        routine: routine_rules.clone(),
+    };
     let joined = join_looked_back(
         &mut state,
         &mut source_fingerprints,
-        &routine_rules,
+        &rule_coverage,
         &allowlist,
         &mut detections,
         &mut detection_matches,
@@ -1003,7 +1011,8 @@ fn run_scan_part(
     for (source, detection) in &mut detections {
         let is_detection = detection.event_type == "detection";
         if is_detection
-            && let Some(suppression_match) = allowlist.suppression_for(source, detection)
+            && let Some(suppression_match) =
+                allowlist.suppression_for(source, detection, &rule_coverage)
         {
             suppress_detection(detection, &suppression_match);
             suppressed_count += 1;
@@ -1785,7 +1794,7 @@ struct Joined {
 fn join_looked_back(
     state: &mut ScanState,
     source_fingerprints: &mut ScanSourceFingerprints,
-    routine_rules: &BTreeSet<String>,
+    rules: &RuleCoverage,
     allowlist: &crate::allowlist::Allowlist,
     detections: &mut Vec<(Source, Event)>,
     matches: &mut BTreeMap<String, DetectionMatches>,
@@ -1794,7 +1803,7 @@ fn join_looked_back(
     let mut joined = BTreeMap::new();
     let suppressed = |source: &Source, event: &Event| {
         let mut event = event.clone();
-        let found = allowlist.suppression_for(source, &event);
+        let found = allowlist.suppression_for(source, &event, rules);
         if let Some(found) = &found {
             suppress_detection(&mut event, found);
         }
@@ -1804,7 +1813,7 @@ fn join_looked_back(
         let fingerprint = source_fingerprints.get(&source);
         let (hides, event) = suppressed(&source, &earlier.event);
         let (matches_now, links) = (&earlier.matches, &earlier.links);
-        if !state.links_are_news(&fingerprint, &event, routine_rules, matches_now, links) {
+        if !state.links_are_news(&fingerprint, &event, &rules.routine, matches_now, links) {
             continue;
         }
         let id = earlier.event.event_id.clone();

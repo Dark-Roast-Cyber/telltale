@@ -155,6 +155,12 @@
 - Changed, configuration: a rule file may hold at most 4 MiB, as a rule package, and an
   override, policy, allowlist, outputs or project file 1 MiB. This holds for the
   documents an embedding host passes too.
+- Fixed, allowlist: an entry for one rule or category no longer hides the other findings
+  of the same session. A detection is suppressed only if the entries cover each of its
+  rules and chains, apart from routine ones such as `execution.shell`; otherwise it is
+  reported whole. After the upgrade, an old session whose detection is no longer covered
+  is reported once when a scan reads it again. See [the migration
+  guide](docs/migrations/0.9.0.md#an-allowlist-entry-for-a-rule-hides-no-other-finding).
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

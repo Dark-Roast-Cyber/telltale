@@ -316,7 +316,9 @@ fn complete_projection_precedes_one_existing_allowlist_application() {
         "version: 1\nsuppressions:\n  - name: synthetic\n    rule_ids: [synthetic.target]\n",
     )
     .unwrap();
-    let suppression = allowlist.suppression_for(&source, event).unwrap();
+    let suppression = allowlist
+        .suppression_for(&source, event, &Default::default())
+        .unwrap();
     suppress_detection(event, &suppression);
     assert_eq!(event.risk_score, 0);
     assert_eq!(result.status, SourceProcessingStatus::Succeeded);
