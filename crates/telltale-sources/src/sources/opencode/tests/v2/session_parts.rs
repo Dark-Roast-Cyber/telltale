@@ -701,6 +701,29 @@ fn part_queries_use_the_primary_key() {
     }
 }
 
+/// OpenCode writes text that was cut inside a pair with half of it as an escape.
+#[test]
+fn a_part_with_half_a_character_keeps_its_call() {
+    let store = store();
+    store.call_message("msg_half", 1, T0, T0);
+    let whole = store.acquire(OpenCodeSqliteReadOptions::default()).unwrap();
+    let changed = store.connection.execute(
+        "update session_part set data = replace(data, '\"ok\"', '\"\\ud83d ok\"')",
+        [],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    let half = store.acquire(OpenCodeSqliteReadOptions::default()).unwrap();
+    assert_eq!(quarantine_codes(&half), [""; 0]);
+    assert_eq!(shape(&half), shape(&whole));
+    let texts = half.observations.iter().filter_map(|of| match of.body() {
+        ObservationBody::Tool(tool) => Some(tool.result().or(tool.arguments())?.clone()),
+        _ => None,
+    });
+    let texts = texts.collect::<Vec<_>>();
+    assert!(!texts.is_empty());
+    assert!(texts.contains(&JsonValue::string("\u{fffd} ok")), "result");
+}
+
 /// SQLite sorts text above every number, so a damaged position would pass for the
 /// newest one and hide the step that still runs.
 #[test]

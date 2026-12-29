@@ -85,7 +85,15 @@ fn what_the_reader_does_not_take_is_left_to_the_row() {
         Some("extension"),
     );
     // Calls that each read to one far close are not read call by call.
-    let repeated = format!("{}}}", EXEC_CALL.repeat(20_000));
+    // Neither is a string over two lines, or one that no call holds.
+    row("tools.other({}); 'a\n'", None);
+    row("tools.other({}); 'a", None);
+    // Values that each could go on to the end are not read again and again.
+    for part in ["/[", "`${", "x = /[a", "\"\\u{\";"] {
+        let script = format!("tools.other({{}}); {}", part.repeat(60_000));
+        assert!(declared("exec", &script, None).commands().is_empty());
+    }
+    let repeated = format!("{}}}", "tools.exec_command(".repeat(20_000));
     row(&repeated, None);
 
     // A name the table does not list as a script tool keeps its row.
@@ -95,4 +103,127 @@ fn what_the_reader_does_not_take_is_left_to_the_row() {
         .with_arguments(JsonValue::string(r#"tools.exec_command({cmd: "id"})"#));
     let operation = declare(TOOLS, body).operation().cloned().unwrap();
     assert!(!operation.replaces_command());
+}
+
+#[test]
+fn a_literal_command_is_read_wherever_it_stands_in_its_call() {
+    let mut missed = Vec::new();
+    for (call, command) in [
+        (
+            r#"tools.exec_command({cmd: "echo ${USER}; id"})"#,
+            "echo ${USER}; id",
+        ),
+        (
+            r#"tools.exec_command({cmd: "awk '{print $2}'"})"#,
+            "awk '{print $2}'",
+        ),
+        (r#"tools.exec_command({env: {A: "1"}, cmd: "id"})"#, "id"),
+        (r#"tools.exec_command({note: "}", cmd: "id"})"#, "id"),
+        (r#"tools.exec_command({cmd : "id"})"#, "id"),
+        (r#"tools.exec_command({'cmd': "id"})"#, "id"),
+        (r#"tools.exec_command ( { cmd: "id" } )"#, "id"),
+        (r#"tools.shell_command({command: "id"})"#, "id"),
+        (r#"tools.exec_command({...base, cmd: `id`,})"#, "id"),
+        (
+            "tools.\n  exec_command (/* { */ {cmd: // }\n 'id'}, more)",
+            "id",
+        ),
+        (
+            r#"tools.exec_command({re: /["}]/, half: a / b, cmd: "id"})"#,
+            "id",
+        ),
+        (r#"f(`a ${await tools.exec_command({cmd: "id"})} }`)"#, "id"),
+        (
+            r#"tools.exec_command({cmd: "\x69\u0064\u{20}\ud83d\ude00\q\"\n"})"#,
+            "id \u{1f600}q\"\n",
+        ),
+    ] {
+        let operation = declared("exec", &format!("text(await {call});"), None);
+        if !operation.replaces_command() || operation.commands() != [command] {
+            missed.push(call);
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// Only the command member of the call itself is its command, and only if it is
+/// written out.
+#[test]
+fn what_is_not_one_literal_command_is_no_command() {
+    for call in [
+        r#"tools.exec_command({env: {cmd: "id"}, cmd: built})"#,
+        r#"tools.exec_command({note: "cmd: 'id'", cmd: built})"#,
+        r#"tools.exec_command({precmd: "id", cmd: built})"#,
+        // Not the whole value, or not the one that counts.
+        r#"tools.exec_command({cmd: "id" + rest})"#,
+        r#"tools.exec_command({cmd: "id".repeat(2)})"#,
+        r#"tools.exec_command({cmd: `id ${rest}`})"#,
+        r#"tools.exec_command({cmd: String.raw`id`})"#,
+        r#"tools.exec_command({cmd: "id", cmd: "ls"})"#,
+        r#"tools.exec_command({cmd: "id", ["cmd"]: built})"#,
+        r#"tools.exec_command({cmd: "id", ...more})"#,
+        r#"tools.exec_command({cmd: "id", get cmd() { return built; }})"#,
+        r#"tools.exec_command({cmd: "id"}.other)"#,
+        r#"tools.exec_command(built, {cmd: "id"})"#,
+        r#"tools.exec_command({command: "id"})"#,
+        r#"tools.other({cmd: "id"})"#,
+        // Text of a call is none.
+        r#"text("tools.exec_command({cmd: 'id'})")"#,
+        "0 // tools.exec_command({cmd: 'id'})\n",
+        "0 /* tools.exec_command({cmd: 'id'}) */",
+        r#"tools.apply_patch("+tools.exec_command({cmd: 'id'})")"#,
+        r#"mytools.exec_command({cmd: "id"})"#,
+    ] {
+        let operation = declared("exec", &format!("text(await {call});"), None);
+        // The text of these is no shell input either.
+        assert!(operation.replaces_command(), "{call}");
+        assert!(
+            operation.commands().is_empty(),
+            "{call}: {:?}",
+            operation.commands()
+        );
+    }
+}
+
+/// Only the script's own `tools`, which is global, runs a call, not another member of
+/// that name.
+#[test]
+fn a_member_named_as_the_tools_calls_none() {
+    let call = r#"tools.exec_command({cmd: "id"})"#;
+    let commands = |script: &str| declared("exec", script, None).commands().to_vec();
+    for script in [
+        format!("await other.{call};"),
+        format!("await other?.{call};"),
+        format!("await other\n  . /* */ {call};"),
+        format!("await made().{call};"),
+        format!("await other[\"x\"].{call};"),
+        format!("await this.#{call};"),
+        format!("await other.globalThis.{call};"),
+        format!("await other?.globalThis?.{call};"),
+        format!("await (other).{call};"),
+        format!("await (other.globalThis).{call};"),
+        r#"await tools.sleep(1); other["tools"].exec_command({cmd: "id"});"#.to_owned(),
+        r#"await tools.sleep(1); other?.["tools"].exec_command({cmd: "id"});"#.to_owned(),
+        r#"await tools.sleep(1); other[tools].exec_command({cmd: "id"});"#.to_owned(),
+    ] {
+        assert!(commands(&script).is_empty(), "{script}");
+    }
+    for script in [
+        format!("const all = [...{call}];"),
+        format!("text({{...{call}}});"),
+        format!("other[{call}];"),
+        format!("other.x; {call};"),
+        format!("other?.x ? {call} : 0;"),
+        format!("globalThis.{call};"),
+        format!("await globalThis?.{call};"),
+        format!("await (globalThis).{call};"),
+        format!("await ((globalThis))?.{call};"),
+        format!("const all = [...globalThis.{call}];"),
+        format!("other.x; window.{call};"),
+        format!("self.{call};"),
+        format!("global.{call};"),
+        format!("this.{call};"),
+    ] {
+        assert_eq!(commands(&script), ["id"], "{script}");
+    }
 }

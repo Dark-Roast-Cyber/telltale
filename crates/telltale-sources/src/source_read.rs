@@ -12,7 +12,9 @@ use telltale_schema::clients::ClientId;
 use telltale_schema::observation::SourceScale;
 use telltale_schema::source::Source;
 
+mod characters;
 mod held;
+pub(crate) use characters::{decode, without_halves};
 pub(crate) use held::HeldValues;
 
 /// Bounded failure while reading a supported source. Display and Debug stay
@@ -219,7 +221,7 @@ pub(crate) fn each_jsonl_value(
                 if index == limits.records {
                     return Err(limit_error());
                 }
-                visit(decoded(serde_json::from_slice(line), strict)?);
+                visit(value_of(line, strict)?);
             }
             return Ok(JsonlRead {
                 bytes: bytes.len(),
@@ -253,19 +255,16 @@ pub(crate) fn each_jsonl_value(
 
 /// Whether a line that no line feed ends is the start of a value.
 fn is_unfinished(line: &[u8]) -> bool {
-    !line.iter().all(u8::is_ascii_whitespace)
-        && serde_json::from_slice::<Value>(line).is_err_and(|e| e.is_eof())
+    !line.iter().all(u8::is_ascii_whitespace) && decode::<Value>(line).is_err_and(|e| e.is_eof())
 }
 
-fn decoded(
-    value: serde_json::Result<Value>,
-    strict: bool,
-) -> Result<Option<Value>, SourceReadError> {
-    match value {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if strict => Err(error.into()),
-        Err(_) => Ok(None),
+/// The value of a line, `None` for one that does not decode. That is a failure if
+/// the read is `strict`, which also decodes no line that JSON does not allow.
+fn value_of(line: &[u8], strict: bool) -> Result<Option<Value>, SourceReadError> {
+    if strict {
+        return Ok(Some(serde_json::from_slice(line)?));
     }
+    Ok(decode(line).ok())
 }
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
@@ -341,8 +340,15 @@ fn read_jsonl(
             // A part of a line says nothing.
             Err(error) => return cut(end, Cut::Interrupted, error.into()),
         };
-        if read == 0 && !strict && !too_long && is_unfinished(&record) {
-            return Ok(end);
+        // The value of a last line that no line feed ends.
+        let mut unended = None;
+        if read == 0 && !strict && !too_long && !record.is_empty() {
+            match decode(&record) {
+                Err(error) if error.is_eof() && !record.iter().all(u8::is_ascii_whitespace) => {
+                    return Ok(end);
+                }
+                value => unended = Some(value.ok()),
+            }
         }
         let room = bounds.bytes - end.bytes;
         if read > room && !bounds.in_part {
@@ -378,7 +384,10 @@ fn read_jsonl(
                 count += 1;
                 let value = match line {
                     _ if too_long => None,
-                    Ok(line) => decoded(serde_json::from_str(line), strict)?,
+                    Ok(line) => match unended.take() {
+                        Some(value) => value,
+                        None => value_of(line.as_bytes(), strict)?,
+                    },
                     Err(_) if strict => {
                         let invalid = std::io::ErrorKind::InvalidData;
                         return Err(std::io::Error::new(invalid, "invalid JSONL UTF-8").into());
@@ -415,6 +424,10 @@ pub(crate) fn bounded_file_bytes(
     path: &std::path::Path,
     cap: usize,
 ) -> Result<Vec<u8>, BoundedReadError> {
+    bounded_bytes(open_by_name(path)?, cap)
+}
+
+fn open_by_name(path: &std::path::Path) -> Result<fs::File, BoundedReadError> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -441,7 +454,7 @@ pub(crate) fn bounded_file_bytes(
             return Err(BoundedReadError::NonRegularSource);
         }
     }
-    bounded_bytes(file, cap)
+    Ok(file)
 }
 
 /// `bounded_file_bytes` for a source coordinate opened under the trust anchors
@@ -493,15 +506,6 @@ fn open_anchored(
     Ok(file)
 }
 
-/// `bounded_file_bytes` for a transcript coordinate (see `open_anchored`).
-pub(crate) fn anchored_file_bytes(
-    root: Option<&telltale_discover::discovery::DiscoveryRoot>,
-    path: &std::path::Path,
-    cap: usize,
-) -> Result<Vec<u8>, BoundedReadError> {
-    bounded_bytes(open_anchored(root, path)?, cap)
-}
-
 /// An already-resolved (canonical) path opened without following any link or
 /// blocking (`telltale-discover`'s `open_resolved_file`), checked to be a
 /// regular file. A link anywhere in the path, including one swapped in after
@@ -525,12 +529,34 @@ fn open_resolved(path: &std::path::Path) -> Result<fs::File, BoundedReadError> {
     Ok(file)
 }
 
-/// `bounded_file_bytes` for an already-resolved path (see `open_resolved`).
-pub(crate) fn resolved_file_bytes(
+/// Reads the start of a regular file that a source names, opened as the source
+/// was but without following a final link. `most` says by the length of the file
+/// how many bytes are read; `None` reads none of it and is over the limit. Also
+/// returned is whether that was all of the file.
+pub(crate) fn file_beside(
+    access: crate::acquisition::SourceAccess<'_>,
     path: &std::path::Path,
-    cap: usize,
-) -> Result<Vec<u8>, BoundedReadError> {
-    bounded_bytes(open_resolved(path)?, cap)
+    most: impl FnOnce(u64) -> Option<usize>,
+) -> Result<(Vec<u8>, bool), BoundedReadError> {
+    use crate::acquisition::SourceAccess;
+    let file = match access {
+        SourceAccess::Direct(direct) => open_confined(direct.root, path),
+        SourceAccess::Anchored(anchored) => open_anchored(anchored.root, path),
+        SourceAccess::Resolved | SourceAccess::Large(_) => open_resolved(path),
+        SourceAccess::ByName => open_by_name(path),
+    }?;
+    let metadata = file.metadata().map_err(BoundedReadError::from_io)?;
+    if !metadata.is_file() {
+        return Err(BoundedReadError::NonRegularSource);
+    }
+    let most = most(metadata.len()).ok_or(BoundedReadError::LimitExceeded)?;
+    let mut bytes = Vec::new();
+    file.take(most as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(BoundedReadError::from_io)?;
+    let whole = bytes.len() <= most;
+    bytes.truncate(most);
+    Ok((bytes, whole))
 }
 
 fn bounded_bytes(file: fs::File, cap: usize) -> Result<Vec<u8>, BoundedReadError> {

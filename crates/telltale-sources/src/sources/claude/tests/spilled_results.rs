@@ -67,11 +67,6 @@ fn unresolvable_spills_keep_the_notice() {
     write_spill(project.path(), "invalid.txt", &[0xff, 0xfe, 0x00]);
     write_spill(
         project.path(),
-        "oversized.txt",
-        &vec![b'x'; telltale_schema::observation::TOOL_RESULT_MAX_TEXT_BYTES + 1],
-    );
-    write_spill(
-        project.path(),
         "atlimit.txt",
         &vec![b'y'; telltale_schema::observation::TOOL_RESULT_MAX_TEXT_BYTES],
     );
@@ -86,10 +81,9 @@ fn unresolvable_spills_keep_the_notice() {
         json!(spill_notice("/p/s/tool-results/../present.txt")),
         json!(spill_notice("/p/s/tool-results/pre sent.txt")),
         json!(spill_notice("/p/s/tool-results/present.exe")),
-        // Missing, not UTF-8, or over the direct tool-result budget.
+        // Missing, or not UTF-8.
         json!(spill_notice("/p/s/tool-results/missing.txt")),
         json!(spill_notice("/p/s/tool-results/invalid.txt")),
-        json!(spill_notice("/p/s/tool-results/oversized.txt")),
     ];
     let transcript = project.path().join(format!("{SPILL_SESSION}.jsonl"));
     for case in cases {

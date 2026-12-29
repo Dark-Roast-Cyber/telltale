@@ -559,5 +559,9 @@ fn qwen_results_and_failed_copilot_calls_are_read_and_redacted() {
 
 #[path = "result_text/credential_shapes.rs"]
 mod credential_shapes;
+#[path = "result_text/cut_characters.rs"]
+mod cut_characters;
+#[path = "result_text/saved_results.rs"]
+mod saved_results;
 #[path = "result_text/unread_blocks.rs"]
 mod unread_blocks;

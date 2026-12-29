@@ -159,7 +159,8 @@ fn project_into(
         let id = text(event, "id").filter(|id| {
             id.len() <= LOCAL_MAX_STRING_BYTES && CorrelationId::source_reported(id).is_ok()
         });
-        let id = id.filter(|id| is_bookkeeping(kind) || event_ids.insert(*id));
+        let is_bookkeeping_event = is_bookkeeping(kind) || is_hook_record(kind, data);
+        let id = id.filter(|id| is_bookkeeping_event || event_ids.insert(*id));
         let mut unit = Unit {
             observed_at,
             session,
@@ -189,7 +190,7 @@ fn project_into(
 
         // Bookkeeping can be large, and can contain prompts or tool declarations.
         // It is counted but never interpreted as user, assistant, or tool evidence.
-        if is_bookkeeping(kind) {
+        if is_bookkeeping_event {
             if let Some(code) = containment.code() {
                 unit.quarantine(code, None);
             }
@@ -412,6 +413,44 @@ fn is_bookkeeping(kind: &str) -> bool {
     )
 }
 
+/// What Copilot notes of a hook it ran, in the shape of its bundled schema. The
+/// input and output are the hook's: they can repeat a call or its result, which
+/// have events of their own, so nothing of them is read.
+fn is_hook_record(kind: &str, data: &Value) -> bool {
+    let Some(data) = data.as_object() else {
+        return false;
+    };
+    let is_text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.len() <= LOCAL_MAX_STRING_BYTES)
+    };
+    let of_shape = |more: &[&str]| {
+        let known = ["hookInvocationId", "hookType", "parentToolCallId"];
+        data.keys()
+            .all(|key| known.contains(&key.as_str()) || more.contains(&key.as_str()))
+            && known[..2].iter().all(|key| is_text(data.get(*key)))
+            && (!data.contains_key(known[2]) || is_text(data.get(known[2])))
+    };
+    match kind {
+        "hook.start" => of_shape(&["input"]),
+        "hook.end" => {
+            of_shape(&["output", "success", "error"])
+                && data.get("success").is_some_and(Value::is_boolean)
+                && data.get("error").is_none_or(|error| {
+                    error.as_object().is_some_and(|error| {
+                        error.get("message").is_some_and(Value::is_string)
+                            && error.iter().all(|(key, value)| {
+                                ["message", "stack", "source"].contains(&key.as_str())
+                                    && value.is_string()
+                            })
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
 }
@@ -561,11 +600,17 @@ impl Unit<'_> {
             let tool = declare(TOOLS, tool);
             let operation = tool.operation();
             let command = operation.and_then(|op| op.commands().first()).cloned();
-            // No tool table lists a call without a name.
-            let stated = arguments.filter(|_| call.name.is_none());
-            let stated = stated.and_then(|arguments| text(arguments, "command"));
-            let replaced = !replaced_arguments(&tool, &["command"]).is_empty();
-            let command = command.or(stated.filter(|_| !replaced).map(ToOwned::to_owned));
+            // The arguments of a tool that no table lists are not known, so a command
+            // is taken by the keys that shell tools take it under.
+            let stated = arguments.filter(|_| operation.is_none());
+            let command = command.or_else(|| {
+                let replaced = replaced_arguments(&tool, &["command", "cmd"]);
+                ["command", "cmd"]
+                    .into_iter()
+                    .filter(|key| !replaced.contains(key))
+                    .find_map(|key| text(stated?, key))
+                    .map(ToOwned::to_owned)
+            });
             let resource = operation
                 .and_then(|op| {
                     op.read_paths()

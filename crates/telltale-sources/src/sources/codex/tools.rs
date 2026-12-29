@@ -11,7 +11,8 @@ use telltale_schema::observation::{
     ToolOperation,
 };
 
-use crate::tool_operation::ToolSpec;
+use super::script::{ScriptCall, literal_calls};
+use crate::tool_operation::{Members, ToolSpec};
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
     // The command is an argv array.
@@ -80,41 +81,29 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("test_sync_tool", Other),
 ];
 
-const EXEC_CALL: &str = "tools.exec_command(";
-const PATCH_CALL: &str = "tools.apply_patch(";
-
-/// The calls a code-mode script names: the literal `cmd` of each
-/// `tools.exec_command({…})` and the literal patch of each
-/// `tools.apply_patch("…")`. They stand in place of the script, which is
-/// JavaScript and never shell input; nothing is executed or evaluated, so a
-/// command or patch built at run time is not read.
+/// The calls a code-mode script names: the command of each shell tool it calls
+/// and the patch of each `tools.apply_patch(…)`, where they are written out. They
+/// stand in place of the script, which is JavaScript and never shell input;
+/// nothing is executed or evaluated, so a command or patch built at run time is
+/// not read.
 ///
-/// A script that names no tool, or an `exec_command` call whose object never
-/// closes, is left to the row, as is a script that takes more reading than
-/// [`Work`] allows: its text is then read as the command, which can only add
+/// A script that names no tool is left to the row, as is one that cannot be read
+/// ([`literal_calls`]): its text is then read as the command, which can only add
 /// matches.
 fn script_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
-    let script = script_text(arguments)?;
+    let script = &*script_text(arguments)?;
     if !script.contains("tools.") {
         return None;
     }
-    let mut work = Work::for_script(script);
     let mut operation = ToolOperation::new(Other).with_replaces_command();
-    for (offset, _) in script.match_indices(EXEC_CALL) {
-        let (object, _) = script[offset + EXEC_CALL.len()..].split_once('}')?;
-        work.charge(object.len())?;
-        if let Some((_, value)) = object
-            .split_once("cmd:")
-            .or_else(|| object.split_once("\"cmd\":"))
-            && let Some(command) = script_literal(value, &mut work)?
-        {
-            operation = operation.with_command(command);
-        }
-    }
     let mut written = Vec::new();
-    for (offset, _) in script.match_indices(PATCH_CALL) {
-        let Some(patch) = script_literal(&script[offset + PATCH_CALL.len()..], &mut work)? else {
-            continue;
+    for call in literal_calls(script)? {
+        let patch = match call {
+            ScriptCall::Command(command) => {
+                operation = operation.with_command(command);
+                continue;
+            }
+            ScriptCall::Patch(patch) => patch,
         };
         for line in patch.lines() {
             if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
@@ -132,63 +121,12 @@ fn script_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
     Some(operation.with_authored_content(written.join("\n")))
 }
 
-/// The script: the argument text, or the command member of an argument object.
-fn script_text(arguments: Option<&JsonValue>) -> Option<&str> {
-    match arguments? {
-        JsonValue::String(text) => Some(text),
-        JsonValue::Object(members) => ["cmd", "command"].iter().find_map(|key| {
-            members.iter().find_map(|(name, value)| match value {
-                JsonValue::String(text) if name == key => Some(text.as_str()),
-                _ => None,
-            })
-        }),
-        _ => None,
-    }
-}
-
-/// Reading left for one script. Calls are read from their own start, so
-/// calls that never close would otherwise be read once per call.
-struct Work(usize);
-
-impl Work {
-    fn for_script(script: &str) -> Self {
-        Self(script.len().saturating_mul(8).saturating_add(1024))
-    }
-
-    fn charge(&mut self, bytes: usize) -> Option<()> {
-        self.0 = self.0.checked_sub(bytes)?;
-        Some(())
-    }
-}
-
-/// A quoted literal at the start of `text`, with its escapes read. The outer
-/// `None` is spent [`Work`]; the inner one is text that is no closed literal.
-fn script_literal(text: &str, work: &mut Work) -> Option<Option<String>> {
-    let mut chars = text.trim_start().chars();
-    let Some(quote) = chars.next().filter(|c| matches!(c, '\'' | '"' | '`')) else {
-        return Some(None);
-    };
-    let mut value = String::new();
-    while let Some(c) = chars.next() {
-        work.charge(c.len_utf8())?;
-        if c == quote {
-            return Some(Some(value));
-        }
-        if c == '\\' {
-            let Some(next) = chars.next() else {
-                return Some(None);
-            };
-            value.push(match next {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                c => c,
-            });
-        } else {
-            value.push(c);
-        }
-    }
-    Some(None)
+/// The script: the argument text, or the command member of an argument object, which
+/// can be encoded.
+fn script_text(arguments: Option<&JsonValue>) -> Option<String> {
+    let members = Members::of(arguments);
+    let raw = members.raw().map(str::to_owned);
+    raw.or_else(|| ["cmd", "command"].iter().find_map(|key| members.text(key)))
 }
 
 #[cfg(test)]

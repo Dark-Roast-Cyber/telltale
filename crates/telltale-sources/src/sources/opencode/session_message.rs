@@ -41,7 +41,7 @@ use crate::acquisition::{
     QuarantinedUnit, SessionMetadata, SourceRead, TIMESTAMP_NOT_NAMED, TranscriptOrderBudget,
     UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED, UNTIMED_NOT_READ, UNUSABLE_SEQUENCE,
 };
-use crate::source_read::{SourceReadError, collect_string_values};
+use crate::source_read::{SourceReadError, collect_string_values, decode};
 use crate::sources::sqlite_session::{
     compares_bytes, is_reported_as_stored, stored_session_id, unfound_by_hash,
 };
@@ -1789,7 +1789,7 @@ fn decode_row(
     let seq = row["seq"].as_i64().and_then(|seq| u64::try_from(seq).ok());
     let mut data = row["data"]
         .as_str()
-        .and_then(|data| serde_json::from_str::<Map<String, Value>>(data).ok());
+        .and_then(|data| decode::<Map<String, Value>>(data.as_bytes()).ok());
     // OpenCode strips `id` and `type` before storing `data`. The columns say what
     // the row is, whatever a copy there does.
     let copied = data.as_mut().is_some_and(|data| {

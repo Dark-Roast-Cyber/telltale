@@ -42,7 +42,7 @@ use crate::acquisition::{QuarantinedUnit, RetainedBound, stated_session};
 use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
-    limit_error,
+    decode, limit_error,
 };
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records, pi_ownership};
@@ -377,7 +377,7 @@ fn stored_json(value: ValueRef<'_>) -> Option<Vec<u8>> {
 
 /// The entry a row holds, null for one that is no JSON, which is no entry.
 fn entry(text: &[u8]) -> Value {
-    serde_json::from_slice(text).unwrap_or_default()
+    decode(text).unwrap_or_default()
 }
 
 /// Adds bytes to a whole-store read total within the source bound.
