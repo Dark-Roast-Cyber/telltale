@@ -93,3 +93,14 @@ fn strictness_stays_with_the_row_that_declares_it() {
         );
     }
 }
+
+/// A strict read, as of a hook journal, fails such a call and keeps no part of its text.
+#[test]
+fn a_strict_read_keeps_no_ends_of_a_long_result() {
+    let long = serde_json::Value::from("word \n".repeat(20_000));
+    let read =
+        |bounds| with_source_result(ToolObservation::new(), &long, ResultText::Direct, bounds);
+    let error = read(ValueBounds::Strict).unwrap_err();
+    assert!(error.bound_dimension().is_some());
+    assert!(read(ValueBounds::Replace).unwrap().has_result_text());
+}
