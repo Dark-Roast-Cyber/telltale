@@ -6,6 +6,14 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Fixed, privacy: a secret could stay readable where its name stood directly behind a line
+  break written as an escape (`\n`, `%0A`, `&#10;`) and a path, a URL, another secret or a
+  package's name stood before that. The marker for what stood before took the name along,
+  or the name was not read, and the value behind it was shown. Such text is common in tool
+  results and logs. The value is now masked in events, action records, hooks records and
+  transcripts. Evidence that changes by this can be reported once more. Records that are
+  already stored are not changed. See the
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt).
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to

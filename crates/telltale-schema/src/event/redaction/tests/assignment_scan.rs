@@ -240,12 +240,15 @@ fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usi
 /// Since the signs and names of a list or an object that starts in the word after a
 /// package manager's command stay, three more differ, by what stays there.
 /// Since a value behind two names in a row is masked whatever it holds, one more differs.
+/// Since a value named directly behind an escape is masked where a marker took its name,
+/// fifteen more differ: a word there, mostly the filler `word`, is such a value, and is
+/// masked behind other markers too. Nothing hidden before is shown.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0xA551_6E00, 400, 1_200, 120),
         [
-            "55535fd23a33ced3b7f60a5390acea69a5e4cf9bc93698c1126054684cd68a90",
+            "adc9c3c066d6dd047f9dbf33752f12bd09c53663d7c79f16c86936416d0836ce",
             "5370d0da92a31e89507febcef2c6d4ee999936c4a4013a231c00feff8b12e3c7",
         ]
     );

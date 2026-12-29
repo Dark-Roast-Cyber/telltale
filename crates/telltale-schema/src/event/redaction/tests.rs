@@ -349,6 +349,7 @@ mod device_namespace_paths;
 mod drive_and_spaced_paths;
 mod encoded_urls;
 mod escaped_credentials;
+mod escaped_names;
 mod escaped_paths;
 mod excerpts;
 mod far_lists;

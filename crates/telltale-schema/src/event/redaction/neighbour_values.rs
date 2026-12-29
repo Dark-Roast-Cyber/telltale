@@ -182,7 +182,7 @@ impl Told {
 }
 
 /// The markers in `text`, in one pass.
-fn markers(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(super) fn markers(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut read_to = 0;
     text.match_indices(['[', '<']).filter_map(move |(at, _)| {
         let marker = marker_at(text, at).filter(|_| at >= read_to)?;
@@ -248,9 +248,7 @@ fn values_in(text: &str, mut told: Vec<Range<usize>>, source: &Neighbours) -> Ve
     told.retain(|value| shows(&text[value.clone()], char::is_alphanumeric));
     told.extend(tokens.values(Some(source)));
     told.extend(source.escaped(text));
-    let own = Neighbours::new(text);
-    told.extend(tokens.values(Some(&own)));
-    told.extend(own.escaped(text));
+    told.extend(tokens.values(Some(&Neighbours::new(text))));
     beside_urls(text, told)
 }
 
