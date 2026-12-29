@@ -4,7 +4,7 @@
 //! as unsupported (OpenCode's older `message`/`part` store is not read).
 
 use super::session_message::{
-    OpenCodeSessionMessageExtraction, extract_session_messages, ordered_sessions,
+    OpenCodeSessionMessageExtraction, extract_session_messages, look_back, ordered_sessions,
     require_session_message_schema,
 };
 use crate::acquisition::opened::Store;
@@ -64,8 +64,11 @@ pub(crate) fn extract_opencode_native_source(
     // The schema check is the first read of the snapshot, so a concurrent
     // migration cannot split it from the rows it governs.
     let parts = require_session_message_schema(&snapshot)?;
-    let mut extraction =
-        extract_session_messages(&snapshot, read, parts, &mut SqliteAdmission::default())?;
+    let mut admission = SqliteAdmission::default();
+    let mut extraction = extract_session_messages(&snapshot, read, parts, &mut admission)?;
+    if read.is_routine() && !extraction.truncated {
+        extraction.look_back = look_back(&snapshot, &extraction, &admission);
+    }
     (extraction.ordered_sessions, extraction.unfound_sessions) =
         commit_with(snapshot, |snapshot| {
             transcript_order.map_or_else(Default::default, |budget| {
@@ -105,6 +108,9 @@ pub(super) struct SqliteAdmission {
     row_limit: usize,
     bytes: usize,
     rows: usize,
+    /// Part entries and stored bytes of reasoning that a finished reader took.
+    entries: usize,
+    reasoning: usize,
 }
 
 impl Default for SqliteAdmission {
@@ -115,6 +121,8 @@ impl Default for SqliteAdmission {
             row_limit: SQLITE_ROWS,
             bytes: 0,
             rows: 0,
+            entries: 0,
+            reasoning: 0,
         }
     }
 }
@@ -131,6 +139,27 @@ impl SqliteAdmission {
 }
 
 impl SqliteAdmission {
+    pub(super) fn note_parts(&mut self, entries: usize, reasoning: usize) {
+        self.entries = self.entries.saturating_add(entries);
+        self.reasoning = self.reasoning.saturating_add(reasoning);
+    }
+
+    pub(super) fn parts(&self) -> (usize, usize) {
+        (self.entries, self.reasoning)
+    }
+
+    /// What is left, of at most `bytes`, for rows that the read can do without.
+    pub(super) fn rest(&self, bytes: usize) -> Self {
+        Self {
+            cell_limit: self.cell_limit,
+            byte_limit: self.byte_limit.saturating_sub(self.bytes).min(bytes),
+            row_limit: self.row_limit.saturating_sub(self.rows),
+            entries: self.entries,
+            reasoning: self.reasoning,
+            ..Self::default()
+        }
+    }
+
     fn check_names(&self, stmt: &rusqlite::Statement<'_>) -> Result<(), SourceReadError> {
         for index in 0..stmt.column_count() {
             if stmt.column_name(index)?.len() > self.cell_limit {

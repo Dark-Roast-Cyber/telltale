@@ -100,11 +100,14 @@ own row and its parts, so a tool call or result that arrives after the cursor
 passed the message is in the next scan. That can happen to the newest assistant
 message of a session, and to an earlier one when OpenCode settles an interrupted
 Code Mode call after a restart or a client rewrites the content of a message.
-Telltale checks the newest assistant message of every session and the messages
-of the 4,096 parts stored last. The check reads them by key in every window: its
-cost grows with the number of sessions and with the parts of each one's newest
-assistant message, up to ordinal 32,767, not with the size of the stored tool
-output. A later
+Telltale checks the newest assistant message of every session, by its `seq`, and
+the messages of the 4,096 parts stored last. Of the messages whose `seq` is damaged,
+it also checks the one of each session that was stored last, because it can be the one
+still running. In every window the check goes over the assistant messages twice, in the
+index on `(session_id, type, seq)` that OpenCode creates, and reads the parts of those
+it found by key. A store without that index has its message table read twice instead.
+The cost grows with the number of messages and with the parts of those checked, up to
+ordinal 32,767, not with the size of the stored tool output. A later
 change to an older part, without an update of its message, is not noticed. A
 part that names another session than its message never moves the cursor.
 
@@ -279,6 +282,51 @@ still evaluated, and reasoning that was not searched is listed as
   than a whole window, or more content than its budget, fails as
   `LimitExceeded` on every read. In any store, a row over the SQLite admission
   bounds below fails the same way.
+
+### Chains that began before the overlap
+
+A chain can count the calls between its steps and set no time limit. When the
+cursor is up to date, a scan therefore looks back at each session it selects a
+message of: at every message between the selected ones, and before them at the
+messages with the last ten tool calls. If a selected call completes a chain that
+began there, the session's detection has both steps. It is reported once, but
+for the two cases at the end of this section.
+Earlier messages count for nothing else: not for activity, counts, baselines or
+quarantine.
+
+What was selected comes first. Earlier messages take only the room it leaves, and
+a scan reads at most 256 messages or 1 MiB of them for one session and 10,000
+messages or 16 MiB for all, the sessions that changed last first. It stops at a
+message it cannot read whole. A session whose limit falls between its selected
+messages is evaluated as it was selected. No warning says that a limit was
+reached.
+
+A chain is not found this way:
+
+- in the first scan, in a backfill, and while a backlog is read, by the CLI or by a
+  history scan, when a window begins between the steps and does not read the first
+  one again;
+- when a step is more than ten calls back, or one of its calls has no time;
+- when the store lacks the unique index on `(session_id, seq)` that OpenCode
+  creates, because each scan would then read the whole table;
+- by a custom modifier without a `link`, or by a process-chain rule. Neither of them
+  looks back.
+
+The state remembers which chains it reported, up to 1,024 hashes for one session and
+32,768 for all, the oldest going first. From 1,024 hashes of a session on, or once those
+of a session were dropped, the content of the detection decides: nothing is sent again,
+but a new chain whose event says the same as one that was sent is not reported either.
+
+A chain can be sent once more, without new activity in its session, when its first alert
+had no room to show its last step: the state then does not know that chain until a scan
+that looks back has sent it. After an upgrade, a chain can also be sent once more if the
+earlier release had dropped the hashes of its session and kept new ones since. Neither
+comes again at a later scan.
+
+When a best-effort sink fails, the local log and every other sink still get the chain,
+once. As with any detection, the sink that failed gets it later only if what the event
+says changes, such as when other evidence is no longer read. Later chains are reported as
+before.
 
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,

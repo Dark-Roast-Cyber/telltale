@@ -13,6 +13,18 @@
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
   `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
+- Fixed, OpenCode: a damaged position in one message no longer hides late tool results of
+  its session. A result stored while a step still ran could stay unread until the step ended.
+- Fixed, OpenCode: a command that a scan found while it ran is no longer reported again
+  when it has ended. A finding in its result still is. A chain that the command completes
+  can be reported at both times.
+- Fixed, OpenCode: a chain is found when its first step ran more than ten minutes before
+  the last scan, such as a credential read followed by an upload much later. A scan that is
+  up to date now looks back at the last ten calls of each session that has something new.
+  Embedding hosts can get the action of such a first step again, with the same identity.
+  See [chains that began before the
+  overlap](docs/opencode-live-ingestion.md#chains-that-began-before-the-overlap) for what
+  is still missed, such as while a backlog is read.
 - Fixed, output: after more than `keep` + 1 log rotations on one day, or once the clock had
   been ahead, each rotation deleted the newest rotated log instead of the oldest one.
 - Fixed, output: when the connection to Splunk HEC or Elasticsearch broke off or timed

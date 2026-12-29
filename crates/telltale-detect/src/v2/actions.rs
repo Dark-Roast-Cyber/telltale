@@ -790,6 +790,20 @@ impl ActionFinding {
     }
 }
 
+/// An action that was found in one session by itself, as the scan of its source
+/// reports it: with the event and the replay identity it has there.
+#[doc(hidden)]
+pub fn as_reported(
+    action: ActionFinding,
+    event: Option<usize>,
+    replay_identity: Option<ReplayIdentity>,
+) -> ActionFinding {
+    ActionFinding {
+        replay_identity,
+        ..action.with_session_event_index(event)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ActionRule {
     matcher: RuleV1ContentMatcher,

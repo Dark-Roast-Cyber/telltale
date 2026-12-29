@@ -295,3 +295,72 @@ fn a_rule_with_no_matcher_or_a_bad_pattern_does_not_compile() {
         }
     }
 }
+
+/// One record of a call, by its message, its place there, its ID and its tool.
+fn call_record(
+    stage: ObservationStage,
+    (message, child, call, tool): (&str, u32, &str, &str),
+) -> CanonicalObservationV2 {
+    use telltale_schema::observation::{
+        CorrelationId, CorrelationIds, FactMetadata, Fidelity, IngestionMode, ObservedAt,
+        SourceProvenance, ToolObservation,
+    };
+    let source = SourceProvenance::new(
+        IngestionMode::SessionStore,
+        "synthetic",
+        "synthetic.store",
+        Fidelity::PartialStructured,
+    );
+    let mut builder = CanonicalObservationV2::builder(
+        ObservationBody::Tool(
+            ToolObservation::new()
+                .with_name(tool)
+                .unwrap()
+                .with_result(JsonValue::string("ok")),
+        ),
+        stage,
+        ObservedAt::new("2026-09-17T00:00:00Z").unwrap(),
+        source.unwrap().with_native_id(message).unwrap(),
+    )
+    .session_id(CorrelationId::source_reported("synthetic").unwrap())
+    .correlation(CorrelationIds::new().with_call_id(CorrelationId::source_reported(call).unwrap()))
+    .child_ordinal(child);
+    for fact in ["tool.name", "tool.result"] {
+        builder = builder.fact_metadata(fact, FactMetadata::reported().unwrap());
+    }
+    builder.build().unwrap()
+}
+
+#[test]
+fn only_a_later_record_of_the_same_call_with_the_same_text_repeats_its_request() {
+    use super::super::SelectorId as Id;
+    let one = ("message", 1, "call", "shell");
+    let command = vec![Id::CompatCommand.as_str().to_owned()];
+    let matched = |at, fields: &[String]| Unheld::new(at, fields).unwrap();
+    let mut requests = RequestMatches::default();
+    let mut repeated = |stage, call, at, fields: &[String], text: u8| {
+        requests.repeated(&call_record(stage, call), matched(at, fields), [text; 16])
+    };
+    let (asked, ended) = (
+        ObservationStage::ToolRequested,
+        ObservationStage::ToolResultReturned,
+    );
+    // Nothing asked for it yet.
+    assert_eq!(repeated(ended, one, 3, &command, 7), None);
+    assert_eq!(repeated(asked, one, 4, &command, 7), None);
+    for later in [ended, ObservationStage::ToolExecutionCompleted] {
+        assert_eq!(repeated(later, one, 9, &command, 7), Some(4));
+    }
+    assert_eq!(repeated(ended, one, 9, &command, 8), None);
+    for other in [
+        ("other", 1, "call", "shell"),
+        ("message", 2, "call", "shell"),
+        ("message", 1, "other", "shell"),
+        ("message", 1, "call", "other"),
+    ] {
+        assert_eq!(repeated(ended, other, 9, &command, 7), None, "{other:?}");
+    }
+    // A match that rests on the result too.
+    let with_result = [command, vec![Id::CompatToolResult.as_str().to_owned()]].concat();
+    assert_eq!(repeated(ended, one, 9, &with_result, 7), None);
+}

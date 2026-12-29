@@ -23,7 +23,9 @@ use telltale_sources::acquisition::{
 };
 
 mod large;
+mod look_back;
 pub(crate) use large::reads_as_it_comes;
+pub use look_back::LookedBack;
 
 pub struct SourceResult {
     pub events: Vec<Event>,
@@ -64,6 +66,9 @@ pub struct SourceResult {
     pub sessions_left_out: SessionsLeftOut,
     /// See [`AcquisitionBatch::session_positions`].
     pub session_positions: Option<Vec<u64>>,
+    /// Sessions in which something read now completes a chain that began before.
+    /// Empty for a detailed evaluation, whose events and actions have them already.
+    pub looked_back: Vec<LookedBack>,
 }
 
 /// How a source over 128 MiB was read.
@@ -629,6 +634,7 @@ fn stopped_without_findings(
         detection_matches: Vec::new(),
         sessions_left_out: Default::default(),
         session_positions: None,
+        looked_back: Vec::new(),
     }
 }
 
@@ -663,6 +669,7 @@ fn without_rows(batch: &AcquisitionBatch) -> AcquisitionBatch {
         row_times: None,
         session_positions: batch.session_positions.clone(),
         more_sessions: batch.more_sessions.clone(),
+        look_back: Vec::new(),
         source_scale: batch.source_scale,
         transcript_positions: Default::default(),
     }
@@ -954,30 +961,8 @@ fn finish_batch_with_work(
         source_instance: Some(instance),
         observations,
     };
-    let evaluation = match (context.tokenization, tokenized.as_ref()) {
-        (Some(tokenization), Some(tokenized)) => telltale_detect::v2::evaluate_source_tokenized(
-            input,
-            context.rules,
-            context.process,
-            detailed,
-            work,
-            TokenizedObservations {
-                compiled: tokenization.rules,
-                report: &tokenized.report,
-            },
-        ),
-        _ => match detailed {
-            Some(options) => telltale_detect::v2::evaluate_source_with_options_and_work_budget(
-                input,
-                context.rules,
-                context.process,
-                options,
-                work,
-            ),
-            None => evaluate_source_with_work_budget(input, context.rules, context.process, work),
-        },
-    }
-    .map_err(|error| fail(error, FailureStage::Evaluation))?;
+    let evaluation = evaluate(input, context, tokenized.as_ref(), detailed, work)
+        .map_err(|error| fail(error, FailureStage::Evaluation))?;
     let left_out = sessions_left_out.count() > 0;
     let unevaluated = evaluation
         .unevaluated()
@@ -1044,7 +1029,48 @@ fn finish_batch_with_work(
         unevaluated,
         sessions_left_out,
     };
-    report(source, &batch, context, detailed, work, evaluated, compare)
+    let mut result = report(source, &batch, context, detailed, work, evaluated, compare)?;
+    // The result stands, whatever comes of the sessions' earlier rows.
+    if !batch.look_back.is_empty() && result.interruption.is_none() {
+        let found = look_back::sessions(source, instance, &batch, context, detailed, &result, work);
+        if detailed.is_some() {
+            result = look_back::joined(result, found);
+        } else {
+            let found = found.into_iter().map(|found| found.looked_back);
+            result.looked_back = found.collect();
+        }
+    }
+    Ok(result)
+}
+
+/// Evaluates observations, or their `tokenized` copies in `input`.
+fn evaluate(
+    input: CanonicalSourceInput<'_>,
+    context: SourceContext<'_>,
+    tokenized: Option<&telltale_schema::tokenization::Tokenized>,
+    detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+    work: &EvaluationWorkBudget,
+) -> Result<CanonicalSourceEvaluation, ProcessingError> {
+    let (rules, process) = (context.rules, context.process);
+    match (context.tokenization, tokenized) {
+        (Some(tokenization), Some(tokenized)) => telltale_detect::v2::evaluate_source_tokenized(
+            input,
+            rules,
+            process,
+            detailed,
+            work,
+            TokenizedObservations {
+                compiled: tokenization.rules,
+                report: &tokenized.report,
+            },
+        ),
+        _ => match detailed {
+            Some(options) => telltale_detect::v2::evaluate_source_with_options_and_work_budget(
+                input, rules, process, options, work,
+            ),
+            None => evaluate_source_with_work_budget(input, rules, process, work),
+        },
+    }
 }
 
 /// A source's evaluation and accounting, and what of the source they leave out.
@@ -1205,6 +1231,7 @@ fn report(
         detection_matches: projected.detection_matches,
         sessions_left_out,
         session_positions: batch.session_positions.clone(),
+        looked_back: Vec::new(),
     })
 }
 

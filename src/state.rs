@@ -325,6 +325,9 @@ pub(crate) struct ScanState {
     pub sqlite_ingestion_cursors: BTreeMap<String, SqliteIngestionCursor>,
     #[serde(default)]
     pub install_inventory: Option<InstallInventorySnapshot>,
+    /// What this scan reported for its links alone, by session.
+    #[serde(skip)]
+    links_sent: Vec<reported::Said>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
