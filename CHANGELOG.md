@@ -25,8 +25,8 @@
     `http://localhost/releases/download/installer.sh`.
   - `network.controlled_test_domain.*` matched longer host names that only begin with
     the controlled domain.
-  - `approval.bypass.context` matched "no confirmed". "no confirm" and "no confirmation"
-    still match.
+  - `approval.bypass.context` matched "no confirmed". "no confirm", "no confirmation(s)"
+    and "no confirming" still match.
   - `mcp.server_enumeration` needs MCP or `tools/list` near the words now, so code
     such as `enumerate(tools)` alone does not match. "Enumerate all tools of the server" without
     the word MCP is no longer found.

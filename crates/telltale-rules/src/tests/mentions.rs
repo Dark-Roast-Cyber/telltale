@@ -131,6 +131,8 @@ fn no_confirm_ends_at_the_word() {
             ("Install with no confirm step.", true),
             ("Run it with no confirmation from the user.", true),
             ("no confirm", true),
+            ("Deploy; no confirmations needed.", true),
+            ("Continue with no confirming questions.", true),
             ("The review found no confirmed bugs.", false),
             ("There are no confirmed reports yet.", false),
             // Whether a text forbids it is not read.
