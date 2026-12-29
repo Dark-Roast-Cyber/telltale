@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::sink::outbox::{acquire_admission_lock, validate_outbox_path_without_activation};
 
 #[cfg(unix)]
 #[test]
@@ -116,22 +118,83 @@ fn unsafe_outbox_database_is_rejected_without_changing_target() {
     }
 }
 
+/// The outbox parent with this mode.
 #[cfg(unix)]
-#[test]
-fn broad_outbox_parent_permissions_are_rejected() {
+fn parent_with_mode(temp: &tempfile::TempDir, mode: u32) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
+    let parent = temp.path().join("outbox");
+    fs::create_dir_all(&parent).expect("parent");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("permissions");
+    parent
+}
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
+}
+
+/// Earlier releases made the folder and then set its mode, so a kill in between left it
+/// empty and too open, and every later scan refused.
+#[cfg(unix)]
+#[test]
+fn an_empty_parent_that_is_too_open_is_made_private() {
+    for mode in [0o755, 0o775, 0o777, 0o2755, 0o500] {
+        let temp = tempdir().expect("temporary directory");
+        let parent = parent_with_mode(&temp, mode);
+        let path = parent.join("outbox.sqlite");
+        validate_outbox_path_without_activation(&path).expect("will be made private");
+        assert_eq!(mode_of(&parent), mode, "a look changes nothing");
+        drop(acquire_admission_lock(&path).expect("lock"));
+        assert_eq!(mode_of(&parent), 0o700, "{mode:o}");
+        drop(Outbox::open(&path).expect("open outbox"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_that_holds_anything_is_refused_with_the_command_that_helps() {
+    for held in ["file", ".hidden", "folder/"] {
+        let temp = tempdir().expect("temporary directory");
+        let parent = parent_with_mode(&temp, 0o755);
+        let path = parent.join("outbox.sqlite");
+        if held.ends_with('/') {
+            fs::create_dir(parent.join(held)).expect("folder");
+        } else {
+            fs::write(parent.join(held), b"").expect("file");
+        }
+        let error = validate_outbox_path_without_activation(&path).expect_err("too broad");
+        assert!(Outbox::open(&path).is_err(), "{held}");
+        assert_eq!(mode_of(&parent), 0o755, "{held}");
+
+        let error = error.to_string();
+        assert!(error.contains("permissions are too broad"), "{error}");
+        assert!(error.contains("chmod 700 FOLDER"), "{error}");
+        let done = std::process::Command::new("chmod")
+            .arg("700")
+            .arg(&parent)
+            .status();
+        assert!(done.expect("chmod").success());
+        Outbox::open(&path).expect("open outbox");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_an_empty_parent_is_refused_and_its_target_left_alone() {
     let temp = tempdir().expect("temporary directory");
-    let parent = temp.path().join("broad-outbox");
-    fs::create_dir(&parent).expect("parent");
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).expect("permissions");
-    let error =
-        Outbox::open(parent.join("outbox.sqlite")).expect_err("broad parent must be rejected");
-    let delivery = error
-        .downcast_ref::<DeliveryError>()
-        .expect("structured permissions error");
-    assert_eq!(delivery.class, DeliveryErrorClass::DurableStorage);
-    assert!(!delivery.message.contains("TT_PRIVACY"));
+    let parent = parent_with_mode(&temp, 0o755);
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&parent, &link).expect("link");
+    let path = link.join("outbox.sqlite");
+    assert!(Outbox::open(&path).is_err());
+    let error = validate_outbox_path_without_activation(&path).expect_err("a link");
+    let error = error.to_string();
+    assert!(error.contains("not a private directory"), "{error}");
+    assert!(error.contains("readlink -f FOLDER"), "{error}");
+    assert_eq!(mode_of(&parent), 0o755);
+    assert_eq!(fs::read_dir(&parent).expect("parent").count(), 0);
 }
 
 #[test]

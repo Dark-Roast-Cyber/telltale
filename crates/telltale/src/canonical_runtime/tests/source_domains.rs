@@ -194,6 +194,7 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
             row_times: None,
             session_positions: None,
             more_sessions: Vec::new(),
+            look_back: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations: vec![message("one", Some("s"))],

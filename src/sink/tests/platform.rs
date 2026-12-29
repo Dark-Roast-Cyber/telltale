@@ -20,10 +20,11 @@ fn health_event() -> crate::event::Event {
     })
 }
 
-/// A directory another user could read, on every platform: `0755` on Unix,
+/// A directory in use that another user could read, on every platform: `0755` on Unix,
 /// a `Users` read grant on Windows.
 fn shared_directory(path: &std::path::Path) {
     std::fs::create_dir(path).expect("shared directory");
+    std::fs::write(path.join("other"), b"").expect("a file of another use");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -75,7 +76,7 @@ fn durable_admission_with_a_shared_outbox_parent_rejects_before_jsonl_append() {
     // The admission lock refuses the parent before anything is written.
     assert!(error.to_string().contains("outbox parent"), "{error}");
     assert!(!log_path.exists());
-    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
 }
 
 #[test]

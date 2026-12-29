@@ -437,6 +437,8 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) unknown_format: bool,
     /// See [`equal_sessions`].
     pub(crate) equal_sessions: BTreeSet<String>,
+    /// See [`look_back`].
+    pub(crate) look_back: Vec<EarlierRows>,
 }
 
 /// The text of an input, to compare with the text of a streaming one. White
@@ -1009,6 +1011,7 @@ pub(super) fn extract_session_messages(
         unfound_sessions: BTreeSet::new(),
         unknown_format,
         equal_sessions: equal_sessions(conn, all())?,
+        look_back: Vec::new(),
         records,
         untimed,
     })
@@ -1508,6 +1511,7 @@ pub(super) fn extract_incremental_messages(
         &mut left_out,
     )?;
     notices.append(&mut reader.unusable);
+    admission.note_parts(reader.entries, reader.reasoning);
     left_out.finish(notices);
     Ok(selected)
 }
@@ -1592,6 +1596,166 @@ fn select_messages(
         }
     }
     Ok((records, selection.late_from.is_some(), selection.late_from))
+}
+
+/// Tool calls a routine read looks back at in a session. No bundled chain has more
+/// between its steps.
+const LOOK_BACK_CALLS: usize = 10;
+
+/// The rows a session has before and between those a read selected of it.
+#[derive(Debug)]
+pub(crate) struct EarlierRows {
+    /// The `seq` of the first selected row.
+    pub(crate) first: u64,
+    /// Without the selected ones, the last first. No row between two of them is
+    /// left out.
+    pub(crate) records: Vec<OpenCodeSessionMessageRecord>,
+}
+
+/// What each selected session did before, for a chain whose first step a routine
+/// read selects no more. The read is done: what these rows hold, or what fails
+/// here, changes nothing of it. A session goes without them where one between its
+/// selected rows cannot be had, and all of them do without the unique index on
+/// `(session_id, seq)`, as finding a session would then read the whole table.
+pub(super) fn look_back(
+    conn: &Connection,
+    read: &OpenCodeSessionMessageExtraction,
+    admission: &SqliteAdmission,
+) -> Vec<EarlierRows> {
+    let mut found = Vec::new();
+    // What was found before an error is whole.
+    let _ = read_back(conn, read, admission, &mut found);
+    found
+}
+
+fn read_back(
+    conn: &Connection,
+    read: &OpenCodeSessionMessageExtraction,
+    admission: &SqliteAdmission,
+    found: &mut Vec<EarlierRows>,
+) -> Result<(), SourceReadError> {
+    let Some(index) = unique_index(conn, &["session_id", "seq"])? else {
+        return Ok(());
+    };
+    // A position that is no integer ends the search where it stands.
+    let mut keys = conn.prepare(&format!(
+        "select rowid, case when typeof(seq) = 'integer' then seq end from session_message \
+         indexed by \"{}\" where session_id = ?1 and seq < ?2 and seq >= 0 \
+         order by seq desc limit ?3",
+        index.replace('"', "\"\"")
+    ))?;
+    let place = |record: &OpenCodeSessionMessageRecord| Some((record.seq?, record.newest));
+    let mut sessions = BTreeMap::<&str, (i64, BTreeSet<u64>)>::new();
+    for record in &read.records {
+        if let (Some(session), Some((seq, newest))) = (record.stated_session(), place(record)) {
+            let (last, selected) = sessions.entry(session).or_insert((newest, BTreeSet::new()));
+            *last = newest.max(*last);
+            selected.insert(seq);
+        }
+    }
+    let mut untimed = BTreeSet::new();
+    for record in &read.untimed {
+        untimed.extend(record.stated_session().zip(record.seq));
+    }
+    // The bounds of all of them go to the sessions that changed last.
+    let mut order = sessions.into_iter().collect::<Vec<_>>();
+    order.sort_by_key(|(_, (newest, _))| std::cmp::Reverse(*newest));
+
+    let bounds = bounds();
+    let (session_rows, all_rows) = bounds.look_back_rows;
+    let (session_bytes, all_bytes) = bounds.look_back_bytes;
+    // Column names and places count there too.
+    let mut admission = admission.rest(all_bytes.saturating_mul(2));
+    let mut reader = MessageReader::new(conn, read.parts)?;
+    (reader.entries, reader.reasoning) = admission.parts();
+    // The read has these.
+    reader.session_bytes = 0;
+    let (mut rows_read, mut bytes_read) = (0, 0usize);
+    for (session, (_, selected)) in order {
+        let (Some(&first), Some(&last)) = (selected.first(), selected.last()) else {
+            continue;
+        };
+        if rows_read >= all_rows || bytes_read >= all_bytes {
+            break;
+        }
+        let most = session_rows.saturating_add(selected.len());
+        let mut rows = keys.query(rusqlite::params![
+            session,
+            i64::try_from(last).unwrap_or(i64::MAX),
+            i64::try_from(most).unwrap_or(i64::MAX)
+        ])?;
+        let mut records = Vec::new();
+        let mut calls = Calls::default();
+        let mut bytes = 0usize;
+        let mut between = first != last;
+        while let Some(row) = rows.next()? {
+            let (rowid, seq) = (row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?);
+            let Some(seq) = seq.and_then(|seq| u64::try_from(seq).ok()) else {
+                break;
+            };
+            if selected.contains(&seq) || untimed.contains(&(session, seq)) {
+                between &= seq != first;
+                continue;
+            }
+            if !between && calls.count >= LOOK_BACK_CALLS
+                || records.len() >= session_rows
+                || rows_read >= all_rows
+            {
+                break;
+            }
+            let fits = |more: usize| {
+                bytes.saturating_add(more) <= session_bytes
+                    && bytes_read.saturating_add(more) <= all_bytes
+            };
+            if !fits(reader.stored_bytes(rowid)?) {
+                break;
+            }
+            let mut taken = 0;
+            let record = reader.read((0, rowid), &mut admission, |weight| {
+                taken = weight.row.saturating_add(weight.parts);
+                if fits(taken) && weight.entries_fit && weight.reasoning_fits {
+                    Room::Whole
+                } else {
+                    Room::None
+                }
+            })?;
+            let Some(record) = record else {
+                break;
+            };
+            bytes += taken;
+            bytes_read += taken;
+            rows_read += 1;
+            if !between {
+                calls.add(&record);
+            }
+            records.push(record);
+        }
+        if !between && !records.is_empty() {
+            found.push(EarlierRows { first, records });
+        }
+    }
+    Ok(())
+}
+
+/// Counts calls as a chain does that says how many may lie between its steps: one
+/// that several entries tell of counts once.
+#[derive(Default)]
+struct Calls {
+    count: usize,
+    ids: BTreeSet<String>,
+}
+
+impl Calls {
+    fn add(&mut self, record: &OpenCodeSessionMessageRecord) {
+        self.count += usize::from(matches!(record.body, OpenCodeSessionMessageBody::Shell(_)));
+        for (_, tool) in record.entry_tools() {
+            let known = tool
+                .id
+                .as_ref()
+                .is_some_and(|id| !self.ids.insert(id.clone()));
+            self.count += usize::from(tool.defect().is_none() && !known);
+        }
+    }
 }
 
 /// Starts what stands for a message id that cannot be used. A stated id of this

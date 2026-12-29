@@ -250,8 +250,17 @@ pub struct Queue {
 pub struct SinkQueue {
     #[serde(default)]
     pub pending_depth: u64,
+    /// Those of `pending_depth` that wait for someone to act.
+    #[serde(default)]
+    pub blocked_count: u64,
     #[serde(default)]
     pub dead_count: u64,
+    /// Without what was closed on purpose. Earlier releases tell only `dead_count`.
+    #[serde(default)]
+    pub given_up_count: Option<u64>,
+    /// These wait for a sink that is not configured.
+    #[serde(default)]
+    pub resting_count: u64,
     #[serde(default)]
     pub last_error: Option<QueueError>,
 }

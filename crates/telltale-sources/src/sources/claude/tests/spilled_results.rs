@@ -201,19 +201,24 @@ fn every_file_that_is_named_is_told() {
         let project = tempfile::tempdir().unwrap();
         let project = project.path().canonicalize().unwrap();
         if let Some(bytes) = bytes {
-            write_spill(&project, "r.txt", bytes);
+            for at in 0..times {
+                write_spill(&project, &format!("{at}.txt"), bytes);
+            }
         }
-        let notice = json!(spill_notice("/p/x/tool-results/r.txt"));
+        let notice = json!(spill_notice("/p/x/tool-results/AT.txt"));
         let source = spill_source(project.join(name), notice);
         let text = std::fs::read_to_string(&source.path).unwrap();
         let (call, result) = text.split_once('\n').unwrap();
-        let text = format!("{call}\n{}", result.repeat(times));
+        let results = (0..times).map(|at| result.replace("AT.txt", &format!("{at}.txt")));
+        let text = format!("{call}\n{}", results.collect::<String>());
         std::fs::write(&source.path, text.replace(SPILL_SESSION, session)).unwrap();
         let told = Rc::new(RefCell::new(Vec::new()));
         let telling = Rc::clone(&told);
         let observer = move |read: Read<'_>| {
             telling.borrow_mut().push(match read {
-                Read::File(path, _) if path.ends_with("r.txt") => "opened".to_owned(),
+                Read::File(path, _) if path.extension() == Some("txt".as_ref()) => {
+                    "opened".to_owned()
+                }
                 Read::Named(_, reach) => format!("named {reach:?}"),
                 Read::Absent(_) => "absent".to_owned(),
                 Read::Missed => "missed".to_owned(),

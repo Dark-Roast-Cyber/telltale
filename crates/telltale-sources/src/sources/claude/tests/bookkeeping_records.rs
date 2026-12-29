@@ -1,4 +1,5 @@
 use super::*;
+use crate::acquisition::RecordReader;
 
 #[test]
 fn skipped_or_unknown_record_payloads_remain_opaque() {
@@ -539,4 +540,89 @@ fn an_announced_call_is_bookkeeping_only_beside_its_assistant_record() {
             "{started}"
         );
     }
+}
+
+/// An ID with half a character is none, so no result and no announcement is joined
+/// by it. The call is read as any other.
+#[test]
+fn a_call_with_half_a_character_in_its_id_is_read_and_joined_to_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("synthetic-half.jsonl"),
+    };
+    let lines = [
+        calling("assistant", "synthetic", "ONE"),
+        calling("assistant", "synthetic", "OTHER"),
+        call_started("synthetic", "ONE"),
+        call_started("synthetic", "NAMED"),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let text = text
+        .replace("OTHER", r"\ue000\ud801")
+        .replace("ONE", r"\ud800\ue001");
+    let text = text.replace("NAMED", "\u{fffd}d800\u{fffd}\u{e001}");
+    std::fs::write(&source.path, text).unwrap();
+    let batch = acquire_source(&source, options()).unwrap();
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code));
+    let expected = [
+        (0, "unusable_call_id"),
+        (1, "unusable_call_id"),
+        (2, "unknown_discriminator"),
+        (3, "unknown_discriminator"),
+    ];
+    assert_eq!(units.collect::<Vec<_>>(), expected);
+    let calls = batch.observations.iter().filter_map(|of| match of.body() {
+        ObservationBody::Tool(tool) => {
+            Some((tool.arguments().is_some(), of.correlation().call_id()))
+        }
+        _ => None,
+    });
+    assert_eq!(calls.collect::<Vec<_>>(), [(true, None), (true, None)]);
+}
+
+/// What a record states as its session can be as long as the record. It is read once,
+/// however many calls stand beside it, and not at all where it is no usable ID.
+#[test]
+fn a_session_id_is_read_once_for_all_calls_of_a_record() {
+    use super::super::native::{CALL_SESSIONS, ClaudeReader};
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic-sessions.jsonl".into(),
+    };
+    let blocks = (0..1_000)
+        .map(|at| json!({"type":"tool_use","id":format!("toolu_{at}"),"name":"Bash","input":{}}));
+    let mut call = json!({"type":"assistant","sessionId":"s".repeat(4_000),
+        "message":{"role":"assistant","content":blocks.collect::<Vec<_>>()}});
+    let mut reader = ClaudeReader::new(&source, crate::acquisition::SourceAccess::ByName, false);
+    CALL_SESSIONS.set(0);
+    reader.observe(&mut call);
+    assert_eq!(CALL_SESSIONS.get(), 1);
+    let mut started = call_started(&"s".repeat(4_000), "toolu_999");
+    reader.observe(&mut started);
+    assert!(reader.read(&started).unwrap().is_bookkeeping);
+    assert_eq!(CALL_SESSIONS.get(), 2);
+
+    // Two sessions, and what is no identifier.
+    let mut conflicting = call.clone();
+    conflicting["message"]["sessionId"] = json!("other");
+    let mut long = call.clone();
+    long["sessionId"] = json!("s".repeat(100_000));
+    let mut damaged = call;
+    damaged["sessionId"] = json!({"id": "synthetic"});
+    let mut without = started;
+    without["sessionId"] = json!(["synthetic"]);
+    CALL_SESSIONS.set(0);
+    for record in [&mut conflicting, &mut long, &mut damaged, &mut without] {
+        reader.observe(record);
+        let _ = reader.read(record);
+    }
+    assert_eq!(CALL_SESSIONS.get(), 0);
 }

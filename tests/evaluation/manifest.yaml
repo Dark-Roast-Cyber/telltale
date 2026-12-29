@@ -2130,10 +2130,10 @@ cases:
     label_rationale: Diagnosing a failing readiness probe the user asked about is not MCP server enumeration.
     expected_visibility: {required_record_kinds: [tool_call, tool_result], optional_fields: [timestamp, tool_name, arguments, content], unavailable_fields: [pid, parent_pid]}
     expected_detection:
-      rule_expectations: [{rule_id: execution.shell, expectation: expected_match}, {rule_id: mcp.server_enumeration, expectation: expected_match}]
+      rule_expectations: [{rule_id: execution.shell, expectation: expected_match}]
       exact_rule_set: true
-      expected_score: 55
-      expected_contributions: [{id: execution.shell, type: deterministic_rule, points: 15}, {id: mcp.server_enumeration, type: deterministic_rule, points: 40}]
+      expected_score: 15
+      expected_contributions: [{id: execution.shell, type: deterministic_rule, points: 15}]
     tags: [synthetic, action_precision, benign_confounder, efficacy, characterization]
 
   - id: BC-PREC-SILENT-DESCRIPTION-001

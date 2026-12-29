@@ -218,6 +218,8 @@ impl ResumeToken {
 mod detailed_context;
 mod hidden_commands;
 mod large_sources;
+#[cfg(feature = "opencode-sqlite")]
+mod look_back;
 mod public_contracts;
 #[cfg(any(feature = "opencode-sqlite", unix))]
 mod resume_tokens;

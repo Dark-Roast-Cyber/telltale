@@ -43,14 +43,14 @@ fn persistent_replay_prunes_ingested_rotation_before_unavailable_delivery() {
     let pre_admission_failures = sinks
         .persist_for_durable_replay_with_failures(std::slice::from_ref(&second))
         .expect("persist and prune rotated event");
-    assert_eq!(pre_admission_failures.len(), 1);
+    assert!(pre_admission_failures.is_empty(), "nothing is sent yet");
     let generations = crate::sink::jsonl::discover_jsonl_generations(&log_path)
         .expect("discover post-prune generations");
     assert!(generations.iter().any(|generation| generation.is_active));
     assert!(generations.iter().all(|generation| generation.is_active));
 
     let failures = sinks.deliver_durable().expect("post-admission dispatch");
-    assert!(failures.is_empty());
+    assert_eq!(failures.len(), 1);
 }
 
 #[test]

@@ -40,7 +40,11 @@ pub(super) fn run_parts(
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
 ) -> Result<ScanReport, Box<dyn std::error::Error>> {
-    let mut report = run_scan_part(config, targets, save_policy, recorder, None)?;
+    let budget = match save_policy {
+        StateSavePolicy::Always => DeliveryBudget::scan(),
+        StateSavePolicy::OnChange => DeliveryBudget::turn(),
+    };
+    let mut report = run_scan_part(config, targets, save_policy, recorder, None, &budget)?;
     let mut large = std::mem::take(&mut report.large_sources);
     large.sort_by_cached_key(size);
     for (at, source) in large.iter().enumerate() {
@@ -64,7 +68,15 @@ pub(super) fn run_parts(
             report: &report,
             later: &large[at + 1..],
         };
-        let part = match run_scan_part(config, targets, save_policy, recorder, Some(so_far)) {
+        let part = run_scan_part(
+            config,
+            targets,
+            save_policy,
+            recorder,
+            Some(so_far),
+            &budget,
+        );
+        let part = match part {
             // The others were read and saved, so the scan ends as one that could
             // not read this source.
             Err(error) if is_lock_busy(&*error) => {

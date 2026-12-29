@@ -270,3 +270,91 @@ fn builds_schema_shaped_correlation_events() {
         2
     );
 }
+
+/// Detections of one rule as (session, minute, score), each with an ID of its own.
+fn scored(detections: &[(&str, u32, u64)]) -> Vec<Event> {
+    detections
+        .iter()
+        .enumerate()
+        .map(|(at, (session, minute, score))| {
+            let mut event = detection_event(
+                session,
+                &format!("2026-05-10T10:{minute:02}:00Z"),
+                &["mcp.tool_metadata.prompt_injection"],
+                Some("gpt-5"),
+                *score,
+            );
+            event.event_id = format!("telltale-00000000-0000-4000-8000-{at:012}");
+            event.severity = if *score >= 90 { "critical" } else { "high" }.to_owned();
+            event
+        })
+        .collect()
+}
+
+#[test]
+fn a_session_is_correlated_by_its_highest_scoring_detection() {
+    let config = CorrelationConfig::default();
+    // (session, index of the detection that stands for it), by time.
+    for (detections, chosen) in [
+        // A higher score later.
+        (
+            vec![("a", 0, 75), ("b", 10, 80), ("a", 20, 95)],
+            [("b", 1), ("a", 2)],
+        ),
+        // A lower score later.
+        (
+            vec![("a", 0, 95), ("b", 10, 80), ("a", 20, 75)],
+            [("a", 0), ("b", 1)],
+        ),
+        // Equal scores: the earliest.
+        (
+            vec![("a", 0, 80), ("b", 10, 80), ("a", 20, 80), ("b", 30, 80)],
+            [("a", 0), ("b", 1)],
+        ),
+        // Equal scores at one time.
+        (
+            vec![("b", 0, 80), ("b", 0, 80), ("a", 0, 80)],
+            [("a", 2), ("b", 0)],
+        ),
+    ] {
+        let events = scored(&detections);
+        let last = detections
+            .iter()
+            .map(|(_, minute, _)| minute)
+            .max()
+            .unwrap();
+        let highest = detections.iter().map(|(_, _, score)| *score).max().unwrap();
+        let mut order = events.clone();
+        for _ in 0..events.len() {
+            order.rotate_left(1);
+            for input in [order.clone(), order.iter().rev().cloned().collect()] {
+                let found = correlate_detection_events(&input, &config);
+                assert_eq!(found.len(), 1, "{detections:?}");
+                let found = &found[0];
+                assert_eq!(found.window_start, "2026-05-10T10:00:00Z");
+                assert_eq!(found.window_end, format!("2026-05-10T10:{last:02}:00Z"));
+                assert_eq!(found.max_risk_score, highest);
+
+                let exported = correlation_events_from_detections(&input, &config)
+                    .expect("a session with several detections must not fail the export");
+                assert_eq!(exported.len(), 1);
+                assert_eq!(exported[0].risk_score, highest);
+                let related = exported[0]
+                    .evidence
+                    .iter()
+                    .filter(|evidence| evidence.field == "related_detection")
+                    .map(|evidence| evidence.redacted_value.clone())
+                    .collect::<Vec<_>>();
+                let expected = chosen.map(|(session, at)| {
+                    let event = &events[at];
+                    assert_eq!(event.session_id, session);
+                    format!(
+                        "session_id={session}; event_id={}; timestamp={}; severity={}; risk_score={}",
+                        event.event_id, event.timestamp, event.severity, event.risk_score
+                    )
+                });
+                assert_eq!(related, expected, "{detections:?}");
+            }
+        }
+    }
+}

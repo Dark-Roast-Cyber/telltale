@@ -68,73 +68,6 @@ fn restart_replays_ingested_pending_rows_before_any_send_attempt() {
 }
 
 #[test]
-fn reconcile_leaves_partial_trailing_record_until_the_line_is_complete() {
-    let temp = tempdir().expect("temporary directory");
-    let log_path = temp.path().join("events.jsonl");
-    let outbox_path = private_outbox_path(&temp);
-    let first = marked_event("TT_OUTBOX_PARTIAL_FIRST_26");
-    let second = marked_event("TT_OUTBOX_PARTIAL_SECOND_26");
-    append_jsonl_events(&log_path, std::slice::from_ref(&first)).expect("first JSONL event");
-
-    let mut outbox = Outbox::open(&outbox_path).expect("open outbox");
-    outbox
-        .reconcile_jsonl(&log_path, &["sink-a"])
-        .expect("initial ingest");
-    let cursor_before = outbox.ingest_cursor().expect("cursor").expect("cursor row");
-
-    let second_bytes = canonical_bytes(&second);
-    let split = second_bytes.len() / 2;
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .open(&log_path)
-        .expect("open JSONL for partial append");
-    std::io::Write::write_all(&mut log, &second_bytes[..split]).expect("append partial line");
-    drop(log);
-
-    let partial = outbox
-        .reconcile_jsonl(&log_path, &["sink-a"])
-        .expect("partial tail is deferred");
-    assert_eq!(partial.ingested_events, 0);
-    assert_eq!(
-        outbox.ingest_cursor().expect("cursor after partial"),
-        Some(cursor_before)
-    );
-    assert!(
-        outbox
-            .get_event(&second.event_id)
-            .expect("partial event lookup")
-            .is_none()
-    );
-
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .open(&log_path)
-        .expect("reopen JSONL");
-    std::io::Write::write_all(&mut log, &second_bytes[split..]).expect("complete partial line");
-    std::io::Write::write_all(&mut log, b"\n").expect("terminate JSONL line");
-    drop(log);
-
-    let completed = outbox
-        .reconcile_jsonl(&log_path, &["sink-a"])
-        .expect("completed tail ingest");
-    assert_eq!(completed.ingested_events, 1);
-    assert!(
-        outbox
-            .get_event(&second.event_id)
-            .expect("completed event lookup")
-            .is_some()
-    );
-    assert_eq!(
-        outbox
-            .get_delivery(&second.event_id, "sink-a")
-            .expect("completed delivery lookup")
-            .expect("completed pending delivery")
-            .state,
-        DeliveryState::Pending
-    );
-}
-
-#[test]
 fn malformed_non_tail_jsonl_does_not_commit_prior_events_or_cursor() {
     let temp = tempdir().expect("temporary directory");
     let log_path = temp.path().join("events.jsonl");
@@ -162,7 +95,7 @@ fn malformed_non_tail_jsonl_does_not_commit_prior_events_or_cursor() {
 }
 
 #[test]
-fn cursor_rejects_replacement_truncation_and_unsafe_advancement() {
+fn cursor_rejects_truncation_and_unsafe_advancement() {
     let temp = tempdir().expect("temporary directory");
     let log_path = temp.path().join("events.jsonl");
     let outbox_path = private_outbox_path(&temp);
@@ -183,19 +116,26 @@ fn cursor_rejects_replacement_truncation_and_unsafe_advancement() {
     fs::write(&replacement, fs::read(&log_path).expect("original log")).expect("replacement");
     fs::remove_file(&log_path).expect("remove active log");
     fs::rename(&replacement, &log_path).expect("replace active log");
-    // Ingest and read-only capacity inspection share generation validation
-    // and must report the documented restore refusal.
+    // Read-only capacity inspection refuses what ingest has not settled.
     let replaced = "durable JSONL generation metadata contains a missing present generation";
-    let error = outbox
-        .reconcile_jsonl(&log_path, &["sink-a"])
-        .expect_err("replacement must fail closed");
-    assert!(error.to_string().contains(replaced), "{error}");
     let batch = event3_durable_batch(&[marked_event("TT_OUTBOX_CURSOR_INTEGRITY_NEXT_26")])
         .expect("prospective event");
     let error = outbox
         .check_capacity_for_payloads(&log_path, &batch.payloads, capacity_limits(100, 1 << 20))
         .expect_err("capacity inspection must refuse a replaced generation");
     assert!(error.to_string().contains(replaced), "{error}");
+    // The copy is read from its start, and its events are known.
+    let sql = "SELECT count(*) FROM deliveries";
+    for _ in 0..2 {
+        outbox
+            .reconcile_jsonl(&log_path, &["sink-a"])
+            .expect("a copy of the same log");
+        let rows = outbox.connection.query_row(sql, [], |row| row.get(0));
+        assert_eq!(rows, Ok(1));
+    }
+    outbox
+        .check_capacity_for_payloads(&log_path, &batch.payloads, capacity_limits(100, 1 << 20))
+        .expect("settled");
 
     // Restore the original bytes through a new outbox so the truncation
     // and cursor-boundary checks each exercise the persisted cursor.

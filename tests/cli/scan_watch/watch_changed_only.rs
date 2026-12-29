@@ -311,17 +311,45 @@ fn a_store_locked_at_its_last_change_is_read_later() {
     opencode_relocation::append_relocated_opencode(&store, 2);
     store.execute_batch("BEGIN EXCLUSIVE").unwrap();
     drop(lock);
-    let failed = watched.watch.next_summary(LONG);
-    let failures = &failed["source_processing"]["failures"];
-    assert_eq!(failures[0]["acquisition_code"], "source_read", "{failed}");
-    let mut scan = isolated_session_store_command(&home, &work, "scan");
-    assert_success(&scan.args(["--client", "opencode"]).output().unwrap());
-    let events = log_events(&work.join("events.jsonl"));
-    let told = events.iter().filter(|e| e["event_type"] == "scanner_error");
-    assert_eq!(told.count(), 1);
+    let is_unread = |scan: &Value| {
+        let failures = scan["source_processing"]["failures"].as_array().unwrap();
+        failures
+            .iter()
+            .any(|failure| failure["acquisition_code"] == "source_read")
+    };
+    watched.watch.next_summary_that(LONG, is_unread);
+    // The watch can be in its next scan and hold the state: this one is refused then.
+    let deadline = Instant::now() + LONG;
+    let output = loop {
+        let mut scan = isolated_session_store_command(&home, &work, "scan");
+        let output = scan.args(["--client", "opencode"]).output().unwrap();
+        let busy = String::from_utf8_lossy(&output.stderr).contains("resource busy; retry later");
+        if output.status.success() || !busy || Instant::now() > deadline {
+            break output;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_success(&output);
+    let told = || {
+        let events = log_events(&work.join("events.jsonl"));
+        let told = events.iter().filter(|e| e["event_type"] == "scanner_error");
+        told.count()
+    };
+    assert_eq!(told(), 1);
+    // Every scan tries the store, so this one fails there too, and its summary is still
+    // to come when the store is free.
+    watched.write("demo/new.jsonl", "new");
+    let deadline = Instant::now() + LONG;
+    while watched.reported() != ["new"] {
+        assert!(Instant::now() < deadline, "the new session is not read");
+        thread::sleep(Duration::from_millis(50));
+    }
     store.execute_batch("ROLLBACK").unwrap();
     // It is tried again after a minute.
-    let read = watched.watch.next_summary(Duration::from_secs(120));
+    let read = watched
+        .watch
+        .next_summary_that(LONG, |scan| !is_unread(scan));
+    assert_eq!(told(), 1);
     let processing = &read["source_processing"];
     assert_eq!(processing["failures"], serde_json::json!([]), "{read}");
     assert_eq!(processing["selected_source_count"], 1);
@@ -577,13 +605,14 @@ fn a_session_that_two_clients_find_is_read_as_both() {
         .args(["--debounce-ms", "200", "--min-scan-interval-ms", "0"]);
     let mut watch = WatchProcess::spawn(command);
     fs::write(&session, UC001_POSITIVE).unwrap();
-    let scan = watch.next_summary(LONG);
+    let is_found = |_: &Value| {
+        let events = log_events(&work.path().join("events.jsonl"));
+        events
+            .iter()
+            .any(|event| event["event_type"] == "detection" && event["client"] == "codex")
+    };
+    let scan = watch.next_summary_that(LONG, is_found);
     assert_eq!(scan["source_processing"]["selected_source_count"], 2);
-    let events = log_events(&work.path().join("events.jsonl"));
-    let found = events
-        .iter()
-        .any(|event| event["event_type"] == "detection" && event["client"] == "codex");
-    assert!(found, "{events:?}");
 }
 
 /// Another name of a session file or of a stored tool result can be changed where

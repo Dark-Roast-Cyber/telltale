@@ -24,8 +24,8 @@ use telltale_schema::hooks_record::HooksActionRecord;
 use telltale_schema::hooks_record::{
     HOOKS_RECORD_MAX_ARRAY_ITEMS, HOOKS_RECORD_MAX_INPUT_BYTES, readable_hook_label,
 };
+use telltale_sources::journal;
 pub use telltale_sources::journal::RotationConfig;
-use telltale_sources::journal::{self, JournalGeneration};
 
 use crate::hooks::journal::escaped;
 use crate::hooks::state::{create_private_dir, lock_within, open_regular};
@@ -417,7 +417,10 @@ impl Sink {
             .filter(|file| !file.is_active)
             .collect();
         let today = time::OffsetDateTime::now_utc().date().to_string();
-        let (date, counter) = next_rotation(&archived, &stem, &extension, &today)?;
+        let newest = archived.last().and_then(|file| {
+            journal::parse_rotated_name(file.path.file_name()?.to_str()?, &stem, &extension)
+        });
+        let (date, counter) = journal::next_rotation(newest, &today)?;
         let rotated = journal::rotated_path(&self.path, &date, counter)?;
         journal::rename_no_replace(&self.path, &rotated)?;
         let remove = (archived.len() + 1).saturating_sub(self.rotation.keep);
@@ -479,26 +482,6 @@ fn append_and_prune(
         }
     }
     Ok(())
-}
-
-fn next_rotation(
-    archived: &[JournalGeneration],
-    stem: &str,
-    extension: &str,
-    today: &str,
-) -> io::Result<(String, usize)> {
-    if let Some((date, counter)) = archived.last().and_then(|file| {
-        journal::parse_rotated_name(file.path.file_name()?.to_str()?, stem, extension)
-    }) && date.as_str() >= today
-    {
-        return Ok((
-            date,
-            counter
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("rotation counter exhausted"))?,
-        ));
-    }
-    Ok((today.to_owned(), 0))
 }
 
 #[cfg(test)]

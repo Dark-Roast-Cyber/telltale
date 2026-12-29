@@ -129,6 +129,20 @@ pub struct AcquisitionBatch {
     /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves.
     /// `accounting` does not hold them.
     pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
+    /// What the sessions of `observations` did before and between them, for a
+    /// routine read of a store that has read it already. It is for detection
+    /// alone: nothing else of the batch counts or names it.
+    #[doc(hidden)]
+    pub look_back: Vec<EarlierObservation>,
+}
+
+/// See [`AcquisitionBatch::look_back`].
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct EarlierObservation {
+    pub observation: CanonicalObservationV2,
+    /// Its place among [`TranscriptPositions`].
+    pub position: Option<u64>,
 }
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
@@ -1012,6 +1026,8 @@ pub struct SourceRead {
     pub(crate) finds_unread_parts: bool,
     /// Another window of a scan that already read one.
     pub(crate) continues: bool,
+    /// It goes on from a position up to which everything was read.
+    pub(crate) routine: bool,
 }
 
 impl SourceRead {
@@ -1021,6 +1037,7 @@ impl SourceRead {
             parts_only_below: None,
             finds_unread_parts: false,
             continues: false,
+            routine: false,
         }
     }
 
@@ -1936,6 +1953,7 @@ fn acquire_source_impl(
         row_times,
         session_positions,
         more_sessions,
+        look_back: Vec::new(),
         source_scale,
     })
 }
@@ -2069,6 +2087,7 @@ pub(crate) fn acquire_opencode_read(
         let mut quarantined = Vec::new();
         let mut bounded = Vec::new();
         let mut message_overlap_from = None;
+        let mut look_back = Vec::new();
         let mut positions = Vec::new();
         let unfound = extraction.unfound_sessions;
         let (observations, progress) = {
@@ -2261,6 +2280,22 @@ pub(crate) fn acquire_opencode_read(
                     .map(|(record, ..)| Some(record.session_id.as_str()))
                     .chain(extraction.equal_sessions.iter().map(|id| Some(&**id))),
             );
+            // Last, so that it takes only the room that the window leaves.
+            if window_complete {
+                for rows in &extraction.look_back {
+                    let session = rows.records.first().map(|row| row.session_id.as_str());
+                    if session.is_some_and(|id| sessions.contains(id) && !ambiguous.contains(id)) {
+                        let ordered = &extraction.ordered_sessions;
+                        let ordered = session.is_some_and(|id| ordered.contains(id));
+                        look_back.extend(earlier_observations(
+                            rows,
+                            &mut projector,
+                            &mut retained,
+                            ordered,
+                        ));
+                    }
+                }
+            }
             let mut collector = CanonicalCollector::default();
             for (record, mut outcome) in window {
                 let mut session = Some(record.session_id.as_str());
@@ -2378,6 +2413,7 @@ pub(crate) fn acquire_opencode_read(
             row_times: None,
             session_positions: None,
             more_sessions,
+            look_back,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
             transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {
@@ -2431,6 +2467,52 @@ fn outcome_bytes(outcome: &RowOutcome) -> usize {
     outcome
         .as_ref()
         .map_or(0, |(observations, ..)| retained_bytes(observations))
+}
+
+/// What a window has room for of the rows a session has before and between its own,
+/// in their order. One that is not wholly known ends them as one that was not read
+/// does; between the window's rows it leaves none.
+#[cfg(feature = "opencode-sqlite")]
+fn earlier_observations<'a>(
+    rows: &'a crate::sources::opencode::session_message::EarlierRows,
+    projector: &mut crate::sources::opencode::session_message_canonical::SessionMessageProjector<
+        'a,
+    >,
+    retained: &mut usize,
+    ordered: bool,
+) -> Vec<EarlierObservation> {
+    let mut total = *retained;
+    let mut earlier = Vec::new();
+    for record in &rows.records {
+        let outcome = projector.row(record);
+        let bytes = outcome.as_ref().map_or(0, |(row, _)| retained_bytes(row));
+        total = total.saturating_add(bytes);
+        let (Some(seq), Ok((observations, left_out))) = (record.seq, outcome) else {
+            break;
+        };
+        if !left_out.is_empty() || total > MAX_CANONICAL_RETAINED_BYTES {
+            break;
+        }
+        earlier.push((seq, observations));
+        *retained = total;
+    }
+    let missed = rows.records.get(earlier.len());
+    if missed.is_some_and(|row| row.seq.is_none_or(|seq| seq > rows.first)) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (seq, observations) in earlier.into_iter().rev() {
+        let positions = ordered
+            .then(|| transcript::opencode_row_positions(seq, &observations))
+            .flatten();
+        for (index, observation) in observations.into_iter().enumerate() {
+            found.push(EarlierObservation {
+                observation,
+                position: positions.as_ref().map(|positions| positions[index]),
+            });
+        }
+    }
+    found
 }
 
 /// Quarantine code of messages in one timestamp whose sessions no longer fit

@@ -12,6 +12,7 @@ fn batch(
         row_times: None,
         session_positions: None,
         more_sessions: Vec::new(),
+        look_back: Vec::new(),
         skipped_contributions: 0,
         transcript_positions: TranscriptPositions::Index,
         source_scale: telltale_schema::observation::SourceScale::FLOOR,

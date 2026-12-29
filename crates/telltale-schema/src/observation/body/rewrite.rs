@@ -356,6 +356,7 @@ fn rewrite_tool<R: ContentRewriter>(
         bounded_values,
         operands,
         result_text,
+        withholds_result,
     } = tool;
     let new_arguments = arguments
         .as_ref()
@@ -407,6 +408,7 @@ fn rewrite_tool<R: ContentRewriter>(
         bounded_values,
         operands,
         result_text,
+        withholds_result: *withholds_result,
     })
 }
 

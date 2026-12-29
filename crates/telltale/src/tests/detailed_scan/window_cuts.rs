@@ -401,3 +401,65 @@ fn opencode_v2_unfinished_overlap_resumes_below_prior_checkpoint() {
         prior.high_water()
     );
 }
+
+/// An OpenCode store of finished shell calls. The commands are text and never run.
+#[cfg(feature = "opencode-sqlite")]
+pub(super) struct CommandStore {
+    _root: tempfile::TempDir,
+    connection: rusqlite::Connection,
+    source: Source,
+}
+
+#[cfg(feature = "opencode-sqlite")]
+impl CommandStore {
+    pub(super) fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("commands.db");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+                CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                    seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);",
+            )
+            .unwrap();
+        let source = Source {
+            client: ClientId::OpenCode,
+            source_id: "opencode.sqlite".into(),
+            kind: SourceKind::Sqlite,
+            path,
+        };
+        Self {
+            _root: root,
+            connection,
+            source,
+        }
+    }
+
+    pub(super) fn command(&self, session: &str, seq: i64, time: i64, command: &str) {
+        let data = serde_json::json!({"content": [{"type": "tool", "id": format!("call-{seq}"),
+            "name": "shell", "state": {"status": "completed", "input": {"command": command},
+                "content": [{"type": "text", "text": "ok"}]}}]});
+        self.message(session, seq, time, "assistant", &data.to_string());
+    }
+
+    fn message(&self, session: &str, seq: i64, time: i64, kind: &str, data: &str) {
+        self.connection
+            .execute(
+                "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+                rusqlite::params![format!("{session}-{seq}"), session, kind, seq, time, data],
+            )
+            .unwrap();
+    }
+
+    pub(super) fn scan(&self, token: Option<&ResumeToken>) -> SourceScan {
+        let options = DetailedEvaluationOptions::default();
+        let scan = Pipeline::builder()
+            .build()
+            .unwrap()
+            .scan_source_detailed_resuming(&self.source, token, &options)
+            .unwrap();
+        assert!(scan.failure().is_none(), "{:?}", scan.failure());
+        scan
+    }
+}
