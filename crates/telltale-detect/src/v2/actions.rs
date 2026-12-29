@@ -1219,6 +1219,7 @@ struct ActionView {
 }
 
 /// What the replay identity reads of a call.
+#[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 struct ReplayBasis {
     fields: BTreeMap<&'static str, String>,
@@ -1529,6 +1530,10 @@ fn read_view(
                 {
                     out.put("tool_result", text.into_owned());
                     out.result_withheld = tool.withholds_result();
+                    // Two long results can have the same ends, so these identify nothing.
+                    if observation.holds_result_ends() {
+                        out.replay_basis = Some(Box::default());
+                    }
                 }
                 return Ok(out);
             }

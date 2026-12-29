@@ -748,3 +748,36 @@ fn the_decision_on_a_result_stays_linear() {
         assert!(more < most, "{unit:?}: {some:?} {more:?}");
     }
 }
+
+/// Debug output lands in logs, so it holds nothing of a result that may not be shown,
+/// whether the call keeps lines of it, a part of a list or a searchable text beside it.
+#[test]
+fn debug_output_holds_no_withheld_result() {
+    let secret = |text: &str| json!([{"type": "text", "text": text}]);
+    let replaced = || {
+        let long = json!("x".repeat(70_000));
+        let (value, replaced) = JsonValue::try_from_source_tool_result_bounded(&long).unwrap();
+        let body = ToolObservation::new().with_result(value);
+        body.with_bounded_values(replaced)
+    };
+    let lines = secret("Synth42 of the ends");
+    let ends = replaced()
+        .with_result_ends_of(lines.as_array().unwrap(), 1_000)
+        .unwrap();
+    let saved = replaced()
+        .with_withheld_result_text_of(&secret("Synth42 of a file"), 1_000)
+        .unwrap();
+    let list = secret("Synth42 of a list");
+    let list = ToolObservation::new()
+        .with_result(JsonValue::try_from_source_tool_result(&list).unwrap())
+        .with_searchable_result("Synth42 searchable")
+        .unwrap()
+        .with_withheld_result_text_of(&list, 1_000)
+        .unwrap();
+    for (case, body) in [ends, saved, list].iter().enumerate() {
+        assert!(body.withholds_result(), "{case}");
+        let text = format!("{body:?} {body:#?}");
+        assert!(!text.contains("Synth42"), "{case}");
+        assert!(text.contains("[redacted]"), "{case}");
+    }
+}

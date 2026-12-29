@@ -333,18 +333,21 @@ that redaction of the complete list shows all that it can show of the rest alone
 letter at the same places. Where the same words stand in several places, or something was
 taken out without a marker, that can be unclear, and unclear means no.
 
-It is also no where the list has more than 256 KiB of text, or holds a text that redaction
-cannot read to its end, such as several KiB without a blank. The text of the whole result
-is then withheld:
+It is also no where the list has more than 256 KiB of text (after Unicode
+normalization), or holds a text that redaction cannot read to its end, such as several
+KiB without a blank. The text of the whole result is then withheld:
 
 - Evidence of events and action records, and the text of session records, is `[redacted]`
   alone. Session records are `truncated`; action evidence is elided on both sides.
 - Such event evidence has no `hash`, which would cover the withheld text alone (see
-  [Hashing Policy](#hashing-policy)).
+  [Hashing Policy](#hashing-policy)). The digests and match IDs that the scanner keeps
+  of what it reported are made without the text as well, and debug output leaves it out.
 - Findings, scores, IDs, and what rules read are the same as of a result that is shown.
   Identities such as `replay_identity` and `canonical_observation_id` are plain hashes that
   cover the text, or other parts of the result, together with the time, the call and other
   fields.
+
+The [ends of one long text](rule-format.md#long-results) are always withheld in this way.
 
 Hooks get a result in one piece from the harness. A bare list of text blocks is read there
 as the JSON that it is, so a value whose name is in another block than the value itself is

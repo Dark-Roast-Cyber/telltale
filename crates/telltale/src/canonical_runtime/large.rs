@@ -110,6 +110,10 @@ impl ObservationSink for Evaluating<'_> {
     }
 
     fn take(&mut self, mut observations: Vec<CanonicalObservationV2>) {
+        // This source is read once, so nothing of a long result may take the work that
+        // what comes later needs.
+        let calls = observations.iter_mut();
+        calls.for_each(CanonicalObservationV2::drop_result_ends);
         if self.latest.leaves_out() {
             observations.retain(|observation| {
                 let evaluated = self.latest.holds(observation);

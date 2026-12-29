@@ -86,8 +86,16 @@
   `canonical_values_bounded`, and the coverage of its session is partial. Up to
   4 MiB of such results are read for each session, each file once, which can add a few
   seconds to a scan of it. What is kept is shown by the same rule as other cut results.
-  Evidence is `[redacted]` for a file with more than 256 KiB of text and for one whose
+  Evidence is `[redacted]` for a file with more than 256 KiB of normalized text and for one whose
   first line is too long to keep, also where it showed the preview before.
+- Fixed, sources: a tool result that is one text over 64 KiB is evaluated at its start and
+  its end, for every client. Nothing of it was, so output that was padded past 64 KiB hid
+  from the rules. It is still listed with `canonical_values_bounded`. The evidence of such
+  a finding is always `[redacted]`: look at the call in the session itself. See
+  [what is still not read](docs/rule-format.md#long-results).
+- Fixed, privacy: the digests and match IDs that the scanner state keeps, and debug output
+  of a tool observation, no longer depend on or hold the text of a result that is withheld.
+  A detection in such a result that was reported before can be reported once more.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

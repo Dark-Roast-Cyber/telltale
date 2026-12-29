@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use telltale_detect::v2::{DetailedEvaluationOptions, ScanControl, ScanStop};
 use telltale_schema::observation::{BoundDimension, BoundedTarget};
 
-const MCP: &str = "mcp__synthetic__shell";
+pub(super) const MCP: &str = "mcp__synthetic__shell";
 
 /// Rules that each read every command: the first finds `needle`, the others
 /// `routine`.
@@ -25,18 +25,18 @@ pub(in crate::canonical_runtime) fn rules(count: usize) -> RuleV1CompatibilityPl
     .unwrap()
 }
 
-fn call(session: &str, index: usize, name: &str, command: &str) -> Value {
+pub(super) fn call(session: &str, index: usize, name: &str, command: &str) -> Value {
     json!({"type": "assistant", "uuid": format!("{session}-{index}"), "sessionId": session,
         "timestamp": format!("2026-09-17T10:{:02}:{:02}Z", index / 60 % 60, index % 60),
         "message": {"role": "assistant", "content": [{"type": "tool_use",
             "id": format!("toolu-{session}-{index}"), "name": name, "input": {"command": command}}]}})
 }
 
-fn long(end: &str) -> String {
+pub(super) fn long(end: &str) -> String {
     format!("routine {}{end}", "x ".repeat(28_000))
 }
 
-fn stored(dir: &std::path::Path, rows: &[Value]) -> Source {
+pub(super) fn stored(dir: &std::path::Path, rows: &[Value]) -> Source {
     let path = dir.join("session.jsonl");
     std::fs::write(
         &path,
@@ -48,7 +48,7 @@ fn stored(dir: &std::path::Path, rows: &[Value]) -> Source {
     source(path)
 }
 
-fn context<'a>(
+pub(super) fn context<'a>(
     rules: &'a RuleV1CompatibilityPlan,
     prior: &'a BaselineSnapshotStore,
 ) -> SourceContext<'a> {
@@ -65,14 +65,14 @@ fn context<'a>(
     }
 }
 
-fn scan(source: &Source, rules: &RuleV1CompatibilityPlan) -> SourceResult {
+pub(super) fn scan(source: &Source, rules: &RuleV1CompatibilityPlan) -> SourceResult {
     let prior = BaselineSnapshotStore::default();
     let options = DetailedEvaluationOptions::default();
     process_source_detailed(source, clock(), None, context(rules, &prior), &options).unwrap()
 }
 
 /// Everything a scan reports, saves or resumes from, but the units left out.
-fn kept(result: &SourceResult) -> [String; 10] {
+pub(super) fn kept(result: &SourceResult) -> [String; 10] {
     // An event gets a random ID and the time it is made.
     let text = |mut text: String| {
         for (at, event) in result.events.iter().enumerate() {

@@ -1293,7 +1293,7 @@ fn a_token_in_only_one_of_a_direct_calls_two_results_is_found() {
     let exec = direct_call("exec_command", r#"{"cmd":"synthetic-tool"}"#);
     let list = direct_call("list_items", "{}");
     // Codex keeps 64 KiB of a command's output in its item.
-    let full = format!("{TOKEN}\n{}", "x".repeat(65_536 - TOKEN.len() - 1));
+    let full = format!("{TOKEN} {}", "x".repeat(65_536 - TOKEN.len() - 1));
     for (case, values) in [
         (
             // The command outlives its first yield: the output holds what it
@@ -1309,7 +1309,8 @@ fn a_token_in_only_one_of_a_direct_calls_two_results_is_found() {
         ),
         (
             // The item's output does not fit the observation beside its other
-            // fields and is replaced; the call's output is shorter.
+            // fields and is replaced. It is one line, so no end of it is kept
+            // either; the call's output is shorter.
             "command output after an item over its bound",
             vec![
                 exec,
