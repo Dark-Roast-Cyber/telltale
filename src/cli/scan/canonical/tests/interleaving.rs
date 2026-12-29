@@ -78,10 +78,10 @@ pub(in crate::cli::scan) fn during_read<T>(read: impl FnOnce() -> T) -> T {
 }
 
 /// xorshift64*, so a failing seed replays anywhere.
-struct Random(u64);
+pub(in crate::cli::scan) struct Random(u64);
 
 impl Random {
-    fn new(seed: u64) -> Self {
+    pub(in crate::cli::scan) fn new(seed: u64) -> Self {
         let mut random = Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         for _ in 0..8 {
             random.below(1);
@@ -89,7 +89,7 @@ impl Random {
         random
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(in crate::cli::scan) fn below(&mut self, bound: usize) -> usize {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;

@@ -593,7 +593,9 @@ A source is read again when any of these holds:
   text has the session read again once that changes, but a missing one each time while
   another stored result has the same name in other case or one that is not ASCII;
 - the last read of an OpenCode store reached newer messages. The next scan starts
-  there and reads once more;
+  there and reads once more. So it does if the next scan could start before
+  the last read did, as after the clock was set back or while a message is dated ahead
+  of it;
 - a sink did not get its events, or durable delivery gave an event up.
 
 Every source is read again after another Telltale version was installed, and when the

@@ -22,7 +22,7 @@ use super::stamps::{SourceIndex, Stamps, hash_parts, reads_as_stamped, stamps};
 use super::*;
 use sha2::{Digest, Sha256};
 use telltale_sources::acquisition::opened::Reach;
-use telltale_sources::acquisition::{AccountingCoverage, resume_descriptor};
+use telltale_sources::acquisition::{AccountingCoverage, SourceRead, resume_descriptor};
 
 pub(super) mod summaries;
 
@@ -140,6 +140,32 @@ pub(super) struct Sources {
 /// follows from its content. So an entry that holds for a source as it is now was noted
 /// with what the source names now.
 type Named = Option<Reach>;
+
+/// A source that was read whole.
+pub(super) struct Whole<'a> {
+    path: &'a Path,
+    named: Named,
+    /// From where, if it is resumable.
+    resumed: Option<SourceRead>,
+}
+
+/// Whether the next read of `source` starts no earlier than `last`, from whatever is
+/// stored of its position and whatever the clock is, unless that is set back to before
+/// the scan that stored it. An earlier one could find what the last one passed over.
+fn covers_next(last: SourceRead, source: &Source, state: &ScanState) -> bool {
+    resume_descriptor(source).is_none_or(|known| {
+        last.covers(known.earliest_from(&stored_positions(known, source, state)))
+    })
+}
+
+/// Whether a read of `source` at `now_unix_ms` starts where [`covers_next`] took it to.
+fn starts_as_expected(source: &Source, state: &ScanState, now_unix_ms: u64) -> bool {
+    resume_descriptor(source).is_none_or(|known| {
+        let stored = stored_positions(known, source, state);
+        let next = known.resume_stored(&stored, now_unix_ms);
+        known.earliest_from(&stored).covers(next)
+    })
+}
 
 const NAMED: [Named; 3] = [None, Some(Reach::Own), Some(Reach::Any)];
 
@@ -264,6 +290,7 @@ impl Sources {
                 && !sources.iter().any(|source| {
                     state.source_backlog_unfinished(source)
                         || state.source_position_ahead_of(source, now_unix_ms)
+                        || !starts_as_expected(source, state, now_unix_ms)
                 })
         };
         let paths = self.index.keys().filter(|path| is_unchanged(path));
@@ -277,7 +304,7 @@ impl Sources {
     pub(super) fn note(
         &self,
         state: &mut ScanState,
-        whole: &[(&Path, Named)],
+        whole: &[Whole<'_>],
         rest: Option<&BTreeMap<PathBuf, Option<u64>>>,
     ) {
         if let Some(rest) = rest {
@@ -286,10 +313,19 @@ impl Sources {
             state.retain_read_sources(|path| rest.contains(path));
         }
         let mut read = BTreeMap::<&Path, (usize, Named)>::new();
-        for (path, named) in whole {
-            let (count, furthest) = read.entry(path).or_default();
-            *count += 1;
-            *furthest = (*furthest).max(*named);
+        for Whole {
+            path,
+            named,
+            resumed,
+        } in whole
+        {
+            let mut sources = self.index[*path].iter();
+            let covers = |read| sources.all(|source| covers_next(read, source, state));
+            if resumed.is_none_or(covers) {
+                let (count, furthest) = read.entry(path).or_default();
+                *count += 1;
+                *furthest = (*furthest).max(*named);
+            }
         }
         for (path, sources) in &self.index {
             if rest.is_some_and(|rest| rest.contains_key(path)) {
@@ -321,9 +357,22 @@ impl Sources {
     }
 }
 
-/// Whether all of a source was read and evaluated, and another scan has nothing to
-/// tell of it.
-pub(super) fn read_whole(source: &Source, result: &CanonicalProcessingResult) -> bool {
+/// `known` as what is noted of a source, if all of it was read and evaluated, and another
+/// scan has nothing to tell of it.
+pub(super) fn read_whole<'a>(
+    source: &Source,
+    (path, named): (&'a Path, Named),
+    result: &CanonicalProcessingResult,
+) -> Option<Whole<'a>> {
+    let whole = Whole {
+        path,
+        named,
+        resumed: result.resumed,
+    };
+    is_whole(source, result).then_some(whole)
+}
+
+fn is_whole(source: &Source, result: &CanonicalProcessingResult) -> bool {
     use telltale_detect::v2::EvaluationCompletion;
     // A store that is read in windows never counts as a complete source.
     let is_covered = !result.accounting.is_empty()

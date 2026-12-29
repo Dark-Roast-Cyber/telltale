@@ -762,7 +762,7 @@ fn run_scan_part(
             continue;
         }
         let (result, as_known) = read_source(source);
-        read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
+        read_whole.extend(as_known.and_then(|known| unchanged::read_whole(source, known, &result)));
         if let Some(shared) = &mut shared {
             shared.add((place, source), &result, config.execution.emit_activity);
         }
@@ -792,7 +792,9 @@ fn run_scan_part(
                     continue;
                 };
                 let (result, as_known) = read_source(source);
-                read_whole.extend(as_known.filter(|_| unchanged::read_whole(source, &result)));
+                read_whole.extend(
+                    as_known.and_then(|known| unchanged::read_whole(source, known, &result)),
+                );
                 shared.touch_earlier(source, &state);
                 shared.add((place, source), &result, config.execution.emit_activity);
                 read.push((place, source, result));
@@ -1719,7 +1721,8 @@ fn misses_new_messages(
     source: &Source,
     result: &canonical::CanonicalProcessingResult,
 ) -> bool {
-    result.resumed_ahead || state.source_position_ahead_of(source, unix_ms_now())
+    result.resumed.is_some_and(|read| read.is_ahead())
+        || state.source_position_ahead_of(source, unix_ms_now())
 }
 
 pub(super) fn unix_ms_now() -> u64 {
@@ -2766,7 +2769,17 @@ fn resumable_read_for_scan_source(
     if backfill || dry_run {
         return descriptor.bootstrap();
     }
-    let positions = descriptor
+    descriptor.resume_stored(&stored_positions(descriptor, source, state), unix_ms_now())
+}
+
+/// The positions that the next read of a resumable source goes on from, each with the
+/// clock of the scan that stored it.
+fn stored_positions(
+    descriptor: &ResumeDescriptor,
+    source: &Source,
+    state: &ScanState,
+) -> Vec<(ResumePosition, u64)> {
+    descriptor
         .streams()
         .iter()
         .filter_map(|&stream| {
@@ -2783,8 +2796,7 @@ fn resumable_read_for_scan_source(
                 state.sqlite_ingestion_observed_at(source, stream)?,
             ))
         })
-        .collect::<Vec<_>>();
-    descriptor.resume_stored(&positions, unix_ms_now())
+        .collect()
 }
 
 #[derive(Debug)]

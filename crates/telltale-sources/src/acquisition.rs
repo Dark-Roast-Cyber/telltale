@@ -1210,6 +1210,19 @@ impl ResumeDescriptor {
         read.starting_by(earliest.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
     }
 
+    /// A read that starts as early as [`Self::resume_stored`] does by any clock from that
+    /// of the scan on.
+    #[doc(hidden)]
+    pub fn earliest_from(&self, stored: &[(ResumePosition, u64)]) -> SourceRead {
+        let positions = stored.iter().map(|(position, _)| *position);
+        let read = self.resume(&positions.collect::<Vec<_>>());
+        let scanned = stored.iter().map(|(_, scanned)| *scanned).min();
+        scanned.map_or(read, |scanned| {
+            let scanned = i64::try_from(scanned).unwrap_or(i64::MAX);
+            read.starting_by(scanned.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
+        })
+    }
+
     /// The position text of a resume token.
     pub fn encode(&self, position: ResumePosition) -> String {
         (self.encode)(position)

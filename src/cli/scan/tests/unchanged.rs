@@ -8,6 +8,7 @@ use crate::rules::RuleInputs;
 use std::sync::Mutex;
 
 mod large_summaries;
+mod positions;
 mod saved_results;
 
 fn scan(config: ScanConfig<'_>) -> parts::ScanReport {
