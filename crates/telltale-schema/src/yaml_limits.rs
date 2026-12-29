@@ -16,6 +16,8 @@ pub const MAX_RULE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// The largest override, policy, allowlist, outputs or project file.
 pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 
+const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+
 /// Text or a file past one of the limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YamlLimitError {
@@ -68,7 +70,8 @@ pub fn check_yaml(text: &str, limit: u64) -> Result<(), YamlLimitError> {
 }
 
 /// Refuses text that nests `[` and `{` too deep. Brackets in comments, quotes,
-/// block scalars and plain text are content and do not count.
+/// block scalars and plain text are content and do not count. A byte order mark
+/// before a token does not hide it.
 pub fn check_yaml_nesting(text: &[u8]) -> Result<(), YamlLimitError> {
     let mut scan = Scan {
         bytes: text,
@@ -86,6 +89,14 @@ pub fn check_yaml_nesting(text: &[u8]) -> Result<(), YamlLimitError> {
             scan.next_line(line_break, depth > 0);
             continue;
         }
+        if scan.at == scan.line && scan.token_may_start && scan.byte_order_mark() {
+            // The parser drops the one that starts the text and takes any other
+            // for one column.
+            let columns = usize::from(scan.at > 0);
+            scan.at += BYTE_ORDER_MARK.len();
+            scan.line = scan.at - columns;
+            continue;
+        }
         if scan.at == scan.line && scan.document_marker() {
             (depth, scan.parent, scan.plain) = (0, None, false);
             scan.token_may_start = true;
@@ -95,7 +106,7 @@ pub fn check_yaml_nesting(text: &[u8]) -> Result<(), YamlLimitError> {
         let blank_next = scan.blank(scan.at + 1);
         match byte {
             b' ' | b'\t' => {}
-            b'#' if scan.at == 0 || scan.blank(scan.at - 1) => {
+            b'#' if scan.token_may_start || scan.blank(scan.at - 1) => {
                 scan.skip_line();
                 scan.plain = false;
                 continue;
@@ -223,6 +234,10 @@ impl Scan<'_> {
             .take_while(|byte| **byte == b' ')
             .count();
         self.parent.is_none_or(|parent| indent > parent)
+    }
+
+    fn byte_order_mark(&self) -> bool {
+        self.bytes[self.at..].starts_with(BYTE_ORDER_MARK)
     }
 
     fn document_marker(&self) -> bool {

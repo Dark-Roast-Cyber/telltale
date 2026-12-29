@@ -329,12 +329,19 @@ fn nested_configuration_does_not_hold_an_enforcing_hook() {
     let nested = format!("name: {}\n", "[".repeat(100_000));
     let hooks = "hooks:\n  mode: enforce\n";
     let settings = format!("{hooks}  x: {}\n", "[".repeat(60_000));
+    let marked_sequence = format!("\u{feff}{}", "[".repeat(200_000));
+    let marked_mapping = format!("\u{feff}{}", "{a: ".repeat(150_000));
     for (file, text) in [
         ("policies.d/nested.yaml", &nested),
         ("overrides.d/nested.yaml", &nested),
         ("rules.d/nested.yaml", &nested),
         ("rule-packages.d/nested.yaml", &nested),
         ("settings.d/nested.yaml", &settings),
+        // A byte order mark does not hide the brackets.
+        ("policies.d/nested.yaml", &marked_sequence),
+        ("overrides.d/nested.yaml", &marked_mapping),
+        ("settings.d/nested.yaml", &marked_sequence),
+        ("settings.d/nested.yaml", &marked_mapping),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let config = common::config_root(dir.path(), hooks);

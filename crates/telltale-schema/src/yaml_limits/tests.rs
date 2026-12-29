@@ -46,6 +46,13 @@ fn a_bracket_counts_where_a_token_starts() {
         "a: [b ",
         "a: {'b':",
         "a: # text\u{85}  ",
+        "\u{feff}",
+        "\u{feff}\u{feff}",
+        "\u{feff}a: ",
+        "\u{feff}# text\n",
+        "\u{feff}--- ",
+        "a: b\n\u{feff}",
+        "- 'a'\n\u{feff}# text\n",
     ] {
         assert!(counts_after(before), "{before:?}");
     }
@@ -69,6 +76,10 @@ fn a_bracket_in_content_does_not_count() {
         "- |\n ",
         "a: ['",
         "a: !tag",
+        "\u{feff}# ",
+        "\u{feff}a: b ",
+        "\u{feff}a: |\n  ",
+        "a: b\u{feff}",
     ] {
         assert!(!counts_after(before), "{before:?}");
     }
