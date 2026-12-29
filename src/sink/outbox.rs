@@ -26,7 +26,9 @@ use crate::file_lock::{
     sync_parent,
 };
 
+mod health;
 mod storage;
+pub(crate) use health::ATTENTION_REASONS;
 pub(crate) use storage::{
     acquire_admission_lock, refuse_if_database_held, reserved_outbox_paths,
     validate_outbox_jsonl_paths, validate_outbox_path_without_activation,
@@ -163,26 +165,6 @@ pub(crate) struct DeliveryRow {
     pub(crate) next_attempt_at: Option<i64>,
     pub(crate) last_error_class: Option<DeliveryErrorClass>,
     pub(crate) updated_at: i64,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct DurableSinkHealth {
-    pub(crate) sink_id: String,
-    /// Pending includes retry-delayed and blocked deliveries. Acked and dead
-    /// deliveries are terminal and are excluded.
-    pub(crate) pending_depth: u64,
-    pub(crate) pending_bytes: u64,
-    pub(crate) oldest_pending_age_seconds: Option<u64>,
-    pub(crate) dead_count: u64,
-    pub(crate) last_success_at: Option<i64>,
-    pub(crate) last_error_at: Option<i64>,
-    pub(crate) last_error_class: Option<DeliveryErrorClass>,
-    pub(crate) last_error_status: Option<u16>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct DurableHealth {
-    pub(crate) sinks: Vec<DurableSinkHealth>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -324,106 +306,6 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
 }
 
 impl Outbox {
-    /// Return bounded metadata-only health for the configured sinks. Pending
-    /// means Pending or Blocked, including retry-delayed rows; Acked and Dead
-    /// are terminal and excluded. Payload bytes are used only through SQLite's
-    /// length metadata and are never loaded or inspected.
-    pub(crate) fn health(
-        &self,
-        sink_ids: &[&str],
-        now_seconds: i64,
-    ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
-        let sink_ids = if sink_ids.is_empty() {
-            let mut statement = self
-                .connection
-                .prepare("SELECT sink_id FROM sink_health ORDER BY sink_id")
-                .map_err(|error| storage_error("list durable health sinks", error))?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|error| storage_error("list durable health sinks", error))?;
-            let mut discovered = Vec::new();
-            for row in rows {
-                discovered
-                    .push(row.map_err(|error| storage_error("list durable health sinks", error))?);
-            }
-            discovered
-        } else {
-            validate_sink_ids(sink_ids, false)?
-        };
-        let mut sinks = Vec::with_capacity(sink_ids.len());
-        for sink_id in sink_ids {
-            let (pending_depth, pending_bytes, oldest_created_at, dead_count) = self
-                .connection
-                .query_row(
-                    "SELECT
-                         COUNT(CASE WHEN state IN ('pending', 'blocked') THEN 1 END),
-                         COALESCE(SUM(CASE WHEN state IN ('pending', 'blocked')
-                                           THEN length(events.payload) ELSE 0 END), 0),
-                         MIN(CASE WHEN state IN ('pending', 'blocked')
-                                  THEN events.created_at END),
-                         COUNT(CASE WHEN state = 'dead' THEN 1 END)
-                     FROM deliveries
-                     JOIN events ON events.event_id = deliveries.event_id
-                     WHERE deliveries.sink_id = ?1",
-                    params![&sink_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, Option<i64>>(2)?,
-                            row.get::<_, i64>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|error| storage_error("query durable health", error))?;
-            let pending_depth = u64::try_from(pending_depth)
-                .map_err(|_| storage_message("durable pending depth is invalid"))?;
-            let pending_bytes = u64::try_from(pending_bytes)
-                .map_err(|_| storage_message("durable pending bytes are invalid"))?;
-            let dead_count = u64::try_from(dead_count)
-                .map_err(|_| storage_message("durable dead count is invalid"))?;
-            let oldest_pending_age_seconds = oldest_created_at.map(|created_at| {
-                u64::try_from(now_seconds.saturating_sub(created_at).max(0)).unwrap_or(u64::MAX)
-            });
-            let (last_success_at, last_error_at, error_class, error_status) = self
-                .connection
-                .query_row(
-                    "SELECT last_success_at, last_error_at, last_error_class,
-                            last_error_status
-                     FROM sink_health WHERE sink_id = ?1",
-                    params![&sink_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, Option<i64>>(0)?,
-                            row.get::<_, Option<i64>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<i64>>(3)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|error| storage_error("query sink health history", error))?
-                .unwrap_or((None, None, None, None));
-            let last_error_class = decode_error_class(error_class.as_deref(), error_status)?;
-            let last_error_status = error_status
-                .map(u16::try_from)
-                .transpose()
-                .map_err(|_| storage_message("stored sink health error status is invalid"))?;
-            sinks.push(DurableSinkHealth {
-                sink_id,
-                pending_depth,
-                pending_bytes,
-                oldest_pending_age_seconds,
-                dead_count,
-                last_success_at,
-                last_error_at,
-                last_error_class,
-                last_error_status,
-            });
-        }
-        Ok(DurableHealth { sinks })
-    }
-
     pub(crate) fn check_capacity_for_payloads(
         &self,
         log_path: &Path,
@@ -3208,9 +3090,30 @@ fn ensure_sink_identities(
     transaction: &Transaction<'_>,
     sink_ids: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let expected = serde_json::to_string(sink_ids)
-        .map_err(|error| storage_error("encode durable sink identities", error))?;
-    let existing = transaction
+    match stored_sink_identities(transaction)? {
+        Some(stored) if stored != sink_ids => Err(storage_message(
+            "configured durable sink identities changed",
+        )),
+        Some(_) => Ok(()),
+        None => {
+            let expected = serde_json::to_string(sink_ids)
+                .map_err(|error| storage_error("encode durable sink identities", error))?;
+            transaction
+                .execute(
+                    "INSERT INTO meta (key, value) VALUES ('durable_sink_ids', ?1)",
+                    params![expected],
+                )
+                .map(|_| ())
+                .map_err(|error| storage_error("bind durable sink identities", error))
+        }
+    }
+}
+
+/// The sinks of the last scan, sorted by name.
+fn stored_sink_identities(
+    connection: &Connection,
+) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+    let stored = connection
         .query_row(
             "SELECT value FROM meta WHERE key = 'durable_sink_ids'",
             [],
@@ -3218,25 +3121,10 @@ fn ensure_sink_identities(
         )
         .optional()
         .map_err(|error| storage_error("read durable sink identities", error))?;
-    match existing {
-        Some(existing) => {
-            let parsed: Vec<String> = serde_json::from_str(&existing)
-                .map_err(|_| storage_message("stored durable sink identities are invalid"))?;
-            if parsed != sink_ids {
-                return Err(storage_message(
-                    "configured durable sink identities changed",
-                ));
-            }
-            Ok(())
-        }
-        None => transaction
-            .execute(
-                "INSERT INTO meta (key, value) VALUES ('durable_sink_ids', ?1)",
-                params![expected],
-            )
-            .map(|_| ())
-            .map_err(|error| storage_error("bind durable sink identities", error)),
-    }
+    stored
+        .map(|stored| serde_json::from_str(&stored))
+        .transpose()
+        .map_err(|_| storage_message("stored durable sink identities are invalid"))
 }
 
 fn read_ingest_cursor(

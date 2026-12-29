@@ -194,6 +194,18 @@ fn the_queue_is_known_only_from_the_delivery_that_applies() {
     assert_eq!(path(&[&other]), None);
 }
 
+/// An earlier release has fewer counts, and a later one may have more.
+#[test]
+fn the_queue_tells_what_is_not_sent() {
+    let words = |queue: Value| view::queue_words(&serde_json::from_value(queue).unwrap());
+    let earlier = json!({"pending_depth": 3, "dead_count": 2});
+    assert_eq!(words(earlier), "3 waiting, 2 given up");
+    let now = json!({"pending_depth": 3, "blocked_count": 1, "dead_count": 5,
+        "given_up_count": 2, "attention_reasons": ["new"], "later": {}});
+    let told = "3 waiting, 1 of them held back, 2 given up";
+    assert_eq!(words(now), told);
+}
+
 /// A `telltale` that has the sample's settings, refuses `keep: 13` and sets
 /// nothing itself.
 #[cfg(unix)]

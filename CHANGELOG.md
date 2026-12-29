@@ -61,6 +61,12 @@
   now take its place, but not one of the log that was read last. A change that keeps the
   length of a file and its last record is not noticed; such a file is kept when its turn
   to be deleted comes.
+- Changed, output: with durable delivery, the scan summary said `delivered` while events
+  still waited or were blocked. `delivery.status` can now also be `pending` or `unknown`,
+  and `telltale status --outbox-path` lists `delivery_blocked`, `delivery_given_up`,
+  and `delivery_pending` in `attention_reasons`. The health of each sink counts blocked and
+  given-up events apart. These are public values: see the
+  [migration guide](docs/migrations/0.9.0.md#deliverystatus-tells-what-still-waits).
 - Fixed, output: one event that Elasticsearch refused with 429 until the attempts were used
   up kept all later batches of a best-effort scan from being sent, and the alert spoke of
   one failed item. Later batches are now sent if the receiver took a part of the batch.

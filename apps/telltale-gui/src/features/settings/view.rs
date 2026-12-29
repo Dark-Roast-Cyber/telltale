@@ -481,8 +481,14 @@ pub fn queue_words(health: &SinkQueue) -> String {
         0 => "Nothing waiting".to_owned(),
         waiting => format!("{waiting} waiting"),
     };
-    if health.dead_count > 0 {
-        words = format!("{words}, {} given up", health.dead_count);
+    let given_up = health.given_up_count.unwrap_or(health.dead_count);
+    for (count, what) in [
+        (health.blocked_count, "of them held back"),
+        (given_up, "given up"),
+    ] {
+        if count > 0 {
+            words = format!("{words}, {count} {what}");
+        }
     }
     if let Some(error) = &health.last_error {
         let class = error.class.replace('_', " ");

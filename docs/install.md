@@ -1366,6 +1366,9 @@ its newer activity is not evaluated yet. It clears when a scan with that state
 finishes the backlog, and is reported without a readable journal too.
 `source_position_ahead_of_clock` comes from it too: a stored cursor is ahead of
 the clock, so what is written until then is not evaluated.
+With `--outbox-path`, the outbox adds
+`delivery_blocked`, `delivery_given_up` and `delivery_pending` (see
+[durable queue health](telemetry-output.md#durable-queue-health)).
 `telltale cursor list` shows which stored cursor is
 draining; if its store no longer exists, reset that cursor.
 
@@ -1380,14 +1383,15 @@ such calls as quarantined units, so its attention stays reported until the next
 health event.
 
 With a successfully inspected durable outbox (`--outbox-path`), an unavailable
-journal produces queue-health JSON with `status: unavailable` and
-`attention_required: null`. Without that usable outbox, an unavailable journal
+journal produces queue-health JSON with `status: unavailable`, and
+`attention_required` is `true` if the outbox or the scanner state gives a reason and
+`null` otherwise. Without that usable outbox, an unavailable journal
 produces a nonzero exit and no status JSON. Event 1.0/2.0 records make a journal
 unreadable; current status does not report `historical_only`.
 
 When native health is available, `attention_required` is `null` if no alert was
 recorded and the latest health event's `scanner_error_count` cannot be read as a
-number. Any positive count counts as scanner errors, including counts above the
+number, or the outbox named with `--outbox-path` cannot be read. Any positive count counts as scanner errors, including counts above the
 64-bit range.
 
 These fields describe the scan that wrote the latest health event

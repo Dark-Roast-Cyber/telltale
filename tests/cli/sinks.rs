@@ -292,7 +292,7 @@ fn status_keeps_valid_outbox_health_when_journal_is_unavailable() {
         assert_eq!(status["last_scan_time"], Value::Null);
         assert_eq!(status["health_check_status"], Value::Null);
         assert_eq!(status["detection_count"], Value::Null);
-        assert_eq!(status["attention_required"], Value::Null);
+        assert_eq!(status["attention_required"], true, "one is blocked");
         let displayed = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

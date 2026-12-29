@@ -1434,7 +1434,11 @@ has this shape:
       "pending_depth": 0,
       "pending_bytes": 0,
       "oldest_pending_age_seconds": null,
+      "blocked_count": 0,
       "dead_count": 0,
+      "given_up_count": 0,
+      "given_up_retryable_count": 0,
+      "attention_reasons": [],
       "last_success_at": null,
       "last_error": null
     }
@@ -1447,10 +1451,38 @@ Values are independent for each stable sink identity. `pending_depth` and
 `blocked` rows awaiting operator action. `oldest_pending_age_seconds` is based
 on the oldest event creation timestamp among those rows. `dead_count` counts
 permanent/dead rows and is not part of pending depth; `acked` rows are excluded
-from both. `last_success_at` and `last_error.at` are persisted Unix
+from both. `blocked_count` is the part of `pending_depth` that is not sent before
+someone acts. `given_up_count` is `dead_count` without the rows that were closed because
+their event was not to be sent, and `given_up_retryable_count` is the part of it that
+failed for something temporary until the attempts were used up.
+`last_success_at` and `last_error.at` are persisted Unix
 milliseconds from sink state transitions. `last_error` contains `at`, the
 structured error `class`, and, when applicable, an HTTP `status`; it never
 contains response bodies or event bytes.
+
+`attention_reasons` holds closed codes, which `telltale status` adds to its own:
+
+| Code | Meaning | Until |
+| --- | --- | --- |
+| `delivery_blocked` | The sink refused the credentials, or its answer was not understood. | the events are [released](#releasing-blocked-deliveries) |
+| `delivery_given_up` | Telltale stopped trying to send an event. | it is sent again; 7 days if the sink refused the event for good, because then nothing can send it |
+| `delivery_pending` | An event has waited for an hour or more. | it is sent |
+
+A time that cannot be right, such as one in the future, never ends the 7 days.
+
+In the scan summary, `delivery.status` says how the delivery stands when the scan ends:
+
+| Value | Meaning |
+| --- | --- |
+| `delivered` | Every event was sent or, with durable delivery, given up. The counts above tell of the latter. |
+| `pending` | No delivery failed in this scan, but events wait for a sink or are blocked. |
+| `failed` | A delivery failed in this scan; see `sink_failures`. |
+| `unknown` | No delivery failed in this scan, but the outbox cannot be read. |
+| `not_delivered` | No sink is enabled. |
+| `not_attempted` | Dry run. |
+
+More values and codes can be added. Treat one that you do not know as not delivered, or as
+a reason to look.
 
 `mode` is `not_configured` when no durable outbox is selected and
 `unavailable` when the bounded read-only lookup cannot validate or open the
@@ -1468,8 +1500,8 @@ still prints the valid queue health and exits successfully. The top-level
 and an additive `journal_status` object reports `availability: unavailable`
 with the bounded reason `no_native_health` or `journal_read_failed`. No raw
 reader diagnostic is included; queue availability does not imply scanner health.
-`attention_required` is null and `attention_reasons` is empty there; only Event3
-health is assessed (see [Check Scanner Status](install.md#check-scanner-status)).
+`attention_required` is true there if the outbox or the scanner state gives a reason, and
+null otherwise, because nothing is known of the last scan (see [Check Scanner Status](install.md#check-scanner-status)).
 Event 1.0/2.0 records, including an obsolete record after valid Event3 health,
 make the journal unavailable rather than producing `historical_only` or healthy
 scanner status. Without a valid outbox lookup, journal failures retain their

@@ -74,6 +74,19 @@ impl Setup {
     fn scan(&self) -> Value {
         json(self.scan_command().output().expect("scan"))
     }
+
+    fn status(&self) -> Value {
+        let mut command = self.command("status");
+        command
+            .arg("--outbox-path")
+            .arg(self.path("outbox/outbox.sqlite"));
+        json(command.output().expect("status"))
+    }
+
+    fn deliveries(&self, state: &str) -> usize {
+        let rows = delivery_rows(&self.path("outbox/outbox.sqlite"));
+        rows.iter().filter(|row| row.0 == state).count()
+    }
 }
 
 fn json(output: Output) -> Value {
@@ -295,4 +308,48 @@ fn an_alert_that_finds_the_disk_full_is_raised_again() {
         assert_ne!(alerts(&setup), 0, "durable: {durable}");
     }
     stop(server);
+}
+
+/// A later scan that sends all it found does not make an earlier event delivered.
+#[test]
+fn a_scan_and_status_tell_what_is_not_delivered() {
+    for (retry, state, scan, reason) in [
+        (
+            "{ max_attempts: 9, base_delay_ms: 3600000 }",
+            "pending",
+            "pending",
+            "delivery_pending",
+        ),
+        (
+            "{ max_attempts: 1, base_delay_ms: 1 }",
+            "dead",
+            "delivered",
+            "delivery_given_up",
+        ),
+    ] {
+        let server = start_switchable_status_server();
+        *server.response.lock().unwrap() =
+            "HTTP/1.1 503 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+        let setup = Setup::durable(&server, retry);
+        setup.session("first");
+        assert_eq!(setup.scan()["delivery"]["status"], "failed");
+        assert_ne!(setup.deliveries(state), 0);
+
+        *server.response.lock().unwrap() = accepted_hec_response();
+        setup.session("second");
+        let summary = setup.scan();
+        assert_eq!(summary["sink_failures"], serde_json::json!([]));
+        assert_eq!(summary["delivery"]["status"], scan);
+        // What waits is normal for a while.
+        let outbox =
+            rusqlite::Connection::open(setup.path("outbox/outbox.sqlite")).expect("outbox");
+        outbox
+            .execute("UPDATE events SET created_at = created_at - 3600", [])
+            .expect("an hour later");
+        let status = setup.status();
+        assert_eq!(status["attention_required"], true, "{state}");
+        let reasons = status["attention_reasons"].as_array().expect("reasons");
+        assert!(reasons.contains(&reason.into()), "{reasons:?}");
+        stop(server);
+    }
 }
