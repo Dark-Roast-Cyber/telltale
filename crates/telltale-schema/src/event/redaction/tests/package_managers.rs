@@ -117,3 +117,24 @@ fn the_word_after_a_package_manager_stays_hidden() {
         assert_eq!(redact_sensitive_text(text), shown, "{text:?}");
     }
 }
+
+/// The word after the command ends behind the name, before what tells that it is one.
+#[test]
+fn a_name_in_quotes_before_a_blank_is_kept_in_the_word() {
+    for command in COMMANDS {
+        for form in [
+            r#"C "password = [\"V\"]\nb = 2""#,
+            r#"C "password = [\"plainitem\", \"V\"]\nb = 2""#,
+            r#"C "\"password = [\\\"plainitem\\\", \\\"V\\\"]\\nb = 2\"""#,
+        ] {
+            let text = form.replace('C', command).replace('V', VALUE);
+            for shown in [
+                redact_multiline_full(&text).0,
+                excerpt(&text, None).text,
+                redact_sensitive_text(&text),
+            ] {
+                assert!(!shown.contains("Synth"), "{text:?}: {shown:?}");
+            }
+        }
+    }
+}

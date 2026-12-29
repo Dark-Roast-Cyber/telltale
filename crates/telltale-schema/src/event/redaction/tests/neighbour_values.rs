@@ -719,3 +719,47 @@ fn a_long_name_and_one_like_a_path_or_a_blob_still_name_their_value() {
         }
     }
 }
+
+/// The `value` of an object that is the value of a secret's name, in one line and in more.
+#[test]
+fn the_value_of_an_object_under_a_secrets_name_is_masked() {
+    for form in [
+        r#"{"config":{"auth-token":{"value":["plainitem","V"]}},"note":"x"}"#,
+        r#"{"config":{"auth-token":{"value":["V"]}},"note":"x"}"#,
+        r#"{"auth-token":{"value":"V"},"note":"x"}"#,
+        r#"{"auth-token": {"value": "V"}, "note": "x"}"#,
+        r#"{"secret": {"id": 1, "of": {"a": ["b"]}, "value": "V", "type": "x"}}"#,
+        "{\"secret\": {\n  \"value\": \"V\"\n}}",
+        "{\"secret\": {\n  \"id\": 1,\n  \"value\": \"V\",\n  \"type\": \"x\"\n}}",
+        "{\"secret\": {\n  \"value\": [\n    \"plainitem\",\n    \"V\"\n  ]\n}}",
+        "credentials:\n{\n\"value\": \"V\", \"name\": \"api_key\"}",
+        "{\"secret\": {\n\"value\": \"V\", \"name\": \"password\"}",
+        "{\"region\": {\n\"value\": \"V\", \"name\": \"password\"}",
+        "--token \"clientSecret: [\n\\\"V\\\"]\\nb: 2\"",
+        "credentials: \"password = [\\\"plainitem\\\",\n \\\"V\\\"]\\nb = 2\"",
+    ] {
+        let mut text = form.replace('V', "Synth00140val");
+        for strings in 0..3 {
+            let excerpt = excerpt(&text, None).text;
+            for shown in [
+                redact_multiline_full(&text).0,
+                redact_sensitive_text(&text),
+                excerpt,
+            ] {
+                assert!(!shown.contains("Synth"), "{strings} {text}: {shown}");
+            }
+            text = serde_json::json!({ "command": text }).to_string();
+        }
+    }
+    // With an ordinary name, or as another member, it stays.
+    for text in [
+        r#"{"region": {"value": "Synth00140val"}}"#,
+        r#"{"secret": {"type": "Synth00140val", "value": "x1y2z3"}}"#,
+        r#"{"region": {"secret": {"value": "x1y2z3"}, "value": "Synth00140val"}}"#,
+    ] {
+        assert!(
+            redact_multiline_full(text).0.contains("Synth00140val"),
+            "{text}"
+        );
+    }
+}

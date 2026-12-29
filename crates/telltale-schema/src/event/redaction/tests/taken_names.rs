@@ -231,3 +231,29 @@ fn names_in_a_row_are_read_in_linear_time() {
         assert!(large <= 16 * bytes, "{name:?}: {large} for {bytes}");
     }
 }
+
+/// In JSON text, as a session record shows of a call's arguments, a line break is written
+/// as an escape.
+#[test]
+fn a_name_behind_a_line_break_written_as_an_escape_is_read() {
+    for text in [
+        "credentials:\npassword: Synth1val\nb: 2",
+        "credentials:\r\npassword: \"Synth1val\"\r\nb: 2",
+        "credentials:\npassword = 'Synth1val'\nb = 2",
+        "credentials:\n\"password\": \"Synth1val\"\nb: 2",
+        "credentials:\napi_key: [\"plainitem\", \"Synth1val\"]\nb: 2",
+        "credentials:\npassword: |\n  plain line\n  Synth1val\nb: 2",
+        "credentials:\n$env:password = \"Synth1val\"",
+        "token:\nprod: Synth1val\nb: 2",
+        "\\password = [\"plainitem\", \"Synth1val\"]\nb = 2",
+        "\\password: [\"plainitem\", \"Synth1val\"]\nb: 2",
+    ] {
+        let mut text = text.to_owned();
+        for strings in 0..3 {
+            for shown in [redact_multiline_full(&text).0, redact_sensitive_text(&text)] {
+                assert!(!shown.contains("Synth"), "{strings} {text:?}: {shown:?}");
+            }
+            text = serde_json::json!({ "command": text }).to_string();
+        }
+    }
+}

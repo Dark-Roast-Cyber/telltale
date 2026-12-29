@@ -95,6 +95,40 @@ fn evidence_with_an_item_of_a_list_that_a_marker_names_is_withheld() {
     assert!(hidden > 250, "{hidden}");
 }
 
+/// The items stand behind a second name, or in a list of the list. In a field of any length
+/// and in more strings, none shows.
+#[test]
+fn items_deeper_under_a_name_are_in_no_output() {
+    for count in [0, 1, 3, 40, 200, 1_500] {
+        let plain = "\"plainitem\", ".repeat(count);
+        for form in [
+            r#"{"password": {"value": [I"V"]}}"#,
+            r#"{"password": {"value": [I"V"], "n": 1}}{"#,
+            r#"[{"password": {"value": [I"V"]}}"#,
+            r#"{"password": [["plainitem"], [I"V"]]}"#,
+            r#"{"password": [[[I"V"]], "V"]}"#,
+            r#"{"password": {"value": [[I"V"], ["V"]]}}"#,
+            "password = [[I\"V\"], [\"V\"]]",
+        ] {
+            let mut text = form.replace('I', &plain).replace('V', VALUE);
+            for strings in 0..4 {
+                for text in [text.clone(), format!("{text}\n{NEEDLE} words")] {
+                    let what = format!("{form} {count} {strings}");
+                    let hit = text.contains(NEEDLE).then_some(NEEDLE);
+                    for shown in [
+                        redact_multiline_full(&text).0,
+                        redact_sensitive_text(&text),
+                        excerpt(&text, hit).text,
+                    ] {
+                        assert!(!shown.contains("Synth"), "{what}: {shown}");
+                    }
+                }
+                text = serde_json::to_string(&text).unwrap();
+            }
+        }
+    }
+}
+
 /// What is not read to its end is unclear, and unclear is withheld: the name of the list is
 /// long, or in more strings than are read.
 #[test]

@@ -841,13 +841,15 @@ fn structure_of(argument: &str) -> String {
         |word: &str, roles: &[&str]| roles.iter().any(|role| word.eq_ignore_ascii_case(role));
     // Of the word before it, whether it says that a name follows (`name="DB_PASSWORD"`).
     let mut names_next = false;
-    let is_kept = |word: &str, rest: &str, names_next: &mut bool| {
+    let is_kept = |word: &str, before: &str, rest: &str, names_next: &mut bool| {
         let is_name = names_secret(word);
         let after = rest.trim_start_matches(['"', '\'', '\\']);
         let is_key = after.starts_with([':', '=']);
         *names_next = is_key && is_role(word, &["name", "key"]);
         is_key && (is_name || is_role(word, &["name", "key", "value"]))
             || is_name && word.starts_with('-')
+            // The blank before its separator ends the argument: `"password = …`.
+            || is_name && rest.is_empty() && before.ends_with(['"', '\''])
     };
     let mut kept = String::new();
     let mut holds_any = false;
@@ -869,7 +871,7 @@ fn structure_of(argument: &str) -> String {
             } else {
                 rest.find(is_sign).unwrap_or(rest.len())
             };
-            if is_name || is_kept(&rest[..end], &rest[end..], &mut names_next) {
+            if is_name || is_kept(&rest[..end], &kept, &rest[end..], &mut names_next) {
                 holds_any = true;
                 kept.push_str(&rest[..end]);
             }
@@ -4199,8 +4201,17 @@ impl<'a> AssignmentScanner<'a> {
 ///   (`token:`, then `prod: …`). A `=` can end a value (`c2VjcmV0MQ==`).
 ///
 /// The name itself is hidden as the value that it was taken for: it can be one.
-fn taken_name(text: &str, value: Range<usize>, allow_flags: bool) -> Option<TakenName> {
+fn taken_name(text: &str, mut value: Range<usize>, allow_flags: bool) -> Option<TakenName> {
     let bytes = text.as_bytes();
+    // A line break can be written as an escape, also in strings in strings.
+    loop {
+        let rest = &text[value.clone()];
+        let escape = rest.trim_start_matches('\\');
+        if escape.len() == rest.len() || !escape.starts_with(['n', 'r']) {
+            break;
+        }
+        value.start = value.end - escape.len() + 1;
+    }
     let word = &bytes[value.clone()];
     let quote = word.first().copied()?;
     let is_quoted = matches!(quote, b'"' | b'\'');
