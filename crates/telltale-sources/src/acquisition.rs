@@ -1204,6 +1204,19 @@ impl ResumeDescriptor {
         read.starting_by(earliest.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
     }
 
+    /// A read that starts as early as [`Self::resume_stored`] does by any clock from that
+    /// of the scan on.
+    #[doc(hidden)]
+    pub fn earliest_from(&self, stored: &[(ResumePosition, u64)]) -> SourceRead {
+        let positions = stored.iter().map(|(position, _)| *position);
+        let read = self.resume(&positions.collect::<Vec<_>>());
+        let scanned = stored.iter().map(|(_, scanned)| *scanned).min();
+        scanned.map_or(read, |scanned| {
+            let scanned = i64::try_from(scanned).unwrap_or(i64::MAX);
+            read.starting_by(scanned.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
+        })
+    }
+
     /// The position text of a resume token.
     pub fn encode(&self, position: ResumePosition) -> String {
         (self.encode)(position)
@@ -1589,15 +1602,32 @@ impl ObservationSink for Counted<'_> {
     }
 }
 
-/// The files that the sources of `client` in `directory` may be read along with.
+/// The files that a source of `client` at the resolved path `source` can be read along
+/// with, if all it names are within `reach`. Whatever keeps them from being told, as a
+/// link or a directory that may not be read, is an error.
 #[doc(hidden)]
 pub fn files_read_along(
     client: ClientId,
-    directory: &std::path::Path,
+    source: &std::path::Path,
+    reach: opened::Reach,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results(directory),
+        ClientId::Claude => crate::sources::claude::native::spilled_results(source, reach),
         _ => Ok(Vec::new()),
+    }
+}
+
+/// The directory that [`files_read_along`] looks in for `source`, and how: the answer is
+/// the same for all sources of `client` with the same one. `None` if it finds nothing.
+#[doc(hidden)]
+pub fn read_along_directory(
+    client: ClientId,
+    source: &std::path::Path,
+    reach: opened::Reach,
+) -> Option<(std::path::PathBuf, opened::Reach)> {
+    match client {
+        ClientId::Claude => crate::sources::claude::native::spilled_results_at(source, reach),
+        _ => None,
     }
 }
 

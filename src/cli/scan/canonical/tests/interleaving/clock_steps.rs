@@ -25,6 +25,11 @@ pub(in crate::cli::scan) fn now() -> Option<u64> {
     NOW.get().and_then(|now| u64::try_from(now).ok())
 }
 
+/// Sets the clock of this thread.
+pub(in crate::cli::scan) fn set(at: Option<i64>) {
+    NOW.set(at);
+}
+
 fn clock_ms() -> i64 {
     NOW.get().unwrap()
 }

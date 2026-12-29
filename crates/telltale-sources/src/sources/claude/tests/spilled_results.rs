@@ -1,4 +1,5 @@
 use super::*;
+use crate::acquisition::opened::Reach;
 
 #[test]
 fn spilled_tool_results_resolve_from_the_session_directory() {
@@ -151,12 +152,104 @@ fn a_spilled_result_belongs_to_every_transcript_beside_its_session() {
     for path in ["", "other", "notes.txt", "other/r.txt"] {
         assert_eq!(read_along_for(&project.join(path)), [], "{path}");
     }
-    let along = |client, directory: &std::path::Path| files_read_along(client, directory).unwrap();
-    let result = vec![result];
-    assert_eq!(along(ClientId::Claude, project), result);
-    assert_eq!(along(ClientId::Claude, &readers[1].1), result);
-    assert!(along(ClientId::Claude, &project.join("other")).is_empty());
-    assert!(along(ClientId::Codex, project).is_empty());
+    let along = |client, name: &str, reach| {
+        files_read_along(client, &project.join(name), reach).map_err(|error| error.kind())
+    };
+    let (own, resumed) = (format!("{SPILL_SESSION}.jsonl"), "resumed.jsonl");
+    let agent = format!("{SPILL_SESSION}/subagents/a.jsonl");
+    let result = Ok(vec![result]);
+    assert_eq!(along(ClientId::Claude, &own, Reach::Own), result);
+    assert_eq!(along(ClientId::Claude, resumed, Reach::Own), Ok(vec![]));
+    assert_eq!(along(ClientId::Claude, resumed, Reach::Any), result);
+    assert_eq!(along(ClientId::Codex, &own, Reach::Any), Ok(vec![]));
+    for reach in [Reach::Own, Reach::Any] {
+        assert_eq!(along(ClientId::Claude, &agent, reach), result);
+    }
+}
+
+/// A directory of results that cannot be told is no empty one, and matters only to a
+/// transcript that can name a file in it.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_directory_of_results_is_no_empty_one() {
+    use crate::acquisition::files_read_along;
+    for linked in ["s", "s/tool-results"] {
+        for target in ["elsewhere", "nowhere"] {
+            let project = tempfile::tempdir().unwrap();
+            let project = project.path();
+            std::fs::create_dir_all(project.join("elsewhere")).unwrap();
+            let link = project.join(linked);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(project.join(target), &link).unwrap();
+            let is_told = |name: &str, reach| {
+                files_read_along(ClientId::Claude, &project.join(name), reach).is_ok()
+            };
+            assert!(!is_told("s.jsonl", Reach::Own), "{linked} {target}");
+            assert!(is_told("other.jsonl", Reach::Own));
+            assert!(!is_told("other.jsonl", Reach::Any));
+        }
+    }
+}
+
+/// The scanner is told of every file that a transcript names, and what became of it.
+#[test]
+fn every_file_that_is_named_is_told() {
+    use crate::acquisition::acquire_resolved_source;
+    use crate::acquisition::opened::{Read, observe_reads};
+    use std::{cell::RefCell, rc::Rc};
+    let told = |name: &str, session: &str, bytes: Option<&[u8]>, times: usize| {
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path().canonicalize().unwrap();
+        if let Some(bytes) = bytes {
+            for at in 0..times {
+                write_spill(&project, &format!("{at}.txt"), bytes);
+            }
+        }
+        let notice = json!(spill_notice("/p/x/tool-results/AT.txt"));
+        let source = spill_source(project.join(name), notice);
+        let text = std::fs::read_to_string(&source.path).unwrap();
+        let (call, result) = text.split_once('\n').unwrap();
+        let results = (0..times).map(|at| result.replace("AT.txt", &format!("{at}.txt")));
+        let text = format!("{call}\n{}", results.collect::<String>());
+        std::fs::write(&source.path, text.replace(SPILL_SESSION, session)).unwrap();
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let telling = Rc::clone(&told);
+        let observer = move |read: Read<'_>| {
+            telling.borrow_mut().push(match read {
+                Read::File(path, _) if path.extension() == Some("txt".as_ref()) => {
+                    "opened".to_owned()
+                }
+                Read::Named(_, reach) => format!("named {reach:?}"),
+                Read::Absent(_) => "absent".to_owned(),
+                Read::Missed => "missed".to_owned(),
+                _ => return,
+            });
+        };
+        observe_reads(Rc::new(observer), || {
+            acquire_resolved_source(&source, options())
+        })
+        .unwrap();
+        told.take().join(", ")
+    };
+    let own = format!("{SPILL_SESSION}.jsonl");
+    let agent = format!("{SPILL_SESSION}/subagents/a.jsonl");
+    let present = Some(SPILL_MARKER.as_bytes());
+    assert_eq!(told(&own, SPILL_SESSION, present, 1), "named Own, opened");
+    assert_eq!(told(&agent, SPILL_SESSION, present, 1), "named Own, opened");
+    assert_eq!(
+        told("resumed.jsonl", SPILL_SESSION, present, 1),
+        "named Any, opened"
+    );
+    assert_eq!(told(&own, SPILL_SESSION, None, 1), "named Own, absent");
+    // It is as long and as unreadable as long as it is the same file.
+    // Of so many long ones the last is refused, which is told as well.
+    let long = vec![b'x'; 2 << 20];
+    for (bytes, times) in [(&long[..], 5), (b"\xff", 1)] {
+        let each = vec!["named Own, opened"; times].join(", ");
+        assert_eq!(told(&own, SPILL_SESSION, Some(bytes), times), each);
+    }
+    // A subagent reads only what its parent stored.
+    assert_eq!(told(&agent, "other", present, 1), "");
 }
 
 /// Reads the transcript at `source` as a transcript of at most `limit` bytes.

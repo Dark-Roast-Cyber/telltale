@@ -30,10 +30,8 @@ pub(super) struct CanonicalProcessingResult {
     pub events: Vec<Event>,
     pub status: SourceProcessingStatus,
     pub progress: AcquisitionProgress,
-    /// It went on from a position ahead of the clock, see [`SourceRead::is_ahead`].
-    ///
-    /// [`SourceRead::is_ahead`]: telltale_sources::acquisition::SourceRead::is_ahead
-    pub resumed_ahead: bool,
+    /// How the first window of a resumable source was read.
+    pub resumed: Option<telltale_sources::acquisition::SourceRead>,
     pub completion: Option<EvaluationCompletion>,
     pub failure: Option<SourceFailure>,
     /// One accounting per evaluated window, oldest first; empty on failure
@@ -182,7 +180,7 @@ pub(super) fn process_canonical_source(
         .ok()
         .and_then(|result| result.message_overlap_from);
     let mut result = adapt_result(source, first);
-    result.resumed_ahead = sqlite.is_some_and(|read| read.is_ahead());
+    result.resumed = sqlite;
     if let Some(format) = retired_format(&result) {
         // A store already read in the current format (a windowed stream has
         // a cursor; the retired `part` stream does not count) that now
@@ -462,7 +460,7 @@ fn retired_format(result: &CanonicalProcessingResult) -> Option<&'static str> {
 impl CanonicalProcessingResult {
     pub(super) fn unsupported(format: &'static str) -> Self {
         Self {
-            resumed_ahead: false,
+            resumed: None,
             events: Vec::new(),
             status: SourceProcessingStatus::Failed,
             progress: AcquisitionProgress::None,
@@ -592,7 +590,7 @@ fn adapt_result(
             looked_back: result.looked_back,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
-            resumed_ahead: false,
+            resumed: None,
             completion: Some(result.completion),
             failure: None,
             accounting: vec![result.accounting],
@@ -606,7 +604,7 @@ fn adapt_result(
             events: vec![error.event(source)],
             status: SourceProcessingStatus::Failed,
             progress: error.progress,
-            resumed_ahead: false,
+            resumed: None,
             completion: None,
             failure: Some(error),
             accounting: Vec::new(),

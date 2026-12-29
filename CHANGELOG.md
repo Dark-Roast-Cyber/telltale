@@ -80,7 +80,13 @@
   `source_processing.unchanged_source_count` counts these sources, and the record and
   detection counts of the summary hold only what was read. After another version,
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
-  `--fail-on-source-errors` read everything at any time. See [what a repeated scan
+  `--fail-on-source-errors` read everything at any time. A tool result that Claude Code
+  stores beside a session has only the sessions read again that can name it, not all of
+  the project. With `--emit-session-risk-summary` a changed session has the files read
+  again that share a session with it. If it is not known which sessions a changed file
+  held, or if these were more than 64, all files of the same source ID are read that could
+  share one: not those known to add nothing to a summary, nor files over 128 MiB, which
+  have summaries of their own. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
 - Fixed, privacy: the evidence of action findings and action records could show an item
   of a list that a secret's name holds (`{"password": ["…", "…"]}`, also one deeper as in
