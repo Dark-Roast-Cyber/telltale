@@ -2,18 +2,44 @@
 //! result can be withheld from display (`ToolObservation::shown_result`), so each place
 //! that takes the raw text is listed here with why it may. A new one fails this test:
 //! read `shown_result` for whatever is shown, or list the place.
+//!
+//! This is an inventory by the words of the source, which finds what someone adds without
+//! a thought. It is no proof: another name for a reader, or text that is handed on, is not
+//! seen. That nothing is shown is tested on the outputs (`hooks/planted_values.rs`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const RAW: [&str; 6] = [
+const RAW: [&str; 8] = [
     ".result()",
     ".result_or_text()",
     ".searchable_result()",
     "borrow_tool_result_text(",
     "read_evidence(",
     ".text(\"tool_result\")",
+    // As a function: `ToolObservation::result_or_text(tool)`, `map(ToolObservation::result)`.
+    "ToolObservation::result",
+    "ToolObservation::searchable_result",
 ];
+
+fn is_raw(line: &str) -> bool {
+    !line.starts_with("//") && RAW.iter().any(|reader| line.contains(reader))
+}
+
+#[test]
+fn each_way_to_call_a_reader_counts() {
+    for line in [
+        "let text = tool.result_or_text()?;",
+        ".searchable_result()",
+        "ToolObservation::result_or_text(tool)",
+        ".and_then(ToolObservation::result)",
+        "schema::observation::ToolObservation::searchable_result(tool)",
+    ] {
+        assert!(is_raw(line), "{line}");
+    }
+    assert!(!is_raw("tool.shown_result()"));
+    assert!(!is_raw("ToolObservation::shown_result(tool)"));
+}
 
 /// Lines with a raw reader, by file, and why.
 const READERS: &[(&str, usize, &str)] = &[
@@ -76,9 +102,7 @@ fn raw_result_text_is_read_for_matching_only() {
         }
         let text = std::fs::read_to_string(&path).unwrap();
         let lines = text.lines().map(str::trim_start);
-        let raw = lines.filter(|line| {
-            !line.starts_with("//") && RAW.iter().any(|reader| line.contains(reader))
-        });
+        let raw = lines.filter(|line| is_raw(line));
         match raw.count() {
             0 => {}
             count => _ = found.insert(name, count),
