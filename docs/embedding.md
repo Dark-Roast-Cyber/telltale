@@ -209,7 +209,9 @@ use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError};
 fn main() -> Result<(), PipelineError> {
     // Bundled default rules. Build once and reuse: canonical semantics compile here.
     let pipeline = Pipeline::builder().build()?;
-    let options = DetailedEvaluationOptions::default();
+    let mut options = DetailedEvaluationOptions::default();
+    // The CLI has this on by default, the library does not.
+    options.process_chain = true;
     for scan in pipeline.scan_root_detailed(std::path::Path::new("tests/fixtures/session_stores"), &options)? {
         if let Some(failure) = scan.failure() {
             eprintln!("{}: {}", scan.source.source_id, failure.code());
@@ -227,9 +229,12 @@ A compile-tested example lives at `crates/telltale/examples/embed_scan.rs`
 (`cargo run -p telltale-core --example embed_scan -- <session-root>`; use a
 synthetic fixture root).
 
-The builder shares the CLI's rule content, defaults, policy, and evaluation
+The builder shares the CLI's rule content, policy, and evaluation
 semantics: bundled core rules plus the embedded community package
-(`telltale.community`) by default. It accepts document and package strings, not
+(`telltale.community`) by default. One default differs: the CLI finds process chains,
+and a library scan only with `process_chain = true`. Without it a host misses what the
+bundled process pack finds, and nothing in the result says so. Setting it changes the
+semantic identity, and with it every delivery key. The builder accepts document and package strings, not
 filesystem paths, and resolves them with the CLI's own
 [tier resolution](install.md#local-rule-policy-and-allowlist-config); see
 [replacing rule content](#replacing-rule-content) for the organization and

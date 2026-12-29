@@ -6,6 +6,9 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Docs, embedding: the guide said that a library scan has the CLI's defaults. It finds
+  process chains only with `process_chain = true`, which the CLI sets. The guide, the
+  quick start and the example now say and do so. The default is unchanged.
 - Fixed, embedding: the text of a `DiscoveryError`, which the guide prints, named the
   user's path, and `Debug` of an `Event` a session ID that holds a credential. `Display`
   and `Debug` of public errors, sources, discovery roots, inventory inputs and events now
