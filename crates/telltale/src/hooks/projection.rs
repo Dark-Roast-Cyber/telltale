@@ -56,6 +56,8 @@
 //! room included, is not evaluated, and is reported as separated, so it floors
 //! the verdict like anything else kept apart.
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 use telltale_schema::activity_facts::host_from_url_token;
 use telltale_schema::observation::{
@@ -64,6 +66,11 @@ use telltale_schema::observation::{
 use unicode_normalization::UnicodeNormalization;
 
 use crate::hooks::journal::cut_utf8;
+
+mod names;
+
+use names::{LeafPlace, Part, Piece, escaped_bytes};
+pub use names::{Places, ProjectedNames};
 
 /// Bytes per chunk; with [`HEAD_BYTES`] under Telltale's string bound.
 pub const CHUNK_BYTES: usize = 3000;
@@ -144,6 +151,8 @@ pub struct Projection {
     /// together then hold more than Telltale takes in one scan, and are
     /// evaluated one by one, the command's first.
     pub past_budget: bool,
+    /// Where the pieces that each variant holds stand, and those of `history` after them.
+    pub places: Arc<Places>,
 }
 
 struct Leaf {
@@ -154,6 +163,18 @@ struct Leaf {
     /// An item of a top-level array of scalars, which keeps its array form
     /// under the member's name: the index of the array's first leaf.
     list: Option<usize>,
+    /// Which scalar of the input it is, or the first of them, and how many.
+    scalar: usize,
+    joined: Option<Vec<String>>,
+}
+
+/// How many scalars `value` holds.
+fn scalars(value: &Value) -> usize {
+    match value {
+        Value::Object(map) => map.values().map(scalars).sum(),
+        Value::Array(items) => items.iter().map(scalars).sum(),
+        _ => 1,
+    }
 }
 
 fn scalar_text(value: &Value) -> Option<String> {
@@ -184,7 +205,13 @@ fn scalar_items(value: &Value) -> Option<Vec<String>> {
 /// a command first, then the other top-level values, then nested ones,
 /// whatever their names sort as.
 fn flatten(value: &Value) -> Flat {
-    fn walk(prefix: &str, value: &Value, depth: usize, out: &mut Vec<Leaf>) -> bool {
+    fn walk(
+        prefix: &str,
+        value: &Value,
+        depth: usize,
+        scalar: &mut usize,
+        out: &mut Vec<Leaf>,
+    ) -> bool {
         if out.len() >= MAX_LEAVES {
             return false;
         }
@@ -195,31 +222,37 @@ fn flatten(value: &Value) -> Flat {
                 format!("{prefix}.{key}")
             }
         };
-        let leaf = |text: String, out: &mut Vec<Leaf>| {
+        let leaf = |text: String, scalar: &mut usize, out: &mut Vec<Leaf>| {
             out.push(Leaf {
                 key: prefix.to_owned(),
                 text,
                 top: depth == 1,
                 list: None,
+                scalar: *scalar,
+                joined: None,
             });
+            *scalar += 1;
             true
         };
         match value {
-            Value::Object(map) => map.iter().all(|(k, v)| walk(&join(k), v, depth + 1, out)),
+            Value::Object(map) => map
+                .iter()
+                .all(|(k, v)| walk(&join(k), v, depth + 1, scalar, out)),
             Value::Array(items) => items
                 .iter()
                 .enumerate()
-                .all(|(i, v)| walk(&join(&i.to_string()), v, depth + 1, out)),
-            Value::String(text) => leaf(text.clone(), out),
-            other => leaf(other.to_string(), out),
+                .all(|(i, v)| walk(&join(&i.to_string()), v, depth + 1, scalar, out)),
+            Value::String(text) => leaf(text.clone(), scalar, out),
+            other => leaf(other.to_string(), scalar, out),
         }
     }
-    /// The members in this order, up to [`MAX_LEAVES`] leaves.
-    fn members<'a>(members: impl Iterator<Item = (&'a String, &'a Value)>) -> Flat {
+    /// The members in this order, up to [`MAX_LEAVES`] leaves, each with the first
+    /// scalar of the input that it holds.
+    fn members<'a>(members: impl Iterator<Item = (usize, &'a String, &'a Value)>) -> Flat {
         let mut leaves = Vec::new();
         let mut containers = Vec::new();
         let mut complete = true;
-        for (key, member) in members {
+        for (scalar, key, member) in members {
             if leaves.len() >= MAX_LEAVES {
                 complete = false;
                 break;
@@ -236,20 +269,25 @@ fn flatten(value: &Value) -> Flat {
                         text: items.join(" "),
                         top: true,
                         list: None,
+                        scalar,
+                        joined: Some(items),
                     });
                 } else {
                     let room = MAX_LEAVES - leaves.len();
                     complete &= items.len() <= room;
-                    leaves.extend(items.into_iter().take(room).map(|text| Leaf {
+                    let items = items.into_iter().take(room).enumerate();
+                    leaves.extend(items.map(|(n, text)| Leaf {
                         key: key.clone(),
                         text,
                         top: false,
                         list: Some(before),
+                        scalar: scalar + n,
+                        joined: None,
                     }));
                 }
                 continue;
             }
-            complete &= walk(key, member, 1, &mut leaves);
+            complete &= walk(key, member, 1, &mut scalar.clone(), &mut leaves);
             if leaves.len() > before && (member.is_object() || member.is_array()) {
                 containers.push(key.clone());
             }
@@ -262,14 +300,21 @@ fn flatten(value: &Value) -> Flat {
     }
     match value {
         Value::Object(map) => {
-            let flat = members(map.iter());
+            let mut next = 0;
+            let first = map.iter().map(|(key, member)| {
+                let first = next;
+                next += scalars(member);
+                (first, key, member)
+            });
+            let map: Vec<_> = first.collect();
+            let flat = members(map.iter().copied());
             if flat.complete {
                 return flat;
             }
             // Past the budget, what comes first is what is projected: a
             // command, then the other top-level values, then nested ones.
-            let mut sorted: Vec<_> = map.iter().collect();
-            sorted.sort_by_cached_key(|(key, member)| {
+            let mut sorted = map;
+            sorted.sort_by_cached_key(|(_, key, member)| {
                 let nested = match member {
                     Value::Object(_) => true,
                     Value::Array(items) => {
@@ -284,7 +329,7 @@ fn flatten(value: &Value) -> Flat {
         // Not an object: no member has a name Telltale could route on.
         other => {
             let mut leaves = Vec::new();
-            let complete = walk("input", other, 2, &mut leaves);
+            let complete = walk("input", other, 2, &mut 0, &mut leaves);
             Flat {
                 leaves,
                 containers: Vec::new(),
@@ -413,6 +458,7 @@ struct Item {
     command: bool,
     /// Encoded bytes this adds to a variant.
     bytes: usize,
+    piece: Piece,
 }
 
 impl Item {
@@ -422,9 +468,11 @@ impl Item {
         list: bool,
         leaf: usize,
         command: bool,
+        mut piece: Piece,
         rewritten: &mut bool,
     ) -> Self {
-        *rewritten |= rewrite_refused_urls(&mut text);
+        piece.rewritten = rewrite_refused_urls(&mut text);
+        *rewritten |= piece.rewritten;
         let bytes = escaped_len(&key) + escaped_len(&text) + MEMBER_OVERHEAD;
         Self {
             key,
@@ -433,6 +481,7 @@ impl Item {
             leaf,
             command,
             bytes,
+            piece,
         }
     }
 }
@@ -468,9 +517,11 @@ fn pack(items: &[Item], count: usize, bytes: usize) -> Vec<&[Item]> {
 
 /// A variant holding `items`. Flattening can give two values one key (`a.b`
 /// beside `a: {b}`); the later one is renamed, so neither value is dropped.
-fn variant<'a>(items: impl IntoIterator<Item = &'a Item>) -> Value {
+fn variant<'a>(items: impl IntoIterator<Item = &'a Item>) -> (Value, Vec<Piece>) {
     let mut object = Map::new();
+    let mut pieces = Vec::new();
     for item in items {
+        pieces.push(item.piece.clone());
         let text = Value::String(item.text.clone());
         if item.list
             && let Some(Value::Array(items)) = object.get_mut(&item.key)
@@ -491,14 +542,14 @@ fn variant<'a>(items: impl IntoIterator<Item = &'a Item>) -> Value {
         };
         object.insert(name, value);
     }
-    Value::Object(object)
+    (Value::Object(object), pieces)
 }
 
 /// What history keeps of a projected call, within a variant's bounds: the
 /// first chunk of every command (in key order), then anchors, then the first
 /// chunks of other values, while they fit. If not every command fits, the
 /// call is already reported separated: it has more than one.
-fn history(anchors: &[Item], rest: &[Item]) -> Value {
+fn history(anchors: &[Item], rest: &[Item]) -> (Value, Vec<Piece>) {
     let mut kept: Vec<&Item> = Vec::new();
     let mut bytes = 0;
     let commands = rest.iter().filter(|item| item.command);
@@ -554,17 +605,45 @@ pub fn project(input: &Value) -> Option<Projection> {
     // each leaf keeps its place in key-sorted order.
     let mut anchors: Vec<Item> = Vec::new();
     let mut long: Vec<(usize, String)> = Vec::new();
-    let item = |index: usize, text: String, rewritten: &mut bool| {
+    let item = |index: usize, text: String, piece: Piece, rewritten: &mut bool| {
         let leaf = &leaves[index];
         let key = bounded_key(&leaf.key, leaf.list.unwrap_or(index));
         let command = command_leaf(index);
-        Item::new(key, text, leaf.list.is_some(), index, command, rewritten)
+        let list = leaf.list.is_some();
+        Item::new(key, text, list, index, command, piece, rewritten)
+    };
+    // Each leaf is placed once, for all of its pieces.
+    let mut places: Vec<LeafPlace> = Vec::new();
+    let mut whole_leaf = |index: usize, text: &str| {
+        let leaf = &leaves[index];
+        let lengths = leaf.joined.as_ref().map_or_else(
+            || vec![escaped_bytes(text)],
+            |items| {
+                let items = items.iter().map(|item| item.nfc().collect::<String>());
+                items.map(|item| escaped_bytes(&item)).collect()
+            },
+        );
+        places.push(LeafPlace {
+            scalar: leaf.scalar,
+            lengths,
+        });
+        let part = |bytes| Part {
+            head: 0,
+            range: 0..bytes,
+        };
+        Piece {
+            leaf: Some(places.len() - 1),
+            text: part(text.len()),
+            escaped: part(escaped_bytes(text)),
+            rewritten: false,
+        }
     };
     for (index, leaf) in leaves.iter().enumerate() {
         // Telltale evaluates the normalized text, and bounds it.
         let text: String = leaf.text.nfc().collect();
         if leaf.top && text.len() <= ANCHOR_BYTES && !(apart && command_leaf(index)) {
-            anchors.push(item(index, text, &mut rewritten));
+            let piece = whole_leaf(index, &text);
+            anchors.push(item(index, text, piece, &mut rewritten));
         } else {
             long.push((index, text));
         }
@@ -586,14 +665,25 @@ pub fn project(input: &Value) -> Option<Projection> {
         count += chunks.len();
         separated |= command && chunks.len() > 1;
         let head = cut(&text, HEAD_BYTES);
-        let mut items = vec![item(index, chunks[0].to_owned(), &mut rewritten)];
-        for chunk in &chunks[1..] {
-            let text = if command {
-                format!("{head}{chunk}")
-            } else {
-                (*chunk).to_owned()
+        let whole = whole_leaf(index, &text);
+        let mut items = Vec::with_capacity(chunks.len());
+        // How far the text was measured, raw and escaped.
+        let (mut raw, mut start) = (0, 0);
+        for (n, chunk) in chunks.into_iter().enumerate() {
+            let at = chunk.as_ptr() as usize - text.as_ptr() as usize;
+            start += escaped_bytes(&text[raw..at]);
+            raw = at;
+            let head = if command && n > 0 { head } else { "" };
+            let part = |head, start, bytes| Part {
+                head,
+                range: start..start + bytes,
             };
-            items.push(item(index, text, &mut rewritten));
+            let piece = Piece {
+                text: part(head.len(), at, chunk.len()),
+                escaped: part(escaped_bytes(head), start, escaped_bytes(chunk)),
+                ..whole.clone()
+            };
+            items.push(item(index, format!("{head}{chunk}"), piece, &mut rewritten));
         }
         pieces[index] = items;
     }
@@ -605,6 +695,7 @@ pub fn project(input: &Value) -> Option<Projection> {
             false,
             usize::MAX - index,
             false,
+            Piece::default(),
             &mut rewritten,
         ));
     }
@@ -622,7 +713,19 @@ pub fn project(input: &Value) -> Option<Projection> {
     while rest.len() < count {
         rest.extend(rounds.iter_mut().filter_map(Iterator::next));
     }
-    let history = history(&anchors, &rest);
+    let (history, of_history) = history(&anchors, &rest);
+    let projection = |variants: Vec<(Value, Vec<Piece>)>, separated: bool, past_budget: bool| {
+        let leaves = places;
+        let (variants, mut pieces): (Vec<_>, Vec<_>) = variants.into_iter().unzip();
+        pieces.push(of_history);
+        Some(Projection {
+            variants,
+            history,
+            separated,
+            past_budget,
+            places: Arc::new(Places { leaves, pieces }),
+        })
+    };
 
     // Few anchors go into every variant. More are split into blocks: every
     // two blocks share a variant, and so do every block and every group.
@@ -660,12 +763,7 @@ pub fn project(input: &Value) -> Option<Projection> {
         if variants.is_empty() {
             variants.push(variant(blocks.iter().flat_map(|block| block.iter())));
         }
-        return Some(Projection {
-            variants,
-            history,
-            separated,
-            past_budget: !whole,
-        });
+        return projection(variants, separated, !whole);
     }
 
     // Too many anchors to pair up within the budget: every byte is still
@@ -677,12 +775,7 @@ pub fn project(input: &Value) -> Option<Projection> {
     if whole {
         let groups = pack(&all, LEAVES_PER_VARIANT, VARIANT_BYTES - 2);
         if groups.len() <= MAX_VARIANTS {
-            return Some(Projection {
-                variants: groups.into_iter().map(variant).collect(),
-                history,
-                separated: true,
-                past_budget: false,
-            });
+            return projection(groups.into_iter().map(variant).collect(), true, false);
         }
     }
     // Past the budget: the first block of anchors, a command first, goes into
@@ -705,12 +798,7 @@ pub fn project(input: &Value) -> Option<Projection> {
         .take(MAX_VARIANTS)
         .map(|group| variant(first.iter().chain(group.iter())))
         .collect();
-    Some(Projection {
-        variants,
-        history,
-        separated: true,
-        past_budget: true,
-    })
+    projection(variants, true, true)
 }
 
 #[cfg(test)]

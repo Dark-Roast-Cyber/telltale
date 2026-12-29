@@ -20,6 +20,8 @@ mod denied_retry;
 mod deny_reason;
 #[path = "hooks/download_runs.rs"]
 mod download_runs;
+#[path = "hooks/evidence_of_pieces.rs"]
+mod evidence_of_pieces;
 #[path = "hooks/grants.rs"]
 mod grants;
 #[path = "hooks/harness_contract.rs"]
@@ -36,6 +38,8 @@ mod journal_line_identity;
 mod ledger;
 #[path = "hooks/native_parity.rs"]
 mod native_parity;
+#[path = "hooks/planted_values.rs"]
+mod planted_values;
 #[path = "hooks/projection_padding.rs"]
 mod projection_padding;
 #[path = "hooks/scenarios.rs"]

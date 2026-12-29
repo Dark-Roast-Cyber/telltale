@@ -1182,7 +1182,8 @@ fn rule_detection(
         event.evidence = evidence_items(&shown, budget)?;
         let occurrences = add_anchors(&mut event, rules, &shown)?;
         let places = shown.iter().map(|item| item.occurrence).collect::<Vec<_>>();
-        fit_detection_evidence(&mut event, &places, budget)?;
+        let kept = fit_detection_evidence(&mut event, &places, budget)?;
+        withhold(&mut event, kept.into_iter().map(|index| shown[index]));
         return Ok((event, occurrences));
     };
     let limit = telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
@@ -1210,6 +1211,7 @@ fn rule_detection(
         let bytes = json_len(&limited)?;
         budget.charge(bytes)?;
         if bytes <= limit {
+            withhold(&mut limited, shown.into_iter());
             return Ok((limited, occurrences));
         }
         // The estimate was short by the identifiers an event rewrites. Every
@@ -1300,6 +1302,19 @@ fn evidence_items(
         )?);
     }
     Ok(items)
+}
+
+/// Puts a marker over the evidence of an event that it may not show. `shown` are the
+/// matches of [`evidence_items`] that it has, which come first. This is after what fits was
+/// decided, and makes the event shorter.
+fn withhold<'a>(event: &mut Event, shown: impl Iterator<Item = &'a RuleV1MatchEvidence>) {
+    for (item, shown) in event.evidence.iter_mut().step_by(2).zip(shown) {
+        if shown.is_withheld {
+            item.redacted_value = telltale_schema::event::WITHHELD.to_owned();
+            // Anyone can compute a plain digest, so none is given of it.
+            item.hash = None;
+        }
+    }
 }
 
 /// How many matches an event shows evidence of.
@@ -1499,16 +1514,16 @@ fn evidence_omitted(rule_id: Option<String>, count: usize) -> Evidence {
 /// omitted item count. Rules, scores and anchors are unchanged. An event whose
 /// evidence-free form does not fit fails projection as before.
 /// `occurrences` holds each retained match's occurrence, in evidence order;
-/// each match carries two evidence items.
+/// each match carries two evidence items. Gives the indexes of the matches that stay.
 pub(crate) fn fit_detection_evidence(
     event: &mut Event,
     occurrences: &[usize],
     budget: &mut super::session::RetentionBudget,
-) -> Result<(), ProcessingError> {
+) -> Result<BTreeSet<usize>, ProcessingError> {
     let limit = telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
     let total = json_len(&*event)?;
     if total <= limit {
-        return Ok(());
+        return Ok((0..occurrences.len()).collect());
     }
     budget.charge(total)?;
     if event.evidence.len() != occurrences.len() * 2 {
@@ -1555,7 +1570,7 @@ pub(crate) fn fit_detection_evidence(
     if json_len(&*event)? > limit {
         return Err(ProcessingError::Projection);
     }
-    Ok(())
+    Ok(keep)
 }
 
 pub(super) fn correlation_key(id: &CorrelationId) -> (u8, &str) {

@@ -1889,7 +1889,7 @@ fn generated_documents(
 
 /// Compare source times as instants, not strings: a Telltale pin that
 /// normalized timestamps differently must not silently drop every finding.
-fn same_instant(a: &str, b: &str) -> bool {
+pub(crate) fn same_instant(a: &str, b: &str) -> bool {
     use time::OffsetDateTime;
     use time::format_description::well_known::Rfc3339;
     match (
