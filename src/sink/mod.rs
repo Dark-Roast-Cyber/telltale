@@ -315,6 +315,8 @@ pub(crate) struct SinkSet {
     destinations: String,
     #[cfg(test)]
     durable_capacity_scan_limit: Option<u64>,
+    #[cfg(test)]
+    pub(crate) delivery_clock: Option<std::sync::Arc<dyn outbox::DeliveryClock + Send>>,
 }
 
 impl SinkSet {
@@ -728,9 +730,8 @@ impl SinkSet {
                 if !is_full || !self.has_every_durable_transport() {
                     return Err(error);
                 }
-                let clock = outbox::SystemDeliveryClock;
                 let half = budget.half();
-                failures = self.dispatch_durable_with_outbox(&mut outbox, &clock, &half)?;
+                failures = self.dispatch_durable_with_outbox(&mut outbox, self.clock(), &half)?;
                 budget.spend(half.spent());
                 outbox.check_capacity_for_payloads(log_path, &batch.payloads, limits)?;
             }
@@ -864,7 +865,15 @@ impl SinkSet {
         &self,
         budget: &DeliveryBudget,
     ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
-        self.deliver_with_clock_within(&outbox::SystemDeliveryClock, budget)
+        self.deliver_with_clock_within(self.clock(), budget)
+    }
+
+    fn clock(&self) -> &dyn outbox::DeliveryClock {
+        #[cfg(test)]
+        if let Some(clock) = &self.delivery_clock {
+            return &**clock;
+        }
+        &outbox::SystemDeliveryClock
     }
 
     #[cfg(test)]

@@ -2,6 +2,7 @@ use super::*;
 use crate::cli::scan::watch::LargeSources;
 use crate::file_lock::SidecarLock;
 use crate::sink::http::RetryConfig;
+use crate::sink::outbox::DeliveryClock;
 use crate::sink::{
     DeliveryError, DeliveryErrorClass, EventSink, LocalJsonlSink, RotationConfig, SinkSet,
 };
@@ -435,10 +436,56 @@ fn a_delivery_given_up_between_two_parts_is_found_by_the_next_scan() {
     }
 }
 
-/// What the log holds each time the receiver is reached.
+/// A clock that goes on only when someone says so.
+struct StandingClock(Mutex<std::time::Instant>);
+
+impl StandingClock {
+    fn advance(&self, time: std::time::Duration) {
+        *self.0.lock().unwrap() += time;
+    }
+}
+
+impl DeliveryClock for StandingClock {
+    fn now_millis(&self) -> i64 {
+        crate::sink::outbox::unix_millis()
+    }
+
+    fn monotonic_now(&self) -> std::time::Instant {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// Takes an hour for each write.
+struct SlowLog {
+    log: LocalJsonlSink,
+    clock: Arc<StandingClock>,
+}
+
+impl EventSink for SlowLog {
+    fn name(&self) -> &str {
+        "log"
+    }
+
+    fn emit(&self, events: &[Event]) -> Result<(), Box<dyn std::error::Error>> {
+        self.log.emit(events)
+    }
+
+    fn emit_canonical_jsonl_bytes(
+        &self,
+        bytes: &[u8],
+        is_told: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.clock.advance(std::time::Duration::from_secs(3_600));
+        self.log.emit_canonical_jsonl_bytes(bytes, is_told)
+    }
+}
+
+/// What the log holds each time the receiver is reached, which takes some time.
 struct Reached {
     log: PathBuf,
     detections: Arc<Mutex<Vec<usize>>>,
+    clock: Arc<StandingClock>,
+    takes: std::time::Duration,
 }
 
 impl EventSink for Reached {
@@ -453,42 +500,67 @@ impl EventSink for Reached {
     fn emit_canonical_once(&self, _payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let log = logged(self.log.parent().unwrap(), "detection");
         self.detections.lock().unwrap().push(log.len());
+        self.clock.advance(self.takes);
         Ok(())
     }
 }
 
-/// Nothing is sent before every part has read its session and written what it found.
+/// Nothing is sent before every part has read its session and written what it found. The
+/// time for sending begins only then, however long that took.
 #[test]
 fn no_part_of_a_scan_waits_for_the_delivery_of_an_earlier_one() {
-    let directory = tempfile::tempdir().unwrap();
-    let directory = directory.path();
-    let detections = Arc::<Mutex<Vec<_>>>::default();
-    let remote = Reached {
-        log: directory.join("events.jsonl"),
-        detections: Arc::clone(&detections),
-    };
-    let mut sinks = log_to(directory, None);
-    sinks.add_best_effort_with_retry("remote", Box::new(remote), RetryConfig::default());
-    sinks.enable_persistent_replay_with_capacity(
-        directory.join("outbox/outbox.sqlite"),
-        vec!["remote".to_owned()],
-        crate::sink::outbox::CapacityLimits::default(),
-    );
-    sinks.activate_persistent_replay().unwrap();
-    session(directory, "small.jsonl", false, &attack("small"));
+    let sessions = tempfile::tempdir().unwrap();
+    let sessions = sessions.path();
+    session(sessions, "small.jsonl", false, &attack("small"));
     for name in ["one", "two"] {
-        session(directory, &format!("{name}.jsonl"), true, &attack(name));
+        session(sessions, &format!("{name}.jsonl"), true, &attack(name));
     }
-    let rules = RuleInputs::default();
-    with_config(directory, &sinks, &rules, None, |config| {
-        run(config, ScanTargets::Full);
-    });
-    let detections = detections.lock().unwrap();
-    assert!(detections.len() >= 3, "{detections:?}");
-    assert!(
-        detections.iter().all(|logged| *logged == 3),
-        "{detections:?}"
-    );
+    for (policy, takes, sent) in [
+        // A scan has 5 seconds, and watch has 100 ms each time.
+        (StateSavePolicy::Always, 1_250, 4),
+        (StateSavePolicy::OnChange, 101, 1),
+    ] {
+        for name in ["events.jsonl", "state.json"] {
+            let _ = std::fs::remove_file(sessions.join(name));
+        }
+        let outbox = tempfile::tempdir().unwrap();
+        let detections = Arc::<Mutex<Vec<_>>>::default();
+        let clock = Arc::new(StandingClock(Mutex::new(std::time::Instant::now())));
+        let path = sessions.join("events.jsonl");
+        let log = SlowLog {
+            log: LocalJsonlSink::with_rotation(&path, RotationConfig::disabled()),
+            clock: Arc::clone(&clock),
+        };
+        let remote = Reached {
+            log: path.clone(),
+            detections: Arc::clone(&detections),
+            clock: Arc::clone(&clock),
+            takes: std::time::Duration::from_millis(takes),
+        };
+        let mut sinks = SinkSet::new();
+        sinks.add_canonical_first_write_path_with_rotation_and_keep(
+            "jsonl",
+            Box::new(log),
+            path,
+            None,
+            None,
+        );
+        sinks.add_best_effort_with_retry("remote", Box::new(remote), RetryConfig::default());
+        sinks.enable_persistent_replay_with_capacity(
+            outbox.path().join("private/outbox.sqlite"),
+            vec!["remote".to_owned()],
+            crate::sink::outbox::CapacityLimits::default(),
+        );
+        sinks.delivery_clock = Some(clock);
+        sinks.activate_persistent_replay().unwrap();
+        let rules = RuleInputs::default();
+        let report = with_config(sessions, &sinks, &rules, None, |config| {
+            let mut recorder = ScanRecorder::disabled();
+            parts::run_parts(config, ScanTargets::Full, policy, &mut recorder).unwrap()
+        });
+        assert!(report.sink_failures.is_empty());
+        assert_eq!(*detections.lock().unwrap(), vec![3; sent], "{takes} ms");
+    }
 }
 
 /// `telltale status` speaks of the whole scan that wrote the latest health event,
