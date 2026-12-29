@@ -4101,9 +4101,9 @@ impl<'a> AssignmentScanner<'a> {
             return Some(name);
         }
         let end = redact_assignment_value(rest, 0, name.authorization).0;
-        let is_sign = |byte: u8| b"[]{}()<>=:\"'\\".contains(&byte);
+        let is_sign = |c: char| c.is_whitespace() || "[]{}()<>=:\"'\\".contains(c);
         let shown = &rest[..end];
-        if shown.bytes().all(is_sign) {
+        if shown.chars().all(is_sign) {
             return None;
         }
         // The list, object or call that starts there is read by others.
@@ -4306,7 +4306,9 @@ fn taken_name(text: &str, mut value: Range<usize>, allow_flags: bool) -> Option<
     note_reads(word.len());
     // `name: …`, or `name : …` and `"name": …` with the separator behind the word.
     let joined = !is_quoted && matches!(word.last(), Some(b':' | b'='));
-    let key_end = value.end - usize::from(joined || is_quoted);
+    // `name := …`.
+    let is_walrus = joined && word.ends_with(b":=");
+    let key_end = value.end - usize::from(joined || is_quoted) - usize::from(is_walrus);
     let from = value.start + usize::from(is_quoted);
     let key = bytes.get(from..key_end)?.iter().rev();
     let key_start = key_end - key.take_while(|byte| is_key_byte(**byte)).count();
@@ -4322,7 +4324,7 @@ fn taken_name(text: &str, mut value: Range<usize>, allow_flags: bool) -> Option<
         skip_blanks(text, value.end)
     };
     let mut at = match bytes.get(separator..)? {
-        [b':', ..] if joined => value.end,
+        [b':', ..] if joined && (is_secret || !is_walrus) => value.end,
         [b'=', ..] if joined && is_secret => value.end,
         [b':' | b'=', next, ..] if !joined && is_secret && !b"=>:".contains(next) => separator + 1,
         _ if is_secret && allow_flags && word.starts_with(b"--") && separator > value.end => {

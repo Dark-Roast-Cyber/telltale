@@ -67,6 +67,8 @@ fn the_value_behind_a_taken_name_is_masked() {
         "API_KEY=\nDB_PASSWORD=V",
         "X-Api-Key: password: V",
         "the token: password: V",
+        "--token \"eu1\":password:='V'",
+        "secret: password:=\"V\"",
     ] {
         for before in ["", "some words\n", "note: x; "] {
             let text = format!("{before}{}\nafter it", form.replace('V', VALUE));
@@ -219,6 +221,7 @@ fn every_value_that_was_found_is_still_found() {
         r#"db_password: "eu1": ['V'"#,
         r#"password="name2": ["=V"#,
         r#"[token="credentials": 'password: V'V'"#,
+        r#"private_key:=\"Vdb_password=region: " "#,
         r#"''"api_key": 'V'='''V'"#,
     ] {
         let text = text
