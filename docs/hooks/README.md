@@ -214,13 +214,33 @@ The gate opens only for a configuration that **was read and says
 | Loaded, `hooks.mode` unset, `observe` or `detect` | Detect-only |
 | Loaded, `hooks.mode: enforce` | Enforcing |
 | Does not load (an unknown key or invalid value in any section, a file that is not YAML, an inverted threshold), and a `settings.d` file says `hooks.mode: enforce` | Enforcing, and tool calls are denied until it is fixed (an operator error should be loud); `config_invalid` in telemetry and on stderr |
-| Does not load, and no `settings.d` file says `hooks.mode: enforce`; or a `--config-dir` folder is missing | Detect-only on the defaults; `config_invalid` in telemetry and on stderr |
+| Does not load, and every `settings.d` file was read and none says `hooks.mode: enforce` | Detect-only on the defaults; `config_invalid` in telemetry and on stderr |
+| Does not load, and a `settings.d` file or folder cannot be read, or a `--config-dir` or pinned folder is missing | As the last settings that loaded had it (below); also `settings_unreadable` |
 
 When the configuration does not load, the hook still reads each `settings.d`
 file on its own. A file that is YAML counts when it sets `hooks.mode:
 enforce`; a file that is not counts when any line holds a `mode: enforce`
 pair, in any quoting or style. One such file is enough, so a broken file
-beside the one that enforces cannot switch enforcement off.
+beside the one that enforces cannot switch enforcement off. The file may be in
+another encoding than UTF-8, such as Latin-1 or UTF-16 with a byte order mark.
+
+A `settings.d` file or folder that cannot be read, for example because of its
+file mode or because it is a link to nothing, does not say whether it enforces.
+Neither does a `--config-dir` or pinned folder that is gone. The hook then does
+what the last settings that loaded for the harness said: if they enforced, tool
+calls are denied until settings load again; otherwise it is detect-only. It says
+which on stderr and writes a `settings_unreadable` error record beside
+`config_invalid`.
+
+An enforcing hook keeps an empty file `enforcing-<harness>` for this, and removes
+it when settings load that do not enforce. It is in the state directory that the
+environment or a pinned `--state-dir` names, or the default one, but not in one
+that only `hooks.state_dir` names, because the hook could not find it there
+without the settings. If the file is missing, for example because the hook did not
+run since an upgrade from a version without it, or because the state directory was
+cleared, the hook is detect-only. `--expect-enforce` on the hook command prevents
+that. Without a `--config-dir` or a pin, a user or system folder that does not
+exist is no failure: there is no configuration, and the hook is detect-only.
 
 Some things are outside the setting, because they are installed into the
 harness and act without the hook: `telltale hooks codex-cli execpolicy`

@@ -3,7 +3,7 @@
 
 pub(super) mod rewrite;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::value::{ArgumentText, BoundedTarget, BoundedValue, non_empty};
@@ -705,9 +705,29 @@ impl ToolObservation {
     /// This also decides [`Self::withholds_result`] of any list that lost a text. It changes
     /// nothing that the rules read. Set the arguments and the replacements first.
     pub fn with_result_text_of(
+        self,
+        source: &serde_json::Value,
+        room: usize,
+    ) -> Result<Self, ObservationError> {
+        self.keep_text(source, room, super::block_text::reads_alike)
+    }
+    /// [`Self::with_result_text_of`] for a `source` that does not tell what the tool
+    /// returned, such as a part of it. The rules read the same, and it is withheld from
+    /// display ([`Self::withholds_result`]) whatever is kept.
+    pub fn with_withheld_result_text_of(
+        self,
+        source: &serde_json::Value,
+        room: usize,
+    ) -> Result<Self, ObservationError> {
+        self.keep_text(source, room, |_, _| false)
+    }
+    /// `may_show` says of the blocks and the indexes of those kept whether these may be
+    /// shown.
+    fn keep_text(
         mut self,
         source: &serde_json::Value,
         room: usize,
+        may_show: fn(&[serde_json::Value], &BTreeSet<usize>) -> bool,
     ) -> Result<Self, ObservationError> {
         let whole = self.result == Some(JsonValue::Null)
             && self
@@ -728,14 +748,14 @@ impl ToolObservation {
             if let Some(blocks) = source.as_array()
                 && let Some((kept, text)) = super::block_text::kept_text(blocks, room)
             {
-                self.withholds_result = !super::block_text::reads_alike(blocks, &kept);
+                self.withholds_result = !may_show(blocks, &kept);
                 self.result_text = Some(Box::new(text));
             }
         } else if let (Some(JsonValue::Array(converted)), Some(blocks)) =
             (&self.result, source.as_array())
         {
             let kept = super::block_text::held(converted);
-            self.withholds_result = !super::block_text::reads_alike(blocks, &kept);
+            self.withholds_result = !may_show(blocks, &kept);
         }
         Ok(self)
     }
@@ -763,8 +783,9 @@ impl ToolObservation {
     }
     /// Whether text of the result's content blocks was left out, and it is not certain
     /// that redaction hides without it all that it hides with it. What is kept is then
-    /// for rules alone: show nothing of it, redacted or not, and no digest of it. Only
-    /// [`Self::with_result_text_of`] finds that out.
+    /// for rules alone: show nothing of it, redacted or not, and no digest of it.
+    /// [`Self::with_result_text_of`] finds that out, or
+    /// [`Self::with_withheld_result_text_of`] says so.
     pub fn withholds_result(&self) -> bool {
         self.withholds_result
     }

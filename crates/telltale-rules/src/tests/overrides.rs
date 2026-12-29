@@ -37,6 +37,27 @@ fn skipping_leaves_out_only_entries_that_name_nothing_loaded() {
     assert!(!strict.get("hosted.chain").unwrap().enabled());
 }
 
+/// A rule scores 0 to 100, in an override as in its own document, and the
+/// refusal names the rule and the file. A chain's override may go higher.
+#[test]
+fn an_override_scores_a_rule_no_higher_than_a_rule_document_can() {
+    let apply = |id: &str, effect: &str| {
+        LoadedRules::parse(&file(&chained_documents()))
+            .unwrap()
+            .apply_override_document(&override_document(&[(id, effect)]), "synthetic.yaml", None)
+    };
+    apply("hosted.second", "score: 100").unwrap();
+    apply("hosted.chain", "score: 101").unwrap();
+    assert_eq!(
+        apply("hosted.second", "score: 101"),
+        Err(super::super::RuleOverrideError::InvalidEntry(
+            "rule override for 'hosted.second' in synthetic.yaml sets score 101; \
+             a rule scores 0 to 100"
+                .to_owned()
+        ))
+    );
+}
+
 /// An override entry on a chain sets its `enabled` and `score` like a
 /// rule's and records the entry. Disabling it leaves it out of the
 /// compiled set and keeps its rules; rescoring it changes the compiled

@@ -17,6 +17,7 @@
 pub mod command_effect;
 mod content;
 pub mod package;
+mod policy_notices;
 pub mod process_chain;
 pub mod provenance;
 pub mod rule_v2;
@@ -29,6 +30,7 @@ pub use content::{
 pub use segment::{statement_separator, unquoted, unquoted_with_origin};
 
 use std::collections::{BTreeMap, BTreeSet};
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -168,7 +170,8 @@ pub struct CompiledRuleSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleLoadNotice {
     /// The compiled rule or modifier id (the Rule v2 `name`), or for
-    /// [`RuleLoadNotice::OVERRIDE_LEFT_OUT`] the entry's `rule_id`.
+    /// [`RuleLoadNotice::OVERRIDE_LEFT_OUT`] the entry's `rule_id`, for a policy
+    /// the name it gives, and nothing for [`RuleLoadNotice::NO_ACTIVE_RULES`].
     pub rule_id: String,
     /// A stable machine-readable kind, such as
     /// [`RuleLoadNotice::FILTER_CASE_MISMATCH`].
@@ -183,6 +186,12 @@ impl RuleLoadNotice {
     /// out where the content does not carry every rule its override files
     /// may name.
     pub const OVERRIDE_LEFT_OUT: &'static str = "override_left_out";
+    /// A policy names a category that no loaded rule has.
+    pub const POLICY_CATEGORY_UNKNOWN: &'static str = "policy_category_unknown";
+    /// A policy names a rule or chain that is not loaded.
+    pub const POLICY_RULE_UNKNOWN: &'static str = "policy_rule_unknown";
+    /// No rule is active, and no policy says that this is meant.
+    pub const NO_ACTIVE_RULES: &'static str = "no_active_rules";
 }
 
 impl std::fmt::Display for RuleLoadNotice {
@@ -838,10 +847,32 @@ pub fn load_rule_set_from_documents(
     LoadedRules::merge(loaded)?.compile(policy.as_ref())
 }
 
-/// Parse a rule policy document.
+/// Parse a rule policy document. Its `version` may be left out; one other than
+/// 1 fails.
 pub fn parse_rule_policy(raw: &str) -> Result<RulePolicy, Box<dyn std::error::Error>> {
-    Ok(serde_yaml::from_str::<RulePolicy>(raw)?)
+    check_yaml(raw, MAX_CONFIG_FILE_BYTES)?;
+    let policy = serde_yaml::from_str::<RulePolicy>(raw)?;
+    match policy.version {
+        None | Some(1) => Ok(policy),
+        Some(version) => Err(Box::new(UnsupportedPolicyVersion(version))),
+    }
 }
+
+/// The error of [`parse_rule_policy`] for a policy of a version other than 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedPolicyVersion(pub u32);
+
+impl std::fmt::Display for UnsupportedPolicyVersion {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "unsupported rule policy version {}; only version 1 is supported",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedPolicyVersion {}
 
 fn parse_policy(
     policy_document: Option<&str>,

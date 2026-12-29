@@ -249,7 +249,7 @@ fn rule_commands_ignore_outputs_that_scan_and_config_validate_read() {
     ] {
         assert_eq!(
             error.expect_err("outputs.d is a file"),
-            "local config subdirectory is not a directory"
+            "local config folder outputs.d is not a directory"
         );
     }
 }
@@ -282,8 +282,8 @@ fn every_scan_rereads_the_rule_files_discovered_at_startup() {
     let error = scan().expect_err("the edited rule file is read again");
     assert!(
         error.starts_with(&format!(
-            "invalid rule document '{}'",
-            source("deployment", &root.deployment)
+            "invalid rule document 'deployment:rules.d{}deployment.yaml'",
+            std::path::MAIN_SEPARATOR
         )),
         "{error}"
     );

@@ -49,7 +49,7 @@ use super::session_message::{
     push_content, text_beside_call,
 };
 use crate::acquisition::{ORPHANED_PART, ORPHANS_NOT_NAMED};
-use crate::source_read::SourceReadError;
+use crate::source_read::{SourceReadError, decode};
 use telltale_schema::observation::LOCAL_MAX_STRING_BYTES;
 
 const COLUMNS: &[&str] = &[
@@ -625,7 +625,7 @@ fn holds_call(data: ValueRef<'_>) -> bool {
     let (ValueRef::Text(data) | ValueRef::Blob(data)) = data else {
         return false;
     };
-    serde_json::from_slice(data).is_ok_and(|entry| is_call(&entry))
+    decode(data).is_ok_and(|entry| is_call(&entry))
 }
 
 /// A part whose row is damaged: the call it holds, listed under `code`, or
@@ -646,7 +646,7 @@ fn damaged(content: OpenCodeAssistantContent, code: &'static str) -> OpenCodeAss
 fn decode_part(row: &Value) -> (Option<String>, OpenCodeAssistantContent) {
     let Some(Value::Object(mut data)) = row["data"]
         .as_str()
-        .and_then(|data| serde_json::from_str(data).ok())
+        .and_then(|data| decode(data.as_bytes()).ok())
     else {
         return (None, OpenCodeAssistantContent::Unread(INVALID));
     };

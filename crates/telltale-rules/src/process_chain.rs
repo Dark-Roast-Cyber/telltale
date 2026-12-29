@@ -20,6 +20,7 @@
 //! emission are independent decisions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use telltale_schema::yaml_limits::{MAX_RULE_FILE_BYTES, check_yaml};
 
 use regex::Regex;
 use serde::Deserialize;
@@ -558,6 +559,8 @@ pub fn bundled_process_chain_metadata() -> Result<Vec<ProcessChainRuleMetadata>,
 pub fn load_process_chain_rules(
     document: &str,
 ) -> Result<CompiledProcessChainRules, ProcessChainError> {
+    check_yaml(document, MAX_RULE_FILE_BYTES)
+        .map_err(|error| ProcessChainError::Parse(error.to_string()))?;
     let pack: ProcessChainPack = serde_yaml::from_str(document)
         .map_err(|error| ProcessChainError::Parse(error.to_string()))?;
     compile_pack(pack)

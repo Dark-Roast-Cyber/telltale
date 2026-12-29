@@ -19,6 +19,10 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("Bash", Shell)
         .commands(&["command"])
         .session_text(&["command"]),
+    // The shell tool on Windows.
+    ToolSpec::new("powershell", Shell)
+        .commands(&["command"])
+        .session_text(&["command"]),
     ToolSpec::new("view", FileRead).read(&["path"]),
     ToolSpec::new("Read", FileRead).read(&["path"]),
     // Searches by pattern like `grep`, with the same arguments and an optional

@@ -16,6 +16,8 @@ mod windows;
 const SYSTEM_CONFIG_ROOT: &str = "/etc/telltale";
 
 pub(crate) const SETTINGS_FOLDER: &str = "settings.d";
+const ALLOWLISTS_FOLDER: &str = "allowlists.d";
+const OUTPUTS_FOLDER: &str = "outputs.d";
 
 /// The rule folders of a config root: organization, deployment and local
 /// rules, rule packages, overrides and policies.
@@ -59,8 +61,8 @@ pub(crate) fn discover_local_config_files(
     let roots = active_config_roots(explicit_roots)?;
     let (allowlist_paths, output_paths) = if matches!(kind, LocalConfigDiscoveryKind::Scan) {
         (
-            discover_yaml_files(&roots, "allowlists.d")?,
-            discover_yaml_files(&roots, "outputs.d")?,
+            discover_yaml_files(&roots, ALLOWLISTS_FOLDER)?,
+            discover_yaml_files(&roots, OUTPUTS_FOLDER)?,
         )
     } else {
         (Vec::new(), Vec::new())
@@ -117,6 +119,104 @@ impl LocalConfigFiles {
             ..RuleInputs::default()
         })
     }
+}
+
+/// The name of a configuration file for an error message. The binary bounds
+/// diagnostics and redacts full paths there, so a file appears by its last part,
+/// after the folder if that is one of a config root: files in several folders often
+/// have one name. It is escaped, because a writable config root can choose any name,
+/// and it must not carry terminal control or bidirectional text.
+pub(crate) fn shown_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.escape_default();
+    let parent = path.parent().and_then(Path::file_name);
+    let folder = [SETTINGS_FOLDER, ALLOWLISTS_FOLDER, OUTPUTS_FOLDER]
+        .into_iter()
+        .chain(RULE_FOLDERS)
+        .find(|folder| parent.is_some_and(|parent| parent == *folder));
+    match folder {
+        Some(folder) => format!("{folder}{}{name}", std::path::MAIN_SEPARATOR),
+        None => name.to_string(),
+    }
+}
+
+/// `error` with each of `files` that it names by its path under its
+/// [`shown_name`] instead.
+fn name_files<'a>(
+    error: Box<dyn std::error::Error>,
+    files: impl IntoIterator<Item = &'a PathBuf>,
+) -> Box<dyn std::error::Error> {
+    let mut names = files
+        .into_iter()
+        .flat_map(|path| {
+            let canonical = telltale_core::rule_resolution::source_label_path(path);
+            // The source name of a rule file goes on after the path.
+            let source = format!("{canonical}#document:0");
+            [path.display().to_string(), canonical, source].map(|text| (text, shown_name(path)))
+        })
+        .filter(|(text, name)| text != name)
+        .collect::<Vec<_>>();
+    // One path can begin another.
+    names.sort_by_key(|(text, _)| std::cmp::Reverse(text.len()));
+    let message = error.to_string();
+    let named = names.iter().fold(message.clone(), |message, (text, name)| {
+        message.replace(text, name)
+    });
+    if named == message {
+        error
+    } else {
+        named.into()
+    }
+}
+
+/// An error of [`RuleInputs::resolve`] with file names.
+pub(crate) fn name_rule_files(
+    error: Box<dyn std::error::Error>,
+    rules: &RuleInputs,
+) -> Box<dyn std::error::Error> {
+    let packs = &rules.packs;
+    name_files(
+        error,
+        [
+            &packs.organization,
+            &packs.deployment,
+            &packs.local,
+            &packs.packages,
+            &rules.explicit,
+            &rules.overrides,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&rules.policy),
+    )
+}
+
+pub(crate) fn load_allowlist(
+    path: Option<&Path>,
+) -> Result<crate::allowlist::Allowlist, Box<dyn std::error::Error>> {
+    crate::allowlist::load_allowlist(path)
+        .map_err(|error| name_files(error, &path.map(Path::to_path_buf)))
+}
+
+/// The `allowlists.d` files, for a command that reads no allowlist and only tells
+/// of them. None if they cannot be listed.
+pub(crate) fn discover_allowlists(
+    explicit_roots: &[PathBuf],
+    no_local_config: bool,
+) -> Vec<PathBuf> {
+    if no_local_config {
+        return Vec::new();
+    }
+    active_config_roots(explicit_roots)
+        .and_then(|roots| discover_yaml_files(&roots, ALLOWLISTS_FOLDER))
+        .unwrap_or_default()
+}
+
+pub(crate) fn load_outputs(
+    paths: &[PathBuf],
+) -> Result<crate::sink::config::LoadedOutputsConfig, Box<dyn std::error::Error>> {
+    crate::sink::config::load_outputs_config_with_delivery(paths)
+        .map_err(|error| name_files(error, paths))
 }
 
 /// `settings.d/*.yaml` files in root order, sorted within each root.
@@ -280,6 +380,18 @@ fn config_metadata_result(
     })
 }
 
+/// The settings folder of `root`, or `None` where discovery takes it for absent:
+/// not when a root that was named, or pinned, is gone, or behind a dangling link.
+#[cfg(feature = "hooks")]
+pub(crate) fn settings_folder(root: &Path, explicit: bool) -> io::Result<Option<PathBuf>> {
+    let required = explicit || pinned_user_config_root() == Some(root);
+    if config_metadata(root, !required)?.is_none() {
+        return Ok(None);
+    }
+    let folder = root.join(SETTINGS_FOLDER);
+    Ok(config_metadata(&folder, true)?.map(|_| folder))
+}
+
 /// The config roots a command reads: the explicit roots when any are given,
 /// else the default roots, whether or not they exist yet.
 #[cfg(feature = "hooks")]
@@ -328,7 +440,7 @@ pub(crate) fn user_config_root() -> Option<PathBuf> {
         None
     };
     user_config_root_from(
-        std::env::var_os("XDG_CONFIG_HOME"),
+        crate::host_environment::xdg_directory("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
         profile,
     )
@@ -339,7 +451,7 @@ pub(crate) fn user_config_root() -> Option<PathBuf> {
 pub(crate) fn user_config_root_source() -> Option<(&'static str, PathBuf)> {
     let root = user_config_root()?;
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let name = if set("XDG_CONFIG_HOME") {
+    let name = if crate::host_environment::xdg_directory("XDG_CONFIG_HOME").is_some() {
         "XDG_CONFIG_HOME"
     } else if set("HOME") {
         "HOME"
@@ -375,7 +487,7 @@ fn discover_yaml_files(
             continue;
         };
         if !metadata.is_dir() {
-            return Err("local config subdirectory is not a directory".into());
+            return Err(format!("local config folder {subdir} is not a directory").into());
         }
         let mut files = fs::read_dir(&dir)?
             .map(|entry| entry.map(|entry| entry.path()))
@@ -384,8 +496,14 @@ fn discover_yaml_files(
         files.sort();
         trust_system_path(root, &dir)?;
         for path in &files {
-            if !config_metadata(path, false)?.is_some_and(|metadata| metadata.is_file()) {
-                return Err("local config YAML entry is not a regular file".into());
+            let metadata = config_metadata(path, false)
+                .map_err(|error| format!("{error} for an entry of {subdir}"))?;
+            if !metadata.is_some_and(|metadata| metadata.is_file()) {
+                return Err(format!(
+                    "local config entry {} is not a regular file",
+                    shown_name(path)
+                )
+                .into());
             }
             trust_system_path(root, path)?;
         }
@@ -417,7 +535,7 @@ fn resolve_single_discovered_path(
             "multiple local {kind} files discovered: {}; pass {flag} explicitly or remove extra {kind} files",
             paths
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|path| shown_name(path))
                 .collect::<Vec<_>>()
                 .join(", ")
         )

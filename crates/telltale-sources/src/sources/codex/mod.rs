@@ -15,6 +15,7 @@ mod injected;
 mod install;
 pub(crate) mod native;
 mod same_call;
+mod script;
 pub(crate) mod tools;
 
 pub(crate) use install::{INSTALL, desktop_install_signals};

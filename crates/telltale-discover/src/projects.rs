@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use serde::Deserialize;
 
@@ -24,7 +25,8 @@ pub fn load_project_config(
     path: &Path,
     home: Option<&Path>,
 ) -> Result<Vec<ProjectDef>, Box<dyn std::error::Error>> {
-    let contents = std::fs::read_to_string(path)?;
+    let contents = read_yaml_file(path)?;
+    check_yaml(&contents, MAX_CONFIG_FILE_BYTES)?;
     let config: ProjectConfig = serde_yaml::from_str(&contents)?;
     let mut projects = Vec::new();
     for mut project in config.projects {

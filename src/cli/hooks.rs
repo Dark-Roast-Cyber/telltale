@@ -37,7 +37,10 @@ use telltale_core::hooks::harnesses::codex_cli;
 use telltale_core::hooks::identity;
 use telltale_core::hooks::runtime::{Context, Event, Runtime};
 
+use declared::Declared;
+
 pub(super) mod catalog;
+mod declared;
 mod grants;
 mod status;
 #[cfg(unix)]
@@ -772,51 +775,6 @@ fn pinned_over(hooks: &crate::settings::HooksSettings) -> Vec<String> {
     names.into_iter().map(str::to_owned).collect()
 }
 
-/// Whether a settings file in `config_dirs` says `hooks.mode: enforce`, asked
-/// only when the configuration did not load. Lenient on purpose: it reads
-/// every `settings.d` file it can, skipping what it cannot, and as plain lines
-/// when a file is not YAML. One such file is enough, so a broken file next to
-/// one that enforces cannot turn enforcement off.
-fn settings_declare_enforce(config_dirs: &[PathBuf]) -> bool {
-    crate::host_environment::hooks_environment().panic_if_forced("declare");
-    crate::config::config_roots(config_dirs).iter().any(|root| {
-        let Ok(entries) = std::fs::read_dir(root.join(crate::config::SETTINGS_FOLDER)) else {
-            return false;
-        };
-        entries.flatten().any(|entry| {
-            let path = entry.path();
-            let yaml = path
-                .extension()
-                .is_some_and(|extension| extension == "yaml" || extension == "yml");
-            yaml && telltale_core::hooks::state::read_operator_input(&path)
-                .is_ok_and(|text| declares_enforce(&text))
-        })
-    })
-}
-
-/// Whether settings text sets `hooks.mode` to `enforce`.
-fn declares_enforce(text: &str) -> bool {
-    if let Ok(document) = serde_yaml::from_str::<serde_yaml::Value>(text) {
-        return document
-            .get("hooks")
-            .and_then(|hooks| hooks.get("mode"))
-            .and_then(serde_yaml::Value::as_str)
-            == Some("enforce");
-    }
-    // Not YAML: any `mode: enforce` pair, in block or flow style, quoted or
-    // not, wherever it sits. Only `hooks` has a `mode`, and a stray match in a
-    // configuration that does not load only makes the hook deny as
-    // misconfigured.
-    fn unquote(text: &str) -> &str {
-        text.trim().trim_matches(['"', '\''])
-    }
-    text.lines()
-        .map(|line| line.split('#').next().unwrap_or_default())
-        .flat_map(|line| line.split(['{', '}', ',']))
-        .filter_map(|pair| pair.split_once(':'))
-        .any(|(key, value)| unquote(key) == "mode" && unquote(value) == "enforce")
-}
-
 /// A non-empty environment variable as a path.
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
@@ -1376,6 +1334,7 @@ fn hook(
             }
             config
         });
+    let mut unreadable = false;
     let gate = if detect_only {
         Gate::DetectOnly
     } else {
@@ -1386,11 +1345,28 @@ fn hook(
         // load, like a settings file that says `hooks.mode: enforce`.
         caught(|| {
             Gate::for_config(&loaded, || {
-                expect_enforce || settings_declare_enforce(config_dirs)
+                expect_enforce
+                    || match declared::by_settings(config_dirs) {
+                        Declared::Enforce => true,
+                        Declared::Nothing => false,
+                        Declared::Unreadable => {
+                            unreadable = true;
+                            fallback_config()
+                                .resolved_state_dir()
+                                .is_ok_and(|dir| declared::was_enforcing(&dir, harness))
+                        }
+                    }
             })
         })
         .unwrap_or(Gate::Enforce)
     };
+    // Kept where a hook looks for it that cannot read the settings.
+    if !detect_only
+        && loaded.is_ok()
+        && let Ok(dir) = fallback_config().resolved_state_dir()
+    {
+        declared::remember_enforcing(&dir, harness, gate == Gate::Enforce);
+    }
     if gate == Gate::DetectOnly {
         // Detached: the process exits when `hook` returns. A thread that
         // cannot start leaves the harness's own timeout.
@@ -1403,7 +1379,7 @@ fn hook(
             std::process::exit(0);
         });
     }
-    let config = caught(|| resolve_config(harness, loaded, gate)).unwrap_or(Err(()));
+    let config = caught(|| resolve_config(harness, loaded, gate, unreadable)).unwrap_or(Err(()));
     let answer = match caught(read_payload) {
         Some(None) => unreadable_answer(harness, &config, "payload_read_failed", &[]),
         Some(Some(bytes)) => caught(|| evaluate(harness, &config, &bytes, config_dirs, started))
@@ -1526,11 +1502,14 @@ fn evaluate(
 }
 
 /// The configuration an event is evaluated under, or `Err(())` when it did not
-/// load and the gate is enforcing.
+/// load and the gate is enforcing. `unreadable`: no settings file that was read
+/// asks for enforcement, and one cannot be read, so the last settings that loaded set
+/// the gate.
 fn resolve_config(
     harness: Harness,
     loaded: Result<Config, String>,
     gate: Gate,
+    unreadable: bool,
 ) -> Result<Config, ()> {
     // A configuration that does not load and asks for enforcement fails closed
     // for tool calls: an operator error should be visible at once, not
@@ -1545,6 +1524,17 @@ fn resolve_config(
             eprintln!("telltale hooks: {error}");
             let config = fallback_config();
             record_unhandled(&config, harness, "", "config_invalid");
+            if unreadable {
+                record_unhandled(&config, harness, "", "settings_unreadable");
+                eprintln!(
+                    "telltale hooks: a settings file or folder cannot be read, so whether it sets hooks.mode: enforce is unknown: {}",
+                    if gate == Gate::Enforce {
+                        "the last settings that loaded enforced, so tool calls are denied"
+                    } else {
+                        "no settings that enforced loaded last, so NOTHING IS ENFORCED"
+                    }
+                );
+            }
             if gate == Gate::Enforce {
                 Err(())
             } else {

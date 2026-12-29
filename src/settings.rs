@@ -12,12 +12,14 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::check_yaml_nesting;
 
 use serde::Deserialize;
 use telltale_detect::v2::SessionScoring;
 use telltale_schema::event::{OperationalAlertConfig, path_hash};
 use telltale_schema::scoring::RiskThresholds;
 
+use crate::config::shown_name;
 use crate::sink::RotationConfig;
 
 const SUPPORTED_SETTINGS_VERSION: u32 = 1;
@@ -55,20 +57,11 @@ pub(crate) enum Origin {
 }
 
 impl Origin {
-    /// Where a value came from, for an error message. The binary bounds
-    /// diagnostics and redacts full paths there, so a file appears by its
-    /// basename, escaped: a writable config root can choose any name, and it
-    /// must not carry terminal control or bidirectional text.
+    /// Where a value came from, for an error message.
     fn describe(&self) -> String {
         match self {
             Origin::Default => "default".to_string(),
-            Origin::File(path) => format!(
-                "settings file {}",
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .escape_default()
-            ),
+            Origin::File(path) => format!("settings file {}", shown_name(path)),
             Origin::Environment(name) | Origin::Cli(name) => name.to_string(),
         }
     }
@@ -497,20 +490,24 @@ fn resolve_observing_files(
                 file.take(MAX_SETTINGS_FILE_BYTES + 1)
                     .read_to_end(&mut bytes)
             })
-            .map_err(|err| format!("could not read settings file {}: {err}", path.display()))?;
+            .map_err(|err| format!("could not read settings file {}: {err}", shown_name(path)))?;
         if bytes.len() as u64 > MAX_SETTINGS_FILE_BYTES {
             return Err(format!(
                 "settings file {} exceeds {MAX_SETTINGS_FILE_BYTES} bytes",
-                path.display()
+                shown_name(path)
             )
             .into());
         }
-        let document: SettingsDocument = serde_yaml::from_slice(&bytes)
-            .map_err(|err| format!("invalid settings file {}: {err}", path.display()))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|err| format!("invalid settings file {}: {err}", shown_name(path)))?;
+        check_yaml_nesting(text.as_bytes())
+            .map_err(|err| format!("invalid settings file {}: {err}", shown_name(path)))?;
+        let document: SettingsDocument = serde_yaml::from_str(text)
+            .map_err(|err| format!("invalid settings file {}: {err}", shown_name(path)))?;
         if document.version != SUPPORTED_SETTINGS_VERSION {
             return Err(format!(
                 "settings file {}: version {} is not supported by this Telltale build (expected {SUPPORTED_SETTINGS_VERSION})",
-                path.display(),
+                shown_name(path),
                 document.version
             )
             .into());

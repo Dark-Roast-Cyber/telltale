@@ -253,3 +253,25 @@ fn the_recommended_durable_retry_lasts_about_69_hours() {
     assert_eq!(now / 1000, 250_235);
     assert_eq!(now / 3_600_000, 69);
 }
+
+/// The loader itself is bounded, so what is checked is what is parsed.
+#[test]
+fn outputs_past_the_limits_are_refused_by_the_loader() {
+    let temp = tempdir().expect("tempdir");
+    for (text, error) in [
+        (
+            format!("version: 1\nsinks: []\n#{}", " ".repeat(1024 * 1024)),
+            "larger than",
+        ),
+        (
+            format!("\u{feff}{}", "[".repeat(20_000)),
+            "nested more than",
+        ),
+    ] {
+        let path = write_outputs(temp.path(), "outputs.yaml", &text);
+        let Err(refused) = load_outputs_config_with_delivery(&[path]) else {
+            panic!("{error}");
+        };
+        assert!(refused.to_string().contains(error), "{refused}");
+    }
+}

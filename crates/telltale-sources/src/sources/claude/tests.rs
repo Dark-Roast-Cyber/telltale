@@ -62,7 +62,7 @@ fn observed_result(
     observations
         .iter()
         .find_map(|observation| match observation.body() {
-            ObservationBody::Tool(tool) => tool.result().cloned(),
+            ObservationBody::Tool(tool) => tool.result_or_text().cloned(),
             _ => None,
         })
 }
@@ -81,5 +81,6 @@ fn spilled_result(source: &Source) -> Value {
 
 mod bookkeeping_records;
 mod content_blocks;
+mod long_results;
 mod record_envelopes;
 mod spilled_results;

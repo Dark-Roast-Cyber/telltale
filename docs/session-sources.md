@@ -159,6 +159,21 @@ escaping rules.
 ## Fixture Behavior
 
 - When `telltale scan --root` points at a checked-in fixture tree such as `tests/fixtures/session_stores`, Telltale does not use host-path resolution.
+- A root is a fixture tree if it holds a flattened client path such as
+  `codex/sessions` or a `.telltale-fixtures` file, **and** no session store where a
+  harness keeps one below its home, such as `.claude/projects`. A store that is there
+  always wins: the root is then read as a home, and what is in the flattened layout is
+  not read. The summary has the `fixture_layout_not_read` warning, and a marker file
+  without effect is named on stderr.
+- The default `--root .` is always the user's profile, also when the current directory
+  is a fixture tree. Name that tree by its path.
+- A scan or watch that would write findings of a fixture tree to a log is refused
+  without `--allow-fixtures`. The message names the file or folder that was found.
+  Rename or remove it if the root is your home; otherwise use `--dry-run` or
+  `--allow-fixtures`. `telltale status` says the same of your home under
+  `fixture_layout`, with the attention reason `scan_root_taken_for_fixtures`.
+- If the last real store of a running watch goes and the root is then a fixture tree,
+  watch says on stderr that nothing is scanned, and goes on when a store is back.
 - Fixture discovery still uses each source's `fixture_relative_path` directly.
 - A standalone `opencode/opencode.db` does not identify fixtures: real data homes
   use that same layout. Mark an OpenCode-only synthetic root with an empty
@@ -367,6 +382,17 @@ be reviewed before publication or reuse in another environment.
 
 ## Source Adapter Notes
 
+Session records are JSON that a harness mostly writes from JavaScript, whose text
+is UTF-16. Text that was cut by length can end or start with half of a character,
+written as an escape such as `\ud83d` alone, which strict JSON readers refuse. For
+a line or stored entry that does not decode, and for the arguments of a Codex call,
+each such half is read as U+FFFD, and the record is evaluated and not listed. In a
+member name, or in the value of a member whose name ends in `id` or `ids`, the code
+of the half stands between two U+FFFD, so that two names stay two. An ID that holds
+U+FFFD is unusable: the record is listed and its calls are evaluated. Nothing is
+joined by such a call ID, and by such a session ID only records that state the same
+one. A hook journal is read strictly, and any other damage leaves the line out as before.
+
 ### Copilot CLI sources
 
 `copilot.session_events` reads the exact direct-child layout
@@ -388,6 +414,11 @@ is quarantined, and a mismatch leaves that call's later completion unlinked.
 Reported status and text are kept, but denial is not evidence of execution.
 A failed call's text is its `error.message`, read when it has no result
 content.
+`bash` and `powershell` take their command in `command`. For a tool that no
+table lists, an MCP tool and a call without a name, the text under `command`,
+otherwise under `cmd`, is evaluated as the command; the tool still counts as of
+no known kind. Text that a call sends to a running shell is not evaluated as a
+command.
 MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
 and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
 same file is identified by envelope `agentId`. Its evidence-bearing records
@@ -401,7 +432,10 @@ request is quarantined without dropping the event's other requests; a request
 with replaced values still counts as a call but adds no tool usage. A
 child-agent event counts as an `other` record, and its requests are not
 counted as calls. Known
-bookkeeping is ignored; unknown or unsupported records are quarantined. Reads
+bookkeeping is ignored; unknown or unsupported records are quarantined.
+`hook.start` and `hook.end`, which Copilot writes for every hook it runs, are
+bookkeeping when they have the shape of its bundled event schema. Their input
+and output can repeat a call or its result and are never read. Reads
 are whole-source, using the shared JSONL reader for session records and bounded
 investigation. Workspace coordinates, PID, shell exit code, and structured
 or detailed results are not mapped. System and reasoning text are ignored.
@@ -527,6 +561,14 @@ Codex adapter notes:
 - A completed item's record holds the ID of the rollout's root session
   (`session.root_id`). Where a rollout holds more than is kept of it, a record
   without room for all of its values goes without that ID.
+- A code-mode script (`exec`, `multi_tool_use.parallel`) is JavaScript, not shell
+  input, and is never run or evaluated. Read of it are the commands of the shell
+  tools and the patches of `apply_patch` that it calls as `tools.<name>(…)`, where
+  each is written out as one string. A command that the script puts together, takes
+  from a variable or a template with values, or calls under another name is not
+  read. The command of a script that writes out exactly one is evaluated as a
+  direct call's is; the script tool still counts as no shell. A script whose
+  brackets or strings do not close is evaluated as command text.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
@@ -716,10 +758,12 @@ Claude Code adapter notes:
   envelopes (`sessionId`, `bridgeSessionId`, `lastSequenceNum`,
   `ownerAccountUuid`, `ownerOrganizationUuid`) and `tools-used` envelopes
   (`sessionId` and up to 64 tool-name strings) are bookkeeping too, as are
-  exact `session-owner` envelopes (`sessionId` and non-empty `accountUuid`
-  and `organizationUuid` strings) and exact `agent-setting` envelopes
+  exact `session-owner` envelopes (`sessionId`, non-empty `accountUuid` and
+  `organizationUuid` strings and an optional `via` string), exact
+  `api-request-route` envelopes (`sessionId` and non-empty `credential` and
+  `provider` strings) and exact `agent-setting` envelopes
   (`sessionId` and a non-empty `agentSetting` string). No published source
-  defines the last two; their shapes come from current transcripts. Version 1
+  defines the last three; their shapes come from current transcripts. Version 1
   `data-flow-records` (call, event and response identifiers with tool and
   server names, up to 16,384 items), `data-flow-incomplete` (numeric codes)
   and `derived-from` (source sessions and how each was derived) entries, and
@@ -728,7 +772,11 @@ Claude Code adapter notes:
   SDK bundled with Claude Code 2.1.332 and current transcripts; every key and
   value is checked. None of these values are projected, a `tools-used` list
   or data-flow tool name adds no tool activity, and
-  any other shape stays quarantined. API request replays are opaque bookkeeping,
+  any other shape stays quarantined. A `call-started` entry, which Claude Code
+  writes with the input of a call before it runs, is bookkeeping only when an
+  assistant record of the same session in the file holds the call. Without one,
+  as when Claude Code was stopped during the call, the call is not evaluated and
+  the entry stays quarantined. API request replays are opaque bookkeeping,
   not another execution of any tool calls they contain. Their nested text and
   tools contribute no activity facts. This is not inference-traffic
   normalization or a claim of full support for unpublished request schemas.
@@ -749,10 +797,23 @@ Claude Code adapter notes:
   `<sessionId>/subagents/*.jsonl`) and uses it as the result. Only the file
   name is taken from the notice, so a relocated or copied store resolves and a
   notice cannot name a file elsewhere. The file is opened as the transcript was,
-  without following a final link; it must be UTF-8, fit the 64 KiB direct
-  tool-result budget and the source's remaining byte budget. Otherwise the
-  notice and its preview remain the result, as before. An unresolved spill is
-  not yet counted separately in the scan summary.
+  without following a final link, and must be UTF-8. A file that is gone or is no
+  text leaves the notice and its preview as the result, and is not counted
+  separately in the scan summary.
+- A saved result that is too long for the 64 KiB budget of direct result text is
+  evaluated in part and listed as a bounded unit. Kept are whole lines from its
+  start and its end, up to that budget together. Of a file over about 1 MiB only the
+  start is read, and its first lines have all the room that they fill. A line that has
+  no room is left out whole. If the preview in the notice is then not in what is kept,
+  as when the first line is very long, rules read the notice too. It takes its room from
+  the lines, so one that fills the budget almost alone is left out for it.
+- Rules read all that is kept. Evidence and session records show it only where the
+  [rule for cut results](privacy-model.md#cut-results) allows it for the whole file, and
+  `[redacted]` otherwise. That is always so for a file with more than 256 KiB of text,
+  for one that was not read to its end, and where the notice is read beside the file.
+- Long results may take 4 MiB of a source, after all shorter ones have theirs. Where no
+  byte budget is left for a file, the notice and its preview are evaluated and shown as
+  if there was no file, and the result is listed all the same.
 - An unknown record type or content block, a value of the wrong type, or a
   record whose own values exceed a canonical bound, is reported by session,
   record `uuid`, sequence and bound, never content; the rest of the
@@ -765,10 +826,10 @@ Claude Code adapter notes:
   Claude Code also writes an outer `session_id`, which can name a different
   session that shares the transcript (for example after a continuation).
   Beside an outer `sessionId` it is not an ownership claim and is not
-  retained. Conflicting `sessionId` values, or conflicting `session_id`,
-  `sessionID` and `sessionId` aliases on a record without an outer
-  `sessionId`, remain an integrity failure for the entire source, including
-  in bookkeeping records.
+  retained. A record with conflicting `sessionId` values, or with conflicting
+  `session_id`, `sessionID` and `sessionId` aliases and no outer `sessionId`,
+  is left out and listed as `conflicting_session_ids`, a bookkeeping record
+  too. The rest of the source is evaluated.
 - A full scan in which every selected Claude source fails processing, at
   acquisition, parsing, evaluation or any later stage, also emits a `warning` `operational_alert` with `alert_type=source_parse_outage`; see
   [telemetry-output.md](telemetry-output.md).

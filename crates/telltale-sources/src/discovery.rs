@@ -10,8 +10,8 @@ use telltale_discover::discovery as shared;
 use telltale_schema::{clients::ClientId, source::Source};
 
 pub use shared::{
-    BoundedDiscoveryError, DiscoveryError, DiscoveryRoot, InvalidStoreOverride, ProfileRoots,
-    StoreFileWatch, is_store_file_source,
+    BoundedDiscoveryError, DiscoveryError, DiscoveryRoot, FixtureSign, InvalidStoreOverride,
+    ProfileRoots, StoreFileWatch, is_store_file_source,
 };
 
 /// Every setting profile discovery of the supported sources can read; see
@@ -80,6 +80,11 @@ pub fn discover_watch_roots_with_projects(
 
 pub fn source_search_root(root: impl Into<DiscoveryRoot>, source_def: ClientSourceDef) -> PathBuf {
     shared::source_search_root(root, source_def, supported_clients())
+}
+
+/// What makes `root` look like a tree of test data. See the shared function.
+pub fn fixture_sign(root: &Path) -> Option<FixtureSign> {
+    shared::fixture_sign(root, supported_clients())
 }
 
 pub fn is_fixture_root(root: &Path) -> bool {
