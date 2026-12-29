@@ -3,7 +3,8 @@
 
 pub(super) mod rewrite;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use super::value::{ArgumentText, BoundedTarget, BoundedValue, non_empty};
 use super::{
@@ -489,6 +490,7 @@ pub struct ToolObservation {
     bounded_values: Vec<BoundedValue>,
     operands: Option<Box<JsonValue>>,
     result_text: Option<Box<JsonValue>>,
+    withholds_result: bool,
 }
 
 impl ToolObservation {
@@ -507,6 +509,7 @@ impl ToolObservation {
             bounded_values: Vec::new(),
             operands: None,
             result_text: None,
+            withholds_result: false,
         }
     }
 
@@ -527,9 +530,14 @@ impl ToolObservation {
         self.searchable_arguments = Some(non_empty(&value, ValidationCode::InvalidBody)?);
         Ok(self)
     }
+    /// Sets the result as it is. Where a bounded conversion left out text of its content
+    /// blocks, call [`Self::with_result_text_of`] after this: without it
+    /// [`Self::withholds_result`] is `false`, and what is left is shown although a name
+    /// that was left out may tell a value in it.
     pub fn with_result(mut self, value: JsonValue) -> Self {
         self.result = Some(value);
         self.result_text = None;
+        self.withholds_result = false;
         self
     }
     pub fn with_searchable_result(
@@ -691,31 +699,43 @@ impl ToolObservation {
     /// order, within the direct text bound and the part of `room` encoded bytes
     /// the values leave. Half of that goes to texts from the start of the
     /// list and the rest to texts from its end, so neither end can crowd out
-    /// the other; what is then left goes to the ones between. A text
-    /// that redaction reads otherwise beside a text left out is left out too,
-    /// also from a list that is not replaced whole: it can be the value of a
-    /// secret whose name is gone. Set the arguments and the replacements first.
+    /// the other; what is then left goes to the ones between. Of a list with
+    /// more than 1 MiB of text the start has all that it fills.
+    ///
+    /// This also decides [`Self::withholds_result`] of any list that lost a text. It changes
+    /// nothing that the rules read. Set the arguments and the replacements first.
     pub fn with_result_text_of(
-        mut self,
+        self,
         source: &serde_json::Value,
         room: usize,
     ) -> Result<Self, ObservationError> {
-        if let (Some(JsonValue::Array(converted)), Some(blocks)) =
-            (&mut self.result, source.as_array())
-        {
-            let withheld = super::block_text::withheld(converted, blocks);
-            let entries = withheld
-                .into_iter()
-                .filter_map(|index| super::value::withhold_block_text(converted, index))
-                .collect::<Vec<_>>();
-            self = self.with_bounded_values(entries);
-        }
+        self.keep_text(source, room, super::block_text::reads_alike)
+    }
+    /// [`Self::with_result_text_of`] for a `source` that does not tell what the tool
+    /// returned, such as a part of it. The rules read the same, and it is withheld from
+    /// display ([`Self::withholds_result`]) whatever is kept.
+    pub fn with_withheld_result_text_of(
+        self,
+        source: &serde_json::Value,
+        room: usize,
+    ) -> Result<Self, ObservationError> {
+        self.keep_text(source, room, |_, _| false)
+    }
+    /// `may_show` says of the blocks and the indexes of those kept whether these may be
+    /// shown.
+    fn keep_text(
+        mut self,
+        source: &serde_json::Value,
+        room: usize,
+        may_show: fn(&[serde_json::Value], &BTreeSet<usize>) -> bool,
+    ) -> Result<Self, ObservationError> {
         let whole = self.result == Some(JsonValue::Null)
             && self
                 .bounded_values
                 .iter()
                 .any(|entry| entry.target() == BoundedTarget::Result);
         self.result_text = None;
+        self.withholds_result = false;
         if whole {
             let mut room = room;
             // The result itself is a `null` that takes room as well.
@@ -725,10 +745,17 @@ impl ToolObservation {
             {
                 room = room.saturating_sub(held.encoded_byte_len()?);
             }
-            self.result_text = source
-                .as_array()
-                .and_then(|blocks| super::block_text::kept_text(blocks, room))
-                .map(Box::new);
+            if let Some(blocks) = source.as_array()
+                && let Some((kept, text)) = super::block_text::kept_text(blocks, room)
+            {
+                self.withholds_result = !may_show(blocks, &kept);
+                self.result_text = Some(Box::new(text));
+            }
+        } else if let (Some(JsonValue::Array(converted)), Some(blocks)) =
+            (&self.result, source.as_array())
+        {
+            let kept = super::block_text::held(converted);
+            self.withholds_result = !may_show(blocks, &kept);
         }
         Ok(self)
     }
@@ -737,10 +764,30 @@ impl ToolObservation {
         self.result_text.as_deref()
     }
     /// The result, or, of a list of content blocks replaced whole, the text the
-    /// call keeps of it, one string. Read what a call returned from this;
-    /// [`Self::result`] is the value reported, which is then `null`.
+    /// call keeps of it, one string. Rules read what a call returned from this;
+    /// [`Self::result`] is the value reported, which is then `null`. To show it, take
+    /// [`Self::shown_result`].
     pub fn result_or_text(&self) -> Option<&JsonValue> {
         self.result_text.as_deref().or(self.result.as_ref())
+    }
+    /// The result as it may be shown, once it is redacted: [`Self::result_or_text`], or
+    /// the marker `[redacted]` where [`Self::withholds_result`].
+    pub fn shown_result(&self) -> Option<&JsonValue> {
+        static WITHHELD: LazyLock<JsonValue> =
+            LazyLock::new(|| JsonValue::string(crate::event::WITHHELD));
+        if self.withholds_result {
+            Some(&WITHHELD)
+        } else {
+            self.result_or_text()
+        }
+    }
+    /// Whether text of the result's content blocks was left out, and it is not certain
+    /// that redaction hides without it all that it hides with it. What is kept is then
+    /// for rules alone: show nothing of it, redacted or not, and no digest of it.
+    /// [`Self::with_result_text_of`] finds that out, or
+    /// [`Self::with_withheld_result_text_of`] says so.
+    pub fn withholds_result(&self) -> bool {
+        self.withholds_result
     }
     /// The operands kept of arguments that were replaced whole.
     pub(crate) fn operands(&self) -> Option<&JsonValue> {

@@ -93,6 +93,9 @@ fn pipeline_remains_shareable_across_host_threads() {
 /// native profile version) and a migration note. Never update values alone.
 #[test]
 fn action_identities_are_pinned_to_their_algorithm_versions() {
+    // The same rule and options under native profile 21.
+    const PROFILE_21: &str =
+        "semantic:v1:sha256:a901edaa2497c2b8b4772f191e5ac7db40211456690bb493333a5fd035146827";
     const RULE: &str = "title: synthetic\nid: 0bb3a1f3-c75a-489d-8d11-77e9c483a86b\nname: synthetic.golden\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.command|re: 'needle'\n    condition: selection\nlevel: high\ntelltale:\n    category: synthetic\n    score: 30\n    explanation: 'synthetic'\n";
     let pipeline = Pipeline::builder()
         .without_bundled_defaults()
@@ -107,7 +110,7 @@ fn action_identities_are_pinned_to_their_algorithm_versions() {
             startup.native_profile_version(),
             startup.replay_algorithm_version(),
         ),
-        (3, 21, 1)
+        (3, 22, 1)
     );
     // Identities exclude paths: two roots must produce the same values.
     let mut seen = Vec::new();
@@ -125,18 +128,32 @@ fn action_identities_are_pinned_to_their_algorithm_versions() {
             .remove(0);
         let action = &scan.action_findings[0];
         seen.push((
-            scan.semantic_provenance.unwrap().identity().to_owned(),
+            scan.semantic_provenance
+                .as_ref()
+                .unwrap()
+                .identity()
+                .to_owned(),
             action.replay_identity().unwrap().as_str().to_owned(),
             action.coordinate().as_str().to_owned(),
             action.observation_id().to_owned(),
         ));
+        // A new native profile gives every action a new delivery key, also one like
+        // this that it reads as before, while the replay identity stays.
+        let mut record = scan.action_records().remove(0);
+        assert_eq!(record.replay_identity.as_deref(), Some(seen[0].1.as_str()));
+        let delivered = record.delivery_aliases();
+        record.semantic_identity = PROFILE_21.to_owned();
+        for earlier in record.delivery_aliases() {
+            assert!(!delivered.contains(&earlier));
+        }
     }
     assert_eq!(seen[0], seen[1]);
     let (semantic, replay, coordinate, observation) = &seen[0];
     assert_eq!(semantic, startup.identity());
+    assert_ne!(semantic, PROFILE_21);
     assert_eq!(
         semantic,
-        "semantic:v1:sha256:a901edaa2497c2b8b4772f191e5ac7db40211456690bb493333a5fd035146827"
+        "semantic:v1:sha256:16c4f16a43643263d7f7b08d3cb51dc8955074fff2fb03145d77524c2bec543d"
     );
     assert_eq!(
         coordinate,

@@ -531,6 +531,11 @@ fn only_a_rejected_batch_lets_hec_send_the_later_ones() {
         assert_eq!(sent.collect::<Vec<_>>(), wanted.collect::<Vec<_>>());
         let error = error.downcast_ref::<DeliveryError>().unwrap();
         assert_eq!(error.class, class);
+        let counts = error.undelivered.expect("counts");
+        let refused = goes_on || first.0 == 403;
+        assert_eq!(counts.refused, usize::from(refused), "{first:?}");
+        assert_eq!(counts.uncertain, usize::from(!refused), "{first:?}");
+        assert_eq!(counts.not_sent, if goes_on { 0 } else { 2 }, "{first:?}");
     }
 }
 

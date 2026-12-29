@@ -184,3 +184,46 @@ fn what_is_not_one_literal_command_is_no_command() {
         );
     }
 }
+
+/// Only the script's own `tools`, which is global, runs a call, not another member of
+/// that name.
+#[test]
+fn a_member_named_as_the_tools_calls_none() {
+    let call = r#"tools.exec_command({cmd: "id"})"#;
+    let commands = |script: &str| declared("exec", script, None).commands().to_vec();
+    for script in [
+        format!("await other.{call};"),
+        format!("await other?.{call};"),
+        format!("await other\n  . /* */ {call};"),
+        format!("await made().{call};"),
+        format!("await other[\"x\"].{call};"),
+        format!("await this.#{call};"),
+        format!("await other.globalThis.{call};"),
+        format!("await other?.globalThis?.{call};"),
+        format!("await (other).{call};"),
+        format!("await (other.globalThis).{call};"),
+        r#"await tools.sleep(1); other["tools"].exec_command({cmd: "id"});"#.to_owned(),
+        r#"await tools.sleep(1); other?.["tools"].exec_command({cmd: "id"});"#.to_owned(),
+        r#"await tools.sleep(1); other[tools].exec_command({cmd: "id"});"#.to_owned(),
+    ] {
+        assert!(commands(&script).is_empty(), "{script}");
+    }
+    for script in [
+        format!("const all = [...{call}];"),
+        format!("text({{...{call}}});"),
+        format!("other[{call}];"),
+        format!("other.x; {call};"),
+        format!("other?.x ? {call} : 0;"),
+        format!("globalThis.{call};"),
+        format!("await globalThis?.{call};"),
+        format!("await (globalThis).{call};"),
+        format!("await ((globalThis))?.{call};"),
+        format!("const all = [...globalThis.{call}];"),
+        format!("other.x; window.{call};"),
+        format!("self.{call};"),
+        format!("global.{call};"),
+        format!("this.{call};"),
+    ] {
+        assert_eq!(commands(&script), ["id"], "{script}");
+    }
+}

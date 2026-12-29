@@ -34,6 +34,10 @@ pub(crate) struct Bounds {
     pub(crate) untimed: usize,
     /// Sessions one window holds.
     pub(crate) sessions: usize,
+    /// Rows a routine read looks back at in one session, and in all of them.
+    pub(crate) look_back_rows: (usize, usize),
+    /// The stored bytes of those rows.
+    pub(crate) look_back_bytes: (usize, usize),
 }
 
 pub(crate) const PRODUCTION: Bounds = Bounds {
@@ -49,6 +53,8 @@ pub(crate) const PRODUCTION: Bounds = Bounds {
     named: 10_000,
     untimed: 1_000,
     sessions: MAX_ATTESTED_SESSIONS,
+    look_back_rows: (256, 10_000),
+    look_back_bytes: (1 << 20, 16 << 20),
 };
 
 #[cfg(not(test))]

@@ -25,7 +25,9 @@
 //! reports some tools under another harness's spelling. It changes the bound
 //! only; detection reads a key as content only through `authored()`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::{
@@ -685,8 +687,8 @@ pub(crate) fn with_joined_result(
     with_result_of(body, result, blocks, ResultText::Direct, bounds)
 }
 
-/// The longest saved text of which redaction reads all. Of a longer one only text
-/// from its start is kept.
+/// The longest saved text that is read whole. The ends of one under this share the room;
+/// of a longer one the start has all that it fills.
 pub(crate) const WHOLE_SAVED_BYTES: usize = 1024 * 1024;
 /// Lines of a saved text are kept or left out together up to this size.
 const SAVED_BLOCK_BYTES: usize = 8 * 1024;
@@ -700,68 +702,179 @@ pub(crate) struct SavedResult {
 }
 
 /// What was read of the file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum SavedText {
+    /// All of it, which is short enough for one text.
     Whole,
-    /// More than [`WHOLE_SAVED_BYTES`], and not to the end.
-    Start,
+    /// More than one text has room for.
+    Long(Arc<Excerpt>),
     Unread,
 }
 
+/// What a call may keep of a text that is too long for one.
+#[derive(Debug)]
+pub(crate) struct Excerpt {
+    /// Those of its lines that have room.
+    lines: Option<String>,
+    /// Whether they are for the rules alone, see [`ToolObservation::withholds_result`].
+    /// Only the text as it was read tells that, not the lines.
+    is_withheld: bool,
+    replaced: Vec<BoundedValue>,
+}
+
+/// The room of an [`Excerpt`]. What stands beside it in an observation of a result
+/// alone has the rest, so that it need not be shortened there.
+const EXCERPT_ROOM: usize = SEMANTIC_MAX_TOTAL_BYTES - 1024;
+
+impl Excerpt {
+    /// Redaction reads all of `text` for this. If that is not the `whole` file, nothing
+    /// tells what the rest makes of it, so what is kept is withheld.
+    pub(crate) fn of(text: String, whole: bool) -> Result<Self, ObservationError> {
+        #[cfg(test)]
+        EXCERPTS.set(EXCERPTS.get() + 1);
+        let mut blocks = Vec::new();
+        let mut lines = text.as_str();
+        if !whole {
+            // The read can have ended in the last line. That gets no room, but stands for
+            // all that was not read where the texts share it.
+            let (before, cut) = text.rsplit_once('\n').unwrap_or(("", &text));
+            lines = before;
+            blocks.push(text_block(cut.to_owned() + &" ".repeat(WHOLE_SAVED_BYTES)));
+        }
+        blocks.splice(0..0, line_blocks(lines, SAVED_BLOCK_BYTES));
+        let blocks = blocks.into();
+        let (value, replaced) = JsonValue::try_from_source_tool_result_bounded(&text.into())?;
+        let body = ToolObservation::new()
+            .with_result(value)
+            .with_bounded_values(replaced)
+            .with_replaced_values()?;
+        let replaced = body.bounded_values().to_vec();
+        let body = match whole {
+            true => body.with_result_text_of(&blocks, EXCERPT_ROOM)?,
+            false => body.with_withheld_result_text_of(&blocks, EXCERPT_ROOM)?,
+        };
+        let lines = match body.result_or_text() {
+            Some(JsonValue::String(lines)) => Some(lines.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            lines,
+            is_withheld: body.withholds_result(),
+            replaced,
+        })
+    }
+}
+
+/// The long texts of one acquisition. Every pass over the source, every attempt at a
+/// record and every result that names one shares them: each file is read, counted and
+/// redacted once, and what an attempt that is given up took stays taken.
+#[derive(Debug, Default)]
+pub(crate) struct LongTexts {
+    /// The bytes that may still be read of them.
+    pub(crate) left: usize,
+    /// What came of each file, `None` if it is no text.
+    pub(crate) taken: HashMap<PathBuf, Option<SavedText>>,
+}
+
 /// [`with_source_result`] for the `text` of a saved result. Where it is replaced, as
-/// it is too long, the call keeps those of its lines that have room and are safe
-/// beside what is left out, or else the notice.
+/// it is too long, the call keeps those of its lines that have room.
+///
+/// The session holds the start of the text in the notice. Where that is not among the
+/// lines, as its line has no room, the rules read the notice as well, as they do without
+/// the file. Nothing is shown then: what its last line names can be behind its end.
 pub(crate) fn with_saved_result(
     body: ToolObservation,
     text: &serde_json::Value,
     saved: &SavedResult,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    let is_silent = |body: &ToolObservation| body.result_or_text() == Some(&JsonValue::Null);
-    let mut body = if saved.read == SavedText::Unread {
-        let notice = saved.notice.as_str().into();
-        with_source_result(body, &notice, ResultText::Direct, bounds)?.with_replaced_values()?
-    } else {
-        with_source_result(body, text, ResultText::Direct, bounds)?
+    let (body, lines, is_withheld) = match &saved.read {
+        SavedText::Unread => {
+            let notice = saved.notice.as_str();
+            let body = with_source_result(body, &notice.into(), ResultText::Direct, bounds)?;
+            let notice = vec![text_block(notice.to_owned())].into();
+            let body = body.with_replaced_values()?;
+            return body.with_result_text_of(&notice, text_room(bounds));
+        }
+        SavedText::Long(excerpt) => {
+            let body = body
+                .with_result(JsonValue::Null)
+                .with_bounded_values(excerpt.replaced.iter().cloned());
+            let lines = excerpt.lines.as_deref();
+            (fitted(body, bounds)?, lines, excerpt.is_withheld)
+        }
+        SavedText::Whole => {
+            let body = with_source_result(body, text, ResultText::Direct, bounds)?;
+            (body, text.as_str(), false)
+        }
     };
-    if is_silent(&body) {
-        let blocks = line_blocks(text.as_str().unwrap_or_default(), saved.read);
-        body = body.with_result_text_of(&blocks, text_room(bounds))?;
+    if body.result_or_text() != Some(&JsonValue::Null) {
+        return Ok(body);
     }
-    if is_silent(&body) {
-        let notice = serde_json::json!([{"type": "text", "text": saved.notice}]);
-        body = body.with_result_text_of(&notice, text_room(bounds))?;
+    let lines = lines.unwrap_or_default();
+    let blocks = line_blocks(lines, SAVED_BLOCK_BYTES).into();
+    let body = match is_withheld {
+        true => body.with_withheld_result_text_of(&blocks, text_room(bounds))?,
+        false => body.with_result_text_of(&blocks, text_room(bounds))?,
+    };
+    if holds_preview(&body, &saved.notice) {
+        return Ok(body);
     }
-    Ok(body)
+    // The notice takes the room of as few lines as it can.
+    let mut blocks = vec![text_block(saved.notice.clone())];
+    blocks.extend(line_blocks(lines, 0));
+    body.with_withheld_result_text_of(&blocks.into(), text_room(bounds))
 }
 
-/// The lines of a text as content blocks. A line end stands between the texts of a
-/// list, so the list says what the text does. No line is divided: half of one can
-/// hold a part of a secret that nothing tells, so a line that has no room is left
-/// out whole.
-fn line_blocks(text: &str, read: SavedText) -> serde_json::Value {
-    let mut blocks = Vec::new();
-    let JsonValue::String(text) = JsonValue::string(text) else {
-        return blocks.into();
+/// Whether the result that `body` has holds the start of it that the `notice` gives.
+fn holds_preview(body: &ToolObservation, notice: &str) -> bool {
+    let preview = notice.split_once("\n\nPreview (");
+    let preview = preview.and_then(|(_, preview)| preview.split_once('\n'));
+    let preview = preview.and_then(|(_, preview)| preview.rsplit_once("</persisted-output>"));
+    let (Some((preview, _)), Some(JsonValue::String(kept))) = (preview, body.result_or_text())
+    else {
+        return false;
     };
-    // A list that is not over this is taken for all there is, and can be shorter
-    // than what was read once it is normalized.
-    if read != SavedText::Whole && text.len() <= WHOLE_SAVED_BYTES {
-        return blocks.into();
-    }
+    let preview = preview.trim_end();
+    let preview = preview.strip_suffix("\n...").unwrap_or(preview);
+    matches!(JsonValue::string(preview), JsonValue::String(preview) if kept.contains(preview.trim_end()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a long saved text was redacted for what is kept of it.
+    pub(crate) static EXCERPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn text_block(text: String) -> serde_json::Value {
+    serde_json::json!({"type": "text", "text": text})
+}
+
+/// The lines of a text as content blocks, those together that are not over `most` bytes.
+/// A line end stands between the texts of a list, so the list says what the text does. No
+/// line is divided: half of one can hold a part of a secret that nothing tells, so a line
+/// that has no room is left out whole. An empty text is none to a list, so an empty line
+/// is beside another one.
+fn line_blocks(text: &str, most: usize) -> Vec<serde_json::Value> {
+    let JsonValue::String(text) = JsonValue::string(text) else {
+        unreachable!("text stays text")
+    };
+    let mut blocks: Vec<String> = Vec::new();
     let mut lines = text.split('\n');
     let mut open = lines.next().unwrap_or_default().to_owned();
-    let mut close = |text| blocks.push(serde_json::json!({"type": "text", "text": text}));
     for line in lines {
-        if open.len() + line.len() < SAVED_BLOCK_BYTES {
+        if open.is_empty() || open.len() + line.len() < most {
             open.push('\n');
             open.push_str(line);
         } else {
-            close(std::mem::replace(&mut open, line.to_owned()));
+            blocks.push(std::mem::replace(&mut open, line.to_owned()));
         }
     }
-    close(open);
-    blocks.into()
+    match blocks.last_mut() {
+        Some(last) if open.is_empty() => last.push('\n'),
+        _ => blocks.push(open),
+    }
+    blocks.into_iter().map(text_block).collect()
 }
 
 fn with_result_of(
@@ -934,7 +1047,7 @@ pub(crate) fn count(client: ClientId, observations: &[CanonicalObservationV2]) -
 
 /// The top-level members of a call's arguments: an object, the JSON-encoded
 /// object some native envelopes carry as a string, or plain text.
-enum Members<'a> {
+pub(crate) enum Members<'a> {
     None,
     Object(&'a BTreeMap<String, JsonValue>),
     /// An encoded object. Each member stays raw JSON until a table asks for it,
@@ -946,7 +1059,7 @@ enum Members<'a> {
 }
 
 impl<'a> Members<'a> {
-    fn of(arguments: Option<&'a JsonValue>) -> Self {
+    pub(crate) fn of(arguments: Option<&'a JsonValue>) -> Self {
         match arguments {
             Some(JsonValue::Object(members)) => Self::Object(members),
             Some(JsonValue::String(text)) => {
@@ -970,7 +1083,7 @@ impl<'a> Members<'a> {
     }
 
     /// The text of an argument that is one string.
-    fn text(&self, key: &str) -> Option<String> {
+    pub(crate) fn text(&self, key: &str) -> Option<String> {
         match self {
             Self::Object(members) => match members.get(key) {
                 Some(JsonValue::String(text)) => Some(text.clone()),
@@ -994,7 +1107,7 @@ impl<'a> Members<'a> {
     }
 
     /// The whole argument text of a call that carries no object.
-    fn raw(&self) -> Option<&str> {
+    pub(crate) fn raw(&self) -> Option<&str> {
         match self {
             Self::Raw(text) => Some(text),
             _ => None,

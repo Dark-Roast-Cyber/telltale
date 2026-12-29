@@ -92,6 +92,7 @@ fn operational_json_omits_hostile_sink_names() {
         error: "connection refused".to_string(),
         prior_attempts: 0,
         prior_error_class: None,
+        undelivered: None,
     });
     let alert_bytes = serde_json::to_vec(&alert).expect("serialize sink alert");
     assert!(

@@ -12,18 +12,24 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::jsonl::JsonlGeneration;
+use super::jsonl::{JsonlGeneration, Tail, repair_tail};
 use super::{DeliveryError, DeliveryErrorClass};
 use crate::event::{
     Event, NATIVE_SCHEMA_VERSION, PrivacySanitizer, SanitizationContext,
     check_serialized_event_markers, serialize_event_for_emission,
 };
+use telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
+use telltale_sources::journal;
+
 use crate::file_lock::{
     PinnedFile, SidecarLock, open_pinned_read, remove_verified_file, stable_file_identity,
     sync_parent,
 };
 
+mod health;
+mod resting;
 mod storage;
+pub(crate) use health::ATTENTION_REASONS;
 pub(crate) use storage::{
     acquire_admission_lock, refuse_if_database_held, reserved_outbox_paths,
     validate_outbox_jsonl_paths, validate_outbox_path_without_activation,
@@ -32,6 +38,12 @@ use storage::{storage_delivery_error, storage_error, storage_message};
 
 const CURSOR_INTEGRITY_WINDOW: usize = 4 * 1024;
 const MAX_CURSOR_TEXT: usize = 128;
+// These say what a person can do, and have to fit the 200 bytes of a diagnostic.
+const LAST_LOG_IS_GONE: &str = "the log last read is gone: something other than Telltale deleted, moved or replaced it. What durable delivery had not read of it is not sent. Delivery goes on with the logs there are";
+const TRUNCATED_LOG: &str = "durable JSONL generation was truncated: the log last read is shorter than before. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const CHANGED_LOG: &str = "durable JSONL generation integrity check failed: the log last read was changed. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const CURSOR_IN_A_LINE: &str = "durable ingest cursor is not at a complete line boundary: the log last read was replaced. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const OTHER_LOG_PATH: &str = "durable outbox is bound to a different canonical JSONL journal: the log path has changed. Set it back or set a new delivery.outbox_path";
 const MAX_RETRY_DELAY_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_CAPACITY_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const CAPACITY_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -157,26 +169,6 @@ pub(crate) struct DeliveryRow {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct DurableSinkHealth {
-    pub(crate) sink_id: String,
-    /// Pending includes retry-delayed and blocked deliveries. Acked and dead
-    /// deliveries are terminal and are excluded.
-    pub(crate) pending_depth: u64,
-    pub(crate) pending_bytes: u64,
-    pub(crate) oldest_pending_age_seconds: Option<u64>,
-    pub(crate) dead_count: u64,
-    pub(crate) last_success_at: Option<i64>,
-    pub(crate) last_error_at: Option<i64>,
-    pub(crate) last_error_class: Option<DeliveryErrorClass>,
-    pub(crate) last_error_status: Option<u16>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct DurableHealth {
-    pub(crate) sinks: Vec<DurableSinkHealth>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct DeliveryUpdate {
     pub(crate) state: DeliveryState,
     pub(crate) attempts: u32,
@@ -194,7 +186,7 @@ pub(crate) struct ReadyDelivery {
 /// Clock used by the durable scheduler. Retry times use Unix milliseconds so a
 /// configured sub-second backoff cannot collapse into an immediate retry.
 /// Dispatch work budgets use monotonic time, independently of retry eligibility.
-pub(crate) trait DeliveryClock {
+pub(crate) trait DeliveryClock: Sync {
     fn now_millis(&self) -> i64;
 
     fn monotonic_now(&self) -> std::time::Instant {
@@ -225,11 +217,18 @@ pub(crate) struct IngestCursor {
     pub(crate) window_hash: [u8; 32],
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub(crate) struct ReconcileResult {
     pub(crate) ingested_events: usize,
     pub(crate) ingested_bytes: usize,
+    /// The names of the logs now read before which one is missing.
+    pub(crate) missing_before: Vec<String>,
+    /// The log last read is gone, and the user was told.
+    pub(crate) told_of_gone_log: bool,
 }
+
+/// The file with a last line without a line end, and where that line starts.
+type UnfinishedLine = (PathBuf, u64);
 
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub(crate) struct PruneReport {
@@ -262,6 +261,28 @@ pub(crate) struct Outbox {
     capacity_scan_limit: u64,
 }
 
+/// The pending row of a sink that came first and is due: not to be retried later (after
+/// `?2`), or so much later (after `?3`) that a wrong clock planned it.
+/// Each part takes its rows from the index, and rows without a wait lie there in the
+/// order they came. Retries lie there by their time, so of those only the ones that are
+/// due for the longest are compared.
+const NEXT_READY_DELIVERY: &str = "SELECT event_id, sink_id, state, attempt_count,
+        next_attempt_at, last_error_class, last_error_status, updated_at
+     FROM deliveries
+     WHERE rowid = (SELECT MIN(first) FROM (
+         SELECT * FROM (
+             SELECT rowid AS first FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at IS NULL
+             ORDER BY rowid LIMIT 1)
+         UNION ALL SELECT * FROM (
+             SELECT rowid FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at <= ?2
+             ORDER BY next_attempt_at LIMIT 64)
+         UNION ALL SELECT * FROM (
+             SELECT rowid FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at > ?3
+             ORDER BY next_attempt_at LIMIT 64)))";
+
 /// Names an outbox and the deliveries it gave up: how many, when the newest, and
 /// since when it holds events. `None` when there is no outbox or it never held any.
 /// Rows closed because their event was not to be sent have no error and do not count.
@@ -269,10 +290,17 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
     if !path.try_exists()? {
         return Ok(None);
     }
-    let outbox = Outbox::open_read_only(path)?;
+    name_given_up(&Outbox::open_read_only(path)?.connection)
+}
+
+fn name_given_up(connection: &Connection) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    // A release changes both counts, so they are read as of one moment.
+    let connection = &connection
+        .unchecked_transaction()
+        .map_err(|error| storage_error("read given-up deliveries", error))?;
     let read = |sql: &str| {
         let row = |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
-        let found = outbox.connection.query_row(sql, [], row).optional();
+        let found = connection.query_row(sql, [], row).optional();
         found.map_err(|error| storage_error("read given-up deliveries", error))
     };
     let Some((since, _)) = read("SELECT created_at, 0 FROM events ORDER BY rowid LIMIT 1")? else {
@@ -282,110 +310,68 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
         "SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM deliveries
          WHERE state = 'dead' AND last_error_class IS NOT NULL",
     )?;
-    Ok(dead.map(|(count, newest)| format!("{count}@{newest}/{since}")))
+    // Those that were released count on, so that only another one changes the name.
+    let released = ReleasedGivenUp::read(connection)?;
+    Ok(dead.map(|(count, newest)| {
+        let count = count.saturating_add(released.count);
+        format!("{count}@{}/{since}", newest.max(released.newest))
+    }))
+}
+
+/// The given-up deliveries that were released so far, and when the newest of them was
+/// given up.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReleasedGivenUp {
+    count: i64,
+    newest: i64,
+}
+
+impl ReleasedGivenUp {
+    const KEY: &str = "released_given_up";
+
+    fn read(connection: &Connection) -> Result<Self, Box<dyn std::error::Error>> {
+        let sql = "SELECT value FROM meta WHERE key = ?1";
+        let stored = connection.query_row(sql, params![Self::KEY], |row| row.get::<_, String>(0));
+        let stored = stored
+            .optional()
+            .map_err(|error| storage_error("read released deliveries", error))?;
+        stored.map_or(Ok(Self::default()), |stored| {
+            serde_json::from_str(&stored)
+                .map_err(|_| storage_message("stored count of released deliveries is invalid"))
+        })
+    }
+
+    fn write(&self, connection: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+        write_meta(connection, Self::KEY, self)
+    }
+}
+
+fn write_meta(
+    connection: &Connection,
+    key: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let value = serde_json::to_string(value)
+        .map_err(|error| storage_error("encode outbox metadata", error))?;
+    connection
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("write outbox metadata", error))
+}
+
+/// What became of the given-up deliveries of a sink when they were released.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct GivenUpRelease {
+    pub(crate) released: u64,
+    /// Left as they are, because the sink refused them for good.
+    pub(crate) refused: u64,
 }
 
 impl Outbox {
-    /// Return bounded metadata-only health for the configured sinks. Pending
-    /// means Pending or Blocked, including retry-delayed rows; Acked and Dead
-    /// are terminal and excluded. Payload bytes are used only through SQLite's
-    /// length metadata and are never loaded or inspected.
-    pub(crate) fn health(
-        &self,
-        sink_ids: &[&str],
-        now_seconds: i64,
-    ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
-        let sink_ids = if sink_ids.is_empty() {
-            let mut statement = self
-                .connection
-                .prepare("SELECT sink_id FROM sink_health ORDER BY sink_id")
-                .map_err(|error| storage_error("list durable health sinks", error))?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|error| storage_error("list durable health sinks", error))?;
-            let mut discovered = Vec::new();
-            for row in rows {
-                discovered
-                    .push(row.map_err(|error| storage_error("list durable health sinks", error))?);
-            }
-            discovered
-        } else {
-            validate_sink_ids(sink_ids, false)?
-        };
-        let mut sinks = Vec::with_capacity(sink_ids.len());
-        for sink_id in sink_ids {
-            let (pending_depth, pending_bytes, oldest_created_at, dead_count) = self
-                .connection
-                .query_row(
-                    "SELECT
-                         COUNT(CASE WHEN state IN ('pending', 'blocked') THEN 1 END),
-                         COALESCE(SUM(CASE WHEN state IN ('pending', 'blocked')
-                                           THEN length(events.payload) ELSE 0 END), 0),
-                         MIN(CASE WHEN state IN ('pending', 'blocked')
-                                  THEN events.created_at END),
-                         COUNT(CASE WHEN state = 'dead' THEN 1 END)
-                     FROM deliveries
-                     JOIN events ON events.event_id = deliveries.event_id
-                     WHERE deliveries.sink_id = ?1",
-                    params![&sink_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, Option<i64>>(2)?,
-                            row.get::<_, i64>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|error| storage_error("query durable health", error))?;
-            let pending_depth = u64::try_from(pending_depth)
-                .map_err(|_| storage_message("durable pending depth is invalid"))?;
-            let pending_bytes = u64::try_from(pending_bytes)
-                .map_err(|_| storage_message("durable pending bytes are invalid"))?;
-            let dead_count = u64::try_from(dead_count)
-                .map_err(|_| storage_message("durable dead count is invalid"))?;
-            let oldest_pending_age_seconds = oldest_created_at.map(|created_at| {
-                u64::try_from(now_seconds.saturating_sub(created_at).max(0)).unwrap_or(u64::MAX)
-            });
-            let (last_success_at, last_error_at, error_class, error_status) = self
-                .connection
-                .query_row(
-                    "SELECT last_success_at, last_error_at, last_error_class,
-                            last_error_status
-                     FROM sink_health WHERE sink_id = ?1",
-                    params![&sink_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, Option<i64>>(0)?,
-                            row.get::<_, Option<i64>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<i64>>(3)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|error| storage_error("query sink health history", error))?
-                .unwrap_or((None, None, None, None));
-            let last_error_class = decode_error_class(error_class.as_deref(), error_status)?;
-            let last_error_status = error_status
-                .map(u16::try_from)
-                .transpose()
-                .map_err(|_| storage_message("stored sink health error status is invalid"))?;
-            sinks.push(DurableSinkHealth {
-                sink_id,
-                pending_depth,
-                pending_bytes,
-                oldest_pending_age_seconds,
-                dead_count,
-                last_success_at,
-                last_error_at,
-                last_error_class,
-                last_error_status,
-            });
-        }
-        Ok(DurableHealth { sinks })
-    }
-
     pub(crate) fn check_capacity_for_payloads(
         &self,
         log_path: &Path,
@@ -551,7 +537,9 @@ impl Outbox {
     /// Reconcile complete canonical JSONL records from the persisted cursor.
     /// Event rows, per-sink rows, and cursor advancement share one SQLite
     /// transaction; a malformed record or storage failure therefore leaves the
-    /// cursor at its previous committed position.
+    /// cursor at its previous committed position. An unfinished last line is put
+    /// right once the cursor before it is committed, also in a rotated file, which
+    /// would otherwise hide all later ones.
     pub(crate) fn reconcile_jsonl(
         &mut self,
         log_path: &Path,
@@ -559,73 +547,200 @@ impl Outbox {
     ) -> Result<ReconcileResult, Box<dyn std::error::Error>> {
         let sink_ids = validate_sink_ids(sink_ids, false)?;
         let path_hash = journal_path_hash(log_path);
-        let _log_lock = SidecarLock::acquire_lock_only(log_path)
+        let log_lock = SidecarLock::acquire_lock_only(log_path)
             .map_err(|error| storage_error("lock canonical JSONL", error))?;
+        let mut result = ReconcileResult::default();
+        let before = stored_sink_identities(&self.connection)?;
+        if let Some(before) = before.filter(|before| *before != sink_ids) {
+            // What is in the log and not read yet was written for the earlier sinks. If its
+            // end is damaged, they stay the sinks until someone has repaired it. The next
+            // batch is refused until then, whether the sinks change or not.
+            if !self.read_log(log_path, &before, &path_hash, &log_lock, &mut result)? {
+                return Ok(result);
+            }
+            self.change_sinks(&before, &sink_ids)?;
+        }
+        self.read_log(log_path, &sink_ids, &path_hash, &log_lock, &mut result)?;
+        Ok(result)
+    }
+
+    /// Ingest all complete records for these sinks, over unfinished lines. Returns
+    /// whether the whole log is read.
+    fn read_log(
+        &mut self,
+        log_path: &Path,
+        sink_ids: &[String],
+        path_hash: &str,
+        log_lock: &SidecarLock,
+        result: &mut ReconcileResult,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        let mut is_settled = false;
+        loop {
+            let (ingested, unfinished) =
+                self.ingest_complete_records(log_path, sink_ids, path_hash, log_lock, is_settled)?;
+            is_settled = true;
+            result.ingested_events += ingested.ingested_events;
+            result.ingested_bytes += ingested.ingested_bytes;
+            result.missing_before.extend(ingested.missing_before);
+            result.told_of_gone_log |= ingested.told_of_gone_log;
+            let Some((path, confirmed)) = unfinished else {
+                return Ok(true);
+            };
+            match repair_tail(&path, log_lock, confirmed)
+                .map_err(|error| storage_error("repair the end of the JSONL", error))?
+            {
+                Tail::Repaired => {}
+                // What is stored can still be delivered. The next batch is refused.
+                Tail::Whole | Tail::Refused(_) => return Ok(false),
+            }
+        }
+    }
+
+    /// Ingest up to the first line without a line end. Returns the file it is in and
+    /// where it starts, if there is one. The records of the files `is_settled` once and
+    /// holds while the log is locked.
+    fn ingest_complete_records(
+        &mut self,
+        log_path: &Path,
+        sink_ids: &[String],
+        path_hash: &str,
+        log_lock: &SidecarLock,
+        is_settled: bool,
+    ) -> Result<(ReconcileResult, Option<UnfinishedLine>), Box<dyn std::error::Error>> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_error("begin JSONL ingest", error))?;
-        let current_cursor = read_ingest_cursor(&transaction)?;
+        let mut current_cursor = read_ingest_cursor(&transaction)?;
         let generations = super::jsonl::discover_jsonl_generations(log_path)
             .map_err(|error| storage_error("discover JSONL generations", error))?;
 
         let namespace = journal_namespace(&transaction)?;
-        ensure_journal_path(&transaction, &path_hash)?;
-        ensure_sink_identities(&transaction, &sink_ids)?;
-        ensure_generation_metadata(&transaction, &path_hash, &generations)?;
+        ensure_journal_path(&transaction, path_hash)?;
+        ensure_sink_identities(&transaction, sink_ids)?;
+        // Without that file nothing shows what was read of the others. So all are read from
+        // their start, as by a new outbox, but what is stored is known by its event ID.
+        let is_gone = current_cursor.as_ref().is_some_and(|cursor| {
+            let mut files = generations.iter();
+            !files.any(|file| file.identity == cursor.generation_id)
+        });
+        if is_gone {
+            forget_logs(&transaction)?;
+            current_cursor = None;
+        }
+        let settled = if is_settled && !is_gone {
+            validate_generation_metadata_readonly(&transaction, path_hash, &generations, false)?;
+            Settled::default()
+        } else {
+            let settled = settle_generations(
+                &transaction,
+                path_hash,
+                &generations,
+                current_cursor.as_ref(),
+            )?;
+            ensure_generation_metadata(&transaction, path_hash, &generations)?;
+            settled
+        };
 
         if generations.is_empty() {
-            if current_cursor.is_some() {
-                return Err(storage_message(
-                    "durable ingest cursor generation is missing",
-                ));
+            if is_gone {
+                super::warn(LAST_LOG_IS_GONE);
             }
             transaction
                 .commit()
                 .map_err(|error| storage_error("commit empty JSONL ingest", error))?;
-            return Ok(ReconcileResult {
-                ingested_events: 0,
-                ingested_bytes: 0,
-            });
+            let ingested = ReconcileResult {
+                told_of_gone_log: is_gone,
+                ..ReconcileResult::default()
+            };
+            return Ok((ingested, None));
         }
 
-        let snapshots = generations
-            .iter()
-            .map(|generation| {
-                let mut file = open_pinned_read(&generation.path)
-                    .map_err(|error| storage_error("open JSONL generation", error))?;
-                let bytes = file
-                    .snapshot()
-                    .map_err(|error| storage_error("read JSONL generation", error))?;
-                Ok(JournalSnapshot {
-                    identity: stable_file_identity(&generation.path)
-                        .map_err(|error| storage_error("identify JSONL generation", error))?,
-                    bytes,
-                })
+        // Nothing before the cursor is read again, and nothing after an unfinished line
+        // yet: that is put right first, and then this starts there.
+        let first = current_cursor
+            .as_ref()
+            .and_then(|cursor| {
+                generations
+                    .iter()
+                    .position(|file| file.identity == cursor.generation_id)
             })
-            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+            .unwrap_or(0);
+        let mut snapshots = Vec::new();
+        for generation in &generations[first..] {
+            #[cfg(test)]
+            GENERATIONS_READ.set(GENERATIONS_READ.get() + 1);
+            let mut file = open_pinned_read(&generation.path)
+                .map_err(|error| storage_error("open JSONL generation", error))?;
+            let bytes = file
+                .snapshot()
+                .map_err(|error| storage_error("read JSONL generation", error))?;
+            let is_unfinished = bytes.last().is_some_and(|byte| *byte != b'\n');
+            snapshots.push(JournalSnapshot {
+                name: file_name(&generation.path),
+                identity: stable_file_identity(&generation.path)
+                    .map_err(|error| storage_error("identify JSONL generation", error))?,
+                bytes,
+            });
+            if is_unfinished {
+                break;
+            }
+        }
 
         let plan =
-            build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, &path_hash)?;
+            build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, path_hash)?;
+        // The cursor goes to the last of these files, so this is told once. A new outbox
+        // cannot tell a missing log from one that an earlier outbox was done with.
+        let missing_before = if current_cursor.is_some() {
+            let read = &generations[first..first + snapshots.len()];
+            names_after_a_gap(&transaction, log_path, read)?
+        } else {
+            Vec::new()
+        };
         if plan.advance {
             for payload in &plan.payloads {
-                insert_payload_transaction(&transaction, payload, &sink_ids)?;
+                insert_payload_transaction(&transaction, payload, sink_ids)?;
             }
             if let Some(cursor) = plan.cursor.as_ref() {
                 write_ingest_cursor(&transaction, cursor)?;
             }
         }
 
-        _log_lock
+        log_lock
             .verify_lock()
             .map_err(|error| storage_error("verify canonical JSONL lock", error))?;
+        if is_gone {
+            super::warn(LAST_LOG_IS_GONE);
+        }
+        for name in settled.unread {
+            super::warn(&format!(
+                "{name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
+            ));
+        }
+        if settled.deleted > 0 {
+            let deleted = settled.deleted;
+            super::warn(&format!(
+                "{deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
+            ));
+        }
+        for name in &missing_before {
+            super::warn(&format!(
+                "at least one local JSONL file is missing before {name}. Its events were not read, so durable delivery does not send them. Delivery goes on with the later files"
+            ));
+        }
         transaction
             .commit()
             .map_err(|error| storage_error("commit JSONL ingest", error))?;
-        Ok(ReconcileResult {
+        let ingested = ReconcileResult {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,
-        })
+            missing_before,
+            told_of_gone_log: is_gone,
+        };
+        let unfinished = plan
+            .unfinished
+            .map(|(index, start)| (generations[first + index].path.clone(), start));
+        Ok((ingested, unfinished))
     }
 
     /// Reconcile durable generation state with the files on disk and remove
@@ -936,18 +1051,14 @@ impl Outbox {
         now_millis: i64,
     ) -> Result<Option<ReadyDelivery>, Box<dyn std::error::Error>> {
         validate_sink_ids(&[sink_id], false)?;
+        // No retry is planned further ahead than this. One that is comes from a clock
+        // that was ahead, and is due now.
+        let latest = now_millis.saturating_add(MAX_RETRY_DELAY_MILLIS as i64);
         let row = self
             .connection
             .query_row(
-                "SELECT event_id, sink_id, state, attempt_count, next_attempt_at,
-                        last_error_class, last_error_status, updated_at
-                 FROM deliveries
-                 WHERE sink_id = ?1
-                   AND state = 'pending'
-                   AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
-                 ORDER BY COALESCE(next_attempt_at, 0), updated_at, event_id
-                 LIMIT 1",
-                params![sink_id, now_millis],
+                NEXT_READY_DELIVERY,
+                params![sink_id, now_millis, latest],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -1092,7 +1203,9 @@ impl Outbox {
 
     /// Make every blocked delivery for a sink eligible for an immediate retry.
     /// Attempts and the last structured error remain history for operator
-    /// inspection; only the state, retry time, and transition timestamp move.
+    /// inspection; only the state, retry time, and transition timestamp move. Those of a
+    /// sink that is not configured rest, so none of them is released. Released ones do
+    /// not count towards the limits any more, or they could keep the queue full.
     pub(crate) fn release_blocked_for_sink(
         &mut self,
         sink_id: &str,
@@ -1113,6 +1226,15 @@ impl Outbox {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_delivery_error("begin blocked delivery release", error))?;
+        if !resting::is_configured(&transaction, &sink_id).map_err(delivery_error_from_box)? {
+            return Ok(0);
+        }
+        let last = "SELECT COALESCE(MAX(rowid), 0) FROM deliveries
+                    WHERE sink_id = ?1 AND state = 'blocked'";
+        let last = transaction
+            .query_row(last, params![sink_id], |row| row.get(0))
+            .map_err(|error| storage_delivery_error("find blocked deliveries", error))?;
+        resting::count_after(&transaction, &sink_id, last).map_err(delivery_error_from_box)?;
         let changed = transaction
             .execute(
                 "UPDATE deliveries
@@ -1127,6 +1249,86 @@ impl Outbox {
         u64::try_from(changed).map_err(|_| {
             storage_delivery_error("count released blocked deliveries", "row count overflow")
         })
+    }
+
+    /// Make every delivery of a sink that was given up after a temporary failure
+    /// eligible at once, with all its attempts. The last error stays for inspection.
+    /// They do not count towards the limits, as they did not while they were given up. A
+    /// sink that is not configured keeps them as they are.
+    pub(crate) fn release_given_up_for_sink(
+        &mut self,
+        sink_id: &str,
+        now: i64,
+    ) -> Result<GivenUpRelease, Box<dyn std::error::Error>> {
+        let sink_ids = validate_sink_ids(&[sink_id], true)?;
+        let sink_id = &sink_ids[0];
+        let failed = |error| storage_error("release given-up deliveries", error);
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        if !resting::is_configured(&transaction, sink_id)? {
+            return Ok(GivenUpRelease {
+                released: 0,
+                refused: 0,
+            });
+        }
+        let mut last = 0;
+        let mut statement = transaction
+            .prepare(
+                "SELECT last_error_class, last_error_status, COUNT(*), MAX(updated_at),
+                        MAX(rowid)
+                 FROM deliveries
+                 WHERE sink_id = ?1 AND state = 'dead' AND last_error_class IS NOT NULL
+                 GROUP BY last_error_class, last_error_status",
+            )
+            .map_err(failed)?;
+        let row = |row: &rusqlite::Row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        };
+        let groups = statement.query_map(params![sink_id], row).map_err(failed)?;
+        let groups = groups.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+        drop(statement);
+        let mut known = ReleasedGivenUp::read(&transaction)?;
+        let mut result = GivenUpRelease {
+            released: 0,
+            refused: 0,
+        };
+        for (class, status, count, newest, last_row) in groups {
+            let count_of = u64::try_from(count).unwrap_or(0);
+            let is_temporary = decode_error_class(Some(&class), status)?
+                .is_some_and(DeliveryErrorClass::is_retryable);
+            if !is_temporary {
+                result.refused += count_of;
+                continue;
+            }
+            transaction
+                .execute(
+                    "UPDATE deliveries
+                     SET state = 'pending', attempt_count = 0, next_attempt_at = ?1,
+                         updated_at = ?1
+                     WHERE sink_id = ?2 AND state = 'dead' AND last_error_class = ?3
+                       AND last_error_status IS ?4",
+                    params![now, sink_id, class, status],
+                )
+                .map_err(failed)?;
+            result.released += count_of;
+            last = last.max(last_row);
+            known.count = known.count.saturating_add(count);
+            known.newest = known.newest.max(newest);
+        }
+        if result.released > 0 {
+            known.write(&transaction)?;
+            resting::count_after(&transaction, sink_id, last)?;
+        }
+        transaction.commit().map_err(failed)?;
+        Ok(result)
     }
 
     /// Operator action for a blocked sink/event. No automatic path calls this;
@@ -1373,6 +1575,7 @@ fn generation_is_eligible(
         ));
     }
     let snapshot = JournalSnapshot {
+        name: file_name(&candidate.path),
         identity: candidate.identity.clone(),
         bytes: candidate_bytes,
     };
@@ -1413,6 +1616,7 @@ fn generation_is_eligible(
                 candidate_index,
                 cursor_index,
                 cursor_snapshot: &JournalSnapshot {
+                    name: file_name(&cursor_generation.path),
                     identity: cursor_generation.identity.clone(),
                     bytes,
                 },
@@ -1479,54 +1683,23 @@ fn generation_is_eligible_with_cursor_snapshot(
         return Ok(false);
     }
 
-    // Once the cursor has advanced beyond a complete rotated generation,
-    // every event origin in that generation must have an authoritative SQLite
-    // event row created by the same ingest transaction. This check also
+    // Every record of the file must be stored with the same bytes. This also
     // protects against an in-place mutation that preserves the filesystem
     // identity: an identity alone proves coordinated rename, not unchanged
-    // contents. Downstream acknowledgement is deliberately not part of
+    // contents. The recorded places prove less: after an interrupted prune, those
+    // of the deleted file are among them. Downstream acknowledgement is deliberately not part of
     // source-file pruning: pending, retrying, or blocked rows remain
     // replayable in SQLite.
-    generation_origins_match(connection, &candidate.identity, &progress.payloads)
+    all_are_stored(connection, &progress.payloads)
 }
 
-fn generation_origins_match(
+/// Whether the outbox holds each of these records, from whatever file.
+fn all_are_stored(
     connection: &Connection,
-    generation_id: &str,
     payloads: &[Event3DurablePayload],
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let origin_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM event_origins WHERE generation_id = ?1",
-            params![generation_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| storage_error("count JSONL generation origins", error))?;
-    if origin_count < 0 || u64::try_from(origin_count).ok() != Some(payloads.len() as u64) {
-        return Ok(false);
-    }
-
     for payload in payloads {
-        let Some(offset) = payload.generation_offset else {
-            return Ok(false);
-        };
-        let origin_event_id = connection
-            .query_row(
-                "SELECT event_id FROM event_origins
-                 WHERE generation_id = ?1 AND byte_offset = ?2",
-                params![
-                    generation_id,
-                    i64::try_from(offset).map_err(|_| {
-                        storage_message("durable event origin offset is too large")
-                    })?
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| storage_error("read JSONL generation origin", error))?;
-        if origin_event_id.as_deref() != Some(payload.event_id.as_str())
-            || !event_is_already_stored(connection, payload)?
-        {
+        if !event_is_already_stored(connection, payload)? {
             return Ok(false);
         }
     }
@@ -1535,6 +1708,7 @@ fn generation_origins_match(
 
 #[derive(Debug)]
 struct JournalSnapshot {
+    name: String,
     identity: String,
     bytes: Vec<u8>,
 }
@@ -1545,6 +1719,8 @@ struct ReconciliationPlan {
     cursor: Option<IngestCursor>,
     advance: bool,
     ingested_bytes: usize,
+    /// The generation whose last line has no line end, and where that line starts.
+    unfinished: Option<(usize, u64)>,
 }
 
 #[derive(Debug)]
@@ -1617,9 +1793,7 @@ fn verify_journal_path_for_capacity(
     };
     let persisted = validate_journal_path_hash(&persisted)?;
     if persisted != path_hash {
-        return Err(storage_message(
-            "durable outbox is bound to a different canonical JSONL journal",
-        ));
+        return Err(storage_message(OTHER_LOG_PATH));
     }
     Ok(true)
 }
@@ -1675,8 +1849,9 @@ fn validate_generation_metadata(
                 "durable generation metadata belongs to a different JSONL journal",
             ));
         }
-        let present = observed.contains(&record.generation_id);
-        if !persisted.insert(record.generation_id) {
+        let generation_id = record.generation_id;
+        let present = observed.contains(&generation_id);
+        if !persisted.insert(generation_id.clone()) {
             return Err(storage_message(
                 "durable JSONL generation metadata is invalid or ambiguous",
             ));
@@ -1684,13 +1859,19 @@ fn validate_generation_metadata(
         match record.lifecycle {
             GenerationLifecycle::Present if !present => {
                 return Err(storage_message(
-                    "durable JSONL generation metadata contains a missing present generation",
+                    "durable JSONL generation metadata contains a missing present generation: a log file is gone or replaced. Move it back (not a copy) or set a new delivery.outbox_path",
                 ));
             }
             GenerationLifecycle::Pruned if present => {
-                return Err(storage_message(
-                    "pruned durable JSONL generation reappeared",
-                ));
+                let name = generations
+                    .iter()
+                    .find(|generation| generation.identity == generation_id)
+                    .and_then(|generation| generation.path.file_name())
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                return Err(storage_message(format!(
+                    "pruned durable JSONL generation reappeared as {name}, which has the identity of a deleted log. Set a new delivery.outbox_path, or move the file away if its events are not needed"
+                )));
             }
             GenerationLifecycle::Present
             | GenerationLifecycle::PrunePending
@@ -1718,6 +1899,332 @@ fn validate_generation_metadata_readonly(
     Err(storage_message(
         "durable JSONL generation metadata is missing an observed generation",
     ))
+}
+
+/// Starts the key of the note that a file was told as unread. The identity of the file
+/// follows, and its length is the value.
+const UNREAD_LOG: &str = "unread_log:";
+
+/// What there is to tell once [`settle_generations`] is stored.
+#[derive(Default)]
+struct Settled {
+    /// How many rotated files were deleted by someone else.
+    deleted: usize,
+    /// Files that an earlier release recorded but never read.
+    unread: Vec<String>,
+}
+
+/// Bring the records of the log files up to date with what ordinary use does to them,
+/// where it is certain that no event is passed over. All other differences are refused,
+/// here or when the records are compared with the files.
+fn settle_generations(
+    transaction: &Transaction<'_>,
+    path_hash: &str,
+    generations: &[JsonlGeneration],
+    cursor: Option<&IngestCursor>,
+) -> Result<Settled, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    LOGS_SETTLED.set(LOGS_SETTLED.get() + 1);
+    // Everything after the cursor will be read from its start, and nothing before it.
+    let Some((cursor, position)) = cursor.and_then(|cursor| {
+        let is_cursor = |file: &JsonlGeneration| file.identity == cursor.generation_id;
+        Some((cursor, generations.iter().position(is_cursor)?))
+    }) else {
+        return Ok(Settled::default());
+    };
+    if cursor.journal_path_hash != path_hash {
+        return Ok(Settled::default());
+    }
+    let metadata = read_generation_metadata(transaction)?;
+    let mut settled = Settled::default();
+
+    for file in &generations[..position] {
+        let record = metadata
+            .iter()
+            .find(|record| record.generation_id == file.identity);
+        // That it was to be deleted does not say that it is still the same file.
+        if record.is_some_and(|record| record.lifecycle == GenerationLifecycle::Pruned)
+            || ends_with_a_recorded_event(transaction, file)?
+        {
+            continue;
+        }
+        // Only this can be what an earlier release passed over. With origins it was
+        // changed, or it is a new file with the identity of a deleted one.
+        let was_passed_over = record
+            .is_some_and(|record| record.lifecycle == GenerationLifecycle::Present)
+            && !has_origins(transaction, &file.identity)?;
+        let told = format!("{UNREAD_LOG}{}", file.identity);
+        let length = open_pinned_read(&file.path)
+            .map_err(|error| storage_error("open JSONL generation", error))?
+            .length()
+            .to_string();
+        let sql = "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1 AND value = ?2)";
+        if was_passed_over
+            && transaction
+                .query_row(sql, params![told, length], |row| row.get::<_, bool>(0))
+                .map_err(|error| storage_error("read what was told", error))?
+        {
+            continue;
+        }
+        if let Some(payloads) = stored_records(transaction, file) {
+            // With places of a deleted file, it would be compared in full each time.
+            forget_origins(transaction, &file.identity)?;
+            for payload in &payloads {
+                insert_payload_transaction(transaction, payload, &[])?;
+            }
+            continue;
+        }
+        let name = file_name(&file.path);
+        if !was_passed_over {
+            return Err(storage_message(format!(
+                "{name} sorts before the log last read, but not all of it was read. Set a new delivery.outbox_path to send all logs. If you move it away, its unread events are never sent"
+            )));
+        }
+        // It has been so since an earlier release, so it does not stop delivery now.
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![told, length],
+            )
+            .map_err(|error| storage_error("record what was told", error))?;
+        settled.unread.push(name);
+    }
+    forget_what_was_told(transaction, &generations[..position])?;
+
+    // A file system can give a new file the identity of a deleted one.
+    let reused = generations[position + 1..].iter().filter(|file| {
+        metadata.iter().any(|record| {
+            record.generation_id == file.identity
+                && record.journal_path_hash == path_hash
+                && record.lifecycle == GenerationLifecycle::Pruned
+        })
+    });
+    let reused = reused.collect::<Vec<_>>();
+    if !reused.is_empty() {
+        let mut file = open_pinned_read(&generations[position].path)
+            .map_err(|error| storage_error("open JSONL cursor generation", error))?;
+        verify_cursor_against_file(cursor, &mut file)?;
+    }
+    // What was read from a deleted file with the same identity is not in this one. An
+    // interrupted prune keeps its origins, which protect the file.
+    for file in &generations[position + 1..] {
+        if metadata.iter().any(|record| {
+            record.generation_id == file.identity
+                && record.lifecycle == GenerationLifecycle::PrunePending
+        }) {
+            continue;
+        }
+        forget_origins(transaction, &file.identity)?;
+    }
+    for file in reused {
+        transaction
+            .execute(
+                "UPDATE journal_generations
+                 SET lifecycle = 'present', pruned_at = NULL, observed_at = ?1
+                 WHERE generation_id = ?2",
+                params![unix_seconds(), file.identity],
+            )
+            .map_err(|error| storage_error("record a new log", error))?;
+    }
+
+    for record in metadata.iter().filter(|record| {
+        record.lifecycle == GenerationLifecycle::Present
+            && record.journal_path_hash == path_hash
+            && generations
+                .iter()
+                .all(|file| file.identity != record.generation_id)
+    }) {
+        // The cursor leaves a file only at its end, and only for a later one. So a file
+        // that events came from and that it is not in was read completely.
+        if has_origins(transaction, &record.generation_id)? {
+            transaction
+                .execute(
+                    "UPDATE journal_generations SET lifecycle = 'pruned', pruned_at = ?1
+                     WHERE generation_id = ?2",
+                    params![unix_seconds(), record.generation_id],
+                )
+                .map_err(|error| storage_error("record a deleted log", error))?;
+            settled.deleted += 1;
+        }
+    }
+    Ok(settled)
+}
+
+/// Drop all that is known of log files, but not what was read from them.
+fn forget_logs(transaction: &Transaction<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    transaction
+        .execute_batch(&format!(
+            "DELETE FROM ingest_cursor;
+             DELETE FROM event_origins;
+             DELETE FROM journal_generations;
+             DELETE FROM meta WHERE key GLOB '{UNREAD_LOG}*';"
+        ))
+        .map_err(|error| storage_error("forget the logs", error))
+}
+
+fn forget_origins(
+    transaction: &Transaction<'_>,
+    generation_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    transaction
+        .execute(
+            "DELETE FROM event_origins WHERE generation_id = ?1",
+            params![generation_id],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("forget the origins of a deleted log", error))
+}
+
+/// Drop the notes of files that are gone, or whose identity a later file has.
+fn forget_what_was_told(
+    transaction: &Transaction<'_>,
+    before_cursor: &[JsonlGeneration],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let told_error = |error| storage_error("forget what was told", error);
+    let told = transaction
+        .prepare("SELECT key FROM meta WHERE key GLOB ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![format!("{UNREAD_LOG}*")], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(told_error)?;
+    for key in told {
+        let identity = key.trim_start_matches(UNREAD_LOG);
+        if before_cursor.iter().all(|file| file.identity != identity) {
+            transaction
+                .execute("DELETE FROM meta WHERE key = ?1", params![key])
+                .map_err(told_error)?;
+        }
+    }
+    Ok(())
+}
+
+/// The files whose names show that one before them is gone: each rotation takes the
+/// next counter of its day, or starts a later day. A release that took free counters
+/// again leaves gaps too, so a file of which every record is stored is none of them.
+fn names_after_a_gap(
+    connection: &Connection,
+    log_path: &Path,
+    files: &[JsonlGeneration],
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let rotated = files.iter().filter(|file| !file.is_active);
+    let rotated = rotated.collect::<Vec<_>>();
+    if rotated.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let (stem, extension) = journal::rotation_components(log_path)?;
+    let name = |file: &JsonlGeneration| {
+        journal::parse_rotated_name(file.path.file_name()?.to_str()?, &stem, &extension)
+    };
+    let mut names = Vec::new();
+    for pair in rotated.windows(2) {
+        let (Some((day, counter)), Some((next_day, next_counter))) = (name(pair[0]), name(pair[1]))
+        else {
+            continue;
+        };
+        let follows = if next_day == day {
+            counter.checked_add(1) == Some(next_counter)
+        } else {
+            next_day > day && next_counter == 0
+        };
+        if !follows && stored_records(connection, pair[1]).is_none() {
+            names.push(file_name(&pair[1].path));
+        }
+    }
+    Ok(names)
+}
+
+/// The records of a file if the outbox holds each of them, from whatever file.
+fn stored_records(
+    connection: &Connection,
+    file: &JsonlGeneration,
+) -> Option<Vec<Event3DurablePayload>> {
+    let progress = read_generation(file).ok()?;
+    let is_stored = matches!(all_are_stored(connection, &progress.payloads), Ok(true));
+    (progress.complete && is_stored).then_some(progress.payloads)
+}
+
+fn read_generation(
+    file: &JsonlGeneration,
+) -> Result<GenerationProgress, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    GENERATIONS_READ.set(GENERATIONS_READ.get() + 1);
+    let bytes = open_pinned_read(&file.path)
+        .and_then(|mut file| file.snapshot())
+        .map_err(|error| storage_error("read JSONL generation", error))?;
+    let snapshot = JournalSnapshot {
+        name: file_name(&file.path),
+        identity: file.identity.clone(),
+        bytes,
+    };
+    parse_generation(&snapshot, 0)
+}
+
+/// Whether the last record of this file is stored and was read from this very place, and
+/// nothing was read behind it. Then nothing was added, and what is before it was read. It does not show
+/// that something before it was replaced by as many other bytes; pruning compares every
+/// record and leaves such a file.
+fn ends_with_a_recorded_event(
+    connection: &Connection,
+    file: &JsonlGeneration,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let read_error = |error| storage_error("read the end of a JSONL generation", error);
+    let mut opened = open_pinned_read(&file.path).map_err(read_error)?;
+    let length = opened.length();
+    let mut size = 16 * 1024;
+    let (offset, line) = loop {
+        let start = length.saturating_sub(size);
+        let mut end = opened
+            .read_range(start, (length - start) as usize)
+            .map_err(read_error)?;
+        if end.pop() != Some(b'\n') {
+            return Ok(false);
+        }
+        match end.iter().rposition(|byte| *byte == b'\n') {
+            Some(before) => break (start + before as u64 + 1, end.split_off(before + 1)),
+            None if start == 0 => break (0, end),
+            None if size > EVENT3_MAX_INPUT_BYTES as u64 => return Ok(false),
+            None => size *= 8,
+        }
+    };
+    let Ok(payload) = canonical_payload_from_bytes(&line) else {
+        return Ok(false);
+    };
+    let was_read = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_origins
+             WHERE event_id = ?1 AND generation_id = ?2 AND byte_offset = ?3)
+             AND NOT EXISTS(SELECT 1 FROM event_origins
+             WHERE generation_id = ?2 AND byte_offset > ?3)",
+            params![payload.event_id, file.identity, offset as i64],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| storage_error("read the origins of a log", error))?;
+    Ok(was_read && matches!(event_is_already_stored(connection, &payload), Ok(true)))
+}
+
+/// Whether any event was read from this file.
+fn has_origins(
+    connection: &Connection,
+    generation_id: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM event_origins WHERE generation_id = ?1)",
+            params![generation_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage_error("read the origins of a log", error))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many log files were read in full.
+    static GENERATIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LOGS_SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Ingest form: validate, then record every unrecorded generation as present
@@ -1749,13 +2256,16 @@ fn query_pending_capacity(
 ) -> Result<CapacityUsage, Box<dyn std::error::Error>> {
     let (events, bytes) = connection
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(length(events.payload)), 0)
-             FROM events
-             WHERE EXISTS (
-                 SELECT 1 FROM deliveries
-                 WHERE deliveries.event_id = events.event_id
-                   AND deliveries.state IN ('pending', 'blocked')
-             )",
+            &format!(
+                "{} SELECT COUNT(*), COALESCE(SUM(length(events.payload)), 0)
+                 FROM events
+                 WHERE event_id IN (
+                     SELECT event_id FROM counted CROSS JOIN deliveries
+                     WHERE sink_id = id AND state IN ('pending', 'blocked')
+                       AND deliveries.rowid > after
+                 )",
+                resting::COUNTED
+            ),
             [],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
@@ -1773,13 +2283,15 @@ fn capacity_exceeded_error(
     projected: u64,
     limit: u64,
 ) -> Box<dyn std::error::Error> {
-    Box::new(DeliveryError::new(
+    let mut error = DeliveryError::new(
         DeliveryErrorClass::DurableStorage,
         0,
         format!(
             "durable capacity exceeded: limit_kind={limit_kind} current={current} projected={projected} limit={limit}"
         ),
-    ))
+    );
+    error.queue_is_full = true;
+    Box::new(error)
 }
 
 fn inspect_unread_jsonl_capacity(
@@ -1896,17 +2408,15 @@ fn verify_cursor_against_file(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let length = file.length();
     let offset = cursor.byte_offset;
-    if offset > length || cursor.observed_length < offset || length < cursor.observed_length {
-        return Err(storage_message("durable JSONL generation was truncated"));
+    if offset > length || cursor.observed_length < offset {
+        return Err(storage_message(TRUNCATED_LOG));
     }
     if offset > 0 {
         let previous = file
             .read_range(offset - 1, 1)
             .map_err(|error| storage_error("verify JSONL cursor boundary", error))?;
         if previous.as_slice() != b"\n" {
-            return Err(storage_message(
-                "durable ingest cursor is not at a complete line boundary",
-            ));
+            return Err(storage_message(CURSOR_IN_A_LINE));
         }
     }
 
@@ -1922,9 +2432,7 @@ fn verify_cursor_against_file(
     let prefix_hash = hash_file_range(file, 0, prefix_end)?;
     let window_hash = hash_file_range(file, cursor.window_start, offset)?;
     if prefix_hash != cursor.prefix_hash || window_hash != cursor.window_hash {
-        return Err(storage_message(
-            "durable JSONL generation integrity check failed",
-        ));
+        return Err(storage_message(CHANGED_LOG));
     }
     Ok(())
 }
@@ -1989,6 +2497,8 @@ fn scan_jsonl_generation_capacity(
         .map_err(|_| storage_message("durable JSONL capacity scan bound is too large"))?;
     let mut offset = start_offset;
     let mut line = Vec::with_capacity(CAPACITY_READ_CHUNK_BYTES);
+    let mut line_start = start_offset;
+    let name = file_name(file.path());
     while offset < length {
         let remaining = length - offset;
         let read_length = usize::try_from(remaining.min(read_chunk_size))
@@ -2015,7 +2525,14 @@ fn scan_jsonl_generation_capacity(
                         "canonical JSONL uses an invalid line ending",
                     ));
                 }
-                account_unread_payload(connection, &line, seen_payloads, &mut inspection.base)?;
+                account_unread_payload(
+                    connection,
+                    &line,
+                    (&name, line_start),
+                    seen_payloads,
+                    &mut inspection.base,
+                )?;
+                line_start += line.len() as u64 + 1;
                 line.clear();
             } else {
                 let next_length = line
@@ -2039,7 +2556,12 @@ fn scan_jsonl_generation_capacity(
     }
 
     if !line.is_empty() && !is_last_generation {
-        return Err(storage_message("malformed non-tail canonical JSONL record"));
+        return Err(storage_message(format!(
+            "malformed non-tail canonical JSONL record: {} ends with {} unknown bytes. Stop Telltale, copy it, then cut the original to its first {} bytes",
+            file.path().file_name().unwrap_or_default().display(),
+            line.len(),
+            length - line.len() as u64
+        )));
     }
     Ok(())
 }
@@ -2047,11 +2569,12 @@ fn scan_jsonl_generation_capacity(
 fn account_unread_payload(
     connection: &Connection,
     bytes: &[u8],
+    (name, start): (&str, u64),
     seen_payloads: &mut BTreeMap<String, Vec<u8>>,
     usage: &mut CapacityUsage,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let payload = canonical_payload_from_bytes(bytes)
-        .map_err(|error| storage_error("malformed non-tail canonical JSONL record", error))?;
+        .map_err(|_| damaged_line(name, &format!("byte {start}")))?;
     if event_is_already_stored(connection, &payload)? {
         return Ok(());
     }
@@ -2147,6 +2670,7 @@ fn insert_payload_transaction(
         .optional()
         .map_err(|error| storage_error("read existing event", error))?;
 
+    let mut is_known = false;
     match existing {
         Some((stored_bytes, stored_hash)) => {
             if stored_bytes != payload.bytes {
@@ -2161,6 +2685,7 @@ fn insert_payload_transaction(
                     "stored payload hash does not match its bytes",
                 ));
             }
+            is_known = true;
         }
         None => {
             transaction
@@ -2195,6 +2720,11 @@ fn insert_payload_transaction(
                 ],
             )
             .map_err(|error| storage_error("insert event provenance", error))?;
+    }
+    // Its deliveries came with it, for the sinks there were. One that was added since
+    // gets only what comes.
+    if is_known {
+        return Ok(());
     }
     // A delivery-failure alert is an operational signal, not durable delivery
     // work for the sink whose failure it describes. Keeping it out of the
@@ -2281,7 +2811,10 @@ fn build_reconciliation_plan(
     let mut ingested_bytes = 0_usize;
     let mut final_index = start_index;
     let mut final_offset = start_offset;
-    let mut advance = current_cursor.is_none();
+    // A cursor of an older release can count an unfinished last line as seen.
+    let mut advance =
+        current_cursor.is_none_or(|cursor| cursor.observed_length != cursor.byte_offset);
+    let mut unfinished = None;
 
     for (index, snapshot) in snapshots.iter().enumerate().skip(start_index) {
         let offset = if index == start_index {
@@ -2305,6 +2838,7 @@ fn build_reconciliation_plan(
         final_index = index;
         final_offset = progress.next_offset;
         if !progress.complete {
+            unfinished = Some(index);
             break;
         }
     }
@@ -2324,7 +2858,22 @@ fn build_reconciliation_plan(
         cursor,
         advance,
         ingested_bytes,
+        unfinished: unfinished.map(|index| (index, final_offset as u64)),
     })
+}
+
+/// A line in the middle that is no record. Says what to do without what is in it.
+fn damaged_line(name: &str, place: &str) -> Box<dyn std::error::Error> {
+    storage_message(format!(
+        "malformed JSONL record: {name} {place} is damaged or empty. Stop Telltale, copy the file, delete only this line in the file itself. A new outbox does not help"
+    ))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn parse_generation(
@@ -2337,9 +2886,7 @@ fn parse_generation(
         ));
     }
     if offset > 0 && snapshot.bytes.get(offset - 1) != Some(&b'\n') {
-        return Err(storage_message(
-            "durable ingest cursor is not at a complete line boundary",
-        ));
+        return Err(storage_message(CURSOR_IN_A_LINE));
     }
 
     let mut cursor = offset;
@@ -2366,8 +2913,11 @@ fn parse_generation(
                 "canonical JSONL uses an invalid line ending",
             ));
         }
-        let mut payload = canonical_payload_from_bytes(line)
-            .map_err(|error| storage_error("malformed non-tail canonical JSONL record", error))?;
+        let mut payload = canonical_payload_from_bytes(line).map_err(|_| {
+            let before = &snapshot.bytes[..cursor];
+            let number = before.iter().filter(|byte| **byte == b'\n').count() + 1;
+            damaged_line(&snapshot.name, &format!("line {number}"))
+        })?;
         payload.generation_id = Some(snapshot.identity.clone());
         payload.generation_offset = Some(
             u64::try_from(cursor)
@@ -2393,8 +2943,6 @@ fn make_cursor(
 ) -> Result<IngestCursor, Box<dyn std::error::Error>> {
     let byte_offset = u64::try_from(offset)
         .map_err(|_| storage_message("durable ingest cursor offset is too large"))?;
-    let observed_length = u64::try_from(snapshot.bytes.len())
-        .map_err(|_| storage_message("durable JSONL generation is too large"))?;
     let window_start = offset.saturating_sub(CURSOR_INTEGRITY_WINDOW);
     let prefix_end = offset.min(CURSOR_INTEGRITY_WINDOW);
     let prefix_hash: [u8; 32] = Sha256::digest(&snapshot.bytes[..prefix_end]).into();
@@ -2404,7 +2952,9 @@ fn make_cursor(
         journal_path_hash: bounded_cursor_text(path_hash, "journal path hash")?,
         generation_id: bounded_cursor_text(&snapshot.identity, "generation identity")?,
         byte_offset,
-        observed_length,
+        // What follows the last line end is no record. It must not count as seen, or
+        // an older release takes its removal for lost records.
+        observed_length: byte_offset,
         window_start: u64::try_from(window_start)
             .map_err(|_| storage_message("durable ingest window offset is too large"))?,
         prefix_hash,
@@ -2423,15 +2973,10 @@ fn verify_cursor_against_snapshot(
     let window_start = usize::try_from(cursor.window_start)
         .map_err(|_| storage_message("durable ingest cursor integrity window is invalid"))?;
     if offset > snapshot.bytes.len() || observed_length < offset {
-        return Err(storage_message("durable JSONL generation was truncated"));
-    }
-    if snapshot.bytes.len() < observed_length {
-        return Err(storage_message("durable JSONL generation was truncated"));
+        return Err(storage_message(TRUNCATED_LOG));
     }
     if offset > 0 && snapshot.bytes.get(offset - 1) != Some(&b'\n') {
-        return Err(storage_message(
-            "durable ingest cursor is not at a complete line boundary",
-        ));
+        return Err(storage_message(CURSOR_IN_A_LINE));
     }
     let expected_window_start = offset.saturating_sub(CURSOR_INTEGRITY_WINDOW);
     if window_start != expected_window_start || window_start > offset {
@@ -2443,11 +2988,14 @@ fn verify_cursor_against_snapshot(
     let prefix_hash: [u8; 32] = Sha256::digest(&snapshot.bytes[..prefix_end]).into();
     let window_hash: [u8; 32] = Sha256::digest(&snapshot.bytes[window_start..offset]).into();
     if prefix_hash != cursor.prefix_hash || window_hash != cursor.window_hash {
-        return Err(storage_message(
-            "durable JSONL generation integrity check failed",
-        ));
+        return Err(storage_message(CHANGED_LOG));
     }
     Ok(())
+}
+
+/// Whether a line of the local JSONL holds a record that reconciliation takes.
+pub(crate) fn is_canonical_record(line: &[u8]) -> bool {
+    canonical_payload_from_bytes(line).is_ok()
 }
 
 fn canonical_payload_from_bytes(
@@ -2717,9 +3265,7 @@ fn ensure_journal_path(
         .optional()
         .map_err(|error| storage_error("read journal path identity", error))?;
     match existing {
-        Some(existing) if existing != path_hash => Err(storage_message(
-            "outbox is bound to a different canonical JSONL journal",
-        )),
+        Some(existing) if existing != path_hash => Err(storage_message(OTHER_LOG_PATH)),
         Some(_) => Ok(()),
         None => transaction
             .execute(
@@ -2735,9 +3281,20 @@ fn ensure_sink_identities(
     transaction: &Transaction<'_>,
     sink_ids: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let expected = serde_json::to_string(sink_ids)
-        .map_err(|error| storage_error("encode durable sink identities", error))?;
-    let existing = transaction
+    match stored_sink_identities(transaction)? {
+        Some(stored) if stored != sink_ids => Err(storage_message(
+            "configured durable sink identities changed",
+        )),
+        Some(_) => Ok(()),
+        None => write_meta(transaction, "durable_sink_ids", &sink_ids),
+    }
+}
+
+/// The sinks of the last scan, sorted by name.
+fn stored_sink_identities(
+    connection: &Connection,
+) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+    let stored = connection
         .query_row(
             "SELECT value FROM meta WHERE key = 'durable_sink_ids'",
             [],
@@ -2745,25 +3302,10 @@ fn ensure_sink_identities(
         )
         .optional()
         .map_err(|error| storage_error("read durable sink identities", error))?;
-    match existing {
-        Some(existing) => {
-            let parsed: Vec<String> = serde_json::from_str(&existing)
-                .map_err(|_| storage_message("stored durable sink identities are invalid"))?;
-            if parsed != sink_ids {
-                return Err(storage_message(
-                    "configured durable sink identities changed",
-                ));
-            }
-            Ok(())
-        }
-        None => transaction
-            .execute(
-                "INSERT INTO meta (key, value) VALUES ('durable_sink_ids', ?1)",
-                params![expected],
-            )
-            .map(|_| ())
-            .map_err(|error| storage_error("bind durable sink identities", error)),
-    }
+    stored
+        .map(|stored| serde_json::from_str(&stored))
+        .transpose()
+        .map_err(|_| storage_message("stored durable sink identities are invalid"))
 }
 
 fn read_ingest_cursor(

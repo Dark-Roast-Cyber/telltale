@@ -16,9 +16,12 @@ use crate::baseline::BaselineKey;
 use crate::baseline::{
     BASELINE_STATE_VERSION, BaselineSnapshotStore, BaselineSummary, baseline_snapshot_id,
 };
-use crate::event::{Event, Evidence, is_canonical_sha256_hex};
+use crate::event::{
+    Event, Evidence, PrivacySanitizer, SanitizationContext, is_canonical_sha256_hex,
+};
 use crate::file_lock::{
-    FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
+    FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, remove_abandoned_temp_files,
+    safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
 use telltale_core::canonical_runtime::{
@@ -322,6 +325,9 @@ pub(crate) struct ScanState {
     pub sqlite_ingestion_cursors: BTreeMap<String, SqliteIngestionCursor>,
     #[serde(default)]
     pub install_inventory: Option<InstallInventorySnapshot>,
+    /// What this scan reported for its links alone, by session.
+    #[serde(skip)]
+    links_sent: Vec<reported::Said>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -1203,6 +1209,25 @@ impl StateLock {
         Ok(Self {
             _lock: SidecarLock::acquire(path)?,
         })
+    }
+
+    /// Remove the temporary files that a killed writer of this state left. No other
+    /// writer has one now. What cannot be removed is only told: the scan goes on.
+    pub(crate) fn remove_abandoned_temp_files(&self, path: &Path) {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        let removed = self
+            .verify_lock()
+            .and_then(|()| remove_abandoned_temp_files(path));
+        if let Err(error) = removed {
+            TOLD.call_once(|| {
+                let warning =
+                    format!("warning: could not remove old temporary state files: {error}");
+                eprintln!(
+                    "{}",
+                    PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &warning)
+                );
+            });
+        }
     }
 
     pub(crate) fn verify(&self) -> Result<(), Box<dyn std::error::Error>> {

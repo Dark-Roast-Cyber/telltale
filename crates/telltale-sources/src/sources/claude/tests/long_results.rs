@@ -43,8 +43,13 @@ fn record_of(project: &std::path::Path, files: &[&[u8]]) -> Source {
     let source = spill_source(project.join(format!("{SPILL_SESSION}.jsonl")), json!(""));
     let blocks = files.iter().enumerate().map(|(at, bytes)| {
         write_spill(project, &format!("r{at}.txt"), bytes);
+        // The preview is the start of the file, to a line end if there is one.
+        let start = bytes[..bytes.len().min(2_000)].utf8_chunks().next();
+        let start = start.map_or("", |start| start.valid());
+        let preview = start.rfind('\n').map_or(start, |end| &start[..end]);
+        let notice = spill_notice(&format!("/p/s/tool-results/r{at}.txt"));
         json!({"type":"tool_result","tool_use_id":format!("call-{at}"),
-            "content":spill_notice(&format!("/p/s/tool-results/r{at}.txt"))})
+            "content":notice.replace("synthetic preview", preview)})
     });
     let record = json!({"type":"user","sessionId":SPILL_SESSION,
         "message":{"role":"user","content":blocks.collect::<Vec<_>>()}});
@@ -74,7 +79,7 @@ fn result(bytes: &[u8]) -> (String, bool) {
 }
 
 fn is_preview(text: &str) -> bool {
-    text.starts_with("<persisted-output>") && text.contains("synthetic preview")
+    text.starts_with("<persisted-output>") && text.ends_with("</persisted-output>")
 }
 
 #[test]
@@ -97,9 +102,14 @@ fn both_ends_of_a_long_result_are_read_and_it_is_listed() {
     }
 }
 
-/// Of a file that is not read whole nothing tells what is safe near its end.
+/// Lines from the start have all the room that they fill. Only what is left of it goes to
+/// the last ones that were read.
 #[test]
-fn only_the_start_of_a_very_long_result_is_read() {
+fn a_very_long_result_is_read_from_its_start() {
+    let is_of = |kept: &str, text: &str| {
+        let mut all = text.lines();
+        kept.lines().all(|line| all.any(|other| other == line))
+    };
     for bytes in [
         WHOLE,
         WHOLE + 1,
@@ -111,8 +121,13 @@ fn only_the_start_of_a_very_long_result_is_read() {
         let (kept, bounded) = result(text.as_bytes());
         assert!(bounded && kept.starts_with(FIRST), "{bytes}");
         assert!(kept.len() > TEXT - 16 * 1024, "{bytes}: {}", kept.len());
-        assert!(!kept.contains(MIDDLE) && !kept.contains(LAST), "{bytes}");
-        assert!(text.starts_with(&kept), "{bytes}: it is one part");
+        assert!(!kept.contains(MIDDLE), "{bytes}");
+        assert!(
+            !kept.contains(LAST) || bytes <= WHOLE + 64 * 1024,
+            "{bytes}"
+        );
+        assert!(text.starts_with(&kept[..TEXT - 16 * 1024]), "{bytes}");
+        assert!(is_of(&kept, &text), "{bytes}: whole lines");
     }
     // The read ends within a character, whichever byte it starts at.
     for shift in 0..4 {
@@ -122,12 +137,18 @@ fn only_the_start_of_a_very_long_result_is_read() {
             "\u{1f600}\u{1f600}\n".repeat(300_000)
         );
         let (kept, bounded) = result(text.as_bytes());
-        assert!(bounded && text.starts_with(&kept) && kept.len() > 1_000);
+        assert!(bounded && is_of(&kept, &text) && kept.len() > 1_000);
     }
-    // One that is that short only once it is normalized.
+    // Nor is a line kept that the read ends in.
+    let mut text = lines(WHOLE + 64 * 1024 - 100);
+    text.push_str("\ncut-line ");
+    text.push_str(&"y".repeat(500));
+    let (kept, bounded) = result(text.as_bytes());
+    assert!(bounded && kept.starts_with(FIRST) && is_of(&kept, &text));
+    // Nor does it matter that one is shorter once it is normalized.
     let text = format!("{FIRST}\n{}", "\u{1100}\u{1161}\u{11a8} \n".repeat(200_000));
     let (kept, bounded) = result(text.as_bytes());
-    assert!(bounded && is_preview(&kept));
+    assert!(bounded && kept.starts_with(FIRST) && kept.len() > TEXT / 2);
 }
 
 /// A line has no place where it can be divided.
@@ -138,6 +159,30 @@ fn a_line_with_no_room_is_left_out_whole() {
     assert!(bounded && is_preview(&kept), "nothing else is left");
     let (kept, bounded) = result(format!("{FIRST}\n{long}\n{LAST}").as_bytes());
     assert_eq!((kept, bounded), (format!("{FIRST}\n{LAST}"), true));
+}
+
+/// Empty lines hold nothing that is counted, but the text is no shorter for them.
+#[test]
+fn a_part_of_a_result_is_never_taken_for_all_of_it() {
+    let read = WHOLE + 64 * 1024;
+    // Normalized this is a third as long, and what is read just over the limit.
+    let marks = format!("{}\n", "\u{1100}\u{1161}\u{11a8}".repeat(300)).repeat(36);
+    let mut text = format!(
+        "{FIRST}\n{marks}{}\n",
+        "\u{1100}\u{1161}\u{11a8}".repeat(114)
+    );
+    let spaced = format!("\n{}\n", "x".repeat(8 * 1024));
+    while text.len() + spaced.len() < read - 100 {
+        text.push_str(&spaced);
+    }
+    text.push_str(&format!(
+        "{}\n{MIDDLE}\n",
+        "y".repeat(read - 20 - text.len())
+    ));
+    text.push_str(&spaced.repeat(10));
+    let (kept, bounded) = result(text.as_bytes());
+    assert!(bounded && kept.starts_with(FIRST));
+    assert!(!kept.contains(MIDDLE) && !kept.contains("yy"));
 }
 
 #[test]
@@ -161,7 +206,11 @@ fn the_long_results_of_one_source_are_limited_together() {
     let short = lines(1_000);
     let source = record_of(project.path(), &[text.as_bytes(), short.as_bytes()]);
     let record = std::fs::read_to_string(&source.path).unwrap();
-    std::fs::write(&source.path, record.repeat(5)).unwrap();
+    let records = (0..5).map(|at| {
+        write_spill(project.path(), &format!("long{at}.txt"), text.as_bytes());
+        record.replace("r0.txt", &format!("long{at}.txt"))
+    });
+    std::fs::write(&source.path, records.collect::<String>()).unwrap();
     let batch = acquire_source(&source, options()).unwrap();
     assert_eq!(batch.bounded.len(), 5);
     let several = kept(&batch.observations);
@@ -176,6 +225,88 @@ fn the_long_results_of_one_source_are_limited_together() {
     }
     let mut of_short = several.iter().skip(1).step_by(2).chain(&one[5..]);
     assert!(of_short.all(|read| *read == (short.clone(), false)));
+}
+
+/// A source whose results are too much together is read more than once, but its files
+/// are not.
+#[test]
+fn each_long_result_is_read_and_redacted_once() {
+    use super::super::native::SPILL_READS;
+    use crate::tool_operation::EXCERPTS;
+    let project = tempfile::tempdir().unwrap();
+    let text = format!("{FIRST}\n{}", "x".repeat(100_000));
+    let mut damaged = text.clone().into_bytes();
+    damaged[90_000] = 0xff;
+    let mut files = vec![text.as_bytes(); 50];
+    files[3] = &damaged;
+    let source = record_of(project.path(), &files);
+    // One record for each, as they are read again one by one.
+    let record: Value = serde_json::from_slice(&std::fs::read(&source.path).unwrap()).unwrap();
+    let blocks = record["message"]["content"].as_array().unwrap();
+    let records = blocks.iter().map(|block| {
+        let mut record = record.clone();
+        record["message"]["content"] = json!([block]);
+        format!("{record}\n")
+    });
+    std::fs::write(&source.path, records.collect::<String>()).unwrap();
+    SPILL_READS.set(0);
+    EXCERPTS.set(0);
+    let batch = acquire_source(&source, options()).unwrap();
+    let read = kept(&batch.observations);
+    assert_eq!(read.iter().filter(|(text, _)| text == FIRST).count(), 40);
+    assert_eq!(SPILL_READS.get(), 50);
+    assert_eq!(EXCERPTS.get(), 40);
+}
+
+/// A file that several results name is read for the first of them. What it holds later
+/// is not mixed with that, and it takes nothing from the files after it.
+#[test]
+fn a_long_file_is_read_once_for_all_results_that_name_it() {
+    use super::super::native::{ClaudeReader, SPILL_READS};
+    use crate::acquisition::RecordReader;
+    let project = tempfile::tempdir().unwrap();
+    let same = format!("{FIRST}\n{}", "x".repeat(WHOLE - FIRST.len() - 2));
+    let other = format!("{LAST}\n{}", "x".repeat(100_000));
+    let source = record_of(project.path(), &[same.as_bytes(), other.as_bytes()]);
+    let record: Value = serde_json::from_slice(&std::fs::read(&source.path).unwrap()).unwrap();
+    let blocks = record["message"]["content"].as_array().unwrap();
+    let naming = |blocks: &[&Value]| {
+        let mut record = record.clone();
+        record["message"]["content"] = json!(blocks);
+        record
+    };
+    let same = &blocks[0];
+    // In one record, and in several.
+    let one = naming(&[same, same, same, same, &blocks[1]]).to_string();
+    let several = [same, same, same, same, &blocks[1]].map(|block| naming(&[block]).to_string());
+    for text in [one, several.join("\n")] {
+        std::fs::write(&source.path, format!("{text}\n")).unwrap();
+        SPILL_READS.set(0);
+        let read = kept(&acquire_source(&source, options()).unwrap().observations);
+        let texts = read.iter().map(|(text, _)| text.as_str());
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            [FIRST, FIRST, FIRST, FIRST, LAST]
+        );
+        assert_eq!(SPILL_READS.get(), 2);
+    }
+
+    // It changes between two of them, whose notices differ.
+    let access = crate::acquisition::SourceAccess::ByName;
+    let mut reader = ClaudeReader::new(&source, access, false);
+    reader.rewind(0).unwrap();
+    let mut second = same.clone();
+    let notice = second["content"].as_str().unwrap();
+    second["content"] = json!(notice.replace("(3KB)", "(4KB)"));
+    let mut read = |block: &Value| {
+        let record = reader.read(&naming(&[block])).unwrap();
+        format!("{:?}", record.blocks.unwrap()[0])
+    };
+    let before = read(same);
+    write_spill(project.path(), "r0.txt", other.as_bytes());
+    let after = read(&second);
+    assert!(before.contains(FIRST) && before.contains("(3KB)"));
+    assert_eq!(after, before.replace("(3KB)", "(4KB)"));
 }
 
 /// A long result takes only what the others of the source leave, also those after it.

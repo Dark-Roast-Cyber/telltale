@@ -19,6 +19,14 @@
 //! out, nor what known content is found to hold in a later scan. That a shell ran,
 //! which the shell rule says of every command, is nothing shown.
 //!
+//! A chain that began before a read can be news without showing it, so there a link
+//! that was not reported decides ([`ScanState::links_are_news`]). This holds only
+//! while the state is sure to have every hash of the session. From [`SESSION_HASHES`]
+//! on, or once its entry was dropped, a new link with known content is not told from a
+//! reported one, and nothing is repeated. Where a sink did not get such a link, the
+//! entry goes back to what it was and has the link as sent alone: for that one the
+//! content decides, as it does for any detection a sink did not get.
+//!
 //! An entry holds one hash per match and per other value, and the highest
 //! severity and score. When an outbox gives a delivery up, all entries go, since
 //! any of them may be of what was lost. Entries live among the detection
@@ -43,6 +51,9 @@ const HELD_BACK: &str = "telltale:held_back_v1:";
 const LAST_MATCHES: &str = "telltale:last_matches_v1:";
 /// Followed by the name of the outbox and of the deliveries it gave up.
 const GIVEN_UP: &str = "telltale:given_up_v1:";
+/// Followed by the key of a session whose entry was dropped, so that a later one does
+/// not have all that was reported.
+const FORGOTTEN: &str = "telltale:forgotten_v1:";
 const KEY: usize = 32;
 const HEADER: usize = PREFIX.len() + KEY + 1 + 16 + 1 + 1 + 1 + 16 + 1;
 const HASH: usize = 32;
@@ -56,6 +67,7 @@ pub(super) const ALL_HASHES: usize = 32_768;
 const SEVERITIES: [&str; 5] = ["informational", "low", "medium", "high", "critical"];
 
 /// What one detection says.
+#[derive(Debug)]
 pub(super) struct Said {
     key: String,
     /// The matches and links it shows, in session order, then every other value.
@@ -88,6 +100,11 @@ fn counted(matches: &DetectionMatches, routine_rules: &BTreeSet<String>) -> Vec<
     let shown = matches.shown_by.iter();
     let shown = shown.filter(|(rule, _)| super::rule_reemits(Some(rule), routine_rules));
     shown.flat_map(|(_, ids)| ids).map(hex::encode).collect()
+}
+
+/// What an entry has of a link that was sent, and that not every sink got.
+fn sent(link: &str) -> String {
+    hash(["sent", link])
 }
 
 impl Said {
@@ -237,16 +254,101 @@ impl ScanState {
         shown.any(|hash| !known.contains(hash.as_str()))
     }
 
+    /// Whether a detection is news for these links: one was not reported for its
+    /// session. Where the state no longer has all that were, a link it does not have
+    /// says nothing, and the content decides as for any detection.
+    pub(crate) fn links_are_news(
+        &mut self,
+        source_fingerprint: &str,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        matches: &DetectionMatches,
+        links: &[[u8; 16]],
+    ) -> bool {
+        let said = Said::of(event, source_fingerprint, matches);
+        let forgotten = format!("{FORGOTTEN}{}", said.key);
+        let entry = self.reported_of(&said.key);
+        let entry = entry.and_then(|entry| Entry::parse(entry));
+        // A full entry may have dropped some.
+        let has_all = entry.as_ref().is_some_and(|entry| {
+            entry.hashes().count() < SESSION_HASHES
+                && !self.seen_detection_fingerprints.contains(&forgotten)
+        });
+        let no_entry = entry.is_none();
+        let known = entry.iter().flat_map(Entry::hashes).collect::<HashSet<_>>();
+        let links = links.iter().map(hex::encode);
+        let unknown = links.filter(|link| !known.contains(link.as_str()));
+        let unknown = unknown.collect::<Vec<_>>();
+        if unknown.is_empty() {
+            return false;
+        }
+        let was_sent = |link: &String| known.contains(sent(link).as_str());
+        if has_all && !unknown.iter().all(was_sent) {
+            return true;
+        }
+        let new = self.is_new_detection(
+            source_fingerprint.to_owned(),
+            event,
+            routine_evidence_rules,
+            Some(matches),
+        );
+        if !new {
+            // An entry made from now on does not have them either.
+            if no_entry {
+                self.seen_detection_fingerprints.insert(forgotten);
+            }
+            return false;
+        }
+        let known = self.was_reported(&said);
+        if known {
+            let content =
+                super::detection_content(event, source_fingerprint, routine_evidence_rules);
+            self.record_held_back(&content);
+        }
+        !known
+    }
+
+    /// Records a detection that is reported for these links, whether or not it shows
+    /// them.
+    pub(crate) fn report_links(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        matches: &DetectionMatches,
+        links: &[[u8; 16]],
+    ) {
+        let mut said = Said::of(event, &source_fingerprint, matches);
+        for link in links.iter().map(hex::encode) {
+            if !said.hashes.contains(&link) {
+                said.hashes.push(link);
+            }
+        }
+        let rules = routine_evidence_rules;
+        self.should_emit_detection(source_fingerprint, event, rules, Some(matches));
+        self.record_reported(&said);
+        self.links_sent.push(Said {
+            hashes: links.iter().map(|link| sent(&hex::encode(link))).collect(),
+            severity: 0,
+            score: 0,
+            ..said
+        });
+    }
+
     /// Every entry, for [`Self::forget_reported_since`].
     pub(crate) fn reported_entries(&self) -> BTreeSet<String> {
         self.reported().cloned().collect()
     }
 
-    /// Goes back to earlier entries: nobody received what was reported since.
+    /// Goes back to earlier entries: not every sink got what was reported since. The
+    /// links that were sent for themselves are kept as that.
     pub(crate) fn forget_reported_since(&mut self, entries: BTreeSet<String>) {
         self.seen_detection_fingerprints
             .retain(|key| !key.starts_with(PREFIX));
         self.seen_detection_fingerprints.extend(entries);
+        for links in std::mem::take(&mut self.links_sent) {
+            self.record_reported(&links);
+        }
     }
 
     /// Marks known content as held back, so not as sent.
@@ -343,6 +445,9 @@ impl ScanState {
                 .collect::<Vec<_>>();
             for entry in dropped {
                 self.seen_detection_fingerprints.remove(&entry);
+                let key = entry[PREFIX.len()..].split(':').next();
+                let forgotten = key.map(|key| format!("{FORGOTTEN}{key}"));
+                self.seen_detection_fingerprints.extend(forgotten);
             }
         }
         self.seen_detection_fingerprints.insert(format!(

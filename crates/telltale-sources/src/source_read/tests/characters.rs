@@ -1,5 +1,6 @@
 use super::super::*;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 fn repaired(json: &str) -> Option<String> {
     without_halves(json.as_bytes()).map(|whole| String::from_utf8(whole).unwrap())
@@ -50,26 +51,87 @@ fn only_halves_of_pairs_are_replaced() {
     }
 }
 
-/// Two IDs or two names that differ in a half stay two.
+/// Two IDs or two names that differ stay two, whichever characters they hold.
 #[test]
 fn halves_in_names_and_ids_stay_apart() {
     let decoded = |json: &str| decode::<Value>(json.as_bytes()).unwrap();
-    assert_eq!(
-        decoded(r#"{"a\ud83d":1,"a\ud83e" : 2,"a\udc00":3}"#),
-        json!({"a\u{e03d}":1,"a\u{e03e}":2,"a\u{e400}":3})
-    );
+    // The last is the name that the first gets.
+    let texts = [
+        r"a\ud83d",
+        r"a\uD83E",
+        r"a\udc00",
+        r"a\ud800\ue001",
+        r"a\ue000\ud801",
+        r"a\ufffd",
+        r"a\ufffdd83d\ufffd",
+    ];
+    let members = texts.map(|text| format!(r#""{text}":1"#)).join(",");
+    let names = decoded(&format!("{{{members}}}"));
+    assert_eq!(names.as_object().unwrap().len(), texts.len(), "{names}");
     for name in [
         "id",
         "call_id",
+        "call_\\u0069d",
         "sessionId",
         "toolUseID",
         "parentUuid",
         "ids",
     ] {
-        let of = |half: &str| decoded(&format!(r#"{{"{name}":["x\{half}"],"text":"\{half}"}}"#));
-        let (one, other) = (of("ud83d"), of("ud83e"));
-        assert_eq!(one["text"], other["text"], "{name}");
-        assert_ne!(one[name], other[name], "{name}");
+        let ids = texts.map(|text| format!(r#""{text}""#)).join(",");
+        let read = decoded(&format!(r#"{{"{name}":[{ids}],"text":"\ud83d�"}}"#));
+        assert_eq!(read["text"], "\u{fffd}\u{fffd}", "{name}");
+        let key: String = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+        let ids = read[&key].as_array().unwrap();
+        let apart = ids.iter().map(Value::to_string).collect::<BTreeSet<_>>();
+        assert_eq!(apart.len(), texts.len(), "{name}: {ids:?}");
+        // What tells that one cannot be used.
+        let broken = ids
+            .iter()
+            .filter(|id| id.as_str().unwrap().contains('\u{fffd}'));
+        assert_eq!(broken.count(), texts.len(), "{name}: {ids:?}");
+        // Each is the same in a record of its own, which can be valid as it is.
+        for (text, id) in texts.iter().zip(ids) {
+            let alone = decoded(&format!(r#"{{"{name}":"{text}"}}"#));
+            assert_eq!(&alone[&key], id, "{name}: {text}");
+        }
+    }
+    // Nothing else of a valid record is changed.
+    let valid = r#"{"a\ufffd":"\ufffd","id":"a","�":"�"}"#;
+    let as_it_is: Value = serde_json::from_str(valid).unwrap();
+    assert_eq!(decoded(valid), as_it_is);
+}
+
+/// A valid ID can be spelled as what a cut one is replaced with. A call and a result
+/// are of two sessions then, and the command is read all the same.
+#[test]
+fn a_cut_session_id_joins_no_valid_one() {
+    use crate::acquisition::{AcquisitionOptions, acquire_source};
+    use telltale_schema::observation::{ObservationBody, ObservedAt};
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".into(),
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        path: directory.path().join("s.jsonl"),
+    };
+    let call = json!({"type":"assistant","sessionId":"CUT","message":{"role":"assistant",
+        "content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"synthetic-command"}}]}});
+    let result = json!({"type":"user","sessionId":"VALID","message":{"role":"user",
+        "content":[{"type":"tool_result","tool_use_id":"c1","content":"synthetic"}]}});
+    let options = AcquisitionOptions::new(ObservedAt::new("2026-10-16T00:00:00Z").unwrap());
+    let text = format!("{call}\n{result}\n").replace("CUT", r"s\ud800");
+    for valid in [r"s\ufffdd800\ufffd", "s\u{fffd}d800\u{fffd}", r"s\ud800"] {
+        fs::write(&source.path, text.replace("VALID", valid)).unwrap();
+        let read = acquire_source(&source, options.clone()).unwrap();
+        let tools = read.observations.iter().filter_map(|of| match of.body() {
+            ObservationBody::Tool(tool) => Some((of.session_id().unwrap(), tool)),
+            _ => None,
+        });
+        let [(of_call, call), (of_result, _)] = tools.collect::<Vec<_>>()[..] else {
+            panic!("a call and a result")
+        };
+        assert_eq!(of_call == of_result, valid == r"s\ud800", "{valid}");
+        assert_eq!(call.operation().unwrap().commands(), ["synthetic-command"]);
     }
 }
 

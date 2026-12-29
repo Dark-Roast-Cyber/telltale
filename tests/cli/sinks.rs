@@ -134,6 +134,12 @@ pub(crate) fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
             params![&event_id],
         )
         .expect("seed blocked delivery");
+    connection
+        .execute(
+            "UPDATE meta SET value = '[\"remote\"]' WHERE key = 'durable_sink_ids'",
+            [],
+        )
+        .expect("the last scan had the sink");
 
     (temp, outbox_path, event_id)
 }
@@ -142,6 +148,13 @@ pub(crate) fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
 fn status_keeps_valid_outbox_health_when_journal_is_unavailable() {
     let (temp, outbox_path, event_id) = blocked_outbox_fixture();
     let connection = Connection::open(&outbox_path).unwrap();
+    connection
+        .execute(
+            "UPDATE meta SET value = '[\"acked-sink\",\"dead-sink\",\"pending-sink\",\"remote\"]'
+             WHERE key = 'durable_sink_ids'",
+            [],
+        )
+        .unwrap();
     for (sink, state) in [
         ("pending-sink", "pending"),
         ("dead-sink", "dead"),
@@ -292,7 +305,7 @@ fn status_keeps_valid_outbox_health_when_journal_is_unavailable() {
         assert_eq!(status["last_scan_time"], Value::Null);
         assert_eq!(status["health_check_status"], Value::Null);
         assert_eq!(status["detection_count"], Value::Null);
-        assert_eq!(status["attention_required"], Value::Null);
+        assert_eq!(status["attention_required"], true, "one is blocked");
         let displayed = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -2139,7 +2152,8 @@ fn delivery_retry_blocked_wrong_sink_releases_nothing() {
 
     assert!(output.status.success());
     assert_eq!(output.stdout, b"released_blocked=0\n");
-    assert!(output.stderr.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no durable sink of this name"), "{stderr}");
 
     let connection = Connection::open(&outbox_path).expect("reopen fixture outbox");
     let state: String = connection
@@ -2231,14 +2245,19 @@ fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("private"), "stderr: {stderr}");
+    assert!(stderr.contains("permissions are too broad"), "{stderr}");
+    // Paths are masked in what the user sees, so the command cannot hold one.
+    #[cfg(unix)]
+    assert!(stderr.contains("chmod 700 FOLDER"), "{stderr}");
+    assert!(!stderr.contains("<path>"), "{stderr}");
     assert!(!stderr.contains(hostile_sink));
 }
 
-/// A directory another user could read: `0755` on Unix, a `Users` read grant
+/// A directory in use that another user could read: `0755` on Unix, a `Users` read grant
 /// on Windows.
 fn shared_directory(path: &std::path::Path) {
     fs::create_dir(path).expect("shared directory");
+    fs::write(path.join("other"), b"").expect("a file of another use");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2311,7 +2330,7 @@ fn durable_scan_with_a_shared_outbox_parent_is_rejected_before_artifacts_or_fall
     assert!(stderr.contains("outbox parent"), "stderr: {stderr}");
     assert!(!log_path.exists());
     assert!(!state_path.exists());
-    assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 0);
+    assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 1);
 }
 
 pub(super) fn unauthorized_response() -> String {
@@ -2707,15 +2726,15 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
     assert_authentication_failure_summary(&released);
     let released_rows = delivery_rows(&outbox_path);
     assert_eq!(released_rows.len(), second_rows.len());
-    assert!(
-        released_rows.iter().all(|row| {
-            row.0 == "blocked"
-                && row.1 == 2
-                && row.2.as_deref() == Some("authentication_blocked")
-                && row.3 == Some(401)
-        }),
-        "released rows: {released_rows:?}"
-    );
+    // The others would meet the same, so they wait for the next scan.
+    let mut states = released_rows
+        .iter()
+        .map(|row| (row.0.as_str(), row.1))
+        .collect::<Vec<_>>();
+    states.sort_unstable();
+    let mut expected = vec![("pending", 1); second_rows.len()];
+    expected[0] = ("blocked", 2);
+    assert_eq!(states, expected, "released rows: {released_rows:?}");
     assert_eq!(
         sink_delivery_alert_count(&log_path),
         2,
@@ -2723,7 +2742,7 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
     );
     assert_eq!(
         requests.load(std::sync::atomic::Ordering::SeqCst),
-        second_rows.len() + released_rows.len()
+        second_rows.len() + 1
     );
 
     *response.lock().expect("switch response") = accepted_hec_response();

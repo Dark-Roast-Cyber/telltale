@@ -12,7 +12,7 @@ use telltale_schema::observation::{
 };
 
 use super::script::{ScriptCall, literal_calls};
-use crate::tool_operation::ToolSpec;
+use crate::tool_operation::{Members, ToolSpec};
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
     // The command is an argv array.
@@ -91,7 +91,7 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
 /// ([`literal_calls`]): its text is then read as the command, which can only add
 /// matches.
 fn script_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
-    let script = script_text(arguments)?;
+    let script = &*script_text(arguments)?;
     if !script.contains("tools.") {
         return None;
     }
@@ -121,18 +121,12 @@ fn script_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
     Some(operation.with_authored_content(written.join("\n")))
 }
 
-/// The script: the argument text, or the command member of an argument object.
-fn script_text(arguments: Option<&JsonValue>) -> Option<&str> {
-    match arguments? {
-        JsonValue::String(text) => Some(text),
-        JsonValue::Object(members) => ["cmd", "command"].iter().find_map(|key| {
-            members.iter().find_map(|(name, value)| match value {
-                JsonValue::String(text) if name == key => Some(text.as_str()),
-                _ => None,
-            })
-        }),
-        _ => None,
-    }
+/// The script: the argument text, or the command member of an argument object, which
+/// can be encoded.
+fn script_text(arguments: Option<&JsonValue>) -> Option<String> {
+    let members = Members::of(arguments);
+    let raw = members.raw().map(str::to_owned);
+    raw.or_else(|| ["cmd", "command"].iter().find_map(|key| members.text(key)))
 }
 
 #[cfg(test)]

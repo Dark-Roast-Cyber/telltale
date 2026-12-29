@@ -3,7 +3,9 @@
 //! privacy-safe canonical Event 3.0 bytes; they never repair or reshape event
 //! content. Vendor envelopes wrap the canonical payload.
 
+mod batches;
 pub(crate) mod config;
+mod durable_dispatch;
 mod elastic;
 pub(crate) mod http;
 mod jsonl;
@@ -12,6 +14,11 @@ mod splunk_hec;
 #[cfg(test)]
 mod test_support;
 
+use durable_dispatch::DeliveryLane;
+use std::sync::atomic::Ordering;
+
+pub(crate) use batches::Undelivered;
+pub(crate) use durable_dispatch::DeliveryBudget;
 pub(crate) use elastic::{DEFAULT_ELASTIC_INDEX, ElasticBulkSink, elastic_bulk_action_json};
 pub(crate) use jsonl::{LocalJsonlSink, RotationConfig};
 pub(crate) use splunk_hec::{SplunkHecConfig, SplunkHecHttpSink};
@@ -146,8 +153,13 @@ pub(crate) trait EventSink {
     /// Append already-terminal, newline-delimited Event 3.0 bytes to a
     /// canonical first-write sink. Durable replay uses this after its
     /// read-only capacity check so serialization cannot change between the
-    /// check and the append.
-    fn emit_canonical_jsonl_bytes(&self, _bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    /// check and the append. `is_told` is whether the user knows already that the log is
+    /// gone, if it is.
+    fn emit_canonical_jsonl_bytes(
+        &self,
+        _bytes: &[u8],
+        _is_told: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         Err(DeliveryError::new(
             DeliveryErrorClass::DurableStorage,
             0,
@@ -177,6 +189,8 @@ pub(crate) struct SinkFailure {
     pub prior_attempts: u32,
     /// Structured error already stored on a durable row before this attempt.
     pub prior_error_class: Option<DeliveryErrorClass>,
+    /// What a best-effort sink did not get. An event of a durable one is in the outbox.
+    pub undelivered: Option<Undelivered>,
 }
 
 /// Structured error type sinks return from `emit`. The message is only a
@@ -186,8 +200,13 @@ pub(crate) struct DeliveryError {
     pub class: DeliveryErrorClass,
     pub attempts: u32,
     pub message: String,
+    pub undelivered: Option<Undelivered>,
+    /// How long the receiver asked to wait.
+    retry_after: Option<std::time::Duration>,
     /// The lock another process held, if that is why.
     busy: Option<crate::file_lock::LockBusy>,
+    /// Whether the durable queue has no room, which a delivery can change.
+    queue_is_full: bool,
 }
 
 impl DeliveryError {
@@ -201,7 +220,10 @@ impl DeliveryError {
             class,
             attempts,
             message,
+            undelivered: None,
+            retry_after: None,
             busy: None,
+            queue_is_full: false,
         }
     }
 
@@ -222,6 +244,20 @@ impl std::error::Error for DeliveryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.busy.as_ref().map(|busy| busy as _)
     }
+}
+
+/// Tells the user something that nothing tells again once the caller has stored that it
+/// knows it, so this comes before. A scan that is killed in between tells it twice.
+fn warn(text: &str) {
+    #[cfg(test)]
+    WARNED.with_borrow_mut(|warned| warned.push(text.to_owned()));
+    let text = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, text);
+    eprintln!("warning: {text}");
+}
+
+#[cfg(test)]
+thread_local! {
+    static WARNED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A failure once something was written. A lock that another process holds is no
@@ -271,10 +307,16 @@ pub(crate) struct SinkSet {
     durable_sink_ids: Vec<String>,
     durable_capacity_limits: outbox::CapacityLimits,
     durable_replay_active: bool,
+    /// Which durable sink begins the next dispatch, counted on.
+    next_to_begin: std::sync::atomic::AtomicUsize,
+    /// The user was told that the local JSONL is gone, and no new one was begun yet.
+    told_of_gone_log: std::sync::atomic::AtomicBool,
     /// See [`Self::destinations`].
     destinations: String,
     #[cfg(test)]
     durable_capacity_scan_limit: Option<u64>,
+    #[cfg(test)]
+    pub(crate) delivery_clock: Option<std::sync::Arc<dyn outbox::DeliveryClock + Send>>,
 }
 
 impl SinkSet {
@@ -319,6 +361,9 @@ impl SinkSet {
             .ok_or("durable outbox path is missing")?;
         let _outbox = outbox::Outbox::open(outbox_path)?;
         self.durable_replay_active = true;
+        // Each scan is a process of its own, so the count begins somewhere else.
+        let somewhere = usize::try_from(outbox::unix_millis()).unwrap_or_default();
+        *self.next_to_begin.get_mut() = somewhere;
         Ok(())
     }
 
@@ -592,24 +637,32 @@ impl SinkSet {
         self.deliver_best_effort(events)
     }
 
-    /// Commit canonical JSONL and reconcile it into the durable outbox. Existing
-    /// ready work is dispatched before the prospective capacity check so an
-    /// endpoint recovery can release queue capacity without a restart. The
-    /// returned failures are only from that pre-admission drain; the newly
+    /// Commit canonical JSONL and reconcile it into the durable outbox. When the
+    /// queue has no room for the batch, ready work is dispatched first, for at most
+    /// half the budget, so an endpoint recovery can release queue capacity without a
+    /// restart. The returned failures are only from that pre-admission drain; the newly
     /// admitted batch is dispatched by the caller's normal delivery step. An
-    /// empty batch performs recovery and ready-work dispatch only, without a
-    /// prospective capacity check or canonical append.
+    /// empty batch performs recovery only.
     pub(crate) fn persist_for_durable_replay(
         &self,
         events: &[Event],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.persist_for_durable_replay_with_failures(events)
+        self.persist_within(events, &DeliveryBudget::turn())
             .map(|_| ())
     }
 
+    #[cfg(test)]
     pub(crate) fn persist_for_durable_replay_with_failures(
         &self,
         events: &[Event],
+    ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
+        self.persist_within(events, &DeliveryBudget::turn())
+    }
+
+    pub(crate) fn persist_within(
+        &self,
+        events: &[Event],
+        budget: &DeliveryBudget,
     ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
         if !self.has_persistent_replay() {
             return Ok(Vec::new());
@@ -657,39 +710,42 @@ impl SinkSet {
         // Already synchronized JSONL is recovery input, not a prospective
         // acceptance. Reconcile it before applying the bounded capacity scan
         // so a crash gap cannot be mistaken for an uninspectable new batch.
-        outbox.reconcile_jsonl(log_path, &sink_ids)?;
+        let read = outbox.reconcile_jsonl(log_path, &sink_ids)?;
+        // The next log can be begun by a later batch than the one that met this.
+        if read.told_of_gone_log {
+            self.told_of_gone_log.store(true, Ordering::Relaxed);
+        }
 
-        // Dispatch bounded ready work while the admission owner is held. A successful
-        // acknowledgement can make room for the prospective batch; blocked
-        // and retry-delayed rows remain counted and are not hot-looped.
-        let clock = outbox::SystemDeliveryClock;
-        let failures = if self.durable_sink_ids.iter().all(|sink_id| {
-            self.entries
-                .iter()
-                .any(|entry| entry.sink.name() == sink_id)
-        }) {
-            self.dispatch_durable_with_outbox(&mut outbox, &clock)?
-        } else {
-            // Persistence-only callers may reconcile an outbox before the
-            // corresponding transport objects are constructed. The normal
-            // configured runtime always has every durable identity present;
-            // leave such rows pending rather than turning reconciliation into
-            // an unrelated dispatch configuration error.
-            Vec::new()
-        };
+        let mut failures = Vec::new();
         if !events.is_empty() {
-            outbox.check_capacity_for_payloads(
-                log_path,
-                &batch.payloads,
-                self.durable_capacity_limits,
-            )?;
+            // The log is written before anything is sent. Only a queue without room
+            // for the batch is drained first: the scan would be refused otherwise.
+            // Persistence-only callers have no transport to drain it with.
+            let limits = self.durable_capacity_limits;
+            if let Err(error) =
+                outbox.check_capacity_for_payloads(log_path, &batch.payloads, limits)
+            {
+                let refusal = error.downcast_ref::<DeliveryError>();
+                let is_full = refusal.is_some_and(|refusal| refusal.queue_is_full);
+                if !is_full || !self.has_every_durable_transport() {
+                    return Err(error);
+                }
+                let half = budget.half();
+                failures = self.dispatch_durable_with_outbox(&mut outbox, self.clock(), &half)?;
+                budget.spend(half.spent());
+                outbox.check_capacity_for_payloads(log_path, &batch.payloads, limits)?;
+            }
             for entry in self
                 .entries
                 .iter()
                 .filter(|entry| entry.persistence_role == PersistenceRole::CanonicalFirstWrite)
             {
-                entry.sink.emit_canonical_jsonl_bytes(&batch.jsonl_bytes)?;
+                let is_told = self.told_of_gone_log.load(Ordering::Relaxed);
+                entry
+                    .sink
+                    .emit_canonical_jsonl_bytes(&batch.jsonl_bytes, is_told)?;
             }
+            self.told_of_gone_log.store(false, Ordering::Relaxed);
             outbox
                 .reconcile_jsonl(log_path, &sink_ids)
                 .map_err(after_write)?;
@@ -789,6 +845,7 @@ impl SinkSet {
                         ),
                         prior_attempts: 0,
                         prior_error_class: None,
+                        undelivered: delivery.and_then(|delivery| delivery.undelivered),
                     });
                 }
             }
@@ -796,19 +853,43 @@ impl SinkSet {
         Ok(failures)
     }
 
-    /// Dispatch a bounded share of eligible deliveries for each sink. The outbox owns
+    /// Dispatch eligible deliveries of each sink for one turn. The outbox owns
     /// retry scheduling; this method never sleeps and each selected row gets
     /// at most one transport attempt before its state is committed.
     pub(crate) fn deliver_durable(&self) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
-        let clock = outbox::SystemDeliveryClock;
-        self.deliver_durable_with_clock(&clock)
+        self.deliver_durable_within(&DeliveryBudget::turn())
     }
 
+    /// The same, for what is left of the budget.
+    pub(crate) fn deliver_durable_within(
+        &self,
+        budget: &DeliveryBudget,
+    ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
+        self.deliver_with_clock_within(self.clock(), budget)
+    }
+
+    fn clock(&self) -> &dyn outbox::DeliveryClock {
+        #[cfg(test)]
+        if let Some(clock) = &self.delivery_clock {
+            return &**clock;
+        }
+        &outbox::SystemDeliveryClock
+    }
+
+    #[cfg(test)]
     fn deliver_durable_with_clock(
         &self,
         clock: &dyn outbox::DeliveryClock,
     ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
-        let failures = self.dispatch_durable_with_clock(clock)?;
+        self.deliver_with_clock_within(clock, &DeliveryBudget::turn())
+    }
+
+    fn deliver_with_clock_within(
+        &self,
+        clock: &dyn outbox::DeliveryClock,
+        budget: &DeliveryBudget,
+    ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
+        let failures = self.dispatch_within(clock, budget)?;
         // Dispatch has committed each durable sink result. The outbox now
         // rechecks cursor/generation identity and terminal state under the
         // JSONL lock before attempting any deletion.
@@ -816,9 +897,18 @@ impl SinkSet {
         Ok(failures)
     }
 
+    #[cfg(test)]
     fn dispatch_durable_with_clock(
         &self,
         clock: &dyn outbox::DeliveryClock,
+    ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
+        self.dispatch_within(clock, &DeliveryBudget::turn())
+    }
+
+    fn dispatch_within(
+        &self,
+        clock: &dyn outbox::DeliveryClock,
+        budget: &DeliveryBudget,
     ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
         let Some(outbox_path) = self.durable_outbox_path.as_ref() else {
             return Ok(Vec::new());
@@ -827,7 +917,7 @@ impl SinkSet {
         let admission_lock = outbox::acquire_admission_lock(outbox_path)
             .map_err(|error| storage_admission_error("dispatch lock", &error).caused_by(&*error))?;
         let mut outbox = outbox::Outbox::open(outbox_path)?;
-        let failures = self.dispatch_durable_with_outbox(&mut outbox, clock)?;
+        let failures = self.dispatch_durable_with_outbox(&mut outbox, clock, budget)?;
         drop(outbox);
         admission_lock
             .verify_lock()
@@ -835,152 +925,125 @@ impl SinkSet {
         Ok(failures)
     }
 
+    fn has_every_durable_transport(&self) -> bool {
+        self.durable_sink_ids.iter().all(|sink_id| {
+            let mut entries = self.entries.iter();
+            entries.any(|entry| entry.sink.name() == sink_id)
+        })
+    }
+
     /// Caller holds the outbox admission owner across selection, transport, and
-    /// result commit. Admission predrain must not recursively acquire that owner.
-    /// A result that cannot be recorded is never a reason to wait and try again:
-    /// that would send the same row each time.
+    /// result commit. A result that cannot be recorded is never a reason to wait and
+    /// try again: that would send the same row each time.
+    ///
+    /// Each sink sends one row at a time and all sinks at once, so a slow one takes
+    /// nothing from the others. Nothing is chosen or sent once the budget is spent, and
+    /// another sink begins each time, so that none is always the last. A request under
+    /// way keeps its own timeout, and its result is recorded.
     fn dispatch_durable_with_outbox(
         &self,
         outbox: &mut outbox::Outbox,
         clock: &dyn outbox::DeliveryClock,
+        budget: &DeliveryBudget,
     ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
-        let mut failures = Vec::new();
-        let now = clock.now_millis();
-
+        let mut lanes = Vec::with_capacity(self.durable_sink_ids.len());
         for sink_id in &self.durable_sink_ids {
-            let Some(entry) = self
-                .entries
-                .iter()
-                .find(|entry| entry.sink.name() == sink_id)
-            else {
+            let mut entries = self.entries.iter();
+            let Some(entry) = entries.find(|entry| entry.sink.name() == sink_id) else {
                 return Err(format!("durable sink identity '{sink_id}' is not configured").into());
             };
-            // Every sink receives its own share, even after a slow predecessor.
-            // The time budget stops new attempts; an in-flight attempt retains
-            // its configured transport deadline. Unselected rows remain pending.
-            let started = clock.monotonic_now();
-            for row in 0..16 {
-                if row > 0
-                    && clock.monotonic_now().duration_since(started)
-                        >= std::time::Duration::from_millis(100)
-                {
-                    break;
-                }
-                let Some(ready) = outbox.next_ready_delivery(sink_id, now)? else {
-                    break;
-                };
-                let attempt = ready
-                    .row
-                    .attempts
-                    .checked_add(1)
-                    .ok_or("durable delivery attempt count overflow")?;
-                if outbox::is_delivery_failure_alert_payload(&ready.payload) {
-                    // Older outboxes may contain delivery rows for operational
-                    // failure alerts created before alert recursion was
-                    // suppressed at ingest. Do not send those rows or create a
-                    // second alert; terminalize the stale row without a new
-                    // failure signal.
-                    outbox
-                        .record_delivery_at(
-                            &ready.row.event_id,
-                            sink_id,
-                            outbox::DeliveryUpdate {
-                                state: outbox::DeliveryState::Dead,
-                                attempts: attempt,
-                                next_attempt_at: None,
-                                last_error_class: None,
-                                updated_at: now,
-                            },
-                        )
-                        .map_err(after_write)?;
-                    continue;
-                }
-                let result = entry.sink.emit_canonical_once(&ready.payload);
-                match result {
-                    Ok(()) => {
-                        outbox
-                            .record_delivery_at(
-                                &ready.row.event_id,
-                                sink_id,
-                                outbox::DeliveryUpdate {
-                                    state: outbox::DeliveryState::Acked,
-                                    attempts: attempt,
-                                    next_attempt_at: None,
-                                    last_error_class: None,
-                                    updated_at: now,
-                                },
-                            )
-                            .map_err(after_write)?;
+            lanes.push(DeliveryLane {
+                entry,
+                rows: budget.rows,
+                failures: Vec::new(),
+            });
+        }
+        let sinks = lanes.iter().map(|lane| &*lane.entry.sink);
+        let sinks = sinks.collect::<Vec<_>>();
+        let now = clock.now_millis();
+        let limit = budget.left();
+        let started = clock.monotonic_now();
+        let spent = || clock.monotonic_now().duration_since(started);
+        let turn = self.next_to_begin.fetch_add(1, Ordering::Relaxed);
+        let mut stopped = None;
+        std::thread::scope(|scope| {
+            let (answered, answers) = std::sync::mpsc::channel();
+            let mut under_way = 0_usize;
+            let send_next = |outbox: &mut outbox::Outbox, lanes: &mut [DeliveryLane], at| {
+                let lane: &mut DeliveryLane = &mut lanes[at];
+                let sink: &(dyn EventSink + Send + Sync) = sinks[at];
+                while lane.rows > 0 && spent() < limit {
+                    let Some(ready) = outbox.next_ready_delivery(lane.entry.sink.name(), now)?
+                    else {
+                        break;
+                    };
+                    // Choosing it takes time as well.
+                    if spent() >= limit {
+                        break;
                     }
-                    Err(error) => {
-                        let (class, message) = delivery_error_details(error.as_ref());
-                        if class == DeliveryErrorClass::DurableStorage {
-                            // A storage-class result is not an event poison
-                            // verdict. Leave the row pending and fail the run
-                            // rather than acknowledging or dead-lettering it.
-                            return Err(error);
-                        }
-                        let class = match class {
-                            DeliveryErrorClass::HttpStatus { status }
-                                if status == 401 || status == 403 =>
-                            {
-                                DeliveryErrorClass::AuthenticationBlocked { status }
+                    lane.rows -= 1;
+                    if let Some(row) = lane.close_failure_alert(outbox, ready, now)? {
+                        let answered = answered.clone();
+                        scope.spawn(move || {
+                            // It can begin late. The row is then left as it is.
+                            if spent() >= limit {
+                                let _ = answered.send((at, row.row, None));
+                                return;
                             }
-                            class => class,
-                        };
-                        let (state, next_attempt_at) = if matches!(
-                            class,
-                            DeliveryErrorClass::AuthenticationBlocked { .. }
-                                | DeliveryErrorClass::SinkResponseBlocked
-                        ) {
-                            (outbox::DeliveryState::Blocked, None)
-                        } else if class.is_retryable() && attempt < entry.retry.max_attempts.max(1)
-                        {
-                            (
-                                outbox::DeliveryState::Pending,
-                                Some(outbox::next_retry_at(
-                                    now,
-                                    entry.retry.base_delay_ms,
-                                    attempt,
-                                )),
-                            )
-                        } else {
-                            (outbox::DeliveryState::Dead, None)
-                        };
-                        outbox
-                            .record_delivery_at(
-                                &ready.row.event_id,
-                                sink_id,
-                                outbox::DeliveryUpdate {
-                                    state,
-                                    attempts: attempt,
-                                    next_attempt_at,
-                                    last_error_class: Some(class),
-                                    updated_at: now,
-                                },
-                            )
-                            .map_err(after_write)?;
-                        failures.push(SinkFailure {
-                            name: entry.sink.name().to_string(),
-                            kind: entry.transport.to_string(),
-                            class,
-                            attempts: attempt,
-                            error: format!(
-                                "durable delivery attempt for sink {}: {}",
-                                PrivacySanitizer::sanitize(
-                                    SanitizationContext::Diagnostic,
-                                    entry.sink.name(),
-                                ),
-                                message
-                            ),
-                            prior_attempts: ready.row.attempts,
-                            prior_error_class: ready.row.last_error_class,
+                            let send = || sink.emit_canonical_once(&row.payload);
+                            // The receiver is waited for, also if this panics.
+                            let sent =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    send().map_err(|error| {
+                                        let asked = error.downcast_ref::<DeliveryError>();
+                                        let asked = asked.and_then(|error| error.retry_after);
+                                        (delivery_error_details(error.as_ref()), asked)
+                                    })
+                                }));
+                            let _ = answered.send((at, row.row, Some(sent)));
                         });
+                        return Ok(true);
+                    }
+                }
+                Ok::<_, Box<dyn std::error::Error>>(false)
+            };
+            for offset in 0..lanes.len() {
+                let at = turn.wrapping_add(offset) % lanes.len();
+                match send_next(outbox, &mut lanes, at) {
+                    Ok(sent) => under_way += usize::from(sent),
+                    Err(error) => {
+                        stopped = Some(error);
+                        break;
                     }
                 }
             }
+            while under_way > 0 {
+                let Ok((at, row, sent)) = answers.recv() else {
+                    break;
+                };
+                under_way -= 1;
+                let Some(sent) = sent else {
+                    continue;
+                };
+                let sent = sent.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                // The wait for a retry begins now, not when the dispatch began.
+                let answered = clock.now_millis();
+                let next = match lanes[at].record(outbox, row, sent, answered) {
+                    Ok(true) if stopped.is_none() => send_next(outbox, &mut lanes, at),
+                    Ok(_) => Ok(false),
+                    Err(error) => Err(error),
+                };
+                match next {
+                    Ok(sent) => under_way += usize::from(sent),
+                    Err(error) => stopped = stopped.take().or(Some(error)),
+                }
+            }
+        });
+        budget.spend(spent());
+        if let Some(error) = stopped {
+            return Err(error);
         }
-        Ok(failures)
+        Ok(lanes.into_iter().flat_map(|lane| lane.failures).collect())
     }
 
     /// Deliver follow-up delivery-failure alert events, skipping the named
@@ -1122,7 +1185,12 @@ pub(crate) fn durable_health_json_from_path(
                     "pending_depth": sink.pending_depth,
                     "pending_bytes": sink.pending_bytes,
                     "oldest_pending_age_seconds": sink.oldest_pending_age_seconds,
+                    "blocked_count": sink.blocked_count,
                     "dead_count": sink.dead_count,
+                    "given_up_count": sink.given_up_count,
+                    "given_up_retryable_count": sink.given_up_retryable_count,
+                    "resting_count": sink.resting_count,
+                    "attention_reasons": sink.attention_reasons,
                     "last_success_at": sink.last_success_at,
                     "last_error": last_error,
                 }),
