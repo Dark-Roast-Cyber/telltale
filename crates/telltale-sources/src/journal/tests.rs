@@ -1,4 +1,4 @@
-use super::{JournalFile, discover_generations, parse_rotated_name};
+use super::{JournalFile, discover_generations, next_rotation, parse_rotated_name};
 use std::fs;
 use tempfile::tempdir;
 
@@ -153,4 +153,21 @@ fn symlink_and_hardlink_journals_are_rejected_by_open_and_discovery() {
     fs::hard_link(&real, &hardlink_path).expect("hardlink journal");
     assert!(JournalFile::open(&hardlink_path).is_err());
     assert!(discover_generations(&hardlink_path, 8).is_err());
+}
+
+#[test]
+fn the_next_rotation_comes_after_every_archive() {
+    let newest = |date: &str, counter| Some((date.to_owned(), counter));
+    for (archive, expected) in [
+        (None, ("2026-06-21", 0)),
+        (newest("2026-06-20", 7), ("2026-06-21", 0)),
+        (newest("2026-06-21", 0), ("2026-06-21", 1)),
+        (newest("2026-06-21", 9), ("2026-06-21", 10)),
+        (newest("2026-07-01", 3), ("2026-07-01", 4)),
+    ] {
+        let (date, counter) = next_rotation(archive, "2026-06-21").unwrap();
+        assert_eq!((date.as_str(), counter), expected);
+    }
+    assert!(next_rotation(newest("2026-06-21", usize::MAX), "2026-06-21").is_err());
+    assert!(next_rotation(newest("2026-06-20", usize::MAX), "2026-06-21").is_ok());
 }
