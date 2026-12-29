@@ -843,7 +843,7 @@ impl SourceScan {
     /// a later scan may begin. A message can be written after a scan and be dated before
     /// the last one it read. So a scan from this token reads again what is dated up to
     /// ten minutes before `now`, also in an unfinished backlog, which goes on from
-    /// [`Self::resume_token`] without looking back. `None` when there is no token.
+    /// [`Self::resume_token`] without that overlap. `None` when there is no token.
     ///
     /// `now` is the host's clock from before the first of the scans that went on from
     /// each other in memory while [`Self::backlog_unfinished`]. With a later one, what

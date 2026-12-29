@@ -292,9 +292,10 @@ still evaluated, and reasoning that was not searched is listed as
 ### Chains that began before the overlap
 
 A chain can count the calls between its steps and set no time limit. A scan that
-goes on from a cursor therefore looks back at each session it selects a
-message of, and so does each further window of a backlog or a history scan: at every message between the selected ones, and before them at the
-messages with the last ten tool calls. If a selected call completes a chain that
+goes on from a cursor therefore looks back at each session it selects a message
+of, and so does each further window of a backlog or a history scan: at every
+message between the selected ones, and before them at the messages with the last
+ten tool calls. If a selected call completes a chain that
 began there, the session's detection has both steps. It is reported once, but
 for the two cases at the end of this section.
 Earlier messages count for nothing else: not for activity, counts, baselines or
