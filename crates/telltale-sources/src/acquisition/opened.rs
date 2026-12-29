@@ -12,15 +12,35 @@ use std::rc::Rc;
 
 /// What happened while a source was read.
 #[doc(hidden)]
+#[derive(Clone, Copy)]
 pub enum Read<'a> {
     /// A file was opened by a resolved path. It is not read yet.
     File(&'a Path, &'a File),
     /// A SQLite store was read by this name. The files are in any order: the store, its
     /// write-ahead log and its index, and any that another thread opened meanwhile.
     Store(&'a Path, &'a [OpenFile]),
-    /// A file that the source names was not read, or not whole, and the source is
-    /// evaluated without it. Or it cannot be told which files were read.
+    /// The source names this file, which had this size, or was not there. What is read
+    /// of all that it names depends on that.
+    Sized(&'a Path, Reach, Option<u64>),
+    /// The source names this file, which is looked for next. Then it is opened, not
+    /// there or missed.
+    Named(&'a Path, Reach),
+    /// The file that was named last is not there, nor behind a link.
+    Absent(&'a Path),
+    /// It cannot be told which files were read, or a file that the source names could
+    /// not be, for a reason that the file itself does not tell.
     Missed,
+}
+
+/// Which of the files beside a source are such as the one it names. What it names
+/// follows from its content alone.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Reach {
+    /// Those of the session that the source is called after.
+    Own,
+    /// Those of any session beside it.
+    Any,
 }
 
 /// A regular file that is open, as `fstat` tells it. Times are in seconds and

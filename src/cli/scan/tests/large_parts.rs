@@ -22,6 +22,7 @@ pub(super) fn with_config<T>(
     test: impl FnOnce(ScanConfig<'_>) -> T,
 ) -> T {
     let value = serde_json::json!({});
+    let runtime = serde_json::json!({"executable": {"sha256": "synthetic"}});
     let discovery_root = crate::discovery::DiscoveryRoot::from(directory);
     let allowlist = directory.join("allowlist.yaml");
     test(ScanConfig {
@@ -52,7 +53,7 @@ pub(super) fn with_config<T>(
             },
             max_source_bytes: None,
             summary: SummaryForm::Full,
-            runtime: &value,
+            runtime: &runtime,
             effective_configuration: &value,
             tokenization: None,
         },

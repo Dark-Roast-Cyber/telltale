@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use telltale_detect::v2::RuleV1CompatibilityPlan;
 use telltale_schema::clients::ClientId;
+use telltale_sources::acquisition::opened::Reach;
 use telltale_sources::acquisition::{LargeSourceBytes, MAX_WHOLE_SOURCE_BYTES};
 
 /// How many times what the last read of any took the wait after it is.
@@ -66,7 +67,7 @@ impl Stamp {
             return Self::default();
         };
         let identity = crate::file_lock::stable_file_identity(path).ok();
-        let along = stamps_along(client, path.parent().unwrap_or(path));
+        let along = stamps_along(client, path, Reach::Any);
         if file.len() > most {
             return Self {
                 bytes: most,

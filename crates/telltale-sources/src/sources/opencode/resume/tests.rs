@@ -115,6 +115,53 @@ fn a_stored_position_goes_back_to_the_overlap_of_its_scan() {
     assert_eq!(DESCRIPTOR.resume_stored(&[], 1), bootstrap());
 }
 
+/// A read that selected as much as the next one could has nothing left for it.
+#[test]
+fn a_read_covers_one_that_starts_later_and_selects_no_more() {
+    const NOW: u64 = 6_000_000;
+    let read = |text: &str, scanned: u64| {
+        DESCRIPTOR.resume_stored(&[(decode(text).unwrap(), scanned)], NOW)
+    };
+    let parts = read("session_part:6000000", NOW);
+    let earlier = read("session_part:5000000", NOW);
+    assert!(parts.covers(parts) && earlier.covers(parts) && !parts.covers(earlier));
+    // The start of a cut can be as early, with messages without parts left out.
+    let cut = read("session_part_window:9000000:5400000", 9_000_000);
+    let whole = read("session_part:6000001", 6_000_001);
+    assert_eq!(cut.options.message_min_time_updated, Some(5_400_000));
+    let start = whole.options.message_min_time_updated;
+    assert!(start >= Some(5_400_000) && cut.parts_only_below <= whole.parts_only_below);
+    let late = SourceRead {
+        parts_only_below: Some(9_000_000),
+        ..cut
+    };
+    assert!(cut.covers(whole) && !late.covers(whole));
+    // One that looks for unread parts starts at the first message.
+    let messages = read("session_message:6000000", NOW);
+    assert!(messages.covers(parts) && !parts.covers(messages));
+    // The first read of a store selects its newest messages only.
+    assert!(bootstrap().covers(bootstrap()));
+    assert!(!bootstrap().covers(parts) && !parts.covers(bootstrap()));
+
+    // By no later clock does a read start before the earliest one.
+    for text in [
+        "session_part:6000000",
+        "session_part:9000000",
+        "session_part_window:9000000:5000000",
+        "session_message:6000000",
+    ] {
+        let stored = [(decode(text).unwrap(), NOW)];
+        let earliest = DESCRIPTOR.earliest_from(&stored);
+        for later in [0, 1, 2_000_000, 9_000_000, 9_000_000_000] {
+            let next = DESCRIPTOR.resume_stored(&stored, NOW + later);
+            assert!(earliest.covers(next), "{text} {later}");
+        }
+    }
+    let stored = [(decode("session_part:6000000").unwrap(), NOW)];
+    let next = DESCRIPTOR.resume_stored(&stored, NOW - 1);
+    assert!(!DESCRIPTOR.earliest_from(&stored).covers(next));
+}
+
 #[test]
 fn a_retired_part_position_still_decodes_but_resumes_nothing() {
     let part = decode("99000000").unwrap();

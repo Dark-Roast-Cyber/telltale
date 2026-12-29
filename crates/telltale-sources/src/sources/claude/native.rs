@@ -16,7 +16,7 @@ use crate::acquisition::containment::{
     has_block, is_call_id, is_result, is_session_marker, lacks_session, own_session_marker,
     restore_calls, restore_type,
 };
-use crate::acquisition::opened::{Read, note};
+use crate::acquisition::opened::{Reach, Read, note};
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     BoundedReadError, PRODUCTION_SOURCE_BYTES, SourceReadError, collect_request_strings,
@@ -305,10 +305,19 @@ impl RecordReader for ClaudeReader<'_> {
                 }
                 _ => None,
             });
-            for path in spilled {
-                let Ok(file) = std::fs::symlink_metadata(path) else {
-                    continue;
+            for (path, reach) in spilled {
+                let file = match std::fs::symlink_metadata(&path) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        note(Read::Sized(&path, reach, None));
+                        continue;
+                    }
+                    Err(_) => {
+                        note(Read::Missed);
+                        continue;
+                    }
                 };
+                note(Read::Sized(&path, reach, Some(file.len())));
                 let (short, all) = &mut self.spilled;
                 let read = spill_bytes_read(file.len());
                 *all = all.saturating_add(read as u64);
@@ -1101,8 +1110,10 @@ fn spill_bytes_read(bytes: u64) -> usize {
 /// the file name is taken from the notice, so a relocated or copied store
 /// still resolves and a notice cannot point outside that directory. The file is
 /// opened the way the transcript was (never following a final link) and must be
-/// UTF-8. Otherwise the notice and its preview stay as the result, and the scanner
-/// is told ([`Read::Missed`]). With the text goes the notice, for a file whose text
+/// UTF-8. Otherwise the notice and its preview stay as the result. The scanner is told
+/// of each file that is looked for, and if it is not there ([`Read::Absent`]) or could
+/// not be read ([`Read::Missed`]). One that is too long or no text is neither: that is
+/// so as long as it is the same file. With the text goes the notice, for a file whose text
 /// has no room in the call or that the source's remaining byte budget has none for
 /// ([`with_saved_result`](crate::tool_operation::with_saved_result)). A `strict`
 /// read takes no file that is too long for one text.
@@ -1123,10 +1134,7 @@ fn resolve_spilled_results(
         else {
             continue;
         };
-        let Some(path) = spilled_file(source, session_id, content) else {
-            if spill_notice_text(content).is_some() {
-                note(Read::Missed);
-            }
+        let Some((path, reach)) = spilled_file(source, session_id, content) else {
             continue;
         };
         let notice = spill_notice_block(content).unwrap_or_default().to_owned();
@@ -1135,15 +1143,16 @@ fn resolve_spilled_results(
             *saved = (!strict).then_some(SavedResult { notice, read });
         };
         if let Some(taken) = long.taken.get(&path) {
-            match taken.clone() {
-                Some(read) => save(String::new(), read),
-                None => note(Read::Missed),
+            if let Some(read) = taken.clone() {
+                save(String::new(), read);
             }
             continue;
         }
+        note(Read::Named(&path, reach));
         #[cfg(test)]
         note_spill_read(&source.path);
         let mut is_long = false;
+        let mut is_refused = false;
         let read = file_beside(access, &path, |bytes| {
             let read = spill_bytes_read(bytes);
             is_long = read > TOOL_RESULT_MAX_TEXT_BYTES;
@@ -1151,11 +1160,16 @@ fn resolve_spilled_results(
                 false => *budget,
                 true => long.left,
             };
-            (read <= room).then_some(read)
+            is_refused = read > room;
+            (!is_refused).then_some(read)
         });
         let (bytes, whole) = match read {
             Ok((bytes, whole)) if whole || !strict => (bytes, whole),
             Err(BoundedReadError::LimitExceeded) if !strict => (Vec::new(), false),
+            Err(BoundedReadError::Missing) => {
+                note(Read::Absent(&path));
+                continue;
+            }
             _ => {
                 note(Read::Missed);
                 continue;
@@ -1170,11 +1184,15 @@ fn resolve_spilled_results(
             &mut *budget
         };
         *left = left.saturating_sub(read_bytes);
+        // One can have grown since it was opened. Whatever else comes of it does as long
+        // as it is the same file: that it is no text, too long or without room.
+        if !whole && !is_refused && read_bytes <= WHOLE_SAVED_BYTES {
+            note(Read::Missed);
+        }
         let text = text_of(bytes, whole);
         if !is_long && whole {
-            match text {
-                Some(text) => save(text, SavedText::Whole),
-                None => note(Read::Missed),
+            if let Some(text) = text {
+                save(text, SavedText::Whole);
             }
             continue;
         }
@@ -1186,11 +1204,6 @@ fn resolve_spilled_results(
             let excerpt = Excerpt::of(text, whole);
             excerpt.map_or(SavedText::Unread, |excerpt| SavedText::Long(excerpt.into()))
         });
-        // One can have grown since it was opened.
-        let grew = !whole && read_bytes <= WHOLE_SAVED_BYTES;
-        if grew || !matches!(read, Some(SavedText::Long(_))) {
-            note(Read::Missed);
-        }
         if let Some(text) = read.clone() {
             save(String::new(), text);
         }
@@ -1209,11 +1222,29 @@ fn text_of(mut bytes: Vec<u8>, whole: bool) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The file a result names that is one spill notice.
-fn spilled_file(source: &Source, session_id: &str, content: &Value) -> Option<PathBuf> {
+/// The file a result names that is one spill notice, and whether it is one of the
+/// session that the transcript is called after.
+fn spilled_file(source: &Source, session_id: &str, content: &Value) -> Option<(PathBuf, Reach)> {
     let name = spill_file_name(spill_notice_text(content)?)?;
-    Some(spill_directory(&source.path, session_id)?.join(name))
+    let directory = spill_directory(&source.path, session_id)?;
+    let own = own_session_directory(&source.path);
+    let is_own = own.is_some_and(|own| directory == own.join(RESULTS));
+    let reach = if is_own { Reach::Own } else { Reach::Any };
+    Some((directory.join(name), reach))
 }
+
+/// The directory of the session that a transcript is called after.
+fn own_session_directory(transcript: &Path) -> Option<PathBuf> {
+    let parent = transcript.parent()?;
+    if parent.ends_with("subagents") {
+        return parent.parent().map(Path::to_path_buf);
+    }
+    let name = transcript.file_stem()?.to_str()?;
+    is_plain_name(name).then(|| parent.join(name))
+}
+
+/// The directory of a session's spilled results.
+const RESULTS: &str = "tool-results";
 
 /// The notice text of a result that is exactly one spill notice: a string, or
 /// an array holding a single text block. A result that merely quotes a notice
@@ -1245,7 +1276,7 @@ fn spill_file_name(body: &str) -> Option<&str> {
     let (_, path) = line.split_once(". Full output saved to: ")?;
     let mut components = path.rsplit(['/', '\\']);
     let name = components.next()?;
-    if components.next() != Some("tool-results") {
+    if components.next() != Some(RESULTS) {
         return None;
     }
     let (stem, extension) = name.rsplit_once('.')?;
@@ -1267,7 +1298,7 @@ fn spill_directory(transcript: &Path, session_id: &str) -> Option<PathBuf> {
     } else {
         parent.join(session_id)
     };
-    Some(session_directory.join("tool-results"))
+    Some(session_directory.join(RESULTS))
 }
 
 /// The directories whose transcripts [`resolve_spilled_results`] may read the
@@ -1275,38 +1306,65 @@ fn spill_directory(transcript: &Path, session_id: &str) -> Option<PathBuf> {
 /// transcript beside it can be one.
 pub(crate) fn spilled_result_readers(path: &Path) -> Option<[PathBuf; 2]> {
     let results = path.parent()?;
-    if !results.ends_with("tool-results") || path.is_dir() {
+    if !results.ends_with(RESULTS) || path.is_dir() {
         return None;
     }
     let session = results.parent()?;
     Some([session.parent()?.to_path_buf(), session.join("subagents")])
 }
 
-/// The files that [`resolve_spilled_results`] may read for the transcripts in
-/// `directory`.
-pub(crate) fn spilled_results(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let list = |directory: &Path| match std::fs::read_dir(directory) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(Vec::new())
-        }
-        Err(error) => Err(error),
+/// The files that [`resolve_spilled_results`] may read for the transcript at a resolved
+/// path, if all it names are within `reach`. No link is followed there, so one where a
+/// directory could be is an error, and so is one that cannot be read whole.
+pub(crate) fn spilled_results(transcript: &Path, reach: Reach) -> std::io::Result<Vec<PathBuf>> {
+    let directory = match spilled_results_at(transcript, reach) {
+        None => return Ok(Vec::new()),
+        Some((session, Reach::Own)) => return results_of(&session),
+        Some((project, Reach::Any)) => project,
     };
-    if directory.ends_with("subagents") {
-        return directory.parent().map_or(Ok(Vec::new()), |session| {
-            list(&session.join("tool-results"))
-        });
-    }
     let mut results = Vec::new();
-    for session in list(directory)? {
-        results.append(&mut list(&session.join("tool-results"))?);
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if can_be_plain_name(&entry.file_name()) {
+            results.append(&mut results_of(&entry.path())?);
+        }
     }
     Ok(results)
+}
+
+/// The directory that [`spilled_results`] are of: that of one session, or that of a project
+/// for those of all its sessions.
+pub(crate) fn spilled_results_at(transcript: &Path, reach: Reach) -> Option<(PathBuf, Reach)> {
+    let directory = transcript.parent().unwrap_or(transcript);
+    if reach == Reach::Own || directory.ends_with("subagents") {
+        return Some((own_session_directory(transcript)?, Reach::Own));
+    }
+    Some((directory.to_path_buf(), reach))
+}
+
+/// What is in the directory of a session's spilled results.
+fn results_of(session: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let results = session.join(RESULTS);
+    for directory in [session, &results] {
+        match std::fs::symlink_metadata(directory) {
+            Ok(found) if found.is_symlink() => {
+                return Err(std::io::Error::other("a link in place of a directory"));
+            }
+            Ok(found) if !found.is_dir() => return Ok(Vec::new()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+    }
+    let entries = std::fs::read_dir(results)?;
+    entries.map(|entry| Ok(entry?.path())).collect()
+}
+
+/// Whether some file system could find what has this name by a plain one. It may ignore
+/// case, what is not ASCII, and dots and spaces at the end.
+fn can_be_plain_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_none_or(|name| !name.is_ascii() || is_plain_name(name.trim_end_matches(['.', ' '])))
 }
 
 fn is_plain_name(name: &str) -> bool {
