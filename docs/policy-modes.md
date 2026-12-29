@@ -141,6 +141,12 @@ still loads, and each such name is a notice with the name of the policy file in
 `telltale rules validate` (`notices`), `telltale config validate` (`rules.notices`),
 the scan summary (`rule_notices`) and `telltale status` (`configuration.notices`).
 
+Names that start with `tth.tamper.` or `tth.test.` give no notice, not even a
+misspelt one: they belong to the rules of `telltale hooks`, which only a hook loads.
+The same holds for a rule override. `telltale hooks check` names each override that a
+hook leaves out, and `telltale hooks check --rules` shows whether your policy turned a
+hook rule off.
+
 If no rule is active at all, that is a `no_active_rules` notice, a warning in the scan
 summary and an attention reason in `telltale status`. There is one exception: a policy
 without `enabled_categories` and `enabled_rules` that turns off every rule that would
