@@ -159,10 +159,8 @@ fn pipeline_error_characterization_checked_discovery() {
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().join("missing");
     let pipeline = Pipeline::builder().build().unwrap();
-    let expected = format!(
-        "discovery root is not a readable directory: {}",
-        missing.display()
-    );
+    // No path: a host logs an error with its causes.
+    let expected = "discovery root is not a readable directory";
     let error = pipeline
         .scan_root_detailed(&missing, &DetailedEvaluationOptions::default())
         .err()

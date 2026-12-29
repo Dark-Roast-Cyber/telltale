@@ -105,11 +105,10 @@ fn a_very_long_record_id_is_not_copied_into_every_observation() {
     }
 }
 
-/// A source can write anything into its IDs. `Debug` of a listed unit shows one that
-/// looks like a credential as the marker the scan summary has for it, and the fields
-/// hold it as written.
+/// A source can write anything into its IDs. `Debug` of a listed unit shows a hash of
+/// each, whether or not it looks like a credential, and the fields hold it as written.
 #[test]
-fn debug_of_a_listed_unit_shows_no_credential() {
+fn debug_of_a_listed_unit_shows_no_id() {
     let secret = format!("ghp_{}", "A1b2C3d4".repeat(5));
     for id in [secret.clone(), format!("msg {secret}"), "msg_1".to_owned()] {
         let quarantined = QuarantinedUnit {
@@ -126,15 +125,14 @@ fn debug_of_a_listed_unit_shows_no_credential() {
             target: BoundedTarget::Arguments,
             dimension: BoundDimension::StringBytes,
         };
-        let is_plain = id == "msg_1";
         for (shown, detail) in [
             (format!("{quarantined:?}"), "unreadable_record"),
             (format!("{bounded:#?}"), "Arguments"),
         ] {
+            assert!(!shown.contains(&id), "{shown}");
             assert!(!shown.contains(&secret), "{shown}");
-            assert_eq!(shown.matches("msg_1").count(), 2 * usize::from(is_plain));
-            assert_eq!(shown.contains("[session:"), !is_plain, "{shown}");
-            assert_eq!(shown.contains("[source-event:"), !is_plain, "{shown}");
+            assert!(shown.contains("[session:"), "{shown}");
+            assert!(shown.contains("[source-event:"), "{shown}");
             assert!(shown.contains(detail) && shown.contains('7'));
         }
         assert_eq!((&quarantined.native_id, &bounded.native_id), (&id, &id));

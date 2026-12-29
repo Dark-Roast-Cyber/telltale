@@ -184,6 +184,7 @@ pub use telltale_schema::source::Source;
 pub use telltale_sources::acquisition::{
     AcquisitionError, BoundedReadError, BoundedUnit, QuarantinedUnit,
 };
+pub use telltale_sources::acquisition::{SourceRetry, UnreadableSource};
 pub use telltale_sources::discovery::{
     DiscoveryError, DiscoveryRoot, ProfileRoots, discover_sources, discover_sources_best_effort,
     discover_watch_roots_for_clients, profile_setting_names,
@@ -210,6 +211,7 @@ pub use telltale_schema::action_record::{
     ACTION_RECORD_MAX_INPUT_BYTES, ACTION_RECORD_V1_ID, ACTION_RECORD_V1_SCHEMA,
     ActionRecordContext, ActionRecordContribution, ActionRecordError, ActionRecordErrorCategory,
     ActionRecordEvidence, ActionRecordFinding, ActionRecordHighlight, ActionRecordV1,
+    DeliveryCheck, DeliveryNews,
 };
 pub use telltale_schema::action_record_v2::{
     ACTION_RECORD_V2_ID, ACTION_RECORD_V2_SCHEMA, ActionRecordV2,
@@ -490,7 +492,8 @@ pub struct ControlledScan {
     /// Every other one ran to its end, which may be a failure
     /// ([`SourceScan::failure`]); read each outcome. A later scan of an
     /// interrupted source reads its selection again, so its findings,
-    /// quarantined and bounded units can repeat: deduplicate by coordinates.
+    /// quarantined and bounded units can repeat:
+    /// [`ActionRecordV2::check_delivered`] recognizes the findings.
     pub scans: Vec<SourceScan>,
     /// Why the batch stopped early; `None` when every source was processed.
     pub stopped: Option<ScanStop>,
@@ -701,6 +704,7 @@ pub struct SourceScanFailure {
     stage: SourceFailureStage,
     acquisition: Option<AcquisitionError>,
     processing: Option<telltale_detect::v2::ProcessingError>,
+    unreadable: Option<UnreadableSource>,
 }
 
 impl SourceScanFailure {
@@ -717,6 +721,21 @@ impl SourceScanFailure {
     pub fn processing_code(&self) -> Option<&'static str> {
         self.processing
             .map(telltale_detect::v2::ProcessingError::code)
+    }
+    /// Why the source could not be read at all, such as a lock or a missing file.
+    /// `None` for a source that was read, and refused or not evaluated for what it
+    /// holds.
+    pub fn unreadable(&self) -> Option<UnreadableSource> {
+        self.unreadable
+    }
+    /// When it can help to scan the source again. Keep the resume token you have
+    /// until a scan succeeds.
+    pub fn retry(&self) -> SourceRetry {
+        let refused = self.stage == SourceFailureStage::SourceScope;
+        if refused && self.unreadable.is_none() {
+            return SourceRetry::NotAsAsked;
+        }
+        SourceRetry::of(self.acquisition, self.unreadable)
     }
     /// The closed code carried by the source's Event 3 `scanner_error`.
     pub fn code(&self) -> &'static str {
@@ -779,7 +798,7 @@ impl SourceScan {
     /// An interrupted scan returns the token it resumed from unchanged (or
     /// `None` after a bootstrap read), so the next scan replays the
     /// interrupted work, including sessions that finished before the stop:
-    /// deduplicate them by coordinates. A deadline too short for the source
+    /// [`ActionRecordV2::check_delivered`] recognizes them. A deadline too short for the source
     /// stops at the same place every time; increase it to make progress.
     pub fn resume_token(&self) -> Option<&ResumeToken> {
         self.resume_token.as_ref()
@@ -789,11 +808,11 @@ impl SourceScan {
     /// one scan reads a bounded part of an OpenCode store, the oldest first. The CLI
     /// warns of the same state as `source_backlog_unfinished`.
     ///
-    /// Accept the findings, store [`Self::resume_token`], and scan again with it at
-    /// once, without waiting for a change, until this is `false`. A scan that was
-    /// interrupted says what the token it resumed from says. `false` when there is no
-    /// token: a scan that failed ([`Self::failure`]) says nothing of a backlog, so go
-    /// on with the token you have.
+    /// Accept the findings, store [`Self::resume_token_to_store`], and scan again with
+    /// [`Self::resume_token`] at once, without waiting for a change, until this is
+    /// `false`. A scan that was interrupted says what the token it resumed from says.
+    /// `false` when there is no token: a scan that failed ([`Self::failure`]) says
+    /// nothing of a backlog, so go on with the token you have.
     pub fn backlog_unfinished(&self) -> bool {
         let token = self.resume_token.as_ref();
         token.is_some_and(|token| token.position.draining)
@@ -805,9 +824,8 @@ impl SourceScan {
     /// that time, so new activity is not evaluated. The CLI warns of the same
     /// state as `source_position_ahead_of_clock`.
     ///
-    /// Do not store such a token. Go on with the last one that was not ahead,
-    /// or with none, and tell the operator: the clock or the message is wrong.
-    /// `false` when there is no token.
+    /// Do not store such a token but what [`Self::resume_token_to_store`] gives, which is
+    /// never ahead. `false` when there is no token.
     pub fn resume_position_ahead_of(&self, now: std::time::SystemTime) -> bool {
         let now = now
             .duration_since(std::time::UNIX_EPOCH)
@@ -819,6 +837,35 @@ impl SourceScan {
                 descriptor.is_ahead_of(token.position.stream, token.position.checkpoint, now)
             })
         })
+    }
+
+    /// The token to store after this scan: [`Self::resume_token`], but at most as far as
+    /// a later scan may begin. A message can be written after a scan and be dated before
+    /// the last one it read. So a scan from this token reads again what is dated up to
+    /// ten minutes before `now`, also in an unfinished backlog, which goes on from
+    /// [`Self::resume_token`] without looking back. `None` when there is no token.
+    ///
+    /// `now` is the host's clock from before the first of the scans that went on from
+    /// each other in memory while [`Self::backlog_unfinished`]. With a later one, what
+    /// was written during these scans can be missed.
+    pub fn resume_token_to_store(&self, now: std::time::SystemTime) -> Option<ResumeToken> {
+        let token = self.resume_token.as_ref()?;
+        let since = now.duration_since(std::time::UNIX_EPOCH);
+        let millis = since.map_or(0, |since| since.as_millis());
+        let now = i64::try_from(millis).unwrap_or(i64::MAX);
+        let mut position = token.position;
+        // The next scan takes the overlap from a checkpoint, but not from a cut, and goes
+        // on strictly after that one.
+        position.checkpoint = position.checkpoint.min(now);
+        let overlap = telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS;
+        let latest = now.saturating_sub(overlap).saturating_sub(1);
+        position.continue_after = position.continue_after.map(|cut| cut.min(latest));
+        let descriptor = resume_descriptor(&self.source)?;
+        Some(ResumeToken::new(
+            descriptor,
+            token.binding.clone(),
+            position,
+        ))
     }
 
     /// Set when [`ScanControl`] stopped this source before it finished. Only
@@ -890,6 +937,7 @@ impl SourceScan {
                     progress: result.progress,
                     acquisition: None,
                     processing: Some(telltale_detect::v2::ProcessingError::Projection),
+                    unreadable: None,
                 })
             }
         });
@@ -931,6 +979,7 @@ impl SourceScan {
                     stage: error.stage,
                     acquisition: error.acquisition,
                     processing: error.processing,
+                    unreadable: error.unreadable,
                 }),
                 visibility_limits: Vec::new(),
                 quarantined: Vec::new(),
@@ -1191,7 +1240,7 @@ impl Pipeline {
     /// [`Self::scan_sources_detailed`] instead, which reports the whole
     /// selection as far as it goes. A resumed
     /// read re-reads a fixed overlap before the token's high-water, so expect
-    /// repeated actions (dedup with replay identity or coordinates). A resumed
+    /// repeated actions ([`ActionRecordV2::check_delivered`]). A resumed
     /// unfinished v2 window instead continues after its raw cut, even below the
     /// checkpoint; older cut tokens without that coordinate replay the overlap.
     /// Regression detection always uses the checkpoint. While
@@ -1400,6 +1449,7 @@ impl Pipeline {
                     BoundedReadError::LimitExceeded,
                 )),
                 processing: None,
+                unreadable: None,
             });
         }
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();

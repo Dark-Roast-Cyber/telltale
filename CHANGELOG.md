@@ -6,6 +6,36 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
+  of a cycle, with an example host that a test kills at each step, and says what that host
+  leaves out.
+- Added, embedding: `SourceScan::resume_token_to_store(now)` gives the resume token to
+  store. A scan from it reads again what is dated up to ten minutes before `now`. A token
+  of an unfinished backlog goes on without looking back, so where it was near the clock or
+  ahead of it, messages written after that scan could stay unread for good. See
+  [positions and the clock](docs/embedding.md#positions-and-the-clock).
+- Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
+  was, so old OpenCode sessions are not read with the new rules. The guide now says how to
+  read them, and how to tell known actions under their new keys. See
+  [replacing rule content](docs/embedding.md#replacing-rule-content).
+- Docs, embedding: the guide said that a library scan has the CLI's defaults. It finds
+  process chains only with `process_chain = true`, which the CLI sets. The guide, the
+  quick start and the example now say and do so. The default is unchanged.
+- Fixed, embedding: the text of a `DiscoveryError`, which the guide prints, named the
+  user's path, and `Debug` of an `Event` a session ID that holds a credential. `Display`
+  and `Debug` of public errors, sources, discovery roots, MCP servers and events now
+  leave paths and rejected input out and show session IDs by their hash. The fields and
+  what is written are unchanged.
+- Added, embedding: `SourceScanFailure::retry()` says when it can help to scan a failed
+  source again, and `unreadable()` tells a locked store, a missing file and a missing
+  permission apart. Existing codes and variants are unchanged.
+- Fixed, embedding: a scan with a deadline waited five seconds for a locked OpenCode or
+  OpenClaw store, however little time was left. It now waits at most half of it.
+- Fixed, embedding: the guide said to take an action as handled when one of its delivery
+  aliases is known. A chain that a later scan finds on such a call was dropped. The new
+  `check_delivered` of an action record compares the rules and the severity as well, and
+  gives what to store. Keys and records are unchanged. See the
+  [migration guide](docs/migrations/0.9.0.md#a-known-alias-does-not-make-an-action-handled).
 - Fixed, sources: records that current Claude Code and Copilot CLI write for
   themselves no longer mark a session as partly read, which also had it read again at
   every scan. They are Claude's `api-request-route`, `session-owner` with `via` and

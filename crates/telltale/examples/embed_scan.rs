@@ -16,7 +16,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .ok_or("usage: embed_scan <session-root>")?;
 
-    let scans = match pipeline.scan_root_detailed(&root, &DetailedEvaluationOptions::default()) {
+    let mut options = DetailedEvaluationOptions::default();
+    // The CLI has this on by default, the library does not.
+    options.process_chain = true;
+    let scans = match pipeline.scan_root_detailed(&root, &options) {
         Ok(scans) => scans,
         Err(error) => {
             match &error {

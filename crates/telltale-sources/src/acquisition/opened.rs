@@ -133,6 +133,7 @@ pub(crate) use store::Store;
 #[cfg(feature = "opencode-sqlite")]
 mod store {
     use super::*;
+    use crate::acquisition::unreadable::{self, UnreadableSource};
     use rusqlite::{Connection, OpenFlags};
     use std::collections::BTreeMap;
     use std::ops::{Deref, DerefMut};
@@ -153,7 +154,13 @@ mod store {
     impl Store {
         pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
             let observed = observer().map(|_| (path.to_owned(), open_files()));
-            let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let opened = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
+            // SQLite does not tell a missing permission from a missing file.
+            let connection = opened.inspect_err(|_| {
+                if let Err(error) = File::open(path) {
+                    unreadable::note(UnreadableSource::of(&error));
+                }
+            })?;
             Ok(Self {
                 connection,
                 observed,

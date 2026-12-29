@@ -195,7 +195,7 @@ pub enum SessionRecordText {
 ///
 /// Non-exhaustive, so a new option is not a breaking change: start from
 /// [`Default`] and set fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SessionRecordOptions {
     /// Return only records after this ordinal.
@@ -237,6 +237,28 @@ pub struct SessionRecordOptions {
     pub root: Option<telltale_sources::discovery::DiscoveryRoot>,
 }
 
+impl std::fmt::Debug for SessionRecordOptions {
+    /// Shows a hash of the session ID.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let session = telltale_schema::event::session_for_logs(self.session_id.as_deref());
+        formatter
+            .debug_struct("SessionRecordOptions")
+            .field("after_ordinal", &self.after_ordinal)
+            .field("after_record_key", &self.after_record_key)
+            .field("since", &self.since)
+            .field("until", &self.until)
+            .field("session_id", &session)
+            .field("max_records", &self.max_records)
+            .field("max_total_bytes", &self.max_total_bytes)
+            .field("max_record_bytes", &self.max_record_bytes)
+            .field("text", &self.text)
+            .field("max_source_bytes", &self.max_source_bytes)
+            .field("content", &self.content)
+            .field("root", &self.root)
+            .finish()
+    }
+}
+
 impl Default for SessionRecordOptions {
     fn default() -> Self {
         Self {
@@ -271,8 +293,14 @@ impl SessionRecordOptions {
     }
 }
 
-/// One redacted record, in store order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+telltale_schema::debug_for_logs!(SessionRecord {
+    ordinal, occurred_at, kind, tool_name, text, truncated, imported, injected, record_key,
+} instead {
+    session_id: telltale_schema::event::session_for_logs(session_id.as_deref()),
+});
+
+/// One redacted record, in store order. `Debug` shows a hash of the session ID.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SessionRecord {
     ordinal: u64,
