@@ -43,6 +43,9 @@
   from the rules. It is still listed with `canonical_values_bounded`. The evidence of such
   a finding is always `[redacted]`: look at the call in the session itself. See
   [what is still not read](docs/rule-format.md#long-results).
+- Fixed, privacy: the digests and match IDs that the scanner state keeps, and debug output
+  of a tool observation, no longer depend on or hold the text of a result that is withheld.
+  A detection in such a result that was reported before can be reported once more.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

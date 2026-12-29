@@ -92,3 +92,23 @@ fn a_large_source_leaves_the_ends_unread_and_listed() {
     assert!(events.contains("synthetic.r0") && !events.contains("synthetic.r2"));
     assert_eq!(result.bounded.len(), 3);
 }
+
+/// Whoever reads the digests of what matched cannot try guesses of a text that is not
+/// shown. A text that is shown has the digest it had.
+#[test]
+fn digests_tell_nothing_of_a_withheld_result() {
+    let digests = |text: &str| {
+        let dir = tempdir().unwrap();
+        let result = scan(&stored(dir.path(), &[result(1, text)]), &rules(3));
+        let [matches] = &result.detection_matches[..] else {
+            panic!("one detection");
+        };
+        assert_eq!(matches.shown.len(), 1);
+        (matches.rule_digests.clone(), matches.shown.clone())
+    };
+    let padding = "word \n".repeat(11_000);
+    let long = |guess: &str| digests(&format!("needle1x {guess}\n{padding}"));
+    assert_eq!(long("one"), long("two"));
+    assert_ne!(digests("needle1x one"), digests("needle1x two"));
+    assert_ne!(digests("needle1x one"), long("one"));
+}

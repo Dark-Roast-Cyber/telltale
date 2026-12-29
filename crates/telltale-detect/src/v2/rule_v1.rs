@@ -18,7 +18,9 @@ use telltale_rules::{
     RuleV1CompatibilityExport, RuleV1CompatibilityModifier, RuleV1CompatibilityRule,
     RuleV1ContentMatcher,
 };
-use telltale_schema::event::{Evidence, PrivacySanitizer, SanitizationContext, evidence_hash};
+use telltale_schema::event::{
+    Evidence, PrivacySanitizer, SanitizationContext, WITHHELD, evidence_hash,
+};
 use telltale_schema::observation::{
     CanonicalObservationV2, IdentityBasis, IdentityCoordinateValue, JsonValue, ObservationBody,
     ObservationFamily, ObservationStage,
@@ -755,14 +757,27 @@ pub(super) fn evidence_material(
         })?;
         RetentionBudget::validate_text(&redacted_value)?;
         budget.charge(value.len())?;
-        let is_withheld = selector.reads_result()
-            && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
+        let (hash, is_withheld) = match_hash(selector, observation, value);
         Ok(FieldEvidence {
             text: redacted_value,
-            hash: evidence_hash(value),
+            hash,
             is_withheld,
         })
     })
+}
+
+/// The hash by which digests and IDs know the `value` a match is about, and whether that
+/// is withheld. Anyone can try guesses of a text on its hash, so one that is withheld
+/// has the hash of the marker: the observation still tells such matches apart.
+fn match_hash(
+    selector: super::SelectorId,
+    observation: &CanonicalObservationV2,
+    value: &str,
+) -> (String, bool) {
+    let is_withheld = selector.reads_result()
+        && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
+    let known = if is_withheld { WITHHELD } else { value };
+    (evidence_hash(known), is_withheld)
 }
 
 /// Rule v1 metadata reconstructed from matched atomic rules and triggered
@@ -1554,7 +1569,7 @@ impl Material {
                 budget,
                 |value, budget| {
                     budget.charge(value.len())?;
-                    Ok(evidence_hash(value))
+                    Ok(match_hash(selector, observation, value).0)
                 },
             )?),
         };
