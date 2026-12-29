@@ -7,7 +7,9 @@
 //! cut it.
 
 use super::*;
-use crate::cli::scan::misses_new_messages;
+use crate::cli::scan::{
+    EvidenceIdentity, join_looked_back, misses_new_messages, select_source_events,
+};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -221,8 +223,9 @@ struct Loss {
 struct Outcome {
     messages: usize,
     losses: Vec<Loss>,
-    /// Links of chains that the scans found, and those of one read of the store.
+    /// Links of chains that the scans reported, and those of one read of the store.
     chains: [BTreeSet<[u8; 16]>; 2],
+    chains_twice: usize,
     /// It was read to the end within the scans that it may take.
     ended: bool,
 }
@@ -235,6 +238,56 @@ struct Run {
 }
 
 impl Run {
+    /// What the scan tells of chains, after what earlier ones told.
+    fn report(&mut self, state: &mut ScanState, result: &CanonicalProcessingResult) {
+        let source = &self.scanner.source;
+        let of_source = result.events.iter().cloned();
+        let mut detections = of_source
+            .map(|event| (source.clone(), event))
+            .collect::<Vec<_>>();
+        let matches = result.detection_matches.iter().cloned();
+        let mut matches = matches
+            .map(|matches| (matches.event_id.clone(), matches))
+            .collect();
+        let looked_back = result.looked_back.iter().cloned();
+        let mut fingerprints = Default::default();
+        let joined = join_looked_back(
+            state,
+            &mut fingerprints,
+            &Default::default(),
+            &Default::default(),
+            &mut detections,
+            &mut matches,
+            looked_back.map(|found| (source.clone(), found)).collect(),
+        );
+        let evidence = EvidenceIdentity {
+            matches,
+            joined,
+            ..Default::default()
+        };
+        let selected = select_source_events(
+            state,
+            &mut fingerprints,
+            false,
+            Vec::new(),
+            detections,
+            Vec::new(),
+            &evidence,
+        );
+        let output = &mut self.scanner.output;
+        let mut told = BTreeSet::new();
+        for event in &selected.events {
+            if let Some(joined) = evidence.joined.get(&event.event_id) {
+                let known = joined.links.iter().all(|link| told.contains(link));
+                output.chains_twice += usize::from(known);
+                told.extend(joined.links.iter().copied());
+            }
+            let matches = evidence.matches.get(&event.event_id);
+            told.extend(matches.into_iter().flat_map(chains));
+        }
+        output.chains.extend(told);
+    }
+
     /// Whether the store was read to its end.
     fn scan(&mut self, limits: (usize, usize), between: &[Act], killed: bool) -> bool {
         self.world.borrow_mut().scans += 1;
@@ -262,7 +315,7 @@ impl Run {
             let evidence = result.events.iter().flat_map(|event| &event.evidence);
             let found = evidence.flat_map(|evidence| markers(&evidence.redacted_value));
             self.scanner.output.evaluated.extend(found);
-            self.scanner.output.chains.extend(chains(&result));
+            self.report(&mut state, &result);
             state.save_unlocked(&self.scanner.state).unwrap();
         }
         let left = std::mem::take(&mut self.world.borrow_mut().between);
@@ -385,7 +438,11 @@ fn play(seed: u64, in_order: bool) -> Outcome {
     Outcome {
         messages,
         losses: losses.collect(),
-        chains: [run.scanner.output.chains.clone(), chains(&whole).collect()],
+        chains: [
+            run.scanner.output.chains.clone(),
+            whole.detection_matches.iter().flat_map(chains).collect(),
+        ],
+        chains_twice: run.scanner.output.chains_twice,
         ended: finished == 2,
     }
 }
@@ -434,19 +491,25 @@ fn nothing_written_in_time_is_lost_without_a_warning_whatever_the_clock_does() {
     assert!(messages > 0, "the stores were empty");
 }
 
-/// Whatever ends a window or a scan between two steps, the scans find each chain that one
+/// Whatever ends a window or a scan between two steps, the scans report each chain that one
 /// read of the whole store has. Where messages are dated in another order than they are
-/// written, the two can differ.
+/// written, the two can differ. No scan reports one again that two of its windows have.
 #[test]
-fn a_chain_is_found_wherever_windows_and_scans_end() {
-    let seeds = std::env::var("TELLTALE_CLOCK_SEEDS").map_or(24, |seeds| seeds.parse().unwrap());
+fn a_chain_is_reported_wherever_windows_and_scans_end() {
+    // In the last of these a detection for one chain shows another.
+    let seeds = std::env::var("TELLTALE_CLOCK_SEEDS").map_or_else(
+        |_| (0..12).chain([42]).collect::<Vec<_>>(),
+        |seeds| (0..seeds.parse().unwrap()).collect(),
+    );
     let mut chains = 0;
-    for seed in 0..seeds {
+    for seed in seeds {
         let outcome = play(seed, true);
         let [found, whole] = &outcome.chains;
         assert!(outcome.ended && outcome.losses.is_empty(), "seed {seed}");
         let missed = whole.difference(found).count();
         assert_eq!(missed, 0, "seed {seed}: of {} chains", whole.len());
+        assert_eq!(outcome.chains_twice, 0, "seed {seed}");
+        assert_eq!(play(seed, false).chains_twice, 0, "seed {seed}");
         chains += whole.len();
     }
     assert!(chains > 0, "the stores had none");

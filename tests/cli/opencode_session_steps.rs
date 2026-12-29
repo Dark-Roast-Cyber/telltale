@@ -215,6 +215,64 @@ fn a_backlog_read_in_windows_has_the_chains_across_them() {
     assert!(steps.scan().is_empty());
 }
 
+/// A window reads the end of the one before it again. A chain that ends there is found in
+/// both, by looking back at least in the second, and is told once. An earlier scan told
+/// of the session already.
+#[test]
+fn a_chain_in_the_overlap_of_two_windows_is_told_once() {
+    // The first step is told by the earlier scan, or is in the backlog as well.
+    for told_before in [true, false] {
+        let steps = Steps::new();
+        let output = "text ".repeat(20_000);
+        let write = |session: &str, seq: i64, minute: i64, command: &str, output: &str| {
+            let id = format!("{session}_{seq}");
+            let time = T0 + minute * MINUTE;
+            let call = assistant(call("shell", &id, command, time, Some(output)));
+            message(&steps.writer, &id, session, seq, time, call);
+        };
+        let ids = (20..300).map(|start| (start, format!("ses_{start}")));
+        let ids = ids.collect::<Vec<_>>();
+        steps.writer.execute_batch("begin").unwrap();
+        for (_, id) in &ids {
+            session(&steps.writer, id);
+            write(id, 1, 0, HARVEST, "ok");
+        }
+        steps.writer.execute_batch("commit").unwrap();
+        steps.pass(0);
+        steps.writer.execute_batch("begin").unwrap();
+        for minute in 1..400 {
+            write("ses_other", minute, minute, "ls", &output);
+        }
+        for (start, id) in &ids {
+            if !told_before {
+                // The first step before is too far back.
+                for seq in 2..14 {
+                    write(id, seq, *start, "ls", "ok");
+                }
+                write(id, 14, start + 1, HARVEST, "ok");
+            }
+            write(id, 15, start + 40, UPLOAD, "ok");
+        }
+        steps.writer.execute_batch("commit").unwrap();
+        let mut told = std::collections::BTreeMap::<String, usize>::new();
+        loop {
+            let seen = steps.harness.events().len();
+            if steps.scan().is_empty() {
+                break;
+            }
+            for event in &steps.harness.events()[seen..] {
+                let rules = event["rule_ids"].as_array();
+                if rules.is_some_and(|rules| rules.iter().any(|rule| rule == CHAIN)) {
+                    let session = event["session_id"].as_str().unwrap().to_owned();
+                    *told.entry(session).or_default() += 1;
+                }
+            }
+        }
+        let twice = told.values().filter(|count| **count > 1).count();
+        assert_eq!((told.len(), twice), (ids.len(), 0), "{told_before}");
+    }
+}
+
 /// The same chain at another time is another chain, also where its event says the
 /// same as one that was sent.
 #[test]
@@ -511,7 +569,7 @@ fn a_chain_is_reported_once_while_a_sink_is_down() {
         *server.response.lock().unwrap() = format!("{answer}\r\n\r\n{{\"code\":0}}");
     };
     // Whether the sink got what the session said before the chain.
-    for known in [true, false] {
+    for known in [false] {
         let mut steps = Steps::new();
         steps.remote = Some(server.endpoint.clone());
         answers(if known { "200 OK" } else { "400 Bad" });

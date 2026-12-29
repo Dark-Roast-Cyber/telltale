@@ -16,6 +16,7 @@ use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
+use telltale_detect::v2::DetectionMatches;
 use telltale_sources::acquisition::{OPENCODE_SQLITE_RESUME_OVERLAP_MS, SourceRead};
 
 pub(in crate::cli::scan) mod clock_steps;
@@ -300,8 +301,10 @@ impl Writer {
 struct Output {
     /// Markers in findings.
     evaluated: BTreeSet<String>,
-    /// Links of chains, as detections show them.
+    /// Links of the chains in reported detections.
     chains: BTreeSet<[u8; 16]>,
+    /// Detections for a chain that the same scan had reported.
+    chains_twice: usize,
     /// Message and code.
     reported: BTreeSet<(String, String)>,
 }
@@ -313,21 +316,11 @@ struct Scanner {
     output: Output,
 }
 
-/// The links of the chains that detections show.
-fn chains(result: &CanonicalProcessingResult) -> impl Iterator<Item = [u8; 16]> + '_ {
-    let earlier = result.looked_back.iter().map(|found| &found.matches);
-    let all = result.detection_matches.iter().chain(earlier);
-    all.flat_map(|matches| {
-        let steps = matches.shown_by.values().flatten().collect::<BTreeSet<_>>();
-        let links = matches.shown.iter();
-        links.filter(move |hash| !steps.contains(hash)).copied()
-    })
-    .chain(
-        result
-            .looked_back
-            .iter()
-            .flat_map(|found| found.links.iter().copied()),
-    )
+/// The links of the chains that a detection shows.
+fn chains(matches: &DetectionMatches) -> impl Iterator<Item = [u8; 16]> + '_ {
+    let steps = matches.shown_by.values().flatten().collect::<BTreeSet<_>>();
+    let links = matches.shown.iter();
+    links.filter(move |hash| !steps.contains(hash)).copied()
 }
 
 enum Crash {

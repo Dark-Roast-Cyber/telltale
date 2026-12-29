@@ -1843,13 +1843,36 @@ fn join_looked_back(
         }
         (found.is_some(), event)
     };
+    // Two windows can find one chain, as the second reads the end of the first again.
+    // The state knows of neither yet, so what this scan tells of each session is noted
+    // here, apart from what the allowlist hides.
+    let sessions = looked_back.iter().map(|(_, earlier)| &earlier.event);
+    let sessions = sessions.map(|event| event.session_id.clone());
+    let sessions = sessions.collect::<BTreeSet<_>>();
+    let mut told = BTreeMap::<_, BTreeSet<[u8; 16]>>::new();
+    for (source, event) in detections.iter() {
+        if sessions.contains(&event.session_id)
+            && let Some(matches) = matches.get(&event.event_id)
+        {
+            let (hidden, _) = suppressed(source, event);
+            let session = event.session_id.clone();
+            let told = told.entry((source_fingerprints.get(source), session, hidden));
+            told.or_default().extend(&matches.shown);
+        }
+    }
     for (source, earlier) in looked_back {
         let fingerprint = source_fingerprints.get(&source);
         let (hides, event) = suppressed(&source, &earlier.event);
         let (matches_now, links) = (&earlier.matches, &earlier.links);
+        let session = (fingerprint.clone(), event.session_id.clone(), hides);
+        let told = told.entry(session).or_default();
+        if links.iter().all(|link| told.contains(link)) {
+            continue;
+        }
         if !state.links_are_news(&fingerprint, &event, &rules.routine, matches_now, links) {
             continue;
         }
+        told.extend(links.iter().chain(&matches_now.shown));
         let id = earlier.event.event_id.clone();
         let place = earlier.replaces.and_then(|replaced| {
             let mut events = detections.iter();
