@@ -786,12 +786,14 @@ Claude Code adapter notes:
   separately in the scan summary.
 - A saved result that is too long for the 64 KiB budget of direct result text is
   evaluated in part and listed as a bounded unit. Kept are whole lines from its
-  start and its end, up to that budget together. Of a file of 1 MiB or more only lines
-  from the start are kept, as nothing tells what the rest makes of its end. Left out
-  are a line that has no room, whole, and lines that redaction reads otherwise
-  beside what is left out, as the value of a secret whose name is gone. Long results
-  may take 4 MiB of a source, after all shorter ones have theirs. Where nothing is kept, or there is no byte budget left for a file, the
-  notice and its preview are evaluated and the result is listed all the same.
+  start and its end, up to that budget together. Of a file of 1 MiB or more, of
+  which only the start is read, the first lines have all the room that they fill. A line
+  that has no room is left out whole. Rules read what is kept. Evidence and session records show it only
+  where the [rule for cut results](privacy-model.md#cut-results) allows it, and
+  `[redacted]` otherwise, so always for a file with more than 256 KiB of text. Long
+  results may take 4 MiB of a source, after all shorter ones have theirs. Where nothing
+  is kept, or there is no byte budget left for a file, the notice and its preview are
+  evaluated and the result is listed all the same.
 - An unknown record type or content block, a value of the wrong type, or a
   record whose own values exceed a canonical bound, is reported by session,
   record `uuid`, sequence and bound, never content; the rest of the

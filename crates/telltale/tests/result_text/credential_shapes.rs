@@ -520,7 +520,7 @@ fn far_name() -> Vec<String> {
 
 /// Every text and digest of a source's scan and records that a reader can see, with the
 /// findings themselves apart: what matched, its scores and identities.
-fn seen(source: &Source, rules: &Pipeline) -> (String, Vec<Value>, Vec<(String, bool)>) {
+pub(super) fn seen(source: &Source, rules: &Pipeline) -> (String, Vec<Value>, Vec<(String, bool)>) {
     let scan = scan(rules, source, "seen");
     let mut found = Vec::new();
     let mut output = String::new();

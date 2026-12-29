@@ -715,8 +715,11 @@ pub(crate) enum SavedText {
 /// What a call may keep of a text that is too long for one.
 #[derive(Debug)]
 pub(crate) struct Excerpt {
-    /// Those of its lines that have room and are safe beside what is left out.
+    /// Those of its lines that have room.
     lines: Option<String>,
+    /// Whether they are for the rules alone, see [`ToolObservation::withholds_result`].
+    /// Only the whole text tells that, not the lines.
+    is_withheld: bool,
     replaced: Vec<BoundedValue>,
 }
 
@@ -740,7 +743,11 @@ impl Excerpt {
             Some(JsonValue::String(lines)) => Some(lines.clone()),
             _ => None,
         };
-        Ok(Self { lines, replaced })
+        Ok(Self {
+            lines,
+            is_withheld: body.withholds_result(),
+            replaced,
+        })
     }
 }
 
@@ -756,8 +763,9 @@ pub(crate) struct LongTexts {
 }
 
 /// [`with_source_result`] for the `text` of a saved result. Where it is replaced, as
-/// it is too long, the call keeps those of its lines that have room and are safe
-/// beside what is left out, or else the notice.
+/// it is too long, the call keeps those of its lines that have room, or else the notice.
+/// The lines are withheld from display if the whole text says so, or, where a call has
+/// room for fewer of them, the lines left out for that.
 pub(crate) fn with_saved_result(
     body: ToolObservation,
     text: &serde_json::Value,
@@ -787,6 +795,12 @@ pub(crate) fn with_saved_result(
     {
         let blocks = line_blocks(lines, true);
         body = body.with_result_text_of(&blocks, text_room(bounds))?;
+        if let SavedText::Long(excerpt) = &saved.read
+            && excerpt.is_withheld
+            && !is_silent(&body)
+        {
+            body = body.with_withheld_result();
+        }
     }
     if is_silent(&body) {
         let notice = serde_json::json!([{"type": "text", "text": saved.notice}]);

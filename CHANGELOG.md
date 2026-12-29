@@ -35,7 +35,8 @@
   the session was, and nothing said so: such a result is now listed with
   `canonical_values_bounded`, and the coverage of its session is partial. Up to
   4 MiB of such results are read for each session, each file once, which can add a few
-  seconds to a scan of it.
+  seconds to a scan of it. What is kept is shown by the same rule as other cut results,
+  so evidence from a file with more than 256 KiB of text is `[redacted]`.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

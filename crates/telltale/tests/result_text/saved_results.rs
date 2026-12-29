@@ -21,6 +21,48 @@ fn saved(directory: &Path, text: &str) -> Source {
     source(ClientId::Claude, "claude.projects", SourceKind::Jsonl, path)
 }
 
+/// Whether a saved result is shown is decided on all that was read of it, and the rules
+/// read what is kept of it either way.
+#[test]
+fn a_saved_result_that_cannot_be_judged_is_detected_and_withheld() {
+    let rules = synthetic();
+    let needle = "result-needle Synth42\n";
+    let undivided = format!("{}\n", "x".repeat(68_000));
+    let of = |text: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        credential_shapes::seen(&saved(directory.path(), text), &rules)
+    };
+    let shown = of(&format!("{}{needle}", LINE.repeat(3_000)));
+    assert!(shown.1.len() > 1, "{:?}", shown.1);
+    assert!(shown.0.contains("Synth42"));
+    // A bounded record holds the start alone.
+    assert!(shown.2.iter().any(|(text, _)| text.contains("Synth42")));
+    for (case, text) in [
+        (
+            "cut beside a line that redaction cannot divide",
+            format!("{undivided}{needle}"),
+        ),
+        (
+            "longer than redaction reads, at the end",
+            format!("{}{needle}", LINE.repeat(6_000)),
+        ),
+        (
+            "longer, at the start",
+            format!("{needle}{}", LINE.repeat(6_000)),
+        ),
+        ("not read whole", format!("{needle}{}", LINE.repeat(30_000))),
+    ] {
+        let (output, found, records) = of(&text);
+        assert_eq!(found, shown.1, "{case}");
+        assert!(!output.contains("Synth42"), "{case}");
+        assert_eq!(records.len(), 2, "{case}");
+        for (text, truncated) in records {
+            assert_eq!((text.as_str(), truncated), ("[redacted]", true), "{case}");
+        }
+        assert!(!output.contains("\"hash\":\"sha256"), "{case}: {output}");
+    }
+}
+
 /// All that a scan gives out.
 fn output(pipeline: &Pipeline, text: &str) -> String {
     let directory = tempfile::tempdir().unwrap();

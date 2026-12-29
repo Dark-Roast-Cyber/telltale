@@ -763,10 +763,18 @@ impl ToolObservation {
     }
     /// Whether text of the result's content blocks was left out, and it is not certain
     /// that redaction hides without it all that it hides with it. What is kept is then
-    /// for rules alone: show nothing of it, redacted or not, and no digest of it. Only
-    /// [`Self::with_result_text_of`] finds that out.
+    /// for rules alone: show nothing of it, redacted or not, and no digest of it.
+    /// [`Self::with_result_text_of`] finds that out, or [`Self::with_withheld_result`]
+    /// says so.
     pub fn withholds_result(&self) -> bool {
         self.withholds_result
+    }
+    /// Withholds the result from display ([`Self::withholds_result`]), where the list
+    /// given to [`Self::with_result_text_of`] was itself only a part of what the tool
+    /// returned. It changes nothing that the rules read. Set the result first.
+    pub fn with_withheld_result(mut self) -> Self {
+        self.withholds_result = true;
+        self
     }
     /// The operands kept of arguments that were replaced whole.
     pub(crate) fn operands(&self) -> Option<&JsonValue> {
