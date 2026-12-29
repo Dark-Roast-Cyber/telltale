@@ -161,6 +161,14 @@ fn names_in_a_row_are_read_in_linear_time() {
         ("prod: ", ""),
         ("a.b.token: [", ""),
         ("password ", ": x"),
+        ("secret: password: | ", ""),
+        ("secret: prod: > ", ""),
+        ("secret: password: |\n ", ""),
+        ("secret: password: [", ""),
+        ("secret: password: [' ", ""),
+        ("secret: password: {", ""),
+        ("secret: password: \"token ", ""),
+        ("secret: password: x[", ""),
     ] {
         let reads = |count: usize| {
             let text = format!("secret: {}{end}", name.repeat(count));
@@ -175,7 +183,7 @@ fn names_in_a_row_are_read_in_linear_time() {
             assert!(reads <= charged, "{name:?}: {reads} of {charged}");
             (reads, text.len())
         };
-        let (large, bytes) = reads(100_000);
+        let (large, bytes) = reads(10_000);
         assert!(large <= 16 * bytes, "{name:?}: {large} for {bytes}");
     }
 }

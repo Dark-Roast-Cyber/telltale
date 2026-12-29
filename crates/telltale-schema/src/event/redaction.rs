@@ -3824,6 +3824,9 @@ struct AssignmentScanner<'a> {
     quoted: [Option<QuotedRun>; 2],
     /// The value of a name that the last assignment took as its own value.
     taken: Option<TakenName>,
+    /// Where the last block that was read for one ends. One that starts before that ends
+    /// there too, or is masked up to there with it.
+    block_to: usize,
 }
 
 /// A name that stands where another's value is read: `credentials:`, then
@@ -3870,6 +3873,7 @@ impl<'a> AssignmentScanner<'a> {
             run: None,
             quoted: [None, None],
             taken: None,
+            block_to: 0,
         }
     }
 
@@ -3905,7 +3909,10 @@ impl<'a> AssignmentScanner<'a> {
         let end = if is_list {
             rest.len()
         } else if rest.starts_with(['|', '>']) {
-            let end = block_end(text, name);
+            if name.value >= self.block_to {
+                self.block_to = block_end(text, name);
+            }
+            let end = self.block_to;
             name.value_end = Some(end);
             end - name.value
         } else {
