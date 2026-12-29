@@ -255,14 +255,28 @@ pub(super) fn validate_scan_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
     let resolution = execution.rules.resolve()?;
-    let plan = cached_rule_plan(
-        &resolution.rule_set.compatibility_export(),
+    validate_detection_content(
+        &resolution.rule_set,
         execution.session_scoring,
-    )?;
-    if let Some(request) = execution.tokenization {
+        execution.tokenization,
+        execution.allowlist_path,
+    )
+}
+
+/// Compiles the resolved rules and the tokenization setting, and reads the
+/// allowlist, as a scan does. `config validate` uses it too, so it refuses
+/// what a scan would.
+pub(super) fn validate_detection_content(
+    rule_set: &telltale_rules::CompiledRuleSet,
+    scoring: SessionScoring,
+    tokenization: Option<&crate::settings::TokenizationRequest>,
+    allowlist: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let plan = cached_rule_plan(&rule_set.compatibility_export(), scoring)?;
+    if let Some(request) = tokenization {
         cached_tokenization(&plan, request)?;
     }
-    load_allowlist(execution.allowlist_path)?;
+    load_allowlist(allowlist)?;
     Ok(())
 }
 

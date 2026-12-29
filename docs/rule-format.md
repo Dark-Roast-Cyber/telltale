@@ -462,7 +462,7 @@ stay in the catalog and keep their `name` and `id`, but do not run.
 `telltale.enabled: false` disables a rule regardless of status. Overrides
 (`overrides.d`) set the `enabled` or `score` of a rule or chain by `name`, and
 policies (`policies.d`) select rules by `name` and category, without editing
-the rule; see [Install](install.md#community-rules-and-rule-packages).
+the rule. An override may score a chain above 100, but not a rule; see [Install](install.md#community-rules-and-rule-packages).
 
 ## Chains
 

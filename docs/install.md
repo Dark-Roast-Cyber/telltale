@@ -866,7 +866,9 @@ embedded version; scans record the same list under
 `effective_configuration.rules.packages`.
 
 Use overrides for local rule disablement or score tuning without editing bundled
-or custom rule files. `rule_id` is the rule's `name`:
+or custom rule files. `rule_id` is the `name` of a rule or a chain. A rule's
+`score` is 0 to 100, as in a rule file, and a higher one is refused; a chain's may
+be higher:
 
 <!-- rule-example: skip -->
 ```yaml
@@ -896,7 +898,8 @@ not discover `allowlists.d` or `outputs.d`; `--no-local-config` bypasses discove
 Use `telltale config validate` as the local config preflight before running scans with
 custom content. It resolves config the same way as `scan` and `watch`, validates
 the effective rule, override, and policy set, validates the selected allowlist
-YAML, and prints a JSON status summary without reading session stores.
+YAML, compiles the rules and the tokenization setting, and prints a JSON status
+summary without reading session stores.
 
 Use `telltale rules export-default` when you want to inspect or fork the bundled
 default rules from an installed binary. Save an edited copy in the intended

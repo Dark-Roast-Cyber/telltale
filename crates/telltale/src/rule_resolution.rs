@@ -216,7 +216,7 @@ pub enum RuleContentErrorCode {
     DuplicateId,
     /// An override entry has an empty `rule_id` or `reason`, a `reason` over
     /// 256 characters or with control or invisible formatting characters
-    /// other than tab and newline, or sets nothing.
+    /// other than tab and newline, sets nothing, or scores a rule above 100.
     InvalidOverride,
     /// An override names a `rule_id` that no rule or chain modifier in the
     /// content has.

@@ -1490,7 +1490,12 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
     let settings = config.load_settings(Default::default())?;
     let (resolved_config, resolution) = config.resolve_rules(&settings)?;
     let rule_set = &resolution.rule_set;
-    crate::allowlist::load_allowlist(resolved_config.allowlist_path.as_deref())?;
+    scan::validate_detection_content(
+        rule_set,
+        settings.session_scoring(),
+        settings.tokenization.request(),
+        resolved_config.allowlist_path.as_deref(),
+    )?;
     let loaded_outputs =
         sink_config::load_outputs_config_with_delivery(&resolved_config.discovered.output_paths)?;
     let output_specs = &loaded_outputs.sinks;

@@ -112,6 +112,10 @@
   that are read as before**. A host can be given actions again that it already handled.
   Replay identities do not change. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#native-action-profile-22-and-downloads-that-run).
+- Fixed, configuration: an override that scores a rule above 100 is refused, and the
+  message names the rule. `config validate` accepted it, and every scan then stopped with only
+  `score_out_of_range`. `config validate` now also compiles the rules and the tokenization
+  setting, so it refuses what stops a scan there.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

@@ -1498,6 +1498,28 @@ overrides:
     );
     let stderr = String::from_utf8_lossy(&no_effect.stderr);
     assert!(stderr.contains("must set enabled or score"));
+
+    fs::write(
+        &override_path,
+        r#"version: 1
+overrides:
+  - rule_id: network.download
+    score: 120
+    reason: Scores above 100 stop a scan.
+"#,
+    )
+    .expect("write high score override");
+    let high_score = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["config", "validate", "--config-dir"])
+        .arg(&config_root)
+        .output()
+        .expect("run telltale config validate");
+    assert!(!high_score.status.success());
+    let stderr = String::from_utf8_lossy(&high_score.stderr);
+    assert!(
+        stderr.contains("'network.download'") && stderr.contains("0 to 100"),
+        "{stderr}"
+    );
 }
 
 #[test]

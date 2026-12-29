@@ -736,4 +736,13 @@ fn unknown_rule_fails_scan(patterns: &str, expected: &str) {
     assert!(stderr.contains(expected), "{stderr}");
     assert!(!stderr.contains("SECRET-SHAPE"), "{stderr}");
     assert!(!log_path.exists(), "no output before the error");
+
+    // The preflight compiles as the scan does and says the same.
+    let validate = telltale(temp.path())
+        .args(["config", "validate", "--config-dir"])
+        .arg(&config_root)
+        .output()
+        .expect("run telltale config validate");
+    assert!(!validate.status.success());
+    assert_eq!(String::from_utf8_lossy(&validate.stderr), stderr);
 }
