@@ -1559,6 +1559,20 @@ pub fn files_read_along(
     }
 }
 
+/// The directory that [`files_read_along`] looks in for `source`, and how: the answer is
+/// the same for all sources of `client` with the same one. `None` if it finds nothing.
+#[doc(hidden)]
+pub fn read_along_directory(
+    client: ClientId,
+    source: &std::path::Path,
+    reach: opened::Reach,
+) -> Option<(std::path::PathBuf, opened::Reach)> {
+    match client {
+        ClientId::Claude => crate::sources::claude::native::spilled_results_at(source, reach),
+        _ => None,
+    }
+}
+
 /// The directories of the sources that the file `path`, which is none, may be read
 /// along with. A directory gives none: [`files_read_along`] tells what is in it.
 #[doc(hidden)]

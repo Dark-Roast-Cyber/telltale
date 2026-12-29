@@ -263,3 +263,41 @@ fn a_file_is_surely_missing_only_if_none_has_a_name_like_it() {
     assert!(!lacks(&["LONGNA~1.TXT"], "r.txt"));
     assert!(!lacks(&["other.txt"], "OTHER~1.TXT"));
 }
+
+/// The stored results of a session are looked at once, however many subagents it has.
+#[test]
+fn the_files_of_a_folder_are_listed_once_for_all_sources_of_a_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().canonicalize().unwrap();
+    let subagents = project.join("s/subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::create_dir_all(project.join("s/tool-results")).unwrap();
+    std::fs::write(project.join("s/tool-results/r.txt"), "text").unwrap();
+    let transcripts = (0..50).map(|at| subagents.join(format!("agent-{at}.jsonl")));
+    let transcripts = transcripts.chain([project.join("s.jsonl"), project.join("t.jsonl")]);
+    let sources = transcripts.map(|path| {
+        std::fs::write(&path, "{}").unwrap();
+        Source {
+            client: ClientId::Claude,
+            kind: SourceKind::Jsonl,
+            source_id: "synthetic".to_string(),
+            path,
+        }
+    });
+    let index = index_of(sources);
+    LISTINGS.set(0);
+    let stamps = stamps(&index);
+    // Of the two sessions, and of all in the project.
+    assert_eq!(LISTINGS.get(), 3);
+    for (path, stamp) in stamps {
+        let has_file = |reach| {
+            let along = stamp.as_ref().unwrap().along.within(reach).unwrap();
+            along.files.len() == 1
+        };
+        let is_of_s = !path.ends_with("t.jsonl");
+        assert_eq!(
+            (has_file(Reach::Own), has_file(Reach::Any)),
+            (is_of_s, true)
+        );
+    }
+}

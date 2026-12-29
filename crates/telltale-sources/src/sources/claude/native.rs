@@ -1317,11 +1317,11 @@ pub(crate) fn spilled_result_readers(path: &Path) -> Option<[PathBuf; 2]> {
 /// path, if all it names are within `reach`. No link is followed there, so one where a
 /// directory could be is an error, and so is one that cannot be read whole.
 pub(crate) fn spilled_results(transcript: &Path, reach: Reach) -> std::io::Result<Vec<PathBuf>> {
-    let directory = transcript.parent().unwrap_or(transcript);
-    if reach == Reach::Own || directory.ends_with("subagents") {
-        let own = own_session_directory(transcript);
-        return own.map_or(Ok(Vec::new()), |session| results_of(&session));
-    }
+    let directory = match spilled_results_at(transcript, reach) {
+        None => return Ok(Vec::new()),
+        Some((session, Reach::Own)) => return results_of(&session),
+        Some((project, Reach::Any)) => project,
+    };
     let mut results = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
@@ -1330,6 +1330,16 @@ pub(crate) fn spilled_results(transcript: &Path, reach: Reach) -> std::io::Resul
         }
     }
     Ok(results)
+}
+
+/// The directory that [`spilled_results`] are of: that of one session, or that of a project
+/// for those of all its sessions.
+pub(crate) fn spilled_results_at(transcript: &Path, reach: Reach) -> Option<(PathBuf, Reach)> {
+    let directory = transcript.parent().unwrap_or(transcript);
+    if reach == Reach::Own || directory.ends_with("subagents") {
+        return Some((own_session_directory(transcript)?, Reach::Own));
+    }
+    Some((directory.to_path_buf(), reach))
 }
 
 /// What is in the directory of a session's spilled results.

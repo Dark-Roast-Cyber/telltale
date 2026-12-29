@@ -15,10 +15,10 @@ use sha2::{Digest, Sha256};
 use telltale_discover::discovery::open_resolved_file;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::files_read_along;
 #[cfg(unix)]
 use telltale_sources::acquisition::opened::OpenFile;
 use telltale_sources::acquisition::opened::{Reach, Read, observe_reads};
+use telltale_sources::acquisition::{files_read_along, read_along_directory};
 
 /// The leading bytes of `-shm`: both wal-index header copies, which every
 /// published commit rewrites, compared as opaque bytes. The reader marks that
@@ -302,9 +302,17 @@ impl FileStamp {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the files that a source can be read along with were looked for.
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The files that the source of `client` at `path` can be read along with, as they
 /// are; `None` if that cannot be told.
 pub(super) fn stamps_along(client: ClientId, path: &Path, reach: Reach) -> Option<Vec<FileStamp>> {
+    #[cfg(test)]
+    LISTINGS.set(LISTINGS.get() + 1);
     let files = files_read_along(client, path, reach).ok()?;
     let mut files = files
         .iter()
@@ -325,8 +333,9 @@ fn lasting(files: &[FileStamp]) -> Option<[u8; 32]> {
     Some(hasher.finalize().into())
 }
 
-/// What any source of a client in a directory can be read along with.
-type Beside = BTreeMap<(ClientId, PathBuf), Option<Rc<Listing>>>;
+/// What the sources of a client can be read along with, by the directory it is in: many
+/// sources can share one that holds many files.
+type Beside = BTreeMap<(ClientId, PathBuf, Reach), Option<Rc<Listing>>>;
 
 impl Stamp {
     fn of(path: &Path, sources: &[Source], beside: &mut Beside) -> Result<Self, InDoubt> {
@@ -359,12 +368,19 @@ impl Stamp {
                 return Err(InDoubt);
             }
         }
-        let listing = |client, reach| {
-            let files = stamps_along(client, path, reach)?;
-            Some(Rc::new(Listing {
-                files,
-                ..Listing::default()
-            }))
+        let mut listing = |client, reach| {
+            let Some((directory, kind)) = read_along_directory(client, path, reach) else {
+                return Some(Rc::default());
+            };
+            let known = beside.entry((client, directory, kind));
+            let files = known.or_insert_with(|| {
+                let files = stamps_along(client, path, reach)?;
+                Some(Rc::new(Listing {
+                    files,
+                    ..Listing::default()
+                }))
+            });
+            files.clone()
         };
         // One file can be of several clients. Only one of them reads others along.
         let clients = sources.iter().map(|source| source.client);
@@ -375,14 +391,8 @@ impl Stamp {
         (stamp.along.own, stamp.along.any) = (Some(Rc::default()), Some(Rc::default()));
         for client in clients {
             let own = listing(client, Reach::Own);
-            let directory = path.parent().unwrap_or(path).to_path_buf();
-            let any = beside
-                .entry((client, directory))
-                .or_insert_with(|| listing(client, Reach::Any));
-            for (all, files) in [
-                (&mut stamp.along.own, own),
-                (&mut stamp.along.any, any.clone()),
-            ] {
+            let any = listing(client, Reach::Any);
+            for (all, files) in [(&mut stamp.along.own, own), (&mut stamp.along.any, any)] {
                 if is_empty(all) {
                     *all = files;
                 } else if !is_empty(&files) {
