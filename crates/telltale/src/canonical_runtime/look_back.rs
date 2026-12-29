@@ -11,11 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use telltale_detect::v2::event3::ProjectedOccurrence;
+use telltale_detect::v2::session::order_canonical_session_observations;
 use telltale_detect::v2::{
     ActionFinding, DetailedEvaluationOptions, DetectionMatches, OutputOmissions, is_exportable,
     links_begun_in, names_event,
 };
-use telltale_schema::event::{EVIDENCE_OMITTED_FIELD, Evidence};
+use telltale_schema::event::{
+    EVIDENCE_OMITTED_FIELD, Evidence, TimelineAnchor, canonicalize_timeline_anchors,
+};
 use telltale_schema::observation::CanonicalObservationV2;
 use telltale_sources::acquisition::{EarlierObservation, TranscriptPositions};
 
@@ -165,18 +168,26 @@ fn session_with(
     if event.event_id != matches.event_id || !projected.events.is_empty() {
         return None;
     }
+    let mut occurrences = projected.occurrences;
+    // Where the call that was in one place of the selected rows is among all.
+    let mut ordered = observations.iter().collect::<Vec<_>>();
+    order_canonical_session_observations(&mut ordered);
+    let places = ordered.iter().enumerate();
+    let places = places.filter(|(_, row)| !earlier.contains(row.observation_id()));
+    let places = places.map(|(place, _)| place).collect::<Vec<_>>();
+    let replaces = replaced(result, &mut event, &mut matches, &mut occurrences, &places);
     let mut actions = projected.action_findings;
     let whole = has_all_actions(&projected.omissions)
         && detailed.is_some()
         && crate::session_records::link_actions(rows, &mut actions).is_ok();
     Some(Found {
         looked_back: LookedBack {
-            replaces: replaced(result, &mut event, &mut matches),
+            replaces,
             event,
             matches,
             links,
         },
-        occurrences: projected.occurrences,
+        occurrences,
         actions: whole.then_some(actions),
         omitted: projected.omissions.evidence_matches,
     })
@@ -193,10 +204,20 @@ fn replaced(
     result: &SourceResult,
     event: &mut Event,
     matches: &mut DetectionMatches,
+    occurrences: &mut Vec<ProjectedOccurrence>,
+    places: &[usize],
 ) -> Option<String> {
     let mut detections = rule_detections(result);
     let (before, known) = detections.find(|(before, _)| before.session_id == event.session_id)?;
-    take_over(event, matches, before, known).then(|| known.event_id.clone())
+    if !take_over(event, matches, before, known, places) {
+        return None;
+    }
+    let mut events = result.events.iter();
+    let place = events.position(|event| event.event_id == known.event_id)?;
+    let shown = result.occurrences.iter();
+    let shown = shown.filter(|occurrence| occurrence.finding_index == place);
+    add_occurrences(occurrences, shown, event, places);
+    Some(known.event_id.clone())
 }
 
 /// Adds what the session's detection without its earlier rows shows and `event` does
@@ -207,6 +228,7 @@ fn take_over(
     matches: &mut DetectionMatches,
     before: &Event,
     known: &DetectionMatches,
+    places: &[usize],
 ) -> bool {
     if !says_all_of(event, before) {
         return false;
@@ -229,7 +251,12 @@ fn take_over(
     let missing = parts(before).into_iter();
     let missing = missing.filter(|part| !shown.contains(&key(part)));
     whole.evidence.extend(missing.flatten());
-    if whole.evidence.len() > event.evidence.len() {
+    if !add_anchors(&mut whole, matches, before, places) {
+        return false;
+    }
+    if whole.evidence.len() > event.evidence.len()
+        || whole.timeline_anchors != event.timeline_anchors
+    {
         if !is_exportable(&whole) {
             return false;
         }
@@ -247,6 +274,90 @@ fn take_over(
         add(matches.shown_by.entry(rule.clone()).or_default(), ids);
     }
     true
+}
+
+/// Adds the anchors of `before`, each at the place its call has in `event`.
+fn add_anchors(
+    event: &mut Event,
+    matches: &DetectionMatches,
+    before: &Event,
+    places: &[usize],
+) -> bool {
+    // A rule without matches of its own is a modifier, and every anchor names it.
+    let modifiers = event.rule_ids.iter();
+    let modifiers = modifiers.filter(|rule| !matches.rule_digests.contains_key(*rule));
+    let modifiers = modifiers.cloned().collect::<Vec<_>>();
+    let anchors = &mut event.timeline_anchors;
+    for before in &before.timeline_anchors {
+        let Some(place) = places.get(before.entry_index).copied() else {
+            return false;
+        };
+        let known = anchors.iter_mut().find(|known| known.entry_index == place);
+        let anchor = match known {
+            Some(anchor) => anchor,
+            None => {
+                let categories = event.categories.clone();
+                anchors.push(TimelineAnchor {
+                    entry_index: place,
+                    rule_ids: modifiers.clone(),
+                    categories,
+                    evidence_fields: Vec::new(),
+                });
+                let added = anchors.len() - 1;
+                &mut anchors[added]
+            }
+        };
+        for (known, more) in [
+            (&mut anchor.rule_ids, &before.rule_ids),
+            (&mut anchor.evidence_fields, &before.evidence_fields),
+        ] {
+            known.extend(more.iter().cloned());
+            known.sort();
+            known.dedup();
+        }
+    }
+    *anchors = canonicalize_timeline_anchors(std::mem::take(anchors));
+    true
+}
+
+/// Adds the occurrences of the detection that `event` took over, and says of each
+/// what its anchor says.
+fn add_occurrences<'a>(
+    occurrences: &mut Vec<ProjectedOccurrence>,
+    before: impl Iterator<Item = &'a ProjectedOccurrence>,
+    event: &Event,
+    places: &[usize],
+) {
+    for before in before {
+        let place = before.timeline_index.and_then(|at| places.get(at).copied());
+        if place.is_some()
+            && occurrences
+                .iter()
+                .all(|known| known.timeline_index != place)
+        {
+            occurrences.push(ProjectedOccurrence {
+                observation_id: before.observation_id.clone(),
+                finding_index: before.finding_index,
+                session_id: before.session_id.clone(),
+                timeline_index: place,
+                occurred_at: before.occurred_at.clone(),
+                rule_ids: Vec::new(),
+                categories: Vec::new(),
+                evidence_fields: Vec::new(),
+            });
+        }
+    }
+    for occurrence in occurrences {
+        let mut anchors = event.timeline_anchors.iter();
+        let anchor = anchors.find(|anchor| Some(anchor.entry_index) == occurrence.timeline_index);
+        if let Some(anchor) = anchor {
+            occurrence.rule_ids.clone_from(&anchor.rule_ids);
+            occurrence.categories.clone_from(&anchor.categories);
+            occurrence
+                .evidence_fields
+                .clone_from(&anchor.evidence_fields);
+        }
+    }
 }
 
 fn rule_detections(result: &SourceResult) -> impl Iterator<Item = (&Event, &DetectionMatches)> {

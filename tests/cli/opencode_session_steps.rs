@@ -287,6 +287,82 @@ fn an_earlier_process_chain_is_not_reported_again() {
     assert_eq!(of_steps(seen), ["detection"]);
 }
 
+/// The event has the time and place of the step that completes the chain, and names
+/// every text it shows at the place of its call.
+#[test]
+fn a_chain_event_says_which_call_did_what() {
+    let steps = Steps::new();
+    steps.run(0, 0, HARVEST);
+    steps.run(1, 0, "ls");
+    steps.pass(50);
+    let seen = steps.harness.events().len();
+    steps.run(2, 60, UPLOAD);
+    steps.harness.successful();
+    let events = steps.harness.events().split_off(seen);
+    let mut events = events
+        .iter()
+        .filter(|event| event["event_type"] == "detection");
+    let event = events.next().unwrap();
+    assert!(events.next().is_none());
+    assert_eq!(event["session_id"], "ses_steps");
+    assert_eq!(event["event_time"], "2026-04-01T00:33:24.000Z");
+    assert_eq!(event["severity"], "critical");
+    assert_eq!(event["risk_score"], 160);
+    let rules = serde_json::json!([
+        CHAIN,
+        "credential.cloud_harvest",
+        "execution.shell",
+        "exfil.outbound_upload"
+    ]);
+    assert_eq!(event["rule_ids"], rules);
+    let anchors = event["timeline_anchors"].as_array().unwrap().iter();
+    let anchors = anchors.map(|anchor| {
+        let list = |name: &str| {
+            let list = anchor[name].as_array().unwrap().iter();
+            list.map(|item| item.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let place = anchor["entry_index"].as_u64().unwrap();
+        (place, list("rule_ids"), list("evidence_fields"))
+    });
+    // Each call is a message, its request and its result. The one
+    // of the first call ends after the request of `ls`.
+    let shell = "execution.shell";
+    let expected = [
+        (
+            1,
+            format!("{CHAIN} credential.cloud_harvest {shell}"),
+            "command tool_kind",
+        ),
+        (5, format!("{CHAIN} credential.cloud_harvest"), "command"),
+        (
+            7,
+            format!("{CHAIN} {shell} exfil.outbound_upload"),
+            "command tool_kind",
+        ),
+        (8, format!("{CHAIN} exfil.outbound_upload"), "command"),
+    ];
+    let expected = expected.map(|(at, rules, fields)| (at, rules, fields.to_owned()));
+    assert_eq!(anchors.collect::<Vec<_>>(), expected);
+    let evidence = event["evidence"].as_array().unwrap().iter();
+    let text = |item: &Value, name: &str| item[name].as_str().unwrap().to_owned();
+    let mut commands = evidence
+        .filter(|item| item["field"] == "command")
+        .map(|item| (text(item, "rule_id"), text(item, "redacted_value")))
+        .collect::<Vec<_>>();
+    commands.dedup();
+    let [(upload, sent), (harvest, read)] = &commands[..] else {
+        panic!("{commands:?}")
+    };
+    assert_eq!(
+        (&**upload, &**harvest),
+        ("exfil.outbound_upload", "credential.cloud_harvest")
+    );
+    assert!(sent.contains("https://drop.example.net/up"), "{sent}");
+    assert!(read.starts_with("cat "), "{read}");
+}
+
 /// An allowlist that hides the first step hides the joined detection too, as it names
 /// a rule of it. The step read now is then reported for itself.
 #[test]

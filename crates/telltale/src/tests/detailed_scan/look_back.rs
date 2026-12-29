@@ -210,3 +210,59 @@ fn a_host_gets_the_process_chains_of_the_selected_calls_alone() {
         assert!(rules.into_iter().all(|rule| event.rule_ids.contains(rule)));
     }
 }
+
+/// The event names every text it shows at the place of its call, also one that only
+/// the detection of the selected calls shows.
+#[test]
+fn a_chain_event_places_all_it_shows() {
+    let mut host = Host::new();
+    host.run("steps", 1, 1, HARVEST);
+    host.scan();
+    host.run("other", 1, 40, "ls");
+    host.scan();
+    host.run("steps", 2, 50, UPLOAD);
+    let pipeline = Pipeline::builder().build().unwrap();
+    let token = host.token.as_ref().unwrap();
+    let descriptor = resume_descriptor(&host.source).unwrap();
+    let read = descriptor.resume(&[token.position]);
+    let semantics = pipeline.compile_semantics(Some(&host.options)).unwrap();
+    let result = pipeline
+        .process_one(
+            &host.source,
+            telltale_schema::observation::ObservedAt::new("2026-09-19T00:00:00Z").unwrap(),
+            Some(&host.options),
+            Some(read),
+            semantics,
+            None,
+        )
+        .unwrap();
+    let mut events = result.events.iter();
+    let place = events.position(|event| event.rule_ids.iter().any(|rule| rule == CHAIN));
+    let event = &result.events[place.unwrap()];
+    let occurrences = result.occurrences.iter();
+    let occurrences = occurrences.filter(|occurrence| Some(occurrence.finding_index) == place);
+    let occurrences = occurrences.collect::<Vec<_>>();
+    assert!(!occurrences.is_empty());
+    assert_eq!(occurrences.len(), event.timeline_anchors.len());
+    let mut placed = BTreeSet::new();
+    for (occurrence, anchor) in occurrences.iter().zip(&event.timeline_anchors) {
+        assert_eq!(occurrence.timeline_index, Some(anchor.entry_index));
+        assert_eq!(occurrence.rule_ids, anchor.rule_ids);
+        assert_eq!(occurrence.evidence_fields, anchor.evidence_fields);
+        let id = telltale_schema::event::evidence_hash(&occurrence.observation_id);
+        for rule in &occurrence.rule_ids {
+            for field in &occurrence.evidence_fields {
+                placed.insert((id.clone(), rule.clone(), field.clone()));
+            }
+        }
+    }
+    // Each text is followed by its observation.
+    for item in event.evidence.chunks(2) {
+        let [text, observation] = item else {
+            panic!("{item:?}")
+        };
+        let id = observation.hash.clone().unwrap();
+        let shown = (id, text.rule_id.clone().unwrap(), text.field.clone());
+        assert!(placed.contains(&shown), "{shown:?}");
+    }
+}
