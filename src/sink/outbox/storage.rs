@@ -551,7 +551,7 @@ fn validate_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Err
         if metadata.uid() != user {
             return Err(format!(
                 "outbox parent is not owned by the effective user. Run Telltale as its owner, \
-                 or set another delivery.outbox_path, or if only Telltale uses the folder: \
+                 or if only Telltale uses the folder: \
                  sudo chown -R {user} FOLDER (the folder in delivery.outbox_path)"
             )
             .into());
