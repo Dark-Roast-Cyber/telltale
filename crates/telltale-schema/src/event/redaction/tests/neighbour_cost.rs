@@ -92,3 +92,36 @@ fn runs_between_the_parts_of_a_value_are_read_once() {
         assert!(more < most, "{head:?} {piece:?}: {some:?} {more:?}");
     }
 }
+
+/// Nor do many values that end at one place, before a long run that is read behind each.
+#[test]
+fn a_run_behind_many_values_is_read_once() {
+    use super::super::neighbour_values::Neighbours;
+    let list = r#"{"password":["x"]} "#;
+    for (piece, run) in [
+        ("[redacted-secret]:a:", "\n"),
+        ("[redacted-secret]:a:", "\""),
+        ("[redacted-secret]=", "\\"),
+        ("[redacted-secret] ", "\n"),
+        ("--token\n", " "),
+        ("\"--token\", ", "\r\n"),
+        ("secret=", "\u{a0}"),
+        ("name:", "' "),
+        ("[\"", "\n"),
+        ("\\\"", "\t"),
+    ] {
+        let time = |values: usize| {
+            let bytes = 128 * 1024;
+            let first = piece.repeat(values);
+            let text = format!("{list}{first}{}end", run.repeat(bytes / run.len()));
+            let started = std::time::Instant::now();
+            Neighbours::new(&text).values(&text);
+            started.elapsed()
+        };
+        time(10);
+        // The run is most of the text, so many values before it cost little more than few.
+        let (few, many) = (time(400), time(6_400));
+        let most = few * 6 + std::time::Duration::from_millis(400);
+        assert!(many < most, "{piece:?} {run:?}: {few:?} {many:?}");
+    }
+}

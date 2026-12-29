@@ -558,6 +558,11 @@ struct Token {
 struct Tokens<'a> {
     text: &'a str,
     all: Vec<Token>,
+    /// Where the text ends without the mark of a cut, and without the blanks before that.
+    /// Many values can reach up to there.
+    kept_end: usize,
+    /// The blanks behind each marker, from its end.
+    behind_markers: Vec<Range<usize>>,
 }
 
 /// What stands in value position.
@@ -701,7 +706,19 @@ impl<'a> Tokens<'a> {
         if let Some(start) = word {
             push(Kind::Word, start, text.len());
         }
-        let mut tokens = Self { text, all };
+        let uncut = text.strip_suffix(TRUNCATED_SUFFIX).unwrap_or(text);
+        let markers = text.match_indices(REDACTED_SECRET);
+        let mut tokens = Self {
+            text,
+            all,
+            kept_end: uncut.trim_end().len(),
+            behind_markers: markers
+                .map(|(at, marker)| {
+                    let end = at + marker.len();
+                    end..text.len() - text[end..].trim_start().len()
+                })
+                .collect(),
+        };
         tokens.link();
         tokens
     }
@@ -959,12 +976,35 @@ impl<'a> Tokens<'a> {
         }
         // A marker before a separator would read as a secret's name, and what follows
         // as its value.
-        found.retain(|value| {
-            let after = self.text[value.end..]
-                .trim_start_matches(|c: char| c.is_whitespace() || is_quote(c) || c == '\\');
-            !after.starts_with([':', '='])
-        });
+        let separators = self.before_separators(&found);
+        found.retain(|value| !separators.contains(&value.end));
         found
+    }
+
+    /// The ends of `values` behind which a separator is the first sign that is no blank,
+    /// quote or backslash.
+    fn before_separators(&self, values: &[Range<usize>]) -> BTreeSet<usize> {
+        let mut ends: Vec<_> = values.iter().map(|value| value.end).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        let mut found = BTreeSet::new();
+        // The end after this one, which was read up to its first sign already.
+        let mut next = self.text.len();
+        for end in ends.into_iter().rev() {
+            let between = self.text[end..next]
+                .trim_start_matches(|c: char| c.is_whitespace() || is_quote(c) || c == '\\');
+            if between.starts_with([':', '=']) || between.is_empty() && found.contains(&next) {
+                found.insert(end);
+            }
+            next = end;
+        }
+        found
+    }
+
+    /// Whether the text was cut off behind `end`, or ends there, but for blanks.
+    fn is_cut_behind(&self, end: usize) -> bool {
+        let mark = self.text.strip_suffix(TRUNCATED_SUFFIX).map(str::len);
+        end == self.text.len() || end >= self.kept_end && mark.is_none_or(|mark| end <= mark)
     }
 
     /// The token from `index` on that starts the next item of a list, or of one beside or
@@ -1132,8 +1172,7 @@ impl<'a> Tokens<'a> {
             return None;
         }
         let text = &self.text[value.clone()];
-        let after = self.text[value.end..].trim_start();
-        let is_cut = after.is_empty() || after == TRUNCATED_SUFFIX;
+        let is_cut = self.is_cut_behind(value.end);
         let told = |told: &Told| told.holds(text) || is_cut && told.holds_start(text);
         (!is_marker || told(source?.told())).then_some(value)
     }
@@ -1162,15 +1201,12 @@ impl<'a> Tokens<'a> {
 
     /// What `item` holds, where the text was cut off in it and `source` tells it.
     fn cut_off(&self, item: &Item, source: Option<&Neighbours>) -> Option<Range<usize>> {
-        let text = &self.text[item.content.clone()];
         if item.next.is_some() || item.content.end < self.text.len() {
             return None;
         }
-        let kept = text
-            .strip_suffix(TRUNCATED_SUFFIX)
-            .unwrap_or(text)
-            .trim_end();
         let start = item.content.start;
+        // Past that, it starts in the blanks at the end or in the mark of the cut.
+        let kept = self.text.get(start..self.kept_end).unwrap_or_default();
         let cut = !kept.is_empty() && !starts_url(kept) && source?.told().holds_start(kept);
         cut.then(|| start..start + kept.len())
     }
@@ -1271,8 +1307,12 @@ impl<'a> Tokens<'a> {
 
     /// Whether nothing but blanks is between token `index` and a marker before it.
     fn is_after_marker(&self, index: usize) -> bool {
-        let before = &self.text[..self.all[index].start];
-        before.trim_end().ends_with(REDACTED_SECRET)
+        let start = self.all[index].start;
+        let next = self
+            .behind_markers
+            .partition_point(|blanks| blanks.start <= start);
+        next.checked_sub(1)
+            .is_some_and(|last| start <= self.behind_markers[last].end)
     }
 
     /// Whether token `index` is a word right behind the one before it.
