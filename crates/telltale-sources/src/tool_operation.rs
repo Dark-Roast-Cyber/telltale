@@ -717,7 +717,7 @@ pub(crate) struct Excerpt {
     /// Those of its lines that have room.
     lines: Option<String>,
     /// Whether they are for the rules alone, see [`ToolObservation::withholds_result`].
-    /// Only the whole text tells that, not the lines.
+    /// Only the text as it was read tells that, not the lines.
     is_withheld: bool,
     replaced: Vec<BoundedValue>,
 }
@@ -727,17 +727,32 @@ pub(crate) struct Excerpt {
 const EXCERPT_ROOM: usize = SEMANTIC_MAX_TOTAL_BYTES - 1024;
 
 impl Excerpt {
-    /// Redaction reads all of `text` for this. If that is not `whole`, it is more
-    /// than [`WHOLE_SAVED_BYTES`].
+    /// Redaction reads all of `text` for this. If that is not the `whole` file, nothing
+    /// tells what the rest makes of it, so what is kept is withheld.
     pub(crate) fn of(text: String, whole: bool) -> Result<Self, ObservationError> {
         #[cfg(test)]
         EXCERPTS.set(EXCERPTS.get() + 1);
-        let blocks = line_blocks(&text, whole);
+        let mut blocks = Vec::new();
+        let mut lines = text.as_str();
+        if !whole {
+            // The read can have ended in the last line. That gets no room, but stands for
+            // all that was not read where the texts share it.
+            let (before, cut) = text.rsplit_once('\n').unwrap_or(("", &text));
+            lines = before;
+            blocks.push(text_block(cut.to_owned() + &" ".repeat(WHOLE_SAVED_BYTES)));
+        }
+        blocks.splice(0..0, line_blocks(lines, SAVED_BLOCK_BYTES));
+        let blocks = blocks.into();
         let (value, replaced) = JsonValue::try_from_source_tool_result_bounded(&text.into())?;
         let body = ToolObservation::new()
             .with_result(value)
-            .with_bounded_values(replaced.clone())
-            .with_result_text_of(&blocks, EXCERPT_ROOM)?;
+            .with_bounded_values(replaced)
+            .with_replaced_values()?;
+        let replaced = body.bounded_values().to_vec();
+        let body = match whole {
+            true => body.with_result_text_of(&blocks, EXCERPT_ROOM)?,
+            false => body.with_withheld_result_text_of(&blocks, EXCERPT_ROOM)?,
+        };
         let lines = match body.result_or_text() {
             Some(JsonValue::String(lines)) => Some(lines.clone()),
             _ => None,
@@ -762,50 +777,67 @@ pub(crate) struct LongTexts {
 }
 
 /// [`with_source_result`] for the `text` of a saved result. Where it is replaced, as
-/// it is too long, the call keeps those of its lines that have room, or else the notice.
-/// The lines are withheld from display if the whole text says so, or, where a call has
-/// room for fewer of them, the lines left out for that.
+/// it is too long, the call keeps those of its lines that have room.
+///
+/// The session holds the start of the text in the notice. Where that is not among the
+/// lines, as its line has no room, the rules read the notice as well, as they do without
+/// the file. Nothing is shown then: what its last line names can be behind its end.
 pub(crate) fn with_saved_result(
     body: ToolObservation,
     text: &serde_json::Value,
     saved: &SavedResult,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    let is_silent = |body: &ToolObservation| body.result_or_text() == Some(&JsonValue::Null);
-    let (mut body, lines) = match &saved.read {
+    let (body, lines, is_withheld) = match &saved.read {
         SavedText::Unread => {
-            let notice = saved.notice.as_str().into();
-            let body = with_source_result(body, &notice, ResultText::Direct, bounds)?;
-            (body.with_replaced_values()?, None)
+            let notice = saved.notice.as_str();
+            let body = with_source_result(body, &notice.into(), ResultText::Direct, bounds)?;
+            let notice = vec![text_block(notice.to_owned())].into();
+            let body = body.with_replaced_values()?;
+            return body.with_result_text_of(&notice, text_room(bounds));
         }
         SavedText::Long(excerpt) => {
             let body = body
                 .with_result(JsonValue::Null)
                 .with_bounded_values(excerpt.replaced.iter().cloned());
-            (fitted(body, bounds)?, excerpt.lines.as_deref())
+            let lines = excerpt.lines.as_deref();
+            (fitted(body, bounds)?, lines, excerpt.is_withheld)
         }
         SavedText::Whole => {
             let body = with_source_result(body, text, ResultText::Direct, bounds)?;
-            (body, text.as_str())
+            (body, text.as_str(), false)
         }
     };
-    if is_silent(&body)
-        && let Some(lines) = lines
-    {
-        let blocks = line_blocks(lines, true);
-        body = body.with_result_text_of(&blocks, text_room(bounds))?;
-        if let SavedText::Long(excerpt) = &saved.read
-            && excerpt.is_withheld
-            && !is_silent(&body)
-        {
-            body = body.with_withheld_result();
-        }
+    if body.result_or_text() != Some(&JsonValue::Null) {
+        return Ok(body);
     }
-    if is_silent(&body) {
-        let notice = serde_json::json!([{"type": "text", "text": saved.notice}]);
-        body = body.with_result_text_of(&notice, text_room(bounds))?;
+    let lines = lines.unwrap_or_default();
+    let blocks = line_blocks(lines, SAVED_BLOCK_BYTES).into();
+    let body = match is_withheld {
+        true => body.with_withheld_result_text_of(&blocks, text_room(bounds))?,
+        false => body.with_result_text_of(&blocks, text_room(bounds))?,
+    };
+    if holds_preview(&body, &saved.notice) {
+        return Ok(body);
     }
-    Ok(body)
+    // The notice takes the room of as few lines as it can.
+    let mut blocks = vec![text_block(saved.notice.clone())];
+    blocks.extend(line_blocks(lines, 0));
+    body.with_withheld_result_text_of(&blocks.into(), text_room(bounds))
+}
+
+/// Whether the result that `body` has holds the start of it that the `notice` gives.
+fn holds_preview(body: &ToolObservation, notice: &str) -> bool {
+    let preview = notice.split_once("\n\nPreview (");
+    let preview = preview.and_then(|(_, preview)| preview.split_once('\n'));
+    let preview = preview.and_then(|(_, preview)| preview.rsplit_once("</persisted-output>"));
+    let (Some((preview, _)), Some(JsonValue::String(kept))) = (preview, body.result_or_text())
+    else {
+        return false;
+    };
+    let preview = preview.trim_end();
+    let preview = preview.strip_suffix("\n...").unwrap_or(preview);
+    matches!(JsonValue::string(preview), JsonValue::String(preview) if kept.contains(preview.trim_end()))
 }
 
 #[cfg(test)]
@@ -814,30 +846,24 @@ thread_local! {
     pub(crate) static EXCERPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The lines of a text as content blocks. A line end stands between the texts of a
-/// list, so the list says what the text does. No line is divided: half of one can
-/// hold a part of a secret that nothing tells, so a line that has no room is left
-/// out whole. An empty text is none to a list, so no block is one: the list is as long
-/// as the text, by which the end of a part is told from the end of all.
-fn line_blocks(text: &str, whole: bool) -> serde_json::Value {
+fn text_block(text: String) -> serde_json::Value {
+    serde_json::json!({"type": "text", "text": text})
+}
+
+/// The lines of a text as content blocks, those together that are not over `most` bytes.
+/// A line end stands between the texts of a list, so the list says what the text does. No
+/// line is divided: half of one can hold a part of a secret that nothing tells, so a line
+/// that has no room is left out whole. An empty text is none to a list, so an empty line
+/// is beside another one.
+fn line_blocks(text: &str, most: usize) -> Vec<serde_json::Value> {
     let JsonValue::String(text) = JsonValue::string(text) else {
         unreachable!("text stays text")
-    };
-    // A list that is not over this is taken for all there is, and can be shorter
-    // than what was read once it is normalized.
-    if !whole && text.len() <= WHOLE_SAVED_BYTES {
-        return serde_json::json!([]);
-    }
-    // The read can have ended in its last line.
-    let text = match text.rsplit_once('\n') {
-        Some((lines, _)) if !whole => lines,
-        _ => &text,
     };
     let mut blocks: Vec<String> = Vec::new();
     let mut lines = text.split('\n');
     let mut open = lines.next().unwrap_or_default().to_owned();
     for line in lines {
-        if open.is_empty() || open.len() + line.len() < SAVED_BLOCK_BYTES {
+        if open.is_empty() || open.len() + line.len() < most {
             open.push('\n');
             open.push_str(line);
         } else {
@@ -848,10 +874,7 @@ fn line_blocks(text: &str, whole: bool) -> serde_json::Value {
         Some(last) if open.is_empty() => last.push('\n'),
         _ => blocks.push(open),
     }
-    let blocks = blocks.into_iter();
-    blocks
-        .map(|text| serde_json::json!({"type": "text", "text": text}))
-        .collect()
+    blocks.into_iter().map(text_block).collect()
 }
 
 fn with_result_of(

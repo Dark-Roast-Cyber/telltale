@@ -43,8 +43,13 @@ fn record_of(project: &std::path::Path, files: &[&[u8]]) -> Source {
     let source = spill_source(project.join(format!("{SPILL_SESSION}.jsonl")), json!(""));
     let blocks = files.iter().enumerate().map(|(at, bytes)| {
         write_spill(project, &format!("r{at}.txt"), bytes);
+        // The preview is the start of the file, to a line end if there is one.
+        let start = bytes[..bytes.len().min(2_000)].utf8_chunks().next();
+        let start = start.map_or("", |start| start.valid());
+        let preview = start.rfind('\n').map_or(start, |end| &start[..end]);
+        let notice = spill_notice(&format!("/p/s/tool-results/r{at}.txt"));
         json!({"type":"tool_result","tool_use_id":format!("call-{at}"),
-            "content":spill_notice(&format!("/p/s/tool-results/r{at}.txt"))})
+            "content":notice.replace("synthetic preview", preview)})
     });
     let record = json!({"type":"user","sessionId":SPILL_SESSION,
         "message":{"role":"user","content":blocks.collect::<Vec<_>>()}});
@@ -74,7 +79,7 @@ fn result(bytes: &[u8]) -> (String, bool) {
 }
 
 fn is_preview(text: &str) -> bool {
-    text.starts_with("<persisted-output>") && text.contains("synthetic preview")
+    text.starts_with("<persisted-output>") && text.ends_with("</persisted-output>")
 }
 
 #[test]
@@ -140,10 +145,10 @@ fn a_very_long_result_is_read_from_its_start() {
     text.push_str(&"y".repeat(500));
     let (kept, bounded) = result(text.as_bytes());
     assert!(bounded && kept.starts_with(FIRST) && is_of(&kept, &text));
-    // One that is that short only once it is normalized.
+    // Nor does it matter that one is shorter once it is normalized.
     let text = format!("{FIRST}\n{}", "\u{1100}\u{1161}\u{11a8} \n".repeat(200_000));
     let (kept, bounded) = result(text.as_bytes());
-    assert!(bounded && is_preview(&kept));
+    assert!(bounded && kept.starts_with(FIRST) && kept.len() > TEXT / 2);
 }
 
 /// A line has no place where it can be divided.
@@ -292,7 +297,7 @@ fn a_long_file_is_read_once_for_all_results_that_name_it() {
     reader.rewind(0).unwrap();
     let mut second = same.clone();
     let notice = second["content"].as_str().unwrap();
-    second["content"] = json!(notice.replace("synthetic preview", "other preview"));
+    second["content"] = json!(notice.replace("(3KB)", "(4KB)"));
     let mut read = |block: &Value| {
         let record = reader.read(&naming(&[block])).unwrap();
         format!("{:?}", record.blocks.unwrap()[0])
@@ -300,8 +305,8 @@ fn a_long_file_is_read_once_for_all_results_that_name_it() {
     let before = read(same);
     write_spill(project.path(), "r0.txt", other.as_bytes());
     let after = read(&second);
-    assert!(before.contains(FIRST) && before.contains("synthetic preview"));
-    assert_eq!(after, before.replace("synthetic preview", "other preview"));
+    assert!(before.contains(FIRST) && before.contains("(3KB)"));
+    assert_eq!(after, before.replace("(3KB)", "(4KB)"));
 }
 
 /// A long result takes only what the others of the source leave, also those after it.

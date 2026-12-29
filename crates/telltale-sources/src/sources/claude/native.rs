@@ -1161,15 +1161,15 @@ fn resolve_spilled_results(
                 continue;
             }
         };
-        let read = bytes.len();
+        let read_bytes = bytes.len();
         // One can have become shorter since it was opened.
-        is_long &= !whole || read > TOOL_RESULT_MAX_TEXT_BYTES;
+        is_long &= !whole || read_bytes > TOOL_RESULT_MAX_TEXT_BYTES;
         let left = if is_long {
             &mut long.left
         } else {
             &mut *budget
         };
-        *left = left.saturating_sub(read);
+        *left = left.saturating_sub(read_bytes);
         let text = text_of(bytes, whole);
         if !is_long && whole {
             match text {
@@ -1179,14 +1179,16 @@ fn resolve_spilled_results(
             continue;
         }
         let read = text.map(|text| {
-            // It has no room, or it grew since it was opened.
-            if !whole && text.len() <= WHOLE_SAVED_BYTES {
+            // It has no room.
+            if !whole && text.is_empty() {
                 return SavedText::Unread;
             }
             let excerpt = Excerpt::of(text, whole);
             excerpt.map_or(SavedText::Unread, |excerpt| SavedText::Long(excerpt.into()))
         });
-        if !matches!(read, Some(SavedText::Long(_))) {
+        // One can have grown since it was opened.
+        let grew = !whole && read_bytes <= WHOLE_SAVED_BYTES;
+        if grew || !matches!(read, Some(SavedText::Long(_))) {
             note(Read::Missed);
         }
         if let Some(text) = read.clone() {

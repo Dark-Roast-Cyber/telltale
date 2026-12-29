@@ -65,8 +65,9 @@ const READERS: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/telltale-sources/src/tool_operation.rs",
-        2,
-        "sources: builds the call from a saved result, and hands on `withholds_result`",
+        3,
+        "sources: builds the call from a saved result, hands on `withholds_result`, and \
+         looks whether the preview is in it",
     ),
     (
         "crates/telltale/src/session_records.rs",
