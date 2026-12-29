@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
 
 use super::declared_values::{is_quote, merged, shows};
+use super::escaped_names::EscapedNames;
 use super::{
     EvidenceExcerpt, KeySuffixes, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX,
     floor_char_boundary, is_key_byte,
@@ -70,6 +71,7 @@ pub(super) struct Neighbours<'a> {
     told: OnceCell<Told>,
     /// Those of its lines, once [`Self::values`] read them.
     of_lines: OnceCell<Told>,
+    escaped: OnceCell<EscapedNames>,
 }
 
 /// The values that a neighbour names in a text, each run of whitespace as one blank.
@@ -93,6 +95,7 @@ impl<'a> Neighbours<'a> {
             text: &text[start..end],
             told: OnceCell::new(),
             of_lines: OnceCell::new(),
+            escaped: OnceCell::new(),
         }
     }
 
@@ -111,6 +114,12 @@ impl<'a> Neighbours<'a> {
         let of_lines = self.of_lines.get();
         values.retain(|value| of_lines.is_some_and(|told| told.has_all_of(&text[value.clone()])));
         values
+    }
+
+    /// The ranges to cover in the finished `text` whose names stood behind an escape.
+    fn escaped(&self, text: &str) -> Vec<Range<usize>> {
+        let escaped = self.escaped.get_or_init(|| EscapedNames::of(self.text));
+        escaped.values(text)
     }
 
     fn told(&self) -> &Told {
@@ -238,7 +247,10 @@ fn values_in(text: &str, mut told: Vec<Range<usize>>, source: &Neighbours) -> Ve
     // What is left of one behind a marker can be the signs after it.
     told.retain(|value| shows(&text[value.clone()], char::is_alphanumeric));
     told.extend(tokens.values(Some(source)));
-    told.extend(tokens.values(Some(&Neighbours::new(text))));
+    told.extend(source.escaped(text));
+    let own = Neighbours::new(text);
+    told.extend(tokens.values(Some(&own)));
+    told.extend(own.escaped(text));
     beside_urls(text, told)
 }
 

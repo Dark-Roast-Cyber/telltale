@@ -13,6 +13,7 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod escaped_names;
 mod far_names;
 mod neighbour_values;
 mod record_text;

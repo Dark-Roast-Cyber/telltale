@@ -698,3 +698,41 @@ fn single_case_blobs_after_an_escape_are_masked() {
         assert_eq!(output, short, "{entry}");
     }
 }
+
+/// A path before the escape may take the escape and the scheme behind it into
+/// its marker, but never so that the credential stays without them.
+#[test]
+fn a_path_before_an_escape_leaves_no_credential() {
+    let value = "FAKE-synthetic-value01";
+    let mut shown = Vec::new();
+    for path in [
+        "/home/a/.config/app.log",
+        "/home/a/.ssh/id_ed25519",
+        "/Users/a/Library/app.log",
+        r"C:\Users\a\AppData\app.log",
+        r"C:\\Users\\a\\AppData\\app.log",
+        r"\\\\srv\\share\\app.log",
+    ] {
+        for escape in [r"\n", r"\r\n", r"\t"] {
+            for scheme in [
+                "Bearer",
+                "Basic",
+                "Authorization: Bearer",
+                "Authorization: Basic",
+            ] {
+                let input = format!(r#"{{"msg":"read {path}{escape}{scheme} {value}\nnext"}}"#);
+                for (entry, output) in every_redaction(&input) {
+                    if output.contains(value) {
+                        shown.push(format!("{entry}: {output}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        shown.is_empty(),
+        "{} shown, first: {}",
+        shown.len(),
+        shown[0]
+    );
+}
