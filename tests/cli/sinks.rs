@@ -134,6 +134,12 @@ pub(crate) fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
             params![&event_id],
         )
         .expect("seed blocked delivery");
+    connection
+        .execute(
+            "UPDATE meta SET value = '[\"remote\"]' WHERE key = 'durable_sink_ids'",
+            [],
+        )
+        .expect("the last scan had the sink");
 
     (temp, outbox_path, event_id)
 }
@@ -142,6 +148,13 @@ pub(crate) fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
 fn status_keeps_valid_outbox_health_when_journal_is_unavailable() {
     let (temp, outbox_path, event_id) = blocked_outbox_fixture();
     let connection = Connection::open(&outbox_path).unwrap();
+    connection
+        .execute(
+            "UPDATE meta SET value = '[\"acked-sink\",\"dead-sink\",\"pending-sink\",\"remote\"]'
+             WHERE key = 'durable_sink_ids'",
+            [],
+        )
+        .unwrap();
     for (sink, state) in [
         ("pending-sink", "pending"),
         ("dead-sink", "dead"),
@@ -2139,7 +2152,8 @@ fn delivery_retry_blocked_wrong_sink_releases_nothing() {
 
     assert!(output.status.success());
     assert_eq!(output.stdout, b"released_blocked=0\n");
-    assert!(output.stderr.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no durable sink of this name"), "{stderr}");
 
     let connection = Connection::open(&outbox_path).expect("reopen fixture outbox");
     let state: String = connection
@@ -2231,7 +2245,7 @@ fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("private"), "stderr: {stderr}");
+    assert!(stderr.contains("permissions are too broad"), "{stderr}");
     assert!(!stderr.contains(hostile_sink));
 }
 

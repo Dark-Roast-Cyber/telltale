@@ -1180,6 +1180,7 @@ pub(crate) fn durable_health_json_from_path(
                     "dead_count": sink.dead_count,
                     "given_up_count": sink.given_up_count,
                     "given_up_retryable_count": sink.given_up_retryable_count,
+                    "resting_count": sink.resting_count,
                     "attention_reasons": sink.attention_reasons,
                     "last_success_at": sink.last_success_at,
                     "last_error": last_error,

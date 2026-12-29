@@ -304,7 +304,7 @@ fn release_blocked_for_sink_releases_matching_rows_without_resetting_history() {
 }
 
 #[test]
-fn duplicate_event_is_harmless_and_missing_sink_rows_are_added_without_resetting_state() {
+fn duplicate_event_is_harmless_and_adds_no_row_for_a_later_sink() {
     let temp = tempdir().expect("temporary directory");
     let path = private_outbox_path(&temp);
     let event = marked_event("TT_OUTBOX_DUPLICATE_26");
@@ -347,10 +347,8 @@ fn duplicate_event_is_harmless_and_missing_sink_rows_are_added_without_resetting
     assert_eq!(
         outbox
             .get_delivery(&event.event_id, "sink-c")
-            .expect("get sink c")
-            .expect("sink c row")
-            .state,
-        DeliveryState::Pending
+            .expect("get sink c"),
+        None
     );
 }
 

@@ -239,7 +239,7 @@ fn full_pending_queue_drains_before_new_admission() {
 }
 
 #[test]
-fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
+fn blocked_delivery_fills_the_queue_until_it_is_released() {
     let directory = tempdir().expect("temporary directory");
     let log_path = directory.path().join("events.jsonl");
     let outbox_path = directory.path().join("private-outbox/outbox.sqlite");
@@ -316,8 +316,12 @@ fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
 
     sinks
         .persist_for_durable_replay(std::slice::from_ref(&second))
-        .expect("release drains before admitting second event");
-    assert_eq!(calls.lock().expect("calls lock").len(), 2);
+        .expect("a released event does not count any more");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    sinks
+        .dispatch_durable_with_clock(&FakeClock::new(i64::MAX / 2))
+        .expect("dispatch");
+    assert_eq!(calls.lock().expect("calls lock").len(), 3);
     let outbox = Outbox::open(&outbox_path).expect("reopen released outbox");
     assert_eq!(
         outbox
@@ -333,7 +337,7 @@ fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
             .expect("second delivery")
             .expect("second row")
             .state,
-        DeliveryState::Pending
+        DeliveryState::Acked
     );
 }
 

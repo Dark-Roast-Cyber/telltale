@@ -2,26 +2,28 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::resting::is_configured;
 use super::storage::{storage_error, storage_message};
 use super::{DeliveryErrorClass, DeliveryState, Outbox, decode_error_class, validate_sink_ids};
 
-/// For how long an event that a receiver refused for good asks for attention: nothing
-/// can send it again, so after that only the count is left.
-const REFUSED_ATTENTION_MILLIS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// For how long events ask for attention that nobody may want or be able to send: those
+/// that a receiver refused for good and those that rest. After that the count is left.
+const LIMITED_ATTENTION_MILLIS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// An event can wait for less than this without a reason to look.
 const PENDING_ATTENTION_SECONDS: u64 = 60 * 60;
 
 const BLOCKED: &str = "delivery_blocked";
 const GIVEN_UP: &str = "delivery_given_up";
 const PENDING: &str = "delivery_pending";
+const RESTING: &str = "delivery_resting";
 /// All that a sink can ask attention for. They are public values.
-pub(crate) const ATTENTION_REASONS: [&str; 3] = [BLOCKED, GIVEN_UP, PENDING];
+pub(crate) const ATTENTION_REASONS: [&str; 4] = [BLOCKED, GIVEN_UP, PENDING, RESTING];
 
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub(crate) struct DurableSinkHealth {
     pub(crate) sink_id: String,
-    /// Pending includes retry-delayed and blocked deliveries. Acked and dead ones are
-    /// excluded.
+    /// Pending includes retry-delayed and blocked deliveries. Acked, dead and resting
+    /// ones are excluded.
     pub(crate) pending_depth: u64,
     pub(crate) pending_bytes: u64,
     pub(crate) oldest_pending_age_seconds: Option<u64>,
@@ -32,6 +34,8 @@ pub(crate) struct DurableSinkHealth {
     pub(crate) given_up_count: u64,
     /// Those given up after a temporary failure, so that sending again can help.
     pub(crate) given_up_retryable_count: u64,
+    /// Those that wait for a sink that is not configured.
+    pub(crate) resting_count: u64,
     pub(crate) last_success_at: Option<i64>,
     pub(crate) last_error_at: Option<i64>,
     pub(crate) last_error_class: Option<DeliveryErrorClass>,
@@ -53,30 +57,41 @@ struct Group {
     bytes: u64,
     /// In seconds, as events have it.
     oldest_created_at: i64,
-    /// In milliseconds, as deliveries have it.
-    newest_update: i64,
+    /// In milliseconds: when the last one failed for good, or came or was tried.
+    newest: i64,
     /// Whether one was updated before its event came, or before the outbox was made.
     has_wrong_time: bool,
 }
 
 impl Outbox {
     /// Return bounded metadata-only health for the configured sinks, or for all when
-    /// none is given. Payload bytes are used only through SQLite's length metadata and are never
+    /// none is given, and for those that are not configured while events rest for them.
+    /// Payload bytes are used only through SQLite's length metadata and are never
     /// loaded or inspected.
     pub(crate) fn health(
         &self,
         sink_ids: &[&str],
         now_seconds: i64,
     ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
+        let known = self.known_sinks()?;
         let asked = if sink_ids.is_empty() {
-            self.known_sinks()?
+            known.clone()
         } else {
             validate_sink_ids(sink_ids, false)?
         };
-        let sinks = asked.iter().map(|id| self.sink_health(id, now_seconds));
-        Ok(DurableHealth {
-            sinks: sinks.collect::<Result<_, _>>()?,
-        })
+        let mut sinks = Vec::with_capacity(asked.len());
+        for sink_id in &asked {
+            // A caller that names its sinks has them configured.
+            let is_configured = !sink_ids.is_empty() || is_configured(&self.connection, sink_id)?;
+            sinks.push(self.sink_health(sink_id, is_configured, now_seconds)?);
+        }
+        for sink_id in known.iter().filter(|sink_id| !asked.contains(sink_id)) {
+            let health = self.sink_health(sink_id, false, now_seconds)?;
+            if health.resting_count > 0 {
+                sinks.push(health);
+            }
+        }
+        Ok(DurableHealth { sinks })
     }
 
     fn known_sinks(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
@@ -92,16 +107,25 @@ impl Outbox {
     fn sink_health(
         &self,
         sink_id: &str,
+        is_configured: bool,
         now_seconds: i64,
     ) -> Result<DurableSinkHealth, Box<dyn std::error::Error>> {
         let mut health = self.sink_history(sink_id)?;
         let mut oldest = None::<i64>;
         let mut oldest_pending = None::<i64>;
         let mut refused_lately = false;
+        let mut rests_lately = false;
         let now_millis = now_seconds.saturating_mul(1_000);
         for group in self.delivery_groups(sink_id)? {
             let class = group.class;
+            // A time that cannot be right ends nothing.
+            let is_recent = group.has_wrong_time
+                || group.newest.saturating_add(LIMITED_ATTENTION_MILLIS) > now_millis;
             match group.state {
+                DeliveryState::Pending | DeliveryState::Blocked if !is_configured => {
+                    health.resting_count += group.count;
+                    rests_lately |= is_recent;
+                }
                 DeliveryState::Pending | DeliveryState::Blocked => {
                     let is_blocked = group.state == DeliveryState::Blocked;
                     health.pending_depth += group.count;
@@ -125,10 +149,7 @@ impl Outbox {
                     if class.is_retryable() {
                         health.given_up_retryable_count += group.count;
                     } else {
-                        // A time that cannot be right ends nothing.
-                        refused_lately |= group.has_wrong_time
-                            || group.newest_update.saturating_add(REFUSED_ATTENTION_MILLIS)
-                                > now_millis;
+                        refused_lately |= is_recent;
                     }
                 }
                 DeliveryState::Acked => {}
@@ -140,10 +161,11 @@ impl Outbox {
         health.attention_reasons = [
             (health.blocked_count > 0, BLOCKED),
             (
-                health.given_up_retryable_count > 0 || refused_lately,
+                is_configured && (health.given_up_retryable_count > 0 || refused_lately),
                 GIVEN_UP,
             ),
             (waits_long, PENDING),
+            (rests_lately, RESTING),
         ]
         .into_iter()
         .filter_map(|(applies, reason)| applies.then_some(reason))
@@ -158,8 +180,10 @@ impl Outbox {
             .prepare(
                 "SELECT state, last_error_class, last_error_status, COUNT(*),
                         COALESCE(SUM(length(events.payload)), 0), MIN(events.created_at),
-                        MAX(updated_at),
-                        MAX(updated_at / 1000 < MAX(events.created_at, COALESCE(
+                        MAX(CASE state WHEN 'dead' THEN updated_at
+                            ELSE MAX(updated_at, events.created_at * 1000) END),
+                        MAX(MAX(updated_at / 1000, IIF(state = 'dead', 0, events.created_at))
+                            < MAX(events.created_at, COALESCE(
                             (SELECT created_at FROM events ORDER BY rowid LIMIT 1), 0)))
                  FROM deliveries
                  JOIN events ON events.event_id = deliveries.event_id
@@ -183,7 +207,7 @@ impl Outbox {
                 count: count(3)?,
                 bytes: count(4)?,
                 oldest_created_at: row.get(5).map_err(failed)?,
-                newest_update: row.get(6).map_err(failed)?,
+                newest: row.get(6).map_err(failed)?,
                 has_wrong_time: row.get(7).map_err(failed)?,
             });
         }

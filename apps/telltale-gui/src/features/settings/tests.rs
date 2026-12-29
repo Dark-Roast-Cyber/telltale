@@ -201,9 +201,16 @@ fn the_queue_tells_what_is_not_sent() {
     let earlier = json!({"pending_depth": 3, "dead_count": 2});
     assert_eq!(words(earlier), "3 waiting, 2 given up");
     let now = json!({"pending_depth": 3, "blocked_count": 1, "dead_count": 5,
-        "given_up_count": 2, "attention_reasons": ["new"], "later": {}});
-    let told = "3 waiting, 1 of them held back, 2 given up";
+        "given_up_count": 2, "resting_count": 4, "attention_reasons": ["new"], "later": {}});
+    let told = "3 waiting, 1 of them held back, 2 given up, \
+        4 kept until the sink is configured again";
     assert_eq!(words(now), told);
+    let removed = json!({"pending_depth": 0, "resting_count": 100});
+    assert_eq!(
+        words(removed),
+        "100 kept until the sink is configured again"
+    );
+    assert_eq!(words(json!({"pending_depth": 0})), "Nothing waiting");
 }
 
 /// A `telltale` that has the sample's settings, refuses `keep: 13` and sets

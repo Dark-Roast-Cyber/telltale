@@ -27,6 +27,7 @@ use crate::file_lock::{
 };
 
 mod health;
+mod resting;
 mod storage;
 pub(crate) use health::ATTENTION_REASONS;
 pub(crate) use storage::{
@@ -484,24 +485,48 @@ impl Outbox {
         let log_lock = SidecarLock::acquire_lock_only(log_path)
             .map_err(|error| storage_error("lock canonical JSONL", error))?;
         let mut result = ReconcileResult::default();
+        let before = stored_sink_identities(&self.connection)?;
+        if let Some(before) = before.filter(|before| *before != sink_ids) {
+            // What is in the log and not read yet was written for the earlier sinks. If its
+            // end is damaged, they stay the sinks until someone has repaired it. The next
+            // batch is refused until then, whether the sinks change or not.
+            if !self.read_log(log_path, &before, &path_hash, &log_lock, &mut result)? {
+                return Ok(result);
+            }
+            self.change_sinks(&before, &sink_ids)?;
+        }
+        self.read_log(log_path, &sink_ids, &path_hash, &log_lock, &mut result)?;
+        Ok(result)
+    }
+
+    /// Ingest all complete records for these sinks, over unfinished lines. Returns
+    /// whether the whole log is read.
+    fn read_log(
+        &mut self,
+        log_path: &Path,
+        sink_ids: &[String],
+        path_hash: &str,
+        log_lock: &SidecarLock,
+        result: &mut ReconcileResult,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
         let mut is_settled = false;
         loop {
-            let (ingested, unfinished) = self
-                .ingest_complete_records(log_path, &sink_ids, &path_hash, &log_lock, is_settled)?;
+            let (ingested, unfinished) =
+                self.ingest_complete_records(log_path, sink_ids, path_hash, log_lock, is_settled)?;
             is_settled = true;
             result.ingested_events += ingested.ingested_events;
             result.ingested_bytes += ingested.ingested_bytes;
             result.missing_before.extend(ingested.missing_before);
             result.told_of_gone_log |= ingested.told_of_gone_log;
             let Some((path, confirmed)) = unfinished else {
-                return Ok(result);
+                return Ok(true);
             };
-            match repair_tail(&path, &log_lock, confirmed)
+            match repair_tail(&path, log_lock, confirmed)
                 .map_err(|error| storage_error("repair the end of the JSONL", error))?
             {
                 Tail::Repaired => {}
                 // What is stored can still be delivered. The next batch is refused.
-                Tail::Whole | Tail::Refused(_) => return Ok(result),
+                Tail::Whole | Tail::Refused(_) => return Ok(false),
             }
         }
     }
@@ -1113,7 +1138,9 @@ impl Outbox {
 
     /// Make every blocked delivery for a sink eligible for an immediate retry.
     /// Attempts and the last structured error remain history for operator
-    /// inspection; only the state, retry time, and transition timestamp move.
+    /// inspection; only the state, retry time, and transition timestamp move. Those of a
+    /// sink that is not configured rest, so none of them is released. Released ones do
+    /// not count towards the limits any more, or they could keep the queue full.
     pub(crate) fn release_blocked_for_sink(
         &mut self,
         sink_id: &str,
@@ -1134,6 +1161,15 @@ impl Outbox {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_delivery_error("begin blocked delivery release", error))?;
+        if !resting::is_configured(&transaction, &sink_id).map_err(delivery_error_from_box)? {
+            return Ok(0);
+        }
+        let last = "SELECT COALESCE(MAX(rowid), 0) FROM deliveries
+                    WHERE sink_id = ?1 AND state = 'blocked'";
+        let last = transaction
+            .query_row(last, params![sink_id], |row| row.get(0))
+            .map_err(|error| storage_delivery_error("find blocked deliveries", error))?;
+        resting::count_after(&transaction, &sink_id, last).map_err(delivery_error_from_box)?;
         let changed = transaction
             .execute(
                 "UPDATE deliveries
@@ -2075,13 +2111,16 @@ fn query_pending_capacity(
 ) -> Result<CapacityUsage, Box<dyn std::error::Error>> {
     let (events, bytes) = connection
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(length(events.payload)), 0)
-             FROM events
-             WHERE EXISTS (
-                 SELECT 1 FROM deliveries
-                 WHERE deliveries.event_id = events.event_id
-                   AND deliveries.state IN ('pending', 'blocked')
-             )",
+            &format!(
+                "{} SELECT COUNT(*), COALESCE(SUM(length(events.payload)), 0)
+                 FROM events
+                 WHERE event_id IN (
+                     SELECT event_id FROM counted CROSS JOIN deliveries
+                     WHERE sink_id = id AND state IN ('pending', 'blocked')
+                       AND deliveries.rowid > after
+                 )",
+                resting::COUNTED
+            ),
             [],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
@@ -2486,6 +2525,7 @@ fn insert_payload_transaction(
         .optional()
         .map_err(|error| storage_error("read existing event", error))?;
 
+    let mut is_known = false;
     match existing {
         Some((stored_bytes, stored_hash)) => {
             if stored_bytes != payload.bytes {
@@ -2500,6 +2540,7 @@ fn insert_payload_transaction(
                     "stored payload hash does not match its bytes",
                 ));
             }
+            is_known = true;
         }
         None => {
             transaction
@@ -2534,6 +2575,11 @@ fn insert_payload_transaction(
                 ],
             )
             .map_err(|error| storage_error("insert event provenance", error))?;
+    }
+    // Its deliveries came with it, for the sinks there were. One that was added since
+    // gets only what comes.
+    if is_known {
+        return Ok(());
     }
     // A delivery-failure alert is an operational signal, not durable delivery
     // work for the sink whose failure it describes. Keeping it out of the
@@ -3095,18 +3141,25 @@ fn ensure_sink_identities(
             "configured durable sink identities changed",
         )),
         Some(_) => Ok(()),
-        None => {
-            let expected = serde_json::to_string(sink_ids)
-                .map_err(|error| storage_error("encode durable sink identities", error))?;
-            transaction
-                .execute(
-                    "INSERT INTO meta (key, value) VALUES ('durable_sink_ids', ?1)",
-                    params![expected],
-                )
-                .map(|_| ())
-                .map_err(|error| storage_error("bind durable sink identities", error))
-        }
+        None => write_meta(transaction, "durable_sink_ids", &sink_ids),
     }
+}
+
+fn write_meta(
+    connection: &Connection,
+    key: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let value = serde_json::to_string(value)
+        .map_err(|error| storage_error("encode outbox metadata", error))?;
+    connection
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("write outbox metadata", error))
 }
 
 /// The sinks of the last scan, sorted by name.

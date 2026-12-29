@@ -1367,7 +1367,7 @@ finishes the backlog, and is reported without a readable journal too.
 `source_position_ahead_of_clock` comes from it too: a stored cursor is ahead of
 the clock, so what is written until then is not evaluated.
 With `--outbox-path`, the outbox adds
-`delivery_blocked`, `delivery_given_up` and `delivery_pending` (see
+`delivery_blocked`, `delivery_given_up`, `delivery_pending` and `delivery_resting` (see
 [durable queue health](telemetry-output.md#durable-queue-health)).
 `telltale cursor list` shows which stored cursor is
 draining; if its store no longer exists, reset that cursor.

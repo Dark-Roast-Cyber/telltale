@@ -1762,6 +1762,23 @@ fn command_runtime(
     matches!(command, Command::Scan(_) | Command::Watch(_)).then(observe)
 }
 
+/// The lock under which a scan reads and sends. A scan can hold it for some seconds.
+fn wait_for_outbox(
+    path: &Path,
+) -> Result<crate::file_lock::SidecarLock, Box<dyn std::error::Error>> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        match crate::sink::outbox::acquire_admission_lock(path) {
+            Err(error)
+                if crate::file_lock::is_lock_busy(&*error) && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Diagnostics measure startup from here.
     let command_started = std::time::Instant::now();
@@ -1858,9 +1875,17 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Cursor { command } => cursor::run(command)?,
         Command::Delivery { command } => match command {
             DeliveryCommand::RetryBlocked { outbox_path, sink } => {
+                // No scan sends or takes in events meanwhile.
+                let lock = wait_for_outbox(&outbox_path)?;
                 let mut outbox = crate::sink::outbox::Outbox::open(&outbox_path)?;
+                if !outbox.sends_to(&sink)? {
+                    eprintln!(
+                        "warning: the last scan had no durable sink of this name, so nothing is released"
+                    );
+                }
                 let released =
                     outbox.release_blocked_for_sink(&sink, crate::sink::outbox::unix_millis())?;
+                lock.verify_lock()?;
                 println!("released_blocked={released}");
             }
         },

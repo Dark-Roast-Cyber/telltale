@@ -424,6 +424,14 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
         .iter()
         .map(|sink| sink_row(sink, outputs.queue.as_ref(), k))
         .collect();
+    let queues = outputs.queue.iter().flat_map(|queue| &queue.sinks);
+    let gone = queues.filter(|(name, health)| {
+        health.resting_count > 0 && !outputs.sinks.iter().any(|sink| sink.name == **name)
+    });
+    rows.extend(gone.map(|(name, health)| {
+        ui::setting(k, name, &queue_words(health), state(k, "Not configured"))
+            .key(format!("sink-gone-{name}"))
+    }));
     if rows.is_empty() {
         let path = app.environment.log_path.to_string_lossy();
         rows.push(ui::setting(k, "Event log", &path, state(k, "On")));
@@ -477,19 +485,25 @@ fn sink_row(sink: &Sink, queue: Option<&Queue>, k: &Kit) -> El {
 }
 
 pub fn queue_words(health: &SinkQueue) -> String {
-    let mut words = match health.pending_depth {
-        0 => "Nothing waiting".to_owned(),
-        waiting => format!("{waiting} waiting"),
-    };
     let given_up = health.given_up_count.unwrap_or(health.dead_count);
+    let mut words = Vec::new();
     for (count, what) in [
+        (health.pending_depth, "waiting"),
         (health.blocked_count, "of them held back"),
         (given_up, "given up"),
+        (
+            health.resting_count,
+            "kept until the sink is configured again",
+        ),
     ] {
         if count > 0 {
-            words = format!("{words}, {count} {what}");
+            words.push(format!("{count} {what}"));
         }
     }
+    if health.pending_depth + health.resting_count == 0 {
+        words.insert(0, "Nothing waiting".to_owned());
+    }
+    let mut words = words.join(", ");
     if let Some(error) = &health.last_error {
         let class = error.class.replace('_', " ");
         words = match error.status {

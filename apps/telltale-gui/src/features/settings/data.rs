@@ -258,6 +258,9 @@ pub struct SinkQueue {
     /// Without what was closed on purpose. Earlier releases tell only `dead_count`.
     #[serde(default)]
     pub given_up_count: Option<u64>,
+    /// These wait for a sink that is not configured.
+    #[serde(default)]
+    pub resting_count: u64,
     #[serde(default)]
     pub last_error: Option<QueueError>,
 }

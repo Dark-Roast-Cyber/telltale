@@ -312,6 +312,7 @@ mod health;
 mod jsonl_reconciliation;
 mod log_files;
 mod pruning_safety;
+mod resting;
 mod schema_migration;
 mod storage_safety;
 mod unfinished_lines;

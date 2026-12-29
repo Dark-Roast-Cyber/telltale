@@ -1438,6 +1438,7 @@ has this shape:
       "dead_count": 0,
       "given_up_count": 0,
       "given_up_retryable_count": 0,
+      "resting_count": 0,
       "attention_reasons": [],
       "last_success_at": null,
       "last_error": null
@@ -1454,7 +1455,9 @@ permanent/dead rows and is not part of pending depth; `acked` rows are excluded
 from both. `blocked_count` is the part of `pending_depth` that is not sent before
 someone acts. `given_up_count` is `dead_count` without the rows that were closed because
 their event was not to be sent, and `given_up_retryable_count` is the part of it that
-failed for something temporary until the attempts were used up.
+failed for something temporary until the attempts were used up. `resting_count` counts
+events that wait for a sink that is [not configured](#when-the-durable-sinks-change). They
+are in no other count.
 `last_success_at` and `last_error.at` are persisted Unix
 milliseconds from sink state transitions. `last_error` contains `at`, the
 structured error `class`, and, when applicable, an HTTP `status`; it never
@@ -1467,6 +1470,7 @@ contains response bodies or event bytes.
 | `delivery_blocked` | The sink refused the credentials, or its answer was not understood. | the events are [released](#releasing-blocked-deliveries) |
 | `delivery_given_up` | Telltale stopped trying to send an event. | it is sent again; 7 days if the sink refused the event for good, because then nothing can send it |
 | `delivery_pending` | An event has waited for an hour or more. | it is sent |
+| `delivery_resting` | Events wait for a sink that is not configured. | the sink is configured again; 7 days after the newest of them was found or last tried |
 
 A time that cannot be right, such as one in the future, never ends the 7 days.
 
@@ -1474,7 +1478,7 @@ In the scan summary, `delivery.status` says how the delivery stands when the sca
 
 | Value | Meaning |
 | --- | --- |
-| `delivered` | Every event was sent or, with durable delivery, given up. The counts above tell of the latter. |
+| `delivered` | Every event for a configured sink was sent or, with durable delivery, given up. The counts above tell of the latter, and `resting_count` of what is kept for a sink that is not configured. |
 | `pending` | No delivery failed in this scan, but events wait for a sink or are blocked. |
 | `failed` | A delivery failed in this scan; see `sink_failures`. |
 | `unknown` | No delivery failed in this scan, but the outbox cannot be read. |
@@ -1509,6 +1513,53 @@ existing error/exit behavior.
 Status inspection does not create storage or parents, reconcile, prune, or
 change delivery state.
 
+### When the durable sinks change
+
+A sink is its `name`. You can add, remove and rename sinks at any time; scans and the local
+JSONL go on. The next scan first gives what is already in the local JSONL to the sinks it
+was written for, and then:
+
+- **An added sink** gets the events found from then on, not earlier ones.
+- **A sink that is removed, disabled or has another name now** is sent nothing more. The
+  events that still wait for it rest: they take no room in the queue, no other sink gets
+  them, and nothing about them changes. The scan that notices it warns once, and the count
+  stays in `resting_count`.
+- **A sink whose name is configured again** gets its resting events without a command, the
+  oldest first, as fast as scans or `watch` can send them. Blocked ones stay blocked until
+  you [release](#releasing-blocked-deliveries) them.
+
+Events that waited when a name came back do not count towards `max_pending_events` and
+`max_pending_bytes` any more, so they refuse no scan, even if the receiver is still away.
+For a time the queue can so hold more than its limit, by at most what waited for that sink
+before. The same goes for events that you release.
+
+If the end of the local JSONL is damaged so that Telltale cannot repair it, scans are
+refused with what to do, as without a change of sinks. The new sinks count from the first
+scan after the repair; what the repair brings to light goes to the earlier ones.
+
+The endpoint does not matter, so a server can move. It also means that whatever server has
+the name gets what waits for it. **If a new server must not get the waiting events of the
+old one, give the sink a new name.**
+
+If a sink is missing in one scan by mistake, for example with `enabled: false`, it does not
+get the events which that scan finds, also not later. That is all it loses. The warning says
+so: `is no longer configured: it does not get what scans find from now on`. The events are
+in the local JSONL, from which you can send them with
+[`telltale export`](#optional-export-and-sink-paths). A missing environment variable or
+secret file does not remove a sink: the scan fails.
+
+A running `telltale watch` reads the outputs when it starts. After a change, restart it.
+Until then it goes on sending with its old names and endpoints, and what it finds goes to
+the old sinks only. If other scans have the new outputs meanwhile, a sink that only one
+side has is removed and comes back again and again: a warning says so each time, and the
+queue limits do not hold for it.
+
+Releases up to 0.9.0-rc.1 can use the outbox if their sinks are those of the last scan;
+otherwise they stop with `configured durable sink identities changed`. They send nothing for
+a name that is not configured, and what waits for one that is back like anything else. But
+they count all of it as `pending_depth` and towards the limits, so they can refuse a scan
+with `durable capacity exceeded` where this release goes on.
+
 ### Releasing blocked deliveries
 
 After repairing a sink's credentials or endpoint, an operator can explicitly
@@ -1524,7 +1575,10 @@ telltale delivery retry-blocked \
 The command updates only blocked rows for the exact sink identity, not events that
 were [given up](#how-long-durable-delivery-tries). It preserves
 attempt and error history, and schedules them immediately. It prints only
-`released_blocked=<count>`; a valid sink with no blocked rows reports zero.
+`released_blocked=<count>`; a valid sink with no blocked rows reports zero. So does one
+that the last scan did not have, with a warning. Released events do not count towards the
+queue limits any more, nor do events of the sink that came before them. The command waits
+for up to 15 seconds for a scan that is sending.
 
 `telltale config validate` reports the `outputs.d` delivery posture, while each
 scan summary reports its effective posture and delivery status, including
