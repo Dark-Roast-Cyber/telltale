@@ -43,8 +43,10 @@
 - Fixed, action findings: a download run later is linked when the client was also given
   another address (`curl -O --referer URL URL`) or `-OutFile` was written another way
   (`-OutFile:file`, `-OutF file`). `iwr … -OutFile file -PassThru | iex` links, and
-  `iwr … -OutFile $file | iex` no longer does. An upload behind `curl -G … --next` or
-  `-:` is found. Destination facts of such a command are not `complete`.
+  `iwr … -OutFile $file | iex` no longer does. Each request of one
+  `curl` call (`--next`, `-:`) is a download or an upload of its own, so one call can
+  have both findings. Destination facts of such a command are not `complete`. Session
+  events still judge the whole command.
 - Changed, action records: the native action profile is 22. Every `semantic_identity`
   changes, and with it **every `delivery_key` and delivery alias, also those of actions
   that are read as before**. A host can be given actions again that it already handled.

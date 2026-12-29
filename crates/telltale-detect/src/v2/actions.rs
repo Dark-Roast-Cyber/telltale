@@ -2635,21 +2635,28 @@ fn native_fields<'a>(
                 _ => encoded_http(tokens, stage, native, budget)?,
             };
             if matches {
-                // The upload exclusion judges a whole command, never part of one.
-                let read = if id == "exfil.outbound_upload" {
-                    command_extent(view, index)
-                } else {
-                    span.clone()
+                let reads = match id {
+                    // The upload exclusion judges a whole command, never part of one.
+                    "exfil.outbound_upload" => vec![command_extent(view, index)],
+                    // The download exclusion must not judge a download by the data
+                    // options of another request.
+                    "network.download" => {
+                        charge_tokens(tokens, budget)?;
+                        budget.charge(stage.len())?;
+                        let parts = super::http::download_parts(tokens, stage).into_iter();
+                        let place =
+                            |part: Range<usize>| span.start + part.start..span.start + part.end;
+                        parts.map(place).collect()
+                    }
+                    _ => vec![span.clone()],
                 };
+                let command = view.text("command");
+                let hit =
+                    |read: Range<usize>| ("command", &command[read.clone()], read.start, None);
+                let hits = reads.into_iter().map(hit).collect::<Vec<_>>();
                 // Two readings of one stage are one hit.
-                let hit = (
-                    "command",
-                    &view.text("command")[read.clone()],
-                    read.start,
-                    None,
-                );
-                if selected.last() != Some(&hit) {
-                    selected.push(hit);
+                if !selected.ends_with(&hits) {
+                    selected.extend(hits);
                 }
             }
         }
