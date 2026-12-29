@@ -695,25 +695,16 @@ impl ToolObservation {
     /// order, within the direct text bound and the part of `room` encoded bytes
     /// the values leave. Half of that goes to texts from the start of the
     /// list and the rest to texts from its end, so neither end can crowd out
-    /// the other; what is then left goes to the ones between. A text
-    /// that redaction reads otherwise beside a text left out is left out too,
-    /// also from a list that is not replaced whole: it can be the value of a
-    /// secret whose name is gone. Set the arguments and the replacements first.
+    /// the other; what is then left goes to the ones between. Of a list with
+    /// more than 1 MiB of text the start has all that it fills.
+    ///
+    /// This also decides [`Self::withholds_result`] of any list that lost a text. It changes
+    /// nothing that the rules read. Set the arguments and the replacements first.
     pub fn with_result_text_of(
         mut self,
         source: &serde_json::Value,
         room: usize,
     ) -> Result<Self, ObservationError> {
-        if let (Some(JsonValue::Array(converted)), Some(blocks)) =
-            (&mut self.result, source.as_array())
-        {
-            let withheld = super::block_text::withheld(converted, blocks);
-            let entries = withheld
-                .into_iter()
-                .filter_map(|index| super::value::withhold_block_text(converted, index))
-                .collect::<Vec<_>>();
-            self = self.with_bounded_values(entries);
-        }
         let whole = self.result == Some(JsonValue::Null)
             && self
                 .bounded_values

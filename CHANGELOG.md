@@ -26,9 +26,13 @@
   cut result is now shown only where it is certain that redaction hides the same without
   what was left out. Otherwise it is `[redacted]`, and event evidence has no `hash`. This
   also withholds the text of some ordinary cut results, and of all with more than 256 KiB of
-  text. Findings and scores do not change; the record keys of affected results change once.
-  0.9.0-rc.1 is affected. What was stored or sent before is not changed by an update. See
+  text. The record keys of affected results change once. 0.9.0-rc.1 is affected. What was stored or sent before is not changed by an update. See
   [cut results](docs/privacy-model.md#cut-results).
+- Changed, detection: rules read more of a cut tool result. A text beside a part that was
+  left out, such as the first one after it, was left out too if redaction could need that
+  part to hide a value. Rules read it now, within the same limits, so results that were cut
+  can have more findings. A rule that does not match beside certain words reads these there
+  too.
 - Fixed, privacy: evidence in hook records could show a value whose name was in another
   piece of a large tool input, in the member that holds it, or behind the cut of a long
   result. Such evidence is empty now. Verdicts, findings and scores do not change. 0.8.x

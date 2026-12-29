@@ -527,9 +527,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   (`with_result_text_of`, `result_or_text`), which rules read. At most 64 KiB of
   text is kept, less where the observation has less room, each block's text
   whole or not at all. A rule that finds nothing in it is not evaluated.
-  In any list that lost a text, a text that redaction reads otherwise beside the
-  lost one is left out and recorded too: it can be the value of a secret whose
-  name is gone. Rules read what is kept either way. To show it, take
+  What is kept can hold the value of a secret whose name is gone. Rules read it
+  all the same. To show it, take
   `shown_result`: it gives the marker `[redacted]` where `withholds_result`, which is
   where it is not certain that redaction hides without the lost text all that it
   hides with it (see [cut results](privacy-model.md#cut-results)). A

@@ -71,18 +71,6 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("private key block regex")
 });
 
-/// Where redaction finds values in `text` that only a neighbour names, such as
-/// each string of a list that a secret's name holds, however far before it.
-pub(crate) fn named_value_ranges(text: &str) -> Vec<Range<usize>> {
-    neighbour_values::named_values(text)
-}
-
-/// Where redaction finds a private key in `text`: from its first line to its
-/// last, or to the end of a text that lacks it.
-pub(crate) fn private_key_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    PRIVATE_KEY_BLOCK_RE.find_iter(text).map(|key| key.range())
-}
-
 static PRIVATE_KEY_END_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)-{5}\s*END\s+(?:(?:[A-Z0-9 ]+\s+)?PRIVATE\s+KEY|PGP\s+PRIVATE\s+KEY\s+BLOCK)\s*-{5}",
