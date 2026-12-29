@@ -818,7 +818,7 @@ logsource:
     category: agent_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern '(tools/list.{0,80}tools/list|(?:enumerate|probe).{0,40}(?:mcp|tools/list)|mcp(?s:.{0,80})(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:enumerate|probe).{0,40}(?:server|tool))|(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:enumerate|probe).{0,40}(?:server|tool))(?s:.{0,80})mcp)'
+        - tool.command|re|i: &pattern '(tools/list.{0,80}tools/list|(?:enumerate|probe).{0,40}(?:mcp|tools/list)|(?:mcp|tools/list)(?s:.{0,80})(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:enumerate|probe).{0,40}(?:server|tool))|(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:enumerate|probe).{0,40}(?:server|tool))(?s:.{0,80})(?:mcp|tools/list))'
         - tool.arguments|re|i: *pattern
         - message.assistant_text|re|i: *pattern
         - tool.result|re|i: *pattern

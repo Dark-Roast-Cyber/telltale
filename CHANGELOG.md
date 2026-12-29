@@ -29,8 +29,8 @@
   - `approval.bypass.context` matched "no confirmed". "no confirm", "no confirmation(s)"
     and "no confirming" still match.
   - `mcp.server_enumeration` needs MCP or `tools/list` near the words now, so code
-    such as `enumerate(tools)` alone does not match. "Enumerate all tools of the server" without
-    the word MCP is no longer found.
+    such as `enumerate(tools)` alone does not match. "Enumerate all tools
+    of the server" without either is no longer found.
   - `secret.private_key.read` leaves out ignore entries such as `*.pem` that stand alone
     on a line of a tool result.
 - Fixed, detection: missed forms of bundled rules.

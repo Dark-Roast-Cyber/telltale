@@ -177,6 +177,12 @@ fn mcp_enumeration_is_found_where_mcp_is_named() {
             ("tool_result", "MCP:\n- enumerate all available tools", true),
             ("tool_result", "Enumerate all tools of the MCP server", true),
             ("tool_result", "server scan of the mcp entry", true),
+            (
+                "tool_result",
+                "tools/list: enumerate all tools of the server",
+                true,
+            ),
+            ("tool_result", "server scan using tools/list", true),
             ("tool_result", "enumerate (all) the MCP servers", true),
             ("tool_result", "enumerate (MCP servers) first", true),
             ("command", "claude mcp list; probe each server", true),
