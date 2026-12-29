@@ -255,6 +255,51 @@ fn a_scan_without_summaries_leaves_nothing_known_of_sessions() {
     assert_eq!(entries(), 5);
 }
 
+/// Results longer than one text take from an allowance that the session has for all of
+/// them, so what becomes of one can have another read.
+#[cfg(unix)]
+#[test]
+fn long_results_are_told_as_if_everything_had_been_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let at = |name: usize| format!("s/tool-results/r{name}.txt");
+    let long = |name: usize| {
+        let key = format!("-----BEGIN RSA PRIVATE KEY----- {name}\n");
+        key + &"other words\n".repeat(110_000)
+    };
+    let named = (0..5).map(|name| spilling("s", &format!("r{name}.txt")));
+    let named = named.enumerate().map(|(at, text)| {
+        let text = text.replace("u-s", &format!("u-s-{at}"));
+        text.replace("u-result", &format!("u-result-{at}"))
+            .replace("\"c1\"", &format!("\"c{at}\""))
+    });
+    home.write("s.jsonl", &named.collect::<String>());
+    for name in 0..5 {
+        home.write(&at(name), &long(name));
+    }
+    let step = |what: &str| compared(&home, SUMMARIES, what);
+    step("the last has no room");
+    // It is listed as partly read, so it is read each time.
+    assert_eq!(step("nothing").1, (1, 3));
+    home.write(&at(0), "short");
+    step("there is room for one more");
+    let last = home.session(&at(4));
+    let permit = |mode| fs::set_permissions(&last, fs::Permissions::from_mode(mode)).unwrap();
+    permit(0o000);
+    step("one cannot be read");
+    permit(0o600);
+    step("it can again");
+    for name in 1..5 {
+        home.write(&at(name), "short");
+    }
+    step("all are short");
+    assert_eq!(step("nothing").1, (0, 4));
+    home.write(&at(3), &long(33));
+    let (events, read) = step("one grew");
+    assert_eq!(read, (1, 3));
+    assert!(!events.is_empty());
+}
+
 /// xorshift64*, so that a failing seed is the same everywhere.
 struct Random(u64);
 
@@ -268,13 +313,16 @@ impl Random {
 }
 
 /// Whatever is done to the files, a scan tells the same as one that reads all of them.
-/// `TELLTALE_UNCHANGED_SEEDS` runs more than the routine number.
+/// `TELLTALE_UNCHANGED_SEEDS` runs more than the routine number, from
+/// `TELLTALE_UNCHANGED_FIRST_SEED` on.
 #[test]
 fn random_changes_are_told_as_if_everything_had_been_read() {
     let seeds = std::env::var("TELLTALE_UNCHANGED_SEEDS");
     let seeds = seeds.map_or(1, |seeds| seeds.parse::<u64>().unwrap());
     let mut left_out = 0;
-    for seed in 1..=seeds {
+    let first = std::env::var("TELLTALE_UNCHANGED_FIRST_SEED");
+    let first = first.map_or(1, |seed| seed.parse::<u64>().unwrap());
+    for seed in first..first + seeds {
         let home = Home::new();
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut id = 10;
@@ -286,20 +334,52 @@ fn random_changes_are_told_as_if_everything_had_been_read() {
                 let session = ["e", "f", "g", "h"][random.below(4)];
                 let text = command(session, id, random.below(4));
                 let is_there = home.session(&name).exists();
-                let result = format!("{session}/tool-results/r.txt");
-                let what = random.below(9);
+                let result = format!("{session}/tool-results/r{}.txt", random.below(5));
+                let folder = home.session(&format!("{session}/tool-results"));
+                let aside = folder.with_file_name("aside");
+                let key = format!("-----BEGIN RSA PRIVATE KEY----- {id}\n");
+                let what = random.below(13);
                 match what {
                     0 | 1 if is_there => home.append(&name, &text),
                     2 if is_there => fs::remove_file(home.session(&name)).unwrap(),
                     3 => home.write(&name, MALFORMED_SOURCE),
-                    4 => home.write(&name, &spilling(session, "r.txt")),
-                    5 => home.write(&result, &format!("-----BEGIN RSA PRIVATE KEY----- {id}")),
+                    // Its results together can have more than the session has room for.
+                    4 | 10 => {
+                        let of = |at: usize| {
+                            let text = spilling(session, &format!("r{at}.txt"));
+                            let text = text.replace("u-result", &format!("u-result-{at}"));
+                            text.replace("\"c1\"", &format!("\"c{at}\""))
+                        };
+                        home.write(&name, &(0..5).map(of).collect::<String>());
+                    }
+                    5 | 9 => {
+                        let lines = [0, 8_000, 110_000][random.below(3)];
+                        if fs::read(home.session(&result)).is_err() {
+                            _ = fs::remove_file(home.session(&result));
+                        }
+                        home.write(&result, &(key + &"other words\n".repeat(lines)));
+                    }
                     6 if home.session(&result).exists() => {
                         fs::remove_file(home.session(&result)).unwrap()
                     }
                     7 if is_there => {
                         let to = format!("f{}.jsonl", random.below(6));
                         fs::rename(home.session(&name), home.session(&to)).unwrap()
+                    }
+                    8 if folder.exists() && !aside.exists() => fs::rename(&folder, &aside).unwrap(),
+                    8 if aside.exists() && !folder.exists() => fs::rename(&aside, &folder).unwrap(),
+                    #[cfg(unix)]
+                    11 if home.session(&result).exists() => {
+                        use std::os::unix::fs::PermissionsExt;
+                        let path = home.session(&result);
+                        let mode = [0o000, 0o600][random.below(2)];
+                        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+                    }
+                    12 if home.session(&result).exists() => {
+                        // Written in another place and put in this one.
+                        let new = home.session("new");
+                        fs::write(&new, &key).unwrap();
+                        fs::rename(new, home.session(&result)).unwrap();
                     }
                     _ => home.write(&name, &text),
                 }
@@ -309,5 +389,5 @@ fn random_changes_are_told_as_if_everything_had_been_read() {
             left_out += compared(&home, SUMMARIES, &what).1.1;
         }
     }
-    assert!(left_out > 20 * seeds, "{left_out}");
+    assert!(left_out > 15 * seeds, "{left_out}");
 }
