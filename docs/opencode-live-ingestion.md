@@ -276,7 +276,8 @@ still evaluated, and reasoning that was not searched is listed as
    its cursor carries a `draining` flag and a raw `continue_after_time_updated`
    cut, and the next scan continues strictly after that cut. If the cut is later
    than ten minutes before the scan that stored it, the next scan starts at those
-   ten minutes instead: a message written after that scan can be dated before the
+   ten minutes instead, or at ten minutes before its own start if the clock was set
+   back: a message written after that scan can be dated before the
    cut. After a complete window it starts there too, if the position is later than the
    start of that scan. A cut or position more than ten minutes ahead stays as it is, with the
    warning `source_position_ahead_of_clock`. Embedding scans
@@ -333,7 +334,8 @@ once. As with any detection, the sink that failed gets it later only if what the
 says changes, such as when other evidence is no longer read. Later chains are reported as
 before.
 
-Drain checkpoints remain monotone, independently of the raw continuation. If a
+Drain checkpoints do not follow the raw continuation back. One that was ahead of the
+scan that stored it goes back to the start of that scan while a drain is unfinished. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,
 so unseen late or backdated rows in the unfinished overlap are not skipped.
 Regression detection still requires a row at or after the higher checkpoint,
@@ -558,7 +560,10 @@ A message or part with a time ahead of the clock moves the cursor there, and wha
 OpenCode writes until then is not selected. While the cursor is more than the
 ten-minute overlap ahead of the scan's clock, each scan warns with
 `source_position_ahead_of_clock`, in the summary and on stderr, and `telltale
-status` lists it in `attention_reasons`. Correct the clock
+status` lists it in `attention_reasons`. A scan also warns when it had to go on from
+such a cursor although the clock has caught up meanwhile, and when the cursor is more than
+a week later than the scan that stored it, as after a scan with a clock that had lost its
+date. Correct the clock
 if it is wrong. If a stored message has the wrong time, delete its session in
 OpenCode and then use the cursor reset below; while that message exists, the
 next scan moves the cursor ahead again.

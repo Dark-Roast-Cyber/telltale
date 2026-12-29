@@ -112,6 +112,7 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
         finds_unread_parts: parts.is_none(),
         continues: false,
         routine: parts.is_some() && !position.draining,
+        ahead: false,
     }
 }
 
@@ -228,6 +229,12 @@ impl SourceRead {
     #[cfg(feature = "opencode-sqlite")]
     pub(crate) fn is_routine(self) -> bool {
         self.routine
+    }
+
+    /// Whether it goes on from a position ahead of the clock without going back, so that
+    /// messages written since can be missed.
+    pub fn is_ahead(self) -> bool {
+        self.ahead
     }
 
     /// Retained-semantics budget of one window; `None` uses the source-wide

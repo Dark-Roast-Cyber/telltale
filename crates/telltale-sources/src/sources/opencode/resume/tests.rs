@@ -91,6 +91,22 @@ fn a_stored_position_goes_back_to_the_overlap_of_its_scan() {
     ] {
         assert_eq!(read_at(text, 9_600_000), (from, from), "{text}");
     }
+    // Ahead of one clock only: that of the scan is the later one, and the clock was set
+    // back since. Reading begins before the clock of now.
+    let window = "session_part_window:6500000:6500000";
+    let back = 6_500_000 - 11 * MINUTE;
+    let earlier = back - 10 * MINUTE;
+    assert_eq!(read_at(window, back as u64), (earlier, earlier));
+    // Ahead of both clocks, or a week from one of them, it is told.
+    let is_ahead = |scanned: u64, now: u64| {
+        let position = decode("session_part:900000000").unwrap();
+        DESCRIPTOR
+            .resume_stored(&[(position, scanned)], now)
+            .is_ahead()
+    };
+    assert!(!is_ahead(900_000_000, 899_000_000) && !is_ahead(899_000_000, 900_000_000));
+    assert!(is_ahead(899_000_000, 899_000_000));
+    assert!(is_ahead(1, 900_000_000) && is_ahead(900_000_000, 1));
     // Of two positions, the clock of the one that the read goes on from counts.
     let parts = decode("session_part:6000000").unwrap();
     let message = decode("session_message:9000000").unwrap();

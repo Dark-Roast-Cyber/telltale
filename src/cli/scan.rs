@@ -846,27 +846,8 @@ fn run_scan_part(
     let mut looked_back = Vec::new();
     let read_sources = admitted.clone();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
-        match result.sqlite_progress_cursor(
-            config.execution.dry_run,
-            config.backfill,
-            result
-                .progress
-                .stream()
-                .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream)),
-        ) {
-            Some((table, last_time_updated, true)) => state.observe_sqlite_ingestion_drain(
-                source,
-                table,
-                last_time_updated,
-                observed_at_unix_ms,
-            ),
-            Some((table, last_time_updated, false)) => state.observe_sqlite_ingestion_cursor(
-                source,
-                table,
-                last_time_updated,
-                observed_at_unix_ms,
-            ),
-            None => {}
+        if !config.execution.dry_run && !config.backfill {
+            store_position(&mut state, source, &result, observed_at_unix_ms);
         }
         if result.progress.is_cut() || state.source_backlog_unfinished(source) {
             source_processing.unfinished_backlog_source_count += 1;
@@ -879,8 +860,7 @@ fn run_scan_part(
         {
             source_processing.regressed_source_count += 1;
         }
-        // By the clock of now: this scan can have taken long.
-        if state.source_position_ahead_of(source, unix_ms_now()) {
+        if misses_new_messages(&state, source, &result) {
             source_processing.position_ahead_source_count += 1;
         }
         if let BaselineReplacement::Replace(summaries) = result.baseline_replacement {
@@ -1591,7 +1571,42 @@ fn report_scan(
     })
 }
 
+/// Stores how far a scan that began at `observed_at_unix_ms` read a resumable source.
+fn store_position(
+    state: &mut ScanState,
+    source: &Source,
+    result: &canonical::CanonicalProcessingResult,
+    observed_at_unix_ms: u64,
+) {
+    let stored = result.progress.stream();
+    let stored =
+        stored.and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream));
+    match result.sqlite_progress_cursor(false, false, stored) {
+        Some((table, time, true)) => {
+            state.observe_sqlite_ingestion_drain(source, table, time, observed_at_unix_ms);
+        }
+        Some((table, time, false)) => {
+            state.observe_sqlite_ingestion_cursor(source, table, time, observed_at_unix_ms);
+        }
+        None => {}
+    }
+}
+
+/// Whether messages can be written that a position ahead of the clock hides: from this
+/// scan, by the clock it began with, or from the next one, by the clock of now.
+fn misses_new_messages(
+    state: &ScanState,
+    source: &Source,
+    result: &canonical::CanonicalProcessingResult,
+) -> bool {
+    result.resumed_ahead || state.source_position_ahead_of(source, unix_ms_now())
+}
+
 pub(super) fn unix_ms_now() -> u64 {
+    #[cfg(test)]
+    if let Some(now) = canonical::tests::interleaving::clock_steps::now() {
+        return now;
+    }
     u64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or_default()
 }
 

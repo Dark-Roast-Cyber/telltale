@@ -72,7 +72,9 @@
   same took a message dated a few minutes ahead and a clock that was set back a little,
   or a scan of a large store during which the computer slept.
   The next scan now goes back to at least ten minutes before the last one that stored a
-  position. Positions that are already stored are read in this way too.
+  position. Positions that are already stored are read in this way too. A scan that has to
+  go on from a position ahead of the clock warns with `source_position_ahead_of_clock`,
+  also when the clock has caught up by its end.
 - Fixed, output: after more than `keep` + 1 log rotations on one day, or once the clock had
   been ahead, each rotation deleted the newest rotated log instead of the oldest one.
 - Fixed, output: when the connection to Splunk HEC or Elasticsearch broke off or timed
