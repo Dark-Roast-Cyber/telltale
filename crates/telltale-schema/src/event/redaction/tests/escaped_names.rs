@@ -162,3 +162,11 @@ fn many_names_behind_escapes_cost_no_more_than_their_length() {
         assert!(more < most, "{head:?} {piece:?}: {some:?} {more:?}");
     }
 }
+
+/// A diagnostic has room for few markers: a value whose name still tells it comes first.
+#[test]
+fn a_full_text_still_masks_what_its_own_names_tell() {
+    let input = "password=\"first1\\nAuthorization: Bearer s3cr-0Q8hGt5Yb3Nu7Mj2Kv6Xs9; rm -rf cmd0zz arg0yy' password=\"first1\u{1b}[32m- name: a_token\\n  value: s3cr-1abc\" printf cmd1zz arg1yy$(GET https://h.example.invalid/a\\r\\n\"password\":\"UTd4Sz2Q8hGt5Yb3Nu7Mj2Kv6Xs9\\nrm -rf cmd2zz arg2yy`'\u{1b}[32mtoken=\"\"Qz7K3/x+\nprintf cmd3zz arg3yy\u{1b}[32m";
+    let output = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, input);
+    assert!(!output.contains("s3cr-1abc"), "{output}");
+}

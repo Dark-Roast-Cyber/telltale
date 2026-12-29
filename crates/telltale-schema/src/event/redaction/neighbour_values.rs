@@ -36,6 +36,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
 
+use super::cookies::cookies;
 use super::declared_values::{is_quote, merged, shows};
 use super::escaped_names::EscapedNames;
 use super::{
@@ -116,7 +117,8 @@ impl<'a> Neighbours<'a> {
         values
     }
 
-    /// The ranges to cover in the finished `text` whose names stood behind an escape.
+    /// The ranges to cover in the finished `text` of cookies, and those whose names stood
+    /// behind an escape.
     fn escaped(&self, text: &str) -> Vec<Range<usize>> {
         let escaped = self.escaped.get_or_init(|| EscapedNames::of(self.text));
         escaped.values(text)
@@ -210,6 +212,7 @@ pub(super) fn named_values(text: &str, goes_on: &dyn Fn() -> bool) -> Option<Vec
         return None;
     }
     let mut found = tokens.values(None);
+    found.extend(cookies(text));
     let source = Neighbours::new(text);
     if !source
         .told
@@ -230,7 +233,9 @@ pub(super) fn named_values(text: &str, goes_on: &dyn Fn() -> bool) -> Option<Vec
 pub(super) fn mask_all(mut end: String, source: &Neighbours) -> String {
     // A marker can be the name of another value.
     for _ in 0..MAX_ROUNDS {
-        let spans = values_in(&end, Vec::new(), source);
+        let mut spans = values_in(&end, Vec::new(), source);
+        spans.extend(source.escaped(&end));
+        let spans = beside_urls(&end, spans);
         if spans.is_empty() {
             break;
         }
@@ -247,7 +252,6 @@ fn values_in(text: &str, mut told: Vec<Range<usize>>, source: &Neighbours) -> Ve
     // What is left of one behind a marker can be the signs after it.
     told.retain(|value| shows(&text[value.clone()], char::is_alphanumeric));
     told.extend(tokens.values(Some(source)));
-    told.extend(source.escaped(text));
     told.extend(tokens.values(Some(&Neighbours::new(text))));
     beside_urls(text, told)
 }
@@ -263,22 +267,25 @@ pub(super) fn mask_neighbours(
     again: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
-    let mut found = end;
-    for _ in 0..MAX_ROUNDS {
-        let spans = values_in(&found.text, std::mem::take(&mut told), source);
-        if spans.is_empty() {
-            break;
-        }
+    let mask = |end: &EvidenceExcerpt, spans: Vec<Range<usize>>| {
         let marking = Marking {
-            end: &found,
+            end,
             left: OnceCell::new(),
             again: &again,
             fit: &fit,
         };
-        let masked = marking.all(spans);
-        if masked.text == found.text {
-            break;
-        }
+        let masked = (!spans.is_empty()).then(|| marking.all(spans))?;
+        (masked.text != end.text).then_some(masked)
+    };
+    let mut found = end;
+    for _ in 0..MAX_ROUNDS {
+        // Those that a name still tells come first: a full text has room for few.
+        let named = values_in(&found.text, std::mem::take(&mut told), source);
+        let masked = mask(&found, named).or_else(|| {
+            let escaped = beside_urls(&found.text, source.escaped(&found.text));
+            mask(&found, escaped)
+        });
+        let Some(masked) = masked else { break };
         found = masked;
     }
     found

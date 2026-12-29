@@ -343,6 +343,7 @@ fn multiline_reads_url_text_before_private_key_blocks() {
 
 mod assignment_scan;
 mod assignments;
+mod cookies;
 mod cover;
 mod cut_values;
 mod device_namespace_paths;

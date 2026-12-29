@@ -14,6 +14,11 @@
   transcripts. Evidence that changes by this can be reported once more. Records that are
   already stored are not changed. See the
   [privacy model](docs/privacy-model.md#2-redacted-excerpt).
+- Changed, privacy: the values of cookies in `Cookie:` and `Set-Cookie:` headers and of
+  `curl -b` are masked. They were shown unless another rule masked them. The names of the
+  cookies and attributes such as `Path` and `Expires` stay. Evidence that changes by this
+  can be reported once more. The [privacy model](docs/privacy-model.md#2-redacted-excerpt)
+  lists what is not recognized.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to

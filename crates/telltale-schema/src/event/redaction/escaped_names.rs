@@ -21,6 +21,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::cookies::Cookies;
 use super::cover::hidden_parts;
 use super::declared_values::{is_quote, merged, shows};
 use super::neighbour_values::{marker_at, markers, names_secret};
@@ -54,6 +55,7 @@ pub(super) struct EscapedNames {
     reversed: BTreeSet<String>,
     /// Those after it.
     later: BTreeSet<String>,
+    cookies: Cookies,
 }
 
 /// The names of `text`: where each starts, and where what it names can start.
@@ -151,6 +153,7 @@ impl EscapedNames {
             first: BTreeSet::new(),
             reversed: BTreeSet::new(),
             later: BTreeSet::new(),
+            cookies: Cookies::of(text),
         };
         let mut names = names(text).map(|name| name.start).peekable();
         while let Some(start) = names.next() {
@@ -201,8 +204,9 @@ impl EscapedNames {
 
     /// The ranges of the finished `text` to cover.
     pub(super) fn values(&self, text: &str) -> Vec<Range<usize>> {
+        let cookies = self.cookies.values(text);
         if self.first.is_empty() {
-            return Vec::new();
+            return merged(cookies);
         }
         let mut starts: Vec<usize> = names(text).map(|name| name.end).collect();
         starts.extend(
@@ -248,6 +252,7 @@ impl EscapedNames {
                 }
             }
         }
+        found.extend(cookies);
         merged(found)
     }
 
