@@ -23,7 +23,7 @@ use declared_values::{
 };
 use far_names::ClearPart;
 pub use far_names::FarNames;
-use neighbour_values::{Neighbours, mask_all, mask_neighbours};
+use neighbour_values::{Neighbours, marker_at, mask_all, mask_neighbours, names_secret};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -744,7 +744,12 @@ fn run_passes<E>(
     redacted = redact_sensitive_labels(&redacted);
     charge(redacted.len())?;
     redacted = PACKAGE_MANAGER_RE
-        .replace_all(&redacted, "[package-manager-command]")
+        .replace_all(&redacted, |found: &regex::Captures<'_>| {
+            let argument = found.get(3).map_or("", |argument| argument.as_str());
+            let mut marker = "[package-manager-command]".to_owned();
+            marker.push_str(&structure_of(argument.trim_start()));
+            marker
+        })
         .into_owned();
     charge(redacted.len())?;
     redacted = STARTUP_TARGET_RE
@@ -819,6 +824,56 @@ fn run_passes<E>(
     charge(redacted.len().saturating_mul(4))?;
     redacted = redact_encoded_blobs_outside_urls(&redacted);
     Ok(redacted)
+}
+
+/// What stays of `argument`, the word after a package manager's command: the quotes and
+/// signs of a list or an object that starts or ends in it, and the names there, since
+/// they tell which of the words behind it are values (`["--password",`, then `"…"]`).
+/// Empty for any other word.
+fn structure_of(argument: &str) -> String {
+    let is_sign = |c: char| "\"'\\[]{}(),:=<>".contains(c);
+    let is_role =
+        |word: &str, roles: &[&str]| roles.iter().any(|role| word.eq_ignore_ascii_case(role));
+    // Of the word before it, whether it says that a name follows (`name="DB_PASSWORD"`).
+    let mut names_next = false;
+    let mut is_kept = |word: &str, rest: &str| {
+        let is_name = names_secret(word);
+        let is_named = std::mem::take(&mut names_next) && is_name;
+        let after = rest.trim_start_matches(['"', '\'', '\\']);
+        let is_key = after.starts_with([':', '=']);
+        names_next = is_key && is_role(word, &["name", "key"]);
+        is_named
+            || is_key && (is_name || is_role(word, &["name", "key", "value"]))
+            || is_name && word.starts_with('-')
+    };
+    let mut kept = String::new();
+    let mut holds_any = false;
+    let mut rest = argument;
+    while let Some(first) = rest.chars().next() {
+        let end = if let Some(marker) = marker_at(rest, 0) {
+            kept.push_str(&rest[..marker]);
+            marker
+        } else if is_sign(first) {
+            holds_any |= "\"'[{".contains(first);
+            kept.push(first);
+            first.len_utf8()
+        } else {
+            let end = rest.find(is_sign).unwrap_or(rest.len());
+            if is_kept(&rest[..end], &rest[end..]) {
+                holds_any = true;
+                kept.push_str(&rest[..end]);
+            }
+            end
+        };
+        rest = &rest[end..];
+    }
+    if !holds_any {
+        return String::new();
+    }
+    if argument.starts_with(|c| kept.starts_with(c)) {
+        kept.insert(0, ' ');
+    }
+    kept
 }
 
 /// Masks what directly follows an escape: credentials, and runs the

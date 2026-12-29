@@ -26,6 +26,11 @@
   is masked now, at any depth. 0.8.x shows such values too. What was stored or sent
   before is not changed by an update. The record keys of affected results change once.
   See the [limits](docs/privacy-model.md) of rule 1.
+- Fixed, privacy: a value stayed visible in events, action records and session records
+  where the list or object that names it starts right behind a package manager's
+  command, as in `npm run ["--password", "…"]`, or holds one. It is masked now, for all
+  package managers that redaction knows. 0.8.x shows such values too. What was stored or
+  sent before is not changed by an update.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

@@ -364,6 +364,7 @@ mod multiline_quotes;
 mod neighbour_blanks;
 mod neighbour_markers;
 mod neighbour_values;
+mod package_managers;
 mod record_text;
 mod secrets;
 mod spellings;

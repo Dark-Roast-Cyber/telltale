@@ -237,13 +237,15 @@ fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usi
 /// charges digest differs again and the output does not.
 /// Since the value behind a name that another name took for its value is masked too,
 /// twelve more differ: each holds two names in a row (`api_key: Password = x`).
+/// Since the signs and names of a list or an object that starts in the word after a
+/// package manager's command stay, three more differ, by what stays there.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0xA551_6E00, 400, 1_200, 120),
         [
-            "2a09d338caf1733b51b8f5ff0b6bb6862c10b797098057b5807885ace31ac010",
-            "21b92bbaa25e3d5e29f7b3a0be513bb63f352287c01c016db09aeafd5dce021c",
+            "f655cec4204e803429a5d344c0d4f3132c6d3ae67fde595234bcfdaa0fe37d76",
+            "792eaf3c6af1d4efd49657e110f482675afbd187d4a5b64d05c1da4d94621745",
         ]
     );
 }

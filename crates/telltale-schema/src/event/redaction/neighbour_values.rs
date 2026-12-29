@@ -185,7 +185,7 @@ fn markers(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 }
 
 /// The length of the marker at `at`, if there is one.
-fn marker_at(text: &str, at: usize) -> Option<usize> {
+pub(super) fn marker_at(text: &str, at: usize) -> Option<usize> {
     let mut markers = REPLACEMENT_MARKERS.iter();
     let marker = markers.find(|marker| text[at..].starts_with(**marker));
     marker.map(|marker| marker.len())
@@ -1411,7 +1411,7 @@ impl<'a> Tokens<'a> {
 
 /// Whether `name`, which can be a flag, ends as the name of a secret does, where the
 /// passes read names: from any of its letters on.
-fn names_secret(name: &str) -> bool {
+pub(super) fn names_secret(name: &str) -> bool {
     let name = name.trim_start_matches('-');
     !name.is_empty()
         && name.bytes().all(is_key_byte)
