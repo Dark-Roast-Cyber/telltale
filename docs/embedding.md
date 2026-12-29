@@ -520,8 +520,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   | `NotAsAsked` | The source value, its resume token or this build is wrong for it. Another try does not help. |
 
   `unreadable()` says why a source could not be read at all: `Locked`, `Missing`,
-  `PermissionDenied`, `NotRegular` or `Other`. `acquisition_error()` says `SourceRead`
-  for the first and third, and is `None` for a missing or non-regular file. Both have a
+  `PermissionDenied`, `NotRegular` or `Other`, which is an I/O error that may pass:
+  `retry()` is `Soon` for it. `acquisition_error()` says `SourceRead` for a lock and a
+  permission, and is `None` where the path itself could not be resolved. Both have a
   `code()` for logs. A failed source gives no resume token: keep the one you have.
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
   means a bounded selection or quarantined native units left some source evidence

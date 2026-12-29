@@ -37,8 +37,25 @@ fn a_failure_says_why_and_when_to_try_again() {
 
     source.source_id = "unknown".into();
     assert_eq!(told(&source), (None, SourceRetry::NotAsAsked));
-    let regressed = SourceRetry::of(AcquisitionError::ResumeRegressed, None);
+    let regressed = SourceRetry::of(Some(AcquisitionError::ResumeRegressed), None);
     assert_eq!(regressed, SourceRetry::NotAsAsked);
+}
+
+/// An I/O error of another kind may pass, whether it came up while the path was
+/// resolved or while the file was read.
+#[cfg(unix)]
+#[test]
+fn another_io_error_gives_the_same_advice_wherever_it_comes_up() {
+    let root = tempfile::tempdir().unwrap();
+    let mut source = write_source(root.path(), "a.jsonl", "s", &[]);
+    // A link that leads to itself cannot be resolved, but it is there.
+    source.path = root.path().join("loop.jsonl");
+    std::os::unix::fs::symlink(&source.path, &source.path).unwrap();
+    let other = Some(UnreadableSource::Other);
+    assert_eq!(told(&source), (other, SourceRetry::Soon));
+    let read = Some(AcquisitionError::SourceRead);
+    assert_eq!(SourceRetry::of(read, other), SourceRetry::Soon);
+    assert_eq!(SourceRetry::of(read, None), SourceRetry::Soon);
 }
 
 #[cfg(unix)]

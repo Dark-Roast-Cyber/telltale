@@ -731,13 +731,11 @@ impl SourceScanFailure {
     /// When it can help to scan the source again. Keep the resume token you have
     /// until a scan succeeds.
     pub fn retry(&self) -> SourceRetry {
-        match (self.acquisition, self.unreadable) {
-            (Some(error), unreadable) => SourceRetry::of(error, unreadable),
-            (None, None) if self.stage == SourceFailureStage::SourceScope => {
-                SourceRetry::NotAsAsked
-            }
-            (None, _) => SourceRetry::AfterChange,
+        let refused = self.stage == SourceFailureStage::SourceScope;
+        if refused && self.unreadable.is_none() {
+            return SourceRetry::NotAsAsked;
         }
+        SourceRetry::of(self.acquisition, self.unreadable)
     }
     /// The closed code carried by the source's Event 3 `scanner_error`.
     pub fn code(&self) -> &'static str {

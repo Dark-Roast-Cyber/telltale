@@ -46,6 +46,15 @@ impl UnreadableSource {
             _ => Self::Other,
         }
     }
+
+    /// The same advice wherever it came up: while the path was resolved, when the file
+    /// was opened, or while it was read.
+    fn retry(self) -> SourceRetry {
+        match self {
+            Self::Locked | Self::Other => SourceRetry::Soon,
+            Self::Missing | Self::PermissionDenied | Self::NotRegular => SourceRetry::AfterChange,
+        }
+    }
 }
 
 /// When it can help to scan a source again that failed.
@@ -72,16 +81,20 @@ impl SourceRetry {
         }
     }
 
-    /// The advice for a source that could not be acquired.
+    /// The advice for a source that failed, `unreadable` if that is why. Without either
+    /// it was read and refused for what it holds.
     #[doc(hidden)]
-    pub fn of(error: AcquisitionError, unreadable: Option<UnreadableSource>) -> Self {
+    pub fn of(error: Option<AcquisitionError>, unreadable: Option<UnreadableSource>) -> Self {
         use AcquisitionError as Error;
+        if let Some(reason) = unreadable {
+            return reason.retry();
+        }
+        let Some(error) = error else {
+            return Self::AfterChange;
+        };
         match error {
             Error::SourceRead | Error::BoundedSourceRead(BoundedReadError::Unreadable) => {
-                match unreadable {
-                    Some(UnreadableSource::Locked | UnreadableSource::Other) | None => Self::Soon,
-                    Some(_) => Self::AfterChange,
-                }
+                UnreadableSource::Other.retry()
             }
             Error::ResumeRegressed
             | Error::UnsupportedSourceIdentity
