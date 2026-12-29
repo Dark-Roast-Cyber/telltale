@@ -8,15 +8,17 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ActionRecordV1, severity_rank, validate_rule_ids};
+use super::{ActionRecordV1, severity_rank};
+use crate::scoring::is_canonical_contribution_id;
 
 const STORED_VERSION: u8 = 1;
 
-/// The most rule IDs one value holds, as many as a record.
-const MAX_STORED_RULES: usize = 256;
+/// The most rule IDs one value holds: as many definitions as a build can have, and other
+/// definitions give other delivery keys. So no action of a build has more.
+const MAX_STORED_RULES: usize = 4096;
 
-/// Twice what that many rule IDs of the greatest length take.
-const MAX_STORED_BYTES: usize = 128 * 1024;
+/// More than twice what that many rule IDs of the greatest length take.
+const MAX_STORED_BYTES: usize = MAX_STORED_RULES * 256;
 
 /// What a record says beyond what was given for the same action before.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +104,8 @@ impl Delivered {
             && rules.len() <= MAX_STORED_RULES
             && (!stored.more_rules || rules.len() == MAX_STORED_RULES)
             && rules.is_sorted_by(|left, right| left < right)
-            && validate_rule_ids(rules).is_ok();
+            // Its form is enough: an ID that no record can have hides nothing.
+            && rules.iter().all(|id| is_canonical_contribution_id(id));
         valid.then_some(stored)
     }
 
@@ -151,9 +154,10 @@ impl ActionRecordV1 {
     /// [delivery alias](Self::delivery_aliases). What the values say counts together.
     /// Return an empty text for a key that was stored without a value.
     ///
-    /// A value lists at most 256 rules. Once the records of one action had more than
-    /// that together, only a higher severity is news for it: whether a rule that is not
-    /// listed was said before cannot be told then.
+    /// A value lists at most 4,096 rules, as many definitions as a build can have. If the
+    /// records of one action had more than that together, only a higher severity would be
+    /// news for it: whether a rule that is not listed was said before cannot be told
+    /// then.
     ///
     /// Look up, accept the action and write [`DeliveryCheck::entries`] in one
     /// transaction, before the next record is checked. Where two processes share the

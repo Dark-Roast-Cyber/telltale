@@ -1937,8 +1937,10 @@ Event 3 object                                -- session events, unchanged
 
   Then write `entries()`: each is a key and a short text with the rule IDs and the
   highest severity so far. There are none when nothing changed. Keep the text as it is:
-  one that is not exactly valid gives `ContentUnknown`. It lists at most 256 rules. Once an
-  action had more than that over all its records, only a higher severity is still `More`.
+  one that is not exactly valid gives `ContentUnknown`. It lists at most 4,096
+  rules, as many as a build can have, which takes about 400 KB; for an ordinary action it
+  is some hundred bytes. If an action had more over all its records, only a higher severity
+  would still be `More`.
   Decide on suppression
   after the check, and store the entries of a suppressed action too: a chain found on it
   later is `More`. Look up, store the action and write the entries in one transaction,

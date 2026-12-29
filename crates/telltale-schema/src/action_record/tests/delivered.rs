@@ -93,7 +93,7 @@ fn a_key_without_a_readable_value_never_hides_an_action() {
     let record = saying(&["exfil.upload"], "medium");
     let long = format!(
         r#"{{"version":1,"severity":"low","rule_ids":["{}"]}}"#,
-        "x".repeat(200_000)
+        "x".repeat(2_000_000)
     );
     let later = r#"{"version":2,"severity":"critical","rule_ids":["exfil.upload"]}"#;
     // Each could hide the record if it counted: by its severity, by its rules or by
@@ -171,15 +171,36 @@ fn what_a_copy_said_hides_no_chain_of_another_call() {
     assert_eq!(hand_over(&mut known, &alone), DeliveryNews::New);
 }
 
+/// Records of `count` rules with IDs of the greatest length.
+fn with_rules(from: usize, count: usize) -> ActionRecordV1 {
+    let mut record = saying(&[], "low");
+    let rules = (from..from + count).map(|n| format!("rule.{}{n:0>5}", "a_".repeat(43)));
+    record.rule_ids = rules.collect();
+    record
+}
+
+/// A build holds at most 4,096 definitions, so no action has more under one key.
+#[test]
+fn a_chain_is_news_after_every_other_rule_of_a_build() {
+    let mut known = Known::new();
+    assert_eq!(
+        hand_over(&mut known, &with_rules(0, 256)),
+        DeliveryNews::New
+    );
+    for from in (256..4_095).step_by(256) {
+        let next = with_rules(from, 256.min(4_095 - from));
+        let news = hand_over(&mut known, &next);
+        assert!(matches!(news, DeliveryNews::More { rule_ids, .. } if rule_ids == next.rule_ids));
+    }
+    let mut chain = with_rules(0, 255);
+    chain.rule_ids.push("chain.found".into());
+    assert_eq!(hand_over(&mut known, &chain), more(&["chain.found"], false));
+    assert_eq!(hand_over(&mut known, &chain), DeliveryNews::Known);
+}
+
 #[test]
 fn a_stored_value_is_bounded_and_keeps_what_the_record_says() {
-    let of = |from: usize| {
-        let mut record = saying(&[], "low");
-        record.rule_ids = (from..from + 256)
-            .map(|n| format!("rule.{}{n:0>3}", "a_".repeat(40)))
-            .collect();
-        record
-    };
+    let of = |from| with_rules(from, 4_096);
     for (first, second) in [(of(0), of(200)), (of(200), of(0))] {
         let mut known = Known::new();
         assert_eq!(hand_over(&mut known, &first), DeliveryNews::New);
@@ -192,6 +213,6 @@ fn a_stored_value_is_bounded_and_keeps_what_the_record_says() {
         let mut raised = first.clone();
         raised.severity = "high".into();
         assert_eq!(hand_over(&mut known, &raised), more(&[], true));
-        assert!(known.values().all(|value| value.len() < 64 * 1024));
+        assert!(known.values().all(|value| value.len() < 512 * 1024));
     }
 }
