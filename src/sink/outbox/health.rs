@@ -2,9 +2,11 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::resting::is_configured;
 use super::storage::{storage_error, storage_message};
-use super::{DeliveryErrorClass, DeliveryState, Outbox, decode_error_class, validate_sink_ids};
+use super::{
+    DeliveryErrorClass, DeliveryState, Outbox, decode_error_class, stored_sink_identities,
+    validate_sink_ids,
+};
 
 /// For how long events ask for attention that nobody may want or be able to send: those
 /// that a receiver refused for good and those that rest. After that the count is left.
@@ -63,6 +65,8 @@ struct Group {
     has_wrong_time: bool,
 }
 
+type SinkNames = (Vec<String>, Option<Vec<String>>);
+
 impl Outbox {
     /// Return bounded metadata-only health for the configured sinks, or for all when
     /// none is given, and for those that are not configured while events rest for them.
@@ -73,13 +77,10 @@ impl Outbox {
         sink_ids: &[&str],
         now_seconds: i64,
     ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
-        // A scan can change the sinks or their rows meanwhile, so all is read as of one
-        // moment.
-        let _moment = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|error| storage_error("read durable health", error))?;
-        let known = self.known_sinks()?;
+        // A scan can change the sinks meanwhile. All are counted by the names of one moment,
+        // and one statement counts the rows of each. One transaction for everything would
+        // keep a scan from storing what it sent, for longer than it waits.
+        let (known, configured) = self.sink_names()?;
         let asked = if sink_ids.is_empty() {
             known.clone()
         } else {
@@ -88,7 +89,8 @@ impl Outbox {
         let mut sinks = Vec::with_capacity(asked.len());
         for sink_id in &asked {
             // A caller that names its sinks has them configured.
-            let is_configured = !sink_ids.is_empty() || is_configured(&self.connection, sink_id)?;
+            let is_configured =
+                !sink_ids.is_empty() || configured.as_ref().is_none_or(|ids| ids.contains(sink_id));
             sinks.push(self.sink_health(sink_id, is_configured, now_seconds)?);
         }
         for sink_id in known.iter().filter(|sink_id| !asked.contains(sink_id)) {
@@ -98,6 +100,15 @@ impl Outbox {
             }
         }
         Ok(DurableHealth { sinks })
+    }
+
+    /// All sinks that ever had an event, and those of the last scan.
+    fn sink_names(&self) -> Result<SinkNames, Box<dyn std::error::Error>> {
+        let moment = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| storage_error("list durable health sinks", error))?;
+        Ok((self.known_sinks()?, stored_sink_identities(&moment)?))
     }
 
     fn known_sinks(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
