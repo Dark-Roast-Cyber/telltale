@@ -748,6 +748,12 @@ pub(crate) fn run_watch(
             Instant::now(),
         );
         if is_refused() {
+            // A heartbeat that stays due, or changes that go on, would otherwise
+            // keep the loop from what waits for delivery.
+            if idle_delivery && last_delivery_completed.elapsed() >= WATCH_DELIVERY_INTERVAL {
+                look |= deliver(&mut delivery_lock)?;
+                last_delivery_completed = Instant::now();
+            }
             // A store that comes back is a root watched again, which has all read.
             std::thread::sleep(WATCH_SHUTDOWN_POLL);
             continue;

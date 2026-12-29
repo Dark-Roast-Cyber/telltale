@@ -1,6 +1,11 @@
 //! A home or project that looks like Telltale's test data hides no session store.
 
 use super::*;
+#[cfg(target_os = "linux")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const FOLDER: &str = "codex/sessions";
 const MARKER: &str = ".telltale-fixtures";
@@ -206,4 +211,110 @@ fn a_running_watch_says_when_its_root_is_taken_for_test_data() {
     .unwrap();
     wait("detection after the store is back", &|| detections() == 2);
     assert_eq!(says("a session store is there again"), 1);
+}
+
+/// While nothing is scanned, what waits in the outbox is sent all the same, also
+/// when a heartbeat is due that no scan can write.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watch_that_scans_nothing_still_delivers() {
+    let place = Place::new();
+    let work = place.home.parent().unwrap();
+    let sessions = place.home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = work.join("config");
+    fs::create_dir_all(config.join("outputs.d")).unwrap();
+    let outputs = serde_json::json!({
+        "version": 1,
+        "delivery": {"policy": "durable", "outbox_path": work.join("private/outbox.sqlite")},
+        "sinks": [
+            {"name": "canonical", "type": "jsonl"},
+            {
+                "name": "remote",
+                "type": "splunk_hec",
+                "endpoint": format!("http://{}", listener.local_addr().unwrap()),
+                "token": "synthetic",
+                "retry": {"max_attempts": 100, "base_delay_ms": 500},
+            },
+        ],
+    });
+    fs::write(config.join("outputs.d/site.yaml"), outputs.to_string()).unwrap();
+    let up = Arc::new(AtomicBool::new(false));
+    let (delivered, deliveries) = mpsc::channel();
+    let is_up = Arc::clone(&up);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                    break;
+                }
+                let line = line.to_ascii_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let _ = reader.read_exact(&mut vec![0; length]);
+            let up = is_up.load(Ordering::SeqCst);
+            let status = if up {
+                "200 OK"
+            } else {
+                "503 Service Unavailable"
+            };
+            let body = "{\"text\":\"Success\",\"code\":0}";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            if up && delivered.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    let stderr = work.join("watch.stderr");
+    let mut child = WatchChildGuard::new(
+        place
+            .command("watch", &place.home)
+            .args(["--health-heartbeat-interval-seconds", "1", "--config-dir"])
+            .arg(&config)
+            .arg("--root")
+            .arg(&place.home)
+            .stdout(std::process::Stdio::null())
+            .stderr(fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_watch_ready(child.child_mut(), &sessions);
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            let said = fs::read_to_string(&stderr).unwrap();
+            assert!(Instant::now() < deadline, "{what}: {said}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    make_sign(&place.home, FOLDER);
+    store_attack(&place.home);
+    wait("detection", &|| {
+        fs::read_to_string(place.log())
+            .unwrap_or_default()
+            .contains("\"event_type\":\"detection\"")
+    });
+    fs::remove_dir_all(place.home.join(".codex")).unwrap();
+    wait("refusal", &|| {
+        fs::read_to_string(&stderr)
+            .unwrap()
+            .contains("nothing is scanned")
+    });
+    // The heartbeat is due from here on.
+    thread::sleep(Duration::from_secs(2));
+    up.store(true, Ordering::SeqCst);
+    deliveries
+        .recv_timeout(Duration::from_secs(60))
+        .expect("delivered while nothing is scanned");
 }
