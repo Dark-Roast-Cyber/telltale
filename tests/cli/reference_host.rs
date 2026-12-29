@@ -688,56 +688,83 @@ fn a_host_says_what_became_of_a_position() {
     }
 }
 
+/// A session with one tool call and what it returned.
+fn add_claude_result(place: &Place, content: &Value) {
+    let call = serde_json::json!([{"type": "tool_use", "id": "c", "name": "mcp__server__run",
+        "input": {"q": 1}}]);
+    let result = serde_json::json!([{"type": "tool_result", "tool_use_id": "c",
+        "content": content}]);
+    let rows = [("assistant", call), ("user", result)].map(|(kind, content)| {
+        let row = serde_json::json!({"type": kind, "uuid": kind, "sessionId": "claude",
+            "timestamp": "2026-04-01T00:01:00Z", "message": {"role": kind, "content": content}});
+        format!("{row}\n")
+    });
+    fs::write(place.root.join(".claude/projects/p/s.jsonl"), rows.concat()).unwrap();
+}
+
+/// What Claude Code leaves in the session of a result that it saved to a file.
+fn save_claude_result(place: &Place, text: &str) -> Value {
+    let results = place.root.join(".claude/projects/p/claude/tool-results");
+    fs::create_dir_all(&results).unwrap();
+    fs::write(results.join("r.txt"), text).unwrap();
+    let start = &text[..2_000];
+    let notice = "<persisted-output>\nOutput too large (90KB). Full output saved to: \
+        /p/claude/tool-results/r.txt\n\nPreview (first 2KB):\n";
+    format!("{notice}{start}\n...\n</persisted-output>").into()
+}
+
 /// Of a result that was cut, a value whose name was left out is masked, or the text is
-/// withheld, over 256 KiB always. The host has the finding once, and the value nowhere.
+/// withheld: always over 256 KiB, and of a saved file that was read only in part. The
+/// host has the finding once, and the value nowhere.
 #[test]
 fn a_host_stores_no_value_whose_name_was_cut_away() {
+    const TOKEN: &str = "sk-synthetic-result-token-000000";
     const VALUE: &str = "PlantedStart-synthetic-PlantedEnd";
+    let filler = "some plain words\n".repeat(4_000);
     for (name, items, is_shown, is_withheld) in [
         ("password", 8_000, false, false),
         ("password", 20_000, false, true),
         ("region", 8_000, true, false),
+        ("region", 100_000, false, true),
     ] {
-        let place = Place::new();
-        let filler = "some plain words\n".repeat(4_000);
-        let texts = [
+        let in_part = items == 100_000;
+        let mut texts = vec![
             filler.clone(),
             format!("{{\"{name}\": ["),
             "\"plainitem\",\n".repeat(items),
-            format!("\"{VALUE}\"]}}\nsk-synthetic-result-token-000000 words"),
+            format!("\"{VALUE}\"]}}\n{TOKEN} words"),
         ];
-        let texts = texts.map(|text| serde_json::json!({"type": "text", "text": text}));
-        let rows = [
-            (
-                "assistant",
-                serde_json::json!([{"type": "tool_use", "id": "c", "name": "mcp__server__run",
-                "input": {"q": 1}}]),
-            ),
-            (
-                "user",
-                serde_json::json!([{"type": "tool_result", "tool_use_id": "c", "content": texts}]),
-            ),
-        ];
-        let path = place.root.join(".claude/projects/p/s.jsonl");
-        let mut file = fs::File::create(path).unwrap();
-        for (kind, content) in rows {
-            let row = serde_json::json!({"type": kind, "uuid": kind, "sessionId": "claude",
-                "timestamp": "2026-04-01T00:01:00Z", "message": {"role": kind, "content": content}});
-            writeln!(file, "{row}").unwrap();
+        if in_part {
+            // Only the start is read, so the finding has to be there.
+            texts.insert(0, format!("\"{VALUE}\"\n{TOKEN} words"));
         }
-        let mut host = place.host(None);
-        assert_eq!(place.cycle(&mut host).alerts, 1, "{name}");
-        assert_eq!(place.cycle(&mut host).alerts, 0, "{name}");
-        place.assert_has_all_of_the_cli();
-        let stored = format!("{:?}", place.stored());
-        assert_eq!(stored.contains("Planted"), is_shown, "{name}");
-        let text = place.rows("SELECT text, '' FROM record").remove(0).0;
-        let record = ActionRecordV2::from_json(text.as_bytes()).unwrap();
-        let withheld = record
-            .evidence
-            .iter()
-            .all(|e| e.redacted_value == "[redacted]");
-        assert_eq!(withheld, is_withheld, "{name}: {:?}", record.evidence);
+        for is_saved in [false, true] {
+            if in_part && !is_saved {
+                continue;
+            }
+            let case = format!("{name}, {items} items, saved: {is_saved}");
+            let place = Place::new();
+            let content = if is_saved {
+                save_claude_result(&place, &texts.join("\n"))
+            } else {
+                let block = |text| serde_json::json!({"type": "text", "text": text});
+                texts.iter().map(block).collect()
+            };
+            add_claude_result(&place, &content);
+            let mut host = place.host(None);
+            assert_eq!(place.cycle(&mut host).alerts, 1, "{case}");
+            assert_eq!(place.cycle(&mut host).alerts, 0, "{case}");
+            place.assert_has_all_of_the_cli();
+            let stored = format!("{:?}", place.stored());
+            assert_eq!(stored.contains("Planted"), is_shown, "{case}");
+            let text = place.rows("SELECT text, '' FROM record").remove(0).0;
+            let record = ActionRecordV2::from_json(text.as_bytes()).unwrap();
+            let mut evidence = record.evidence.iter();
+            let withheld = evidence.all(|e| e.redacted_value == "[redacted]");
+            // The lines of a saved text that are kept do not tell what a name left out hides.
+            let is_withheld = is_withheld || is_saved && !is_shown;
+            assert_eq!(withheld, is_withheld, "{case}: {:?}", record.evidence);
+        }
     }
 }
 
