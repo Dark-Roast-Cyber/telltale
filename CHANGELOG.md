@@ -36,13 +36,18 @@
   `telemetry.jsonl` or its copies can hold them.
 - Fixed, privacy: a value stayed visible in events, action records and session records
   where its name stands in the place of another secret's value, as in `credentials:` with
-  `password: …` on the next line, `secret: {password: …}` or `--token --password …`. It
-  is masked now, at any depth. 0.8.x shows such values too. What was stored or sent
-  before is not changed by an update. The record keys of affected results change once.
-  See the [limits](docs/privacy-model.md) of rule 1.
+  `password: …` on the next line, `secret: {password: …}` or `--token --password …`. The
+  same holds for the `value` of an object under a secret's name (`{"secret": {"value":
+  "…"}}`), a list of lists there, names of more than 128 bytes in a list or an object,
+  and names that are a path from the home directory. These are masked now. Not masked are,
+  among others, a second entry with an ordinary name, an entry with an ordinary name in
+  an object, items of a YAML list, `.netrc` lines and XML elements: see the
+  [limits](docs/privacy-model.md) of rule 1. 0.8.x shows all of these. What was stored or
+  sent before is not changed by an update. The record keys of affected results change once.
 - Fixed, privacy: a value stayed visible in events, action records and session records
-  where the list or object that names it starts right behind a package manager's
-  command, as in `npm run ["--password", "…"]`, or holds one. It is masked now, for all
+  where a list or an object right behind a package manager's command names it, as in
+  `npm run ["--password", "…"]` or `npm run {"name": "prod/password", "value": "…"}`.
+  What such a text masks elsewhere is masked there too, with the same limits, for the
   package managers that redaction knows. 0.8.x shows such values too. What was stored or
   sent before is not changed by an update.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
