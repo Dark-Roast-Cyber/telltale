@@ -1196,8 +1196,25 @@ response content.
 A scan sends its events to a best-effort sink in batches. One that the receiver
 rejects for what it holds (HTTP or item status 400, 413 or 422, or an HEC payload
 rejection) is lost for that sink, but the later ones are still sent, and the first
-such error is reported. Any other failure, such as no connection, exhausted retries
-or refused credentials, ends the delivery and is the one reported. Durable single-event sends instead require exactly one
+such error is reported. The same holds when Elasticsearch takes a part of a batch and
+refuses other items for now (408, 429 or 5xx) until `max_attempts` is used up; the next
+batch then waits for as long as another attempt would have. Any other failure, such as no
+connection, a request that is refused as a whole until its attempts are used up, a batch
+of which nothing was taken, or refused credentials, ends the delivery and is the one
+reported. `Retry-After` is not read.
+
+A failure of a best-effort sink says what became of its events, in `sink_failures` of the
+scan summary and in the `sink_delivery_failure` alert:
+
+| `sink_failures` | Alert | Events |
+| --- | --- | --- |
+| `event_count` | `events` | all of this delivery |
+| `refused_count` | `refused` | the receiver answered that it did not take them |
+| `uncertain_count` | `uncertain` | it may have them: an attempt got no answer, one of a gateway (5xx), or one that does not say it |
+| `not_sent_count` | `not_sent` | never sent, because an earlier batch failed |
+
+None of the last three is sent again later; durable delivery does that. The entry of a
+durable sink has no counts, because its events are in the outbox. Durable single-event sends instead require exactly one
 `index` item with the matching `_id`, a consistent `errors` flag, and status/result
 `200`/`updated` or `201`/`created` before acknowledgment. Item statuses 408, 429,
 and 5xx use the persisted retry budget; 401/403 block for operator action;

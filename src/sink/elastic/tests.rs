@@ -282,15 +282,102 @@ fn any_other_failure_of_a_batch_ends_the_delivery() {
     }
 }
 
+/// The receiver was reached and took the rest, so the next batch is no lost cause.
+/// One that takes nothing is not pressed further.
+#[test]
+fn an_item_refused_for_now_does_not_keep_later_batches_from_the_receiver() {
+    let events = [(); 6].map(|()| make_health_event());
+    let ids = events.each_ref().map(|event| event.event_id.as_str());
+    let two = |first: (usize, u16), second: (usize, u16)| {
+        bulk_response(&[(ids[first.0], first.1), (ids[second.0], second.1)])
+    };
+    let retry = bulk_response(&[(ids[1], 429)]);
+    let busy = [two((0, 201), (1, 429)), retry];
+    for (answers, counts) in [
+        // (of, refused, uncertain, not sent)
+        (
+            [
+                &busy[..],
+                &[two((2, 201), (3, 201)), two((4, 201), (5, 201))],
+            ]
+            .concat(),
+            (6, 1, 0, 0),
+        ),
+        (
+            [&busy[..], &vec![two((2, 429), (3, 429)); 2]].concat(),
+            (6, 3, 0, 2),
+        ),
+    ] {
+        let requests = answers.len();
+        let (endpoint, server) = start_mock_elastic_sequence(answers);
+        let mut sink = sink_with_attempts(&endpoint, 2);
+        sink.max_batch_bytes = two_events_fit(&events[0]);
+        let error = emit_events(&sink, &events).unwrap_err();
+        let sent = server.join().unwrap();
+        assert_eq!(sent.len(), requests);
+        assert_eq!(bulk_ids(&sent[2]), ids[2..4]);
+        let error = delivery_error(&*error);
+        assert_eq!(error.class, DeliveryErrorClass::HttpStatus { status: 429 });
+        assert_eq!(counted(error), counts);
+    }
+}
+
+fn two_events_fit(event: &crate::event::Event) -> usize {
+    let segment = super::elastic_bulk_segment(&serde_json::to_vec(event).unwrap(), "i").unwrap();
+    2 * segment.0.len() + segment.0.len() / 2
+}
+
+fn counted(error: &DeliveryError) -> (usize, usize, usize, usize) {
+    let counts = error.undelivered.expect("counts");
+    (counts.of, counts.refused, counts.uncertain, counts.not_sent)
+}
+
+/// What the receiver may have is not counted as refused, nor what was never sent.
+#[test]
+fn a_failure_counts_every_event_that_was_not_delivered() {
+    let accepted = bulk_response(&[("one", 201)]);
+    let invalid = || (200, "<html>".to_string());
+    for (answers, counts) in [
+        (vec![accepted.clone(), (401, String::new())], (3, 1, 0, 1)),
+        (vec![accepted.clone(), (503, String::new())], (3, 0, 1, 1)),
+        (vec![accepted.clone(), invalid()], (3, 0, 1, 1)),
+        // The server closes instead of an answer.
+        (vec![accepted.clone()], (3, 0, 1, 1)),
+        (
+            vec![accepted.clone(), (200, r#"{"errors":true}"#.to_string())],
+            (3, 0, 1, 1),
+        ),
+        (
+            vec![bulk_response(&[("one", 400)]), accepted.clone(), accepted],
+            (3, 1, 0, 0),
+        ),
+    ] {
+        let (endpoint, server) = start_mock_elastic_sequence(answers.clone());
+        let (_, error) = emit_three_batches(&endpoint);
+        assert_eq!(server.join().unwrap().len(), answers.len());
+        assert_eq!(counted(delivery_error(&*error)), counts, "{answers:?}");
+    }
+}
+
+/// An attempt without a whole answer may have stored the events, whatever the next
+/// one says.
+#[test]
+fn a_refusal_after_an_attempt_without_an_answer_is_uncertain() {
+    let event = make_health_event();
+    let refused = bulk_response(&[(&event.event_id, 429)]);
+    let answers = vec![(504, String::new()), refused];
+    let (endpoint, server) = start_mock_elastic_sequence(answers);
+    let error = emit_events(&sink_with_attempts(&endpoint, 2), &[event]).unwrap_err();
+    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(counted(delivery_error(&*error)), (1, 0, 1, 0));
+}
+
 /// The answer to a retry says nothing of the items that were not sent again.
 #[test]
 fn a_rejected_retry_does_not_hide_why_another_item_failed() {
     let events = [(); 3].map(|()| make_health_event());
     let ids = events.each_ref().map(|event| event.event_id.as_str());
-    let segment =
-        super::elastic_bulk_segment(&serde_json::to_vec(&events[0]).unwrap(), "i").unwrap();
-    // Two events fit in a batch, and three do not.
-    let most = 2 * segment.0.len() + segment.0.len() / 2;
+    let most = two_events_fit(&events[0]);
     for (first, sent, class) in [
         // The credentials would fail the next batch too.
         (403, 2, DeliveryErrorClass::SinkApplicationRejected),

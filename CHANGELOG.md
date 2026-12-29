@@ -60,6 +60,13 @@
   now take its place, but not one of the log that was read last. A change that keeps the
   length of a file and its last record is not noticed; such a file is kept when its turn
   to be deleted comes.
+- Fixed, output: one event that Elasticsearch refused with 429 until the attempts were used
+  up kept all later batches of a best-effort scan from being sent, and the alert spoke of
+  one failed item. Later batches are now sent if the receiver took a part of the batch.
+  The warning, the alert and `sink_failures` of the scan summary say how many events were
+  refused, are uncertain or were never sent: `event_count`, `refused_count`,
+  `uncertain_count` and `not_sent_count` are new. See [what a failure
+  says](docs/telemetry-output.md#delivery-guarantees).
 - Fixed, output: with durable delivery, one `telltale scan` sent only the first 100 ms of
   what waited, 1 to 4 of 300 events in a test, and in no particular order. It now sends
   for up to 5 seconds in all, in the order the events were found. The local log is

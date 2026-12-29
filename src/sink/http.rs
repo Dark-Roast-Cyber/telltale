@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
+use crate::sink::batches::leaves_it_open;
 use crate::sink::{DeliveryError, DeliveryErrorClass};
 
 /// Retry policy for network sink requests: `max_attempts` total attempts with
@@ -236,6 +237,7 @@ pub(crate) struct RetryBudget {
     max_attempts: u32,
     used: u32,
     delay: Duration,
+    met_uncertainty: bool,
 }
 
 impl RetryBudget {
@@ -244,11 +246,22 @@ impl RetryBudget {
             max_attempts: retry.max_attempts.max(1),
             used: 0,
             delay: Duration::from_millis(retry.base_delay_ms),
+            met_uncertainty: false,
         }
     }
 
     pub(crate) fn used(&self) -> u32 {
         self.used
+    }
+
+    /// The wait before another attempt, if there were one.
+    pub(super) fn next_delay(&self) -> Duration {
+        self.delay
+    }
+
+    /// Whether the receiver may have taken a request that counted as failed.
+    pub(super) fn met_uncertainty(&self) -> bool {
+        self.met_uncertainty
     }
 
     pub(crate) fn exhausted(&self) -> bool {
@@ -280,6 +293,7 @@ impl RetryBudget {
                 Ok(value) => return Ok(value),
                 Err(error) => error,
             };
+            self.met_uncertainty |= leaves_it_open(error.class);
             let no_response = matches!(
                 error.class,
                 DeliveryErrorClass::TransportNoResponse | DeliveryErrorClass::Timeout

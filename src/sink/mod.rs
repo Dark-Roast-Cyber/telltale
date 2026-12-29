@@ -3,6 +3,7 @@
 //! privacy-safe canonical Event 3.0 bytes; they never repair or reshape event
 //! content. Vendor envelopes wrap the canonical payload.
 
+mod batches;
 pub(crate) mod config;
 mod durable_dispatch;
 mod elastic;
@@ -15,6 +16,7 @@ mod test_support;
 
 use durable_dispatch::DeliveryLane;
 
+pub(crate) use batches::Undelivered;
 pub(crate) use durable_dispatch::DeliveryBudget;
 pub(crate) use elastic::{DEFAULT_ELASTIC_INDEX, ElasticBulkSink, elastic_bulk_action_json};
 pub(crate) use jsonl::{LocalJsonlSink, RotationConfig};
@@ -181,6 +183,8 @@ pub(crate) struct SinkFailure {
     pub prior_attempts: u32,
     /// Structured error already stored on a durable row before this attempt.
     pub prior_error_class: Option<DeliveryErrorClass>,
+    /// What a best-effort sink did not get. An event of a durable one is in the outbox.
+    pub undelivered: Option<Undelivered>,
 }
 
 /// Structured error type sinks return from `emit`. The message is only a
@@ -190,6 +194,7 @@ pub(crate) struct DeliveryError {
     pub class: DeliveryErrorClass,
     pub attempts: u32,
     pub message: String,
+    pub undelivered: Option<Undelivered>,
     /// The lock another process held, if that is why.
     busy: Option<crate::file_lock::LockBusy>,
 }
@@ -205,6 +210,7 @@ impl DeliveryError {
             class,
             attempts,
             message,
+            undelivered: None,
             busy: None,
         }
     }
@@ -795,6 +801,7 @@ impl SinkSet {
                         ),
                         prior_attempts: 0,
                         prior_error_class: None,
+                        undelivered: delivery.and_then(|delivery| delivery.undelivered),
                     });
                 }
             }

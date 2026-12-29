@@ -29,7 +29,7 @@ use crate::install_inventory::{
 use crate::process_chain::ProcessChainConfig;
 use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
-use crate::sink::{DeliveryBudget, DeliveryErrorClass, SinkFailure, SinkSet};
+use crate::sink::{DeliveryBudget, DeliveryErrorClass, SinkFailure, SinkSet, Undelivered};
 use crate::state::{
     ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated, UnitIdentity,
 };
@@ -1358,13 +1358,23 @@ fn run_scan_part(
                 .map(|failure| terminal_identifier("sink", &failure.name))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let counts = sink_failures.iter().filter_map(|failure| {
+                let undelivered = failure.undelivered?;
+                Some(format!(
+                    "; {}: {} of {} events not confirmed as delivered",
+                    terminal_identifier("sink", &failure.name),
+                    undelivered.events(),
+                    undelivered.of
+                ))
+            });
+            let counts = counts.collect::<String>();
             if config.execution.sinks.has_canonical_first_write() {
                 eprintln!(
-                    "warning: remote delivery failed for sink(s) {names} (retries exhausted or not applicable); local JSONL retains the event record"
+                    "warning: remote delivery failed for sink(s) {names} (retries exhausted or not applicable); local JSONL retains the event record{counts}"
                 );
             } else {
                 eprintln!(
-                    "warning: remote-only delivery failed for sink(s) {names} (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay"
+                    "warning: remote-only delivery failed for sink(s) {names} (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay{counts}"
                 );
             }
         }
@@ -1951,10 +1961,19 @@ fn sink_failure_alert_event(failure: &SinkFailure) -> Event {
         alert_type: "sink_delivery_failure".to_string(),
         threshold: format!("attempts_made={}", failure.attempts),
         actual_value: format!(
-            "sink={} type={} class={} error={}",
+            "sink={} type={} class={}{} error={}",
             terminal_identifier("sink", &failure.name),
             failure.kind,
             failure.class.as_str(),
+            failure.undelivered.map_or_else(String::new, |undelivered| {
+                let Undelivered {
+                    of,
+                    refused,
+                    uncertain,
+                    not_sent,
+                } = undelivered;
+                format!(" events={of} refused={refused} uncertain={uncertain} not_sent={not_sent}")
+            }),
             failure.error
         ),
         scan_duration_ms: None,
@@ -3461,13 +3480,20 @@ fn scan_summary_json(summary: ScanSummaryInput<'_>) -> serde_json::Value {
         .sink_failures
         .iter()
         .map(|failure| {
-            serde_json::json!({
+            let mut value = serde_json::json!({
                 "name": terminal_identifier("sink", &failure.name),
                 "type": failure.kind,
                 "class": failure.class.as_str(),
                 "attempts": failure.attempts,
                 "error": PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &failure.error),
-            })
+            });
+            if let Some(undelivered) = failure.undelivered {
+                value["event_count"] = undelivered.of.into();
+                value["refused_count"] = undelivered.refused.into();
+                value["uncertain_count"] = undelivered.uncertain.into();
+                value["not_sent_count"] = undelivered.not_sent.into();
+            }
+            value
         })
         .collect();
     let built_in_persistent_replay = summary

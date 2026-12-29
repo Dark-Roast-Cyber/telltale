@@ -151,6 +151,7 @@ impl DeliveryLane<'_> {
             ),
             prior_attempts: row.attempts,
             prior_error_class: row.last_error_class,
+            undelivered: None,
         });
         Ok(class.is_payload_rejection())
     }

@@ -7,7 +7,8 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use crate::event::Event;
-use crate::sink::http::{HttpClient, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments};
+use crate::sink::batches::{BatchOutcome, NextBatch, send_batches};
+use crate::sink::http::{HttpClient, RetryBudget, RetryConfig, TlsOptions, join_segments};
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink, rejects_payload};
 
 pub(crate) const DEFAULT_ELASTIC_INDEX: &str = "telltale-events";
@@ -85,13 +86,10 @@ impl ElasticBulkSink {
     /// items that failed with a retryable status draw from one
     /// `RetryBudget`, so the chunk never makes more than `max_attempts`
     /// requests in total. A resend contains only the retryable items'
-    /// segments; `_id = event_id` keeps it idempotent. Gives the error of a chunk
-    /// of which the receiver refused only what it holds; any other failure would
-    /// meet the next chunk too.
-    fn emit_chunk(
-        &self,
-        segments: &[Vec<u8>],
-    ) -> Result<Option<DeliveryError>, Box<dyn std::error::Error>> {
+    /// segments; `_id = event_id` keeps it idempotent. The next chunk is sent when
+    /// the receiver refused only what this one holds, or took a part of it and the
+    /// rest was refused for now; any other failure would meet it too.
+    fn emit_chunk(&self, segments: &[Vec<u8>]) -> BatchOutcome {
         let mut headers: Vec<(&str, &str)> = Vec::new();
         if let Some(auth) = &self.auth_header {
             headers.push(("Authorization", auth));
@@ -111,23 +109,36 @@ impl ElasticBulkSink {
                 )
             });
             let response = match sent {
-                // Items that are not sent again can have failed for something else.
-                Err(error) if error.class.is_payload_rejection() && rejected.beyond_payloads => {
-                    return rejected.into_result(error.attempts);
+                Ok(response) => response,
+                Err(error) => {
+                    let attempts = error.attempts;
+                    let refuses_payload = error.class.is_payload_rejection();
+                    let mut outcome = BatchOutcome::failed(error, &budget, pending.len());
+                    outcome.refused += rejected.failed_count;
+                    // Items that are not sent again can have failed for something else.
+                    if refuses_payload && rejected.beyond_payloads {
+                        outcome.next = NextBatch::Never;
+                        outcome.error = Some(rejected.error(attempts));
+                    }
+                    return outcome;
                 }
-                Err(error) if error.class.is_payload_rejection() => return Ok(Some(error)),
-                sent => sent?,
             };
             let attempts = budget.used();
-            let failures = bulk_item_failures(&response.body).map_err(|reason| {
-                DeliveryError::new(
-                    DeliveryErrorClass::SinkApplicationRejected,
-                    attempts,
-                    format!("Elasticsearch bulk response is invalid: {reason}"),
-                )
-            })?;
-            let Some(failures) = failures else {
-                return rejected.into_result(attempts);
+            let failures = match bulk_item_failures(&response.body) {
+                Ok(Some(failures)) => failures,
+                Ok(None) => return rejected.into_outcome(&budget),
+                Err(reason) => {
+                    return BatchOutcome {
+                        error: Some(DeliveryError::new(
+                            DeliveryErrorClass::SinkApplicationRejected,
+                            attempts,
+                            format!("Elasticsearch bulk response is invalid: {reason}"),
+                        )),
+                        refused: rejected.failed_count,
+                        uncertain: pending.len(),
+                        next: NextBatch::Never,
+                    };
+                }
             };
             // Items are positional only when the response accounts for every
             // request segment; otherwise no failure can be safely resent.
@@ -139,12 +150,18 @@ impl ElasticBulkSink {
                             DeliveryErrorClass::HttpStatus { status }.is_retryable()
                         })
                 });
+            let earlier = rejected.failed_count;
             rejected.record(&permanent, true);
             if retryable.is_empty() {
                 // `errors: true` without an attributable failed item is still
                 // a rejection rather than a success.
                 rejected.reported_errors = true;
-                return rejected.into_result(attempts);
+                let mut outcome = rejected.into_outcome(&budget);
+                if !positional || permanent.is_empty() {
+                    // Then it does not say which of these events it has.
+                    (outcome.refused, outcome.uncertain) = (earlier, pending.len());
+                }
+                return outcome;
             }
             if !budget.exhausted() {
                 pending = retryable.iter().map(|item| pending[item.index]).collect();
@@ -152,20 +169,27 @@ impl ElasticBulkSink {
             }
             let first_retryable_status = retryable[0].status.unwrap_or_default();
             rejected.record(&retryable, false);
+            let has_permanent = rejected.has_permanent;
+            let took_a_part = rejected.failed_count < segments.len();
+            let describe = rejected.describe();
+            let mut outcome = rejected.into_outcome(&budget);
             // Any permanent item rejection makes the request a rejection. When
             // only retryable failures remain, report the first one's status in
             // response order: deterministic and a status the receiver sent.
-            if !rejected.has_permanent {
-                return Err(DeliveryError::new(
-                    DeliveryErrorClass::HttpStatus {
-                        status: first_retryable_status,
-                    },
-                    attempts,
-                    rejected.describe(),
-                )
-                .into());
+            if !has_permanent {
+                let class = DeliveryErrorClass::HttpStatus {
+                    status: first_retryable_status,
+                };
+                outcome.error = Some(DeliveryError::new(class, attempts, describe));
             }
-            return rejected.into_result(attempts);
+            if matches!(outcome.next, NextBatch::Now) {
+                outcome.next = if took_a_part {
+                    NextBatch::After(budget.next_delay())
+                } else {
+                    NextBatch::Never
+                };
+            }
+            return outcome;
         }
     }
 }
@@ -187,12 +211,10 @@ impl EventSink for ElasticBulkSink {
             segment.extend_from_slice(&event_bytes);
             segments.push(segment);
         }
-        let mut rejected = None;
-        for range in chunk_segment_ranges(&segments, self.max_batch_bytes) {
-            let error = self.emit_chunk(&segments[range])?;
-            rejected = rejected.or(error);
-        }
-        rejected.map_or(Ok(()), |error| Err(error.into()))
+        send_batches(&segments, self.max_batch_bytes, |batch| {
+            self.emit_chunk(batch)
+        })?;
+        Ok(())
     }
 
     fn emit_canonical_once(&self, payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -356,7 +378,7 @@ struct BulkItemErrorSummary {
     statuses: BTreeSet<u16>,
     has_permanent: bool,
     reported_errors: bool,
-    /// Whether an item failed for something else than what it holds.
+    /// Whether an item failed for good, and for something else than what it holds.
     beyond_payloads: bool,
 }
 
@@ -368,9 +390,8 @@ impl BulkItemErrorSummary {
         self.reported_errors = true;
         self.has_permanent |= permanent;
         self.failed_count += items.len();
-        self.beyond_payloads |= !items
-            .iter()
-            .all(|item| item.status.is_some_and(rejects_payload));
+        let of_payload = |item: &FailedBulkItem| item.status.is_some_and(rejects_payload);
+        self.beyond_payloads |= permanent && !items.iter().all(of_payload);
         self.statuses
             .extend(items.iter().filter_map(|item| item.status));
     }
@@ -388,24 +409,34 @@ impl BulkItemErrorSummary {
         )
     }
 
-    fn into_result(
-        self,
-        attempts: u32,
-    ) -> Result<Option<DeliveryError>, Box<dyn std::error::Error>> {
-        if !self.reported_errors {
-            return Ok(None);
-        }
-        let error = DeliveryError::new(
+    fn error(&self, attempts: u32) -> DeliveryError {
+        DeliveryError::new(
             DeliveryErrorClass::SinkApplicationRejected,
             attempts,
             self.describe(),
-        );
-        // An item can also fail for its index or for the credentials.
-        if self.failed_count > 0 && !self.beyond_payloads {
-            Ok(Some(error))
-        } else {
-            Err(error.into())
+        )
+    }
+
+    fn into_outcome(self, budget: &RetryBudget) -> BatchOutcome {
+        if !self.reported_errors {
+            return BatchOutcome::default();
         }
+        // An item can also fail for its index or for the credentials.
+        let next = if self.failed_count > 0 && !self.beyond_payloads {
+            NextBatch::Now
+        } else {
+            NextBatch::Never
+        };
+        let mut outcome = BatchOutcome {
+            error: Some(self.error(budget.used())),
+            refused: self.failed_count,
+            next,
+            ..BatchOutcome::default()
+        };
+        if budget.met_uncertainty() {
+            outcome.nothing_is_certain();
+        }
+        outcome
     }
 }
 
