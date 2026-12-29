@@ -241,7 +241,7 @@ fn written_after(last: &[u8]) -> (Result<(), String>, Vec<u8>, [Vec<u8>; 2]) {
     let lines = [make_health_event(), make_health_event()]
         .map(|event| super::serialize_jsonl_events(&[event]).expect("line"));
     std::fs::write(&log_path, [&lines[0], last].concat()).expect("log");
-    let result = LocalJsonlSink::new(&log_path).emit_canonical_jsonl_bytes(&lines[1]);
+    let result = LocalJsonlSink::new(&log_path).emit_canonical_jsonl_bytes(&lines[1], false);
     let log = std::fs::read(&log_path).expect("log");
     (result.map_err(|error| error.to_string()), log, lines)
 }
@@ -405,15 +405,16 @@ fn a_log_that_cannot_be_cut_back_is_repaired_later() {
         let before = std::fs::read(&log_path).expect("log");
         let next = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
         faults::set(&[Fault::Write(30), undo]);
-        sink.emit_canonical_jsonl_bytes(&next)
+        sink.emit_canonical_jsonl_bytes(&next, false)
             .expect_err("failed write");
         // The repair can fail too. Then nothing is written, and it is tried again.
         std::fs::write(&log_path, [&before, &next[..30]].concat()).expect("cut line");
         faults::set(&[undo]);
-        sink.emit_canonical_jsonl_bytes(&next)
+        sink.emit_canonical_jsonl_bytes(&next, false)
             .expect_err("failed repair");
         faults::set(&[]);
-        sink.emit_canonical_jsonl_bytes(&next).expect("repaired");
+        sink.emit_canonical_jsonl_bytes(&next, false)
+            .expect("repaired");
         assert!(std::fs::read(&log_path).expect("log") == [before, next].concat());
     }
 }
@@ -426,7 +427,7 @@ fn a_failed_sync_is_told_and_removes_nothing() {
     let batch = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
     faults::set(&[Fault::Sync]);
     let sink = LocalJsonlSink::new(&log_path);
-    sink.emit_canonical_jsonl_bytes(&batch)
+    sink.emit_canonical_jsonl_bytes(&batch, false)
         .expect_err("failed sync");
     assert!(std::fs::read(&log_path).expect("log") == batch);
 }
@@ -733,6 +734,7 @@ fn date_from_days_since_epoch_matches_known_dates() {
 }
 
 #[cfg(test)]
+mod missing;
 mod privacy;
 
 /// A log shipper that opens the log without sharing its deletion. Telltale can still
@@ -755,10 +757,10 @@ fn a_reader_without_delete_sharing_costs_no_event() {
         .expect("reader");
 
     let sink = LocalJsonlSink::new(&log_path);
-    sink.emit_canonical_jsonl_bytes(&second)
+    sink.emit_canonical_jsonl_bytes(&second, false)
         .expect("cut and add");
     faults::set(&[Fault::Write(30)]);
-    sink.emit_canonical_jsonl_bytes(&third)
+    sink.emit_canonical_jsonl_bytes(&third, false)
         .expect_err("failed write");
     let whole = [first, second].concat();
     assert!(std::fs::read(&log_path).expect("log") == whole);
@@ -769,12 +771,12 @@ fn a_reader_without_delete_sharing_costs_no_event() {
     };
     let rotating = LocalJsonlSink::with_rotation(&log_path, rotation);
     rotating
-        .emit_canonical_jsonl_bytes(&third)
+        .emit_canonical_jsonl_bytes(&third, false)
         .expect_err("the log cannot be renamed");
     assert!(std::fs::read(&log_path).expect("log") == whole);
     drop(reader);
     rotating
-        .emit_canonical_jsonl_bytes(&third)
+        .emit_canonical_jsonl_bytes(&third, false)
         .expect("rotated");
     let files = super::discover_jsonl_generations(&log_path).expect("files");
     let texts = files

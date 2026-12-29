@@ -29,7 +29,7 @@ use crate::install_inventory::{
 use crate::process_chain::ProcessChainConfig;
 use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
-use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
+use crate::sink::{DeliveryBudget, DeliveryErrorClass, SinkFailure, SinkSet, Undelivered};
 use crate::state::{
     ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated, UnitIdentity,
 };
@@ -401,6 +401,7 @@ fn run_scan_part(
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
     so_far: Option<parts::SoFar<'_>>,
+    budget: &DeliveryBudget,
 ) -> Result<ScanReport, Box<dyn std::error::Error>> {
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
@@ -1275,14 +1276,21 @@ fn run_scan_part(
             sink_failures = config
                 .execution
                 .sinks
-                .persist_for_durable_replay_with_failures(&emitted_events)?;
+                .persist_within(&emitted_events, budget)?;
             if let Some(prepared_state) = prepared_state {
                 recorder.enter(ScanPhase::StateSave);
                 verify_lock()?;
                 prepared_state.install_replace(config.execution.state_path)?;
             }
             recorder.enter(ScanPhase::RemoteDelivery);
-            match config.execution.sinks.deliver_durable() {
+            // What the later parts find is not to wait for the delivery of this one. The
+            // last part sends for all.
+            let delivered = if later.is_empty() {
+                config.execution.sinks.deliver_durable_within(budget)
+            } else {
+                Ok(Vec::new())
+            };
+            match delivered {
                 Ok(failures) => sink_failures.extend(failures),
                 // The events are stored and the state is saved, so a retry of this
                 // scan would find nothing for the other sinks. Watch delivers what
@@ -1354,13 +1362,23 @@ fn run_scan_part(
                 .map(|failure| terminal_identifier("sink", &failure.name))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let counts = sink_failures.iter().filter_map(|failure| {
+                let undelivered = failure.undelivered?;
+                Some(format!(
+                    "; {}: {} of {} events not confirmed as delivered",
+                    terminal_identifier("sink", &failure.name),
+                    undelivered.events(),
+                    undelivered.of
+                ))
+            });
+            let counts = counts.collect::<String>();
             if config.execution.sinks.has_canonical_first_write() {
                 eprintln!(
-                    "warning: remote delivery failed for sink(s) {names} (retries exhausted or not applicable); local JSONL retains the event record"
+                    "warning: remote delivery failed for sink(s) {names} (retries exhausted or not applicable); local JSONL retains the event record{counts}"
                 );
             } else {
                 eprintln!(
-                    "warning: remote-only delivery failed for sink(s) {names} (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay"
+                    "warning: remote-only delivery failed for sink(s) {names} (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay{counts}"
                 );
             }
         }
@@ -1376,7 +1394,7 @@ fn run_scan_part(
                     config
                         .execution
                         .sinks
-                        .persist_for_durable_replay(&selection.alerts)?;
+                        .persist_within(&selection.alerts, budget)?;
                 }
                 config
                     .execution
@@ -1947,10 +1965,19 @@ fn sink_failure_alert_event(failure: &SinkFailure) -> Event {
         alert_type: "sink_delivery_failure".to_string(),
         threshold: format!("attempts_made={}", failure.attempts),
         actual_value: format!(
-            "sink={} type={} class={} error={}",
+            "sink={} type={} class={}{} error={}",
             terminal_identifier("sink", &failure.name),
             failure.kind,
             failure.class.as_str(),
+            failure.undelivered.map_or_else(String::new, |undelivered| {
+                let Undelivered {
+                    of,
+                    refused,
+                    uncertain,
+                    not_sent,
+                } = undelivered;
+                format!(" events={of} refused={refused} uncertain={uncertain} not_sent={not_sent}")
+            }),
             failure.error
         ),
         scan_duration_ms: None,
@@ -2833,11 +2860,12 @@ pub(crate) fn run_status(
             let mut status =
                 status_json("unavailable", None, 0, log_path, state_path, durable_health);
             status["detection_count"] = serde_json::Value::Null;
-            // The scanner state is known without the journal.
-            let reasons = state_attention_reasons(state_path);
+            // The scanner state and the outbox are known without the journal.
+            let mut reasons = state_attention_reasons(state_path);
+            reasons.extend(delivery_attention_reasons(&status["durable_queue_health"]));
             if !reasons.is_empty() {
                 status["attention_required"] = true.into();
-                status["attention_reasons"] = reasons.into();
+                status["attention_reasons"] = reasons.into_iter().collect();
             }
             status["journal_status"] = serde_json::json!({
                 "availability": "unavailable",
@@ -2852,9 +2880,9 @@ pub(crate) fn run_status(
 }
 
 /// The attention reasons that the scanner state gives.
-fn state_attention_reasons(state_path: &Path) -> Vec<&'static str> {
+fn state_attention_reasons(state_path: &Path) -> BTreeSet<&'static str> {
     let Ok(state) = ScanState::load_snapshot(state_path) else {
-        return Vec::new();
+        return BTreeSet::new();
     };
     [
         (state.has_unfinished_backlog(), BACKLOG_UNFINISHED),
@@ -2863,6 +2891,22 @@ fn state_attention_reasons(state_path: &Path) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(applies, reason)| applies.then_some(reason))
     .collect()
+}
+
+/// The attention reasons that the health of the outbox gives, of all its sinks.
+fn delivery_attention_reasons(durable_health: &serde_json::Value) -> BTreeSet<&'static str> {
+    let sinks = durable_health["sinks"].as_object().into_iter().flatten();
+    let given = sinks.filter_map(|(_, sink)| sink["attention_reasons"].as_array());
+    let given = given.flatten().collect::<Vec<_>>();
+    let reasons = crate::sink::outbox::ATTENTION_REASONS.into_iter();
+    reasons
+        .filter(|reason| given.iter().any(|given| *given == reason))
+        .collect()
+}
+
+/// Whether there is an outbox of which nothing is known.
+fn durable_health_is_unavailable(durable_health: &serde_json::Value) -> bool {
+    durable_health["mode"] == "unavailable"
 }
 
 fn journal_status_json(
@@ -2896,9 +2940,12 @@ fn journal_status_json(
         native_alert_reasons.insert("scanner_errors");
     }
     native_alert_reasons.extend(state_attention_reasons(state_path));
+    let delivery = &status["durable_queue_health"];
+    native_alert_reasons.extend(delivery_attention_reasons(delivery));
+    let is_unknown = scanner_errors.is_none() || durable_health_is_unavailable(delivery);
     status["attention_required"] = if !native_alert_reasons.is_empty() {
         true.into()
-    } else if scanner_errors.is_none() {
+    } else if is_unknown {
         serde_json::Value::Null
     } else {
         false.into()
@@ -3443,27 +3490,48 @@ fn diagnostic_warning(
     })
 }
 
+/// Whether an event waits for a sink there is, or is blocked.
+fn events_wait(durable_health: &serde_json::Value) -> bool {
+    let mut sinks = durable_health["sinks"].as_object().into_iter().flatten();
+    sinks.any(|(_, sink)| {
+        sink["pending_depth"]
+            .as_u64()
+            .is_some_and(|depth| depth > 0)
+    })
+}
+
 fn scan_summary_json(summary: ScanSummaryInput<'_>) -> serde_json::Value {
     let delivery_status = if summary.dry_run {
         "not_attempted"
     } else if summary.delivery_posture == crate::sink::DeliveryPosture::NoEnabledSinks {
         "not_delivered"
-    } else if summary.sink_failures.is_empty() {
-        "delivered"
-    } else {
+    } else if !summary.sink_failures.is_empty() {
         "failed"
+    } else if durable_health_is_unavailable(&summary.durable_health) {
+        "unknown"
+    } else if events_wait(&summary.durable_health) {
+        "pending"
+    } else {
+        "delivered"
     };
     let sink_failures: Vec<serde_json::Value> = summary
         .sink_failures
         .iter()
         .map(|failure| {
-            serde_json::json!({
+            let mut value = serde_json::json!({
                 "name": terminal_identifier("sink", &failure.name),
                 "type": failure.kind,
                 "class": failure.class.as_str(),
                 "attempts": failure.attempts,
                 "error": PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &failure.error),
-            })
+            });
+            if let Some(undelivered) = failure.undelivered {
+                value["event_count"] = undelivered.of.into();
+                value["refused_count"] = undelivered.refused.into();
+                value["uncertain_count"] = undelivered.uncertain.into();
+                value["not_sent_count"] = undelivered.not_sent.into();
+            }
+            value
         })
         .collect();
     let built_in_persistent_replay = summary

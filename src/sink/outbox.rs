@@ -26,7 +26,10 @@ use crate::file_lock::{
     sync_parent,
 };
 
+mod health;
+mod resting;
 mod storage;
+pub(crate) use health::ATTENTION_REASONS;
 pub(crate) use storage::{
     acquire_admission_lock, refuse_if_database_held, reserved_outbox_paths,
     validate_outbox_jsonl_paths, validate_outbox_path_without_activation,
@@ -36,7 +39,7 @@ use storage::{storage_delivery_error, storage_error, storage_message};
 const CURSOR_INTEGRITY_WINDOW: usize = 4 * 1024;
 const MAX_CURSOR_TEXT: usize = 128;
 // These say what a person can do, and have to fit the 200 bytes of a diagnostic.
-const CURSOR_FILE_GONE: &str = "durable JSONL generation metadata contains a missing present generation (the one last read). Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const LAST_LOG_IS_GONE: &str = "the log last read is gone: something other than Telltale deleted, moved or replaced it. What durable delivery had not read of it is not sent. Delivery goes on with the logs there are";
 const TRUNCATED_LOG: &str = "durable JSONL generation was truncated: the log last read is shorter than before. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
 const CHANGED_LOG: &str = "durable JSONL generation integrity check failed: the log last read was changed. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
 const CURSOR_IN_A_LINE: &str = "durable ingest cursor is not at a complete line boundary: the log last read was replaced. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
@@ -166,26 +169,6 @@ pub(crate) struct DeliveryRow {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct DurableSinkHealth {
-    pub(crate) sink_id: String,
-    /// Pending includes retry-delayed and blocked deliveries. Acked and dead
-    /// deliveries are terminal and are excluded.
-    pub(crate) pending_depth: u64,
-    pub(crate) pending_bytes: u64,
-    pub(crate) oldest_pending_age_seconds: Option<u64>,
-    pub(crate) dead_count: u64,
-    pub(crate) last_success_at: Option<i64>,
-    pub(crate) last_error_at: Option<i64>,
-    pub(crate) last_error_class: Option<DeliveryErrorClass>,
-    pub(crate) last_error_status: Option<u16>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct DurableHealth {
-    pub(crate) sinks: Vec<DurableSinkHealth>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct DeliveryUpdate {
     pub(crate) state: DeliveryState,
     pub(crate) attempts: u32,
@@ -203,7 +186,7 @@ pub(crate) struct ReadyDelivery {
 /// Clock used by the durable scheduler. Retry times use Unix milliseconds so a
 /// configured sub-second backoff cannot collapse into an immediate retry.
 /// Dispatch work budgets use monotonic time, independently of retry eligibility.
-pub(crate) trait DeliveryClock {
+pub(crate) trait DeliveryClock: Sync {
     fn now_millis(&self) -> i64;
 
     fn monotonic_now(&self) -> std::time::Instant {
@@ -234,10 +217,14 @@ pub(crate) struct IngestCursor {
     pub(crate) window_hash: [u8; 32],
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub(crate) struct ReconcileResult {
     pub(crate) ingested_events: usize,
     pub(crate) ingested_bytes: usize,
+    /// The names of the logs now read before which one is missing.
+    pub(crate) missing_before: Vec<String>,
+    /// The log last read is gone, and the user was told.
+    pub(crate) told_of_gone_log: bool,
 }
 
 /// The file with a last line without a line end, and where that line starts.
@@ -274,6 +261,28 @@ pub(crate) struct Outbox {
     capacity_scan_limit: u64,
 }
 
+/// The pending row of a sink that came first and is due: not to be retried later (after
+/// `?2`), or so much later (after `?3`) that a wrong clock planned it.
+/// Each part takes its rows from the index, and rows without a wait lie there in the
+/// order they came. Retries lie there by their time, so of those only the ones that are
+/// due for the longest are compared.
+const NEXT_READY_DELIVERY: &str = "SELECT event_id, sink_id, state, attempt_count,
+        next_attempt_at, last_error_class, last_error_status, updated_at
+     FROM deliveries
+     WHERE rowid = (SELECT MIN(first) FROM (
+         SELECT * FROM (
+             SELECT rowid AS first FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at IS NULL
+             ORDER BY rowid LIMIT 1)
+         UNION ALL SELECT * FROM (
+             SELECT rowid FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at <= ?2
+             ORDER BY next_attempt_at LIMIT 64)
+         UNION ALL SELECT * FROM (
+             SELECT rowid FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at > ?3
+             ORDER BY next_attempt_at LIMIT 64)))";
+
 /// Names an outbox and the deliveries it gave up: how many, when the newest, and
 /// since when it holds events. `None` when there is no outbox or it never held any.
 /// Rows closed because their event was not to be sent have no error and do not count.
@@ -281,10 +290,17 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
     if !path.try_exists()? {
         return Ok(None);
     }
-    let outbox = Outbox::open_read_only(path)?;
+    name_given_up(&Outbox::open_read_only(path)?.connection)
+}
+
+fn name_given_up(connection: &Connection) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    // A release changes both counts, so they are read as of one moment.
+    let connection = &connection
+        .unchecked_transaction()
+        .map_err(|error| storage_error("read given-up deliveries", error))?;
     let read = |sql: &str| {
         let row = |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
-        let found = outbox.connection.query_row(sql, [], row).optional();
+        let found = connection.query_row(sql, [], row).optional();
         found.map_err(|error| storage_error("read given-up deliveries", error))
     };
     let Some((since, _)) = read("SELECT created_at, 0 FROM events ORDER BY rowid LIMIT 1")? else {
@@ -294,110 +310,68 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
         "SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM deliveries
          WHERE state = 'dead' AND last_error_class IS NOT NULL",
     )?;
-    Ok(dead.map(|(count, newest)| format!("{count}@{newest}/{since}")))
+    // Those that were released count on, so that only another one changes the name.
+    let released = ReleasedGivenUp::read(connection)?;
+    Ok(dead.map(|(count, newest)| {
+        let count = count.saturating_add(released.count);
+        format!("{count}@{}/{since}", newest.max(released.newest))
+    }))
+}
+
+/// The given-up deliveries that were released so far, and when the newest of them was
+/// given up.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReleasedGivenUp {
+    count: i64,
+    newest: i64,
+}
+
+impl ReleasedGivenUp {
+    const KEY: &str = "released_given_up";
+
+    fn read(connection: &Connection) -> Result<Self, Box<dyn std::error::Error>> {
+        let sql = "SELECT value FROM meta WHERE key = ?1";
+        let stored = connection.query_row(sql, params![Self::KEY], |row| row.get::<_, String>(0));
+        let stored = stored
+            .optional()
+            .map_err(|error| storage_error("read released deliveries", error))?;
+        stored.map_or(Ok(Self::default()), |stored| {
+            serde_json::from_str(&stored)
+                .map_err(|_| storage_message("stored count of released deliveries is invalid"))
+        })
+    }
+
+    fn write(&self, connection: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+        write_meta(connection, Self::KEY, self)
+    }
+}
+
+fn write_meta(
+    connection: &Connection,
+    key: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let value = serde_json::to_string(value)
+        .map_err(|error| storage_error("encode outbox metadata", error))?;
+    connection
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("write outbox metadata", error))
+}
+
+/// What became of the given-up deliveries of a sink when they were released.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct GivenUpRelease {
+    pub(crate) released: u64,
+    /// Left as they are, because the sink refused them for good.
+    pub(crate) refused: u64,
 }
 
 impl Outbox {
-    /// Return bounded metadata-only health for the configured sinks. Pending
-    /// means Pending or Blocked, including retry-delayed rows; Acked and Dead
-    /// are terminal and excluded. Payload bytes are used only through SQLite's
-    /// length metadata and are never loaded or inspected.
-    pub(crate) fn health(
-        &self,
-        sink_ids: &[&str],
-        now_seconds: i64,
-    ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
-        let sink_ids = if sink_ids.is_empty() {
-            let mut statement = self
-                .connection
-                .prepare("SELECT sink_id FROM sink_health ORDER BY sink_id")
-                .map_err(|error| storage_error("list durable health sinks", error))?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|error| storage_error("list durable health sinks", error))?;
-            let mut discovered = Vec::new();
-            for row in rows {
-                discovered
-                    .push(row.map_err(|error| storage_error("list durable health sinks", error))?);
-            }
-            discovered
-        } else {
-            validate_sink_ids(sink_ids, false)?
-        };
-        let mut sinks = Vec::with_capacity(sink_ids.len());
-        for sink_id in sink_ids {
-            let (pending_depth, pending_bytes, oldest_created_at, dead_count) = self
-                .connection
-                .query_row(
-                    "SELECT
-                         COUNT(CASE WHEN state IN ('pending', 'blocked') THEN 1 END),
-                         COALESCE(SUM(CASE WHEN state IN ('pending', 'blocked')
-                                           THEN length(events.payload) ELSE 0 END), 0),
-                         MIN(CASE WHEN state IN ('pending', 'blocked')
-                                  THEN events.created_at END),
-                         COUNT(CASE WHEN state = 'dead' THEN 1 END)
-                     FROM deliveries
-                     JOIN events ON events.event_id = deliveries.event_id
-                     WHERE deliveries.sink_id = ?1",
-                    params![&sink_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, Option<i64>>(2)?,
-                            row.get::<_, i64>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|error| storage_error("query durable health", error))?;
-            let pending_depth = u64::try_from(pending_depth)
-                .map_err(|_| storage_message("durable pending depth is invalid"))?;
-            let pending_bytes = u64::try_from(pending_bytes)
-                .map_err(|_| storage_message("durable pending bytes are invalid"))?;
-            let dead_count = u64::try_from(dead_count)
-                .map_err(|_| storage_message("durable dead count is invalid"))?;
-            let oldest_pending_age_seconds = oldest_created_at.map(|created_at| {
-                u64::try_from(now_seconds.saturating_sub(created_at).max(0)).unwrap_or(u64::MAX)
-            });
-            let (last_success_at, last_error_at, error_class, error_status) = self
-                .connection
-                .query_row(
-                    "SELECT last_success_at, last_error_at, last_error_class,
-                            last_error_status
-                     FROM sink_health WHERE sink_id = ?1",
-                    params![&sink_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, Option<i64>>(0)?,
-                            row.get::<_, Option<i64>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<i64>>(3)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|error| storage_error("query sink health history", error))?
-                .unwrap_or((None, None, None, None));
-            let last_error_class = decode_error_class(error_class.as_deref(), error_status)?;
-            let last_error_status = error_status
-                .map(u16::try_from)
-                .transpose()
-                .map_err(|_| storage_message("stored sink health error status is invalid"))?;
-            sinks.push(DurableSinkHealth {
-                sink_id,
-                pending_depth,
-                pending_bytes,
-                oldest_pending_age_seconds,
-                dead_count,
-                last_success_at,
-                last_error_at,
-                last_error_class,
-                last_error_status,
-            });
-        }
-        Ok(DurableHealth { sinks })
-    }
-
     pub(crate) fn check_capacity_for_payloads(
         &self,
         log_path: &Path,
@@ -575,26 +549,49 @@ impl Outbox {
         let path_hash = journal_path_hash(log_path);
         let log_lock = SidecarLock::acquire_lock_only(log_path)
             .map_err(|error| storage_error("lock canonical JSONL", error))?;
-        let mut result = ReconcileResult {
-            ingested_events: 0,
-            ingested_bytes: 0,
-        };
+        let mut result = ReconcileResult::default();
+        let before = stored_sink_identities(&self.connection)?;
+        if let Some(before) = before.filter(|before| *before != sink_ids) {
+            // What is in the log and not read yet was written for the earlier sinks. If its
+            // end is damaged, they stay the sinks until someone has repaired it. The next
+            // batch is refused until then, whether the sinks change or not.
+            if !self.read_log(log_path, &before, &path_hash, &log_lock, &mut result)? {
+                return Ok(result);
+            }
+            self.change_sinks(&before, &sink_ids)?;
+        }
+        self.read_log(log_path, &sink_ids, &path_hash, &log_lock, &mut result)?;
+        Ok(result)
+    }
+
+    /// Ingest all complete records for these sinks, over unfinished lines. Returns
+    /// whether the whole log is read.
+    fn read_log(
+        &mut self,
+        log_path: &Path,
+        sink_ids: &[String],
+        path_hash: &str,
+        log_lock: &SidecarLock,
+        result: &mut ReconcileResult,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
         let mut is_settled = false;
         loop {
-            let (ingested, unfinished) = self
-                .ingest_complete_records(log_path, &sink_ids, &path_hash, &log_lock, is_settled)?;
+            let (ingested, unfinished) =
+                self.ingest_complete_records(log_path, sink_ids, path_hash, log_lock, is_settled)?;
             is_settled = true;
             result.ingested_events += ingested.ingested_events;
             result.ingested_bytes += ingested.ingested_bytes;
+            result.missing_before.extend(ingested.missing_before);
+            result.told_of_gone_log |= ingested.told_of_gone_log;
             let Some((path, confirmed)) = unfinished else {
-                return Ok(result);
+                return Ok(true);
             };
-            match repair_tail(&path, &log_lock, confirmed)
+            match repair_tail(&path, log_lock, confirmed)
                 .map_err(|error| storage_error("repair the end of the JSONL", error))?
             {
                 Tail::Repaired => {}
                 // What is stored can still be delivered. The next batch is refused.
-                Tail::Whole | Tail::Refused(_) => return Ok(result),
+                Tail::Whole | Tail::Refused(_) => return Ok(false),
             }
         }
     }
@@ -614,28 +611,29 @@ impl Outbox {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_error("begin JSONL ingest", error))?;
-        let current_cursor = read_ingest_cursor(&transaction)?;
+        let mut current_cursor = read_ingest_cursor(&transaction)?;
         let generations = super::jsonl::discover_jsonl_generations(log_path)
             .map_err(|error| storage_error("discover JSONL generations", error))?;
 
         let namespace = journal_namespace(&transaction)?;
         ensure_journal_path(&transaction, path_hash)?;
         ensure_sink_identities(&transaction, sink_ids)?;
-        // Without that file nothing shows what was read of the later ones.
-        if let Some(cursor) = &current_cursor
-            && !generations
-                .iter()
-                .any(|file| file.identity == cursor.generation_id)
-        {
-            return Err(storage_message(CURSOR_FILE_GONE));
+        // Without that file nothing shows what was read of the others. So all are read from
+        // their start, as by a new outbox, but what is stored is known by its event ID.
+        let is_gone = current_cursor.as_ref().is_some_and(|cursor| {
+            let mut files = generations.iter();
+            !files.any(|file| file.identity == cursor.generation_id)
+        });
+        if is_gone {
+            forget_logs(&transaction)?;
+            current_cursor = None;
         }
-        let settled = if is_settled {
+        let settled = if is_settled && !is_gone {
             validate_generation_metadata_readonly(&transaction, path_hash, &generations, false)?;
             Settled::default()
         } else {
             let settled = settle_generations(
                 &transaction,
-                log_path,
                 path_hash,
                 &generations,
                 current_cursor.as_ref(),
@@ -645,17 +643,17 @@ impl Outbox {
         };
 
         if generations.is_empty() {
-            if current_cursor.is_some() {
-                return Err(storage_message(CURSOR_FILE_GONE));
+            if is_gone {
+                super::warn(LAST_LOG_IS_GONE);
             }
             transaction
                 .commit()
                 .map_err(|error| storage_error("commit empty JSONL ingest", error))?;
-            let nothing = ReconcileResult {
-                ingested_events: 0,
-                ingested_bytes: 0,
+            let ingested = ReconcileResult {
+                told_of_gone_log: is_gone,
+                ..ReconcileResult::default()
             };
-            return Ok((nothing, None));
+            return Ok((ingested, None));
         }
 
         // Nothing before the cursor is read again, and nothing after an unfinished line
@@ -691,6 +689,14 @@ impl Outbox {
 
         let plan =
             build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, path_hash)?;
+        // The cursor goes to the last of these files, so this is told once. A new outbox
+        // cannot tell a missing log from one that an earlier outbox was done with.
+        let missing_before = if current_cursor.is_some() {
+            let read = &generations[first..first + snapshots.len()];
+            names_after_a_gap(&transaction, log_path, read)?
+        } else {
+            Vec::new()
+        };
         if plan.advance {
             for payload in &plan.payloads {
                 insert_payload_transaction(&transaction, payload, sink_ids)?;
@@ -703,27 +709,33 @@ impl Outbox {
         log_lock
             .verify_lock()
             .map_err(|error| storage_error("verify canonical JSONL lock", error))?;
-        transaction
-            .commit()
-            .map_err(|error| storage_error("commit JSONL ingest", error))?;
+        if is_gone {
+            super::warn(LAST_LOG_IS_GONE);
+        }
         for name in settled.unread {
-            let text = format!(
-                "warning: {name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
-            );
-            eprintln!(
-                "{}",
-                PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &text)
-            );
+            super::warn(&format!(
+                "{name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
+            ));
         }
         if settled.deleted > 0 {
             let deleted = settled.deleted;
-            eprintln!(
-                "warning: {deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
-            );
+            super::warn(&format!(
+                "{deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
+            ));
         }
+        for name in &missing_before {
+            super::warn(&format!(
+                "at least one local JSONL file is missing before {name}. Its events were not read, so durable delivery does not send them. Delivery goes on with the later files"
+            ));
+        }
+        transaction
+            .commit()
+            .map_err(|error| storage_error("commit JSONL ingest", error))?;
         let ingested = ReconcileResult {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,
+            missing_before,
+            told_of_gone_log: is_gone,
         };
         let unfinished = plan
             .unfinished
@@ -1045,17 +1057,7 @@ impl Outbox {
         let row = self
             .connection
             .query_row(
-                "SELECT event_id, sink_id, state, attempt_count, next_attempt_at,
-                        last_error_class, last_error_status, updated_at
-                 FROM deliveries
-                 WHERE sink_id = ?1
-                   AND state = 'pending'
-                   AND (next_attempt_at IS NULL OR next_attempt_at <= ?2
-                        OR next_attempt_at > ?3)
-                 ORDER BY CASE WHEN next_attempt_at > ?3 THEN ?2
-                               ELSE COALESCE(next_attempt_at, 0) END,
-                          updated_at, event_id
-                 LIMIT 1",
+                NEXT_READY_DELIVERY,
                 params![sink_id, now_millis, latest],
                 |row| {
                     Ok((
@@ -1201,7 +1203,9 @@ impl Outbox {
 
     /// Make every blocked delivery for a sink eligible for an immediate retry.
     /// Attempts and the last structured error remain history for operator
-    /// inspection; only the state, retry time, and transition timestamp move.
+    /// inspection; only the state, retry time, and transition timestamp move. Those of a
+    /// sink that is not configured rest, so none of them is released. Released ones do
+    /// not count towards the limits any more, or they could keep the queue full.
     pub(crate) fn release_blocked_for_sink(
         &mut self,
         sink_id: &str,
@@ -1222,6 +1226,15 @@ impl Outbox {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_delivery_error("begin blocked delivery release", error))?;
+        if !resting::is_configured(&transaction, &sink_id).map_err(delivery_error_from_box)? {
+            return Ok(0);
+        }
+        let last = "SELECT COALESCE(MAX(rowid), 0) FROM deliveries
+                    WHERE sink_id = ?1 AND state = 'blocked'";
+        let last = transaction
+            .query_row(last, params![sink_id], |row| row.get(0))
+            .map_err(|error| storage_delivery_error("find blocked deliveries", error))?;
+        resting::count_after(&transaction, &sink_id, last).map_err(delivery_error_from_box)?;
         let changed = transaction
             .execute(
                 "UPDATE deliveries
@@ -1236,6 +1249,86 @@ impl Outbox {
         u64::try_from(changed).map_err(|_| {
             storage_delivery_error("count released blocked deliveries", "row count overflow")
         })
+    }
+
+    /// Make every delivery of a sink that was given up after a temporary failure
+    /// eligible at once, with all its attempts. The last error stays for inspection.
+    /// They do not count towards the limits, as they did not while they were given up. A
+    /// sink that is not configured keeps them as they are.
+    pub(crate) fn release_given_up_for_sink(
+        &mut self,
+        sink_id: &str,
+        now: i64,
+    ) -> Result<GivenUpRelease, Box<dyn std::error::Error>> {
+        let sink_ids = validate_sink_ids(&[sink_id], true)?;
+        let sink_id = &sink_ids[0];
+        let failed = |error| storage_error("release given-up deliveries", error);
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        if !resting::is_configured(&transaction, sink_id)? {
+            return Ok(GivenUpRelease {
+                released: 0,
+                refused: 0,
+            });
+        }
+        let mut last = 0;
+        let mut statement = transaction
+            .prepare(
+                "SELECT last_error_class, last_error_status, COUNT(*), MAX(updated_at),
+                        MAX(rowid)
+                 FROM deliveries
+                 WHERE sink_id = ?1 AND state = 'dead' AND last_error_class IS NOT NULL
+                 GROUP BY last_error_class, last_error_status",
+            )
+            .map_err(failed)?;
+        let row = |row: &rusqlite::Row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        };
+        let groups = statement.query_map(params![sink_id], row).map_err(failed)?;
+        let groups = groups.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+        drop(statement);
+        let mut known = ReleasedGivenUp::read(&transaction)?;
+        let mut result = GivenUpRelease {
+            released: 0,
+            refused: 0,
+        };
+        for (class, status, count, newest, last_row) in groups {
+            let count_of = u64::try_from(count).unwrap_or(0);
+            let is_temporary = decode_error_class(Some(&class), status)?
+                .is_some_and(DeliveryErrorClass::is_retryable);
+            if !is_temporary {
+                result.refused += count_of;
+                continue;
+            }
+            transaction
+                .execute(
+                    "UPDATE deliveries
+                     SET state = 'pending', attempt_count = 0, next_attempt_at = ?1,
+                         updated_at = ?1
+                     WHERE sink_id = ?2 AND state = 'dead' AND last_error_class = ?3
+                       AND last_error_status IS ?4",
+                    params![now, sink_id, class, status],
+                )
+                .map_err(failed)?;
+            result.released += count_of;
+            last = last.max(last_row);
+            known.count = known.count.saturating_add(count);
+            known.newest = known.newest.max(newest);
+        }
+        if result.released > 0 {
+            known.write(&transaction)?;
+            resting::count_after(&transaction, sink_id, last)?;
+        }
+        transaction.commit().map_err(failed)?;
+        Ok(result)
     }
 
     /// Operator action for a blocked sink/event. No automatic path calls this;
@@ -1590,54 +1683,23 @@ fn generation_is_eligible_with_cursor_snapshot(
         return Ok(false);
     }
 
-    // Once the cursor has advanced beyond a complete rotated generation,
-    // every event origin in that generation must have an authoritative SQLite
-    // event row created by the same ingest transaction. This check also
+    // Every record of the file must be stored with the same bytes. This also
     // protects against an in-place mutation that preserves the filesystem
     // identity: an identity alone proves coordinated rename, not unchanged
-    // contents. Downstream acknowledgement is deliberately not part of
+    // contents. The recorded places prove less: after an interrupted prune, those
+    // of the deleted file are among them. Downstream acknowledgement is deliberately not part of
     // source-file pruning: pending, retrying, or blocked rows remain
     // replayable in SQLite.
-    generation_origins_match(connection, &candidate.identity, &progress.payloads)
+    all_are_stored(connection, &progress.payloads)
 }
 
-fn generation_origins_match(
+/// Whether the outbox holds each of these records, from whatever file.
+fn all_are_stored(
     connection: &Connection,
-    generation_id: &str,
     payloads: &[Event3DurablePayload],
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let origin_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM event_origins WHERE generation_id = ?1",
-            params![generation_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| storage_error("count JSONL generation origins", error))?;
-    if origin_count < 0 || u64::try_from(origin_count).ok() != Some(payloads.len() as u64) {
-        return Ok(false);
-    }
-
     for payload in payloads {
-        let Some(offset) = payload.generation_offset else {
-            return Ok(false);
-        };
-        let origin_event_id = connection
-            .query_row(
-                "SELECT event_id FROM event_origins
-                 WHERE generation_id = ?1 AND byte_offset = ?2",
-                params![
-                    generation_id,
-                    i64::try_from(offset).map_err(|_| {
-                        storage_message("durable event origin offset is too large")
-                    })?
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| storage_error("read JSONL generation origin", error))?;
-        if origin_event_id.as_deref() != Some(payload.event_id.as_str())
-            || !event_is_already_stored(connection, payload)?
-        {
+        if !event_is_already_stored(connection, payload)? {
             return Ok(false);
         }
     }
@@ -1857,7 +1919,6 @@ struct Settled {
 /// here or when the records are compared with the files.
 fn settle_generations(
     transaction: &Transaction<'_>,
-    log_path: &Path,
     path_hash: &str,
     generations: &[JsonlGeneration],
     cursor: Option<&IngestCursor>,
@@ -1906,6 +1967,8 @@ fn settle_generations(
             continue;
         }
         if let Some(payloads) = stored_records(transaction, file) {
+            // With places of a deleted file, it would be compared in full each time.
+            forget_origins(transaction, &file.identity)?;
             for payload in &payloads {
                 insert_payload_transaction(transaction, payload, &[])?;
             }
@@ -1941,9 +2004,6 @@ fn settle_generations(
         let mut file = open_pinned_read(&generations[position].path)
             .map_err(|error| storage_error("open JSONL cursor generation", error))?;
         verify_cursor_against_file(cursor, &mut file)?;
-        if !nothing_is_missing(transaction, log_path, &generations[position..])? {
-            return Ok(settled);
-        }
     }
     // What was read from a deleted file with the same identity is not in this one. An
     // interrupted prune keeps its origins, which protect the file.
@@ -1954,12 +2014,7 @@ fn settle_generations(
         }) {
             continue;
         }
-        transaction
-            .execute(
-                "DELETE FROM event_origins WHERE generation_id = ?1",
-                params![file.identity],
-            )
-            .map_err(|error| storage_error("forget the origins of a deleted log", error))?;
+        forget_origins(transaction, &file.identity)?;
     }
     for file in reused {
         transaction
@@ -1995,6 +2050,31 @@ fn settle_generations(
     Ok(settled)
 }
 
+/// Drop all that is known of log files, but not what was read from them.
+fn forget_logs(transaction: &Transaction<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    transaction
+        .execute_batch(&format!(
+            "DELETE FROM ingest_cursor;
+             DELETE FROM event_origins;
+             DELETE FROM journal_generations;
+             DELETE FROM meta WHERE key GLOB '{UNREAD_LOG}*';"
+        ))
+        .map_err(|error| storage_error("forget the logs", error))
+}
+
+fn forget_origins(
+    transaction: &Transaction<'_>,
+    generation_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    transaction
+        .execute(
+            "DELETE FROM event_origins WHERE generation_id = ?1",
+            params![generation_id],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("forget the origins of a deleted log", error))
+}
+
 /// Drop the notes of files that are gone, or whose identity a later file has.
 fn forget_what_was_told(
     transaction: &Transaction<'_>,
@@ -2022,46 +2102,39 @@ fn forget_what_was_told(
     Ok(())
 }
 
-/// Whether the names of the files from the cursor on show that none between them is
-/// gone: each rotation takes the next counter of its day, or starts a later day. A
-/// release that took free counters again leaves gaps. Behind one, a file is accepted
-/// only if every record in it is stored.
-fn nothing_is_missing(
+/// The files whose names show that one before them is gone: each rotation takes the
+/// next counter of its day, or starts a later day. A release that took free counters
+/// again leaves gaps too, so a file of which every record is stored is none of them.
+fn names_after_a_gap(
     connection: &Connection,
     log_path: &Path,
     files: &[JsonlGeneration],
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let rotated = files.iter().filter(|file| !file.is_active);
+    let rotated = rotated.collect::<Vec<_>>();
+    if rotated.len() < 2 {
+        return Ok(Vec::new());
+    }
     let (stem, extension) = journal::rotation_components(log_path)?;
     let name = |file: &JsonlGeneration| {
         journal::parse_rotated_name(file.path.file_name()?.to_str()?, &stem, &extension)
     };
-    // There is no active log after a rotation that was interrupted.
-    let rotated = files.iter().filter(|file| !file.is_active);
-    for pair in rotated.collect::<Vec<_>>().windows(2) {
+    let mut names = Vec::new();
+    for pair in rotated.windows(2) {
         let (Some((day, counter)), Some((next_day, next_counter))) = (name(pair[0]), name(pair[1]))
         else {
-            return Ok(false);
+            continue;
         };
         let follows = if next_day == day {
             counter.checked_add(1) == Some(next_counter)
         } else {
             next_day > day && next_counter == 0
         };
-        if !follows && !is_stored_completely(connection, pair[1])? {
-            return Ok(false);
+        if !follows && stored_records(connection, pair[1]).is_none() {
+            names.push(file_name(&pair[1].path));
         }
     }
-    Ok(true)
-}
-
-/// Whether the outbox holds every record of a file, as read from this very file.
-fn is_stored_completely(
-    connection: &Connection,
-    file: &JsonlGeneration,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let progress = read_generation(file)?;
-    Ok(progress.complete
-        && generation_origins_match(connection, &file.identity, &progress.payloads)?)
+    Ok(names)
 }
 
 /// The records of a file if the outbox holds each of them, from whatever file.
@@ -2070,8 +2143,8 @@ fn stored_records(
     file: &JsonlGeneration,
 ) -> Option<Vec<Event3DurablePayload>> {
     let progress = read_generation(file).ok()?;
-    let is_stored = |payload| matches!(event_is_already_stored(connection, payload), Ok(true));
-    (progress.complete && progress.payloads.iter().all(is_stored)).then_some(progress.payloads)
+    let is_stored = matches!(all_are_stored(connection, &progress.payloads), Ok(true));
+    (progress.complete && is_stored).then_some(progress.payloads)
 }
 
 fn read_generation(
@@ -2183,13 +2256,16 @@ fn query_pending_capacity(
 ) -> Result<CapacityUsage, Box<dyn std::error::Error>> {
     let (events, bytes) = connection
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(length(events.payload)), 0)
-             FROM events
-             WHERE EXISTS (
-                 SELECT 1 FROM deliveries
-                 WHERE deliveries.event_id = events.event_id
-                   AND deliveries.state IN ('pending', 'blocked')
-             )",
+            &format!(
+                "{} SELECT COUNT(*), COALESCE(SUM(length(events.payload)), 0)
+                 FROM events
+                 WHERE event_id IN (
+                     SELECT event_id FROM counted CROSS JOIN deliveries
+                     WHERE sink_id = id AND state IN ('pending', 'blocked')
+                       AND deliveries.rowid > after
+                 )",
+                resting::COUNTED
+            ),
             [],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
@@ -2207,13 +2283,15 @@ fn capacity_exceeded_error(
     projected: u64,
     limit: u64,
 ) -> Box<dyn std::error::Error> {
-    Box::new(DeliveryError::new(
+    let mut error = DeliveryError::new(
         DeliveryErrorClass::DurableStorage,
         0,
         format!(
             "durable capacity exceeded: limit_kind={limit_kind} current={current} projected={projected} limit={limit}"
         ),
-    ))
+    );
+    error.queue_is_full = true;
+    Box::new(error)
 }
 
 fn inspect_unread_jsonl_capacity(
@@ -2592,6 +2670,7 @@ fn insert_payload_transaction(
         .optional()
         .map_err(|error| storage_error("read existing event", error))?;
 
+    let mut is_known = false;
     match existing {
         Some((stored_bytes, stored_hash)) => {
             if stored_bytes != payload.bytes {
@@ -2606,6 +2685,7 @@ fn insert_payload_transaction(
                     "stored payload hash does not match its bytes",
                 ));
             }
+            is_known = true;
         }
         None => {
             transaction
@@ -2640,6 +2720,11 @@ fn insert_payload_transaction(
                 ],
             )
             .map_err(|error| storage_error("insert event provenance", error))?;
+    }
+    // Its deliveries came with it, for the sinks there were. One that was added since
+    // gets only what comes.
+    if is_known {
+        return Ok(());
     }
     // A delivery-failure alert is an operational signal, not durable delivery
     // work for the sink whose failure it describes. Keeping it out of the
@@ -3196,9 +3281,20 @@ fn ensure_sink_identities(
     transaction: &Transaction<'_>,
     sink_ids: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let expected = serde_json::to_string(sink_ids)
-        .map_err(|error| storage_error("encode durable sink identities", error))?;
-    let existing = transaction
+    match stored_sink_identities(transaction)? {
+        Some(stored) if stored != sink_ids => Err(storage_message(
+            "configured durable sink identities changed",
+        )),
+        Some(_) => Ok(()),
+        None => write_meta(transaction, "durable_sink_ids", &sink_ids),
+    }
+}
+
+/// The sinks of the last scan, sorted by name.
+fn stored_sink_identities(
+    connection: &Connection,
+) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+    let stored = connection
         .query_row(
             "SELECT value FROM meta WHERE key = 'durable_sink_ids'",
             [],
@@ -3206,25 +3302,10 @@ fn ensure_sink_identities(
         )
         .optional()
         .map_err(|error| storage_error("read durable sink identities", error))?;
-    match existing {
-        Some(existing) => {
-            let parsed: Vec<String> = serde_json::from_str(&existing)
-                .map_err(|_| storage_message("stored durable sink identities are invalid"))?;
-            if parsed != sink_ids {
-                return Err(storage_message(
-                    "configured durable sink identities changed",
-                ));
-            }
-            Ok(())
-        }
-        None => transaction
-            .execute(
-                "INSERT INTO meta (key, value) VALUES ('durable_sink_ids', ?1)",
-                params![expected],
-            )
-            .map(|_| ())
-            .map_err(|error| storage_error("bind durable sink identities", error)),
-    }
+    stored
+        .map(|stored| serde_json::from_str(&stored))
+        .transpose()
+        .map_err(|_| storage_message("stored durable sink identities are invalid"))
 }
 
 fn read_ingest_cursor(

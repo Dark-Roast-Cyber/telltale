@@ -21,8 +21,12 @@ impl EventSink for LockedMeanwhile {
         Ok(())
     }
 
-    fn emit_canonical_jsonl_bytes(&self, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        self.log.emit_canonical_jsonl_bytes(bytes)?;
+    fn emit_canonical_jsonl_bytes(
+        &self,
+        bytes: &[u8],
+        is_told: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.log.emit_canonical_jsonl_bytes(bytes, is_told)?;
         *self.taken.lock().unwrap() = Some(SidecarLock::acquire_lock_only(&self.then)?);
         Ok(())
     }

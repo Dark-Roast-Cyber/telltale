@@ -12,6 +12,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
     let state_path = temp.path().join("state.json");
     let shared = temp.path().join("shared");
     fs::create_dir(&shared).expect("shared outbox parent");
+    fs::write(shared.join("other"), b"").expect("a file of another use");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -117,7 +118,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
         state_before
     );
     assert!(!log_path.exists());
-    assert_eq!(fs::read_dir(&shared).expect("shared parent").count(), 0);
+    assert_eq!(fs::read_dir(&shared).expect("shared parent").count(), 1);
     assert_eq!(delivery_calls.load(Ordering::SeqCst), 0);
 }
 
