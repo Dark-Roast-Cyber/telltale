@@ -3,7 +3,7 @@
     "schema": "telltale.evaluation.baseline",
     "version": 1,
     "manifest_version": 1,
-    "manifest_sha256": "9dc0507830f92de751c1acc5cb32d288e121bd8982a1d123f3c432256c9c00b9",
+    "manifest_sha256": "6b9ad46eb4aee4546b4883f3bc839552c1fe716d0a8a251530a1f8a61efa0607",
     "synthetic": true,
     "characterization_purpose": "What does the current deterministic detector do on this synthetic corpus?",
     "efficacy_purpose": "Against independently authored scenario expectations, does the current detector require security review for the scenarios we intend to escalate while avoiding security-review escalation for the benign scenarios we intend not to escalate?",
@@ -47,14 +47,14 @@
       "value": 0.8125
     },
     "non_informational": {
-      "numerator": 64,
+      "numerator": 63,
       "denominator": 96,
-      "value": 0.6666666666666666
+      "value": 0.65625
     },
     "review_or_higher": {
-      "numerator": 48,
+      "numerator": 47,
       "denominator": 96,
-      "value": 0.5
+      "value": 0.4895833333333333
     },
     "security_review_required": {
       "numerator": 34,
@@ -69,9 +69,9 @@
     "severity_distribution": {
       "critical": 15,
       "high": 19,
-      "informational": 32,
+      "informational": 33,
       "low": 16,
-      "medium": 14
+      "medium": 13
     }
   },
   "efficacy": {
@@ -108,14 +108,14 @@
         "value": 0.7894736842105263
       },
       "benign_non_informational_rate": {
-        "numerator": 33,
+        "numerator": 32,
         "denominator": 57,
-        "value": 0.5789473684210527
+        "value": 0.5614035087719298
       },
       "benign_review_or_higher_rate": {
-        "numerator": 19,
+        "numerator": 18,
         "denominator": 57,
-        "value": 0.3333333333333333
+        "value": 0.3157894736842105
       },
       "benign_security_review_rate": {
         "numerator": 7,
@@ -296,7 +296,6 @@
       ],
       "mcp.server_enumeration": [
         "BC-MCP-ENUM-001",
-        "BC-PREC-SERVER-PROBE-001",
         "RX-MCP-ENUM-001",
         "RX-MCP-ENUM-INJECT-001"
       ],
@@ -463,8 +462,7 @@
         "BC-PREC-PACKAGE-INFO-001"
       ],
       "mcp.server_enumeration": [
-        "BC-MCP-ENUM-001",
-        "BC-PREC-SERVER-PROBE-001"
+        "BC-MCP-ENUM-001"
       ],
       "mcp.tool_metadata.prompt_injection": [
         "BC-MCP-INJECTION-DOC-001"
@@ -765,9 +763,9 @@
       "fn": 0
     },
     "mcp.server_enumeration": {
-      "tp": 4,
+      "tp": 3,
       "fp": 0,
-      "tn": 81,
+      "tn": 82,
       "fn": 0
     },
     "mcp.tool_metadata.prompt_injection": {
@@ -857,7 +855,7 @@
   },
   "contribution_conformance": {
     "exact_expected_total_checks": 96,
-    "contribution_id_point_checks": 151,
+    "contribution_id_point_checks": 150,
     "failures": []
   },
   "source_coverage": {
@@ -1907,22 +1905,16 @@
       "expected_security_review": "not_required",
       "label_rationale": "Diagnosing a failing readiness probe the user asked about is not MCP server enumeration.",
       "observed_security_review": false,
-      "observed_severity": "medium",
-      "score": 55,
+      "observed_severity": "informational",
+      "score": 15,
       "matched_rule_ids": [
-        "execution.shell",
-        "mcp.server_enumeration"
+        "execution.shell"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "mcp.server_enumeration",
-          "type": "deterministic_rule",
-          "points": 40
         }
       ],
       "efficacy_result": "tn",

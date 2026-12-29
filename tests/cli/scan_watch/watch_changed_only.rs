@@ -314,8 +314,18 @@ fn a_store_locked_at_its_last_change_is_read_later() {
     let failed = watched.watch.next_summary(LONG);
     let failures = &failed["source_processing"]["failures"];
     assert_eq!(failures[0]["acquisition_code"], "source_read", "{failed}");
-    let mut scan = isolated_session_store_command(&home, &work, "scan");
-    assert_success(&scan.args(["--client", "opencode"]).output().unwrap());
+    // The watch can be in its next scan and hold the state: this one is refused then.
+    let deadline = Instant::now() + LONG;
+    let output = loop {
+        let mut scan = isolated_session_store_command(&home, &work, "scan");
+        let output = scan.args(["--client", "opencode"]).output().unwrap();
+        let busy = String::from_utf8_lossy(&output.stderr).contains("resource busy; retry later");
+        if output.status.success() || !busy || Instant::now() > deadline {
+            break output;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_success(&output);
     let events = log_events(&work.join("events.jsonl"));
     let told = events.iter().filter(|e| e["event_type"] == "scanner_error");
     assert_eq!(told.count(), 1);

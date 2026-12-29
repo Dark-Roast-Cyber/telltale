@@ -533,3 +533,159 @@ fn another_match_with_known_content_is_news_once() {
     assert!(news(&mut old, &run("2", "low", true)));
     assert!(!news(&mut old, &run("2", "low", true)));
 }
+
+/// A finished call says its request twice. The request's match now stands for both,
+/// where 0.9.0-rc.1 and earlier gave the later record a match of its own.
+#[test]
+fn a_state_with_a_match_for_each_record_of_a_call_repeats_nothing() {
+    let running = [("1", "one")];
+    let finished = |of_later: &'static str| {
+        let mut finished = detection("s", &[("1", "one"), ("1-ended", "one")]);
+        let shown = vec![short("1\0one"), short(of_later)];
+        finished.matches.shown_by.insert(RULE.into(), shown.clone());
+        finished.matches.shown = shown;
+        finished
+    };
+    let (earlier, now) = (finished("1-ended\0one"), finished("1\0one"));
+    // Reported by an earlier release, while it ran or after it ended.
+    for reported in [&detection("s", &running), &earlier] {
+        let mut state = ScanState::default();
+        assert!(reported.is_news(&mut state));
+        state = reloaded(&state);
+        assert!(!now.is_news(&mut state));
+        // The earlier release again, which knows what it reported itself.
+        let known = std::ptr::eq(reported, &raw const earlier);
+        assert_eq!(earlier.is_news(&mut state), !known);
+        assert!(!now.is_news(&mut state));
+    }
+    // An earlier release takes up a state of this one: it repeats the call once.
+    let mut state = ScanState::default();
+    assert!(now.is_news(&mut state));
+    assert!(earlier.is_news(&mut state));
+    assert!(!earlier.is_news(&mut state));
+}
+
+/// What a scan does with a detection that completes a chain begun before it.
+fn joins(state: &mut ScanState, found: &Detection, link: &str) -> bool {
+    let (event, matches, links) = (&found.event, &found.matches, [short(link)]);
+    let routine = BTreeSet::new();
+    let news = state.links_are_news("source", event, &routine, matches, &links);
+    if news {
+        state.report_links("source".into(), event, &routine, matches, &links);
+    }
+    *state = reloaded(state);
+    news
+}
+
+/// More links and matches than the state may hold, of all sessions together and of
+/// one. A link that it dropped is not reported again; one that is new is, as long as
+/// the state has what was reported of its session.
+#[test]
+fn a_link_the_state_dropped_is_not_news() {
+    let forgotten = "telltale:forgotten_v1:";
+    let flood = (0..40).map(|session| many(&format!("s{session}"), 0..1_000));
+    let flood = flood.collect::<Vec<_>>();
+    let long = [many("long", 0..SESSION_HASHES + 500)];
+    for (sessions, kept) in [(&flood[..], true), (&long[..], false)] {
+        let mut state = ScanState::default();
+        for session in sessions {
+            assert!(joins(&mut state, session, "first"));
+            // The next match of a long session pushes the link out of its entry.
+            if !kept {
+                let next = many("long", 0..SESSION_HASHES + 501);
+                assert!(next.is_news(&mut state));
+            }
+        }
+        // An earlier release dropped hashes as well and left no mark.
+        let mut upgraded = reloaded(&state);
+        let seen = &mut upgraded.seen_detection_fingerprints;
+        let before = seen.len();
+        seen.retain(|key| !key.starts_with(forgotten));
+        assert_eq!(seen.len() < before, kept);
+        for scan in 0..6 {
+            for session in sessions {
+                assert!(!joins(&mut upgraded, session, "first"), "{scan}");
+            }
+        }
+        let settled = state.canonical_bytes().unwrap();
+        for scan in 0..6 {
+            for session in sessions {
+                assert!(!joins(&mut state, session, "first"), "{scan}");
+            }
+        }
+        assert!(state.canonical_bytes().unwrap() == settled);
+        // The first session was dropped, the last one was not.
+        assert!(!joins(&mut state, &sessions[0], "second"));
+        if kept {
+            assert!(joins(&mut state, &sessions[39], "second"));
+            assert!(!joins(&mut state, &sessions[39], "second"));
+        }
+        // New content is news in any case.
+        let more = many(&sessions[0].event.session_id, 5_000..5_010);
+        assert!(joins(&mut state, &more, "third"));
+        assert!(!joins(&mut state, &more, "third"));
+    }
+}
+
+/// An earlier release dropped the entry of a session, which left no mark, and made
+/// another one since. That one does not say that it lacks a link, so the chain comes
+/// once more, and then not again, also when the entry is dropped again.
+#[test]
+fn a_link_that_an_earlier_release_dropped_is_news_once() {
+    let found = many("s", 0..10);
+    let mut state = ScanState::default();
+    assert!(joins(&mut state, &found, "first"));
+    let seen = &mut state.seen_detection_fingerprints;
+    seen.retain(|key| !key.starts_with("telltale:reported_v1:"));
+    assert!(many("s", 20..30).is_news(&mut state));
+    assert!(joins(&mut state, &found, "first"));
+    for _ in 0..6 {
+        assert!(!joins(&mut state, &found, "first"));
+    }
+    for session in 0..40 {
+        assert!(many(&format!("other{session}"), 0..1_000).is_news(&mut state));
+    }
+    assert!(many("s", 40..50).is_news(&mut state));
+    for _ in 0..6 {
+        assert!(!joins(&mut state, &found, "first"));
+    }
+}
+
+/// A sink did not get a chain, but another place did. It is not sent again while its
+/// event says the same, whatever else is known of the session, and every other link
+/// is news as before.
+#[test]
+fn a_link_that_a_sink_did_not_get_is_not_news_at_every_scan() {
+    let known = detection("s", &[("1", "one")]);
+    let found = detection("s", &[("1", "one"), ("2", "two")]);
+    for known_before in [true, false] {
+        let mut state = ScanState::default();
+        assert!(!known_before || known.is_news(&mut state));
+        assert!(joins(
+            &mut state,
+            &detection("other", &[("1", "one")]),
+            "other"
+        ));
+        for scan in 0..6 {
+            let before = state.reported_entries();
+            let (event, matches) = (&found.event, &found.matches);
+            let (routine, links) = (BTreeSet::new(), [short("first")]);
+            let news = state.links_are_news("source", event, &routine, matches, &links);
+            assert_eq!(news, scan == 0, "{known_before}: {scan}");
+            if news {
+                state.report_links("source".into(), event, &routine, matches, &links);
+            }
+            state.forget_reported_since(before);
+            state = reloaded(&state);
+        }
+        // What the event says besides was not received, so what is left of it is news.
+        let less = detection("s", &[("2", "two")]);
+        assert!(joins(&mut state, &less, "first"), "{known_before}");
+        assert!(!joins(&mut state, &less, "first"), "{known_before}");
+        assert!(joins(&mut state, &less, "second"), "{known_before}");
+        assert!(!joins(&mut state, &less, "second"), "{known_before}");
+        let other = detection("other", &[("1", "one")]);
+        assert!(!joins(&mut state, &other, "other"));
+        assert!(joins(&mut state, &other, "second"));
+    }
+}

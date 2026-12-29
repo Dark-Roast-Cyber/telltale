@@ -1067,6 +1067,14 @@ Three scores exist and must stay distinct: native finding risk
   Native profile 7 adds the `tool_kind` target to the action view for rules that
   select it; the bundled predicates read as in profile 6, and semantic
   identities change from profile 6 while replay identities do not.
+  Native profile 22 reads three things differently. The file a download is saved to is
+  named by what the client requests, not by an option's address (`--referer`), and by
+  every spelling of `-OutFile`; whether a cmdlet passes its response on is read apart
+  from that name. Each curl request between `--next` or `-:` has its own `-G`, and such
+  a command's destination facts are never `complete`. Semantic identities change from
+  profile 21, and with them every `delivery_key` and delivery alias, also of actions
+  that are read as before: a host can be given an action again that it handled. Replay
+  identities do not change.
   Action semantics 3 adds the rule scope `recorded_exclusion`: a custom rule with
   it on `command` selects from the quote-free reading (and each inner command's)
   and judges its exclusion on the recorded text, so a separator or quote inside a
@@ -2033,12 +2041,27 @@ source, return `None`.
   row at `-1`, while a cut at `-1` continues from `0`. This is progress, not
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
+- A store in which every `time_updated` is negative has no checkpoint. A scan that reads
+  such a store to its end has no failure and no token: scan again without one. If its
+  first window is cut, `backlog_unfinished()` is `true` and the token continues in the
+  same process, but `ResumeToken::parse` rejects its text. OpenCode does not write such
+  times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
   above. Expect actions from overlapping reads again and deduplicate with replay
-  identity or source-bound coordinates. Chains whose earlier steps fall before
-  the window are not reconstructed.
+  identity or source-bound coordinates.
+- A complete token also looks back at what the selected sessions did before. Where
+  a selected call completes a chain that began up to ten calls earlier, the scan has
+  the chain, and the actions of those earlier calls again, with the identities they
+  had. A host that knows them by `delivery_aliases()` delivers only what is new.
+  Process-chain findings come from the selected calls alone, and their
+  `timeline_index` counts only those.
+  The rest of the scan, such as counts, quarantined units and the next token, says
+  nothing of the earlier calls. Bootstrap, cut and older drain tokens do not look
+  back, so a chain that begins before their selection is not found; the
+  [limits](opencode-live-ingestion.md#chains-that-began-before-the-overlap) are those
+  of the CLI.
 - Resumed reads evaluate bounded windows and issue cut tokens until the
   selection completes, which `backlog_unfinished()` tells.
 - These resumed acquisition failures are atomic, with `coverage() == None` and

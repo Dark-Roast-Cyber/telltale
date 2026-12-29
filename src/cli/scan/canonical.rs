@@ -61,6 +61,8 @@ pub(super) struct CanonicalProcessingResult {
     /// Whether the activity and MCP usage events of a window are missing.
     pub activity_omitted: bool,
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
+    /// Detections with what their sessions did before this read.
+    pub looked_back: Vec<telltale_core::canonical_runtime::LookedBack>,
     /// The retired format code when the source was skipped as one: not a
     /// failure, not evaluated, and never progress or a baseline.
     pub unsupported_format: Option<&'static str>,
@@ -291,6 +293,7 @@ pub(super) fn process_canonical_source(
         result.activity_omitted |= next.activity_omitted;
         result.sessions_left_out.extend(next.sessions_left_out);
         result.detection_matches.extend(next.detection_matches);
+        result.looked_back.extend(next.looked_back);
         result.accounting.extend(next.accounting);
         match next.failure {
             None => {
@@ -472,6 +475,7 @@ impl CanonicalProcessingResult {
             sessions_left_out: SessionsLeftOut::default(),
             session_positions: None,
             detection_matches: Vec::new(),
+            looked_back: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
         }
@@ -579,6 +583,7 @@ fn adapt_result(
             sessions_left_out: result.sessions_left_out,
             session_positions: result.session_positions,
             detection_matches: result.detection_matches,
+            looked_back: result.looked_back,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
             completion: Some(result.completion),
@@ -609,6 +614,7 @@ fn adapt_result(
             sessions_left_out: SessionsLeftOut::default(),
             session_positions: None,
             detection_matches: Vec::new(),
+            looked_back: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,
         },

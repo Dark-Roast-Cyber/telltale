@@ -73,7 +73,9 @@ pub struct DetectionMatches {
     pub rule_digests: BTreeMap<String, String>,
     /// What the event shows: a hash for each match, of its rule, its observation,
     /// the time and the matched fields before redaction, and one for each link of
-    /// a chain of which it shows every step. A match of the shell rule is left out
+    /// a chain of which it shows every step. A match in a later record of a call that
+    /// only repeats one in its request, as the event shows, has none of its own. A
+    /// match of the shell rule is left out
     /// unless it alone shows a command's text. Without `shows_all` these are the
     /// ones that are known.
     pub shown: Vec<[u8; 16]>,
@@ -1095,6 +1097,15 @@ pub fn project_event3(
     })
 }
 
+/// Whether an event that was added to is still one a consumer reads.
+#[doc(hidden)]
+pub fn is_exportable(event: &Event) -> bool {
+    serde_json::to_vec(event).is_ok_and(|bytes| {
+        bytes.len() <= telltale_schema::event::EVENT3_MAX_INPUT_BYTES
+            && telltale_schema::event::Event3Record::from_json(&bytes).is_ok()
+    })
+}
+
 /// What a session's rule detection is built from.
 struct SharedFields<'a> {
     evaluation: &'a CanonicalSourceEvaluation,
@@ -1328,7 +1339,8 @@ type ShownId<'a> = (Option<&'a str>, [u8; 16]);
 
 /// What an event shows of the matches and links behind it, in session order, a
 /// match with its rule, and whether that is all of them. It shows a match with all
-/// of its evidence, and a link with a match of each step. A match of the shell rule
+/// of its evidence, and a link with a match of each step. A later record of a call
+/// that repeats what a rule matched in its request adds nothing. A match of the shell rule
 /// counts when it shows a text that no other match shows: of most commands it only
 /// says that a shell ran.
 fn shown_ids<'a>(event: &Event, rules: &'a RuleV1SessionEvaluation) -> (Vec<ShownId<'a>>, bool) {
@@ -1382,9 +1394,13 @@ fn shown_ids<'a>(event: &Event, rules: &'a RuleV1SessionEvaluation) -> (Vec<Show
         let counts = rule.detector_id() != SHELL_RULE;
         all &= !counts || ids.len() == rule.group().matches;
         for id in ids {
-            if places.contains(&(id.occurrence, Some(rule.detector_id()))) {
+            let of = Some(rule.detector_id());
+            if places.contains(&(id.occurrence, of)) {
                 all &= id.hash.is_some();
-                let of = Some(rule.detector_id());
+                // Its request stands for it, if the event shows that too.
+                if id.request.is_some_and(|at| places.contains(&(at, of))) {
+                    continue;
+                }
                 shown.extend(id.hash.map(|hash| (id.occurrence, hash, of)));
             } else {
                 all &= !counts;

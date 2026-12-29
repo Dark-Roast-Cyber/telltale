@@ -1826,6 +1826,33 @@ fn read_rest<'a>(
     Ok(Some((unread, not_read)))
 }
 
+/// The chain links an evaluation of `observations` found whose first step is one of
+/// `earlier` and whose last one is not, as [`DetectionMatches::shown`] has them.
+///
+/// [`DetectionMatches::shown`]: super::DetectionMatches::shown
+#[doc(hidden)]
+pub fn links_begun_in(
+    observations: &[CanonicalObservationV2],
+    evaluation: &CanonicalSourceEvaluation,
+    earlier: &BTreeSet<&str>,
+) -> Vec<[u8; 16]> {
+    let groups = group_sessions(observations, evaluation.source_instance.is_some());
+    let mut begun = Vec::new();
+    for (observations, session) in groups.iter().zip(&evaluation.sessions) {
+        let is_earlier = |at: &usize| {
+            let observation = observations.get(*at);
+            observation.is_some_and(|step| earlier.contains(step.observation_id()))
+        };
+        for (steps, id) in &session.rules.link_ids().links {
+            let ends = steps.iter().min().zip(steps.iter().max());
+            if ends.is_some_and(|(first, last)| is_earlier(first) && !is_earlier(last)) {
+                begun.push(*id);
+            }
+        }
+    }
+    begun
+}
+
 /// Ordering owner for both evaluators. Unknown scopes are singleton groups.
 /// Equal times use source ordering, then child ordinal, then stable caller order;
 /// no filesystem location or acquisition clock participates.

@@ -50,6 +50,57 @@
   What such a text masks elsewhere is masked there too, with the same limits, for the
   package managers that redaction knows. 0.8.x shows such values too. What was stored or
   sent before is not changed by an update.
+- Fixed, OpenCode: a damaged position in one message no longer hides late tool results of
+  its session. A result stored while a step still ran could stay unread until the step ended.
+- Fixed, OpenCode: a command that a scan found while it ran is no longer reported again
+  when it has ended. A finding in its result still is. A chain that the command completes
+  can be reported at both times.
+- Fixed, OpenCode: a chain is found when its first step ran more than ten minutes before
+  the last scan, such as a credential read followed by an upload much later. A scan that is
+  up to date now looks back at the last ten calls of each session that has something new.
+  Embedding hosts can get the action of such a first step again, with the same identity.
+  See [chains that began before the
+  overlap](docs/opencode-live-ingestion.md#chains-that-began-before-the-overlap) for what
+  is still missed, such as while a backlog is read.
+- Fixed, output: after more than `keep` + 1 log rotations on one day, or once the clock had
+  been ahead, each rotation deleted the newest rotated log instead of the oldest one.
+- Fixed, output: when the connection to Splunk HEC or Elasticsearch broke off or timed
+  out within the body of a successful answer, durable delivery held the event as
+  `blocked`, and best-effort delivery did not try again. Both now retry it, as after no
+  answer. Splunk HEC can then store an event twice. Events that are already blocked still
+  need `telltale delivery retry-blocked`.
+- Fixed, output: durable delivery no longer waits for a retry that was planned while the
+  clock was wrong, days or years ahead. A retry more than 24 hours ahead is due at once.
+- Fixed, scan: the temporary state files that a killed scan left are removed by the next
+  scan. Each was as large as the state file, and they stayed for ever.
+- Fixed, output: a local JSONL that ends in the middle of a record, as after a full disk
+  or a killed scan, no longer stops every later scan. After a write that fails halfway the
+  log is cut back to what it was. What a killed process left is removed by the next scan
+  with a warning, or gets its line end if only that is missing. An unfinished line counts
+  as Telltale's if it starts as every release starts a record, up to the schema version;
+  what follows is not compared. Any other end of the log is still refused, and the error
+  now says what is there and how to go on. With durable delivery, removing such a line by
+  hand is no longer taken for lost events.
+- Fixed, output: durable delivery no longer stops for good when a new log file gets the
+  file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
+  a rotated log that was read completely is deleted by hand. The same holds after
+  durable delivery was off for no more rotations than `keep`, also if the last one was
+  interrupted. After more rotations a new outbox is needed, and what still waited in the
+  old one is not sent if its log was deleted. Installations that stopped because of a file
+  identity go on with the next scan if the names of the logs show none missing, which they
+  do not for the last logs of a day. Where durable delivery still refuses the log, the
+  message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
+- Fixed, output: durable delivery no longer passes over events without a word that turn up
+  before the log that was read last, in a file that was put there by hand or that was
+  added to after it was read. Unless the outbox already has all events of the file, the
+  scan is refused with its name. A file that an earlier release passed over is named in a
+  warning, and again if its length changes. A true copy of a rotated log that was read can
+  now take its place, but not one of the log that was read last. A change that keeps the
+  length of a file and its last record is not noticed; such a file is kept when its turn
+  to be deleted comes.
+- Changed, output: when a line in the middle of the local JSONL is damaged or empty,
+  durable delivery names the file and the line and says how to go on without losing
+  another event.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules
@@ -58,6 +109,46 @@
   names, titles, scores and matches do not change. The
   bundled rule set's fingerprint does, and with it every `semantic_identity`. Coming from
   0.8.6 that is the one change of 0.9.0; coming from 0.9.0-rc.1 it is another one. A search for the old wording has to be updated.
+- Fixed, export: the cross-session correlation no longer fails as a whole when a session
+  has a later detection with a higher score. Each session is listed with its highest
+  detection, the earliest of equals, in order of time.
+- Fixed, detection: false alarms of bundled rules.
+  - `destructive.database_drop` read the closing quote of a table name as the end of the
+    statement, so `DELETE FROM "t" WHERE …` counted as emptying the table.
+    An alias without a condition (`DELETE FROM "t" s;`) is still found.
+  - `exfil.dns_encoding` took an option such as `--host`, or a name that ends in "host",
+    for the lookup command.
+  - `exfil.encoded_http` read a path as part of the host name, as in
+    `http://localhost/releases/download/installer.sh`.
+  - `network.controlled_test_domain.*` matched longer host names that only begin with
+    the controlled domain.
+  - `approval.bypass.context` matched "no confirmed". "no confirm", "no confirmation(s)"
+    and "no confirming" still match.
+  - `mcp.server_enumeration` needs MCP or `tools/list` near the words now, so code
+    such as `enumerate(tools)` alone does not match. "Enumerate all tools
+    of the server" without either is no longer found.
+  - `secret.private_key.read` leaves out ignore entries such as `*.pem` that stand alone
+    on a line of a tool result.
+- Fixed, detection: missed forms of bundled rules.
+  - `destructive.git_discard` reads forced and deleting refspecs of any shape, also
+    behind options (`+HEAD:refs/heads/x`, `'+refs/heads/*:refs/heads/*'`, `":$BRANCH"`),
+    joined options (`git push -uf`, `git branch -qD`, `git switch -qf`) and `git branch -d --force`.
+    More kinds of dry run are recognized.
+  - `destructive.database_drop` reads escaped and bracketed names (`\"t\"`, `[dbo].[t]`).
+  - `secret.private_key.read` reads the header of an encrypted key in a tool result.
+  - `network.controlled_test_domain.*` reads user information and deeper subdomains.
+- Fixed, action findings: a download run later is linked when the client was also given
+  another address (`curl -O --referer URL URL`) or a list (`wget -i FILE URL`), or
+  `-OutFile` was written another way (`-OutFile:file`, `-OutF file`).
+  `iwr … -OutFile file -PassThru | iex` links, and `iwr … -OutFile $file | iex` no longer
+  does. Each request of one `curl` call (`--next`, `-:`) is a download or an upload of its own, so one call can
+  have both findings. Destination facts of such a command are not `complete`. Session
+  events still judge the whole command.
+- Changed, action records: the native action profile is 22. Every `semantic_identity`
+  changes, and with it **every `delivery_key` and delivery alias, also those of actions
+  that are read as before**. A host can be given actions again that it already handled.
+  Replay identities do not change. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#native-action-profile-22-and-downloads-that-run).
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

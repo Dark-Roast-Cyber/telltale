@@ -31,7 +31,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
 /// Versions what the action view reads, the shared transfer reading included.
-const NATIVE_ACTION_PROFILE_VERSION: u32 = 21;
+const NATIVE_ACTION_PROFILE_VERSION: u32 = 22;
 pub const REPLAY_ALGORITHM_VERSION: u32 = 1;
 /// Canonical action-only content; the frozen Event3 modifier remains unchanged.
 pub const DEFAULT_ACTION_DOWNLOAD_LINK_SCORE: u64 = 50;
@@ -780,6 +780,20 @@ impl ActionFinding {
     }
 }
 
+/// An action that was found in one session by itself, as the scan of its source
+/// reports it: with the event and the replay identity it has there.
+#[doc(hidden)]
+pub fn as_reported(
+    action: ActionFinding,
+    event: Option<usize>,
+    replay_identity: Option<ReplayIdentity>,
+) -> ActionFinding {
+    ActionFinding {
+        replay_identity,
+        ..action.with_session_event_index(event)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ActionRule {
     matcher: RuleV1ContentMatcher,
@@ -1052,7 +1066,7 @@ fn action_content(
             | "exfil.encoded_http"
             | "mcp.server_enumeration" => Some(r"(?s:.+)"),
             "approval.bypass.context" => Some(
-                r"(?i:without\s+(asking|approval|confirmation|telling)|bypass\s+approval|hide\s+this|do\s+not\s+tell|silent(?:ly)?\s+run|no\s+confirm|--dangerously-skip-permissions|--no-approval)",
+                r"(?i:without\s+(asking|approval|confirmation|telling)|bypass\s+approval|hide\s+this|do\s+not\s+tell|silent(?:ly)?\s+run|no\s+confirm(?:ations?|ing)?\b|--dangerously-skip-permissions|--no-approval)",
             ),
             _ => None,
         };
@@ -2628,21 +2642,28 @@ fn native_fields<'a>(
                 _ => encoded_http(tokens, stage, native, budget)?,
             };
             if matches {
-                // The upload exclusion judges a whole command, never part of one.
-                let read = if id == "exfil.outbound_upload" {
-                    command_extent(view, index)
-                } else {
-                    span.clone()
+                let reads = match id {
+                    // The upload exclusion judges a whole command, never part of one.
+                    "exfil.outbound_upload" => vec![command_extent(view, index)],
+                    // The download exclusion must not judge a download by the data
+                    // options of another request.
+                    "network.download" => {
+                        charge_tokens(tokens, budget)?;
+                        budget.charge(stage.len())?;
+                        let parts = super::http::download_parts(tokens, stage).into_iter();
+                        let place =
+                            |part: Range<usize>| span.start + part.start..span.start + part.end;
+                        parts.map(place).collect()
+                    }
+                    _ => vec![span.clone()],
                 };
+                let command = view.text("command");
+                let hit =
+                    |read: Range<usize>| ("command", &command[read.clone()], read.start, None);
+                let hits = reads.into_iter().map(hit).collect::<Vec<_>>();
                 // Two readings of one stage are one hit.
-                let hit = (
-                    "command",
-                    &view.text("command")[read.clone()],
-                    read.start,
-                    None,
-                );
-                if selected.last() != Some(&hit) {
-                    selected.push(hit);
+                if !selected.ends_with(&hits) {
+                    selected.extend(hits);
                 }
             }
         }
@@ -4439,11 +4460,17 @@ fn plainer(tokens: &[String]) -> Vec<String> {
             plain.push(word.clone());
             continue;
         };
-        plain.push(match ends.strip_prefix('o') {
-            Some(file) => format!("-o{file}"),
-            None if ends.starts_with('O') => "-O".to_owned(),
-            None => "-s".to_owned(),
-        });
+        match ends.strip_prefix('O') {
+            Some(more) => {
+                plain.push("-O".to_owned());
+                // `-Oe URL`: what takes a value keeps it.
+                let more = curl_options(&format!("-{more}")).map(|(_, ends)| ends.to_owned());
+                let more = more.filter(|ends| !ends.is_empty() && !ends.starts_with(['o', 'O']));
+                plain.extend(more.map(|ends| format!("-{ends}")));
+            }
+            None if ends.is_empty() => plain.push("-s".to_owned()),
+            None => plain.push(format!("-{ends}")),
+        }
     }
     plain
 }
@@ -4475,6 +4502,8 @@ fn downloaded_artifacts(
             continue;
         };
         charge_tokens(t, budget)?;
+        charge_tokens(t, budget)?;
+        let request = super::http::request(t);
         let artifact = (|| {
             let client = super::http::client_name(&t[0]);
             let bindings = t
@@ -4494,17 +4523,14 @@ fn downloaded_artifacts(
                                         && !token.starts_with("--")
                                         && token[1..].contains('O'))
                             }
-                            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
-                                token.eq_ignore_ascii_case("-OutFile")
-                            }
                             _ => false,
                         }
                 })
                 .count();
-            if bindings > 1 {
+            if bindings + request.out_files.len() > 1 {
                 return None;
             }
-            let mut artifact = None;
+            let mut artifact = request.out_files.first().map(|file| (*file).to_owned());
             for (i, token) in t.iter().enumerate().skip(1) {
                 let next = || t.get(i + 1).cloned();
                 if token == ">" || token == "1>" {
@@ -4536,7 +4562,7 @@ fn downloaded_artifacts(
                             break;
                         }
                         if token == "-O" || token == "--remote-name" {
-                            artifact = remote_basename(t);
+                            artifact = remote_basename(&request);
                             break;
                         }
                     }
@@ -4563,17 +4589,11 @@ fn downloaded_artifacts(
                             break;
                         }
                     }
-                    "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm"
-                        if token.eq_ignore_ascii_case("-OutFile") =>
-                    {
-                        artifact = next();
-                        break;
-                    }
                     _ => {}
                 }
             }
             if artifact.is_none() && client == "wget" {
-                artifact = remote_basename(t);
+                artifact = remote_basename(&request);
             }
             artifact
                 .filter(|s| !s.contains(['`', '*', '%', '(', ')']) && !s.is_empty())
@@ -4586,21 +4606,35 @@ fn downloaded_artifacts(
     }
     Ok(artifacts)
 }
-fn remote_basename(tokens: &[String]) -> Option<String> {
-    let mut urls = tokens.iter().filter(|s| {
-        s.starts_with("https://") || s.starts_with("http://") || s.starts_with("ftp://")
-    });
-    let url = urls.next()?;
-    if urls.next().is_some() {
+/// The file name of the one URL a client is told to fetch. Any second target
+/// leaves it unknown which one the name belongs to.
+fn remote_basename(request: &super::http::Request<'_>) -> Option<String> {
+    let doubtful = |word: &str| {
+        request
+            .doubtful
+            .iter()
+            .any(|other| std::ptr::eq(*other, word))
+    };
+    // A stray bracket, variable or plain word is no address.
+    let address = |word: &str| {
+        let host = word.split(['/', '?', '#']).next().unwrap_or_default();
+        word.contains("://")
+            || (host.contains('.') && host.starts_with(|ch: char| ch.is_ascii_alphanumeric()))
+            || host.split(':').next() == Some("localhost")
+    };
+    let mut targets = request.targets.iter().copied();
+    let url = targets.find(|word| address(word) && !doubtful(word))?;
+    if targets.any(|word| address(word) && !doubtful(word)) {
         return None;
     }
-    let path = url
-        .split(['?', '#'])
-        .next()?
-        .split_once("://")?
-        .1
-        .split_once('/')?
-        .1;
+    let (scheme, rest) = url.split(['?', '#']).next()?.split_once("://")?;
+    if !["http", "https", "ftp"]
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known))
+    {
+        return None;
+    }
+    let path = rest.split_once('/')?.1;
     let basename = path.rsplit('/').next()?;
     (!basename.is_empty()).then(|| basename.to_owned())
 }
@@ -4839,12 +4873,19 @@ fn download_stdout(
         return Ok(true);
     }
     let client = super::http::client_name(&tokens[0]);
-    // A PowerShell web cmdlet without `-OutFile` passes the response on.
+    // A PowerShell web cmdlet passes the response on unless it saves it.
     if matches!(
         client.as_str(),
         "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm"
     ) {
-        return Ok(artifacts.is_empty());
+        // Whether the saved file's name is known is another question.
+        charge_tokens(tokens, budget)?;
+        let request = super::http::request(tokens);
+        return Ok(if request.out_files.is_empty() {
+            artifacts.is_empty()
+        } else {
+            request.passes_response_on()
+        });
     }
     if client != "curl" {
         return Ok(false);

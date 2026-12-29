@@ -453,3 +453,101 @@ fn crash_after_remote_success_before_ack_replays_without_loss() {
         DeliveryState::Acked
     );
 }
+
+/// No retry is planned more than a day ahead, so a later one comes from a clock that
+/// was ahead. It is due now, after what was due before.
+#[test]
+fn a_retry_planned_by_a_wrong_clock_is_due() {
+    const DAY: i64 = 24 * 60 * 60 * 1_000;
+    let year = 365 * DAY;
+    let now = 1_800_000_000_000;
+    // (the clock when each attempt failed, the wait) and the order at `now`.
+    let planned = [
+        (now + year, 1),
+        (now - year, DAY),
+        (now, -1),
+        (now, DAY),
+        (now, 1),
+    ];
+    let directory = tempdir().expect("temporary directory");
+    let mut outbox = Outbox::open(directory.path().join("private/outbox.sqlite")).expect("outbox");
+    let events = planned.map(|(clock, wait)| {
+        let event = make_health_event();
+        outbox.insert_event(&event, &["remote"]).expect("event");
+        let update = DeliveryUpdate {
+            state: DeliveryState::Pending,
+            attempts: 1,
+            next_attempt_at: Some(clock + wait),
+            last_error_class: Some(DeliveryErrorClass::Timeout),
+            updated_at: clock,
+        };
+        outbox
+            .record_delivery_at(&event.event_id, "remote", update)
+            .expect("planned retry");
+        event.event_id
+    });
+    let mut handed_out = Vec::new();
+    while let Some(ready) = outbox.next_ready_delivery("remote", now).expect("select") {
+        let place = events.iter().position(|id| *id == ready.row.event_id);
+        handed_out.push(place.expect("known event"));
+        let update = DeliveryUpdate {
+            state: DeliveryState::Acked,
+            attempts: 2,
+            next_attempt_at: None,
+            last_error_class: None,
+            updated_at: now,
+        };
+        outbox
+            .record_delivery_at(&ready.row.event_id, "remote", update)
+            .expect("ack");
+    }
+    assert_eq!(handed_out, [1, 2, 0]);
+}
+
+/// What waits is in the outbox, so it is sent although its log file is gone.
+#[test]
+fn events_of_a_deleted_rotated_log_are_still_sent() {
+    let directory = tempdir().expect("temporary directory");
+    let outbox_path = directory.path().join("private/outbox.sqlite");
+    let log_path = directory.path().join("events.jsonl");
+    let log = LocalJsonlSink::with_rotation(
+        &log_path,
+        RotationConfig {
+            max_size_bytes: 1,
+            keep: 5,
+        },
+    )
+    .with_durable_rotation();
+    let events = [(); 3].map(|()| make_health_event());
+    for event in &events {
+        log.emit(std::slice::from_ref(event)).expect("log");
+        Outbox::open(&outbox_path)
+            .expect("outbox")
+            .reconcile_jsonl(&log_path, &["remote"])
+            .expect("ingest");
+    }
+    let files = crate::sink::jsonl::discover_jsonl_generations(&log_path).expect("files");
+    assert_eq!(files.len(), 3);
+    for file in files.iter().filter(|file| !file.is_active) {
+        fs::remove_file(&file.path).expect("delete");
+    }
+
+    Outbox::open(&outbox_path)
+        .expect("restart")
+        .reconcile_jsonl(&log_path, &["remote"])
+        .expect("nothing unread is missing");
+    let outcomes = [(); 3].map(|()| ScriptedOutcome::Success);
+    let (sink, calls) = ScriptedDurableSink::new("remote", outcomes);
+    let sinks = durable_sink_set(&outbox_path, sink, retry_config(3, 100));
+    let failures = sinks.dispatch_durable_with_clock(&FakeClock::new(1_000));
+    assert!(failures.expect("dispatch").is_empty());
+    assert_eq!(calls.lock().expect("calls lock").len(), 3);
+    let outbox = Outbox::open(&outbox_path).expect("outbox");
+    for event in &events {
+        let row = outbox.get_delivery(&event.event_id, "remote");
+        assert_eq!(
+            row.expect("lookup").expect("row").state,
+            DeliveryState::Acked
+        );
+    }
+}

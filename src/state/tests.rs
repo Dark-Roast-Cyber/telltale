@@ -12,7 +12,7 @@ use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 
 use super::{
-    BASELINE_STATE_VERSION, STATE_SCHEMA_VERSION, ScanSourceFingerprints, ScanState,
+    BASELINE_STATE_VERSION, STATE_SCHEMA_VERSION, ScanSourceFingerprints, ScanState, StateLock,
     baseline_snapshot_id, detection_fingerprint, source_fingerprint, state_field_names,
 };
 
@@ -101,3 +101,125 @@ mod read_sources;
 mod reported;
 mod schema_validation;
 mod sqlite_cursors;
+
+/// A process that is killed while it saves leaves its temporary file.
+#[test]
+fn the_next_writer_removes_what_a_killed_one_left() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let id = "0123456789ab4def8123456789abcdef";
+    let new = || uuid::Uuid::new_v4().simple().to_string();
+    let left = [id.to_owned(), new(), new()]
+        .map(|id| temp.path().join(format!(".state.json.telltale-tmp-{id}")));
+    let others = [
+        format!(".other.json.telltale-tmp-{id}"),
+        // Other digits too: APFS and NTFS do not tell names apart by case.
+        ".state.json.telltale-tmp-FEDCBA98765B4EDC8BA9876543210FED".to_owned(),
+        format!(".state.json.telltale-tmp-{id}0"),
+        ".state.json.telltale-tmp-notes".to_owned(),
+        // No random UUID has another version or variant.
+        ".state.json.telltale-tmp-0123456789ab1def8123456789abcdef".to_owned(),
+        ".state.json.telltale-tmp-0123456789ab4defc123456789abcdef".to_owned(),
+    ];
+    for path in left
+        .iter()
+        .cloned()
+        .chain(others.each_ref().map(|name| temp.path().join(name)))
+    {
+        std::fs::write(path, "{").expect("file");
+    }
+    // Not a file, so not one of ours. It does not keep the others from going.
+    let directory = format!(".state.json.telltale-tmp-{}", id.replace('0', "b"));
+    std::fs::create_dir(temp.path().join(&directory)).expect("directory");
+
+    let lock = StateLock::acquire(&path).expect("lock");
+    lock.remove_abandoned_temp_files(&path);
+    ScanState::default().save_unlocked(&path).expect("save");
+
+    let names = std::fs::read_dir(temp.path()).expect("directory");
+    let names = names.map(|entry| entry.expect("entry").file_name().into_string().unwrap());
+    let kept = ["state.json", "state.json.lock"].map(str::to_owned);
+    assert_eq!(
+        names.collect::<BTreeSet<_>>(),
+        others
+            .into_iter()
+            .chain(kept)
+            .chain([directory])
+            .collect::<BTreeSet<_>>()
+    );
+}
+
+/// A file that someone has linked is not only ours any more.
+#[cfg(unix)]
+#[test]
+fn linked_temp_files_are_left() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let name = || {
+        let id = uuid::Uuid::new_v4().simple();
+        temp.path().join(format!(".state.json.telltale-tmp-{id}"))
+    };
+    let (hard, symbolic, plain) = (name(), name(), name());
+    let kept = temp.path().join("kept");
+    std::fs::write(&kept, "{").expect("file");
+    std::fs::write(&plain, "{").expect("file");
+    std::fs::hard_link(&kept, &hard).expect("hard link");
+    std::os::unix::fs::symlink(&kept, &symbolic).expect("symbolic link");
+    let lock = StateLock::acquire(&path).expect("lock");
+    lock.remove_abandoned_temp_files(&path);
+    assert!(hard.exists() && symbolic.is_symlink() && kept.exists());
+    assert!(!plain.exists());
+}
+
+/// A scan that cannot remove them saves its state, or says why it could not.
+#[cfg(unix)]
+#[test]
+fn a_temp_file_that_cannot_be_removed_hides_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let lock = StateLock::acquire(&path).expect("lock");
+    let left = temp
+        .path()
+        .join(".state.json.telltale-tmp-0123456789ab4def8123456789abcdef");
+    std::fs::write(&left, "{").expect("file");
+    let mode = |mode| {
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    mode(0o500);
+    lock.remove_abandoned_temp_files(&path);
+    let kept = left.exists();
+    let saved = ScanState::default().save_unlocked(&path);
+    mode(0o700);
+    // An account that may write anywhere has removed it.
+    if kept {
+        let error = saved.expect_err("the directory takes no file");
+        let error = error.downcast_ref::<std::io::Error>().expect("I/O error");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}
+
+/// Windows does not delete a file that another process holds open without sharing that.
+#[cfg(windows)]
+#[test]
+fn a_temp_file_that_is_held_open_does_not_keep_the_state_from_being_saved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("state.json");
+    let left = temp
+        .path()
+        .join(".state.json.telltale-tmp-0123456789ab4def8123456789abcdef");
+    std::fs::write(&left, "{").expect("file");
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(&left)
+        .expect("holder");
+    let lock = StateLock::acquire(&path).expect("lock");
+    lock.remove_abandoned_temp_files(&path);
+    assert!(left.exists());
+    ScanState::default().save_unlocked(&path).expect("save");
+    drop(holder);
+    lock.remove_abandoned_temp_files(&path);
+    assert!(!left.exists());
+}

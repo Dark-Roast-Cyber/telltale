@@ -2275,6 +2275,9 @@ fn replaced_values_of_later_scans_add_up() {
 
 mod opencode_session_parts;
 
+#[path = "opencode_session_steps.rs"]
+mod opencode_session_steps;
+
 #[path = "opencode_damaged_rows.rs"]
 mod opencode_damaged_rows;
 
