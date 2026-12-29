@@ -15,7 +15,9 @@ use telltale_detect::v2::{
 };
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::event::path_hash;
-use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt};
+use telltale_schema::observation::{
+    CanonicalObservationV2, CorrelationId, CorrelationOrigin, ObservedAt,
+};
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
     QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
@@ -343,6 +345,8 @@ struct Attempt {
     /// dense all the same is read in smaller parts, again with it. Each call that
     /// loses text so is a unit with replaced values, like any over a bound.
     without_text: bool,
+    /// The same for the ends of long results, which go before any other text does.
+    without_ends: bool,
 }
 
 impl Attempt {
@@ -352,6 +356,7 @@ impl Attempt {
             previous_window: None,
             smallest: false,
             without_text: false,
+            without_ends: false,
         }
     }
 
@@ -359,9 +364,13 @@ impl Attempt {
     /// `window` bytes where it is a window, or gives `false` after the last.
     ///
     /// Each step goes down in the order of [`Self::rank`]: from a reading with
-    /// long text to one without, from a window to a smaller one, or from there
-    /// to the smallest, and none goes back.
-    fn read_less(&mut self, holds_text: bool, window: Option<usize>) -> bool {
+    /// ends of long results to one without, from long text to none, from a window to
+    /// a smaller one, or from there to the smallest, and none goes back.
+    fn read_less(&mut self, holds_ends: bool, holds_text: bool, window: Option<usize>) -> bool {
+        if holds_ends && !self.without_ends {
+            self.without_ends = true;
+            return true;
+        }
         if holds_text && !self.without_text {
             self.without_text = true;
             return true;
@@ -370,6 +379,7 @@ impl Attempt {
             return false;
         };
         self.without_text = false;
+        self.without_ends = false;
         if bytes > 1 && self.previous_window.is_none_or(|previous| bytes < previous) {
             self.previous_window = Some(bytes);
             self.read = Some(read.with_window_bytes(Some(bytes / 2)));
@@ -381,9 +391,10 @@ impl Attempt {
 
     /// Goes down with every step of [`Self::read_less`].
     #[cfg(test)]
-    fn rank(&self) -> (usize, bool, bool) {
+    fn rank(&self) -> (usize, bool, bool, bool) {
         let window = self.previous_window.unwrap_or(usize::MAX);
-        (window, !self.smallest, !self.without_text)
+        let (text, ends) = (!self.without_text, !self.without_ends);
+        (window, !self.smallest, text, ends)
     }
 }
 
@@ -469,6 +480,7 @@ fn process_verified(
             read,
             smallest,
             without_text,
+            without_ends,
             ..
         } = attempt;
         let mut options = AcquisitionOptions::new(observed_at.clone());
@@ -478,7 +490,7 @@ fn process_verified(
         if detailed.is_some() {
             options = options.with_transcript_positions(&transcript_order);
         }
-        let batch = match read {
+        let mut batch = match read {
             Some(read) => acquire_resumable(resolved, options, read),
             None => acquire_resolved_source(resolved, options),
         }
@@ -488,11 +500,17 @@ fn process_verified(
             acquisition: Some(error),
             processing: None,
         })?;
+        if without_ends {
+            let calls = batch.observations.iter_mut();
+            calls.for_each(CanonicalObservationV2::drop_result_ends);
+        }
+        let mut calls = batch.observations.iter();
+        let holds_ends = calls.any(|call| call.bounded_byte_len() < call.retained_byte_len());
         let window = batch.progress.is_window().then(|| {
             batch
                 .observations
                 .iter()
-                .map(telltale_schema::observation::CanonicalObservationV2::retained_byte_len)
+                .map(CanonicalObservationV2::bounded_byte_len)
                 .fold(0usize, usize::saturating_add)
         });
         // This window without its rows, should even its smallest size not fit.
@@ -504,7 +522,8 @@ fn process_verified(
         if let Some(control) = control {
             work = work.with_control(control.clone());
         }
-        if holds_text {
+        let holds_more = holds_ends || holds_text;
+        if holds_more {
             work = work.failing_past_allowance();
         }
         if smallest || read.is_none() || window.is_none() {
@@ -524,7 +543,7 @@ fn process_verified(
         // long text of unlisted tools. Once control says stop,
         // read nothing more and report the stop; without a stop the failure
         // keeps its handling.
-        if over_capacity && (holds_text || read.is_some() && window.is_some()) {
+        if over_capacity && (holds_more || read.is_some() && window.is_some()) {
             #[cfg(test)]
             tests::scan_control::before_reread();
             if let Some(stop) = control.and_then(telltale_detect::v2::ScanControl::stop_reason) {
@@ -536,14 +555,14 @@ fn process_verified(
                 ));
             }
         }
-        if over_capacity && holds_text {
+        if over_capacity && holds_more {
             transcript_order = TranscriptOrderBudget::default();
         }
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
         // evaluate a smaller one. Every attempt reads less than the one before,
         // so this always ends.
-        if over_capacity && attempt.read_less(holds_text, window) {
+        if over_capacity && attempt.read_less(holds_ends, holds_text, window) {
             continue;
         }
         // The smallest window still exceeds evaluation work or projection

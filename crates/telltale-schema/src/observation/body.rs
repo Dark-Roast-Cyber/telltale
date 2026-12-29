@@ -6,6 +6,7 @@ pub(super) mod rewrite;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use super::block_text::SHARED_BYTES;
 use super::value::{ArgumentText, BoundedTarget, BoundedValue, non_empty};
 use super::{
     BOUNDED_VALUES_FIELD, ContentPartKind, JsonValue, LocalReference, OTHER_REGISTRY_VERSION,
@@ -491,6 +492,8 @@ pub struct ToolObservation {
     operands: Option<Box<JsonValue>>,
     result_text: Option<Box<JsonValue>>,
     withholds_result: bool,
+    /// Whether the text kept is that of [`Self::with_result_ends_of`].
+    keeps_ends: bool,
 }
 
 impl ToolObservation {
@@ -510,6 +513,7 @@ impl ToolObservation {
             operands: None,
             result_text: None,
             withholds_result: false,
+            keeps_ends: false,
         }
     }
 
@@ -538,6 +542,7 @@ impl ToolObservation {
         self.result = Some(value);
         self.result_text = None;
         self.withholds_result = false;
+        self.keeps_ends = false;
         self
     }
     pub fn with_searchable_result(
@@ -736,17 +741,11 @@ impl ToolObservation {
                 .any(|entry| entry.target() == BoundedTarget::Result);
         self.result_text = None;
         self.withholds_result = false;
+        self.keeps_ends = false;
         if whole {
-            let mut room = room;
-            // The result itself is a `null` that takes room as well.
-            for held in [self.arguments.as_ref(), self.operands(), self.result()]
-                .into_iter()
-                .flatten()
-            {
-                room = room.saturating_sub(held.encoded_byte_len()?);
-            }
+            let room = self.room_beside_values(room)?;
             if let Some(blocks) = source.as_array()
-                && let Some((kept, text)) = super::block_text::kept_text(blocks, room)
+                && let Some((kept, text)) = super::block_text::kept_text(blocks, room, SHARED_BYTES)
             {
                 self.withholds_result = !may_show(blocks, &kept);
                 self.result_text = Some(Box::new(text));
@@ -758,6 +757,48 @@ impl ToolObservation {
             self.withholds_result = !may_show(blocks, &kept);
         }
         Ok(self)
+    }
+    /// What the values leave of `room`. A result that is a `null` takes room as well.
+    fn room_beside_values(&self, mut room: usize) -> Result<usize, ObservationError> {
+        let values = [self.arguments.as_ref(), self.operands(), self.result()];
+        for held in values.into_iter().flatten() {
+            room = room.saturating_sub(held.encoded_byte_len()?);
+        }
+        Ok(room)
+    }
+    /// Whether rules can read anything of the result.
+    pub fn has_result_text(&self) -> bool {
+        match self.result_or_text() {
+            Some(JsonValue::Array(blocks)) => !super::block_text::held(blocks).is_empty(),
+            result => !matches!(result, None | Some(JsonValue::Null)),
+        }
+    }
+    /// For a call without [`Self::has_result_text`], as its text is over the direct text
+    /// bound: keep of its `lines`, given as content blocks, those from both ends that have
+    /// room. They are for the rules alone ([`Self::withholds_result`]).
+    pub fn with_result_ends_of(
+        mut self,
+        lines: &[serde_json::Value],
+        room: usize,
+    ) -> Result<Self, ObservationError> {
+        let room = self.room_beside_values(room)?;
+        if let Some((_, text)) = super::block_text::kept_text(lines, room, usize::MAX) {
+            self.result_text = Some(Box::new(text));
+            self.withholds_result = true;
+            self.keeps_ends = true;
+        }
+        Ok(self)
+    }
+    /// The encoded size of what [`Self::with_result_ends_of`] kept.
+    pub(crate) fn result_ends_bytes(&self) -> usize {
+        let ends = self.result_text().filter(|_| self.keeps_ends);
+        ends.map_or(0, |ends| ends.encoded_byte_len().unwrap_or_default())
+    }
+    pub(crate) fn drop_result_ends(&mut self) {
+        if std::mem::take(&mut self.keeps_ends) {
+            self.result_text = None;
+            self.withholds_result = false;
+        }
     }
     /// The text kept of a result that was replaced whole.
     pub(crate) fn result_text(&self) -> Option<&JsonValue> {

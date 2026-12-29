@@ -23,6 +23,14 @@ pub(super) fn whole_source_bytes() -> Option<usize> {
     WHOLE_SOURCE_BYTES.get()
 }
 
+/// What `scan` gives of a source that is large.
+pub(in crate::canonical_runtime) fn as_large<T>(scan: impl FnOnce() -> T) -> T {
+    WHOLE_SOURCE_BYTES.set(Some(0));
+    let result = scan();
+    WHOLE_SOURCE_BYTES.set(None);
+    result
+}
+
 const IDENTITIES: [(ClientId, &str); 5] = [
     (ClientId::Claude, "claude.projects"),
     (ClientId::Codex, "codex.sessions"),

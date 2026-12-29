@@ -1731,6 +1731,26 @@ impl CanonicalObservationV2 {
         self.retained_bytes
     }
 
+    /// [`Self::retained_byte_len`] without the ends kept of a long result
+    /// ([`ToolObservation::with_result_ends_of`]): what counts toward the bound of a
+    /// source. The ends are no longer than the text they are of, and cost no other
+    /// call its room.
+    pub fn bounded_byte_len(&self) -> usize {
+        match &self.body {
+            ObservationBody::Tool(tool) => self.retained_bytes - tool.result_ends_bytes(),
+            _ => self.retained_bytes,
+        }
+    }
+
+    /// This call as it is without the ends of its long result.
+    #[doc(hidden)]
+    pub fn drop_result_ends(&mut self) {
+        self.retained_bytes = self.bounded_byte_len();
+        if let ObservationBody::Tool(tool) = &mut self.body {
+            tool.drop_result_ends();
+        }
+    }
+
     fn retained_size(
         semantic_bytes: usize,
         local: Option<&LocalEvidence>,

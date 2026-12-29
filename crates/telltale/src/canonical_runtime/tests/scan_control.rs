@@ -680,8 +680,9 @@ fn every_further_reading_is_less() {
                 _ => Some(bytes),
             };
             let holds_text = case % 3 == 0 || random.is_multiple_of(2);
+            let holds_ends = case % 7 == 0 || random.is_multiple_of(5);
             let before = attempt.rank();
-            if !attempt.read_less(holds_text, window) {
+            if !attempt.read_less(holds_ends, holds_text, window) {
                 assert_eq!(attempt.rank(), before);
                 break;
             }

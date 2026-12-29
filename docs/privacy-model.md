@@ -340,6 +340,8 @@ is then withheld:
 - Such event evidence has no `hash`, which would cover the withheld text alone (see
   [Hashing Policy](#hashing-policy)).
 - Findings, scores, IDs, and what rules read are the same as of a result that is shown.
+
+The [ends of one long text](rule-format.md#long-results) are always withheld in this way.
   Identities such as `replay_identity` and `canonical_observation_id` are plain hashes that
   cover the text, or other parts of the result, together with the time, the call and other
   fields.

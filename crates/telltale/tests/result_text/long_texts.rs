@@ -1,5 +1,6 @@
 //! A result text over the limit of one text, in one string or one block, for
-//! every source that keeps one: both ends of it are read, and it stays listed.
+//! every source that keeps one: both ends of it are read, and it stays listed. Nothing
+//! of it is shown.
 
 use super::*;
 
@@ -19,9 +20,18 @@ fn output(scan: &SourceScan) -> String {
     format!("{events}{:?}", scan.action_findings)
 }
 
-/// Every source and shape in which `text` was not read as `found` says, or was
-/// not listed once.
-fn wrong(pipeline: &Pipeline, text: &str, needle: &str, found: bool) -> Vec<String> {
+/// Whether `rule` has a finding with its place.
+fn is_found(scan: &SourceScan, rule: &str) -> bool {
+    let mut events = scan.events.iter();
+    events.any(|event| event.rule_ids.iter().any(|id| id == rule)) && {
+        let mut actions = scan.action_findings.iter();
+        actions.any(|action| format!("{action:?}").contains(rule))
+    }
+}
+
+/// Every source and shape in which `rule` did not match `text` as `found` says, or
+/// `text` was shown or not listed once.
+fn wrong(pipeline: &Pipeline, text: &str, rule: &str, found: bool) -> Vec<String> {
     let mut wrong = Vec::new();
     for (shape, content) in shapes(text) {
         let directory = tempfile::tempdir().unwrap();
@@ -31,10 +41,19 @@ fn wrong(pipeline: &Pipeline, text: &str, needle: &str, found: bool) -> Vec<Stri
                 continue;
             }
             let scan = scan(pipeline, &source, case);
-            let read = output(&scan).contains(needle);
+            let read = is_found(&scan, rule);
+            let shown = [
+                "result-needle",
+                "ordinary synthetic",
+                "previous instructions",
+            ]
+            .iter()
+            .any(|part| output(&scan).contains(part));
             let listed = scan.bounded_units().len();
-            if read != found || listed != 1 {
-                wrong.push(format!("{case}, {shape}: read {read}, listed {listed}"));
+            if read != found || shown || listed != 1 {
+                wrong.push(format!(
+                    "{case}, {shape}: read {read}, shown {shown}, listed {listed}"
+                ));
             }
         }
     }
@@ -50,7 +69,7 @@ fn both_ends_of_a_long_text_are_read_and_it_stays_listed() {
         ("start", format!("result-needle\n{filler}")),
         ("end", format!("{filler}result-needle\n")),
     ] {
-        let wrong = wrong(&pipeline, &text, "result-needle", true);
+        let wrong = wrong(&pipeline, &text, "synthetic.result", true);
         missed.extend(wrong.into_iter().map(|case| format!("{place}: {case}")));
     }
     assert!(missed.is_empty(), "{missed:#?}");
@@ -61,7 +80,7 @@ fn both_ends_of_a_long_text_are_read_and_it_stays_listed() {
 fn the_middle_of_a_long_text_is_listed_as_not_read() {
     let filler = LINE.repeat(1_300);
     let text = format!("{filler}result-needle\n{filler}");
-    let wrong = wrong(&synthetic(), &text, "result-needle", false);
+    let wrong = wrong(&synthetic(), &text, "synthetic.result", false);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -84,8 +103,61 @@ fn no_part_of_a_secret_at_an_edge_of_a_long_text_is_given_out() {
     saved_results::check_secrets_at_an_edge(|pipeline, text| {
         let directory = tempfile::tempdir().unwrap();
         let (case, source) = sources(directory.path(), &json!(text)).remove(0);
-        output(&scan(pipeline, &source, case))
+        let scan = scan(pipeline, &source, case);
+        let found = is_found(&scan, "synthetic.result");
+        output(&scan) + if found { "result-needle" } else { "" }
     });
+}
+
+/// How lines end and what stands among them, at both ends.
+#[test]
+fn an_end_is_read_whatever_the_other_lines_are() {
+    let pipeline = synthetic();
+    let filler = LINE.repeat(1_300);
+    let huge = "x".repeat(70_000);
+    let cases = [
+        ("over 1 MiB", LINE.repeat(20_000), true),
+        ("CRLF", filler.replace('\n', "\r\n"), true),
+        ("wide", "\u{fc}\u{4e16}\u{1f600} \n".repeat(8_000), true),
+        // 63 KB, which are over the limit once they are normalized.
+        ("grows", "\u{958}\u{958}\u{958}\n".repeat(6_300), true),
+        ("empty lines", "\n".repeat(70_000), true),
+        ("huge line", format!("{LINE}{huge}\n{LINE}"), true),
+        ("one line", huge, false),
+    ];
+    for (case, filler, found) in cases {
+        for text in [
+            format!("result-needle\n{filler}"),
+            format!("{filler}{}result-needle", if found { "\n" } else { " " }),
+            format!("result-needle {filler}\nresult-needle"),
+        ] {
+            let has_line = found || text.contains('\n');
+            let wrong = wrong(&pipeline, &text, "synthetic.result", has_line);
+            assert!(wrong.is_empty(), "{case}: {wrong:#?}");
+        }
+    }
+}
+
+/// Around the limit: a text within it can still have no room once it is encoded.
+#[test]
+fn a_text_around_the_limit_is_read() {
+    let pipeline = synthetic();
+    let quotes = "\"a\" \n".repeat(20_000);
+    let lines = LINE.repeat(1_200);
+    for (length, listed, filler) in [
+        (60_000, 0, &lines),
+        (65_536, 1, &lines),
+        (65_537, 1, &lines),
+        (50_000, 1, &quotes),
+    ] {
+        let text = format!("{}result-needle", &filler[..length - 13]);
+        let directory = tempfile::tempdir().unwrap();
+        for (case, source) in sources(directory.path(), &json!([text_block(&text), image()])) {
+            let scan = scan(&pipeline, &source, case);
+            assert!(is_found(&scan, "synthetic.result"), "{case}, {length}");
+            assert_eq!(scan.bounded_units().len(), listed, "{case}, {length}");
+        }
+    }
 }
 
 /// Text that is read today beside a long one is read as before, all of it, and

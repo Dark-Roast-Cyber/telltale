@@ -668,7 +668,7 @@ impl CanonicalCollector {
 pub(crate) fn retained_bytes(observations: &[CanonicalObservationV2]) -> usize {
     observations
         .iter()
-        .map(CanonicalObservationV2::retained_byte_len)
+        .map(CanonicalObservationV2::bounded_byte_len)
         .fold(0, usize::saturating_add)
 }
 

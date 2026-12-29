@@ -1,0 +1,94 @@
+//! What rules read of the ends of long results costs nothing else its evaluation.
+//! Texts are inert data.
+use super::unlisted_text::{MCP, call, context, kept, long, scan, stored};
+use super::*;
+use serde_json::{Value, json};
+use telltale_detect::v2::DetailedEvaluationOptions;
+
+fn rules(count: usize) -> RuleV1CompatibilityPlan {
+    let documents = (0..count).map(|index| {
+        format!(
+            "title: Synthetic {index}\nid: 00000000-0000-4000-8000-{index:012}\nname: synthetic.r{index}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.result|re: 'needle{index}x'\n    command:\n        - tool.command|re: 'needle{index}y'\n    condition: selection or command\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n"
+        )
+    });
+    let document = documents.collect::<Vec<_>>().join("---\n");
+    compile_rule_v1(
+        &telltale_rules::load_rule_set_from_documents(&[&document], None)
+            .unwrap()
+            .compatibility_export(),
+    )
+    .unwrap()
+}
+
+fn result(index: usize, text: &str) -> Value {
+    json!({"type": "user", "uuid": format!("result-{index}"), "sessionId": "s",
+        "timestamp": format!("2026-09-17T11:00:{index:02}Z"),
+        "message": {"role": "user", "content": [{"type": "tool_result",
+            "tool_use_id": format!("toolu-s-{index}"), "content": text}]}})
+}
+
+fn rows(results: usize) -> Vec<Value> {
+    let text = format!("needle1x\n{}needle2x", "word \n".repeat(11_000));
+    let calls = [
+        call("s", 0, MCP, &long("needle0y")),
+        call("s", 1, "Bash", "needle1y"),
+        result(1, "needle0x"),
+    ];
+    let results = (2..results + 2).map(|index| result(index, &text));
+    calls.into_iter().chain(results).collect()
+}
+
+/// A source without work for all of it is read as if the ends were not kept: the same
+/// events, findings, identities and progress, and long text of other calls stays.
+#[test]
+fn the_ends_go_first_and_alone() {
+    let dir = tempdir().unwrap();
+    let source = stored(dir.path(), &rows(40));
+    let rules = rules(700);
+    let result = scan(&source, &rules);
+
+    let (resolved, instance) = verified_source(&source).unwrap();
+    let options = AcquisitionOptions::new(clock())
+        .with_transcript_positions(&TranscriptOrderBudget::default());
+    let mut batch = acquire_resolved_source(&resolved, options).unwrap();
+    let calls = batch.observations.iter_mut();
+    calls.for_each(CanonicalObservationV2::drop_result_ends);
+    let prior = BaselineSnapshotStore::default();
+    let work = EvaluationWorkBudget::for_source(batch.source_scale).limiting_output();
+    let without = finish_batch_with_work(
+        &source,
+        &instance,
+        batch,
+        context(&rules, &prior),
+        Some(&DetailedEvaluationOptions::default()),
+        &work,
+    )
+    .unwrap();
+    for (result, without) in kept(&result).iter().zip(&kept(&without)) {
+        assert_eq!(result, without);
+    }
+    let events = &kept(&result)[0];
+    assert!(events.contains("synthetic.r0") && events.contains("synthetic.r1"));
+    assert!(!events.contains("synthetic.r2"));
+    // Each long result is listed, and the text of the other call is not.
+    assert_eq!(result.bounded.len(), 40);
+}
+
+#[test]
+fn a_source_with_room_keeps_the_ends() {
+    let dir = tempdir().unwrap();
+    let result = scan(&stored(dir.path(), &rows(3)), &rules(3));
+    assert!(kept(&result)[0].contains("synthetic.r2"));
+    assert_eq!(result.bounded.len(), 3);
+}
+
+/// A source that is read once and not held.
+#[test]
+fn a_large_source_leaves_the_ends_unread_and_listed() {
+    let dir = tempdir().unwrap();
+    let source = stored(dir.path(), &rows(3));
+    let result = large::tests::as_large(|| scan(&source, &rules(3)));
+    let events = &kept(&result)[0];
+    assert!(events.contains("synthetic.r0") && !events.contains("synthetic.r2"));
+    assert_eq!(result.bounded.len(), 3);
+}
