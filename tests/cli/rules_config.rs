@@ -55,6 +55,7 @@ fn local_config_metadata_failure_precedes_output_and_state_activation() {
         assert!(!output.status.success(), "broken configuration must fail");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("local config metadata failed"), "{stderr}");
+        assert!(stderr.contains(subdir), "{stderr}");
         assert!(!stderr.contains(marker), "path canary leaked");
         assert!(stderr.len() < 128, "unbounded metadata diagnostic");
         assert!(output.stdout.is_empty());
@@ -325,7 +326,8 @@ fn rules_validate_reports_unsupported_targets() {
         stderr.contains("unknown field `message.raw_transcript`"),
         "{stderr}"
     );
-    assert!(stderr.contains("supported fields"), "{stderr}");
+    // The list goes on where stderr cuts a message.
+    assert!(stderr.contains("; supported"), "{stderr}");
 }
 
 #[test]

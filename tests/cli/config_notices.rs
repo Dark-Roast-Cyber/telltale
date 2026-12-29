@@ -178,3 +178,93 @@ fn an_unsupported_version_of_a_policy_or_allowlist_is_refused() {
         }
     }
 }
+
+/// A scan that fails on a file of its configuration names the kind of file and its
+/// name, though a whole path is redacted, and `status` says that every scan fails.
+#[test]
+fn an_error_in_a_configuration_file_names_the_file() {
+    let broken = "version: 1\nunclosed: [\n";
+    let score =
+        "version: 1\noverrides:\n  - {rule_id: execution.shell, reason: test, score: 500}\n";
+    for (file, text, kind) in [
+        ("settings.d/bad-one.yaml", broken, "settings file"),
+        ("policies.d/bad-one.yaml", broken, "policy"),
+        ("allowlists.d/bad-one.yaml", broken, "allowlist"),
+        ("overrides.d/bad-one.yaml", broken, "rule override file"),
+        ("overrides.d/bad-one.yaml", score, "rule override"),
+        ("organization-rules.d/bad-one.yaml", broken, "rule document"),
+        ("rules.d/bad-one.yaml", broken, "rule document"),
+        ("rule-packages.d/bad-one.yaml", broken, "rule package"),
+        ("outputs.d/bad-one.yaml", broken, "outputs config"),
+    ] {
+        let host = Host::new();
+        host.json(&["scan", "--once"]);
+        host.config(file, text);
+        let status = host.json(&["status"]);
+        assert_eq!(status["attention_required"], true, "{file}");
+        assert_eq!(
+            status["attention_reasons"],
+            serde_json::json!(["configuration_invalid"])
+        );
+        let error = status["configuration"]["error"].as_str().unwrap();
+        let failed = |args: &[&str]| {
+            let output = host.run(args);
+            assert_eq!(output.status.code(), Some(1), "{file}, {args:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        for error in [
+            error,
+            &failed(&["scan", "--once"]),
+            &failed(&["config", "validate"]),
+        ] {
+            assert!(error.contains(kind), "{file}: {error}");
+            assert!(error.contains("bad-one.yaml"), "{file}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_configuration_file_that_cannot_be_read_is_named() {
+    let host = Host::new();
+    let gone = host.temp.path().join("gone.yaml");
+    let gone = gone.to_str().unwrap();
+    for (flag, kind) in [
+        ("--rules", "rule file"),
+        ("--policy", "policy"),
+        ("--allowlist", "allowlist"),
+    ] {
+        let output = host.run(&["scan", "--once", flag, gone]);
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("could not read {kind} gone.yaml")),
+            "{stderr}"
+        );
+    }
+    // A folder with the name of a file.
+    fs::create_dir_all(host.temp.path().join(".config/telltale/rules.d/dir.yaml")).unwrap();
+    let output = host.run(&["config", "validate"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("dir.yaml is not a regular file"),
+        "{stderr}"
+    );
+}
+
+/// The scanner state is saved at the end of a scan, so its age is that of the last
+/// scan that succeeded.
+#[test]
+fn status_tells_when_the_last_scan_succeeded() {
+    let host = Host::new();
+    host.json(&["scan", "--once"]);
+    let last = || host.json(&["status"])["state_saved_time"].clone();
+    let first = last();
+    assert!(first.is_string(), "{first}");
+    host.config("policies.d/site.yaml", "unclosed: [\n");
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(host.run(&["scan", "--once"]).status.code(), Some(1));
+    assert_eq!(last(), first);
+    host.config("policies.d/site.yaml", "version: 1\n");
+    host.json(&["scan", "--once"]);
+    assert!(last().as_str().unwrap() > first.as_str().unwrap());
+}

@@ -144,6 +144,11 @@
   bundled rules again. Five were missing, among them `destructive`, so copy it anew.
 - Added, status: `telltale status` loads the configuration that the next scan would and
   says under `configuration` whether that works. A broken file is an attention reason.
+  `state_saved_time` tells when the last scan that succeeded ended.
+- Fixed, configuration: an error in a settings, rule, package, override, policy,
+  allowlist or outputs file names the kind of file and its name. Before, the name was
+  redacted with the path, and an allowlist or a rule file that is gone was not
+  mentioned at all.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

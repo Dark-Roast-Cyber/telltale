@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
-use crate::allowlist::{load_allowlist, suppress_detection};
+use crate::allowlist::suppress_detection;
 use crate::baseline::BaselineDeviationConfig;
 use crate::cli::historical::{JsonlEventRecord, visit_jsonl_records};
+use crate::config::load_allowlist;
 use crate::event::{
     Event, Evidence, HealthEventInput, OperationalAlertConfig, OperationalAlertInput,
     PrivacySanitizer, SanitizationContext, SessionRiskSummaryEventInput, evidence_hash,
@@ -2949,6 +2950,16 @@ pub(crate) fn run_status(
         }
     }
     status["configuration"] = configuration.json();
+    // A scan saves its state when it ends, and one that fails does not.
+    status["state_saved_time"] = std::fs::metadata(state_path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| {
+            time::OffsetDateTime::from(modified)
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .into();
     if let Some(home) = home {
         status["fixture_layout"] = home.json();
     }

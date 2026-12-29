@@ -1385,7 +1385,9 @@ under `configuration`: `status` is `ok`, with the number of active rules and the
 [notices](policy-modes.md#names-that-nothing-has), or `invalid`, with the `error` that
 stops every scan. The attention reasons are `no_active_rules` and
 `configuration_invalid`. If scans use `--config-dir` or `--no-local-config`, give
-`status` the same. It does not know a file named by `--rules`, `--policy` or
+`status` the same. `state_saved_time` is when the scanner state was last saved, which a
+scan does when it ends and a scan that fails does not, so an old time means that scans
+do not run or fail. (`telltale cursor reset` saves it too.) The check does not know a file named by `--rules`, `--policy` or
 `--allowlist`, nor the environment of a service.
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`

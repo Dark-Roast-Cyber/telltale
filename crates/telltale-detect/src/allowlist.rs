@@ -61,8 +61,10 @@ pub fn load_allowlist(path: Option<&Path>) -> Result<Allowlist, Box<dyn std::err
     let Some(path) = path else {
         return Ok(Allowlist::default());
     };
-    let raw = fs::read_to_string(path)?;
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("could not read allowlist {}: {error}", path.display()))?;
     Allowlist::from_yaml(&raw)
+        .map_err(|error| format!("invalid allowlist {}: {error}", path.display()).into())
 }
 
 impl Allowlist {

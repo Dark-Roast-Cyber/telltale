@@ -696,9 +696,7 @@ impl ScanExecutionArgs {
             self.allowlist.allowlist.as_deref(),
             community_rules(settings.community_rules.value),
         )?;
-        let loaded_outputs = sink_config::load_outputs_config_with_delivery(
-            &resolved_config.discovered.output_paths,
-        )?;
+        let loaded_outputs = crate::config::load_outputs(&resolved_config.discovered.output_paths)?;
         let output_specs = &loaded_outputs.sinks;
         let outputs_config_present = !resolved_config.discovered.output_paths.is_empty();
         let sink_set = sink_config::build_sink_set(
@@ -1533,7 +1531,7 @@ fn check_configuration(local_config: LocalConfigCliArgs) -> scan::ConfigurationC
             settings.tokenization.request(),
             resolved.allowlist_path.as_deref(),
         )?;
-        sink_config::load_outputs_config_with_delivery(&resolved.discovered.output_paths)?;
+        crate::config::load_outputs(&resolved.discovered.output_paths)?;
         Ok(scan::ConfigurationCheck::Loads {
             rule_count: resolution.rule_set.rule_count(),
             notices: configuration_notices(&resolution.rule_set),
@@ -1568,8 +1566,7 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
         settings.tokenization.request(),
         resolved_config.allowlist_path.as_deref(),
     )?;
-    let loaded_outputs =
-        sink_config::load_outputs_config_with_delivery(&resolved_config.discovered.output_paths)?;
+    let loaded_outputs = crate::config::load_outputs(&resolved_config.discovered.output_paths)?;
     let output_specs = &loaded_outputs.sinks;
     let outputs_config_present = !resolved_config.discovered.output_paths.is_empty();
     let sink_set = sink_config::build_sink_set(

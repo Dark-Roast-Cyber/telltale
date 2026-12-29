@@ -538,11 +538,16 @@ pub(crate) fn resolve_rule_set_with_host(
         .iter()
         .flat_map(|(path, raw)| [(path.clone(), *raw), (canonical_or_original(path), *raw)])
         .collect::<BTreeMap<_, _>>();
-    let read = |path: &Path| read_source(path, &replacements);
+    let read = |kind: &str, path: &Path| {
+        read_source(path, &replacements).map_err(|error| {
+            let message = format!("could not read {kind} {}: {error}", path.display());
+            std::io::Error::new(error.kind(), message)
+        })
+    };
     let packages = pack_paths
         .packages
         .iter()
-        .map(|path| Ok((source_label_path(path), read(path)?)))
+        .map(|path| Ok((source_label_path(path), read("rule package", path)?)))
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut managed_paths = BTreeSet::new();
     let mut files = Vec::new();
@@ -553,13 +558,13 @@ pub(crate) fn resolve_rule_set_with_host(
     ] {
         for path in paths {
             managed_paths.insert(canonical_or_original(path));
-            files.push((tier, file_source(tier, path), read(path)?));
+            files.push((tier, file_source(tier, path), read("rule file", path)?));
         }
     }
     for path in explicit_rule_paths {
         if !managed_paths.contains(&canonical_or_original(path)) {
             let tier = RuleTier::Explicit;
-            files.push((tier, file_source(tier, path), read(path)?));
+            files.push((tier, file_source(tier, path), read("rule file", path)?));
         }
     }
     let overrides = override_paths
@@ -567,7 +572,7 @@ pub(crate) fn resolve_rule_set_with_host(
         .map(|path| {
             Ok((
                 InputName::unlabeled(path.display().to_string()),
-                read(path)?,
+                read("rule override file", path)?,
             ))
         })
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -591,7 +596,7 @@ pub(crate) fn resolve_rule_set_with_host(
                 .map(|path| {
                     Ok::<_, std::io::Error>((
                         InputName::unlabeled(path.display().to_string()),
-                        read(path)?,
+                        read("policy", path)?,
                     ))
                 })
                 .transpose()?,
@@ -648,7 +653,7 @@ pub(crate) fn resolve_rule_content(
                     RuleContentErrorCode::InvalidDocument
                 },
                 Some(&name.source),
-                error.to_string(),
+                format!("invalid policy {}: {error}", name.source),
             )),
         })
         .transpose()?;
@@ -1078,7 +1083,7 @@ pub fn canonical_or_original(path: &Path) -> PathBuf {
 /// `path` canonicalized for a rule source label, without the verbatim prefix
 /// (`\\?\`) that canonicalizing a Windows drive path adds: labels show the path
 /// as people write it.
-fn source_label_path(path: &Path) -> String {
+pub fn source_label_path(path: &Path) -> String {
     let label = canonical_or_original(path).display().to_string();
     match label.strip_prefix(r"\\?\") {
         Some(plain) if plain.as_bytes().get(1) == Some(&b':') => plain.to_string(),
