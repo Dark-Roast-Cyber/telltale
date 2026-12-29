@@ -791,7 +791,8 @@ pub(crate) fn with_saved_result(
     let (body, lines, is_withheld) = match &saved.read {
         SavedText::Unread => {
             let notice = saved.notice.as_str();
-            let body = with_source_result(body, &notice.into(), ResultText::Direct, bounds)?;
+            let text = notice.into();
+            let body = with_values_of(body, &text, &text, ResultText::Direct, bounds)?;
             let notice = vec![text_block(notice.to_owned())].into();
             let body = body.with_replaced_values()?;
             return body.with_result_text_of(&notice, text_room(bounds));
@@ -804,7 +805,7 @@ pub(crate) fn with_saved_result(
             (fitted(body, bounds)?, lines, excerpt.is_withheld)
         }
         SavedText::Whole => {
-            let body = with_source_result(body, text, ResultText::Direct, bounds)?;
+            let body = with_values_of(body, text, text, ResultText::Direct, bounds)?;
             (body, text.as_str(), false)
         }
     };
@@ -877,7 +878,41 @@ fn line_blocks(text: &str, most: usize) -> Vec<serde_json::Value> {
     blocks.into_iter().map(text_block).collect()
 }
 
+/// [`with_values_of`], and whole lines from both ends of a text that has no room and
+/// leaves the call nothing to read: padding hides nothing at an end. What redaction makes
+/// of the whole text is not looked at, so no line is shown. A string with structured
+/// bounds counts from the direct ones.
 fn with_result_of(
+    body: ToolObservation,
+    result: &serde_json::Value,
+    blocks: &serde_json::Value,
+    text: ResultText,
+    bounds: ValueBounds,
+) -> Result<ToolObservation, ObservationError> {
+    let body = with_values_of(body, result, blocks, text, bounds)?;
+    if body.has_result_text() {
+        return Ok(body);
+    }
+    let has_direct_bounds = |whole: &&str| {
+        text == ResultText::Direct
+            || JsonValue::try_from_source_tool_result(&(*whole).into()).is_err()
+    };
+    let texts: Vec<_> = match blocks {
+        serde_json::Value::Array(blocks) => {
+            let texts = blocks.iter().map(JsonValue::source_content_block_text);
+            texts.flatten().collect()
+        }
+        whole => whole
+            .as_str()
+            .filter(has_direct_bounds)
+            .into_iter()
+            .collect(),
+    };
+    let lines = line_blocks(&texts.join("\n"), SAVED_BLOCK_BYTES);
+    body.with_result_ends_of(&lines, text_room(bounds))
+}
+
+fn with_values_of(
     body: ToolObservation,
     result: &serde_json::Value,
     blocks: &serde_json::Value,

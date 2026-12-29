@@ -755,14 +755,31 @@ pub(super) fn evidence_material(
         })?;
         RetentionBudget::validate_text(&redacted_value)?;
         budget.charge(value.len())?;
-        let is_withheld = selector.reads_result()
-            && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
+        let (hash, is_withheld) = match_hash(selector, observation, value);
         Ok(FieldEvidence {
             text: redacted_value,
-            hash: evidence_hash(value),
+            hash,
             is_withheld,
         })
     })
+}
+
+/// The hash by which digests and IDs know the `value` a match is about, and whether that
+/// is withheld. Anyone can try guesses of a text on its hash, so all that are withheld
+/// have one hash, of bytes that are no text and so of none that is shown. The
+/// observation still tells such matches apart.
+fn match_hash(
+    selector: super::SelectorId,
+    observation: &CanonicalObservationV2,
+    value: &str,
+) -> (String, bool) {
+    let is_withheld = selector.reads_result()
+        && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
+    let hash = match is_withheld {
+        true => hex::encode(Sha256::digest(b"telltale:withheld-result:v1\xff")),
+        false => evidence_hash(value),
+    };
+    (hash, is_withheld)
 }
 
 /// Rule v1 metadata reconstructed from matched atomic rules and triggered
@@ -1554,7 +1571,7 @@ impl Material {
                 budget,
                 |value, budget| {
                     budget.charge(value.len())?;
-                    Ok(evidence_hash(value))
+                    Ok(match_hash(selector, observation, value).0)
                 },
             )?),
         };

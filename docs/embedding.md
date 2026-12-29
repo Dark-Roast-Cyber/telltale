@@ -614,6 +614,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   (`with_result_text_of`, `result_or_text`), which rules read. At most 64 KiB of
   text is kept, less where the observation has less room, each block's text
   whole or not at all. A rule that finds nothing in it is not evaluated.
+  Of one text over 64 KiB, the built-in sources keep whole lines from both ends
+  (`with_result_ends_of`), always with `withholds_result`. They count in
+  `retained_byte_len`, but not in `bounded_byte_len`, which source bounds go by.
   What is kept can hold the value of a secret whose name is gone. Rules read it
   all the same. To show it, take
   `shown_result`: it gives the marker `[redacted]` where `withholds_result`, which is
@@ -1741,7 +1744,8 @@ server's, has every string argument kept that way, since its argument names say
 nothing certain about what they hold. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
-replaced. Where a call's values fit on their own but not together, other
+replaced; rules read [lines from both ends of it](rule-format.md#long-results).
+Where a call's values fit on their own but not together, other
 arguments and the result are given up first, then authored text, then the
 command, and paths and URLs last. A replaced value marks the record. A message
 over 256 KiB is not
