@@ -114,7 +114,8 @@ impl ElasticBulkSink {
                     let attempts = error.attempts;
                     let refuses_payload = error.class.is_payload_rejection();
                     let mut outcome = BatchOutcome::failed(error, &budget, pending.len());
-                    outcome.refused += rejected.failed_count;
+                    outcome.refused += rejected.refused;
+                    outcome.uncertain += rejected.uncertain;
                     // Items that are not sent again can have failed for something else.
                     if refuses_payload && rejected.beyond_payloads {
                         outcome.next = NextBatch::Never;
@@ -134,8 +135,8 @@ impl ElasticBulkSink {
                             attempts,
                             format!("Elasticsearch bulk response is invalid: {reason}"),
                         )),
-                        refused: rejected.failed_count,
-                        uncertain: pending.len(),
+                        refused: rejected.refused,
+                        uncertain: rejected.uncertain + pending.len(),
                         next: NextBatch::Never,
                     };
                 }
@@ -150,8 +151,8 @@ impl ElasticBulkSink {
                             DeliveryErrorClass::HttpStatus { status }.is_retryable()
                         })
                 });
-            let earlier = rejected.failed_count;
-            rejected.record(&permanent, true);
+            let earlier = (rejected.refused, rejected.uncertain);
+            rejected.record(&permanent, true, budget.met_uncertainty());
             if retryable.is_empty() {
                 // `errors: true` without an attributable failed item is still
                 // a rejection rather than a success.
@@ -159,7 +160,7 @@ impl ElasticBulkSink {
                 let mut outcome = rejected.into_outcome(&budget);
                 if !positional || permanent.is_empty() {
                     // Then it does not say which of these events it has.
-                    (outcome.refused, outcome.uncertain) = (earlier, pending.len());
+                    (outcome.refused, outcome.uncertain) = (earlier.0, earlier.1 + pending.len());
                 }
                 return outcome;
             }
@@ -168,7 +169,7 @@ impl ElasticBulkSink {
                 continue;
             }
             let first_retryable_status = retryable[0].status.unwrap_or_default();
-            rejected.record(&retryable, false);
+            rejected.record(&retryable, false, budget.met_uncertainty());
             let has_permanent = rejected.has_permanent;
             let took_a_part = rejected.failed_count < segments.len();
             let describe = rejected.describe();
@@ -375,6 +376,9 @@ struct FailedBulkItem {
 #[derive(Debug, Default)]
 struct BulkItemErrorSummary {
     failed_count: usize,
+    /// Those of them that no attempt can have stored, and the others.
+    refused: usize,
+    uncertain: usize,
     statuses: BTreeSet<u16>,
     has_permanent: bool,
     reported_errors: bool,
@@ -383,13 +387,20 @@ struct BulkItemErrorSummary {
 }
 
 impl BulkItemErrorSummary {
-    fn record(&mut self, items: &[FailedBulkItem], permanent: bool) {
+    /// Items that are not sent again. Each was in every attempt so far, so `uncertain`
+    /// says whether one of these may have stored it.
+    fn record(&mut self, items: &[FailedBulkItem], permanent: bool, uncertain: bool) {
         if items.is_empty() {
             return;
         }
         self.reported_errors = true;
         self.has_permanent |= permanent;
         self.failed_count += items.len();
+        *(if uncertain {
+            &mut self.uncertain
+        } else {
+            &mut self.refused
+        }) += items.len();
         let of_payload = |item: &FailedBulkItem| item.status.is_some_and(rejects_payload);
         self.beyond_payloads |= permanent && !items.iter().all(of_payload);
         self.statuses
@@ -427,16 +438,12 @@ impl BulkItemErrorSummary {
         } else {
             NextBatch::Never
         };
-        let mut outcome = BatchOutcome {
+        BatchOutcome {
             error: Some(self.error(budget.used())),
-            refused: self.failed_count,
+            refused: self.refused,
+            uncertain: self.uncertain,
             next,
-            ..BatchOutcome::default()
-        };
-        if budget.met_uncertainty() {
-            outcome.nothing_is_certain();
         }
-        outcome
     }
 }
 

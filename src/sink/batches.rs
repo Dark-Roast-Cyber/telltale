@@ -53,20 +53,17 @@ impl BatchOutcome {
         } else {
             NextBatch::Never
         };
-        let mut outcome = Self {
-            refused: events,
-            next,
-            ..Self::default()
+        let (refused, uncertain) = if budget.met_uncertainty() {
+            (0, events)
+        } else {
+            (events, 0)
         };
-        if budget.met_uncertainty() {
-            outcome.nothing_is_certain();
+        Self {
+            error: Some(error),
+            refused,
+            uncertain,
+            next,
         }
-        outcome.error = Some(error);
-        outcome
-    }
-
-    pub(super) fn nothing_is_certain(&mut self) {
-        self.uncertain += std::mem::take(&mut self.refused);
     }
 }
 

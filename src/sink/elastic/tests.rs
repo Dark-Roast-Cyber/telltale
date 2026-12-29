@@ -372,6 +372,27 @@ fn a_refusal_after_an_attempt_without_an_answer_is_uncertain() {
     assert_eq!(counted(delivery_error(&*error)), (1, 0, 1, 0));
 }
 
+/// Only the items that were in the request without an answer are uncertain, not those
+/// that were refused before.
+#[test]
+fn an_attempt_without_an_answer_says_nothing_of_items_refused_before() {
+    let events = [(); 2].map(|()| make_health_event());
+    let ids = events.each_ref().map(|event| event.event_id.as_str());
+    let first = bulk_response(&[(ids[0], 400), (ids[1], 429)]);
+    for (last, counts) in [
+        (201, (2, 1, 0, 0)),
+        (429, (2, 1, 1, 0)),
+        (400, (2, 1, 1, 0)),
+    ] {
+        let last = bulk_response(&[(ids[1], last)]);
+        let answers = vec![first.clone(), (504, String::new()), last];
+        let (endpoint, server) = start_mock_elastic_sequence(answers);
+        let error = emit_events(&sink_with_attempts(&endpoint, 3), &events).unwrap_err();
+        assert_eq!(server.join().unwrap().len(), 3);
+        assert_eq!(counted(delivery_error(&*error)), counts);
+    }
+}
+
 /// The answer to a retry says nothing of the items that were not sent again.
 #[test]
 fn a_rejected_retry_does_not_hide_why_another_item_failed() {
