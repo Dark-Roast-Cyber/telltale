@@ -1535,7 +1535,10 @@ impl ConfigRuleCliArgs {
 }
 
 /// Loads what the next scan with these config roots would, for `status`.
-fn check_configuration(local_config: LocalConfigCliArgs) -> scan::ConfigurationCheck {
+fn check_configuration(
+    local_config: LocalConfigCliArgs,
+    log_path: &Path,
+) -> scan::ConfigurationCheck {
     let config = ConfigRuleCliArgs {
         rules: RuleConfigCliArgs {
             local_config,
@@ -1552,7 +1555,17 @@ fn check_configuration(local_config: LocalConfigCliArgs) -> scan::ConfigurationC
             settings.tokenization.request(),
             resolved.allowlist_path.as_deref(),
         )?;
-        crate::config::load_outputs(&resolved.discovered.output_paths)?;
+        let output_paths = &resolved.discovered.output_paths;
+        sink_config::check_sink_set(
+            &crate::config::load_outputs(output_paths)?,
+            !output_paths.is_empty(),
+            &sink_config::CliSinkOverrides {
+                log_path,
+                rotation: settings.rotation(),
+                splunk_hec_endpoint: None,
+                splunk_hec_token: None,
+            },
+        )?;
         Ok(scan::ConfigurationCheck::Loads {
             rule_count: resolution.rule_set.rule_count(),
             notices: configuration_notices(&resolution.rule_set),
@@ -2220,7 +2233,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "sinks": {},
                     })
                 });
-            let configuration = check_configuration(local_config);
+            let configuration = check_configuration(local_config, &log_path);
             scan::run_status(
                 &log_path,
                 &state_path,

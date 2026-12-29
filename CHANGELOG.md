@@ -145,7 +145,8 @@
 - Changed, configuration: the documented `observe` policy lists all categories of the
   bundled rules again. Five were missing, among them `destructive`, so copy it anew.
 - Added, status: `telltale status` loads the configuration that the next scan would and
-  says under `configuration` whether that works. A broken file is an attention reason.
+  says under `configuration` whether that works. A broken file, and outputs that a scan
+  refuses, are an attention reason. Whether a credential can be read is not checked.
   `state_saved_time` tells when the last scan that succeeded ended.
 - Fixed, configuration: an error in a settings, rule, package, override, policy,
   allowlist or outputs file names the kind of file and its name. Before, the name was

@@ -1416,8 +1416,11 @@ stops every scan. The attention reasons are `no_active_rules` and
 `configuration_invalid`. If scans use `--config-dir` or `--no-local-config`, give
 `status` the same. `state_saved_time` is when the scanner state was last saved, which a
 scan does when it ends and a scan that fails does not, so an old time means that scans
-do not run or fail. (`telltale cursor reset` saves it too.) The check does not know a file named by `--rules`, `--policy` or
-`--allowlist`, nor the environment of a service.
+do not run or fail. `telltale cursor reset` saves the state too, so after a reset the
+time is that of the reset until the next scan ends. The check does not know a file
+named by `--rules`, `--policy` or `--allowlist`, nor the environment of a service. It
+refuses the outputs that a scan refuses, but does not read their credentials, so a
+missing one shows only when a scan runs.
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`
 alert, leaves out `canonical_values_bounded` scanner errors. A tool argument or

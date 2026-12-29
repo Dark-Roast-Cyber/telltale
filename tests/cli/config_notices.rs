@@ -291,6 +291,49 @@ fn a_configuration_file_that_cannot_be_read_is_named() {
     );
 }
 
+/// Outputs that every scan refuses are no working configuration. A credential that
+/// only the scans have is not missed.
+#[test]
+fn status_reports_outputs_that_every_scan_refuses() {
+    let host = Host::new();
+    host.json(&["scan", "--once"]);
+    let folder = serde_json::to_string(host.temp.path().to_str().unwrap()).unwrap();
+    let durable = format!(
+        "delivery: {{policy: durable, outbox_path: {}/private/outbox.sqlite}}\n",
+        folder.trim_end_matches('"')
+    )
+    .replace("sqlite}", "sqlite\"}");
+    let elastic = "sinks:\n  - {name: far, type: elastic_bulk, endpoint: ";
+    for (outputs, error) in [
+        (
+            format!("{durable}sinks: []\n"),
+            Some("requires canonical JSONL"),
+        ),
+        (format!("{elastic}\"ftp://localhost\"}}\n"), Some("far")),
+        (
+            format!(
+                "{elastic}\"https://localhost\", api_key: {{env: NONE}}, username: a, password: {{env: NONE}}}}\n"
+            ),
+            Some("not both"),
+        ),
+        (
+            format!("{elastic}\"https://localhost\", api_key: {{env: NONE}}}}\n"),
+            None,
+        ),
+    ] {
+        host.config("outputs.d/site.yaml", &format!("version: 1\n{outputs}"));
+        let status = host.json(&["status"]);
+        let said = status["configuration"]["error"].as_str();
+        assert_eq!(said.is_some(), error.is_some(), "{outputs}: {status}");
+        if let (Some(said), Some(error)) = (said, error) {
+            assert!(said.contains(error), "{said}");
+            assert_eq!(status["attention_reasons"][0], "configuration_invalid");
+            assert_eq!(host.run(&["scan", "--once"]).status.code(), Some(1));
+        }
+        assert!(!host.temp.path().join("private").exists());
+    }
+}
+
 /// The scanner state is saved at the end of a scan, so its age is that of the last
 /// scan that succeeded.
 #[test]

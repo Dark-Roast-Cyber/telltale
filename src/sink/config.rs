@@ -477,6 +477,34 @@ pub(crate) struct CliSinkOverrides<'a> {
     pub splunk_hec_token: Option<&'a str>,
 }
 
+/// Whether [`build_sink_set`] takes these outputs, without resolving a credential:
+/// the environment or a file that names one may exist for the scans only.
+pub(crate) fn check_sink_set(
+    outputs: &LoadedOutputsConfig,
+    outputs_config_present: bool,
+    cli: &CliSinkOverrides<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut specs = outputs.sinks.clone();
+    for spec in &mut specs {
+        let secrets = match &mut spec.kind {
+            SinkKind::Jsonl(_) => [None, None],
+            SinkKind::SplunkHec(hec) => [Some(&mut hec.token), None],
+            SinkKind::ElasticBulk(elastic) => [elastic.api_key.as_mut(), elastic.password.as_mut()],
+        };
+        for secret in secrets.into_iter().flatten() {
+            *secret = SecretValue::Inline("unresolved".to_owned());
+        }
+    }
+    build_sink_set(
+        &specs,
+        outputs_config_present,
+        cli,
+        &outputs.delivery,
+        false,
+    )
+    .map(drop)
+}
+
 /// Build and validate the sink set for a run from merged outputs config plus
 /// CLI overlays.
 ///
