@@ -673,6 +673,59 @@ fn a_host_says_what_became_of_a_position() {
     }
 }
 
+/// Of a result that was cut, a value whose name was left out is masked, or the text is
+/// withheld, over 256 KiB always. The host has the finding once, and the value nowhere.
+#[test]
+fn a_host_stores_no_value_whose_name_was_cut_away() {
+    const VALUE: &str = "PlantedStart-synthetic-PlantedEnd";
+    for (name, items, is_shown, is_withheld) in [
+        ("password", 8_000, false, false),
+        ("password", 20_000, false, true),
+        ("region", 8_000, true, false),
+    ] {
+        let place = Place::new();
+        let filler = "some plain words\n".repeat(4_000);
+        let texts = [
+            filler.clone(),
+            format!("{{\"{name}\": ["),
+            "\"plainitem\",\n".repeat(items),
+            format!("\"{VALUE}\"]}}\nsk-synthetic-result-token-000000 words"),
+        ];
+        let texts = texts.map(|text| serde_json::json!({"type": "text", "text": text}));
+        let rows = [
+            (
+                "assistant",
+                serde_json::json!([{"type": "tool_use", "id": "c", "name": "mcp__server__run",
+                "input": {"q": 1}}]),
+            ),
+            (
+                "user",
+                serde_json::json!([{"type": "tool_result", "tool_use_id": "c", "content": texts}]),
+            ),
+        ];
+        let path = place.root.join(".claude/projects/p/s.jsonl");
+        let mut file = fs::File::create(path).unwrap();
+        for (kind, content) in rows {
+            let row = serde_json::json!({"type": kind, "uuid": kind, "sessionId": "claude",
+                "timestamp": "2026-04-01T00:01:00Z", "message": {"role": kind, "content": content}});
+            writeln!(file, "{row}").unwrap();
+        }
+        let mut host = place.host(None);
+        assert_eq!(place.cycle(&mut host).alerts, 1, "{name}");
+        assert_eq!(place.cycle(&mut host).alerts, 0, "{name}");
+        place.assert_has_all_of_the_cli();
+        let stored = format!("{:?}", place.stored());
+        assert_eq!(stored.contains("Planted"), is_shown, "{name}");
+        let text = place.rows("SELECT text, '' FROM record").remove(0).0;
+        let record = ActionRecordV2::from_json(text.as_bytes()).unwrap();
+        let withheld = record
+            .evidence
+            .iter()
+            .all(|e| e.redacted_value == "[redacted]");
+        assert_eq!(withheld, is_withheld, "{name}: {:?}", record.evidence);
+    }
+}
+
 /// A locked store is told, and read later from the same position.
 #[test]
 fn a_host_waits_for_what_it_cannot_read() {

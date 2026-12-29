@@ -2128,8 +2128,9 @@ source, return `None`.
   can end before the newest messages, and only its token reads them.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
   findings, and only the token that
-  [`resume_token_to_store`](#positions-and-the-clock) gives; restore it with `ResumeToken::parse`, which rejects unknown versions
-  and malformed text with `ResumeTokenError`.
+  [`resume_token_to_store`](#positions-and-the-clock) gives; restore it with
+  `ResumeToken::parse`, which rejects unknown versions and malformed text with
+  `ResumeTokenError`.
 - A token names its coordinate: OpenCode stores issue
   `resume:v1:opencode.sqlite:session_part:` tokens. After a
   window that was cut (`resume_token()` from a scan whose v2 window did not
