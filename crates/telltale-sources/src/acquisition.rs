@@ -890,6 +890,9 @@ pub(crate) const SQLITE_PART_LIMIT: i64 = 5_000;
 /// A resumed OpenCode read re-reads messages updated within this window before
 /// the prior high-water, so late or same-millisecond updates are not missed.
 pub const OPENCODE_SQLITE_RESUME_OVERLAP_MS: i64 = 10 * 60 * 1_000;
+/// The furthest that a stored position goes back, for a scan during which the computer
+/// slept.
+const MOST_READ_AGAIN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// Rows an incremental OpenCode read may select in one window.
 pub const OPENCODE_SQLITE_RESUME_PART_LIMIT: i64 = 25_000;
 
@@ -1021,6 +1024,8 @@ pub struct SourceRead {
     pub(crate) continues: bool,
     /// It goes on from a position up to which everything was read.
     pub(crate) routine: bool,
+    /// See [`Self::is_ahead`].
+    pub(crate) ahead: bool,
 }
 
 impl SourceRead {
@@ -1031,6 +1036,7 @@ impl SourceRead {
             finds_unread_parts: false,
             continues: false,
             routine: false,
+            ahead: false,
         }
     }
 
@@ -1163,6 +1169,38 @@ impl ResumeDescriptor {
     /// stream, and a missing stream reads its bounded bootstrap selection.
     pub fn resume(&self, positions: &[ResumePosition]) -> SourceRead {
         (self.resume)(positions)
+    }
+
+    /// [`Self::resume`] for positions stored with the clock of the scan that stored
+    /// them, from before it read, in Unix milliseconds. The read starts no later than
+    /// the overlap before that scan, or before `now_unix_ms` where the clock was set
+    /// back since: what is written after a scan can be dated before a position that is
+    /// near the clock or a little ahead of it, or that the scan reached long after it
+    /// began.
+    ///
+    /// A position that [`Self::is_ahead_of`] both clocks is resumed as it is
+    /// ([`SourceRead::is_ahead`]): the clock may not reach it for years, and each scan
+    /// would read the same again. So is one that is further than [`MOST_READ_AGAIN_MS`]
+    /// from one of them: a clock that lost its date must not bring back all history.
+    pub fn resume_stored(&self, stored: &[(ResumePosition, u64)], now_unix_ms: u64) -> SourceRead {
+        let positions = stored.iter().map(|(position, _)| *position);
+        let mut read = self.resume(&positions.collect::<Vec<_>>());
+        // The one that `resume` goes on from.
+        let last = self.windowed_streams.iter().rev().find_map(|stream| {
+            let mut stored = stored.iter();
+            stored.find(|(position, _)| position.stream == *stream)
+        });
+        let Some((position, scanned)) = last else {
+            return read;
+        };
+        let reached = position.continue_after.unwrap_or(position.checkpoint);
+        let earliest = i64::try_from(now_unix_ms.min(*scanned)).unwrap_or(i64::MAX);
+        read.ahead = self.is_ahead_of(position.stream, reached, now_unix_ms.max(*scanned))
+            || reached.saturating_sub(earliest) > MOST_READ_AGAIN_MS;
+        if read.ahead {
+            return read;
+        }
+        read.starting_by(earliest.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
     }
 
     /// The position text of a resume token.

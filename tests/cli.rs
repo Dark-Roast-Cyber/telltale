@@ -778,6 +778,8 @@ fn health_constructor_normalizes_blank_policy_names_for_schema() {
     }
 }
 
+#[path = "cli/allowlist_reach.rs"]
+mod allowlist_reach;
 #[path = "cli/busy_sessions.rs"]
 mod busy_sessions;
 #[path = "cli/claude_code_current_format.rs"]
@@ -788,6 +790,8 @@ mod codex_current_format;
 mod codex_message_parts;
 #[path = "cli/commands.rs"]
 mod commands;
+#[path = "cli/config_notices.rs"]
+mod config_notices;
 #[path = "cli/damaged_fields.rs"]
 mod damaged_fields;
 #[path = "cli/damaged_records.rs"]

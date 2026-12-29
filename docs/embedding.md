@@ -1258,8 +1258,8 @@ IDs, or paths. `Display` is the code's text.
 | Code | Failure |
 | --- | --- |
 | `InvalidLabel` | a label outside the allowed form, or one name for two inputs |
-| `InvalidDocument` | a rules, organization or override document, rule package or policy that does not parse, or whose rule fails its own validation (such as Rule v1, an unknown field, an invalid pattern or an unsupported level) |
-| `UnsupportedVersion` | an override document whose `version` is not 1 |
+| `InvalidDocument` | a rules, organization or override document, rule package or policy that does not parse, is larger than its limit (4 MiB for rules and packages, 1 MiB for overrides and policies), nests `[` and `{` more than 128 levels deep, or whose rule fails its own validation (such as Rule v1, an unknown field, an invalid pattern or an unsupported level) |
+| `UnsupportedVersion` | an override document or policy whose `version` is not 1 |
 | `DuplicateId` | a repeated or reused definition ID, or a replacement that changes the Rule v2 `id` |
 | `InvalidOverride` | an override entry with an empty `rule_id` or `reason`, a `reason` over 256 characters or with control or invisible formatting characters other than tab and newline, or that sets nothing |
 | `UnknownRuleId` | an override `rule_id` that no rule or chain modifier has (when `skip_unknown_override_rules` is `false`, the default) |

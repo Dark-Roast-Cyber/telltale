@@ -9,6 +9,7 @@
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use telltale_schema::yaml_limits::check_yaml;
 
 use serde::{Deserialize, Serialize};
 
@@ -263,6 +264,7 @@ pub fn load_file(path: &Path) -> Result<AlwaysGrant, &'static str> {
         return Err("larger than 64 KiB");
     }
     let text = String::from_utf8(bytes).map_err(|_| "not UTF-8")?;
+    check_yaml(&text, MAX_GRANT_FILE_BYTES).map_err(|_| "nested too deep")?;
     let mut grant: AlwaysGrant = serde_yaml::from_str(&text)
         .map_err(|_| "not a grant: does not parse, misses a key or has an unknown one")?;
     if let Some(defect) = grant.defect() {

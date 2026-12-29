@@ -653,6 +653,10 @@ roots are checked in deterministic order:
   `%USERPROFILE%\.config\telltale` is the final fallback; it is the same
   directory Git Bash resolves through `HOME`.
 
+A relative path in `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` or
+`XDG_RUNTIME_DIR` is ignored, with one line on stderr, as if the variable were not
+set.
+
 A deployment tool that changes these files under running hooks should follow
 the update order in
 [hooks/README.md](hooks/README.md#updating-configuration-in-place).
@@ -743,6 +747,34 @@ raw id belongs to the same session as its reported rows, in filters, timelines
 and correlation. A log row cannot show whether its stored `session_id` was a
 reported marker or a raw id that is literally marker text, so export reads an
 exact marker as a reported id.
+
+### What an allowlist entry covers
+
+A session has one detection, which names all the rules that matched in it. An
+allowlist suppresses it whole or not at all: nothing is taken out of a detection.
+
+- An entry with `rule_ids` or `categories` covers these rules. The detection is
+  suppressed only if each of its rules and chains is covered, by one entry or by
+  several together. Otherwise it is reported whole, with its full score, and nothing
+  in it shows that an entry matched.
+- A chain is covered only by its own ID in `rule_ids`. It has no category, and it does
+  not fall with the rules that are its steps.
+- Rules of severity `low` or `informational`, such as `execution.shell` for any shell
+  command, do not keep a detection that is covered otherwise. `network.download` is the
+  exception and has to be covered.
+- If an entry has both `rule_ids` and `categories`, one rule has to match both.
+- An entry without `rule_ids` and `categories` covers everything in the sessions it
+  matches, also what happens in them later.
+- `tool_names` is a condition on the session, not on a rule: it is compared with the
+  `tool_name` of the detection, which is the first tool call that was read of the
+  session. An entry with only `tool_names: [Bash]` therefore hides every finding of
+  each session that begins with a Bash call, and none of a session that begins with
+  another tool. Add `rule_ids`. `telltale config validate` (`allowlist.notices`) and
+  `telltale rules validate` (`notices`) name each such entry that has no `session_ids`
+  or `source_path_hashes` either.
+
+In a session that also has a finding that is not covered, a new match of an allowlisted
+rule can report that detection again, because it is part of the same detection.
 
 **Trust boundary:** Treat `organization-rules.d`, `rules.d`, and `ui-rules.d` as
 trusted operator configuration. Protect them from untrusted or unsigned writes:
@@ -866,7 +898,9 @@ embedded version; scans record the same list under
 `effective_configuration.rules.packages`.
 
 Use overrides for local rule disablement or score tuning without editing bundled
-or custom rule files. `rule_id` is the rule's `name`:
+or custom rule files. `rule_id` is the `name` of a rule or a chain. A rule's
+`score` is 0 to 100, as in a rule file, and a higher one is refused; a chain's may
+be higher:
 
 <!-- rule-example: skip -->
 ```yaml
@@ -891,12 +925,14 @@ entries must resolve to regular files. Valid symlinks are followed, but dangling
 configuration symlinks and wrong-type YAML entries fail discovery before scan
 outputs or state are activated. Metadata diagnostics report a bounded error
 classification without configuration paths or contents. `rules` commands do
-not discover `allowlists.d` or `outputs.d`; `--no-local-config` bypasses discovery.
+not discover `outputs.d`, and only `rules validate` looks into `allowlists.d`, for its
+notices; `--no-local-config` bypasses discovery.
 
 Use `telltale config validate` as the local config preflight before running scans with
 custom content. It resolves config the same way as `scan` and `watch`, validates
 the effective rule, override, and policy set, validates the selected allowlist
-YAML, and prints a JSON status summary without reading session stores.
+YAML, compiles the rules and the tokenization setting, and prints a JSON status
+summary without reading session stores.
 
 Use `telltale rules export-default` when you want to inspect or fork the bundled
 default rules from an installed binary. Save an edited copy in the intended
@@ -909,8 +945,8 @@ Do not edit bundled defaults in place.
 
 `settings.d` files hold the operational choices that otherwise need `TELLTALE_*`
 variables or flags, so one deployed file gives every workstation, VM, and
-container the same behavior. Every key is optional; the values shown are the
-defaults:
+container the same behavior. Each file needs `version: 1`; every other key is
+optional, and the values shown are the defaults:
 
 ```yaml
 version: 1
@@ -1371,6 +1407,23 @@ With `--outbox-path`, the outbox adds
 [durable queue health](telemetry-output.md#durable-queue-health)).
 `telltale cursor list` shows which stored cursor is
 draining; if its store no longer exists, reset that cursor.
+`scan_root_taken_for_fixtures` means that your home holds what looks like Telltale's
+test data and no session store of a harness, so a scan with `--root` of your home is
+refused; `fixture_layout` names the file or folder and the next step. See [fixture
+behavior](session-sources.md#fixture-behavior).
+
+`telltale status` also loads the configuration that the next scan would, and shows it
+under `configuration`: `status` is `ok`, with the number of active rules and the
+[notices](policy-modes.md#names-that-nothing-has), or `invalid`, with the `error` that
+stops every scan. The attention reasons are `no_active_rules` and
+`configuration_invalid`. If scans use `--config-dir` or `--no-local-config`, give
+`status` the same. `state_saved_time` is when the scanner state was last saved, which a
+scan does when it ends and a scan that fails does not, so an old time means that scans
+do not run or fail. `telltale cursor reset` saves the state too, so after a reset the
+time is that of the reset until the next scan ends. The check does not know a file
+named by `--rules`, `--policy` or `--allowlist`, nor the environment of a service. It
+refuses the outputs that a scan refuses, but does not read their credentials, so a
+missing one shows only when a scan runs.
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`
 alert, leaves out `canonical_values_bounded` scanner errors. A tool argument or

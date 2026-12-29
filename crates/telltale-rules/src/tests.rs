@@ -20,7 +20,7 @@ fn compile_error(documents: &[String]) -> String {
         .to_string()
 }
 
-/// `documents` with rule scores set by an override document, which accepts
+/// `documents` with scores set by an override document, which accepts chain
 /// scores above the Rule v2 maximum.
 fn with_scores(documents: &[String], scores: &[(&str, u64)]) -> super::CompiledRuleSet {
     let mut loaded = LoadedRules::parse(&file(documents)).unwrap();
