@@ -530,7 +530,10 @@ pub(crate) struct RuleV1MatchEvidence {
     /// The match's place among its rule's matches in the session.
     pub(crate) place: usize,
     pub(crate) occurred_at: Option<String>,
+    /// As if it is shown: what fits an event is counted with it.
     pub(crate) evidence: Evidence,
+    /// Whether an event shows a marker for its text.
+    pub(crate) is_withheld: bool,
 }
 
 impl PartialEq for RuleV1MatchEvidence {
@@ -543,6 +546,7 @@ impl PartialEq for RuleV1MatchEvidence {
             && self.evidence.redacted_value == other.evidence.redacted_value
             && self.evidence.hash == other.evidence.hash
             && self.evidence.rule_id == other.evidence.rule_id
+            && self.is_withheld == other.is_withheld
     }
 }
 impl Eq for RuleV1MatchEvidence {}
@@ -643,7 +647,7 @@ impl RuleV1MatchEvidence {
         (observation_id, occurred_at): (&str, Option<&str>),
         (occurrence, place): (usize, usize),
         field: &str,
-        (redacted_value, hash): &(String, String),
+        shown: &FieldEvidence,
         budget: &mut RetentionBudget,
     ) -> Result<Self, super::session::ProcessingError> {
         if let Some(time) = occurred_at {
@@ -653,7 +657,7 @@ impl RuleV1MatchEvidence {
             1,
             observation_id.len()
                 + field.len()
-                + redacted_value.len()
+                + shown.text.len()
                 + 64
                 + rule_id.len()
                 + occurred_at.map_or(0, str::len),
@@ -665,10 +669,11 @@ impl RuleV1MatchEvidence {
             occurred_at: occurred_at.map(str::to_owned),
             evidence: Evidence {
                 field: field.to_owned(),
-                redacted_value: redacted_value.clone(),
-                hash: Some(hash.clone()),
+                redacted_value: shown.text.clone(),
+                hash: Some(shown.hash.clone()),
                 rule_id: Some(rule_id.to_owned()),
             },
+            is_withheld: shown.is_withheld,
         })
     }
 }
@@ -682,7 +687,7 @@ fn evidence_digest(digest: &mut Sha256, field: &str, hash: &str, observation_id:
     }
 }
 
-fn evidence_field(selector: super::SelectorId) -> &'static str {
+pub(super) fn evidence_field(selector: super::SelectorId) -> &'static str {
     let path = selector.as_str();
     path.strip_prefix("compat.v1.").unwrap_or(path)
 }
@@ -720,6 +725,17 @@ pub(super) fn read_evidence<T>(
     }
 }
 
+/// What evidence says of the text a match is about.
+#[derive(Clone)]
+pub(super) struct FieldEvidence {
+    /// It sanitized. Held, counted and charged for as any other also where it
+    /// [`Self::is_withheld`], so that nothing else that is reported depends on that.
+    pub(super) text: String,
+    pub(super) hash: String,
+    /// Whether an event may not show it.
+    pub(super) is_withheld: bool,
+}
+
 /// The sanitized text and the hash of what a match is about, for Event 3
 /// detection evidence only (`event3::project_event3`): sanitized and rendered
 /// for output, hashed as evaluated.
@@ -727,7 +743,7 @@ pub(super) fn evidence_material(
     selector: super::SelectorId,
     observation: &CanonicalObservationV2,
     budget: &mut RetentionBudget,
-) -> Result<Option<(String, String)>, super::session::ProcessingError> {
+) -> Result<Option<FieldEvidence>, super::session::ProcessingError> {
     read_evidence(selector, observation, budget, |value, budget| {
         let tokenized = budget.tokenized;
         let redacted_value = super::tokenization::sanitized(tokenized, value, &mut |text| {
@@ -739,7 +755,13 @@ pub(super) fn evidence_material(
         })?;
         RetentionBudget::validate_text(&redacted_value)?;
         budget.charge(value.len())?;
-        Ok((redacted_value, evidence_hash(value)))
+        let is_withheld = selector.reads_result()
+            && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
+        Ok(FieldEvidence {
+            text: redacted_value,
+            hash: evidence_hash(value),
+            is_withheld,
+        })
     })
 }
 
@@ -1508,7 +1530,7 @@ struct DetectorReading<'a> {
 /// observation. Never raw text.
 #[derive(Default)]
 pub(super) struct Material {
-    shown: BTreeMap<super::SelectorId, (String, String)>,
+    shown: BTreeMap<super::SelectorId, FieldEvidence>,
     /// The hashes of fields whose text is not shown, `None` for one without text.
     hashes: BTreeMap<super::SelectorId, Option<String>>,
 }
@@ -1521,8 +1543,8 @@ impl Material {
         observation: &CanonicalObservationV2,
         budget: &mut RetentionBudget,
     ) -> Result<Option<&str>, super::session::ProcessingError> {
-        if let Some((_, hash)) = self.shown.get(&selector) {
-            return Ok(Some(hash));
+        if let Some(shown) = self.shown.get(&selector) {
+            return Ok(Some(&shown.hash));
         }
         let hash = match self.hashes.entry(selector) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -1818,7 +1840,7 @@ pub(super) fn evidence_from(
     mut read: impl FnMut(
         super::SelectorId,
         &mut RetentionBudget,
-    ) -> Result<Option<(String, String)>, super::session::ProcessingError>,
+    ) -> Result<Option<FieldEvidence>, super::session::ProcessingError>,
 ) -> Result<Vec<RuleV1MatchEvidence>, super::session::ProcessingError> {
     let mut items = Vec::new();
     for selector in matched.selectors() {
@@ -1832,7 +1854,7 @@ pub(super) fn evidence_from(
                 };
                 // Its capacity and each rule's projection are charged
                 // independently before retention.
-                budget.consume(1, 8 + path.len() + material.0.len() + 64)?;
+                budget.consume(1, 8 + path.len() + material.text.len() + 64)?;
                 entry.insert(material)
             }
         };

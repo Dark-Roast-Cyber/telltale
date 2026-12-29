@@ -83,12 +83,17 @@ pub(super) fn record_excerpt(mut excerpt: EvidenceExcerpt) -> EvidenceExcerpt {
             excerpt.highlight = None;
             excerpt
         }
-        Settled::Withheld => EvidenceExcerpt {
-            text: String::new(),
-            highlight: None,
-            elided_before: true,
-            elided_after: true,
-        },
+        Settled::Withheld => withheld(),
+    }
+}
+
+/// What a record shows of a field whose excerpt cannot be shown.
+pub(super) fn withheld() -> EvidenceExcerpt {
+    EvidenceExcerpt {
+        text: String::new(),
+        highlight: None,
+        elided_before: true,
+        elided_after: true,
     }
 }
 
