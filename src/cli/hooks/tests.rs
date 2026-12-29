@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    STATE_DIR, USER_CONFIG_DIR, command_roots, config_dirs, declares_enforce, hook_flags,
+    STATE_DIR, USER_CONFIG_DIR, command_roots, config_dirs, declared::declares_enforce, hook_flags,
     load_config, pin_command, split_pin, threshold_lines,
 };
 

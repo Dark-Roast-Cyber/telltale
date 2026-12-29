@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
-use crate::allowlist::{load_allowlist, suppress_detection};
+use crate::allowlist::{RuleCoverage, suppress_covered_detection};
 use crate::baseline::BaselineDeviationConfig;
 use crate::cli::historical::{JsonlEventRecord, visit_jsonl_records};
-use crate::discovery::is_fixture_root;
+use crate::config::load_allowlist;
 use crate::event::{
     Event, Evidence, HealthEventInput, OperationalAlertConfig, OperationalAlertInput,
     PrivacySanitizer, SanitizationContext, SessionRiskSummaryEventInput, evidence_hash,
@@ -48,6 +48,7 @@ mod admission;
 mod canonical;
 mod diagnostics;
 mod discovery;
+pub(super) mod fixture_root;
 mod parts;
 mod processing;
 mod stamps;
@@ -241,13 +242,18 @@ fn validate_scan_execution_paths(
         &execution.sinks.local_persistence_paths(),
         &execution.sinks.local_rotation_namespaces(),
     )?;
-    if !execution.dry_run && !execution.allow_fixtures && is_fixture_root(execution.root) {
-        return Err(
-            "refusing to write fixture/demo data to log path; use --dry-run or --allow-fixtures"
-                .into(),
-        );
+    match fixture_refusal(execution) {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Why this scan or watch may not write what it finds, if its root is test data.
+fn fixture_refusal(execution: ScanExecutionConfig<'_>) -> Option<String> {
+    if execution.dry_run || execution.allow_fixtures {
+        return None;
+    }
+    fixture_root::refusal(execution.discovery_root)
 }
 
 pub(super) fn validate_scan_execution(
@@ -255,14 +261,28 @@ pub(super) fn validate_scan_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
     let resolution = execution.rules.resolve()?;
-    let plan = cached_rule_plan(
-        &resolution.rule_set.compatibility_export(),
+    validate_detection_content(
+        &resolution.rule_set,
         execution.session_scoring,
-    )?;
-    if let Some(request) = execution.tokenization {
+        execution.tokenization,
+        execution.allowlist_path,
+    )
+}
+
+/// Compiles the resolved rules and the tokenization setting, and reads the
+/// allowlist, as a scan does. `config validate` uses it too, so it refuses
+/// what a scan would.
+pub(super) fn validate_detection_content(
+    rule_set: &telltale_rules::CompiledRuleSet,
+    scoring: SessionScoring,
+    tokenization: Option<&crate::settings::TokenizationRequest>,
+    allowlist: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let plan = cached_rule_plan(&rule_set.compatibility_export(), scoring)?;
+    if let Some(request) = tokenization {
         cached_tokenization(&plan, request)?;
     }
-    load_allowlist(execution.allowlist_path)?;
+    load_allowlist(allowlist)?;
     Ok(())
 }
 
@@ -483,6 +503,7 @@ fn run_scan_part(
         rules
     };
     let rule_count = rule_set.rule_count();
+    let rule_notices = super::configuration_notices(&rule_set);
     let active_policy_name = rule_set.policy_name().map(str::to_string);
     let allowlist = load_allowlist(config.execution.allowlist_path)?;
     let saved_state = if config.history {
@@ -969,10 +990,18 @@ fn run_scan_part(
     activities.extend(mcp_scan.events);
     let mcp_servers = mcp_scan.servers;
     let routine_rules = routine_evidence_rule_ids(&rule_set);
+    let rule_coverage = RuleCoverage {
+        categories: rule_set
+            .summaries()
+            .into_iter()
+            .map(|rule| (rule.id, rule.category))
+            .collect(),
+        routine: routine_rules.clone(),
+    };
     let joined = join_looked_back(
         &mut state,
         &mut source_fingerprints,
-        &routine_rules,
+        &rule_coverage,
         &allowlist,
         &mut detections,
         &mut detection_matches,
@@ -983,9 +1012,10 @@ fn run_scan_part(
     for (source, detection) in &mut detections {
         let is_detection = detection.event_type == "detection";
         if is_detection
-            && let Some(suppression_match) = allowlist.suppression_for(source, detection)
+            && let Some(suppression_match) =
+                allowlist.coverage_of(source, detection, &rule_coverage)
         {
-            suppress_detection(detection, &suppression_match);
+            suppress_covered_detection(detection, &suppression_match);
             suppressed_count += 1;
             detection_flow.allowlist_marked_detection_count += 1;
         }
@@ -1458,6 +1488,7 @@ fn run_scan_part(
         detection_count,
         session_risk_summary_count,
         rule_count,
+        rule_notices,
         active_policy_name,
         sink_failures,
         alert_persistence_error,
@@ -1505,6 +1536,20 @@ fn report_scan(
             "source_discovery",
         ));
     }
+    if has_no_active_rules(&report.rule_notices) {
+        warnings.push(diagnostic_warning(
+            NO_ACTIVE_RULES,
+            "coverage_limitation",
+            "rules",
+        ));
+    }
+    if fixture_root::is_passed_over(config.execution.discovery_root) {
+        warnings.push(diagnostic_warning(
+            "fixture_layout_not_read",
+            "coverage_limitation",
+            "source_discovery",
+        ));
+    }
     let source_failures = warnings
         .iter()
         .filter(|warning| warning["classification"] == "observed_failure")
@@ -1518,6 +1563,7 @@ fn report_scan(
         session_risk_summary_count: report.session_risk_summary_count,
         suppressed_count: report.totals.suppressed_count,
         rule_count: report.rule_count,
+        rule_notices: &report.rule_notices,
         active_policy_name: report.active_policy_name.as_deref(),
         dry_run: config.execution.dry_run,
         log_path: config.execution.log_path,
@@ -1766,7 +1812,7 @@ struct Joined {
 fn join_looked_back(
     state: &mut ScanState,
     source_fingerprints: &mut ScanSourceFingerprints,
-    routine_rules: &BTreeSet<String>,
+    rules: &RuleCoverage,
     allowlist: &crate::allowlist::Allowlist,
     detections: &mut Vec<(Source, Event)>,
     matches: &mut BTreeMap<String, DetectionMatches>,
@@ -1775,9 +1821,9 @@ fn join_looked_back(
     let mut joined = BTreeMap::new();
     let suppressed = |source: &Source, event: &Event| {
         let mut event = event.clone();
-        let found = allowlist.suppression_for(source, &event);
+        let found = allowlist.coverage_of(source, &event, rules);
         if let Some(found) = &found {
-            suppress_detection(&mut event, found);
+            suppress_covered_detection(&mut event, found);
         }
         (found.is_some(), event)
     };
@@ -1785,7 +1831,7 @@ fn join_looked_back(
         let fingerprint = source_fingerprints.get(&source);
         let (hides, event) = suppressed(&source, &earlier.event);
         let (matches_now, links) = (&earlier.matches, &earlier.links);
-        if !state.links_are_news(&fingerprint, &event, routine_rules, matches_now, links) {
+        if !state.links_are_news(&fingerprint, &event, &rules.routine, matches_now, links) {
             continue;
         }
         let id = earlier.event.event_id.clone();
@@ -2849,12 +2895,58 @@ fn session_risk_summary_evidence(summary: &SessionRiskSummaryAccumulator<'_>) ->
     evidence
 }
 
+/// What the next scan would load, as `status` finds it.
+pub(crate) enum ConfigurationCheck {
+    Loads {
+        rule_count: usize,
+        notices: Vec<serde_json::Value>,
+    },
+    /// Why every scan fails until it is fixed, sanitized.
+    Fails(String),
+}
+
+impl ConfigurationCheck {
+    fn attention_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Fails(_) => Some("configuration_invalid"),
+            Self::Loads { notices, .. } => has_no_active_rules(notices).then_some(NO_ACTIVE_RULES),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        match self {
+            Self::Fails(error) => serde_json::json!({"status": "invalid", "error": error}),
+            Self::Loads {
+                rule_count,
+                notices,
+            } => serde_json::json!({
+                "status": "ok",
+                "rule_count": rule_count,
+                "notices": notices,
+            }),
+        }
+    }
+}
+
+const NO_ACTIVE_RULES: &str = telltale_rules::RuleLoadNotice::NO_ACTIVE_RULES;
+
+fn has_no_active_rules(notices: &[serde_json::Value]) -> bool {
+    notices
+        .iter()
+        .any(|notice| notice["kind"] == NO_ACTIVE_RULES)
+}
+
+/// `home` is the user's home for the user path profile, which scheduled scans name
+/// with `--root`.
 pub(crate) fn run_status(
     log_path: &Path,
     state_path: &Path,
     durable_health: serde_json::Value,
+    home: Option<&Path>,
+    configuration: ConfigurationCheck,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let status = match journal_status_json(log_path, state_path, durable_health.clone()) {
+    let home = fixture_root::HomeStatus::of(home);
+    let mut status = match journal_status_json(log_path, state_path, durable_health.clone()) {
         Ok(status) => status,
         Err((reason, _)) if durable_health["mode"] == "durable" => {
             let mut status =
@@ -2873,8 +2965,41 @@ pub(crate) fn run_status(
             });
             status
         }
-        Err((_, error)) => return Err(error),
+        Err((_, error)) => {
+            // Without a journal this can be why there is none.
+            return Err(match (&configuration, &home) {
+                (ConfigurationCheck::Fails(why), _) => {
+                    format!("{error}: every scan fails: {why}").into()
+                }
+                (_, Some(home)) => home.explain(&error.to_string()).into(),
+                _ => error,
+            });
+        }
     };
+    let reasons = [
+        configuration.attention_reason(),
+        home.as_ref().and_then(|home| home.attention_reason()),
+    ];
+    for reason in reasons.into_iter().flatten() {
+        status["attention_required"] = true.into();
+        if let Some(reasons) = status["attention_reasons"].as_array_mut() {
+            reasons.push(reason.into());
+        }
+    }
+    status["configuration"] = configuration.json();
+    // A scan saves its state when it ends, and one that fails does not.
+    status["state_saved_time"] = std::fs::metadata(state_path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| {
+            time::OffsetDateTime::from(modified)
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .into();
+    if let Some(home) = home {
+        status["fixture_layout"] = home.json();
+    }
     println!("{}", serde_json::to_string(&status)?);
     Ok(())
 }
@@ -3006,6 +3131,7 @@ struct ScanSummaryInput<'a> {
     session_risk_summary_count: usize,
     suppressed_count: u64,
     rule_count: usize,
+    rule_notices: &'a [serde_json::Value],
     active_policy_name: Option<&'a str>,
     dry_run: bool,
     log_path: &'a Path,
@@ -3548,6 +3674,7 @@ fn scan_summary_json(summary: ScanSummaryInput<'_>) -> serde_json::Value {
         "suppressed_count": summary.suppressed_count,
         "emitted_count": summary.emitted_count,
         "rule_count": summary.rule_count,
+        "rule_notices": summary.rule_notices,
         "policy": summary.active_policy_name.map(|value| opaque_identifier("policy", value)),
         "log_path": if summary.dry_run {
             None

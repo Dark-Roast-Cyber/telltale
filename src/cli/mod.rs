@@ -119,6 +119,11 @@ enum Command {
         /// Optional SQLite outbox path for payload-independent durable queue health.
         #[arg(long, value_hint = ValueHint::FilePath)]
         outbox_path: Option<PathBuf>,
+
+        /// The config roots a scan is given, if not the default ones: status
+        /// checks what the next scan would load.
+        #[command(flatten)]
+        local_config: LocalConfigCliArgs,
     },
 
     /// Export filtered events from a Telltale JSONL log.
@@ -493,7 +498,7 @@ enum ConfigCommand {
     },
 }
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 struct ConfigRuleCliArgs {
     #[command(flatten)]
     rules: RuleConfigCliArgs,
@@ -573,7 +578,7 @@ enum RulesCommand {
     },
 }
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 struct RuleConfigCliArgs {
     /// YAML rule file to add. Repeat to load multiple files in addition to bundled rules.
     #[arg(long = "rules", value_hint = ValueHint::FilePath)]
@@ -597,7 +602,7 @@ struct RuleConfigCliArgs {
     policy: Option<PathBuf>,
 }
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 struct AllowlistCliArgs {
     /// YAML allowlist file that marks matching detections as suppressed.
     #[arg(long, value_hint = ValueHint::FilePath)]
@@ -696,9 +701,7 @@ impl ScanExecutionArgs {
             self.allowlist.allowlist.as_deref(),
             community_rules(settings.community_rules.value),
         )?;
-        let loaded_outputs = sink_config::load_outputs_config_with_delivery(
-            &resolved_config.discovered.output_paths,
-        )?;
+        let loaded_outputs = crate::config::load_outputs(&resolved_config.discovered.output_paths)?;
         let output_specs = &loaded_outputs.sinks;
         let outputs_config_present = !resolved_config.discovered.output_paths.is_empty();
         let sink_set = sink_config::build_sink_set(
@@ -760,6 +763,7 @@ impl ScanExecutionArgs {
 impl PreparedScanExecution {
     fn activate(&mut self, runtime: &serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
         scan::validate_scan_execution(self.config(runtime))?;
+        scan::fixture_root::warn_of_ignored_marker(&self.discovery_root);
         if !self.dry_run {
             self.sink_set.activate_persistent_replay()?;
             self.effective_configuration["outputs"]["delivery"]["durable_queue_health"] =
@@ -984,6 +988,61 @@ fn rule_notices(
             kind: "native_profile_not_applied",
         });
     Ok(load.chain(native).collect())
+}
+
+/// The notices of what a policy or override names and nothing has, and of a rule
+/// set left empty, which `scan` and `status` report too.
+fn configuration_notices(rule_set: &crate::rules::CompiledRuleSet) -> Vec<serde_json::Value> {
+    use crate::rules::RuleLoadNotice as Notice;
+    rule_set
+        .notices()
+        .iter()
+        .filter(|notice| {
+            [
+                Notice::OVERRIDE_LEFT_OUT,
+                Notice::POLICY_CATEGORY_UNKNOWN,
+                Notice::POLICY_RULE_UNKNOWN,
+                Notice::NO_ACTIVE_RULES,
+            ]
+            .contains(&notice.kind)
+        })
+        .map(|notice| notice_json(&notice.rule_id, notice.kind, &notice.message))
+        .collect()
+}
+
+const ALLOWLIST_BY_TOOL_ALONE: &str = "allowlist_entry_by_tool_alone";
+
+/// A notice for each allowlist entry that hides whole sessions by their first tool.
+/// A file that does not load has none: `config validate` and `scan` refuse it.
+fn allowlist_notices(path: &Path) -> Vec<serde_json::Value> {
+    let file = crate::config::shown_name(path);
+    let entries = crate::config::load_allowlist(Some(path))
+        .map(|allowlist| allowlist.entries_by_tool_alone())
+        .unwrap_or_default();
+    let message = |entry| {
+        format!(
+            "entry {entry} of the allowlist {file} has tool_names but no rule_ids or categories: \
+             it hides every finding, critical ones too, of a session whose first tool is listed"
+        )
+    };
+    entries
+        .into_iter()
+        .map(|entry| notice_json("", ALLOWLIST_BY_TOOL_ALONE, &message(entry)))
+        .collect()
+}
+
+fn notice_json(rule_id: &str, kind: &str, message: &str) -> serde_json::Value {
+    use crate::rules::RuleLoadNotice as Notice;
+    let rule_id = match kind {
+        Notice::NO_ACTIVE_RULES | ALLOWLIST_BY_TOOL_ALONE => None,
+        Notice::POLICY_CATEGORY_UNKNOWN => Some(terminal_identifier("category", rule_id)),
+        _ => Some(terminal_rule_identifier(rule_id)),
+    };
+    serde_json::json!({
+        "rule_id": rule_id,
+        "kind": kind,
+        "message": PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, message),
+    })
 }
 
 /// The text of a pipeline error and its cause, since the error alone is a
@@ -1480,6 +1539,51 @@ impl ConfigRuleCliArgs {
     }
 }
 
+/// Loads what the next scan with these config roots would, for `status`.
+fn check_configuration(
+    local_config: LocalConfigCliArgs,
+    log_path: &Path,
+) -> scan::ConfigurationCheck {
+    let config = ConfigRuleCliArgs {
+        rules: RuleConfigCliArgs {
+            local_config,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let load = || -> Result<_, Box<dyn std::error::Error>> {
+        let settings = config.load_settings(Default::default())?;
+        let (resolved, resolution) = config.resolve_rules(&settings)?;
+        scan::validate_detection_content(
+            &resolution.rule_set,
+            settings.session_scoring(),
+            settings.tokenization.request(),
+            resolved.allowlist_path.as_deref(),
+        )?;
+        let output_paths = &resolved.discovered.output_paths;
+        sink_config::check_sink_set(
+            &crate::config::load_outputs(output_paths)?,
+            !output_paths.is_empty(),
+            &sink_config::CliSinkOverrides {
+                log_path,
+                rotation: settings.rotation(),
+                splunk_hec_endpoint: None,
+                splunk_hec_token: None,
+            },
+        )?;
+        Ok(scan::ConfigurationCheck::Loads {
+            rule_count: resolution.rule_set.rule_count(),
+            notices: configuration_notices(&resolution.rule_set),
+        })
+    };
+    load().unwrap_or_else(|error| {
+        scan::ConfigurationCheck::Fails(PrivacySanitizer::sanitize(
+            SanitizationContext::Diagnostic,
+            &error.to_string(),
+        ))
+    })
+}
+
 fn display_paths(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
@@ -1495,9 +1599,13 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
     let settings = config.load_settings(Default::default())?;
     let (resolved_config, resolution) = config.resolve_rules(&settings)?;
     let rule_set = &resolution.rule_set;
-    crate::allowlist::load_allowlist(resolved_config.allowlist_path.as_deref())?;
-    let loaded_outputs =
-        sink_config::load_outputs_config_with_delivery(&resolved_config.discovered.output_paths)?;
+    scan::validate_detection_content(
+        rule_set,
+        settings.session_scoring(),
+        settings.tokenization.request(),
+        resolved_config.allowlist_path.as_deref(),
+    )?;
+    let loaded_outputs = crate::config::load_outputs(&resolved_config.discovered.output_paths)?;
     let output_specs = &loaded_outputs.sinks;
     let outputs_config_present = !resolved_config.discovered.output_paths.is_empty();
     let sink_set = sink_config::build_sink_set(
@@ -1623,6 +1731,7 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
                 "packages": rule_diagnostics["packages"],
                 "provenance": rule_diagnostics["provenance"],
                 "sources": rule_diagnostics["sources"],
+                "notices": configuration_notices(rule_set),
             },
             "overrides": {
                 "paths": display_paths(&resolved_config.rules.overrides),
@@ -1630,6 +1739,13 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
             },
             "policy_path": display_path(resolved_config.rules.policy.as_deref()),
             "allowlist_path": display_path(resolved_config.allowlist_path.as_deref()),
+            "allowlist": {
+                "notices": resolved_config
+                    .allowlist_path
+                    .as_deref()
+                    .map(allowlist_notices)
+                    .unwrap_or_default(),
+            },
         }))?
     );
 
@@ -1984,6 +2100,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             RulesCommand::Validate { config } => {
                 let resolution = config.resolve_rule_set()?;
                 let diagnostics = rule_diagnostics_value(&resolution.diagnostics);
+                let allowlists = crate::config::discover_allowlists(
+                    &config.local_config.config_dirs,
+                    config.local_config.no_local_config,
+                );
                 println!(
                     "{}",
                     serde_json::to_string(&serde_json::json!({
@@ -1995,11 +2115,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "packages": diagnostics["packages"],
                         "notices": rule_notices(&resolution.rule_set)?
                             .into_iter()
-                            .map(|notice| serde_json::json!({
-                                "rule_id": terminal_rule_identifier(&notice.rule_id),
-                                "kind": notice.kind,
-                                "message": notice.message,
-                            }))
+                            .map(|notice| notice_json(&notice.rule_id, notice.kind, &notice.message))
+                            .chain(allowlists.iter().flat_map(|path| allowlist_notices(path)))
                             .collect::<Vec<_>>(),
                     }))?
                 );
@@ -2140,7 +2257,12 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             log_path,
             state_path,
             outbox_path,
+            local_config,
         } => {
+            let home = match path_profile {
+                CliPathProfile::User => crate::host_environment::user_home(),
+                CliPathProfile::System | CliPathProfile::Project => None,
+            };
             let path_profile = path_profile.into();
             let path_defaults = crate::host_environment::path_defaults();
             let log_path = paths::resolve_log_path(path_profile, log_path, &path_defaults);
@@ -2154,7 +2276,14 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "sinks": {},
                     })
                 });
-            scan::run_status(&log_path, &state_path, durable_health)?;
+            let configuration = check_configuration(local_config, &log_path);
+            scan::run_status(
+                &log_path,
+                &state_path,
+                durable_health,
+                home.as_deref(),
+                configuration,
+            )?;
         }
         Command::Export {
             path_profile,

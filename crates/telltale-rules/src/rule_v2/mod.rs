@@ -27,6 +27,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use telltale_schema::yaml_limits::{MAX_RULE_FILE_BYTES, check_yaml};
 
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
@@ -117,6 +118,7 @@ pub(crate) fn read_file(
     raw: &str,
     regexes: &mut crate::RegexCache,
 ) -> Result<Vec<Definition>, Box<dyn Error>> {
+    check_yaml(raw, MAX_RULE_FILE_BYTES)?;
     let documents = serde_yaml::Deserializer::from_str(raw)
         .map(Value::deserialize)
         .collect::<Result<Vec<_>, _>>()?;

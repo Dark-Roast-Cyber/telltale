@@ -1,5 +1,5 @@
 version: 1
-description: Example Telltale suppressions. Entries are AND-matched across populated fields.
+description: Example Telltale suppressions. Entries are AND-matched across populated fields. With rule_ids or categories, a detection is suppressed only if entries cover each of its rules and chains.
 suppressions:
   - name: example-known-benign-session
     clients: []

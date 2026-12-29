@@ -82,7 +82,7 @@ impl RuleInputs {
     /// Read every input file and resolve the rules. Each call reads them
     /// again, so `watch` applies an edit to one on its next scan.
     pub(crate) fn resolve(&self) -> Result<RuleResolution, Box<dyn std::error::Error>> {
-        self.patterns.resolve(|regexes| {
+        let resolved = self.patterns.resolve(|regexes| {
             telltale_core::rule_resolution::resolve_rule_set(
                 &self.packs,
                 &self.explicit,
@@ -93,7 +93,8 @@ impl RuleInputs {
                 &[],
                 regexes,
             )
-        })
+        });
+        resolved.map_err(|error| crate::config::name_rule_files(error, self))
     }
 }
 

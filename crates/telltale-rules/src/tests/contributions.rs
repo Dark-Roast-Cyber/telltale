@@ -2,17 +2,16 @@ use super::*;
 
 #[test]
 fn matched_rules_emit_positive_contribution_metadata() {
-    // Rule v2 caps a rule's score at 100; an override is not capped.
     let rule_set = with_scores(
         &[hidden_instruction_rule("rule.large", "hidden instruction")],
-        &[("rule.large", 4_294_967_296)],
+        &[("rule.large", 100)],
     );
     let result = rule_set
         .evaluate(&[("assistant_context", "hidden instruction")])
         .expect("evaluate")
         .expect("match");
 
-    assert_eq!(result.score, 4_294_967_296);
+    assert_eq!(result.score, 100);
     assert_eq!(result.contributions.len(), 1);
     assert_eq!(result.contributions[0].id(), "rule.large");
     assert_eq!(
@@ -23,16 +22,20 @@ fn matched_rules_emit_positive_contribution_metadata() {
 
 #[test]
 fn matched_modifiers_emit_chain_contribution_metadata() {
-    let rule_set = compile(&[
-        hidden_instruction_rule("rule.base", "execution"),
-        chain("chain.test", "categories: [execution]", ""),
-    ]);
+    // An override can score a chain above the 100 that caps a rule.
+    let rule_set = with_scores(
+        &[
+            hidden_instruction_rule("rule.base", "execution"),
+            chain("chain.test", "categories: [execution]", ""),
+        ],
+        &[("chain.test", 4_294_967_296)],
+    );
 
     let result = rule_set
         .evaluate(&[("assistant_context", "hidden instruction")])
         .expect("evaluate")
         .expect("match");
-    assert_eq!(result.score, 67);
+    assert_eq!(result.score, 60 + 4_294_967_296);
     assert_eq!(result.contributions.len(), 2);
     assert_eq!(
         result.contributions[1].contribution_type(),

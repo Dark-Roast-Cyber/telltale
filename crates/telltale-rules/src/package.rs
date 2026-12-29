@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use telltale_schema::yaml_limits::check_yaml;
 
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
@@ -99,6 +100,8 @@ impl RulePackage {
             return Err(format!("rule package exceeds {MAX_RULE_PACKAGE_BYTES} bytes").into());
         }
         reject_hidden_characters("rule package", raw)?;
+        check_yaml(raw, MAX_RULE_PACKAGE_BYTES as u64)
+            .map_err(|error| format!("invalid rule package: {error}"))?;
         let invalid = |error: serde_yaml::Error| format!("invalid rule package: {error}");
         let values = serde_yaml::Deserializer::from_str(raw)
             .map(Value::deserialize)

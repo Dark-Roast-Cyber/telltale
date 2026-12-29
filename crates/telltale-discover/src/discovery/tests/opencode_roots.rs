@@ -141,7 +141,12 @@ fn explicit_home_finds_the_opencode_store_in_scans_bounded_discovery_and_watch()
             data_home.join("opencode.db"),
         ]
     );
+    // A marker hides no store of the harness, a channel's alone included.
     fs::write(home.join(".telltale-fixtures"), b"").unwrap();
+    assert_eq!(paths(home).len(), 3);
+    fs::remove_file(directory.join("opencode.db")).unwrap();
+    assert_eq!(paths(home).len(), 2);
+    fs::remove_dir_all(&directory).unwrap();
     assert_eq!(paths(home), [data_home.join("opencode.db")]);
 }
 

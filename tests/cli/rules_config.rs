@@ -55,6 +55,7 @@ fn local_config_metadata_failure_precedes_output_and_state_activation() {
         assert!(!output.status.success(), "broken configuration must fail");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("local config metadata failed"), "{stderr}");
+        assert!(stderr.contains(subdir), "{stderr}");
         assert!(!stderr.contains(marker), "path canary leaked");
         assert!(stderr.len() < 128, "unbounded metadata diagnostic");
         assert!(output.stdout.is_empty());
@@ -325,7 +326,8 @@ fn rules_validate_reports_unsupported_targets() {
         stderr.contains("unknown field `message.raw_transcript`"),
         "{stderr}"
     );
-    assert!(stderr.contains("supported fields"), "{stderr}");
+    // The list goes on where stderr cuts a message.
+    assert!(stderr.contains("; supported"), "{stderr}");
 }
 
 #[test]
@@ -1498,6 +1500,28 @@ overrides:
     );
     let stderr = String::from_utf8_lossy(&no_effect.stderr);
     assert!(stderr.contains("must set enabled or score"));
+
+    fs::write(
+        &override_path,
+        r#"version: 1
+overrides:
+  - rule_id: network.download
+    score: 120
+    reason: Scores above 100 stop a scan.
+"#,
+    )
+    .expect("write high score override");
+    let high_score = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["config", "validate", "--config-dir"])
+        .arg(&config_root)
+        .output()
+        .expect("run telltale config validate");
+    assert!(!high_score.status.success());
+    let stderr = String::from_utf8_lossy(&high_score.stderr);
+    assert!(
+        stderr.contains("'network.download'") && stderr.contains("0 to 100"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2701,7 +2725,7 @@ suppressions:
   - name: fixture-custom-agent
     clients: ["codex"]
     session_ids: ["custom-agent-behavior"]
-    rule_ids: ["custom.agent.malicious_behavior"]
+    rule_ids: ["custom.agent.malicious_behavior", "approval.bypass.context"]
 "#,
     )
     .expect("allowlist fixture");
@@ -2969,16 +2993,27 @@ telltale:
     category: test
     score: 1
     explanation: 'second overflow contribution'
+---
+title: overflow chain
+id: 0c0a4b52-6a5e-4d0c-9d0e-6d6f3b1a7c11
+name: chain.overflow
+taxonomy: telltale
+correlation:
+    type: telltale_chain
+    rules: [rule.one, rule.two]
+telltale:
+    score: 1
+    explanation: 'overflow chain'
 "#,
     )
     .expect("write overflow rules");
-    // Rule v2 bounds a document score at 100; an override can still set a
-    // score the canonical compiler rejects.
+    // A rule scores at most 100. Only an override of a chain can go past what
+    // a session's score can hold.
     let config = temp.path().join("config");
     fs::create_dir_all(config.join("overrides.d")).expect("overrides dir");
     fs::write(
         config.join("overrides.d/overflow.yaml"),
-        "version: 1\noverrides:\n  - rule_id: rule.one\n    score: 18446744073709551615\n    reason: synthetic\n  - rule_id: rule.two\n    score: 18446744073709551615\n    reason: synthetic\n",
+        "version: 1\noverrides:\n  - rule_id: chain.overflow\n    score: 18446744073709551615\n    reason: synthetic\n",
     )
     .expect("write overflow overrides");
 
@@ -2993,7 +3028,7 @@ telltale:
         .expect("run overflow coverage");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("score_out_of_range"), "{stderr}");
+    assert!(stderr.contains("canonical_evaluation_failed"), "{stderr}");
 }
 
 #[test]

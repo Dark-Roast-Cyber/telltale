@@ -631,12 +631,10 @@ pub fn open_operator_input(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-/// Read a whole operator input as UTF-8 through [`open_operator_input`].
+/// Read a whole operator input as UTF-8 through [`open_operator_input`]; one of
+/// more than 4 MiB is refused.
 pub fn read_operator_input(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    open_operator_input(path)?.read_to_string(&mut text)?;
-    Ok(text)
+    telltale_schema::yaml_limits::read_yaml(open_operator_input(path)?)
 }
 
 /// Read the ledger through [`open_regular`], refusing more than 16 MiB.

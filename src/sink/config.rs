@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use crate::sink::http::{RetryConfig, TlsOptions};
 use crate::sink::outbox::CapacityLimits;
@@ -344,8 +345,10 @@ pub(crate) fn load_outputs_config_with_delivery(
     let mut merged: Vec<SinkSpec> = Vec::new();
     let mut delivery = DeliveryConfig::default();
     for path in paths {
-        let text = fs::read_to_string(path)
+        let text = read_yaml_file(path)
             .map_err(|err| format!("could not read outputs config {}: {err}", path.display()))?;
+        check_yaml(&text, MAX_CONFIG_FILE_BYTES)
+            .map_err(|err| format!("invalid outputs config {}: {err}", path.display()))?;
         let doc: OutputsDocRaw = serde_yaml::from_str(&text)
             .map_err(|err| format!("invalid outputs config {}: {err}", path.display()))?;
         if doc.version != SUPPORTED_OUTPUTS_VERSION {
@@ -472,6 +475,34 @@ pub(crate) struct CliSinkOverrides<'a> {
     pub rotation: RotationConfig,
     pub splunk_hec_endpoint: Option<&'a str>,
     pub splunk_hec_token: Option<&'a str>,
+}
+
+/// Whether [`build_sink_set`] takes these outputs, without resolving a credential:
+/// the environment or a file that names one may exist for the scans only.
+pub(crate) fn check_sink_set(
+    outputs: &LoadedOutputsConfig,
+    outputs_config_present: bool,
+    cli: &CliSinkOverrides<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut specs = outputs.sinks.clone();
+    for spec in &mut specs {
+        let secrets = match &mut spec.kind {
+            SinkKind::Jsonl(_) => [None, None],
+            SinkKind::SplunkHec(hec) => [Some(&mut hec.token), None],
+            SinkKind::ElasticBulk(elastic) => [elastic.api_key.as_mut(), elastic.password.as_mut()],
+        };
+        for secret in secrets.into_iter().flatten() {
+            *secret = SecretValue::Inline("unresolved".to_owned());
+        }
+    }
+    build_sink_set(
+        &specs,
+        outputs_config_present,
+        cli,
+        &outputs.delivery,
+        false,
+    )
+    .map(drop)
 }
 
 /// Build and validate the sink set for a run from merged outputs config plus

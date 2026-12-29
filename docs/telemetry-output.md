@@ -544,6 +544,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   (`default_roots`, `configured_documents`, or `none`) and attempted,
   successful, failed-document, and loaded-project counts. A failed configured
   document contributes no projects.
+- `rule_notices` lists what a policy or override names and nothing has, and a rule
+  set left empty, with the [kinds of `telltale rules
+  validate`](rule-format.md#validating-rules). A message names the policy file without
+  its folder.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
   `source_discovery_degraded`, `source_parse_error_observed`,
@@ -604,6 +608,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   client's [relocation variables](session-sources.md#relocation-variables) is
   set. That root does not read those variables, so a relocated store is not
   scanned.
+  `fixture_layout_not_read` (the same classification and basis) reports that the
+  root holds session stores and also a [fixture tree or its
+  marker](session-sources.md#fixture-behavior), which was not read.
+  `no_active_rules` (`classification=coverage_limitation`, `basis=rules`) reports
+  that no rule is active and that no policy [says so on
+  purpose](policy-modes.md#names-that-nothing-has).
   Discovery and project-load diagnostics never include roots, paths, source IDs,
   loader errors, or operating-system error text.
   Post-RC1 development builds also emit `source_coverage_partial` with

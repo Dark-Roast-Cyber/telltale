@@ -43,13 +43,17 @@ parsing, and schema compliance without detection noise.
 
 For the bundled rule pack, disable all of its categories as follows. Custom
 packs need their own categories or rule IDs disabled too; the policy name alone
-does not select any behavior.
+does not select any behavior. A policy that only turns categories or rules off may
+leave no rule active, as this one does. If a policy lists what to keep and nothing is
+left, that is taken for a mistake: see [names that nothing
+has](#names-that-nothing-has).
 
 ```yaml
 # observe-policy.yaml
 name: observe
 disabled_categories:
   - secret_access
+  - credential_access
   - credential_pattern
   - execution
   - download
@@ -62,6 +66,10 @@ disabled_categories:
   - credential_harvesting
   - supply_chain
   - mcp_enumeration
+  - instruction_override
+  - defense_evasion
+  - destructive
+  - network_reference
 ```
 
 ```sh
@@ -126,11 +134,33 @@ response or scanner mode. Matching active rules emit deterministic review
 metadata. To ask or deny a tool call, use
 [hooks enforcement](hooks/README.md#detect-only-and-enforce).
 
+### Names that nothing has
+
+A category or rule name that no loaded rule or chain has selects nothing. The policy
+still loads, and each such name is a notice with the name of the policy file in
+`telltale rules validate` (`notices`), `telltale config validate` (`rules.notices`),
+the scan summary (`rule_notices`) and `telltale status` (`configuration.notices`).
+
+Names that start with `tth.tamper.` or `tth.test.` give no notice, not even a
+misspelt one: they belong to the rules of `telltale hooks`, which only a hook loads.
+The same holds for a rule override. `telltale hooks check` names each override that a
+hook leaves out, and `telltale hooks check --rules` shows whether your policy turned a
+hook rule off.
+
+If no rule is active at all, that is a `no_active_rules` notice, a warning in the scan
+summary and an attention reason in `telltale status`. There is one exception: a policy
+without `enabled_categories` and `enabled_rules` that turns off every rule that would
+be active. It says what it does, as the [`observe`](#observe) policy.
+
+`version` may be left out. If it is there it must be 1, as in
+settings and allowlists. A policy, allowlist, override, outputs or project file is at
+most 1 MiB, and `[` and `{` nest at most 128 levels deep in any configuration file.
+
 ## Relationship to Other Features
 
 | Feature | Configuration interaction |
 | --- | --- |
-| Allowlists | Suppressed detections are logged at `informational` with the `suppressed` tag. |
+| Allowlists | A detection that the entries cover whole is logged at `informational` with the `suppressed` tag. One with a rule or chain that no entry names is reported unchanged; see [what an allowlist entry covers](install.md#what-an-allowlist-entry-covers). |
 | Analyst review | Above-threshold events carry deterministic response metadata and optional anchors; suppressed detections remain informational. |
 | Response contract | Non-suppressed emitted detections carry response metadata. Allowlist suppression clears `response`. There is no simulation mode. |
 | Operational alerts | Independent of rule category/name selection. |
