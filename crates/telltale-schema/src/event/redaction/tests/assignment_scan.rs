@@ -239,13 +239,14 @@ fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usi
 /// twelve more differ: each holds two names in a row (`api_key: Password = x`).
 /// Since the signs and names of a list or an object that starts in the word after a
 /// package manager's command stay, three more differ, by what stays there.
+/// Since a value behind two names in a row is masked whatever it holds, one more differs.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0xA551_6E00, 400, 1_200, 120),
         [
-            "f655cec4204e803429a5d344c0d4f3132c6d3ae67fde595234bcfdaa0fe37d76",
-            "792eaf3c6af1d4efd49657e110f482675afbd187d4a5b64d05c1da4d94621745",
+            "55535fd23a33ced3b7f60a5390acea69a5e4cf9bc93698c1126054684cd68a90",
+            "5370d0da92a31e89507febcef2c6d4ee999936c4a4013a231c00feff8b12e3c7",
         ]
     );
 }
@@ -368,6 +369,7 @@ mod reference {
             end,
             value_start: prefix_end,
             authorization,
+            is_part: false,
         })
     }
     pub(super) fn is_secret_key(key: &str) -> bool {

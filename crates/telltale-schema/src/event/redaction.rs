@@ -3374,9 +3374,13 @@ fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
         let mut offset = 0;
         while offset < scanned.len() {
             if let Some(assignment) = scanner.scan(offset, true) {
-                let value_end = open_value_end(scanned, offset + assignment.value_start);
-                let end = value_end.unwrap_or(0).max(offset + assignment.end);
                 let value = offset + assignment.value_start;
+                let is_part = assignment.is_part;
+                let value_end = (!is_part).then(|| open_value_end(scanned, value));
+                let end = value_end
+                    .flatten()
+                    .unwrap_or(0)
+                    .max(offset + assignment.end);
                 spans.push((source(offset)..source(value), source(end)));
                 offset += assignment.end;
             } else {
@@ -3476,7 +3480,8 @@ fn opens_value_at(text: &str, from: usize, quote: usize) -> Option<usize> {
         }
         if !authorization {
             let name = taken_name(text, value..offset, true);
-            scanner.taken = name.and_then(|name| scanner.apart(name, true));
+            let name = name.and_then(|name| scanner.apart(name));
+            scanner.taken = name.filter(|name| !scanner.holds_assignment(*name, true));
         }
     }
     None
@@ -3601,17 +3606,13 @@ fn redact_literal_assignments<E>(
         scanner.reserve(offset, charge)?;
         if let Some(assignment) = scanner.scan(offset, allow_flags) {
             charge_value(&assignment, charge)?;
-            let (end, replacement) = redact_assignment_value(
-                &text[offset..],
-                assignment.value_start,
-                assignment.authorization,
-            );
-            if end == assignment.end {
-                redacted.push_str(&replacement);
-            } else {
-                // The list or block of a taken name.
+            if assignment.is_part {
                 redacted.push_str(&text[offset..offset + assignment.value_start]);
                 redacted.push_str(REDACTED_SECRET);
+            } else {
+                let (value, authorization) = (assignment.value_start, assignment.authorization);
+                let read = redact_assignment_value(&text[offset..], value, authorization);
+                redacted.push_str(&read.1);
             }
             offset += assignment.end;
         } else {
@@ -3654,7 +3655,7 @@ fn redact_classified_assignment(
     if value.starts_with(REDACTED_SECRET) {
         return source[source_start..source_end].to_string();
     }
-    if assignment.authorization || value.starts_with(['|', '>']) {
+    if assignment.is_part || assignment.authorization || value.starts_with(['|', '>']) {
         return format!(
             "{}{}",
             &source[source_start..source_value_start],
@@ -3805,6 +3806,9 @@ struct SecretAssignment {
     end: usize,
     value_start: usize,
     authorization: bool,
+    /// Whether the value is no string or word of its own: a list, a block, or a part of
+    /// a value. One marker stands for all of it.
+    is_part: bool,
 }
 
 /// The assignment scanner over one text, tried at successive offsets. An
@@ -3824,9 +3828,12 @@ struct AssignmentScanner<'a> {
     quoted: [Option<QuotedRun>; 2],
     /// The value of a name that the last assignment took as its own value.
     taken: Option<TakenName>,
-    /// Where the last block that was read for one ends. One that starts before that ends
-    /// there too, or is masked up to there with it.
-    block_to: usize,
+    /// Where the last list or block that was read for one ends. One that starts before
+    /// that ends there too, or is masked up to there with it.
+    read_to: usize,
+    /// The rest of such a value where an assignment in it reaches behind it. Those in it
+    /// are read as any other, and what stands between them is masked for the value.
+    covered: Range<usize>,
 }
 
 /// A name that stands where another's value is read: `credentials:`, then
@@ -3838,8 +3845,9 @@ struct TakenName {
     end: usize,
     value: usize,
     authorization: bool,
-    /// Where its value ends, for a list or a block.
-    value_end: Option<usize>,
+    value_end: usize,
+    /// Whether the value is a list, a block, or a word without the bracket at its end.
+    is_part: bool,
 }
 
 /// The cached unquoted key-character run `origin..end`.
@@ -3873,88 +3881,147 @@ impl<'a> AssignmentScanner<'a> {
             run: None,
             quoted: [None, None],
             taken: None,
-            block_to: 0,
+            read_to: 0,
+            covered: 0..0,
         }
     }
 
     /// The assignment that starts at `offset`, in offsets of `text[offset..]`.
     fn scan(&mut self, offset: usize, allow_flags: bool) -> Option<SecretAssignment> {
-        let (value_start, authorization) = self.scan_value(offset, allow_flags)?;
-        let taken = self.taken.filter(|name| name.end == offset);
-        let value_end = taken.and_then(|name| name.value_end);
-        let end = value_end.map_or_else(
+        let Some((value_start, authorization)) = self.scan_value(offset, allow_flags) else {
+            return self.scan_covered(offset, allow_flags);
+        };
+        let taken = self.taken.take().filter(|name| name.end == offset);
+        if let Some(name) = taken
+            && self.reaches_out(name, allow_flags)
+        {
+            let end = name.value_end.max(self.covered.end);
+            self.covered = name.value..end;
+            // Now without that name: another can start right here.
+            return self.scan(offset, allow_flags);
+        }
+        let end = taken.map_or_else(
             || redact_assignment_value(&self.text[offset..], value_start, authorization).0,
-            |end| end - offset,
+            |name| name.value_end - offset,
         );
-        self.taken = None;
-        if !authorization && value_end.is_none() {
+        let is_part = taken.is_some_and(|name| name.is_part);
+        if !authorization && !is_part {
             let value = offset + value_start..offset + end;
             let name = taken_name(self.text, value, allow_flags);
-            self.taken = name.and_then(|name| self.apart(name, allow_flags));
+            self.taken = name.and_then(|name| self.apart(name));
         }
         Some(SecretAssignment {
             end,
             value_start,
             authorization,
+            is_part,
         })
     }
 
-    /// `name` with the end of its value, if nothing else reads that value: it is no name
-    /// itself, more than signs that open or close something, and no assignment starts in
-    /// it. Else masking it would hide that by which another value is found.
-    fn apart(&mut self, mut name: TakenName, allow_flags: bool) -> Option<TakenName> {
+    /// What starts at `offset` of a value that holds assignments: from a letter or digit
+    /// up to the next of these, or to a marker.
+    fn scan_covered(&mut self, offset: usize, allow_flags: bool) -> Option<SecretAssignment> {
+        let text = self.text;
+        if !self.covered.contains(&offset) {
+            return None;
+        }
+        if let Some(marker) = marker_at(text, offset) {
+            self.covered.start = offset + marker;
+            return None;
+        }
+        let shown = &text[offset..self.covered.end];
+        if !shown.starts_with(char::is_alphanumeric) {
+            return None;
+        }
+        let mut ends =
+            |at: usize| marker_at(text, at).is_some() || self.scan_value(at, allow_flags).is_some();
+        let mut places = shown.char_indices().map(|(at, _)| offset + at).skip(1);
+        let end = places.find(|at| ends(*at)).unwrap_or(self.covered.end);
+        note_reads(end - offset);
+        let is_around = |c: char| c.is_whitespace() || "[]{}()<>=:,\"'\\".contains(c);
+        let part = text[offset..end].trim_end_matches(is_around);
+        self.covered.start = offset + part.len();
+        Some(SecretAssignment {
+            end: part.len(),
+            value_start: 0,
+            authorization: false,
+            is_part: true,
+        })
+    }
+
+    /// Whether an assignment starts in the value of `name`.
+    fn holds_assignment(&mut self, name: TakenName, allow_flags: bool) -> bool {
+        self.next_assignment(name.value..name.value_end, allow_flags)
+            .is_some()
+    }
+
+    /// Whether an assignment that starts in the value of `name` may end behind it. Not
+    /// read for one in a value that has such an assignment itself.
+    fn reaches_out(&mut self, name: TakenName, allow_flags: bool) -> bool {
+        let mut at = name.value;
+        while let Some((start, authorization)) =
+            self.next_assignment(at..name.value_end, allow_flags)
+        {
+            if self.covered.contains(&name.value) {
+                return true;
+            }
+            // Of `'token: a'b'` the end can be the value of that one.
+            let is_glued = self.text[name.value_end..].starts_with(char::is_alphanumeric);
+            if is_glued && self.text[name.value..].starts_with(['"', '\'']) {
+                return true;
+            }
+            let end = start + redact_assignment_value(&self.text[start..], 0, authorization).0;
+            let is_name = || taken_name(self.text, start..end, allow_flags).is_some();
+            if end > name.value_end || !authorization && is_name() {
+                return true;
+            }
+            at = end.max(at + 1);
+        }
+        false
+    }
+
+    /// Where the value of the first assignment that starts in `range` starts, and whether
+    /// its key names authorization.
+    fn next_assignment(&mut self, range: Range<usize>, allow_flags: bool) -> Option<(usize, bool)> {
+        let rest = self.text.get(range.clone())?;
+        rest.char_indices().find_map(|(at, _)| {
+            note_reads(1);
+            let at = range.start + at;
+            let (value, authorization) = self.scan_value(at, allow_flags)?;
+            Some((at + value, authorization))
+        })
+    }
+
+    /// `name` with the end of its value, if that is more than signs that open or close
+    /// something.
+    fn apart(&mut self, mut name: TakenName) -> Option<TakenName> {
         let text = self.text;
         let rest = &text[name.value..];
-        let is_list = rest.starts_with('[');
-        let end = if is_list {
-            rest.len()
-        } else if rest.starts_with(['|', '>']) {
-            if name.value >= self.block_to {
-                self.block_to = block_end(text, name);
+        if rest.starts_with(['[', '|', '>']) {
+            if name.value >= self.read_to {
+                self.read_to = if rest.starts_with('[') {
+                    list_end(text, name.value)
+                } else {
+                    block_end(text, name)
+                };
             }
-            let end = self.block_to;
-            name.value_end = Some(end);
-            end - name.value
-        } else {
-            redact_assignment_value(rest, 0, name.authorization).0
-        };
+            name.value_end = self.read_to;
+            name.is_part = true;
+            return Some(name);
+        }
+        let end = redact_assignment_value(rest, 0, name.authorization).0;
         let is_sign = |byte: u8| b"[]{}()<>=:\"'\\".contains(&byte);
-        let value = name.value..name.value + end;
-        if name.value_end.is_none() && !is_list {
-            let shown = &text[value.clone()];
-            let behind = &text[skip_blanks(text, value.end)..];
-            let is_name = shown.starts_with(['"', '\'']) && behind.starts_with([':', '='])
-                || taken_name(text, value, allow_flags).is_some();
-            if is_name || shown.ends_with(['[', '{', '(']) || shown.bytes().all(is_sign) {
-                return None;
-            }
+        let shown = &rest[..end];
+        if shown.bytes().all(is_sign) {
+            return None;
         }
-        // For a list, the quote that is open, and how many brackets are.
-        let (mut quote, mut depth) = (None, 0);
-        for (at, character) in rest[..end].char_indices() {
-            if self.scan_value(name.value + at, allow_flags).is_some() {
-                return None;
-            }
-            if !is_list {
-                continue;
-            }
-            note_reads(character.len_utf8());
-            match (character, quote) {
-                ('"' | '\'', None) => quote = Some(character),
-                (_, Some(open)) if open == character => quote = None,
-                ('[', None) => depth += 1,
-                (']', None) if depth == 1 => {
-                    name.value_end = Some(name.value + at + 1);
-                    return Some(name);
-                }
-                (']', None) => depth -= 1,
-                _ => {}
-            }
+        // The list, object or call that starts there is read by others.
+        let mut word = shown.trim_end_matches(['[', '{', '(']);
+        if word.len() < end {
+            word = word.trim_end_matches([':', '=']);
         }
-        if is_list {
-            // It can be cut off with the text.
-            name.value_end = Some(text.len());
-        }
+        name.value_end = name.value + word.len();
+        name.is_part = word.len() < end;
         Some(name)
     }
 
@@ -4139,8 +4206,31 @@ fn taken_name(text: &str, value: Range<usize>, allow_flags: bool) -> Option<Take
         end: value.end,
         value: at,
         authorization: keys.is_authorization_from(key_start),
-        value_end: None,
+        value_end: at,
+        is_part: false,
     })
+}
+
+/// Where the list that opens at `start` ends: past the bracket that closes it, or with the
+/// text, which can have been cut off.
+fn list_end(text: &str, start: usize) -> usize {
+    let (mut quote, mut depth) = (None, 0);
+    let mut end = text.len();
+    for (at, character) in text[start..].char_indices() {
+        match (character, quote) {
+            ('"' | '\'', None) => quote = Some(character),
+            (_, Some(open)) if open == character => quote = None,
+            ('[', None) => depth += 1,
+            (']', None) if depth == 1 => {
+                end = start + at + 1;
+                break;
+            }
+            (']', None) => depth -= 1,
+            _ => {}
+        }
+    }
+    note_reads(end - start);
+    end
 }
 
 /// Where the block (`|`, `>`) that is the value of `name` ends: before the break of the

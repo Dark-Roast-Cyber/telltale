@@ -29,6 +29,7 @@ fn the_value_behind_a_taken_name_is_masked() {
         "credentials:\n\n  password: V",
         "credentials:\n  # production\n  password: V",
         "credentials:\n  prod:\n    password: V",
+        "token:\n  \"prod\":\n    \"eu\": \"V\"",
         "secret:\n  credentials:\n    token:\n      V",
         "secret:\n  password: \"V\"",
         "secret:\n  password: 'two V'",
@@ -77,6 +78,50 @@ fn the_value_behind_a_taken_name_is_masked() {
     }
 }
 
+/// Whatever starts or ends in it: another assignment, a name or a bracket.
+#[test]
+fn the_whole_value_behind_a_taken_name_is_masked() {
+    for value in [
+        "V[",
+        "V{",
+        "V(x",
+        "V[token=inner",
+        "\"V token=inner\"",
+        "\"V token=inner V\"",
+        "\"token=inner V\"",
+        "'V token: \"inner\" V'",
+        "\"V password: V token=V V\"",
+        "\"V --token inner V",
+        "Vtoken=inner",
+        "V&token=inner",
+        "[V, token=inner, V]",
+        "x{password: V}",
+        "V:[\"V\", \"V\"]",
+        "[\"V\", {\"token\": \"inner\"}, \"V\"]",
+        "|\n    V\n    token: inner\n    V",
+        "|\n    V [\n    secret: |\n      V\n    V",
+        "prod: V",
+        "\"prod\": V",
+        "\"prod\": \"V token=inner V\"",
+        "\"V\": x",
+        "V: x",
+        "V=token: x",
+    ] {
+        for name in [
+            "credentials:\n  password: ",
+            "secret: token: ",
+            "credentials:\n  prod: ",
+            "--token --password ",
+        ] {
+            let text = format!("{name}{}\nafter it", value.replace('V', VALUE));
+            for shown in outputs(&text) {
+                assert!(!shown.contains("Synth"), "{text:?}: {shown:?}");
+                assert!(shown.contains("after it"), "{text:?}: {shown:?}");
+            }
+        }
+    }
+}
+
 /// What was masked for the name stays masked, and what follows is read as before.
 #[test]
 fn nothing_else_changes() {
@@ -115,7 +160,6 @@ fn known_gaps_stay_as_they_are() {
     for form in [
         "token:\n- V",
         r#"{"command":"token:\n  prod: V"}"#,
-        "token:\n  \"prod\":\n    \"eu\": \"V\"",
         "api_key:\n  prod: x\n  dev: V",
         "token = {prod = \"V\"}",
         "{\"api_key\": {\"prod\": \"V\"}}",
