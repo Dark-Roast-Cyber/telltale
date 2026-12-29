@@ -687,9 +687,8 @@ pub(crate) fn with_joined_result(
     with_result_of(body, result, blocks, ResultText::Direct, bounds)
 }
 
-/// The longest saved text that is read whole. Text from both of its ends is kept only
-/// of one under this, which is what redaction reads with a line end after it; of a
-/// longer one, text from its start.
+/// The longest saved text that is read whole. The ends of one under this share the room;
+/// of a longer one the start has all that it fills.
 pub(crate) const WHOLE_SAVED_BYTES: usize = 1024 * 1024;
 /// Lines of a saved text are kept or left out together up to this size.
 const SAVED_BLOCK_BYTES: usize = 8 * 1024;
@@ -829,6 +828,11 @@ fn line_blocks(text: &str, whole: bool) -> serde_json::Value {
     if !whole && text.len() <= WHOLE_SAVED_BYTES {
         return serde_json::json!([]);
     }
+    // The read can have ended in its last line.
+    let text = match text.rsplit_once('\n') {
+        Some((lines, _)) if !whole => lines,
+        _ => &text,
+    };
     let mut blocks: Vec<String> = Vec::new();
     let mut lines = text.split('\n');
     let mut open = lines.next().unwrap_or_default().to_owned();

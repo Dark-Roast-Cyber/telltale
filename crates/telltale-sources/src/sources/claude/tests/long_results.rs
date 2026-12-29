@@ -97,9 +97,14 @@ fn both_ends_of_a_long_result_are_read_and_it_is_listed() {
     }
 }
 
-/// Of a file that is not read whole nothing tells what is safe near its end.
+/// Lines from the start have all the room that they fill. Only what is left of it goes to
+/// the last ones that were read.
 #[test]
-fn only_the_start_of_a_very_long_result_is_read() {
+fn a_very_long_result_is_read_from_its_start() {
+    let is_of = |kept: &str, text: &str| {
+        let mut all = text.lines();
+        kept.lines().all(|line| all.any(|other| other == line))
+    };
     for bytes in [
         WHOLE,
         WHOLE + 1,
@@ -111,8 +116,13 @@ fn only_the_start_of_a_very_long_result_is_read() {
         let (kept, bounded) = result(text.as_bytes());
         assert!(bounded && kept.starts_with(FIRST), "{bytes}");
         assert!(kept.len() > TEXT - 16 * 1024, "{bytes}: {}", kept.len());
-        assert!(!kept.contains(MIDDLE) && !kept.contains(LAST), "{bytes}");
-        assert!(text.starts_with(&kept), "{bytes}: it is one part");
+        assert!(!kept.contains(MIDDLE), "{bytes}");
+        assert!(
+            !kept.contains(LAST) || bytes <= WHOLE + 64 * 1024,
+            "{bytes}"
+        );
+        assert!(text.starts_with(&kept[..TEXT - 16 * 1024]), "{bytes}");
+        assert!(is_of(&kept, &text), "{bytes}: whole lines");
     }
     // The read ends within a character, whichever byte it starts at.
     for shift in 0..4 {
@@ -122,8 +132,14 @@ fn only_the_start_of_a_very_long_result_is_read() {
             "\u{1f600}\u{1f600}\n".repeat(300_000)
         );
         let (kept, bounded) = result(text.as_bytes());
-        assert!(bounded && text.starts_with(&kept) && kept.len() > 1_000);
+        assert!(bounded && is_of(&kept, &text) && kept.len() > 1_000);
     }
+    // Nor is a line kept that the read ends in.
+    let mut text = lines(WHOLE + 64 * 1024 - 100);
+    text.push_str("\ncut-line ");
+    text.push_str(&"y".repeat(500));
+    let (kept, bounded) = result(text.as_bytes());
+    assert!(bounded && kept.starts_with(FIRST) && is_of(&kept, &text));
     // One that is that short only once it is normalized.
     let text = format!("{FIRST}\n{}", "\u{1100}\u{1161}\u{11a8} \n".repeat(200_000));
     let (kept, bounded) = result(text.as_bytes());
