@@ -329,8 +329,8 @@ impl LoadedDefinition {
 pub enum RuleOverrideError {
     /// The document's `version` is not 1.
     UnsupportedVersion(String),
-    /// An entry has an empty `rule_id` or `reason`, or sets neither `enabled`
-    /// nor `score`.
+    /// An entry has an empty `rule_id` or `reason`, sets neither `enabled`
+    /// nor `score`, or scores a rule above 100.
     InvalidEntry(String),
     /// An entry names no rule or chain modifier in the content.
     UnknownRuleId(String),
@@ -500,6 +500,18 @@ impl LoadedRules {
                     "rule '{}' has more than {MAX_APPLIED_OVERRIDES} override entries; \
                      the last is in rule override file {source}",
                     entry.rule_id
+                )));
+            }
+            // Rules above it do not compile; chains do.
+            if let Some(score) = entry.score
+                && score > rule_v2::MAX_SCORE
+                && rule.kind() == DefinitionKind::Rule
+            {
+                return Err(RuleOverrideError::InvalidEntry(format!(
+                    "rule override for '{}' in {source} sets score {score}; \
+                     a rule scores 0 to {}",
+                    entry.rule_id,
+                    rule_v2::MAX_SCORE
                 )));
             }
             if let Some(enabled) = entry.enabled {

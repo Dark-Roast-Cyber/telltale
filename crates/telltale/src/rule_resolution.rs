@@ -13,8 +13,8 @@
 //! and the embedding builder in `crates/telltale/src/tests/rule_content/`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use crate::rule_catalog::MAX_CATALOG_ENTRIES;
 use crate::{Pipeline, PipelineError};
@@ -26,8 +26,8 @@ use telltale_rules::package::{
 use telltale_rules::process_chain::BUNDLED_PROCESS_CHAIN_RULE_COUNT;
 use telltale_rules::{
     CompiledRuleSet, DefinitionKind, LoadedDefinition, LoadedRules, RegexCache, RuleLoadMode,
-    RuleLoadNotice, RuleOverrideDocument, RuleOverrideError, bundled_default_rules_with,
-    parse_rule_policy,
+    RuleLoadNotice, RuleOverrideDocument, RuleOverrideError, UnsupportedPolicyVersion,
+    bundled_default_rules_with, parse_rule_policy,
 };
 
 /// Managed rule content: tiered rule files, installed rule packages, and
@@ -82,6 +82,28 @@ pub struct RuleResolution {
 /// for a left-out override entry under one of these: the scanner never
 /// carries them. `telltale hooks check` reports every entry a hook leaves out.
 pub(crate) const HOOKS_RULE_PREFIXES: &[&str] = &["tth.tamper.", "tth.test."];
+
+fn owned_by_hooks(rule_id: &str) -> bool {
+    HOOKS_RULE_PREFIXES
+        .iter()
+        .any(|prefix| rule_id.starts_with(prefix))
+}
+
+/// The part of the path of a policy that messages name, because a whole path would be
+/// redacted: the file, after the folder if that is the one of a config root.
+fn policy_name(source: &str) -> &str {
+    let path = Path::new(source);
+    let folder = path
+        .parent()
+        .filter(|folder| folder.ends_with("policies.d"));
+    // Without the root and its separator.
+    folder
+        .and_then(Path::parent)
+        .and_then(|root| source.get(root.as_os_str().len()..))
+        .map(|named| named.trim_start_matches(std::path::is_separator))
+        .or_else(|| path.file_name()?.to_str())
+        .unwrap_or(source)
+}
 
 impl RuleResolution {
     /// A pipeline over the effective set, which keeps [`Self::content`] for
@@ -209,14 +231,14 @@ pub enum RuleContentErrorCode {
     /// A rule document, rule package, override document or policy does not
     /// parse.
     InvalidDocument,
-    /// An override document declares a version other than 1.
+    /// An override document or policy declares a version other than 1.
     UnsupportedVersion,
     /// A definition ID repeats within one tier, across kinds, or where the
     /// tier only adds; or a replacement changes the Rule v2 id it replaces.
     DuplicateId,
     /// An override entry has an empty `rule_id` or `reason`, a `reason` over
     /// 256 characters or with control or invisible formatting characters
-    /// other than tab and newline, or sets nothing.
+    /// other than tab and newline, sets nothing, or scores a rule above 100.
     InvalidOverride,
     /// An override names a `rule_id` that no rule or chain modifier in the
     /// content has.
@@ -481,10 +503,7 @@ pub fn resolve_rule_set(
     )
     .map(|(mut resolution, skipped)| {
         for rule_id in skipped {
-            if !HOOKS_RULE_PREFIXES
-                .iter()
-                .any(|prefix| rule_id.starts_with(prefix))
-            {
+            if !owned_by_hooks(&rule_id) {
                 resolution.rule_set.add_notice(RuleLoadNotice {
                     rule_id: rule_id
                         .chars()
@@ -527,11 +546,16 @@ pub(crate) fn resolve_rule_set_with_host(
         .iter()
         .flat_map(|(path, raw)| [(path.clone(), *raw), (canonical_or_original(path), *raw)])
         .collect::<BTreeMap<_, _>>();
-    let read = |path: &Path| read_source(path, &replacements);
+    let read = |kind: &str, path: &Path| {
+        read_source(path, &replacements).map_err(|error| {
+            let message = format!("could not read {kind} {}: {error}", path.display());
+            std::io::Error::new(error.kind(), message)
+        })
+    };
     let packages = pack_paths
         .packages
         .iter()
-        .map(|path| Ok((source_label_path(path), read(path)?)))
+        .map(|path| Ok((source_label_path(path), read("rule package", path)?)))
         .collect::<std::io::Result<Vec<_>>>()?;
     let mut managed_paths = BTreeSet::new();
     let mut files = Vec::new();
@@ -542,13 +566,13 @@ pub(crate) fn resolve_rule_set_with_host(
     ] {
         for path in paths {
             managed_paths.insert(canonical_or_original(path));
-            files.push((tier, file_source(tier, path), read(path)?));
+            files.push((tier, file_source(tier, path), read("rule file", path)?));
         }
     }
     for path in explicit_rule_paths {
         if !managed_paths.contains(&canonical_or_original(path)) {
             let tier = RuleTier::Explicit;
-            files.push((tier, file_source(tier, path), read(path)?));
+            files.push((tier, file_source(tier, path), read("rule file", path)?));
         }
     }
     let overrides = override_paths
@@ -556,7 +580,7 @@ pub(crate) fn resolve_rule_set_with_host(
         .map(|path| {
             Ok((
                 InputName::unlabeled(path.display().to_string()),
-                read(path)?,
+                read("rule override file", path)?,
             ))
         })
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -580,7 +604,7 @@ pub(crate) fn resolve_rule_set_with_host(
                 .map(|path| {
                     Ok::<_, std::io::Error>((
                         InputName::unlabeled(path.display().to_string()),
-                        read(path)?,
+                        read("policy", path)?,
                     ))
                 })
                 .transpose()?,
@@ -628,14 +652,17 @@ pub(crate) fn resolve_rule_content(
         return Err(Box::new(NoRuleDocuments));
     }
     let policy = policy
-        .map(|(name, raw)| {
-            parse_rule_policy(&raw).map_err(|error| {
-                ContentFailure::new(
-                    RuleContentErrorCode::InvalidDocument,
-                    Some(&name.source),
-                    error.to_string(),
-                )
-            })
+        .map(|(name, raw)| match parse_rule_policy(&raw) {
+            Ok(policy) => Ok((name, policy)),
+            Err(error) => Err(ContentFailure::new(
+                if error.is::<UnsupportedPolicyVersion>() {
+                    RuleContentErrorCode::UnsupportedVersion
+                } else {
+                    RuleContentErrorCode::InvalidDocument
+                },
+                Some(&name.source),
+                format!("invalid policy {}: {error}", name.source),
+            )),
         })
         .transpose()?;
     let (mut content, mut diagnostics) = merge_rule_documents(documents)?;
@@ -667,9 +694,14 @@ pub(crate) fn resolve_rule_content(
             document: name.source.clone(),
         }));
     }
+    let mut rule_set = content.compile(policy.as_ref().map(|(_, policy)| policy))?;
+    let policy = policy
+        .as_ref()
+        .map(|(name, policy)| (policy, policy_name(&name.source)));
+    rule_set.add_policy_notices(&content, policy, owned_by_hooks);
     Ok((
         RuleResolution {
-            rule_set: content.compile(policy.as_ref())?,
+            rule_set,
             content,
             diagnostics,
         },
@@ -1059,7 +1091,7 @@ pub fn canonical_or_original(path: &Path) -> PathBuf {
 /// `path` canonicalized for a rule source label, without the verbatim prefix
 /// (`\\?\`) that canonicalizing a Windows drive path adds: labels show the path
 /// as people write it.
-fn source_label_path(path: &Path) -> String {
+pub fn source_label_path(path: &Path) -> String {
     let label = canonical_or_original(path).display().to_string();
     match label.strip_prefix(r"\\?\") {
         Some(plain) if plain.as_bytes().get(1) == Some(&b':') => plain.to_string(),
@@ -1077,13 +1109,16 @@ fn apply_rule_override(
     skip_unknown: bool,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let source = name.source.as_str();
-    let document = serde_yaml::from_str::<RuleOverrideDocument>(raw).map_err(|error| {
+    let invalid = |error: &dyn std::fmt::Display| {
         ContentFailure::new(
             RuleContentErrorCode::InvalidDocument,
             Some(source),
             format!("invalid rule override file '{source}': {error}"),
         )
-    })?;
+    };
+    check_yaml(raw, MAX_CONFIG_FILE_BYTES).map_err(|error| invalid(&error))?;
+    let document =
+        serde_yaml::from_str::<RuleOverrideDocument>(raw).map_err(|error| invalid(&error))?;
     let label = name.label.as_deref();
     let applied = if skip_unknown {
         content.apply_override_document_skipping(&document, source, label)
@@ -1111,6 +1146,6 @@ fn read_source(path: &Path, replacements: &BTreeMap<PathBuf, &str>) -> std::io::
     }
     match replacements.get(&canonical_or_original(path)) {
         Some(raw) => Ok((*raw).to_string()),
-        None => fs::read_to_string(path),
+        None => read_yaml_file(path),
     }
 }

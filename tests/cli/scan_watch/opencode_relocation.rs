@@ -269,11 +269,14 @@ fn opencode_relocation_discovery_is_exact_additive_and_root_isolated() {
         &explicit.join("opencode/opencode-stable.db"),
     ));
     scan(Some(outside.as_os_str()), Some(&explicit), 1);
-    fs::write(home.join(".telltale-fixtures"), b"").unwrap();
     drop(seed_relocated_opencode(&home.join("opencode/opencode.db")));
     drop(seed_relocated_opencode(
         &home.join("opencode/opencode-preview.db"),
     ));
+    // A marker hides neither store of the home, and without one it is a fixture.
+    fs::write(home.join(".telltale-fixtures"), b"").unwrap();
+    scan(Some(outside.as_os_str()), Some(&home), 3);
+    fs::remove_dir_all(home.join(".local")).unwrap();
     scan(Some(outside.as_os_str()), Some(&home), 1);
 }
 

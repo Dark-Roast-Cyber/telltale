@@ -238,6 +238,65 @@
   that are read as before**. A host can be given actions again that it already handled.
   Replay identities do not change. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#native-action-profile-22-and-downloads-that-run).
+- Fixed, configuration: an override that scores a rule above 100 is refused, and the
+  message names the rule. `config validate` accepted it, and every scan then stopped with only
+  `score_out_of_range`. `config validate` now also compiles the rules and the tokenization
+  setting, so it refuses what stops a scan there.
+- Fixed, hooks: a settings file with `hooks.mode: enforce` that is not UTF-8, such as one
+  saved as Latin-1 or UTF-16, no longer turns enforcement off. Tool calls are denied until
+  it is fixed, as for any other damage. When a settings file or folder cannot be read at
+  all, is a link to nothing, or a named or pinned folder is gone, the hook goes on denying
+  if the last settings that loaded for the harness enforced, and in any case says so on
+  stderr and in a `settings_unreadable` record. The hook has to have run once since the
+  upgrade for that. See [detect-only and
+  enforcing](docs/hooks/README.md).
+- Fixed, configuration: a relative path in `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+  `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is ignored, with one line on stderr. Before, the
+  directory a command ran in, such as a cloned repository, could supply the rules and
+  policies. State that was kept under such a path is not read any more.
+- Fixed, scan and watch: a folder such as `~/codex/sessions`, or a `.telltale-fixtures`
+  file, no longer makes Telltale take a home for its own test data while the home holds
+  session stores. Watch then found nothing more without a word, and `scan` refused. The
+  default root is now always the user's profile, whatever the current directory holds,
+  so scan a fixture tree with its path in `--root`. Where a root is still refused, the
+  message and `telltale status` name what was found and the next step. See [fixture
+  behavior](docs/session-sources.md#fixture-behavior).
+- Fixed, configuration: a policy that names a category or rule that nothing has, and one
+  that thereby leaves no rule active, is no longer accepted without a word. `rules
+  validate`, `config validate`, the scan summary and `telltale status` list each name with
+  the policy file, and a rule set left empty by mistake is a warning and an attention
+  reason. See [names that nothing has](docs/policy-modes.md#names-that-nothing-has).
+- Changed, configuration: a policy or allowlist with a `version` other than 1 is refused,
+  as in settings and overrides. It may still be left out.
+- Changed, configuration: the documented `observe` policy lists all categories of the
+  bundled rules again. Five were missing, among them `destructive`, so copy it anew.
+- Added, status: `telltale status` loads the configuration that the next scan would and
+  says under `configuration` whether that works. A broken file, and outputs that a scan
+  refuses, are an attention reason. Whether a credential can be read is not checked.
+  `state_saved_time` tells when the last scan that succeeded ended.
+- Fixed, configuration: an error in a settings, rule, package, override, policy,
+  allowlist or outputs file names the kind of file, its folder in the config root and its
+  name, such as `settings.d/site.yaml`. Before, the name was redacted with the path, and
+  an allowlist or a rule file that is gone was not mentioned at all.
+- Fixed, configuration and hooks: a YAML file with more than 128 nested `[` or `{` is
+  refused before it is parsed. 100 KB of them kept an enforcing hook busy past the time
+  its harness waits.
+- Changed, configuration: a rule file may hold at most 4 MiB, as a rule package, and an
+  override, policy, allowlist, outputs or project file 1 MiB. This holds for the
+  documents an embedding host passes too.
+- Fixed, allowlist: an entry for one rule or category no longer hides the other findings
+  of the same session. A detection is suppressed only if the entries cover each of its
+  rules and chains, apart from routine ones such as `execution.shell`; otherwise it is
+  reported whole. After the upgrade, an old session whose detection is no longer covered
+  is reported once when a scan reads it again. See [the migration
+  guide](docs/migrations/0.9.0.md#an-allowlist-entry-for-a-rule-hides-no-other-finding).
+- Added, `telltale-detect`: `Allowlist::coverage_of`, `SuppressionCoverage`,
+  `RuleCoverage` and `suppress_covered_detection` apply that rule. For a host that calls
+  `Allowlist::suppression_for`, nothing changes, but it should move on: an entry for one
+  rule still hides the whole session there.
+- Added, allowlist: `config validate` and `rules validate` give a notice for an entry with
+  `tool_names` and no rules. It hides every finding of a session whose first tool is
+  listed, critical ones too.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

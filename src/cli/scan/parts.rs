@@ -190,6 +190,7 @@ pub(super) struct ScanReport {
     pub(super) detection_count: usize,
     pub(super) session_risk_summary_count: usize,
     pub(super) rule_count: usize,
+    pub(super) rule_notices: Vec<serde_json::Value>,
     pub(super) active_policy_name: Option<String>,
     pub(super) sink_failures: Vec<SinkFailure>,
     pub(super) alert_persistence_error: Option<Box<dyn std::error::Error>>,

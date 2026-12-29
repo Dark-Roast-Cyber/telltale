@@ -278,8 +278,8 @@ fn equal_tier_duplicate_reports_both_sources() {
     .expect_err("equal-tier duplicate");
     let error = error.to_string();
     assert!(error.starts_with("duplicate rule id: same.id"));
-    assert!(error.contains("one.yaml#document:0"), "{error}");
-    assert!(error.contains("two.yaml#document:0"), "{error}");
+    assert!(error.contains("one.yaml"), "{error}");
+    assert!(error.contains("two.yaml"), "{error}");
 }
 
 #[test]
@@ -330,11 +330,8 @@ fn explicit_rules_are_additive_only_after_managed_packs() {
     .resolve()
     .expect_err("distinct explicit collision");
     let collision = collision.to_string();
-    assert!(collision.contains("managed.yaml#document:0"), "{collision}");
-    assert!(
-        collision.contains("explicit-collision.yaml#document:0"),
-        "{collision}"
-    );
+    assert!(collision.contains("managed.yaml"), "{collision}");
+    assert!(collision.contains("explicit-collision.yaml"), "{collision}");
 
     let duplicate = RuleInputs {
         explicit: vec![explicit.clone(), explicit],

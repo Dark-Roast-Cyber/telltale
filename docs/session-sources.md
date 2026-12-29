@@ -159,6 +159,21 @@ escaping rules.
 ## Fixture Behavior
 
 - When `telltale scan --root` points at a checked-in fixture tree such as `tests/fixtures/session_stores`, Telltale does not use host-path resolution.
+- A root is a fixture tree if it holds a flattened client path such as
+  `codex/sessions` or a `.telltale-fixtures` file, **and** no session store where a
+  harness keeps one below its home, such as `.claude/projects`. A store that is there
+  always wins: the root is then read as a home, and what is in the flattened layout is
+  not read. The summary has the `fixture_layout_not_read` warning, and a marker file
+  without effect is named on stderr.
+- The default `--root .` is always the user's profile, also when the current directory
+  is a fixture tree. Name that tree by its path.
+- A scan or watch that would write findings of a fixture tree to a log is refused
+  without `--allow-fixtures`. The message names the file or folder that was found.
+  Rename or remove it if the root is your home; otherwise use `--dry-run` or
+  `--allow-fixtures`. `telltale status` says the same of your home under
+  `fixture_layout`, with the attention reason `scan_root_taken_for_fixtures`.
+- If the last real store of a running watch goes and the root is then a fixture tree,
+  watch says on stderr that nothing is scanned, and goes on when a store is back.
 - Fixture discovery still uses each source's `fixture_relative_path` directly.
 - A standalone `opencode/opencode.db` does not identify fixtures: real data homes
   use that same layout. Mark an OpenCode-only synthetic root with an empty

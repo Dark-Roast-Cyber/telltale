@@ -3,8 +3,9 @@
 //! effective suppressions for producer provenance. Allowlists run once, after
 //! detection and Event3 projection.
 
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -57,19 +58,61 @@ pub struct SuppressionMatch {
     pub name: String,
 }
 
+/// The entries that together cover all of a detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuppressionCoverage {
+    pub names: Vec<String>,
+}
+
+/// What the allowlist has to know of the active rules.
+#[derive(Debug, Clone, Default)]
+pub struct RuleCoverage {
+    /// The category of each rule; chains have none.
+    pub categories: BTreeMap<String, String>,
+    /// Rules whose matches are routine activity, such as any shell command. They
+    /// alone do not keep a detection that is covered otherwise.
+    pub routine: BTreeSet<String>,
+}
+
 pub fn load_allowlist(path: Option<&Path>) -> Result<Allowlist, Box<dyn std::error::Error>> {
     let Some(path) = path else {
         return Ok(Allowlist::default());
     };
-    let raw = fs::read_to_string(path)?;
+    let raw = read_yaml_file(path)
+        .map_err(|error| format!("could not read allowlist {}: {error}", path.display()))?;
     Allowlist::from_yaml(&raw)
+        .map_err(|error| format!("invalid allowlist {}: {error}", path.display()).into())
 }
 
 impl Allowlist {
+    /// Its `version` may be left out; one other than 1 fails.
     pub fn from_yaml(raw: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        check_yaml(raw, MAX_CONFIG_FILE_BYTES)?;
         let mut allowlist = serde_yaml::from_str::<Allowlist>(raw)?;
+        if let Some(version) = allowlist.version.filter(|version| *version != 1) {
+            return Err(format!(
+                "unsupported allowlist version {version}; only version 1 is supported"
+            )
+            .into());
+        }
         allowlist.configured = true;
         Ok(allowlist)
+    }
+
+    /// The positions, from 1, of the entries that hide whole sessions by the tool
+    /// of their first call: with `tool_names`, and neither rules nor sessions.
+    pub fn entries_by_tool_alone(&self) -> Vec<usize> {
+        self.suppressions
+            .iter()
+            .zip(1..)
+            .filter(|(entry, _)| {
+                !entry.tool_names.is_empty()
+                    && !entry.names_rules()
+                    && entry.session_ids.is_empty()
+                    && entry.source_path_hashes.is_empty()
+            })
+            .map(|(_, position)| position)
+            .collect()
     }
 
     /// Fails only if the suppression list does not serialize.
@@ -99,19 +142,63 @@ impl Allowlist {
         })
     }
 
+    /// The first entry that matches any rule of a detection.
+    ///
+    /// **Deprecated: use [`Self::coverage_of`].** An entry for one rule stands for the
+    /// whole session here, so it hides every other finding of that session too. Kept
+    /// for hosts that call it; Telltale does not. The attribute is missing because the
+    /// API baseline takes it for a change of a minor version.
     pub fn suppression_for(&self, source: &Source, event: &Event) -> Option<SuppressionMatch> {
         if event.event_type != "detection" {
             return None;
         }
+        let any_of = |allowed: &[String], values: &[String]| {
+            allowed.is_empty() || allowed.iter().any(|allowed| values.contains(allowed))
+        };
         self.suppressions
             .iter()
-            .find(|suppression| suppression.matches(source, event))
-            .map(|suppression| SuppressionMatch {
-                name: suppression
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "unnamed_suppression".to_string()),
+            .find(|entry| {
+                entry.matches_session(source, event)
+                    && any_of(&entry.rule_ids, &event.rule_ids)
+                    && any_of(&entry.categories, &event.categories)
             })
+            .map(|entry| SuppressionMatch {
+                name: entry.shown_name(),
+            })
+    }
+
+    /// The entries that together cover all of a detection, if they do. An entry
+    /// without `rule_ids` and `categories` covers every detection it matches.
+    /// Others cover rules, and each rule and chain of the detection that is not
+    /// routine has to be covered: one that is not keeps the detection whole.
+    pub fn coverage_of(
+        &self,
+        source: &Source,
+        event: &Event,
+        rules: &RuleCoverage,
+    ) -> Option<SuppressionCoverage> {
+        if event.event_type != "detection" {
+            return None;
+        }
+        let entries = self
+            .suppressions
+            .iter()
+            .filter(|entry| entry.matches_session(source, event))
+            .collect::<Vec<_>>();
+        if let Some(entry) = entries.iter().find(|entry| !entry.names_rules()) {
+            return Some(SuppressionCoverage {
+                names: vec![entry.shown_name()],
+            });
+        }
+        let all_covered = event.rule_ids.iter().all(|id| {
+            rules.routine.contains(id) || entries.iter().any(|entry| entry.covers(id, rules))
+        });
+        let names = entries
+            .iter()
+            .filter(|entry| event.rule_ids.iter().any(|id| entry.covers(id, rules)))
+            .map(|entry| entry.shown_name())
+            .collect::<Vec<_>>();
+        (all_covered && !names.is_empty()).then_some(SuppressionCoverage { names })
     }
 }
 
@@ -158,10 +245,10 @@ fn sorted_unique(values: &[String]) -> Vec<String> {
 }
 
 impl Suppression {
-    fn matches(&self, source: &Source, event: &Event) -> bool {
+    /// Whether the criteria for a session as a whole match. A detection has one
+    /// tool name to go by, that of the first call read of its session.
+    fn matches_session(&self, source: &Source, event: &Event) -> bool {
         let tool_names = optional_slice(event.tool_name.as_deref());
-        let rule_ids = string_slice(&event.rule_ids);
-        let categories = string_slice(&event.categories);
         let source_path_hashes = optional_slice(event.source_path_hash.as_deref());
 
         self.has_any_criteria()
@@ -171,9 +258,23 @@ impl Suppression {
             )
             && matches_session(&self.session_ids, &event.session_id)
             && matches_optional(&self.tool_names, &tool_names)
-            && matches_optional(&self.rule_ids, &rule_ids)
-            && matches_optional(&self.categories, &categories)
             && matches_optional(&self.source_path_hashes, &source_path_hashes)
+    }
+
+    fn names_rules(&self) -> bool {
+        !self.rule_ids.is_empty() || !self.categories.is_empty()
+    }
+
+    /// Whether the entry names this rule or chain, by each criterion it has.
+    fn covers(&self, rule_id: &str, rules: &RuleCoverage) -> bool {
+        let category = rules.categories.get(rule_id).map(String::as_str);
+        matches_optional(&self.rule_ids, &[rule_id])
+            && matches_optional(&self.categories, &optional_slice(category))
+    }
+
+    fn shown_name(&self) -> String {
+        let name = self.name.as_deref();
+        name.unwrap_or("unnamed_suppression").to_string()
     }
 
     fn has_any_criteria(&self) -> bool {
@@ -186,7 +287,17 @@ impl Suppression {
     }
 }
 
+/// Marks a detection as suppressed by one entry.
 pub fn suppress_detection(event: &mut Event, suppression_match: &SuppressionMatch) {
+    suppress(event, std::slice::from_ref(&suppression_match.name));
+}
+
+/// Marks a detection as suppressed by the entries that cover it.
+pub fn suppress_covered_detection(event: &mut Event, coverage: &SuppressionCoverage) {
+    suppress(event, &coverage.names);
+}
+
+fn suppress(event: &mut Event, names: &[String]) {
     if event.event_type != "detection" {
         return;
     }
@@ -195,16 +306,15 @@ pub fn suppress_detection(event: &mut Event, suppression_match: &SuppressionMatc
     event.risk_contributions.clear();
     event.timeline_anchors.clear();
     push_tag(&mut event.tags, "suppressed");
-    push_tag(
-        &mut event.tags,
-        &format!("allowlist:{}", suppression_match.name),
-    );
-    event.evidence.push(Evidence {
-        field: "allowlist".to_string(),
-        redacted_value: suppression_match.name.clone(),
-        hash: None,
-        rule_id: None,
-    });
+    for name in names {
+        push_tag(&mut event.tags, &format!("allowlist:{name}"));
+        event.evidence.push(Evidence {
+            field: "allowlist".to_string(),
+            redacted_value: name.clone(),
+            hash: None,
+            rule_id: None,
+        });
+    }
     event.response = None;
 }
 
@@ -234,10 +344,6 @@ fn matches_session(allowed: &[String], session_id: &str) -> bool {
                 entry == session_id
             }
         })
-}
-
-fn string_slice(values: &[String]) -> Vec<&str> {
-    values.iter().map(String::as_str).collect()
 }
 
 fn optional_slice(value: Option<&str>) -> Vec<&str> {
