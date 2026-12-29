@@ -93,6 +93,30 @@ fn a_large_source_leaves_the_ends_unread_and_listed() {
     assert_eq!(result.bounded.len(), 3);
 }
 
+/// Two results of one call and time, of which one is long and keeps the line that the
+/// other is, are not one action, and the short one keeps the identity it has alone.
+#[test]
+fn the_ends_take_no_identity_from_another_call() {
+    let long = format!("needle1x\n{}", "x".repeat(70_000));
+    let twin = |text: &str, uuid: &str| {
+        let mut row = result(1, text);
+        row["uuid"] = json!(uuid);
+        row
+    };
+    let identities = |rows: &[Value]| {
+        let dir = tempdir().unwrap();
+        let findings = scan(&stored(dir.path(), rows), &rules(3)).action_findings;
+        let ids = findings.iter().map(|finding| finding.replay_identity());
+        ids.map(|id| id.map(|id| id.as_str().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let short = twin("needle1x", "short");
+    let alone = identities(std::slice::from_ref(&short));
+    assert!(matches!(alone[..], [Some(_)]));
+    let both = identities(&[short, twin(&long, "long")]);
+    assert_eq!(both, [alone[0].clone(), None]);
+}
+
 /// Whoever reads the digests of what matched cannot try guesses of a text that is not
 /// shown. A text that is shown has the digest it had.
 #[test]
@@ -112,3 +136,21 @@ fn digests_tell_nothing_of_a_withheld_result() {
     assert_ne!(digests("needle1x one"), digests("needle1x two"));
     assert_ne!(digests("needle1x one"), long("one"));
 }
+
+/// What is found in the ends costs nothing else its place in what is shown.
+#[test]
+fn the_ends_go_where_output_is_left_out() {
+    let dir = tempdir().unwrap();
+    let calls = (0..CALLS).map(|index| call("s", index, "Bash", "needle1y"));
+    let mut rows = calls.collect::<Vec<_>>();
+    let long = format!("needle2x\n{}", "word \n".repeat(11_000));
+    rows.extend((0..40).map(|index| result(index, &long)));
+    let source = stored(dir.path(), &rows);
+    let rules = rules(3);
+    let result = scan(&source, &rules);
+    assert_eq!(result.action_findings.len(), CALLS);
+    assert!(!kept(&result)[0].contains("synthetic.r2"));
+    assert_eq!(result.bounded.len(), 40);
+}
+
+const CALLS: usize = 9_000;

@@ -196,14 +196,14 @@ and its end, about half of 64 KiB each, or less where the call's arguments need 
 This is the same for every client, for one string and for one block, also beside an image.
 The call stays listed with `canonical_values_bounded` and coverage stays partial, as the
 middle is not read. A finding there is complete: its rule, score, session, call and time
-are as usual. Only its evidence is `[redacted]`, as nothing looks at the whole text for
-what else would have to be hidden. To see what matched, open the session itself at that
+are as usual. Only its evidence is `[redacted]`, as nothing decides on the whole text
+what else would have to be hidden, and an action found only there has no replay identity. To see what matched, open the session itself at that
 call. Not read, and listed the same way, are:
 
 - a line that is over 64 KiB by itself, or has no room beside the others;
 - a long text beside a block of the same result that can be read;
-- long results in a session file over 128 MiB, or in a source where they would take the
-  work that evaluating the rest of it needs;
+- long results in a session file over 128 MiB, or in a source that is out of work or has
+  more matches than are shown, so that they cost no other call its place;
 - a result that is neither a string nor a list of blocks, such as a JSON object.
 
 `tool.command` and `tool.arguments` are read at every

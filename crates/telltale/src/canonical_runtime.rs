@@ -505,7 +505,7 @@ fn process_verified(
             calls.for_each(CanonicalObservationV2::drop_result_ends);
         }
         let mut calls = batch.observations.iter();
-        let holds_ends = calls.any(|call| call.bounded_byte_len() < call.retained_byte_len());
+        let holds_ends = calls.any(CanonicalObservationV2::holds_result_ends);
         let window = batch.progress.is_window().then(|| {
             batch
                 .observations
@@ -537,7 +537,12 @@ fn process_verified(
         {
             return Ok(stopped);
         }
-        let over_capacity = over_capacity(&result, &work);
+        // A match in the ends may take the place of another one in what is shown.
+        let ends_cost_output = |result: &SourceResult| {
+            holds_ends && result.interruption.is_none() && !result.omissions.is_empty()
+        };
+        let over_capacity =
+            over_capacity(&result, &work) || result.as_ref().is_ok_and(ends_cost_output);
         // A genuine capacity failure of a window leads to another read: a
         // smaller window or the quarantine, and so does one of a source with
         // long text of unlisted tools. Once control says stop,

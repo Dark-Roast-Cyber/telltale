@@ -1742,6 +1742,11 @@ impl CanonicalObservationV2 {
         }
     }
 
+    #[doc(hidden)]
+    pub fn holds_result_ends(&self) -> bool {
+        self.bounded_byte_len() < self.retained_bytes
+    }
+
     /// This call as it is without the ends of its long result.
     #[doc(hidden)]
     pub fn drop_result_ends(&mut self) {
