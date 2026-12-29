@@ -240,6 +240,8 @@ pub(crate) struct ReconcileResult {
     pub(crate) ingested_bytes: usize,
     /// The names of the logs now read before which one is missing.
     pub(crate) missing_before: Vec<String>,
+    /// The log last read is gone, and the user was told.
+    pub(crate) told_of_gone_log: bool,
 }
 
 /// The file with a last line without a line end, and where that line starts.
@@ -289,7 +291,8 @@ const NEXT_READY_DELIVERY: &str = "SELECT event_id, sink_id, state, attempt_coun
              SELECT rowid AS first FROM deliveries
              WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at IS NULL
              ORDER BY rowid LIMIT 1)
-         UNION ALL SELECT MIN(rowid) FROM deliveries
+         UNION ALL SELECT * FROM (
+             SELECT rowid FROM deliveries
              WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at <= ?2
              ORDER BY next_attempt_at LIMIT 64)
          UNION ALL SELECT * FROM (
@@ -607,6 +610,7 @@ impl Outbox {
             result.ingested_events += ingested.ingested_events;
             result.ingested_bytes += ingested.ingested_bytes;
             result.missing_before.extend(ingested.missing_before);
+            result.told_of_gone_log |= ingested.told_of_gone_log;
             let Some((path, confirmed)) = unfinished else {
                 return Ok(result);
             };
@@ -673,7 +677,11 @@ impl Outbox {
             transaction
                 .commit()
                 .map_err(|error| storage_error("commit empty JSONL ingest", error))?;
-            return Ok((ReconcileResult::default(), None));
+            let ingested = ReconcileResult {
+                told_of_gone_log: is_gone,
+                ..ReconcileResult::default()
+            };
+            return Ok((ingested, None));
         }
 
         // Nothing before the cursor is read again, and nothing after an unfinished line
@@ -755,6 +763,7 @@ impl Outbox {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,
             missing_before,
+            told_of_gone_log: is_gone,
         };
         let unfinished = plan
             .unfinished

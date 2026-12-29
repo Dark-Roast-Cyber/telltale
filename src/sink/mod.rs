@@ -153,8 +153,13 @@ pub(crate) trait EventSink {
     /// Append already-terminal, newline-delimited Event 3.0 bytes to a
     /// canonical first-write sink. Durable replay uses this after its
     /// read-only capacity check so serialization cannot change between the
-    /// check and the append.
-    fn emit_canonical_jsonl_bytes(&self, _bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    /// check and the append. `is_told` is whether the user knows already that the log is
+    /// gone, if it is.
+    fn emit_canonical_jsonl_bytes(
+        &self,
+        _bytes: &[u8],
+        _is_told: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         Err(DeliveryError::new(
             DeliveryErrorClass::DurableStorage,
             0,
@@ -304,6 +309,8 @@ pub(crate) struct SinkSet {
     durable_replay_active: bool,
     /// Which durable sink begins the next dispatch, counted on.
     next_to_begin: std::sync::atomic::AtomicUsize,
+    /// The user was told that the local JSONL is gone, and no new one was begun yet.
+    told_of_gone_log: std::sync::atomic::AtomicBool,
     /// See [`Self::destinations`].
     destinations: String,
     #[cfg(test)]
@@ -701,7 +708,11 @@ impl SinkSet {
         // Already synchronized JSONL is recovery input, not a prospective
         // acceptance. Reconcile it before applying the bounded capacity scan
         // so a crash gap cannot be mistaken for an uninspectable new batch.
-        outbox.reconcile_jsonl(log_path, &sink_ids)?;
+        let read = outbox.reconcile_jsonl(log_path, &sink_ids)?;
+        // The next log can be begun by a later batch than the one that met this.
+        if read.told_of_gone_log {
+            self.told_of_gone_log.store(true, Ordering::Relaxed);
+        }
 
         let mut failures = Vec::new();
         if !events.is_empty() {
@@ -728,8 +739,12 @@ impl SinkSet {
                 .iter()
                 .filter(|entry| entry.persistence_role == PersistenceRole::CanonicalFirstWrite)
             {
-                entry.sink.emit_canonical_jsonl_bytes(&batch.jsonl_bytes)?;
+                let is_told = self.told_of_gone_log.load(Ordering::Relaxed);
+                entry
+                    .sink
+                    .emit_canonical_jsonl_bytes(&batch.jsonl_bytes, is_told)?;
             }
+            self.told_of_gone_log.store(false, Ordering::Relaxed);
             outbox
                 .reconcile_jsonl(log_path, &sink_ids)
                 .map_err(after_write)?;
@@ -961,6 +976,11 @@ impl SinkSet {
                     if let Some(row) = lane.close_failure_alert(outbox, ready, now)? {
                         let answered = answered.clone();
                         scope.spawn(move || {
+                            // It can begin late. The row is then left as it is.
+                            if spent() >= limit {
+                                let _ = answered.send((at, row.row, None));
+                                return;
+                            }
                             let send = || sink.emit_canonical_once(&row.payload);
                             // The receiver is waited for, also if this panics.
                             let sent =
@@ -976,11 +996,6 @@ impl SinkSet {
                         return Ok(true);
                     }
                 }
-                            // It can begin late. The row is then left as it is.
-                            if spent() >= limit {
-                                let _ = answered.send((at, row.row, None));
-                                return;
-                            }
                 Ok::<_, Box<dyn std::error::Error>>(false)
             };
             for offset in 0..lanes.len() {
@@ -998,6 +1013,9 @@ impl SinkSet {
                     break;
                 };
                 under_way -= 1;
+                let Some(sent) = sent else {
+                    continue;
+                };
                 let sent = sent.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                 // The wait for a retry begins now, not when the dispatch began.
                 let answered = clock.now_millis();
@@ -1013,9 +1031,6 @@ impl SinkSet {
             }
         });
         budget.spend(spent());
-                let Some(sent) = sent else {
-                    continue;
-                };
         if let Some(error) = stopped {
             return Err(error);
         }

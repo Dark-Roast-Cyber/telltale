@@ -221,6 +221,7 @@ fn a_deleted_active_log_stops_no_scan() {
         fs::remove_file(setup.path("events.jsonl")).expect("delete the active log");
         let told = scan("d");
         assert!(told.contains("the log last read is gone"), "{told}");
+        assert_eq!(told.matches("warning: ").count(), 1, "{told}");
         assert!(rows() > known);
         assert_eq!(scan("e"), "");
         assert_eq!(requests() - before, rows(), "each event is sent once");

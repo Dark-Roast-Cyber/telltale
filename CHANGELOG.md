@@ -64,9 +64,10 @@
 - Fixed, output: one event that Elasticsearch refused with 429 until the attempts were used
   up kept all later batches of a best-effort scan from being sent, and the alert spoke of
   one failed item. Later batches are now sent if the receiver took a part of the batch.
-  The warning, the alert and `sink_failures` of the scan summary say how many events were
-  refused, are uncertain or were never sent: `event_count`, `refused_count`,
-  `uncertain_count` and `not_sent_count` are new. See [what a failure
+  The warning says how many of the events are not confirmed as delivered. The alert and
+  `sink_failures` of the scan summary also say how many of them were refused, are uncertain
+  or were never sent: `event_count`, `refused_count`, `uncertain_count` and
+  `not_sent_count` are new. See [what a failure
   says](docs/telemetry-output.md#delivery-guarantees).
 - Added, output: a `Retry-After` in seconds is honoured, by a best-effort sink up to 30
   seconds and by durable delivery up to an hour.

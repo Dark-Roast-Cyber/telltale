@@ -108,16 +108,24 @@ impl EventSink for LocalJsonlSink {
 
     fn emit(&self, events: &[Event]) -> Result<(), Box<dyn std::error::Error>> {
         let bytes = serialize_jsonl_events(events)?;
-        self.emit_jsonl_bytes(&bytes)
+        self.emit_jsonl_bytes(&bytes, false)
     }
 
-    fn emit_canonical_jsonl_bytes(&self, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        self.emit_jsonl_bytes(bytes)
+    fn emit_canonical_jsonl_bytes(
+        &self,
+        bytes: &[u8],
+        is_told: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.emit_jsonl_bytes(bytes, is_told)
     }
 }
 
 impl LocalJsonlSink {
-    fn emit_jsonl_bytes(&self, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    fn emit_jsonl_bytes(
+        &self,
+        bytes: &[u8],
+        is_told: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -135,9 +143,9 @@ impl LocalJsonlSink {
         } else {
             false
         };
-        if !rotated && active_log_is_gone(&self.path, &self.rotation)? {
+        if !rotated && !is_told && active_log_is_gone(&self.path, &self.rotation)? {
             super::warn(
-                "the local JSONL was gone while rotated ones are there, so a new one was begun. Unless a scan was killed while it rotated the log, something else deleted or moved it, and events that were only in it are lost or not sent",
+                "the local JSONL was gone while rotated ones are there. Unless a scan was killed while it rotated the log, it was deleted or moved, and events only in it are lost or not sent",
             );
         }
         let created = tail::append(&self.path, bytes, &lock)?;
