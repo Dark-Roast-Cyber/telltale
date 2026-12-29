@@ -21,6 +21,7 @@ fn runtime_failures_become_private_scanner_errors_without_staging_eligibility() 
                 progress,
                 acquisition: None,
                 processing: None,
+                unreadable: None,
             }),
         );
         assert_eq!(result.status, SourceProcessingStatus::Failed);
@@ -83,6 +84,7 @@ fn processing_failures_retain_distinct_content_free_diagnostic_codes() {
                 progress: AcquisitionProgress::None,
                 acquisition: None,
                 processing: Some(reason),
+                unreadable: None,
             }),
         );
         let error = result.events[0]

@@ -14,7 +14,7 @@ use crate::source_read::{Cut, SourceReadError};
 use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
-use telltale_schema::event::terminal_listed_id;
+use telltale_schema::event::{id_for_logs, session_for_logs};
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
     JsonValue, LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES, ObservationBody,
@@ -57,6 +57,7 @@ mod records;
 mod sessions;
 pub(crate) mod transcript;
 mod unread;
+pub(crate) mod unreadable;
 use accounting::AMBIGUOUS_SESSION_IDENTITY;
 pub(crate) use accounting::AccountingBuilder;
 #[cfg(any(test, feature = "opencode-sqlite"))]
@@ -91,6 +92,7 @@ pub use transcript::{
 };
 #[doc(hidden)]
 pub use unread::stored_records;
+pub use unreadable::{SourceRetry, UnreadableSource, noting_unreadable};
 
 pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
@@ -149,8 +151,8 @@ pub struct EarlierObservation {
 /// only, never source content.
 ///
 /// The two IDs are exact, to find the unit by, and untrusted: the source can
-/// write anything into them, also a credential. `Debug` shows an ID that looks
-/// like it holds one as a marker. Do the same before you log or show the fields.
+/// write anything into them, also a credential. `Debug` shows hashes of them. Do
+/// the same before you log or show the fields.
 #[derive(Clone, Eq, PartialEq)]
 pub struct QuarantinedUnit {
     /// The unit's session ID, when known. Untrusted.
@@ -339,8 +341,8 @@ impl fmt::Debug for QuarantinedUnit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("QuarantinedUnit")
-            .field("session_id", &shown_session(self.session_id.as_deref()))
-            .field("native_id", &shown_native(&self.native_id))
+            .field("session_id", &session_for_logs(self.session_id.as_deref()))
+            .field("native_id", &id_for_logs("source-event", &self.native_id))
             .field("source_sequence", &self.source_sequence)
             .field("code", &self.code)
             .field("bound", &self.bound)
@@ -352,22 +354,13 @@ impl fmt::Debug for BoundedUnit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BoundedUnit")
-            .field("session_id", &shown_session(self.session_id.as_deref()))
-            .field("native_id", &shown_native(&self.native_id))
+            .field("session_id", &session_for_logs(self.session_id.as_deref()))
+            .field("native_id", &id_for_logs("source-event", &self.native_id))
             .field("source_sequence", &self.source_sequence)
             .field("target", &self.target)
             .field("dimension", &self.dimension)
             .finish()
     }
-}
-
-/// The IDs of a unit as the scan summary lists them.
-fn shown_session(id: Option<&str>) -> Option<String> {
-    id.map(|id| terminal_listed_id("session", id))
-}
-
-fn shown_native(id: &str) -> String {
-    terminal_listed_id("source-event", id)
 }
 
 impl BoundedUnit {
@@ -897,6 +890,9 @@ pub(crate) const SQLITE_PART_LIMIT: i64 = 5_000;
 /// A resumed OpenCode read re-reads messages updated within this window before
 /// the prior high-water, so late or same-millisecond updates are not missed.
 pub const OPENCODE_SQLITE_RESUME_OVERLAP_MS: i64 = 10 * 60 * 1_000;
+/// The furthest that a stored position goes back, for a scan during which the computer
+/// slept.
+const MOST_READ_AGAIN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// Rows an incremental OpenCode read may select in one window.
 pub const OPENCODE_SQLITE_RESUME_PART_LIMIT: i64 = 25_000;
 
@@ -1028,6 +1024,8 @@ pub struct SourceRead {
     pub(crate) continues: bool,
     /// It goes on from a position up to which everything was read.
     pub(crate) routine: bool,
+    /// See [`Self::is_ahead`].
+    pub(crate) ahead: bool,
 }
 
 impl SourceRead {
@@ -1038,6 +1036,7 @@ impl SourceRead {
             finds_unread_parts: false,
             continues: false,
             routine: false,
+            ahead: false,
         }
     }
 
@@ -1172,6 +1171,38 @@ impl ResumeDescriptor {
         (self.resume)(positions)
     }
 
+    /// [`Self::resume`] for positions stored with the clock of the scan that stored
+    /// them, from before it read, in Unix milliseconds. The read starts no later than
+    /// the overlap before that scan, or before `now_unix_ms` where the clock was set
+    /// back since: what is written after a scan can be dated before a position that is
+    /// near the clock or a little ahead of it, or that the scan reached long after it
+    /// began.
+    ///
+    /// A position that [`Self::is_ahead_of`] both clocks is resumed as it is
+    /// ([`SourceRead::is_ahead`]): the clock may not reach it for years, and each scan
+    /// would read the same again. So is one that is further than [`MOST_READ_AGAIN_MS`]
+    /// from one of them: a clock that lost its date must not bring back all history.
+    pub fn resume_stored(&self, stored: &[(ResumePosition, u64)], now_unix_ms: u64) -> SourceRead {
+        let positions = stored.iter().map(|(position, _)| *position);
+        let mut read = self.resume(&positions.collect::<Vec<_>>());
+        // The one that `resume` goes on from.
+        let last = self.windowed_streams.iter().rev().find_map(|stream| {
+            let mut stored = stored.iter();
+            stored.find(|(position, _)| position.stream == *stream)
+        });
+        let Some((position, scanned)) = last else {
+            return read;
+        };
+        let reached = position.continue_after.unwrap_or(position.checkpoint);
+        let earliest = i64::try_from(now_unix_ms.min(*scanned)).unwrap_or(i64::MAX);
+        read.ahead = self.is_ahead_of(position.stream, reached, now_unix_ms.max(*scanned))
+            || reached.saturating_sub(earliest) > MOST_READ_AGAIN_MS;
+        if read.ahead {
+            return read;
+        }
+        read.starting_by(earliest.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
+    }
+
     /// The position text of a resume token.
     pub fn encode(&self, position: ResumePosition) -> String {
         (self.encode)(position)
@@ -1198,6 +1229,8 @@ pub struct AcquisitionOptions {
     pub observed_at: ObservedAt,
     transcript_positions: Option<TranscriptOrderBudget>,
     unlisted_text: bool,
+    #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+    lock_deadline: Option<std::time::Instant>,
 }
 
 impl AcquisitionOptions {
@@ -1206,6 +1239,17 @@ impl AcquisitionOptions {
             observed_at,
             transcript_positions: None,
             unlisted_text: true,
+            lock_deadline: None,
+        }
+    }
+
+    /// Wait for a store that another process has locked no longer than half of
+    /// the time until `deadline`. Without one the wait is five seconds.
+    #[doc(hidden)]
+    pub fn with_lock_deadline(self, deadline: Option<std::time::Instant>) -> Self {
+        Self {
+            lock_deadline: deadline,
+            ..self
         }
     }
 
@@ -1982,6 +2026,7 @@ fn openclaw_sqlite_records(
     let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(
         source,
         options.transcript_positions.is_some(),
+        options.lock_deadline,
     )
     .map_err(map_store_read)?;
     quarantined.extend(read.quarantined);
@@ -2012,10 +2057,28 @@ fn openclaw_sqlite_records(
     Err(AcquisitionError::CapabilityNotCompiled)
 }
 
+/// What [`AcquisitionError::SourceRead`] does not say. A store that could not be
+/// opened was noted there.
+fn note_unreadable(error: &SourceReadError) {
+    unreadable::note(match error {
+        SourceReadError::Locked => UnreadableSource::Locked,
+        SourceReadError::Io(error) => UnreadableSource::of(error),
+        SourceReadError::Bounded(BoundedReadError::Missing) => UnreadableSource::Missing,
+        SourceReadError::Bounded(BoundedReadError::PermissionDenied) => {
+            UnreadableSource::PermissionDenied
+        }
+        SourceReadError::Bounded(BoundedReadError::NonRegularSource) => {
+            UnreadableSource::NotRegular
+        }
+        _ => return,
+    });
+}
+
 /// A read limit and a malformed source keep their class on every read: they are of
 /// what the source holds. Any other failure keeps its bounded reason only where the
 /// access reports one.
 fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> AcquisitionError {
+    note_unreadable(&error);
     let reason = match error {
         SourceReadError::Bounded(reason) => reason,
         SourceReadError::Json(_) | SourceReadError::SchemaDrift { .. } => {
@@ -2075,8 +2138,8 @@ pub(crate) fn acquire_opencode_read(
     #[cfg(feature = "opencode-sqlite")]
     {
         let order = options.transcript_positions.as_ref();
-        let extraction =
-            extract_opencode_native_source(source, read, order).map_err(|error| match error {
+        let extraction = extract_opencode_native_source(source, read, order, options.lock_deadline)
+            .map_err(|error| match error {
                 SourceReadError::ResumeRegressed => AcquisitionError::ResumeRegressed,
                 error => map_store_read(error),
             })?;

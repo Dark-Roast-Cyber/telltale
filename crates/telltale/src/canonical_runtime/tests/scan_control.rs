@@ -80,6 +80,7 @@ fn failure(
         progress: AcquisitionProgress::None,
         acquisition: None,
         processing: Some(processing),
+        unreadable: None,
     })
 }
 
@@ -195,6 +196,7 @@ fn failures_that_do_not_depend_on_the_stop_are_kept() {
         progress: AcquisitionProgress::None,
         acquisition: Some(AcquisitionError::SourceRead),
         processing: None,
+        unreadable: None,
     });
     assert!(
         stopped_on_capacity(

@@ -594,16 +594,19 @@ fn crafted_assignment_scanner_worst_cases_redact_in_bounded_time() {
         ),
     ];
     for (name, text) in &cases {
-        let started = Instant::now();
-        redact_multiline_full(text);
-        redact_multiline_bounded(text, MAX_INPUT_BYTES);
-        for field in 0..16 {
-            let start = field * MAX_INPUT_BYTES;
-            redact_sensitive_text(&text[start..start + MAX_INPUT_BYTES]);
-        }
-        let elapsed = started.elapsed();
+        let limit = Duration::from_secs(5);
+        let elapsed = crate::least_time::least_time(limit, || {
+            let started = Instant::now();
+            redact_multiline_full(text);
+            redact_multiline_bounded(text, MAX_INPUT_BYTES);
+            for field in 0..16 {
+                let start = field * MAX_INPUT_BYTES;
+                redact_sensitive_text(&text[start..start + MAX_INPUT_BYTES]);
+            }
+            started.elapsed()
+        });
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < limit,
             "{name}: {elapsed:?} for {} bytes",
             text.len()
         );

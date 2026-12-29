@@ -69,7 +69,7 @@ fn content_owner_matches_excludes_and_scores_once_per_session() {
         [("test.alpha", 7), ("chain.both", 9)]
     );
     let overflow_export =
-        with_scores(&documents, &[("test.alpha", u64::MAX)]).compatibility_export();
+        with_scores(&documents, &[("chain.both", u64::MAX)]).compatibility_export();
     assert!(
         overflow_export
             .evaluate_matched(&["test.alpha", "test.beta"].into_iter().collect())

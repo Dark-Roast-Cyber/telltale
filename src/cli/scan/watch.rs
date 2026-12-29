@@ -511,6 +511,22 @@ pub(crate) fn run_watch(
         }
         told_failure = failure;
     };
+    // Without any real store left, the layout of test data would be read instead.
+    let mut told_refusal = false;
+    let mut is_refused = || {
+        let refusal = super::fixture_refusal(config.execution);
+        match &refusal {
+            Some(refusal) if !told_refusal => {
+                eprintln!("warning: telltale watch: nothing is scanned for now: {refusal}");
+            }
+            None if told_refusal => {
+                eprintln!("telltale watch: a session store is there again; scanning goes on");
+            }
+            _ => {}
+        }
+        told_refusal = refusal.is_some();
+        told_refusal
+    };
     let before_watching = stamps(&discover().0);
     let mode = |root: &PathBuf| {
         if non_recursive.contains(root) {
@@ -638,6 +654,7 @@ pub(crate) fn run_watch(
                 let before = missing_roots.len();
                 missing_roots.retain(|root| watcher.watch(root, mode(root)).is_err());
                 next_root_retry = Instant::now() + WATCH_ROOT_RETRY_INTERVAL;
+                is_refused();
                 if missing_roots.len() < before {
                     // Changes made while the root was unwatched were not seen.
                     pending.require_full_scan();
@@ -731,6 +748,17 @@ pub(crate) fn run_watch(
             &mut known,
             Instant::now(),
         );
+        if is_refused() {
+            // A heartbeat that stays due, or changes that go on, would otherwise
+            // keep the loop from what waits for delivery.
+            if idle_delivery && last_delivery_completed.elapsed() >= WATCH_DELIVERY_INTERVAL {
+                look |= deliver(&mut delivery_lock)?;
+                last_delivery_completed = Instant::now();
+            }
+            // A store that comes back is a root watched again, which has all read.
+            std::thread::sleep(WATCH_SHUTDOWN_POLL);
+            continue;
+        }
         let mut action = pending.scan_action(&source_index);
         if heartbeat_scan {
             action = WatchScanAction::Full;

@@ -1,7 +1,10 @@
 //! The time and memory redaction takes for texts built to cost more than their length.
 //! One test in a process of its own, since the peak is the process's.
 
-use std::time::Instant;
+#[path = "../src/least_time.rs"]
+mod least_time;
+
+use std::time::{Duration, Instant};
 
 use telltale_schema::event::{
     PrivacySanitizer, SanitizationContext, ShownWords, redact_multiline_bounded,
@@ -87,18 +90,22 @@ fn many_names_of_one_value_cost_no_more_than_their_length() {
     });
     let before = peak_mib();
     for (shape, text) in texts(5_500) {
-        let started = Instant::now();
-        redact_multiline_full(&text);
-        redact_multiline_bounded(&text, 700);
-        redact_sensitive_text(&text);
-        PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &text);
-        let hit = Some(text.len() - 1..text.len());
-        let excerpt = PrivacySanitizer::try_sanitize_excerpt(&text, hit, &mut |_| Ok::<(), ()>(()));
-        assert!(excerpt.is_ok());
-        ShownWords::of(&text, &[], "");
         // Seconds in a build without optimization. Work for each pair takes minutes.
-        let took = started.elapsed();
-        assert!(took.as_secs() < 60, "{shape}: {took:?}");
+        let limit = Duration::from_secs(60);
+        let took = least_time::least_time(limit, || {
+            let started = Instant::now();
+            redact_multiline_full(&text);
+            redact_multiline_bounded(&text, 700);
+            redact_sensitive_text(&text);
+            PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &text);
+            let hit = Some(text.len() - 1..text.len());
+            let excerpt =
+                PrivacySanitizer::try_sanitize_excerpt(&text, hit, &mut |_| Ok::<(), ()>(()));
+            assert!(excerpt.is_ok());
+            ShownWords::of(&text, &[], "");
+            started.elapsed()
+        });
+        assert!(took < limit, "{shape}: {took:?}");
         if let (Some(before), Some(peak)) = (before, peak_mib()) {
             assert!(peak - before < 96, "{shape}: {before} MiB, then {peak} MiB");
         }

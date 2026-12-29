@@ -20,8 +20,9 @@ use telltale_schema::observation::{
 };
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
-    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
-    acquire_resumable, holds_unlisted_text, reads_large_sources,
+    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, UnreadableSource,
+    acquire_resolved_source, acquire_resumable, holds_unlisted_text, noting_unreadable,
+    reads_large_sources,
 };
 
 mod large;
@@ -181,6 +182,8 @@ pub struct SourceFailure {
     pub progress: AcquisitionProgress,
     pub acquisition: Option<AcquisitionError>,
     pub processing: Option<ProcessingError>,
+    /// Why there is nothing to read, where that is known.
+    pub unreadable: Option<UnreadableSource>,
 }
 
 impl std::fmt::Display for SourceFailure {
@@ -206,13 +209,15 @@ impl SourceFailure {
 /// following a link (`acquire_resolved_source`): a link or replacement made
 /// after this point is refused instead of redirecting the read away from the
 /// file whose path was hashed into the identity.
-fn verified_source(source: &Source) -> Result<(Source, CorrelationId), ProcessingError> {
-    let path = source
-        .path
-        .canonicalize()
-        .map_err(|_| ProcessingError::InvalidSource)?;
-    if !path.is_file() {
-        return Err(ProcessingError::InvalidSource);
+fn verified_source(source: &Source) -> Result<(Source, CorrelationId), Option<UnreadableSource>> {
+    let path = source.path.canonicalize();
+    let path = path.map_err(|error| Some(UnreadableSource::of(&error)))?;
+    let kind = path.metadata();
+    if !kind
+        .map_err(|error| Some(UnreadableSource::of(&error)))?
+        .is_file()
+    {
+        return Err(Some(UnreadableSource::NotRegular));
     }
     let mut hash = Sha256::new();
     hash.update(b"telltale:canonical-source-instance:v1\0");
@@ -229,7 +234,7 @@ fn verified_source(source: &Source) -> Result<(Source, CorrelationId), Processin
         hex::encode(hash.finalize()),
         CorrelationOrigin::TelltaleOriginated,
     )
-    .map_err(|_| ProcessingError::InvalidSource)?;
+    .map_err(|_| None)?;
     let mut resolved = source.clone();
     resolved.path = path;
     Ok((resolved, instance))
@@ -311,22 +316,31 @@ fn process_source_inner(
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
-    let (resolved, instance) = verified_source(source).map_err(|error| SourceFailure {
+    let (resolved, instance) = verified_source(source).map_err(|unreadable| SourceFailure {
         stage: FailureStage::SourceScope,
         progress: AcquisitionProgress::None,
         acquisition: None,
-        processing: Some(error),
+        processing: Some(ProcessingError::InvalidSource),
+        unreadable,
     })?;
-    process_verified(
-        source,
-        &resolved,
-        &instance,
-        observed_at,
-        read,
-        context,
-        detailed,
-        control,
-    )
+    let (result, unreadable) = noting_unreadable(|| {
+        process_verified(
+            source,
+            &resolved,
+            &instance,
+            observed_at,
+            read,
+            context,
+            detailed,
+            control,
+        )
+    });
+    result.map_err(|mut failure| {
+        if failure.acquisition == Some(AcquisitionError::SourceRead) {
+            failure.unreadable = unreadable;
+        }
+        failure
+    })
 }
 
 /// What one reading of a source selects of it.
@@ -483,7 +497,8 @@ fn process_verified(
             without_ends,
             ..
         } = attempt;
-        let mut options = AcquisitionOptions::new(observed_at.clone());
+        let deadline = control.and_then(telltale_detect::v2::ScanControl::deadline);
+        let mut options = AcquisitionOptions::new(observed_at.clone()).with_lock_deadline(deadline);
         if without_text {
             options = options.without_unlisted_text();
         }
@@ -499,6 +514,7 @@ fn process_verified(
             progress: AcquisitionProgress::None,
             acquisition: Some(error),
             processing: None,
+            unreadable: None,
         })?;
         if without_ends {
             let calls = batch.observations.iter_mut();
@@ -947,6 +963,7 @@ fn finish_batch_with_work(
         progress,
         acquisition: None,
         processing: Some(error),
+        unreadable: None,
     };
     let places = places(&batch);
     let sessions_left_out = match latest_sessions(&batch, &places) {
@@ -1135,6 +1152,7 @@ fn report(
         progress,
         acquisition: None,
         processing: Some(error),
+        unreadable: None,
     };
     let evaluated_sessions = evaluation.sessions_by_id();
     let interruption = evaluation.interruption();

@@ -209,7 +209,9 @@ use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError};
 fn main() -> Result<(), PipelineError> {
     // Bundled default rules. Build once and reuse: canonical semantics compile here.
     let pipeline = Pipeline::builder().build()?;
-    let options = DetailedEvaluationOptions::default();
+    let mut options = DetailedEvaluationOptions::default();
+    // The CLI has this on by default, the library does not.
+    options.process_chain = true;
     for scan in pipeline.scan_root_detailed(std::path::Path::new("tests/fixtures/session_stores"), &options)? {
         if let Some(failure) = scan.failure() {
             eprintln!("{}: {}", scan.source.source_id, failure.code());
@@ -225,11 +227,14 @@ fn main() -> Result<(), PipelineError> {
 
 A compile-tested example lives at `crates/telltale/examples/embed_scan.rs`
 (`cargo run -p telltale-core --example embed_scan -- <session-root>`; use a
-synthetic fixture root).
+synthetic fixture root). A host that scans more than once needs [more](#a-hosts-loop).
 
-The builder shares the CLI's rule content, defaults, policy, and evaluation
+The builder shares the CLI's rule content, policy, and evaluation
 semantics: bundled core rules plus the embedded community package
-(`telltale.community`) by default. It accepts document and package strings, not
+(`telltale.community`) by default. One default differs: the CLI finds process chains,
+and a library scan only with `process_chain = true`. Without it a host misses what the
+bundled process pack finds, and nothing in the result says so. Setting it changes the
+semantic identity, and with it every delivery key. The builder accepts document and package strings, not
 filesystem paths, and resolves them with the CLI's own
 [tier resolution](install.md#local-rule-policy-and-allowlist-config); see
 [replacing rule content](#replacing-rule-content) for the organization and
@@ -293,11 +298,78 @@ What an embedder inherits:
 
 - **Redaction stays on.** Evidence carries redacted excerpts and hashes; raw
   transcripts never appear. Do not log raw session content around the pipeline;
-  see the [privacy model](privacy-model.md).
+  see the [privacy model](privacy-model.md). `Display` and `Debug` of errors, sources,
+  discovery roots, results and events are fit for logs: they leave paths and rejected
+  input out, and show each session ID by its hash. The fields hold the exact values.
 - **Deterministic, offline evaluation.** No network access at scan time; rules,
   scoring, response metadata, and timeline anchors are deterministic.
 - **Vendor-neutral events.** Envelope formatting (Splunk HEC, Elastic bulk)
   belongs at the host's transport boundary.
+
+## A host's loop
+
+This is the whole order of one cycle. The example
+[`reference_host.rs`](../crates/telltale/examples/reference_host.rs) does it with one
+SQLite database. A test ends that host each time it is at a step and starts it again: it
+then has stored exactly what a host has that was not ended. Another compares its findings
+with those of `telltale scan`.
+
+1. **Build once.** One `Pipeline` for the life of the process, with
+   `process_chain = true` to find what the CLI finds.
+2. **List** with `discover_sources`. If it fails, take `discover_sources_best_effort`,
+   note the listing as incomplete, and take no source for deleted. Spell the root the
+   same way each time: tokens and source-bound keys rest on the exact path.
+3. **Check the rules.** Where a stored token was made with another semantic identity,
+   plan a second reading; see [replacing rule content](#replacing-rule-content).
+4. **Scan** each source with `scan_source_resuming_controlled`, the stored token or
+   `None`, and a deadline. Session files take no token and are read whole.
+5. **On a failure**, store nothing and keep the token. `retry()` says when to scan again.
+   After `ResumeRegressed`, scan without the token and report a gap. A scan that was
+   [interrupted](#bounded-work) is no failure: store what it has, and give the source
+   more time in the next cycle, or it stops at the same place for ever. Read such sources
+   last.
+6. **Store, in one transaction** that takes the write lock first:
+   1. For each of `action_records_v2()`, in order: `check_delivered`, then the finding,
+      then its `entries()`; see [host wire](#host-wire-and-durable-handoff). On `More`
+      keep the record beside the earlier ones of the finding: it can lack what they have,
+      and an alert should show the record it was made from.
+   2. The session events, if you keep them. Their IDs are new in each scan and they
+      describe the session as that scan saw it, so replace the one with the same source,
+      session, type and rules. Alert on actions, not on these: a session rule can count
+      what no single action shows, such as any use of a shell. To show an alert with the
+      session event of its scan, store a copy of that event with the alert's record: a
+      record's `session_event_id` names an event of its own scan only, and the next scan
+      replaces the snapshot.
+   3. The token that `resume_token_to_store(began)` gives, with its semantic identity and
+      `began`: the time of the clock before the first scan of this source in this cycle,
+      not before each one; see [positions and the clock](#positions-and-the-clock).
+7. **Go on at once** with `resume_token()`, not with the stored one, while
+   `backlog_unfinished()`. Not after an interrupted scan: it gives back the token it
+   began with, so it would stop at the same place. Leave that source for the next cycle.
+8. **Deliver** what the transaction stored, from the database, not from the scan.
+9. **Report** in each cycle every source that failed, was interrupted, or whose position
+   could not be used or stored. Nothing else says that it is not watched as it should be.
+
+A host that is killed before the commit scans the same again, and one that is killed after
+it finds the same actions known.
+
+The example does not do the following. Decide on each for your host:
+
+- It does not deliver. The table `alert` is what a sender would work off; see
+  [durable handoff](#host-wire-and-durable-handoff) for bounds, retries and receipts.
+- It keeps only the latest session events, not those behind an earlier alert.
+- It deletes nothing: records, keys and the state of sources that are gone stay.
+- It tries a failed source again in each cycle, whatever `retry()` says, and reads one
+  source after the other.
+- It does not repair a position that it reports as `position_kept`.
+- It does not list `quarantined()`, `bounded_units()` and `omissions()`, which say what a
+  successful scan left out.
+- It can miss a chain across two windows of a backlog. The CLI finds more of these.
+
+Scans are synchronous and can take seconds: keep them off the threads of an async
+runtime. `Pipeline`, scans, tokens and errors are `Send + Sync`, so several threads can
+scan with one pipeline. Let one at a time work on a source, from reading its token to
+storing the next.
 
 ## Detailed action scanning
 
@@ -393,7 +465,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   source, before each source is scanned, between evaluated sessions, and while
   evaluation charges its work budget. One bounded read (a session file, or one
   OpenCode window), discovery, and the projection of finished sessions always
-  complete, and a blocked OS read can outlast a deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+  complete, and a blocked OS read can outlast a deadline. A scan waits for a store that
+  another process has locked for up to five seconds, but at most half of the time left. Reading a [file over 128 MiB](#large-files) stops at the next record.
 - A batch scans files over 128 MiB last, so a deadline costs the other sources
   nothing. `scans` and `not_started` keep the order of the input. Large files are
   read in that order too, so one that never finishes in time leaves those after it
@@ -415,7 +488,7 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
   (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
   action finding keeps a replay identity, since its uniqueness across the
-  source is unproven. Use coordinates to deduplicate the replayed work.
+  source is unproven. `check_delivered` recognizes the replayed work.
 - If the finished sessions of an interrupted source cannot be finalized (their
   projection exceeds retained capacity, or the work budget ran out), the
   source still reports the stop, with no findings or events, rather than a
@@ -433,8 +506,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 - An interrupted scan never advances a resume token: it returns the token it
   resumed from, or none after a bootstrap read, so the next scan re-reads and
   re-evaluates the interrupted work. Findings from sessions that finished
-  before the stop come back again: deduplicate them by coordinates (replay
-  identities are absent on interrupted scans). Quarantined and bounded units
+  before the stop come back again: `check_delivered` recognizes them, also
+  without the replay identities that interrupted scans lack. Quarantined and bounded units
   of the re-read selection are reported again too.
 - A deadline too short for one source makes no progress: every retry stops at
   the same place with the same token. When a source is interrupted again
@@ -461,6 +534,19 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `capacity_exceeded()` is true when evaluation or projection exceeded a
   per-source capacity (`canonical_processing_bounds` at the `Evaluation` or
   `Projection` stage); see [session-only scans](#session-only-scans).
+  `retry()` tells when another scan of the source can help:
+
+  | `SourceRetry` | Meaning |
+  | --- | --- |
+  | `Soon` | It may pass by itself, such as a lock: try again, with a growing pause. |
+  | `AfterChange` | The same scan fails again until the file, its permissions or the store change. |
+  | `NotAsAsked` | The source value, its resume token or this build is wrong for it. Another try does not help. |
+
+  `unreadable()` says why a source could not be read at all: `Locked`, `Missing`,
+  `PermissionDenied`, `NotRegular` or `Other`, which is an I/O error that may pass:
+  `retry()` is `Soon` for it. `acquisition_error()` says `SourceRead` for a lock and a
+  permission, and is `None` where the path itself could not be resolved. Both have a
+  `code()` for logs. A failed source gives no resume token: keep the one you have.
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
   means a bounded selection or quarantined native units left some source evidence
   unevaluated. No findings is not a clean bill of health for excluded evidence;
@@ -489,8 +575,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   its tool calls, was evaluated.
   Session and native IDs are exact, so that you can find the unit, and untrusted: a
   source can write anything into them, also a credential. The `Debug` text of
-  `QuarantinedUnit` and `BoundedUnit` shows an ID that looks like it holds one as a
-  marker such as `[session:…]`. Do not put the fields themselves into logs or a UI.
+  `QuarantinedUnit` and `BoundedUnit` shows each as a hash, such as `[session:…]`. Do
+  not put the fields themselves into logs or a UI.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
@@ -1104,6 +1190,26 @@ changes after `build()`, so replace it as a whole:
    then swap. A different identity is a semantic rebaseline; keep admitted
    pending work across it.
 
+An upgrade of Telltale that changes the native action profile is the same case. After
+either:
+
+- Every delivery key is new, so `check_delivered` says `New` for actions you have, and
+  after that `More` for what an earlier record already said. For both, look for all
+  stored records with the same `replay_identity`. It is news if a rule is in none of
+  them, or if the severity is above the highest of them: new content can also raise the
+  severity of the same rules. Store the new keys with the finding you have. Actions
+  without a replay identity, such as all of the process-chain pack, cannot be recognized
+  and come once more. One that an [interrupted](#bounded-work) scan gave gets its replay
+  identity from a later scan: add it to the stored records then.
+- Session files are read whole each time, so the new rules see all of them. A resume
+  token stays valid and goes on where it was: the new rules see nothing older than its
+  ten-minute overlap, and nothing in the scan says so. Store `identity()` of the
+  provenance beside each token. Where it differs, scan the store a second time from no
+  token until `backlog_unfinished()` is `false`, with a position of its own, and keep the
+  old token for what is new. Do not drop the old one: what was written since could be
+  missed. The second scan begins with the newest 5,000 messages of the store; new rules
+  do not reach older ones.
+
 The builder takes the CLI's rule content tiers as text and resolves them with
 the same code, so a fleet that runs both can give them the same tuning. In
 tier order:
@@ -1155,8 +1261,8 @@ IDs, or paths. `Display` is the code's text.
 | Code | Failure |
 | --- | --- |
 | `InvalidLabel` | a label outside the allowed form, or one name for two inputs |
-| `InvalidDocument` | a rules, organization or override document, rule package or policy that does not parse, or whose rule fails its own validation (such as Rule v1, an unknown field, an invalid pattern or an unsupported level) |
-| `UnsupportedVersion` | an override document whose `version` is not 1 |
+| `InvalidDocument` | a rules, organization or override document, rule package or policy that does not parse, is larger than its limit (4 MiB for rules and packages, 1 MiB for overrides and policies), nests `[` and `{` more than 128 levels deep, or whose rule fails its own validation (such as Rule v1, an unknown field, an invalid pattern or an unsupported level) |
+| `UnsupportedVersion` | an override document or policy whose `version` is not 1 |
 | `DuplicateId` | a repeated or reused definition ID, or a replacement that changes the Rule v2 `id` |
 | `InvalidOverride` | an override entry with an empty `rule_id` or `reason`, a `reason` over 256 characters or with control or invisible formatting characters other than tab and newline, or that sets nothing |
 | `UnknownRuleId` | an override `rule_id` that no rule or chain modifier has (when `skip_unknown_override_rules` is `false`, the default) |
@@ -1832,8 +1938,31 @@ Event 3 object                                -- session events, unchanged
   a later identical candidate makes an earlier action ambiguous and withdraws
   its replay identity, and a rewrite that removes the candidate restores it.
   The source-bound alias survives both transitions; the replay alias matches a
-  copy of the action in another source. Treat an action as handled when any of
-  its aliases is known, and remember all of them.
+  copy of the action in another source.
+- Handled before: `record.check_delivered(lookup)`. A known alias alone is not enough:
+  a scan can give a call first without the chain it completes, and a later one with it,
+  under the same key. The check asks `lookup` for the value stored under each alias and
+  compares the rules and the severity with all of them together:
+
+  | `news()` | Meaning | What to do |
+  | --- | --- | --- |
+  | `New` | No alias is known. | Add the action. |
+  | `More` | Known, but with rules it did not have, or a higher severity. | Update the stored finding, do not add a second one, and alert as for a new one. |
+  | `ContentUnknown` | Its keys are known, but were stored without a value, or with one this version cannot read. | Compare with the record you stored, or take it as an update. It is said once. |
+  | `Known` | Said before, also when it now says less. | Nothing. |
+
+  Then write `entries()`: each is a key and a short text with the rule IDs and the
+  highest severity so far. There are none when nothing changed. Keep the text as it is:
+  one that is not exactly valid gives `ContentUnknown`. It lists at most 4,096
+  rules, as many as a build can have, which takes about 400 KB; for an ordinary action it
+  is some hundred bytes. If an action had more over all its records, only a higher severity
+  would still be `More`.
+  Decide on suppression
+  after the check, and store the entries of a suppressed action too: a chain found on it
+  later is `More`. Look up, store the action and write the entries in one transaction,
+  before you check the next record. Where two processes share the store, take its write
+  lock before the first lookup (`BEGIN IMMEDIATE` in SQLite). Without it both can add the
+  action, or one can overwrite what the other stored, and the action comes again.
   The delivery key and aliases are byte-identical in v1 and v2 for the same
   action and semantic identity. Switching record versions preserves deduplication.
 - Event link: `record.check_session_event(&event)` checks that a detection or
@@ -1897,8 +2026,8 @@ Display and Debug render closed codes (`pipeline_discovery_failed`,
 `pipeline_empty_rule_set`, `pipeline_invalid_options`,
 `pipeline_invalid_resume_token`, `pipeline_session_records_failed`,
 `pipeline_invalid_risk_thresholds`) without paths, configuration, or source
-text. `PipelineError` is `Send + Sync`, and every cause is a typed, closed
-value:
+text, and so does every cause, which is a typed, closed value. A `DiscoveryError` keeps
+the root in its field, for your operator. `PipelineError` is `Send + Sync`:
 
 - `Clock(ClockError)`: displays `clock_format_failed`.
 - `Compilation(CompilationError)`: `RuleContent(RuleContentError)` for
@@ -2001,8 +2130,10 @@ source, return `None`.
 - A host that keeps no token calls `scan_sources_detailed`. A first scan by this method
   can end before the newest messages, and only its token reads them.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
-  findings; restore it with `ResumeToken::parse`, which rejects unknown versions
-  and malformed text with `ResumeTokenError`.
+  findings, and only the token that
+  [`resume_token_to_store`](#positions-and-the-clock) gives; restore it with
+  `ResumeToken::parse`, which rejects unknown versions and malformed text with
+  `ResumeTokenError`.
 - A token names its coordinate: OpenCode stores issue
   `resume:v1:opencode.sqlite:session_part:` tokens. After a
   window that was cut (`resume_token()` from a scan whose v2 window did not
@@ -2010,11 +2141,10 @@ source, return `None`.
   `resume:v1:opencode.sqlite:session_part_window:<checkpoint>:<cut>:<binding>`.
   Those continue strictly after the raw cut without the overlap, even when the
   cut is below the prior monotone checkpoint. Regression checks still use the
-  checkpoint, not the cut. Persisting each token and scanning again drains a
-  backlog; complete windows return to the overlapping form. A token is opaque, so do
+  checkpoint, not the cut. Complete windows
+  return to the overlapping form. A token is opaque, so do
   not look into its text: `SourceScan::backlog_unfinished()` is `true` after a window
-  that was cut. Scan again at once then, without waiting for a change. After a failed
-  scan it is `false`, and the last token still says where to go on. Older
+  that was cut, and `false` after a failed scan. Older
   `session_message_drain:` tokens still parse, but replay the checkpoint's
   overlap because they do not retain a trustworthy raw cut. Older readers
   reject the new coordinate. A `part` token from a release that read older
@@ -2053,12 +2183,12 @@ source, return `None`.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
-  above. Expect actions from overlapping reads again and deduplicate with replay
-  identity or source-bound coordinates.
+  above. Expect actions from overlapping reads again; `check_delivered` recognizes them.
 - A complete token also looks back at what the selected sessions did before. Where
   a selected call completes a chain that began up to ten calls earlier, the scan has
   the chain, and the actions of those earlier calls again, with the identities they
-  had. A host that knows them by `delivery_aliases()` delivers only what is new.
+  had. A host that uses `check_delivered` delivers only what is new, also a chain on a call
+  it knows.
   Process-chain findings come from the selected calls alone, and their
   `timeline_index` counts only those.
   The rest of the scan, such as counts, quarantined units and the next token, says
@@ -2075,7 +2205,7 @@ source, return `None`.
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
   | `BoundedSourceRead(LimitExceeded)` | In a store without a `session_part` table, one whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead; with the table, the messages that do not fit are quarantined and passed), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
+  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; `check_delivered` recognizes repeats. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows
@@ -2087,18 +2217,8 @@ source, return `None`.
   and its history gap. Rejection by an older reader during downgrade is not
   permission to discard or rewrite an unfinished token; use the rollback rules
   below.
-- A message dated in the future moves the token to that time. Scans resumed from
-  it succeed and find nothing that is written before then. After each scan, ask
-  `SourceScan::resume_position_ahead_of(SystemTime::now())`. It uses the rule of the
-  CLI warning `source_position_ahead_of_clock`: the token is more than the
-  ten-minute overlap ahead of the given clock. When it is `true`:
-  1. Accept the findings, but do not store the token. Keep the last one that was not
-     ahead, or none, and scan with that again. New messages are then read, and those
-     since that token are read again: deduplicate as above.
-  2. Tell the operator. It ends when the clock is right, or the session with the wrong
-     time is deleted.
-  3. If only a token that is ahead was stored, drop it and scan without one. Messages
-     older than that bounded selection are not evaluated.
+- A token can come to lie ahead of the clock; see
+  [positions and the clock](#positions-and-the-clock).
 - A token for another source or a non-resumable source returns
   `PipelineError::InvalidResumeToken` before any source I/O.
 
@@ -2111,6 +2231,43 @@ Finish the drain with the new reader before downgrading, or restore a coordinate
 earlier source/state/token snapshot (and matching accepted output). Dropping the
 token and bootstrapping is not an overlap-safe rollback. See the
 [migration guide](migrations/0.7.0.md#opencode-v2-changes-after-rc2).
+
+#### Positions and the clock
+
+A message can be written after a scan and be dated before the last one it read. A scan
+from a token finds it only if it goes back that far. After a cut (`backlog_unfinished()`)
+a scan goes on strictly after it, and a message dated in the future moves a token ahead of
+the clock. So store what `SourceScan::resume_token_to_store(began)` gives, not
+`resume_token()` itself:
+
+- The next scan from it reads again what is dated up to ten minutes before `began`, after a
+  cut too. Expect these actions again; `check_delivered` recognizes them.
+- Take `began` from the clock once, before the first scan of a source in a cycle, and use
+  it for all scans that go on from each other in memory. The machine can sleep between
+  two windows: with a later time, what was written before the second one can be missed.
+- Go on in memory with `resume_token()`. The stored token would read the last ten minutes
+  again each time.
+- A host that is stopped after one window each time loses nothing, also where the last ten
+  minutes hold more than one window: each cycle begins ten minutes before its clock or
+  earlier, so it goes on as the clock does. Until one cycle gets to the end it is behind by
+  up to ten minutes, and more if no window is finished at all.
+- A message that is written more than ten minutes after its own date can be missed, as with
+  the CLI.
+
+`resume_position_ahead_of(now)` tells that a store holds a message dated more than ten
+minutes ahead, by the rule of the CLI warning `source_position_ahead_of_clock`. A stored
+token does not go there, so nothing is missed because of it.
+
+**If the clock was ahead and is set back**, a stored token can be ahead all the same. So
+store `began` beside each token. While the clock is before that time, scan without a
+token, accept the findings, leave the stored token as it is, since it can hold an
+unfinished backlog, and tell the operator in each cycle. A scan without a token begins with
+the newest 5,000 messages of the store, so older ones are not evaluated meanwhile. It ends
+when the clock passes that time. If the clock was far ahead, delete the stored position to
+accept the [gap](#resuming-opencode-scans) and go on.
+
+Treat a stored token that `ResumeToken::parse` or the scan rejects in the same way: keep
+it, scan without one, and report it. A newer or older build may read it.
 
 ## Canonical bound diagnostics
 
@@ -2358,6 +2515,8 @@ Items behind optional features are classified in
 | `SourceScan` | One source's result; see [source outcome](#source-outcome). |
 | `SourceScanFailure` | Why a source failed; `capacity_exceeded()` selects the [session-only](#session-only-scans) fallback. |
 | `SourceFailureStage` | The stage a source failed at. |
+| `SourceRetry` | When it can help to scan a failed source again. |
+| `UnreadableSource` | Why a source could not be read at all. |
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
 | `VisibilityLimit` | Why an evaluation is visibility limited. |
@@ -2399,6 +2558,8 @@ Items behind optional features are classified in
 | `ActionRecordHighlight` | Record evidence highlight. |
 | `ActionRecordFinding` | Record native finding. |
 | `ActionRecordContext` | Record context neighbor. |
+| `DeliveryCheck` | What `check_delivered` of a record found, and the entries to store. |
+| `DeliveryNews` | New, more than before, content unknown, or known. |
 | `ActionRecordError` | Strict record readback error. |
 | `ActionRecordErrorCategory` | Its category. |
 | `ACTION_RECORD_V1_ID` | Action record v1 schema ID. |

@@ -112,6 +112,7 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
         finds_unread_parts: parts.is_none(),
         continues: false,
         routine: parts.is_some() && !position.draining,
+        ahead: false,
     }
 }
 
@@ -230,6 +231,12 @@ impl SourceRead {
         self.routine
     }
 
+    /// Whether it goes on from a position ahead of the clock without going back, so that
+    /// messages written since can be missed.
+    pub fn is_ahead(self) -> bool {
+        self.ahead
+    }
+
     /// Retained-semantics budget of one window; `None` uses the source-wide
     /// budget.
     pub fn window_bytes(self) -> Option<usize> {
@@ -252,6 +259,16 @@ impl SourceRead {
             routine: false,
             ..self
         }
+    }
+
+    /// Start at `latest`, inclusive, unless the read starts earlier. From there on it
+    /// selects messages without parts too, and before that no more of them than it did.
+    pub(crate) fn starting_by(mut self, latest: i64) -> Self {
+        let earlier = |from: i64| from.min(latest);
+        let options = &mut self.options;
+        options.message_min_time_updated = options.message_min_time_updated.map(earlier);
+        self.parts_only_below = self.parts_only_below.map(earlier);
+        self
     }
 
     /// Re-read the window from `from`, inclusive.

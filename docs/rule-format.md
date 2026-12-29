@@ -481,7 +481,7 @@ stay in the catalog and keep their `name` and `id`, but do not run.
 `telltale.enabled: false` disables a rule regardless of status. Overrides
 (`overrides.d`) set the `enabled` or `score` of a rule or chain by `name`, and
 policies (`policies.d`) select rules by `name` and category, without editing
-the rule; see [Install](install.md#community-rules-and-rule-packages).
+the rule. An override may score a chain above 100, but not a rule; see [Install](install.md#community-rules-and-rule-packages).
 
 ## Chains
 
@@ -593,7 +593,7 @@ telltale:
   the documents in the file, the header being document 1.
 - Each document is read on its own, like a document of a rule file, so YAML
   anchors never reach from one rule into another.
-- A package file is at most 4 MiB.
+- A package file is at most 4 MiB, as is a rule file.
 
 Packages only add definitions: a package never replaces a core rule or another
 package's rule.
@@ -655,6 +655,10 @@ each with `rule_id`, `kind` and `message`:
 | --- | --- |
 | `filter_case_mismatch` | A filter's case mode differs from its selection's. |
 | `native_profile_not_applied` | A rule replaces a bundled rule by name with different matchers, so the bundled action profile does not apply. |
+| `override_left_out` | An override names a rule or chain that is not loaded. |
+| `policy_category_unknown`, `policy_rule_unknown` | A policy names a category, rule or chain that is not loaded; `rule_id` holds the name. |
+| `no_active_rules` | No rule is active, and no policy says that this is meant; `rule_id` is null. |
+| `allowlist_entry_by_tool_alone` | An entry in `allowlists.d` has `tool_names` but no rules, session or source, so it [hides whole sessions](install.md#what-an-allowlist-entry-covers), critical findings too. The message gives the file and the entry's place in it; `rule_id` is null. An allowlist that does not load is not reported here: `telltale config validate` refuses it. |
 
 `telltale rules show <name>` prints one rule or chain: its metadata, compiled
 field targets and scopes, and notices. `telltale rules catalog` prints the

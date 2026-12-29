@@ -162,6 +162,208 @@ fn invalid_config_that_asks_for_enforcement_fails_closed_for_tool_calls_only() {
     assert!(stdout.contains("misconfigured"), "{stdout}");
 }
 
+/// A relative `XDG_STATE_HOME` would keep the session state in whatever
+/// directory the harness runs in. It is ignored.
+#[cfg(not(windows))]
+#[test]
+fn a_relative_state_home_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let relative = std::path::Path::new("telltale-relative-state-home");
+    let env = [("HOME", home.as_path()), ("XDG_STATE_HOME", relative)];
+    let (code, _, stderr) = run_in(None, &pre("ls"), &env, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(stderr.matches("XDG_STATE_HOME").count(), 1, "{stderr}");
+    assert!(!relative.exists(), "{stderr}");
+    assert!(home.join(".local/state/telltale/hooks").is_dir());
+}
+
+/// Settings that ask for enforcement still do when the file is not UTF-8, as
+/// when an editor saves it in another encoding or its end is damaged.
+#[test]
+fn enforcing_settings_that_are_not_utf_8_still_fail_closed() {
+    let text = "version: 1\n# aktiv f\u{fc}r alle\nhooks:\n  mode: enforce\n";
+    let utf_16 = |bytes: fn(u16) -> [u8; 2]| {
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(bytes)
+            .collect::<Vec<u8>>()
+    };
+    for (name, bytes) in [
+        (
+            "Latin-1",
+            text.chars().map(|c| c as u8).collect::<Vec<u8>>(),
+        ),
+        ("UTF-16LE", utf_16(u16::to_le_bytes)),
+        ("UTF-16BE", utf_16(u16::to_be_bytes)),
+        ("damaged end", [text.as_bytes(), b"\xff\xfe\x80"].concat()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = common::config_root(dir.path(), "");
+        for entry in std::fs::read_dir(config.join("settings.d")).unwrap() {
+            std::fs::write(entry.unwrap().path(), &bytes).unwrap();
+        }
+        let env = [("TELLTALE_HOOKS_STATE_DIR", dir.path())];
+        let (_, stdout, stderr) = run_in(Some(&config), &pre("ls"), &env, &[]);
+        assert!(stdout.contains("misconfigured"), "{name}: {stdout}{stderr}");
+    }
+}
+
+/// A settings file or folder that cannot be read says nothing about
+/// enforcement, so the hook says so, and goes by the last settings that loaded for
+/// the harness: who never enforced is not stopped by a wrong file mode.
+#[cfg(unix)]
+#[test]
+fn settings_that_cannot_be_read_leave_enforcement_as_the_last_ones_had_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let attack = pre("rm -f ~/.claude/settings.json");
+    for (mode, enforcing) in [
+        (None, false),
+        (Some("observe"), false),
+        (Some("enforce"), true),
+    ] {
+        for folder in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = common::config_root(
+                dir.path(),
+                &format!("hooks:\n  mode: {}\n", mode.unwrap_or("enforce")),
+            );
+            let env = [("TELLTALE_HOOKS_STATE_DIR", dir.path())];
+            if mode.is_some() {
+                run_in(Some(&config), &pre("ls"), &env, &[]);
+            }
+            let settings = config.join("settings.d");
+            let closed = if folder {
+                settings
+            } else {
+                let mut entries = std::fs::read_dir(settings).unwrap();
+                entries.next().unwrap().unwrap().path()
+            };
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o0)).unwrap();
+            if std::fs::read_dir(&closed).is_ok() || std::fs::read(&closed).is_ok() {
+                // A superuser reads everything.
+                return;
+            }
+            // The second call still goes by the settings, not by the first.
+            for call in 0..2 {
+                let name = format!("{mode:?}, folder {folder}, call {call}");
+                let (_, stdout, stderr) = run_in(Some(&config), &attack, &env, &[]);
+                assert_eq!(stdout.contains("misconfigured"), enforcing, "{name}");
+                assert_eq!(stdout.is_empty(), !enforcing, "{name}: {stdout}");
+                assert!(stderr.contains("cannot be read"), "{name}: {stderr}");
+            }
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let telemetry = std::fs::read_to_string(dir.path().join("telemetry.jsonl")).unwrap();
+            let unreadable = telemetry
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|record| record["error_code"] == "settings_unreadable")
+                .inspect(|record| assert!(crate::hooks_record_validator().is_valid(record)))
+                .count();
+            assert_eq!(unreadable, 2, "{mode:?}, folder {folder}: {telemetry}");
+        }
+    }
+}
+
+/// Enforcement goes on however many calls fail, whatever happens to the records and
+/// whatever other harnesses do, until settings load that do not enforce. A
+/// dangling link and a named folder that is gone are no sign of an absent
+/// configuration either.
+#[cfg(unix)]
+#[test]
+fn enforcement_outlasts_settings_that_are_gone() {
+    let attack = pre("rm -f ~/.claude/settings.json");
+    for enforcing in [true, false] {
+        for gone in ["dangling link", "named folder"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mode = |name: &str, mode: &str| {
+                let at = dir.path().join(name);
+                std::fs::create_dir_all(&at).unwrap();
+                common::config_root(&at, &format!("hooks:\n  mode: {mode}\n"))
+            };
+            let config = mode("own", if enforcing { "enforce" } else { "observe" });
+            let other = mode("other", "observe");
+            let state = dir.path().join("state");
+            let env = [("TELLTALE_HOOKS_STATE_DIR", state.as_path())];
+            run_in(Some(&config), &pre("ls"), &env, &[]);
+            let kept = dir.path().join("kept");
+            if gone == "named folder" {
+                std::fs::rename(&config, &kept).unwrap();
+            } else {
+                std::fs::rename(config.join("settings.d"), &kept).unwrap();
+                std::os::unix::fs::symlink(dir.path().join("none"), config.join("settings.d"))
+                    .unwrap();
+            }
+            for call in 0..4 {
+                let name = format!("{enforcing}, {gone}, call {call}");
+                let (_, stdout, stderr) = run_in(Some(&config), &attack, &env, &[]);
+                assert_eq!(
+                    stdout.contains("misconfigured"),
+                    enforcing,
+                    "{name}: {stderr}"
+                );
+                assert_eq!(stdout.is_empty(), !enforcing, "{name}: {stdout}");
+                assert!(stderr.contains("cannot be read"), "{name}: {stderr}");
+                // The records are rotated away, or another harness writes them.
+                let _ = std::fs::remove_file(state.join("telemetry.jsonl"));
+                let mut codex = isolated();
+                codex
+                    .args(["codex-cli", "hook", "--config-dir"])
+                    .arg(&other);
+                codex.env(env[0].0, env[0].1).stdin(Stdio::null());
+                codex.output().unwrap();
+            }
+            // Settings that load and do not enforce end it.
+            run_in(Some(&other), &pre("ls"), &env, &[]);
+            let (_, stdout, _) = run_in(Some(&config), &attack, &env, &[]);
+            assert_eq!(stdout, "", "{enforcing}, {gone}");
+        }
+    }
+}
+
+/// 100 KB of nested brackets took the YAML scanner half a minute, past the time a
+/// harness waits; it then runs the call.
+#[test]
+fn nested_configuration_does_not_hold_an_enforcing_hook() {
+    let nested = format!("name: {}\n", "[".repeat(100_000));
+    let hooks = "hooks:\n  mode: enforce\n";
+    let settings = format!("{hooks}  x: {}\n", "[".repeat(60_000));
+    let marked_sequence = format!("\u{feff}{}", "[".repeat(200_000));
+    let marked_mapping = format!("\u{feff}{}", "{a: ".repeat(150_000));
+    for (file, text) in [
+        ("policies.d/nested.yaml", &nested),
+        ("overrides.d/nested.yaml", &nested),
+        ("rules.d/nested.yaml", &nested),
+        ("rule-packages.d/nested.yaml", &nested),
+        ("settings.d/nested.yaml", &settings),
+        // A byte order mark does not hide the brackets.
+        ("policies.d/nested.yaml", &marked_sequence),
+        ("overrides.d/nested.yaml", &marked_mapping),
+        ("settings.d/nested.yaml", &marked_sequence),
+        ("settings.d/nested.yaml", &marked_mapping),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = common::config_root(dir.path(), hooks);
+        let path = config.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        let env = [("TELLTALE_HOOKS_STATE_DIR", dir.path())];
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = run_in(
+            Some(&config),
+            &pre("rm -f ~/.claude/settings.json"),
+            &env,
+            &[],
+        );
+        assert!(started.elapsed().as_secs() < 20, "{file}");
+        assert!(
+            stdout.contains("deny") || stdout.contains("ask"),
+            "{file}: {stdout}"
+        );
+    }
+}
+
 /// A configuration that does not load and never asked for enforcement is
 /// detect-only: nothing reaches the harness, detection carries on with the
 /// defaults, and the failure is on stderr and in telemetry.

@@ -378,20 +378,46 @@ fn a_chain_event_says_which_call_did_what() {
     assert!(read.starts_with("cat "), "{read}");
 }
 
-/// An allowlist that hides the first step hides the joined detection too, as it names
-/// a rule of it. The step read now is then reported for itself.
+/// An allowlist that covers one step hides that step alone, not the chain that both
+/// complete, which is reported whole.
 #[test]
-fn an_allowlisted_first_step_hides_no_later_one() {
-    let first = "suppressions:\n- name: known\n  rule_ids: [credential.cloud_harvest]\n";
-    let all = "suppressions:\n- name: known\n  session_ids: [ses_steps]\n";
-    for (case, list, expected) in [
+fn an_allowlisted_step_hides_no_chain() {
+    // Severity, suppressed, has the chain.
+    let alone = [("informational", true, false)];
+    let chain = ("critical", false, true);
+    for (case, criterion, before, expected) in [
         (
             "the first step",
-            first,
-            &[("high", false), ("informational", true)][..],
+            "rule_ids: [credential.cloud_harvest]",
+            &alone[..],
+            &[chain][..],
         ),
-        ("the session", all, &[("informational", true)]),
+        (
+            "the second step",
+            "rule_ids: [exfil.outbound_upload]",
+            &[("medium", false, false)],
+            &[chain, ("informational", true, false)],
+        ),
+        (
+            "both steps",
+            "categories: [credential_harvesting, exfiltration]",
+            &alone,
+            &[chain, ("informational", true, false)],
+        ),
+        (
+            "all",
+            "rule_ids: [credential.cloud_harvest, exfil.outbound_upload, chain.harvest_then_exfil]",
+            &alone,
+            &[("informational", true, true)],
+        ),
+        (
+            "the session",
+            "session_ids: [ses_steps]",
+            &alone,
+            &[("informational", true, true)],
+        ),
     ] {
+        let list = format!("suppressions:\n- name: known\n  {criterion}\n");
         let steps = Steps::new();
         let path = steps.harness.temp.path().join("allowlist.yaml");
         fs::write(&path, list).unwrap();
@@ -416,73 +442,21 @@ fn an_allowlisted_first_step_hides_no_later_one() {
             found.sort();
             found
         };
+        let owned = |expected: &[(&str, bool, bool)]| {
+            let owned = expected
+                .iter()
+                .map(|(severity, hidden, chain)| ((*severity).to_owned(), *hidden, *chain));
+            owned.collect::<Vec<_>>()
+        };
         steps.run(0, 0, HARVEST);
-        assert_eq!(found(), [("informational".into(), true, false)], "{case}");
+        assert_eq!(found(), owned(before), "{case}");
         steps.pass(50);
         steps.run(1, 60, UPLOAD);
-        let now = found();
-        let expected = expected.iter().map(|(severity, hidden)| {
-            // Only what the allowlist hides has the chain.
-            ((*severity).to_owned(), *hidden, *hidden)
-        });
-        assert_eq!(now, expected.collect::<Vec<_>>(), "{case}");
+        assert_eq!(found(), owned(expected), "{case}");
         for _ in 0..3 {
             assert!(found().is_empty(), "{case}");
         }
     }
-}
-
-/// An allowlist entry for the first step takes nothing from the later one: its alert is
-/// that of a store that is not looked back at.
-#[test]
-fn an_allowlisted_first_step_weakens_no_later_one() {
-    let later = |indexed: bool| {
-        let steps = Steps::new();
-        if !indexed {
-            let drop = "drop index session_message_session_seq_idx";
-            steps.writer.execute(drop, []).unwrap();
-        }
-        let path = steps.harness.temp.path().join("allowlist.yaml");
-        let list = "suppressions:\n- name: known\n  rule_ids: [credential.cloud_harvest]\n";
-        fs::write(&path, list).unwrap();
-        let options = ["--allowlist", path.to_str().unwrap()];
-        let scan = || assert!(steps.harness.scan_with(&options).status.success());
-        steps.run(0, 0, HARVEST);
-        scan();
-        steps.pass(50);
-        let seen = steps.harness.events().len();
-        steps.run(1, 60, UPLOAD);
-        scan();
-        let events = steps.harness.events().split_off(seen).into_iter();
-        let mut events = events
-            .filter(|event| event["event_type"] == "detection")
-            .filter(|event| event["session_id"] == "ses_steps")
-            .collect::<Vec<_>>();
-        assert_eq!(events.len(), 1 + usize::from(indexed));
-        events.retain(|event| {
-            let tags = event["tags"].as_array().unwrap();
-            !tags.iter().any(|tag| tag == "suppressed")
-        });
-        let [event] = &mut events[..] else {
-            panic!("{events:?}")
-        };
-        // What is another in every store or scan.
-        let event = event.as_object_mut().unwrap();
-        for name in ["event_id", "observed_at", "ingested_at", "source_path_hash"] {
-            assert!(event.remove(name).is_some(), "{name}");
-        }
-        for item in event["evidence"].as_array_mut().unwrap() {
-            if item["field"] == "canonical_observation_id" {
-                item.as_object_mut().unwrap().remove("hash");
-            }
-        }
-        event.clone()
-    };
-    let found = later(true);
-    assert_eq!(found["severity"], "high");
-    let evidence = found["evidence"].as_array().unwrap();
-    assert!(evidence.iter().any(|item| item["field"] == "command"));
-    assert_eq!(found, later(false));
 }
 
 /// A chain that a sink did not get is in the local log, once. It is no news at each

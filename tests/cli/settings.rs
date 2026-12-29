@@ -26,6 +26,49 @@ fn telltale(home: &Path) -> Command {
     command
 }
 
+/// A relative XDG base directory is ignored, as its specification says: it
+/// would make the directory a command runs in, such as a cloned repository,
+/// the user's configuration, state or session store.
+#[test]
+fn a_relative_xdg_directory_is_ignored_with_a_word_about_it() {
+    let temp = tempdir().expect("tempdir");
+    let (home, project) = (temp.path().join("home"), temp.path().join("project"));
+    let policies = project.join("nested/telltale/policies.d");
+    fs::create_dir_all(&home).expect("home");
+    fs::create_dir_all(&policies).expect("policies");
+    fs::write(policies.join("p.yaml"), "enabled_categories: [none]\n").expect("policy");
+
+    let run = |args: &[&str]| {
+        let output = telltale(&home)
+            .args(args)
+            .env("XDG_CONFIG_HOME", "nested")
+            .env("XDG_STATE_HOME", "nested-state")
+            .env("XDG_DATA_HOME", "nested-data")
+            .current_dir(&project)
+            .output()
+            .expect("run telltale");
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.stdout, stderr)
+    };
+    let (stdout, stderr) = run(&["config", "validate"]);
+    let validated: serde_json::Value = serde_json::from_slice(&stdout).expect("JSON");
+    assert!(
+        validated["rule_count"].as_u64().expect("count") > 0,
+        "{validated}"
+    );
+    assert_eq!(validated["policy_path"], serde_json::Value::Null);
+    let told = "XDG_CONFIG_HOME is not an absolute path and is ignored";
+    assert_eq!(stderr.matches(told).count(), 1, "{stderr}");
+
+    let (_, stderr) = run(&["scan", "--once"]);
+    for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"] {
+        assert_eq!(stderr.matches(name).count(), 1, "{name}: {stderr}");
+    }
+    let entries = fs::read_dir(&project).expect("project").count();
+    assert_eq!(entries, 1, "a scan writes nothing into the project");
+}
+
 #[test]
 fn deployed_settings_drive_scan_and_report_each_origin() {
     let temp = tempdir().expect("tempdir");
@@ -488,8 +531,9 @@ fn an_out_of_range_admission_limit_fails_scan_and_watch_before_output() {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr).trim_end(),
                 format!(
-                    "invalid scan.max_source_bytes: {value} (settings file 50-admission.yaml); \
-                     expected 1 to 1073741824 bytes, or unset for no admission limit"
+                    "invalid scan.max_source_bytes: {value} (settings file settings.d{}50-admission.yaml); \
+                     expected 1 to 1073741824 bytes, or unset for no admission limit",
+                    std::path::MAIN_SEPARATOR
                 ),
                 "{command:?}"
             );
@@ -554,8 +598,14 @@ fn unordered_risk_thresholds_fail_every_consumer_before_output() {
         if args[1] != "provenance" {
             assert_eq!(
                 stderr.trim_end(),
-                "invalid risk thresholds: low=90 (settings file 50-unordered.yaml) is above \
-                 medium=50 (settings file 50-unordered.yaml); expected low <= medium <= high <= critical",
+                format!(
+                    "invalid risk thresholds: low=90 ({file}) is above medium=50 ({file}); \
+                     expected low <= medium <= high <= critical",
+                    file = format_args!(
+                        "settings file settings.d{}50-unordered.yaml",
+                        std::path::MAIN_SEPARATOR
+                    )
+                ),
                 "{args:?}"
             );
         }
@@ -736,4 +786,13 @@ fn unknown_rule_fails_scan(patterns: &str, expected: &str) {
     assert!(stderr.contains(expected), "{stderr}");
     assert!(!stderr.contains("SECRET-SHAPE"), "{stderr}");
     assert!(!log_path.exists(), "no output before the error");
+
+    // The preflight compiles as the scan does and says the same.
+    let validate = telltale(temp.path())
+        .args(["config", "validate", "--config-dir"])
+        .arg(&config_root)
+        .output()
+        .expect("run telltale config validate");
+    assert!(!validate.status.success());
+    assert_eq!(String::from_utf8_lossy(&validate.stderr), stderr);
 }

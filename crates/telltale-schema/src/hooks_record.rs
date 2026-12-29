@@ -15,7 +15,7 @@ use crate::action_record::{
 use crate::action_record_v2::{ACTION_RECORD_V2_ID, ActionRecordV2};
 use crate::clients::ClientId;
 use crate::destination_facts::DestinationFacts;
-use crate::event::{PrivacySanitizer, SanitizationContext, validate_rule_ids};
+use crate::event::{PrivacySanitizer, SanitizationContext, id_for_logs, validate_rule_ids};
 use crate::observation::ObservationStage;
 
 /// Value of the `schema` field of a hooks record.
@@ -347,9 +347,15 @@ pub struct HooksHarness {
     pub permission_mode: Option<String>,
 }
 
+crate::debug_for_logs!(HooksSession { agent_type, cwd_sha256 } instead {
+    session_id: id_for_logs("session", session_id),
+    agent_id: agent_id.as_deref().map(|id| id_for_logs("agent", id)),
+    prompt_id: prompt_id.as_deref().map(|id| id_for_logs("source-event", id)),
+});
+
 /// The harness session an observation belongs to. Labels are bounded
 /// as the telemetry envelope ADR describes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksSession {
     /// The harness session ID; empty for records without a session.

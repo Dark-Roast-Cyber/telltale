@@ -62,12 +62,14 @@ fn opencode_sqlite_scan_options_require_exact_source_identity() {
 fn opencode_v2_scan_options_preserve_stored_monotone_watermark_and_drain_mode() {
     let source = opencode_test_source();
     let mut state = ScanState::default();
+    // The clock of the scans, later than what they read.
+    const SCANNED: u64 = 2_000_000;
     // Save/load preserves both the monotone checkpoint and the raw cut.
     for (high_water, draining) in [(1_000_000, false), (900_000, true), (800_000, false)] {
         if draining {
-            state.observe_sqlite_ingestion_drain(&source, SESSION_MESSAGE, high_water, 42);
+            state.observe_sqlite_ingestion_drain(&source, SESSION_MESSAGE, high_water, SCANNED);
         } else {
-            state.observe_sqlite_ingestion_cursor(&source, SESSION_MESSAGE, high_water, 42);
+            state.observe_sqlite_ingestion_cursor(&source, SESSION_MESSAGE, high_water, SCANNED);
         }
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("state.json");

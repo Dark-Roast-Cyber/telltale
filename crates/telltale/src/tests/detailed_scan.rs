@@ -224,4 +224,5 @@ mod public_contracts;
 #[cfg(any(feature = "opencode-sqlite", unix))]
 mod resume_tokens;
 mod scan_control;
+mod source_failures;
 mod window_cuts;

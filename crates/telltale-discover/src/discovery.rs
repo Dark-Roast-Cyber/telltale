@@ -18,8 +18,9 @@ use crate::layout::{self, StoreFiles};
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
 
-/// Why discovery under a root failed.
-#[derive(Debug, Clone, Eq, PartialEq)]
+/// Why discovery under a root failed. `Display` and `Debug` do not name the root, as
+/// they can end in a log. Read it from the field to tell your operator.
+#[derive(Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DiscoveryError {
     /// The root is not a readable directory.
@@ -31,18 +32,27 @@ pub enum DiscoveryError {
 impl fmt::Display for DiscoveryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRoot { root } => {
-                write!(
-                    formatter,
-                    "discovery root is not a readable directory: {}",
-                    root.display()
-                )
+            Self::InvalidRoot { .. } => {
+                formatter.write_str("discovery root is not a readable directory")
             }
-            Self::Traversal { root, source_id } => write!(
+            Self::Traversal { source_id, .. } => write!(
                 formatter,
-                "could not traverse discovery root {} for source {source_id}",
-                root.display()
+                "could not traverse the discovery root for source {source_id}"
             ),
+        }
+    }
+}
+
+impl fmt::Debug for DiscoveryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRoot { .. } => formatter
+                .debug_struct("InvalidRoot")
+                .finish_non_exhaustive(),
+            Self::Traversal { source_id, .. } => formatter
+                .debug_struct("Traversal")
+                .field("source_id", source_id)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -57,10 +67,21 @@ impl std::error::Error for DiscoveryError {}
 /// and store-file overrides). A setting left out is unset. The home directory
 /// is the only trust anchor; a relocated or overridden location never becomes
 /// one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// `Debug` shows the names of the settings, not their values or the home directory.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProfileRoots {
     home: PathBuf,
     settings: BTreeMap<String, OsString>,
+}
+
+impl fmt::Debug for ProfileRoots {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProfileRoots")
+            .field("settings", &self.settings.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Platform data-home settings profile discovery reads besides the registry's.
@@ -111,22 +132,37 @@ impl ProfileRoots {
         names
     }
 
+    /// Every setting given, by name.
+    #[doc(hidden)]
+    pub fn settings(&self) -> &BTreeMap<String, OsString> {
+        &self.settings
+    }
+
     fn setting(&self, name: &str) -> Option<OsString> {
         self.settings.get(name).cloned()
     }
 }
 
-/// Where discovery looks.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where discovery looks. `Debug` shows no path.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DiscoveryRoot {
     /// Stores laid out below this directory, which is also the only trust
     /// anchor. `.` is the current directory like any other relative path;
     /// no relocation or override applies. A directory holding the synthetic
-    /// fixture layout is read as fixtures.
+    /// fixture layout and no real store is read as fixtures ([`fixture_sign`]).
     Directory(PathBuf),
     /// A user profile with the caller's resolved settings.
     Profile(ProfileRoots),
+}
+
+impl fmt::Debug for DiscoveryRoot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Directory(_) => formatter.debug_struct("Directory").finish_non_exhaustive(),
+            Self::Profile(profile) => formatter.debug_tuple("Profile").field(profile).finish(),
+        }
+    }
 }
 
 impl From<&Path> for DiscoveryRoot {
@@ -1126,7 +1162,14 @@ fn source_search_root_on(
     if root.is_fixture(registry) {
         return source_def.fixture_path(root.path());
     }
+    real_search_root_on(platform, root, source_def)
+}
 
+fn real_search_root_on(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+) -> PathBuf {
     match source_def.root {
         PathRoot::ProjectLocal => root.path().join(
             source_def
@@ -1137,17 +1180,85 @@ fn source_search_root_on(
     }
 }
 
-pub fn is_fixture_root(root: &Path, registry: &[ClientDef]) -> bool {
+/// What makes a root look like a tree of test data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FixtureSign {
+    /// The marker file or the first folder of the flat fixture layout, below
+    /// the root.
+    pub path: PathBuf,
+    /// The root holds a session store of a harness too, so it is read as a home
+    /// and what is in the fixture layout is not read.
+    pub beside_real_store: bool,
+}
+
+impl FixtureSign {
+    /// Whether it is the marker file, which someone put there for this purpose.
+    pub fn is_marker(&self) -> bool {
+        self.path == Path::new(FIXTURE_MARKER)
+    }
+}
+
+/// The marker `.telltale-fixtures` or the flat fixture layout in `root`.
+///
+/// Folder names such as `codex/sessions` are plausible in anyone's home, and an
+/// agent can create them and the marker. Neither may hide a store that exists.
+pub fn fixture_sign(root: &Path, registry: &[ClientDef]) -> Option<FixtureSign> {
     // A store-file source's fixture layout is also its real data-home layout.
     // It cannot identify synthetic data by itself; single-client fixtures can
     // opt in with an explicit marker. Other flattened fixture paths differ
     // from host paths.
-    root.join(".telltale-fixtures").is_file()
-        || registry
+    let marker = PathBuf::from(FIXTURE_MARKER);
+    let path = if root.join(&marker).is_file() {
+        marker
+    } else {
+        registry
             .iter()
             .flat_map(|client| client.sources.iter())
             .filter(|source_def| layout::store_files(source_def).is_none())
-            .any(|source_def| source_def.fixture_path(root).exists())
+            .map(|source_def| source_def.fixture_path(Path::new("")))
+            .find(|path| root.join(path).exists())?
+    };
+    Some(FixtureSign {
+        path,
+        beside_real_store: holds_real_store(root, registry),
+    })
+}
+
+const FIXTURE_MARKER: &str = ".telltale-fixtures";
+
+/// Whether `root` is read in the fixture layout: it has a [`FixtureSign`] and
+/// no session store where discovery of a home looks for one.
+pub fn is_fixture_root(root: &Path, registry: &[ClientDef]) -> bool {
+    fixture_sign(root, registry).is_some_and(|sign| !sign.beside_real_store)
+}
+
+fn holds_real_store(root: &Path, registry: &[ClientDef]) -> bool {
+    let directory = DiscoveryRoot::Directory(root.to_path_buf());
+    registry
+        .iter()
+        .flat_map(|client| client.sources.iter())
+        .filter(|source_def| source_def.root != PathRoot::ProjectLocal)
+        .any(|source_def| {
+            let fixture = source_def.fixture_path(root);
+            let own = layout::store_files(source_def)
+                .map(|store| store_data_directory(store, root, None));
+            // Only the kind that a harness makes: a file in the place of its folder
+            // holds no session.
+            let is_store = |path: PathBuf| match source_def.pattern {
+                SourcePattern::ExactFile(name)
+                    if path.file_name().is_some_and(|file| file == name) =>
+                {
+                    path.is_file()
+                }
+                _ => path.is_dir(),
+            };
+            real_search_roots_on(current_host_platform(), &directory, *source_def)
+                .into_iter()
+                .filter(|path| *path != fixture)
+                .chain(own)
+                .any(is_store)
+        })
 }
 
 fn source_search_roots(
@@ -1169,10 +1280,18 @@ pub fn source_search_roots_on(
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
     if root.is_fixture(registry) {
-        return vec![source_search_root_on(platform, root, source_def, registry)];
+        return vec![source_def.fixture_path(root.path())];
     }
+    real_search_roots_on(platform, root, source_def)
+}
+
+fn real_search_roots_on(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+) -> Vec<PathBuf> {
     let Some(store) = layout::store_files(&source_def) else {
-        let default = source_search_root_on(platform, root, source_def, registry);
+        let default = real_search_root_on(platform, root, source_def);
         let Some(profile) = root.profile() else {
             return vec![default];
         };

@@ -10,6 +10,11 @@ fn override_document_failures_have_closed_codes() {
     );
     let version = rejected(base_builder().override_document("version: 2\noverrides: []\n"));
     assert_eq!(version.code(), RuleContentErrorCode::UnsupportedVersion);
+    let policy = rejected(base_builder().policy_document("version: 2\n"));
+    assert_eq!(
+        (policy.code(), policy.document()),
+        (RuleContentErrorCode::UnsupportedVersion, Some("policy:1"))
+    );
     let no_reason = rejected(base_builder().override_document(overrides(
         "  - rule_id: syn.base\n    reason: ' '\n    score: 5\n",
     )));

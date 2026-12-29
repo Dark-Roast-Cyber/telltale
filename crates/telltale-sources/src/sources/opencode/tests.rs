@@ -17,7 +17,7 @@ const V2_TABLES: &str = "create table session_v2 (id text primary key, agent tex
 
 fn read(path: std::path::PathBuf) -> Result<usize, SourceReadError> {
     let read = SourceRead::new(OpenCodeSqliteReadOptions::default());
-    extract_opencode_native_source(&source(path), read, None)
+    extract_opencode_native_source(&source(path), read, None, None)
         .map(|extraction| extraction.records.len())
 }
 

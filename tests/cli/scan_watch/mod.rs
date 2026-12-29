@@ -8,6 +8,7 @@ mod config_and_paths;
 mod dedup;
 mod detections;
 mod event_privacy;
+mod fixture_roots;
 mod heartbeat;
 mod invocation;
 mod large_sources;

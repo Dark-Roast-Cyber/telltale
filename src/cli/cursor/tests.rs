@@ -10,8 +10,8 @@ fn fixture(path: &Path) -> SqliteIngestionCursor {
         path: "synthetic-not-a-live-store.db".into(),
     };
     let mut state = ScanState::default();
-    state.observe_sqlite_ingestion_cursor(&source, "session_message", 100, 1);
-    state.observe_sqlite_ingestion_drain(&source, "session_message", 50, 2);
+    state.observe_sqlite_ingestion_cursor(&source, "session_message", 100, 101);
+    state.observe_sqlite_ingestion_drain(&source, "session_message", 50, 102);
     state.observe_sqlite_ingestion_cursor(&source, "part", 200, 3);
     state.observe_sources(std::slice::from_ref(&source), 4);
     state.seen_detection_fingerprints.insert("retained".into());

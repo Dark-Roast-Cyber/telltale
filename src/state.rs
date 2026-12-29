@@ -1096,6 +1096,13 @@ impl ScanState {
             .and_then(|cursor| cursor.continue_after_time_updated)
     }
 
+    /// The clock of the scan that stored this position, from before it read.
+    pub(crate) fn sqlite_ingestion_observed_at(&self, source: &Source, table: &str) -> Option<u64> {
+        self.sqlite_ingestion_cursors
+            .get(&sqlite_ingestion_cursor_key(source, table))
+            .map(|cursor| cursor.observed_at_unix_ms)
+    }
+
     pub(crate) fn observe_sqlite_ingestion_cursor(
         &mut self,
         source: &Source,
@@ -1103,7 +1110,10 @@ impl ScanState {
         last_time_updated: i64,
         observed_at_unix_ms: u64,
     ) {
-        let last_time_updated = self.take_over_checkpoint(source, table, last_time_updated);
+        let last_time_updated =
+            self.take_over_checkpoint(source, table, last_time_updated, |prior| {
+                prior.last_time_updated
+            });
         self.insert_sqlite_ingestion_cursor(
             source,
             table,
@@ -1113,7 +1123,10 @@ impl ScanState {
         );
     }
 
-    /// Record both the raw cut for strict continuation and a monotone checkpoint.
+    /// Record both the raw cut for strict continuation and a monotone checkpoint. One
+    /// that was ahead of the scan that stored it goes back to that scan: below its
+    /// overlap the next scan leaves out messages without parts, and those written since
+    /// may lie after the cut.
     pub(crate) fn observe_sqlite_ingestion_drain(
         &mut self,
         source: &Source,
@@ -1122,7 +1135,11 @@ impl ScanState {
         observed_at_unix_ms: u64,
     ) {
         let cut = last_time_updated;
-        let last_time_updated = self.take_over_checkpoint(source, table, last_time_updated);
+        let last_time_updated =
+            self.take_over_checkpoint(source, table, last_time_updated, |prior| {
+                let scanned = i64::try_from(prior.observed_at_unix_ms).unwrap_or(i64::MAX);
+                prior.last_time_updated.min(scanned)
+            });
         self.insert_sqlite_ingestion_cursor(
             source,
             table,
@@ -1132,7 +1149,8 @@ impl ScanState {
         );
     }
 
-    /// The monotone checkpoint of a stream that moves to `last_time_updated`.
+    /// The monotone checkpoint of a stream that moves to `last_time_updated`, where
+    /// `checkpoint_of` gives that of a stored position.
     /// A stream that supersedes others starts from their checkpoint, and
     /// their cursors end with it. One that already has a checkpoint keeps to
     /// it: a release that does not know the stream moved the others since, and
@@ -1142,17 +1160,21 @@ impl ScanState {
         source: &Source,
         table: &str,
         last_time_updated: i64,
+        checkpoint_of: impl Fn(&SqliteIngestionCursor) -> i64,
     ) -> i64 {
         let superseded = telltale_sources::acquisition::resume_descriptor(source)
             .map_or(&[][..], |descriptor| descriptor.superseded_by(table));
-        let own = self.sqlite_ingestion_cursor_time_updated(source, table);
+        let own = self
+            .sqlite_ingestion_cursors
+            .get(&sqlite_ingestion_cursor_key(source, table));
+        let own = own.map(&checkpoint_of);
         let mut checkpoint = own.map_or(last_time_updated, |prior| prior.max(last_time_updated));
         for stream in superseded {
             let key = sqlite_ingestion_cursor_key(source, stream);
             if let Some(prior) = self.sqlite_ingestion_cursors.remove(&key)
                 && own.is_none()
             {
-                checkpoint = checkpoint.max(prior.last_time_updated);
+                checkpoint = checkpoint.max(checkpoint_of(&prior));
             }
         }
         checkpoint

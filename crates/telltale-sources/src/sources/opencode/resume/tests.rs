@@ -49,6 +49,72 @@ fn positions_round_trip_through_canonical_token_text() {
     }
 }
 
+/// The start and the limit below which only messages with parts are read, for a scan
+/// at 100 minutes whose overlap begins at 90.
+#[test]
+fn a_stored_position_goes_back_to_the_overlap_of_its_scan() {
+    const MINUTE: i64 = 60_000;
+    let read_at = |text: &str, now: u64| {
+        let position = decode(text).unwrap();
+        let read = DESCRIPTOR.resume_stored(&[(position, 6_000_000)], now);
+        let start = read.options.message_min_time_updated.unwrap();
+        (start, read.parts_only_below.unwrap())
+    };
+    let read = |text: &str| read_at(text, 6_000_000);
+    let from = 90 * MINUTE;
+    for (text, expected) in [
+        // Whole windows: at the clock, a little ahead, and further.
+        ("session_part:6000000", (from, from)),
+        ("session_part:5400000", (80 * MINUTE, 80 * MINUTE)),
+        ("session_part:6600000", (from, from)),
+        ("session_part:6600001", (100 * MINUTE + 1, 100 * MINUTE + 1)),
+        // Cuts: a little ahead, further, and before the overlap.
+        ("session_part_window:6300000:6300000", (from, from)),
+        (
+            "session_part_window:6600001:6600001",
+            (6_600_002, 100 * MINUTE + 1),
+        ),
+        (
+            "session_part_window:5000000:5000000",
+            (5_000_001, 5_000_000 - 10 * MINUTE),
+        ),
+        // The catch-up of an upgrade: what the older release read stays read.
+        ("session_part_window:5700000:5", (6, 85 * MINUTE)),
+        ("session_part_window:6300000:5", (6, from)),
+    ] {
+        assert_eq!(read(text), expected, "{text}");
+    }
+    // The scan took long: the clock has reached what was ahead of its start.
+    for text in [
+        "session_part:9600000",
+        "session_part_window:9600000:9600000",
+    ] {
+        assert_eq!(read_at(text, 9_600_000), (from, from), "{text}");
+    }
+    // Ahead of one clock only: that of the scan is the later one, and the clock was set
+    // back since. Reading begins before the clock of now.
+    let window = "session_part_window:6500000:6500000";
+    let back = 6_500_000 - 11 * MINUTE;
+    let earlier = back - 10 * MINUTE;
+    assert_eq!(read_at(window, back as u64), (earlier, earlier));
+    // Ahead of both clocks, or a week from one of them, it is told.
+    let is_ahead = |scanned: u64, now: u64| {
+        let position = decode("session_part:900000000").unwrap();
+        DESCRIPTOR
+            .resume_stored(&[(position, scanned)], now)
+            .is_ahead()
+    };
+    assert!(!is_ahead(900_000_000, 899_000_000) && !is_ahead(899_000_000, 900_000_000));
+    assert!(is_ahead(899_000_000, 899_000_000));
+    assert!(is_ahead(1, 900_000_000) && is_ahead(900_000_000, 1));
+    // Of two positions, the clock of the one that the read goes on from counts.
+    let parts = decode("session_part:6000000").unwrap();
+    let message = decode("session_message:9000000").unwrap();
+    let both = DESCRIPTOR.resume_stored(&[(message, 1), (parts, 6_000_000)], 6_000_000);
+    assert_eq!(both.options.message_min_time_updated, Some(from));
+    assert_eq!(DESCRIPTOR.resume_stored(&[], 1), bootstrap());
+}
+
 #[test]
 fn a_retired_part_position_still_decodes_but_resumes_nothing() {
     let part = decode("99000000").unwrap();

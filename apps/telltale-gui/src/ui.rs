@@ -273,11 +273,14 @@ pub fn open_files(k: &Kit, key: &str) -> El {
 /// from.
 pub fn plain(error: &str) -> String {
     let error = error.rsplit("caused by: ").next().unwrap_or(error).trim();
-    let staged = format!(" (settings file {MANAGED})");
+    // Telltale 0.8 leaves out the folder.
+    let folder = format!("settings.d{}", std::path::MAIN_SEPARATOR);
+    let staged = [&*folder, ""].map(|folder| format!(" (settings file {folder}{MANAGED})"));
     // Without the file's name, the line says nothing.
-    let nameless = error.contains("<path>") || error.contains(&staged);
+    let nameless = error.contains("<path>") || staged.iter().any(|staged| error.contains(staged));
     let mut text = error
-        .replace(&staged, "")
+        .replace(&staged[0], "")
+        .replace(&staged[1], "")
         .replace(" '<path>'", "")
         .replace(" 'deployment:<path>:0'", "")
         .replace(" <path>", "")
@@ -653,10 +656,20 @@ mod tests {
         let staged = format!(
             "invalid risk thresholds: low=99 (settings file {MANAGED}) is above medium=50 (default)"
         );
+        let folder = format!("(settings file settings.d{}", std::path::MAIN_SEPARATOR);
+        let in_folder = staged.replace("(settings file ", &folder);
         let cases = [
             (
                 staged.as_str(),
                 "Invalid risk thresholds: low=99 is above medium=50 (default)",
+            ),
+            (
+                in_folder.as_str(),
+                "Invalid risk thresholds: low=99 is above medium=50 (default)",
+            ),
+            (
+                "invalid settings file settings.d/a.yaml: unknown field `nope` at line 2 column 1",
+                "Invalid settings file settings.d/a.yaml: unknown field nope at line 2 column 1",
             ),
             (
                 "invalid settings file <path>: log_rotation.keep: expected usize at line 2 column 22",

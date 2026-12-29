@@ -445,6 +445,174 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
     assert!(cursor.get("continue_after_time_updated").is_none());
 }
 
+fn clock() -> i64 {
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+    i64::try_from(now.as_millis()).unwrap()
+}
+
+/// A position a few minutes ahead of the clock is not told as one. A clock set back by
+/// a few more lets OpenCode write before the overlap of that position.
+#[test]
+fn a_position_a_little_ahead_hides_nothing_after_a_small_step_of_the_clock() {
+    const MINUTE: i64 = 60_000;
+    for parts in [false, true] {
+        let h = Harness::new();
+        let writer = Connection::open(&h.database).unwrap();
+        writer.execute_batch(SESSION_SCHEMA).unwrap();
+        if parts {
+            let table = opencode_session_parts::PART_SCHEMA;
+            writer.execute_batch(table).unwrap();
+        }
+        session(&writer, "ses");
+        let now = clock();
+        let ahead = serde_json::json!({"type": "system"});
+        message(&writer, "ahead", "ses", 0, now + 9 * MINUTE, ahead);
+        h.successful();
+        let command = bash(
+            "call",
+            "echo synthetic-v2-command-marker",
+            serde_json::json!({"status":"running", "metadata":{}}),
+        );
+        message(
+            &writer,
+            "new",
+            "ses",
+            1,
+            now - 4 * MINUTE,
+            assistant(command),
+        );
+        h.successful();
+        h.successful();
+        let told = h.events();
+        let command = serde_json::json!(["synthetic.v2.command"]);
+        let told = told.iter().filter(|event| event["rule_ids"] == command);
+        assert_eq!(told.count(), 1, "parts {parts}");
+    }
+}
+
+/// The machine can sleep between two windows of one scan. Its last message is then far
+/// later than its start, and what was written meanwhile can lie long before that.
+#[test]
+fn a_scan_that_took_long_leaves_nothing_before_its_last_message_unread() {
+    const MINUTE: i64 = 60_000;
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let now = clock();
+    let last = serde_json::json!({"type": "system"});
+    message(&writer, "last", "ses", 1, now - 1_000, last);
+    h.successful();
+    // As if that scan had begun an hour before.
+    let mut saved: Value = serde_json::from_slice(&fs::read(&h.state).unwrap()).unwrap();
+    let cursors = saved["sqlite_ingestion_cursors"].as_object_mut().unwrap();
+    let cursor = cursors.values_mut().next().unwrap();
+    cursor["observed_at_unix_ms"] = (now - 60 * MINUTE).into();
+    fs::write(&h.state, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let command = bash(
+        "call",
+        "echo synthetic-v2-command-marker",
+        serde_json::json!({"status":"running", "metadata":{}}),
+    );
+    message(
+        &writer,
+        "new",
+        "ses",
+        0,
+        now - 59 * MINUTE,
+        assistant(command),
+    );
+    h.successful();
+    let told = h.events();
+    let command = serde_json::json!(["synthetic.v2.command"]);
+    let told = told.iter().filter(|event| event["rule_ids"] == command);
+    assert_eq!(told.count(), 1);
+}
+
+/// An unfinished backlog goes on after its cut. What is written after the scan can be
+/// dated before a cut that is near the clock, and is read all the same.
+#[test]
+fn a_backlog_reads_what_was_written_before_a_cut_near_the_clock() {
+    const MINUTE: i64 = 60_000;
+    let mut wrong = Vec::new();
+    // The cut, relative to the clock; the date of a message written after the scan,
+    // relative to the time that the scan stored; whether the store has a table of parts,
+    // which that message does not use; whether the next scan goes back to it.
+    for (cut, written, parts, found) in [
+        (5 * MINUTE, 0, false, true),
+        // Earlier than ten minutes before the cut.
+        (5 * MINUTE, -6 * MINUTE, true, true),
+        // The first and the last moment that count.
+        (-1_000, -10 * MINUTE, false, true),
+        (-1_000, -10 * MINUTE, true, true),
+        (-1_000, -10 * MINUTE - 1, true, false),
+        (-30 * MINUTE, -31 * MINUTE, false, false),
+        // Told as a position ahead of the clock.
+        (30 * MINUTE, 0, true, false),
+    ] {
+        let h = Harness::new();
+        let mut writer = Connection::open(&h.database).unwrap();
+        writer.execute_batch(SESSION_SCHEMA).unwrap();
+        if parts {
+            let table = opencode_session_parts::PART_SCHEMA;
+            writer.execute_batch(table).unwrap();
+        }
+        let now = clock();
+        let text = |kind: &str| serde_json::json!({"type": kind});
+        // One window holds 4,096 sessions. The next one fails at its first message.
+        let tx = writer.transaction().unwrap();
+        for n in 0..4_096 {
+            let id = format!("s{n}");
+            session(&tx, &id);
+            message(&tx, &id, &id, 0, now + cut - 4_095 + n, text("system"));
+        }
+        session(&tx, "ses");
+        let after = now + cut + 1;
+        message(&tx, "broken", "ses", 0, after, text("synthetic-unknown"));
+        tx.commit().unwrap();
+        let first = h.successful();
+        assert_eq!(first["source_processing"]["evaluated_window_count"], 1);
+        let saved: Value = serde_json::from_slice(&fs::read(&h.state).unwrap()).unwrap();
+        let cursors = saved["sqlite_ingestion_cursors"].as_object().unwrap();
+        let cursor = cursors.values().next().unwrap();
+        assert_eq!(cursor["continue_after_time_updated"], now + cut);
+        let scanned = cursor["observed_at_unix_ms"].as_i64().unwrap();
+
+        let command = bash(
+            "call",
+            "echo synthetic-v2-command-marker",
+            serde_json::json!({"status":"running", "metadata":{}}),
+        );
+        message(
+            &writer,
+            "new",
+            "ses",
+            1,
+            scanned + written,
+            assistant(command),
+        );
+        // The backlog ends so late that its own overlap does not reach the message.
+        let last = now + cut.max(0) + 11 * MINUTE;
+        message(&writer, "last", "ses", 2, last, text("system"));
+        let repair = "UPDATE session_message SET type = 'system' WHERE id = 'broken'";
+        writer.execute(repair, []).unwrap();
+        let rest = h.successful();
+        h.successful();
+        let command = serde_json::json!(["synthetic.v2.command"]);
+        let told = h.events();
+        let told = told.iter().filter(|event| event["rule_ids"] == command);
+        if told.count() != usize::from(found) {
+            wrong.push((cut, written, parts));
+        }
+        if cut.abs() == 30 * MINUTE {
+            // Strictly after the cut, without reading anything again.
+            assert_eq!(rest["source_processing"]["parsed_record_count"], 2);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// A stored time ahead of the clock is taken at its word, and what is written
 /// until then is not selected. Every scan says so while it lasts.
 #[test]

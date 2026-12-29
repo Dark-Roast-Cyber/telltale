@@ -98,6 +98,12 @@ impl ScanControl {
         self
     }
 
+    /// The deadline, for a wait that no check can end.
+    #[doc(hidden)]
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
     /// Stop at the first check after the caller stores `true` in `flag`. The
     /// caller keeps its own handle and may share it across scans and threads.
     pub fn with_cancellation(mut self, flag: Arc<AtomicBool>) -> Self {
