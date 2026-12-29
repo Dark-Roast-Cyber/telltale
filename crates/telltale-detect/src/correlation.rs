@@ -98,7 +98,10 @@ pub fn correlate_detection_events(
         groups
             .into_iter()
             .filter_map(|((actor, rule_id), mut candidates)| {
-                candidates.sort_by_key(|candidate| candidate.timestamp);
+                candidates.sort_by_key(|candidate| {
+                    let event = candidate.event;
+                    (candidate.timestamp, &event.session_id, &event.event_id)
+                });
                 correlate_rule_window(actor, rule_id, candidates, config)
             })
             .collect(),
@@ -177,9 +180,9 @@ fn correlate_rule_window(
     let sessions = correlated_sessions(best);
     let first = best.first()?.timestamp;
     let last = best.last()?.timestamp;
-    let max_risk_score = best
+    let max_risk_score = sessions
         .iter()
-        .map(|candidate| candidate.event.risk_score)
+        .map(|session| session.risk_score)
         .max()
         .unwrap_or_default();
 
@@ -210,21 +213,26 @@ fn unique_session_count(candidates: &[Candidate<'_>]) -> usize {
         .len()
 }
 
+/// The highest-scoring detection of each session, the earliest of equals, in the
+/// order of `candidates`, which is by time.
 fn correlated_sessions(candidates: &[Candidate<'_>]) -> Vec<CorrelatedSession> {
-    let mut seen = BTreeSet::new();
-    candidates
-        .iter()
-        .filter_map(|candidate| {
-            if !seen.insert(candidate.event.session_id.as_str()) {
-                return None;
-            }
-            Some(CorrelatedSession {
-                session_id: candidate.event.session_id.clone(),
-                event_id: candidate.event.event_id.clone(),
-                timestamp: format_timestamp(candidate.timestamp),
-                severity: candidate.event.severity.clone(),
-                risk_score: candidate.event.risk_score,
-            })
+    let mut highest = BTreeMap::<&str, usize>::new();
+    for (at, candidate) in candidates.iter().enumerate() {
+        let kept = highest.entry(&candidate.event.session_id).or_insert(at);
+        if candidate.event.risk_score > candidates[*kept].event.risk_score {
+            *kept = at;
+        }
+    }
+    let chosen = highest.into_values().collect::<BTreeSet<_>>();
+    chosen
+        .into_iter()
+        .map(|at| &candidates[at])
+        .map(|candidate| CorrelatedSession {
+            session_id: candidate.event.session_id.clone(),
+            event_id: candidate.event.event_id.clone(),
+            timestamp: format_timestamp(candidate.timestamp),
+            severity: candidate.event.severity.clone(),
+            risk_score: candidate.event.risk_score,
         })
         .collect()
 }

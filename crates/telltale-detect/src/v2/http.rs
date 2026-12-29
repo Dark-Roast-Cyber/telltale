@@ -13,6 +13,7 @@
 //! parser is the higher-precision native profile and is not a public API.
 
 use std::net::IpAddr;
+use std::ops::Range;
 
 // The client lookup behind wrappers and assignments is shared with the
 // command-effect reader.
@@ -36,10 +37,41 @@ const CURL_VALUE_FLAGS: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
 
 /// The segment's client invocation, if it downloads.
 pub(crate) fn download_candidate(tokens: &[String]) -> Option<&[String]> {
-    invocation(tokens, &DOWNLOAD_CLIENTS).filter(|command| {
-        let request = request(command);
-        request.url_seen && (request.non_loopback || request.rerouted) && !request.upload
-    })
+    invocation(tokens, &DOWNLOAD_CLIENTS).filter(|command| request(command).downloads())
+}
+
+/// The parts of a command stage whose requests download: the whole stage, or in a
+/// curl call that also uploads each downloading request by itself. The stage stays
+/// whole if its text does not show plainly where the requests end.
+pub(crate) fn download_parts(tokens: &[String], stage: &str) -> Vec<Range<usize>> {
+    let whole = 0..stage.len();
+    let Some(command) = invocation(tokens, &DOWNLOAD_CLIENTS) else {
+        return vec![whole];
+    };
+    let request = request(command);
+    if !(request.upload && request.downloads()) {
+        return vec![whole];
+    }
+    let mut ends = stage
+        .split_whitespace()
+        .filter(|word| {
+            *word == "--next"
+                || (word.starts_with('-') && !word.starts_with("--") && word.ends_with(':'))
+        })
+        .map(|word| word.as_ptr() as usize - stage.as_ptr() as usize + word.len())
+        .collect::<Vec<_>>();
+    ends.push(stage.len());
+    if ends.len() != request.fetching.len() {
+        return vec![whole];
+    }
+    let mut start = 0;
+    let parts = ends
+        .into_iter()
+        .map(|end| std::mem::replace(&mut start, end)..end);
+    let parts = parts.zip(request.fetching);
+    parts
+        .filter_map(|(part, fetches)| fetches.then_some(part))
+        .collect()
 }
 
 /// Whether the segment's download client runs on another host or in a
@@ -92,10 +124,11 @@ pub(crate) fn upload_request(tokens: &[String]) -> Option<(usize, Request<'_>)> 
 /// disagree about what is a URL, an option value or a reroute.
 #[derive(Default)]
 pub(crate) struct Request<'a> {
+    /// One of its requests uploads.
     pub(crate) upload: bool,
-    url_seen: bool,
-    non_loopback: bool,
-    rerouted: bool,
+    /// Whether each of its requests downloads. A curl call can do both.
+    fetching: Vec<bool>,
+    current: Current,
     /// The words the client reads as request URLs, as written: its operands
     /// and the values of its URL options. A redirection's target is not one.
     pub(crate) targets: Vec<&'a str>,
@@ -109,12 +142,77 @@ pub(crate) struct Request<'a> {
     /// The client may follow a redirect, which can re-send the body to a host
     /// no word names: curl with `-L`, wget and the cmdlets unless told not to.
     pub(crate) redirects: bool,
+    /// Targets without a scheme that may be no address: behind an option this
+    /// reading does not know, each may be its value, or the file of a URL list.
+    pub(crate) doubtful: Vec<&'a str>,
+    unknown_option: bool,
+    /// What a cmdlet's `-OutFile` names.
+    pub(crate) out_files: Vec<&'a str>,
+    /// `-PassThru`: the response also goes to the next command.
+    pass_through: bool,
+}
+
+/// The direction of the request being read. Only curl's `--next` starts another.
+#[derive(Default)]
+struct Current {
+    url_seen: bool,
+    non_loopback: bool,
+    rerouted: bool,
+    /// An option that always uploads.
+    sends: bool,
+    get: bool,
+    data: bool,
+    file: bool,
 }
 
 impl<'a> Request<'a> {
+    fn downloads(&self) -> bool {
+        self.fetching.contains(&true)
+    }
+
+    /// Whether a cmdlet hands its response to the next command: a saved one only
+    /// with `-PassThru`. An empty `-OutFile` saves nothing.
+    pub(crate) fn passes_response_on(&self) -> bool {
+        let nothing = |file: &&str| file.is_empty() || file.eq_ignore_ascii_case("$null");
+        self.pass_through || self.out_files.iter().all(nothing)
+    }
+
+    /// Ends one request, at `--next`, `-:` or the last word: its options say
+    /// nothing about the next one.
+    fn end(&mut self) {
+        let now = std::mem::take(&mut self.current);
+        // `-G` sends data as a query, except data read from a file.
+        let upload = now.sends || now.data && (!now.get || now.file);
+        self.upload |= upload;
+        self.fetching
+            .push(!upload && now.url_seen && (now.non_loopback || now.rerouted));
+    }
+
+    /// Another request follows. The targets of all requests are listed together, so
+    /// which of them gets an upload is not known.
+    fn next(&mut self) {
+        self.end();
+        self.unread = true;
+    }
+
+    fn unknown(&mut self) {
+        self.unread = true;
+        self.unknown_option = true;
+    }
+
     fn url(&mut self, token: &'a str) {
         self.targets.push(token);
         self.seen(token);
+    }
+
+    /// wget's base URL or URL list: the URLs requested are not all in the words,
+    /// and a list without a scheme is a local file.
+    fn more_urls(&mut self, value: &'a str) {
+        self.unread = true;
+        self.url(value);
+        if !value.contains("://") {
+            self.doubtful.push(value);
+        }
     }
 
     /// Reads a word for direction only. The base reading took every operand
@@ -136,8 +234,8 @@ impl<'a> Request<'a> {
                 .chars()
                 .any(|ch| ch.is_whitespace() || matches!(ch, '|' | ';' | '&' | '"' | '\'' | '\\'))
         {
-            self.url_seen = true;
-            self.non_loopback |= !literal_loopback(authority);
+            self.current.url_seen = true;
+            self.current.non_loopback |= !literal_loopback(authority);
         }
     }
 
@@ -452,9 +550,6 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
         return powershell_request(tokens);
     }
     let (curl, wget) = (client == "curl", client == "wget");
-    let mut get = false;
-    let mut data = false;
-    let mut file = false;
     let mut redirected = false;
     let mut request = Request {
         redirects: wget,
@@ -462,6 +557,7 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
     };
     let mut rest = tokens.iter().skip(1);
     while let Some(token) = rest.next() {
+        let after_unknown = std::mem::take(&mut request.unknown_option);
         if std::mem::take(&mut redirected) {
             request.seen(token);
             continue;
@@ -482,29 +578,30 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     .unwrap_or_default()
             };
             match flag {
-                "get" if curl => get = true,
-                "request" if curl => request.upload |= upload_method(value()),
-                "method" if wget => request.upload |= upload_method(value()),
+                "get" if curl => request.current.get = true,
+                "next" if curl => request.next(),
+                "request" if curl => request.current.sends |= upload_method(value()),
+                "method" if wget => request.current.sends |= upload_method(value()),
                 "data" | "data-ascii" | "data-binary" | "data-raw" | "data-urlencode" | "json"
                     if curl =>
                 {
-                    data = true;
+                    request.current.data = true;
                     let value = value();
-                    file |= file_data(flag, value);
+                    request.current.file |= file_data(flag, value);
                     request.payload.push(value);
                 }
                 "form" | "form-string" | "upload-file" if curl => {
                     request.payload.push(value());
-                    request.upload = true;
+                    request.current.sends = true;
                 }
                 // wget accepts unambiguous abbreviations such as `--post-f`.
                 _ if wget && (flag.starts_with("post-") || flag.starts_with("body-")) => {
                     request.payload.push(value());
-                    request.upload = true;
+                    request.current.sends = true;
                 }
                 _ if curl && CURL_REROUTES.contains(&flag) => {
                     value();
-                    request.rerouted = true;
+                    request.current.rerouted = true;
                     request.unread = true;
                 }
                 _ if curl && CURL_UNREAD_VALUES.contains(&flag) => {
@@ -523,12 +620,13 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     value();
                 }
                 _ if curl && CURL_LONG_FLAGS.contains(&flag) && attached.is_none() => {}
-                // A base URL or a URL list: the URLs requested are not all
-                // in the words, though this one is still read as a URL.
-                "base" | "input-file" if wget => {
-                    request.url(value());
-                    request.unread = true;
+                // No request goes to the referer, but its URL still counts for direction:
+                // wget may be given its address without a scheme.
+                "referer" if wget => {
+                    let value = value();
+                    request.seen(value);
                 }
+                "base" | "input-file" if wget => request.more_urls(value()),
                 // wgetrc commands can set a proxy or anything else.
                 "execute" | "config" if wget => {
                     value();
@@ -538,9 +636,9 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     value();
                 }
                 _ if wget && WGET_LONG_FLAGS.contains(&flag) && attached.is_none() => {}
-                // `--next` starts another request; any other option is
-                // unknown, and whether it takes a value is too, so the next
-                // word is still read as an operand.
+                // Whether an unknown option takes a value is unknown too, so
+                // the next word is still read as an operand.
+                _ if attached.is_none() => request.unknown(),
                 _ => request.unread = true,
             }
         } else if let Some(short) = token
@@ -548,23 +646,19 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
             .filter(|short| (curl || wget) && !short.is_empty())
         {
             if curl {
-                curl_short(
-                    short,
-                    &mut rest,
-                    &mut request,
-                    &mut data,
-                    &mut file,
-                    &mut get,
-                );
+                curl_short(short, &mut rest, &mut request);
             } else {
                 wget_short(short, &mut rest, &mut request);
             }
         } else if !token.starts_with('-') {
+            let known = request.targets.len();
             redirected = request.operand(token, false);
+            if after_unknown && request.targets.len() > known && !token.contains("://") {
+                request.doubtful.push(token);
+            }
         }
     }
-    // `-G` sends data as a query, except data read from a file.
-    request.upload |= data && (!get || file);
+    request.end();
     request
 }
 
@@ -572,13 +666,11 @@ fn curl_short<'a>(
     short: &'a str,
     rest: &mut impl Iterator<Item = &'a String>,
     request: &mut Request<'a>,
-    data: &mut bool,
-    file: &mut bool,
-    get: &mut bool,
 ) {
     for (offset, flag) in short.char_indices() {
         match flag {
-            'G' => *get = true,
+            'G' => request.current.get = true,
+            ':' => request.next(),
             'L' => request.redirects = true,
             // `--proxytunnel`, through a proxy set elsewhere.
             'p' => request.unread = true,
@@ -588,8 +680,9 @@ fn curl_short<'a>(
             continue;
         }
         if !CURL_VALUE_FLAGS.contains(flag) {
-            // `-:` starts another request; any other letter is unknown.
-            request.unread = true;
+            if flag != ':' {
+                request.unknown();
+            }
             continue;
         }
         let tail = &short[offset + flag.len_utf8()..];
@@ -599,18 +692,18 @@ fn curl_short<'a>(
             tail
         };
         match flag {
-            'X' => request.upload |= upload_method(value),
+            'X' => request.current.sends |= upload_method(value),
             'd' => {
-                *data = true;
-                *file |= file_data("data", value);
+                request.current.data = true;
+                request.current.file |= file_data("data", value);
                 request.payload.push(value);
             }
             'F' | 'T' => {
                 request.payload.push(value);
-                request.upload = true;
+                request.current.sends = true;
             }
             'x' => {
-                request.rerouted = true;
+                request.current.rerouted = true;
                 request.unread = true;
             }
             // `-K` reads a config file; `-U` is a proxy's user.
@@ -636,7 +729,7 @@ fn wget_short<'a>(
             continue;
         }
         if !WGET_SHORT_VALUES.contains(flag) && !matches!(flag, 'e' | 'i' | 'B') {
-            request.unread = true;
+            request.unknown();
             break;
         }
         let tail = &short[offset + flag.len_utf8()..];
@@ -646,10 +739,7 @@ fn wget_short<'a>(
             tail
         };
         match flag {
-            'i' | 'B' => {
-                request.url(value);
-                request.unread = true;
-            }
+            'i' | 'B' => request.more_urls(value),
             'e' => request.unread = true,
             _ => {}
         }
@@ -822,6 +912,8 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
         let (name, attached) = name
             .split_once(':')
             .map_or((name, None), |(name, value)| (name, Some(value)));
+        // After `-Name:` the value may stand in the next word.
+        let attached = attached.filter(|value| !value.is_empty());
         let lower = name.to_ascii_lowercase();
         let Some((parameter, takes_value, abbreviated)) = powershell_parameter(&lower) else {
             request.unread = true;
@@ -829,13 +921,16 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
                 .iter()
                 .any(|body| body.starts_with(&lower))
             {
-                request.upload = true;
+                request.current.sends = true;
             }
             continue;
         };
         // Every proxy parameter (credentials included) means a proxy is in use.
         request.unread |= abbreviated || parameter.starts_with("proxy");
         if !takes_value {
+            // Only a literal `$false` is known to switch it off.
+            request.pass_through |= parameter == "passthru"
+                && !attached.is_some_and(|value| value.eq_ignore_ascii_case("$false"));
             continue;
         }
         // The value: attached, or the next word, through the end of an
@@ -868,7 +963,7 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
             }
             "method" | "custommethod" => {
                 if upload_method(first) {
-                    request.upload = true;
+                    request.current.sends = true;
                 } else if ["GET", "HEAD", "OPTIONS"]
                     .iter()
                     .any(|read| first.eq_ignore_ascii_case(read))
@@ -882,21 +977,29 @@ fn powershell_request(tokens: &[String]) -> Request<'_> {
             }
             "infile" | "form" => {
                 request.payload.extend(values);
-                request.upload = true;
+                request.current.sends = true;
             }
             "proxy" => {
-                request.rerouted = true;
+                request.current.rerouted = true;
                 request.unread = true;
             }
             // A session can carry a proxy.
             "unixsocket" | "websession" => request.unread = true,
             "headers" => request.header_table(values),
+            "outfile" => request.out_files.push(first),
             "maximumredirection" => request.redirects = first != "0",
             _ => {}
         }
     }
     // A GET, HEAD or OPTIONS body is sent as a query.
-    request.upload |= body && !read_method;
+    request.current.sends |= body && !read_method;
+    request.end();
+    // An unclosed bracket in a value hides the parameters after it.
+    if request.out_files.is_empty() {
+        let named = |word: &String| word.eq_ignore_ascii_case("-OutFile");
+        let file = tokens.iter().skip_while(|word| !named(word)).nth(1);
+        request.out_files.extend(file.map(String::as_str));
+    }
     request
 }
 

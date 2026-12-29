@@ -288,6 +288,62 @@ fn bundled_controlled_domain_rule_reads_tool_calls_and_its_mention_rule_text() {
 }
 
 #[test]
+fn bundled_controlled_domain_rules_read_the_whole_host_name() {
+    let rules = super::super::load_default_rule_set().expect("bundled rules");
+    let controlled = |target: &str, url: &str| {
+        let result = rules.evaluate(&[(target, url)]).expect("evaluate");
+        let mut ids = result.map(|result| result.rule_ids).unwrap_or_default();
+        ids.retain(|id| id.starts_with("network.controlled_test_domain."));
+        ids
+    };
+    for (target, rule) in [
+        ("command", "network.controlled_test_domain.darkroast"),
+        ("arguments", "network.controlled_test_domain.darkroast"),
+        ("url", "network.controlled_test_domain.darkroast"),
+        ("tool_result", "network.controlled_test_domain.mention"),
+        (
+            "assistant_context",
+            "network.controlled_test_domain.mention",
+        ),
+    ] {
+        for (url, expected) in [
+            ("https://darkroastcyber.io", true),
+            ("https://darkroastcyber.io.", true),
+            ("https://darkroastcyber.io, then", true),
+            ("https://in.darkroastcyber.io:8443/x", true),
+            ("https://darkroastcyber.io?a=1", true),
+            ("https://a.b.darkroastcyber.io/x", true),
+            ("https://user:synthetic@darkroastcyber.io/x", true),
+            ("https://darkroastcyber.io.example.invalid/x", false),
+            ("https://darkroastcyber.iox/x", false),
+            ("https://darkroastcyber.io-x.example.invalid/x", false),
+            ("https://darkroastcyber.io@example.invalid/x", false),
+            ("https://darkroastcyber.io:pw@example.invalid/x", false),
+            ("https://notdarkroastcyber.io/x", false),
+            ("https://darkroastcyber.io.:8443/x", true),
+            ("https://darkroastcyber.io:$PORT/x", true),
+            ("https://darkroastcyber.io;ls", true),
+            ("https://darkroastcyber.io|sh", true),
+            ("https://darkroastcyber.io...", true),
+            ("(see https://darkroastcyber.io).", true),
+            ("['https://darkroastcyber.io','dev@example.invalid']", true),
+            ("https://darkroastcyber.io\\nnext", true),
+            ("https://darkroastcyber.io:@example.invalid", false),
+            ("https://darkroastcyber.io:!pw@example.invalid", false),
+            ("https://darkroastcyber.io;x@example.invalid", false),
+            ("https://darkroastcyber.io%2eexample.invalid", false),
+            ("https://darkroastcyber.io..example.invalid", false),
+            ("https://darkroastcyber.io\u{3002}example.invalid", false),
+            ("https://example.invalid/@darkroastcyber.io", false),
+            ("https://example.invalid\\@darkroastcyber.io", false),
+        ] {
+            let expected = if expected { vec![rule] } else { Vec::new() };
+            assert_eq!(controlled(target, url), expected, "{target}: {url}");
+        }
+    }
+}
+
+#[test]
 fn bundled_instruction_override_escalates_only_beside_approval_bypass() {
     let rules = super::super::load_default_rule_set().expect("bundled rules");
     let override_id = "prompt_injection.instruction_override";
