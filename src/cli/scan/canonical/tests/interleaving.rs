@@ -305,6 +305,8 @@ struct Output {
     chains: BTreeSet<[u8; 16]>,
     /// Detections for a chain that the same scan had reported.
     chains_twice: usize,
+    /// Chains found by looking back that their scan did not report.
+    chains_untold: usize,
     /// Message and code.
     reported: BTreeSet<(String, String)>,
 }

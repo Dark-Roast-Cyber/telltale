@@ -8,8 +8,9 @@
 
 use super::*;
 use crate::cli::scan::{
-    EvidenceIdentity, join_looked_back, misses_new_messages, select_source_events,
+    EvidenceIdentity, RuleCoverage, join_looked_back, misses_new_messages, select_source_events,
 };
+use crate::state::ScanSourceFingerprints;
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -226,6 +227,7 @@ struct Outcome {
     /// Links of chains that the scans reported, and those of one read of the store.
     chains: [BTreeSet<[u8; 16]>; 2],
     chains_twice: usize,
+    chains_untold: usize,
     /// It was read to the end within the scans that it may take.
     ended: bool,
 }
@@ -233,6 +235,8 @@ struct Outcome {
 struct Run {
     world: Rc<RefCell<World>>,
     scanner: Scanner,
+    /// Rules of which a new match does not report a session again.
+    routine: BTreeSet<String>,
     /// Whether each scan warned of a position ahead of the clock.
     warned: Vec<bool>,
 }
@@ -250,17 +254,30 @@ impl Run {
             .map(|matches| (matches.event_id.clone(), matches))
             .collect();
         let looked_back = result.looked_back.iter().cloned();
-        let mut fingerprints = Default::default();
+        let mut fingerprints = ScanSourceFingerprints::default();
+        let rules = RuleCoverage {
+            routine: self.routine.clone(),
+            ..Default::default()
+        };
+        // What is news to the state of the last scan, whichever window tells it.
+        let mut before = ScanState::load_snapshot(&self.scanner.state).unwrap();
+        let mut news = result.looked_back.clone();
+        news.retain(|found| {
+            let fingerprint = fingerprints.get(source);
+            let (event, matches) = (&found.event, &found.matches);
+            before.links_are_news(&fingerprint, event, &self.routine, matches, &found.links)
+        });
         let joined = join_looked_back(
             state,
             &mut fingerprints,
-            &Default::default(),
+            &rules,
             &Default::default(),
             &mut detections,
             &mut matches,
             looked_back.map(|found| (source.clone(), found)).collect(),
         );
         let evidence = EvidenceIdentity {
+            routine_rules: self.routine.clone(),
             matches,
             joined,
             ..Default::default()
@@ -285,6 +302,8 @@ impl Run {
             let matches = evidence.matches.get(&event.event_id);
             told.extend(matches.into_iter().flat_map(chains));
         }
+        let mut news = news.iter().flat_map(|found| &found.links);
+        output.chains_untold += usize::from(news.any(|link| !told.contains(link)));
         output.chains.extend(told);
     }
 
@@ -372,6 +391,11 @@ fn play(seed: u64, in_order: bool) -> Outcome {
     let mut run = Run {
         world: Rc::clone(&world),
         scanner: Scanner::new(path, dir.path().join("state.json")),
+        routine: "abcdef"
+            .chars()
+            .map(|id| format!("synthetic.marker_{id}"))
+            .filter(|_| !in_order)
+            .collect(),
         warned: Vec::new(),
     };
     for act in &acts {
@@ -443,6 +467,7 @@ fn play(seed: u64, in_order: bool) -> Outcome {
             whole.detection_matches.iter().flat_map(chains).collect(),
         ],
         chains_twice: run.scanner.output.chains_twice,
+        chains_untold: run.scanner.output.chains_untold,
         ended: finished == 2,
     }
 }
@@ -494,6 +519,10 @@ fn nothing_written_in_time_is_lost_without_a_warning_whatever_the_clock_does() {
 /// Whatever ends a window or a scan between two steps, the scans report each chain that one
 /// read of the whole store has. Where messages are dated in another order than they are
 /// written, the two can differ. No scan reports one again that two of its windows have.
+///
+/// In the second run of a sequence no step alone is news, so the detection of a window
+/// that holds a second chain whole is held back. A window that finds this chain by
+/// looking back then reports it.
 #[test]
 fn a_chain_is_reported_wherever_windows_and_scans_end() {
     // In the last of these a detection for one chain shows another.
@@ -509,7 +538,9 @@ fn a_chain_is_reported_wherever_windows_and_scans_end() {
         let missed = whole.difference(found).count();
         assert_eq!(missed, 0, "seed {seed}: of {} chains", whole.len());
         assert_eq!(outcome.chains_twice, 0, "seed {seed}");
-        assert_eq!(play(seed, false).chains_twice, 0, "seed {seed}");
+        let outcome = play(seed, false);
+        assert_eq!(outcome.chains_twice, 0, "seed {seed}");
+        assert_eq!(outcome.chains_untold, 0, "seed {seed}");
         chains += whole.len();
     }
     assert!(chains > 0, "the stores had none");
