@@ -3,8 +3,8 @@
 //! scan keeps a hash of each in the scanner state (`unchanged`). Whatever is in
 //! doubt counts as changed.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -15,10 +15,10 @@ use sha2::{Digest, Sha256};
 use telltale_discover::discovery::open_resolved_file;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::files_read_along;
 #[cfg(unix)]
 use telltale_sources::acquisition::opened::OpenFile;
-use telltale_sources::acquisition::opened::{Read, observe_reads};
+use telltale_sources::acquisition::opened::{Reach, Read, observe_reads};
+use telltale_sources::acquisition::{files_read_along, read_along_directory};
 
 /// The leading bytes of `-shm`: both wal-index header copies, which every
 /// published commit rewrites, compared as opaque bytes. The reader marks that
@@ -52,7 +52,80 @@ pub(super) struct Stamp {
     /// stamp.
     #[cfg(unix)]
     shm: Option<(u64, u64)>,
-    along: Rc<Vec<FileStamp>>,
+    along: Along,
+}
+
+/// The files that a source can be read along with, by how far what it names can reach;
+/// `None` where they cannot be told.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Along {
+    own: Option<Rc<Listing>>,
+    any: Option<Rc<Listing>>,
+}
+
+impl Along {
+    fn within(&self, reach: Reach) -> Option<&Listing> {
+        match reach {
+            Reach::Own => self.own.as_deref(),
+            Reach::Any => self.any.as_deref(),
+        }
+    }
+}
+
+/// Files by path, which many sources can be read along with.
+#[derive(Debug, Default)]
+struct Listing {
+    files: Vec<FileStamp>,
+    names: OnceCell<Option<BTreeSet<String>>>,
+    lasting: OnceCell<Option<[u8; 32]>>,
+}
+
+impl PartialEq for Listing {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+    }
+}
+
+impl Eq for Listing {}
+
+impl Listing {
+    fn at(&self, path: &Path) -> Option<&FileStamp> {
+        let at = self.files.binary_search_by(|file| (*file.path).cmp(path));
+        at.ok().map(|at| &self.files[at])
+    }
+
+    /// Whether `path` could lead to none of the files on any file system. Some ignore
+    /// case, some normalise names, and Windows drops dots and spaces at the end. So a
+    /// file in any of the folders that could have the same name counts, and one whose
+    /// name is not ASCII could have every name.
+    fn surely_lacks(&self, path: &Path) -> bool {
+        let names = self.names.get_or_init(|| {
+            let names = self.files.iter().map(|file| loose_name(&file.path));
+            names.collect()
+        });
+        let name = loose_name(path);
+        name.zip(names.as_ref())
+            .is_some_and(|(name, names)| !names.contains(&name))
+    }
+
+    /// Stands for the files once the process has ended; `None` if a change could leave
+    /// the same, or if one is where it would not be read, as behind a link.
+    fn lasting(&self) -> Option<[u8; 32]> {
+        *self.lasting.get_or_init(|| {
+            let mut files = self.files.iter();
+            let are_read = files.all(FileStamp::is_reached_without_links);
+            are_read.then(|| lasting(&self.files))?
+        })
+    }
+}
+
+/// The name of a file without what a file system may ignore; `None` if it could be the
+/// same as any other: one that is not ASCII, or a short name that Windows made, which has
+/// a `~`. One without it, which only an administrator can set by hand, is not looked for.
+fn loose_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let is_plain = name.is_ascii() && !name.contains('~');
+    is_plain.then(|| name.trim_end_matches(['.', ' ']).to_ascii_lowercase())
 }
 
 /// A copy put in the place of a file can have its size and time, but is another
@@ -72,7 +145,8 @@ pub(super) struct FileStamp {
 }
 
 /// It cannot be told whether a file is as it was.
-struct InDoubt;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct InDoubt;
 
 /// How long until no change could leave a file with this time, zero once none can. A
 /// file system counts time in steps: in seconds if that is all it tells, and else in
@@ -228,10 +302,18 @@ impl FileStamp {
     }
 }
 
-/// The files read along with the sources of `client` in `directory`, as they are;
-/// `None` if that cannot be told.
-pub(super) fn stamps_along(client: ClientId, directory: &Path) -> Option<Vec<FileStamp>> {
-    let files = files_read_along(client, directory).ok()?;
+#[cfg(test)]
+thread_local! {
+    /// How often the files that a source can be read along with were looked for.
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The files that the source of `client` at `path` can be read along with, as they
+/// are; `None` if that cannot be told.
+pub(super) fn stamps_along(client: ClientId, path: &Path, reach: Reach) -> Option<Vec<FileStamp>> {
+    #[cfg(test)]
+    LISTINGS.set(LISTINGS.get() + 1);
+    let files = files_read_along(client, path, reach).ok()?;
     let mut files = files
         .iter()
         .map(|file| FileStamp::of(file).ok()?)
@@ -240,16 +322,23 @@ pub(super) fn stamps_along(client: ClientId, directory: &Path) -> Option<Vec<Fil
     Some(files)
 }
 
-/// The files read along with the sources of a client in a directory.
-type Along = BTreeMap<(ClientId, PathBuf), Option<Rc<Vec<FileStamp>>>>;
+fn lasting(files: &[FileStamp]) -> Option<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    for file in files {
+        if !file.is_settled() {
+            return None;
+        }
+        file.add_to(&mut hasher)?;
+    }
+    Some(hasher.finalize().into())
+}
 
-/// The hashes of the files that many sources are read along with; `None` for some
-/// that are not settled.
-#[derive(Default)]
-pub(super) struct AlongHashes(BTreeMap<*const Vec<FileStamp>, Option<[u8; 32]>>);
+/// What the sources of a client can be read along with, by the directory it is in: many
+/// sources can share one that holds many files.
+type Beside = BTreeMap<(ClientId, PathBuf, Reach), Option<Rc<Listing>>>;
 
 impl Stamp {
-    fn of(path: &Path, sources: &[Source], along: &mut Along) -> Result<Self, InDoubt> {
+    fn of(path: &Path, sources: &[Source], beside: &mut Beside) -> Result<Self, InDoubt> {
         let store = sources
             .iter()
             .any(|source| source.kind == SourceKind::Sqlite);
@@ -263,7 +352,7 @@ impl Stamp {
             published: None,
             #[cfg(unix)]
             shm: None,
-            along: Rc::default(),
+            along: Along::default(),
         };
         if store {
             stamp.wal = FileStamp::of(&sqlite_sidecar_path(path, "-wal"))?;
@@ -279,40 +368,49 @@ impl Stamp {
                 return Err(InDoubt);
             }
         }
-        for source in sources {
-            let directory = path.parent().unwrap_or(path);
-            let files = along
-                .entry((source.client, directory.to_path_buf()))
-                .or_insert_with(|| stamps_along(source.client, directory).map(Rc::new));
-            let files = files.as_ref().ok_or(InDoubt)?;
-            if !files.is_empty() {
-                stamp.along = Rc::clone(files);
+        let mut listing = |client, reach| {
+            let Some((directory, kind)) = read_along_directory(client, path, reach) else {
+                return Some(Rc::default());
+            };
+            let known = beside.entry((client, directory, kind));
+            let files = known.or_insert_with(|| {
+                let files = stamps_along(client, path, reach)?;
+                Some(Rc::new(Listing {
+                    files,
+                    ..Listing::default()
+                }))
+            });
+            files.clone()
+        };
+        // One file can be of several clients. Only one of them reads others along.
+        let clients = sources.iter().map(|source| source.client);
+        let clients = clients.collect::<BTreeSet<_>>();
+        let is_empty = |files: &Option<Rc<Listing>>| {
+            files.as_ref().is_some_and(|files| files.files.is_empty())
+        };
+        (stamp.along.own, stamp.along.any) = (Some(Rc::default()), Some(Rc::default()));
+        for client in clients {
+            let own = listing(client, Reach::Own);
+            let any = listing(client, Reach::Any);
+            for (all, files) in [(&mut stamp.along.own, own), (&mut stamp.along.any, any)] {
+                if is_empty(all) {
+                    *all = files;
+                } else if !is_empty(&files) {
+                    *all = None;
+                }
             }
         }
         Ok(stamp)
     }
 
-    /// Stands for this stamp once the process has ended. `None` if a change right
-    /// after it was taken could leave the same one: nothing would tell of it. `None`
-    /// also if a file read along is behind a link, where it would not be read.
-    pub(super) fn lasting(&self, along: &mut AlongHashes) -> Option<[u8; 32]> {
-        let hash_all = |files: &[FileStamp]| {
-            let mut hasher = Sha256::new();
-            for file in files {
-                if !file.is_settled() {
-                    return None;
-                }
-                file.add_to(&mut hasher)?;
-            }
-            Some(<[u8; 32]>::from(hasher.finalize()))
+    /// Stands for this stamp once the process has ended, for a source that names only
+    /// files within `reach`, or none. `None` if a change right after it was taken could
+    /// leave the same one: nothing would tell of it.
+    pub(super) fn lasting(&self, reach: Option<Reach>) -> Option<[u8; 32]> {
+        let along = match reach {
+            Some(reach) => Some(self.along.within(reach)?.lasting()?),
+            None => None,
         };
-        let read_along = Rc::as_ptr(&self.along);
-        let read_along = along.0.entry(read_along);
-        let read_along = (*read_along.or_insert_with(|| {
-            let mut files = self.along.iter();
-            let are_read = files.all(FileStamp::is_reached_without_links);
-            are_read.then(|| hash_all(&self.along))?
-        }))?;
         let mut hasher = Sha256::new();
         for (client, source_id) in &self.identities {
             hash_parts(
@@ -320,9 +418,9 @@ impl Stamp {
                 [client.as_str().as_bytes(), source_id.as_bytes()],
             );
         }
-        let file = hash_all(std::slice::from_ref(&self.file))?;
+        let file = lasting(std::slice::from_ref(&self.file))?;
         let wal = match &self.wal {
-            Some(wal) => Some(hash_all(std::slice::from_ref(wal))?),
+            Some(wal) => Some(lasting(std::slice::from_ref(wal))?),
             None => None,
         };
         hash_parts(
@@ -331,12 +429,23 @@ impl Stamp {
                 &file[..],
                 wal.as_ref().map_or(&[], |wal| &wal[..]),
                 self.published.as_ref().map_or(&[], |sample| &sample[..]),
-                &read_along,
+                format!("{reach:?}").as_bytes(),
+                along.as_ref().map_or(&[], |along| &along[..]),
             ],
         );
         #[cfg(unix)]
         hash_parts(&mut hasher, [format!("{:?}", self.shm).as_bytes()]);
         Some(hasher.finalize().into())
+    }
+
+    /// The size of the file.
+    pub(super) fn bytes(&self) -> u64 {
+        self.file.bytes
+    }
+
+    /// Whether every file that the source could be read along with is known.
+    fn knows_all_along(&self) -> bool {
+        self.along.own.is_some() && self.along.any.is_some()
     }
 }
 
@@ -344,6 +453,11 @@ impl Stamp {
 #[derive(Default)]
 struct Opened {
     files: Vec<FileStamp>,
+    /// The files that the source names, and those of them that were not there.
+    named: Vec<(PathBuf, Reach)>,
+    absent: BTreeSet<PathBuf>,
+    /// What was told of the size of files that the source names.
+    sizes: Vec<(PathBuf, Reach, Option<u64>)>,
     /// Those of each read of a store. Their names are not known.
     #[cfg(unix)]
     stores: Vec<Vec<OpenFile>>,
@@ -361,15 +475,24 @@ impl Opened {
             Read::Store(_, files) => self.stores.push(files.to_vec()),
             #[cfg(not(unix))]
             Read::Store(..) => self.in_doubt = true,
+            Read::Named(path, reach) => self.named.push((path.to_path_buf(), reach)),
+            Read::Sized(path, reach, bytes) => {
+                self.sizes.push((path.to_path_buf(), reach, bytes));
+            }
+            Read::Absent(path) => _ = self.absent.insert(path.to_path_buf()),
             Read::Missed => self.in_doubt = true,
         }
     }
 }
 
-/// Runs `read`, which reads the source that `stamp` was taken of, and says whether it
-/// read just the files that the stamp describes, as they were then. Their paths can
-/// have led elsewhere for that time only.
-pub(super) fn reads_as_stamped<T>(stamp: Option<&Stamp>, read: impl FnOnce() -> T) -> (T, bool) {
+/// Runs `read`, which reads the source that `stamp` was taken of, and says how far the
+/// files that it names reach, `None` if it names none. That is only if it read just the
+/// files that the stamp describes, as they were then: their paths can have led
+/// elsewhere for that time only.
+pub(super) fn reads_as_stamped<T>(
+    stamp: Option<&Stamp>,
+    read: impl FnOnce() -> T,
+) -> (T, Result<Option<Reach>, InDoubt>) {
     let opened = Rc::new(RefCell::new(Opened::default()));
     let result = {
         let opened = Rc::clone(&opened);
@@ -378,24 +501,48 @@ pub(super) fn reads_as_stamped<T>(stamp: Option<&Stamp>, read: impl FnOnce() -> 
             read,
         )
     };
-    let as_stamped = stamp.is_some_and(|stamp| stamp.is_of(&opened.borrow()));
-    (result, as_stamped)
+    let reach = stamp.ok_or(InDoubt);
+    let reach = reach.and_then(|stamp| stamp.reach_of(&opened.borrow()));
+    (result, reach)
 }
 
 impl Stamp {
-    fn is_of(&self, opened: &Opened) -> bool {
-        let along = |file: &FileStamp| {
-            let at = self
-                .along
-                .binary_search_by(|known| known.path.cmp(&file.path));
-            at.is_ok_and(|at| self.along[at] == *file)
+    /// How far the files reach that a source names, which was read as `opened` says.
+    fn reach_of(&self, opened: &Opened) -> Result<Option<Reach>, InDoubt> {
+        let named = opened.named.iter().map(|(_, reach)| *reach);
+        let reach = named.chain(opened.sizes.iter().map(|size| size.1)).max();
+        let along = match reach {
+            Some(reach) => Some(self.along.within(reach).ok_or(InDoubt)?),
+            None => None,
         };
-        let mut files = opened.files.iter();
+        let as_it_was = |file: &FileStamp| {
+            *file == self.file || along.is_some_and(|along| along.at(&file.path) == Some(file))
+        };
+        // One that was there when the stamp was taken and not when it was looked for can
+        // be back by now.
+        let paths = opened.files.iter().map(|file| &*file.path);
+        let paths = paths.collect::<BTreeSet<_>>();
+        let surely_lacks = |path: &Path| along.is_some_and(|along| along.surely_lacks(path));
+        let is_told = |path: &Path| {
+            let is_opened = paths.contains(path);
+            let was_there = along.is_some_and(|along| along.at(path).is_some());
+            is_opened != opened.absent.contains(path)
+                && is_opened == was_there
+                && (is_opened || surely_lacks(path))
+        };
         let is_read = opened.files.contains(&self.file);
         #[cfg(unix)]
         let is_read = (is_read || !opened.stores.is_empty())
             && opened.stores.iter().all(|files| self.is_store_of(files));
-        !opened.in_doubt && is_read && files.all(|file| *file == self.file || along(file))
+        let has_size = |(path, _, bytes): &(PathBuf, Reach, Option<u64>)| {
+            let was = along.and_then(|along| along.at(path));
+            was.map(|file| file.bytes) == *bytes && (bytes.is_some() || surely_lacks(path))
+        };
+        let is_told =
+            opened.named.iter().all(|(path, _)| is_told(path)) && opened.sizes.iter().all(has_size);
+        let is_as_stamped =
+            !opened.in_doubt && is_read && is_told && opened.files.iter().all(as_it_was);
+        is_as_stamped.then_some(reach).ok_or(InDoubt)
     }
 
     /// Whether `files` are the store, its log and its index, and no other: one more
@@ -416,13 +563,25 @@ impl Stamp {
 /// one in doubt.
 pub(super) type Stamps = BTreeMap<PathBuf, Option<Stamp>>;
 
+/// What the files beside a source are is only in doubt for one that names such files,
+/// which reading it tells.
 pub(super) fn stamps(index: &SourceIndex) -> Stamps {
-    let mut along = Along::new();
-    let mut stamp = |path: &Path, sources: &[Source]| Stamp::of(path, sources, &mut along).ok();
+    let mut beside = Beside::new();
+    let mut stamp = |path: &Path, sources: &[Source]| Stamp::of(path, sources, &mut beside).ok();
     index
         .iter()
         .map(|(path, sources)| (path.clone(), stamp(path, sources)))
         .collect()
+}
+
+/// [`stamps`], where a source is in doubt if any file is that it could be read along
+/// with, whatever it names.
+pub(super) fn stamps_with_all_along(index: &SourceIndex) -> Stamps {
+    let mut stamps = stamps(index);
+    for stamp in stamps.values_mut() {
+        stamp.take_if(|stamp| !stamp.knows_all_along());
+    }
+    stamps
 }
 
 /// A plain read of the leading `-shm` bytes; never opens the database. A

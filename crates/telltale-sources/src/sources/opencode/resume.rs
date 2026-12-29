@@ -271,6 +271,29 @@ impl SourceRead {
         self
     }
 
+    /// Whether it selects every message that `other` would select of the same store. One
+    /// without a start selects the newest messages only.
+    #[doc(hidden)]
+    pub fn covers(self, other: Self) -> bool {
+        let (own, others) = (self.options, other.options);
+        let starts = (
+            own.message_min_time_updated,
+            others.message_min_time_updated,
+        );
+        let starts_as_early = match starts {
+            (Some(own), Some(other)) => own <= other,
+            (own, other) => own.is_none() && other.is_none(),
+        };
+        let selects_as_many = self.parts_only_below.is_none_or(|own| {
+            let other = other.parts_only_below;
+            other.is_some_and(|other| own <= other)
+        });
+        starts_as_early
+            && selects_as_many
+            && own.message_limit >= others.message_limit
+            && (self.finds_unread_parts || !other.finds_unread_parts)
+    }
+
     /// Re-read the window from `from`, inclusive.
     pub fn reread_from(mut self, from: i64) -> Self {
         self.options.message_min_time_updated = Some(from);
