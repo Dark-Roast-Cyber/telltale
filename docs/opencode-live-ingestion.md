@@ -327,6 +327,8 @@ The state remembers which chains it reported, up to 1,024 hashes for one session
 32,768 for all, the oldest going first. From 1,024 hashes of a session on, or once those
 of a session were dropped, the content of the detection decides: nothing is sent again,
 but a new chain whose event says the same as one that was sent is not reported either.
+While both steps of a second chain are within the overlap, the
+[limit for all sources](rule-format.md#a-second-chain-in-one-session) applies.
 
 A chain can be sent once more, without new activity in its session, when its first alert
 had no room to show its last step: the state then does not know that chain until a scan

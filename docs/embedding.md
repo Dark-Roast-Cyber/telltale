@@ -1058,6 +1058,10 @@ Three scores exist and must stay distinct: native finding risk
   reports it as `action_link: "within_calls:N"` with `action_within_seconds`
   null, or the link's `minutes` converted to seconds. Every bundled category
   chain except `chain.download_then_execute` declares such a link.
+- Each action that completes a chain names it, also a second one of the same kind in the
+  session. An Event 3 session detection names a chain once, however often it completed.
+  A host that alerts on session events, or reads the CLI's log, can miss the later ones: see
+  [a second chain in one session](rule-format.md#a-second-chain-in-one-session).
 - A category chain without a declared link is ordered within a 15-minute
   source-time window (`ACTION_CHAIN_WINDOW_SECONDS = 900`,
   `action_within_seconds: 900`). A modifier that names only rule IDs and
