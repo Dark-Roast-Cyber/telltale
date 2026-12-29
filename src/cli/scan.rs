@@ -1272,9 +1272,6 @@ fn run_scan_part(
             ScanPhase::CanonicalWrite
         });
         verify_lock()?;
-        // What the later parts find is not to wait for the delivery of this one.
-        let turn = DeliveryBudget::turn();
-        let budget = if later.is_empty() { budget } else { &turn };
         if persistent_replay {
             sink_failures = config
                 .execution
@@ -1286,7 +1283,14 @@ fn run_scan_part(
                 prepared_state.install_replace(config.execution.state_path)?;
             }
             recorder.enter(ScanPhase::RemoteDelivery);
-            match config.execution.sinks.deliver_durable_within(budget) {
+            // What the later parts find is not to wait for the delivery of this one. The
+            // last part sends for all.
+            let delivered = if later.is_empty() {
+                config.execution.sinks.deliver_durable_within(budget)
+            } else {
+                Ok(Vec::new())
+            };
+            match delivered {
                 Ok(failures) => sink_failures.extend(failures),
                 // The events are stored and the state is saved, so a retry of this
                 // scan would find nothing for the other sinks. Watch delivers what

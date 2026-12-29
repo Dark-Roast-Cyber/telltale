@@ -309,7 +309,8 @@ fn poison_delivery_is_dead_but_does_not_wedge_a_later_valid_event() {
 
 #[test]
 fn poison_delivery_preserves_valid_work_at_the_dispatch_time_boundary() {
-    for (step_millis, deferred) in [(99, false), (100, true), (101, true)] {
+    // The fourth look at the clock is the one before the valid row is sent.
+    for (step_millis, deferred) in [(24, false), (25, true), (26, true)] {
         assert_poison_delivery_progress(step_millis, deferred);
     }
 }

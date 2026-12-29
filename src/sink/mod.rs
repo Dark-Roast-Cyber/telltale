@@ -15,6 +15,7 @@ mod splunk_hec;
 mod test_support;
 
 use durable_dispatch::DeliveryLane;
+use std::sync::atomic::Ordering;
 
 pub(crate) use batches::Undelivered;
 pub(crate) use durable_dispatch::DeliveryBudget;
@@ -197,6 +198,8 @@ pub(crate) struct DeliveryError {
     pub undelivered: Option<Undelivered>,
     /// The lock another process held, if that is why.
     busy: Option<crate::file_lock::LockBusy>,
+    /// Whether the durable queue has no room, which a delivery can change.
+    queue_is_full: bool,
 }
 
 impl DeliveryError {
@@ -212,6 +215,7 @@ impl DeliveryError {
             message,
             undelivered: None,
             busy: None,
+            queue_is_full: false,
         }
     }
 
@@ -281,6 +285,8 @@ pub(crate) struct SinkSet {
     durable_sink_ids: Vec<String>,
     durable_capacity_limits: outbox::CapacityLimits,
     durable_replay_active: bool,
+    /// Which durable sink begins the next dispatch, counted on.
+    next_to_begin: std::sync::atomic::AtomicUsize,
     /// See [`Self::destinations`].
     destinations: String,
     #[cfg(test)]
@@ -329,6 +335,9 @@ impl SinkSet {
             .ok_or("durable outbox path is missing")?;
         let _outbox = outbox::Outbox::open(outbox_path)?;
         self.durable_replay_active = true;
+        // Each scan is a process of its own, so the count begins somewhere else.
+        let somewhere = usize::try_from(outbox::unix_millis()).unwrap_or_default();
+        *self.next_to_begin.get_mut() = somewhere;
         Ok(())
     }
 
@@ -686,7 +695,9 @@ impl SinkSet {
             if let Err(error) =
                 outbox.check_capacity_for_payloads(log_path, &batch.payloads, limits)
             {
-                if !self.has_every_durable_transport() {
+                let refusal = error.downcast_ref::<DeliveryError>();
+                let is_full = refusal.is_some_and(|refusal| refusal.queue_is_full);
+                if !is_full || !self.has_every_durable_transport() {
                     return Err(error);
                 }
                 let clock = outbox::SystemDeliveryClock;
@@ -885,8 +896,9 @@ impl SinkSet {
     /// try again: that would send the same row each time.
     ///
     /// Each sink sends one row at a time and all sinks at once, so a slow one takes
-    /// nothing from the others. Nothing is sent once the budget is spent; a request
-    /// under way keeps its own timeout, and its result is recorded.
+    /// nothing from the others. Nothing is chosen or sent once the budget is spent, and
+    /// another sink begins each time, so that none is always the last. A request under
+    /// way keeps its own timeout, and its result is recorded.
     fn dispatch_durable_with_outbox(
         &self,
         outbox: &mut outbox::Outbox,
@@ -908,8 +920,10 @@ impl SinkSet {
         let sinks = lanes.iter().map(|lane| &*lane.entry.sink);
         let sinks = sinks.collect::<Vec<_>>();
         let now = clock.now_millis();
+        let limit = budget.left();
         let started = clock.monotonic_now();
         let spent = || clock.monotonic_now().duration_since(started);
+        let turn = self.next_to_begin.fetch_add(1, Ordering::Relaxed);
         let mut stopped = None;
         std::thread::scope(|scope| {
             let (answered, answers) = std::sync::mpsc::channel();
@@ -917,15 +931,15 @@ impl SinkSet {
             let send_next = |outbox: &mut outbox::Outbox, lanes: &mut [DeliveryLane], at| {
                 let lane: &mut DeliveryLane = &mut lanes[at];
                 let sink: &(dyn EventSink + Send + Sync) = sinks[at];
-                // Each sink has its first row also when it took long to begin.
-                while lane.rows > 0
-                    && !budget.left().is_zero()
-                    && (lane.rows == budget.rows || spent() < budget.left())
-                {
+                while lane.rows > 0 && spent() < limit {
                     let Some(ready) = outbox.next_ready_delivery(lane.entry.sink.name(), now)?
                     else {
                         break;
                     };
+                    // Choosing it takes time as well.
+                    if spent() >= limit {
+                        break;
+                    }
                     lane.rows -= 1;
                     if let Some(row) = lane.close_failure_alert(outbox, ready, now)? {
                         let answered = answered.clone();
@@ -943,7 +957,8 @@ impl SinkSet {
                 }
                 Ok::<_, Box<dyn std::error::Error>>(false)
             };
-            for at in 0..lanes.len() {
+            for offset in 0..lanes.len() {
+                let at = turn.wrapping_add(offset) % lanes.len();
                 match send_next(outbox, &mut lanes, at) {
                     Ok(sent) => under_way += usize::from(sent),
                     Err(error) => {

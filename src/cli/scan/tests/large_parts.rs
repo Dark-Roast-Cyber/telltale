@@ -431,6 +431,62 @@ fn a_delivery_given_up_between_two_parts_is_found_by_the_next_scan() {
     }
 }
 
+/// What the log holds each time the receiver is reached.
+struct Reached {
+    log: PathBuf,
+    detections: Arc<Mutex<Vec<usize>>>,
+}
+
+impl EventSink for Reached {
+    fn name(&self) -> &str {
+        "remote"
+    }
+
+    fn emit(&self, _events: &[Event]) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+
+    fn emit_canonical_once(&self, _payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        let log = logged(self.log.parent().unwrap(), "detection");
+        self.detections.lock().unwrap().push(log.len());
+        Ok(())
+    }
+}
+
+/// Nothing is sent before every part has read its session and written what it found.
+#[test]
+fn no_part_of_a_scan_waits_for_the_delivery_of_an_earlier_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path();
+    let detections = Arc::<Mutex<Vec<_>>>::default();
+    let remote = Reached {
+        log: directory.join("events.jsonl"),
+        detections: Arc::clone(&detections),
+    };
+    let mut sinks = log_to(directory, None);
+    sinks.add_best_effort_with_retry("remote", Box::new(remote), RetryConfig::default());
+    sinks.enable_persistent_replay_with_capacity(
+        directory.join("outbox/outbox.sqlite"),
+        vec!["remote".to_owned()],
+        crate::sink::outbox::CapacityLimits::default(),
+    );
+    sinks.activate_persistent_replay().unwrap();
+    session(directory, "small.jsonl", false, &attack("small"));
+    for name in ["one", "two"] {
+        session(directory, &format!("{name}.jsonl"), true, &attack(name));
+    }
+    let rules = RuleInputs::default();
+    with_config(directory, &sinks, &rules, None, |config| {
+        run(config, ScanTargets::Full);
+    });
+    let detections = detections.lock().unwrap();
+    assert!(detections.len() >= 3, "{detections:?}");
+    assert!(
+        detections.iter().all(|logged| *logged == 3),
+        "{detections:?}"
+    );
+}
+
 /// `telltale status` speaks of the whole scan that wrote the latest health event,
 /// also when each of its parts wrote one, and of no scan before it.
 #[test]

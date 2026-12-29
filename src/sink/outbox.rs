@@ -2186,13 +2186,15 @@ fn capacity_exceeded_error(
     projected: u64,
     limit: u64,
 ) -> Box<dyn std::error::Error> {
-    Box::new(DeliveryError::new(
+    let mut error = DeliveryError::new(
         DeliveryErrorClass::DurableStorage,
         0,
         format!(
             "durable capacity exceeded: limit_kind={limit_kind} current={current} projected={projected} limit={limit}"
         ),
-    ))
+    );
+    error.queue_is_full = true;
+    Box::new(error)
 }
 
 fn inspect_unread_jsonl_capacity(

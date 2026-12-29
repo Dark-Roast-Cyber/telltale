@@ -40,15 +40,73 @@ fn a_scan_sends_what_its_budget_allows_and_no_more() {
     let sent = || calls.lock().expect("calls").len();
     // Each row takes a second, and the time of all dispatches of a scan counts.
     let budget = scan_budget();
-    let clock = FakeClock::with_dispatch_step(1_000, 1_000);
+    let clock = FakeClock::with_dispatch_step(1_000, 500);
     sinks.dispatch_within(&clock, &budget).expect("dispatch");
-    assert_eq!(sent(), 10);
+    assert_eq!(sent(), 9, "the tenth would begin at the deadline");
     sinks.dispatch_within(&clock, &budget).expect("dispatch");
-    assert_eq!(sent(), 10, "nothing is begun once it is spent");
+    assert_eq!(sent(), 9, "nothing is begun once it is spent");
     let clock = FakeClock::new(1_000);
     let next = scan_budget();
     sinks.dispatch_within(&clock, &next).expect("dispatch");
     assert_eq!(sent(), 60);
+}
+
+/// Also the first one of a sink. Each look at the clock takes a second here, there is one
+/// before a row is chosen and one before it is sent, and the sinks begin in turn.
+#[test]
+fn no_request_begins_after_the_deadline_and_no_sink_is_always_last() {
+    for (seconds, turns) in [
+        (0, [[0, 0, 0]; 3]),
+        (2, [[0, 0, 0]; 3]),
+        // Enough for one.
+        (3, [[1, 0, 0], [1, 1, 0], [1, 1, 1]]),
+    ] {
+        for rows in [16, usize::MAX] {
+            let directory = tempdir().expect("directory");
+            let (sinks, calls): (Vec<_>, Vec<_>) = ["a", "b", "c"]
+                .map(|name| ScriptedDurableSink::new(name, []))
+                .into_iter()
+                .unzip();
+            let sinks = sinks.into_iter().map(|sink| Box::new(sink) as _);
+            let (sinks, ..) = waiting(directory.path(), 5, sinks.collect());
+            let clock = FakeClock::with_dispatch_step(1_000, 1_000);
+            for sent in turns {
+                let budget = DeliveryBudget::new(seconds * SECOND, rows);
+                sinks.dispatch_within(&clock, &budget).expect("dispatch");
+                let calls = calls.iter().map(|calls| calls.lock().unwrap().len());
+                assert_eq!(calls.collect::<Vec<_>>(), sent, "{seconds} s, {rows} rows");
+            }
+        }
+    }
+}
+
+/// Only a full queue is a reason to send before the log is written.
+#[test]
+fn an_event_that_is_refused_for_something_else_starts_no_delivery() {
+    let directory = tempdir().expect("directory");
+    let (sink, calls) = ScriptedDurableSink::new("remote", []);
+    let (mut sinks, events, _) = waiting(directory.path(), 3, vec![Box::new(sink)]);
+    let log = directory.path().join("events.jsonl");
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
+        "jsonl",
+        Box::new(LocalJsonlSink::with_rotation(
+            &log,
+            RotationConfig::disabled(),
+        )),
+        &log,
+        None,
+        None,
+    );
+    let mut other = make_health_event();
+    other.event_id.clone_from(&events[0].event_id);
+    other.rule_count = Some(7);
+    let error = sinks.persist_within(&[other], &scan_budget()).unwrap_err();
+    assert!(
+        error.to_string().contains("different canonical payload"),
+        "{error}"
+    );
+    assert!(calls.lock().expect("calls").is_empty());
+    assert!(!log.exists());
 }
 
 /// Answers only once it was told to.

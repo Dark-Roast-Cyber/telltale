@@ -1282,11 +1282,14 @@ or prune generations. This is not a distributed lock service and does not preven
 at-least-once crash replay duplicates.
 
 `telltale scan` begins deliveries for at most 5 seconds in all, however many sinks there
-are. What is left waits for the next scan. `telltale watch` delivers once a second, at
+are and also when it reads session files over 128 MiB one after the other: it sends once
+all are read and what they gave is in the local JSONL. What is left waits for the next
+scan. `telltale watch` delivers once a second, at
 most 16 events for each sink and none begun after 100 ms, so it notices changes and stop
 signals meanwhile. In both:
 
-- the sinks are served at the same time, so a slow one takes nothing from the others;
+- the sinks are served at the same time, so a slow one takes nothing from the others, and
+  another one begins each time;
 - events go out in the order they were found, a retry that is due in its own place;
 - a sink's turn ends at a failure that the next event would meet too, such as no
   connection, 429, 5xx or refused credentials. An outage so uses up the attempts of
