@@ -172,6 +172,42 @@ fn known_gaps_stay_as_they_are() {
     }
 }
 
+/// A quote that is escaped in a string of a list does not close it, and a bracket in the
+/// string does not close the list: all of it is masked, and nothing behind it.
+#[test]
+fn a_list_ends_with_its_own_bracket() {
+    for list in [
+        r#"["part\"]V", "V"]"#,
+        r#"["part\"V", "V"]"#,
+        r#"["it's V", "V"]"#,
+        r#"["\"", "V]", ["V"]]"#,
+        "[\n  \"part\\\"]V\",\n  \"V\"\n]",
+    ] {
+        for name in ["secret: password: ", "credentials:\n  password: "] {
+            let mut text = format!("{name}{}\nrun the command", list.replace('V', VALUE));
+            for strings in 0..3 {
+                for shown in outputs(&text) {
+                    assert!(!shown.contains("Synth"), "{strings} {text:?}: {shown:?}");
+                    let after = shown.contains("run the command");
+                    assert!(after, "{strings} {text:?}: {shown:?}");
+                }
+                text = serde_json::json!({ "command": text }).to_string();
+            }
+        }
+    }
+}
+
+/// A backslash that is itself escaped does not escape the quote behind it.
+#[test]
+fn a_list_ends_behind_other_backslashes() {
+    for list in [r#"["V \\", "V"]"#, r#"['part\']V', 'V']"#] {
+        let text = format!("secret: password: {}, then", list.replace('V', VALUE));
+        for shown in outputs(&text) {
+            assert_eq!(shown, "secret: [redacted-secret] [redacted-secret], then");
+        }
+    }
+}
+
 /// What another value is found by is not hidden: texts that were built from random parts.
 #[test]
 fn every_value_that_was_found_is_still_found() {

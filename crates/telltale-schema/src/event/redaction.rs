@@ -3447,7 +3447,10 @@ fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
                     .as_ref()
                     .map_or(offset, |classified| classified.source_offset(offset))
         };
-        let mut scanner = AssignmentScanner::new(scanned);
+        let mut scanner = classified.as_ref().map_or_else(
+            || AssignmentScanner::new(scanned),
+            |classified| AssignmentScanner::decoded(text, classified),
+        );
         let mut offset = 0;
         while offset < scanned.len() {
             if let Some(assignment) = scanner.scan(offset, true) {
@@ -3638,7 +3641,7 @@ fn redact_assignments_outside_urls<E>(
         return redact_literal_assignments(text, allow_flags, charge);
     };
     let mut redacted = String::with_capacity(text.len());
-    let mut scanner = AssignmentScanner::new(&classified.text);
+    let mut scanner = AssignmentScanner::decoded(text, &classified);
     let mut classified_offset = 0;
     let mut source_offset = 0;
 
@@ -3911,6 +3914,9 @@ struct AssignmentScanner<'a> {
     /// The rest of such a value where an assignment in it reaches behind it. Those in it
     /// are read as any other, and what stands between them is masked for the value.
     covered: Range<usize>,
+    /// Of a decoded text, what it was, and where each sign was written there: tells how
+    /// deep a quote is.
+    decoded: Option<(&'a str, &'a DecodedAssignmentSyntax)>,
 }
 
 /// A name that stands where another's value is read: `credentials:`, then
@@ -3960,6 +3966,14 @@ impl<'a> AssignmentScanner<'a> {
             taken: None,
             read_to: 0,
             covered: 0..0,
+            decoded: None,
+        }
+    }
+
+    fn decoded(source: &'a str, classified: &'a DecodedAssignmentSyntax) -> Self {
+        Self {
+            decoded: Some((source, classified)),
+            ..Self::new(&classified.text)
         }
     }
 
@@ -4077,7 +4091,7 @@ impl<'a> AssignmentScanner<'a> {
         if rest.starts_with(['[', '|', '>']) {
             if name.value >= self.read_to {
                 self.read_to = if rest.starts_with('[') {
-                    list_end(text, name.value)
+                    self.list_end(name.value)
                 } else {
                     block_end(text, name)
                 };
@@ -4100,6 +4114,44 @@ impl<'a> AssignmentScanner<'a> {
         name.value_end = name.value + word.len();
         name.is_part = word.len() < end;
         Some(name)
+    }
+
+    /// Where the list that opens at `start` ends: past the bracket that closes it, or with
+    /// the text, which can have been cut off. A quote that is in more strings than the one
+    /// that opened a string is in that string.
+    fn list_end(&self, start: usize) -> usize {
+        let text = self.text;
+        // In how many strings a quote is: the backslashes of the text before it come in
+        // pairs at that depth.
+        let depth_of = |at: usize| {
+            let before = match self.decoded {
+                Some((source, decoded)) => &source[..decoded.source_offset(at + 1) - 1],
+                None => &text[..at],
+            };
+            let slashes = before.len() - before.trim_end_matches('\\').len();
+            (slashes + 1).trailing_zeros()
+        };
+        let (mut quote, mut depth) = (None, 0);
+        let mut end = text.len();
+        for (at, character) in text[start..].char_indices() {
+            match (character, quote) {
+                ('"' | '\'', None) => quote = Some((character, depth_of(start + at))),
+                (_, Some((open, inside))) => {
+                    if open == character && depth_of(start + at) <= inside {
+                        quote = None;
+                    }
+                }
+                ('[', None) => depth += 1,
+                (']', None) if depth == 1 => {
+                    end = start + at + 1;
+                    break;
+                }
+                (']', None) => depth -= 1,
+                _ => {}
+            }
+        }
+        note_reads(end - start);
+        end
     }
 
     /// Where the value of the assignment that starts at `offset` starts, in
@@ -4295,28 +4347,6 @@ fn taken_name(text: &str, mut value: Range<usize>, allow_flags: bool) -> Option<
         value_end: at,
         is_part: false,
     })
-}
-
-/// Where the list that opens at `start` ends: past the bracket that closes it, or with the
-/// text, which can have been cut off.
-fn list_end(text: &str, start: usize) -> usize {
-    let (mut quote, mut depth) = (None, 0);
-    let mut end = text.len();
-    for (at, character) in text[start..].char_indices() {
-        match (character, quote) {
-            ('"' | '\'', None) => quote = Some(character),
-            (_, Some(open)) if open == character => quote = None,
-            ('[', None) => depth += 1,
-            (']', None) if depth == 1 => {
-                end = start + at + 1;
-                break;
-            }
-            (']', None) => depth -= 1,
-            _ => {}
-        }
-    }
-    note_reads(end - start);
-    end
 }
 
 /// Where the block (`|`, `>`) that is the value of `name` ends: before the break of the
