@@ -55,6 +55,43 @@ fn a_value_is_found_behind_a_package_manager() {
     }
 }
 
+/// What names a secret for the objects behind it does so in the word as well.
+#[test]
+fn every_name_of_an_object_is_kept_in_the_word() {
+    let long = format!("{}_PASSWORD", "a".repeat(300));
+    for command in COMMANDS {
+        for name in [
+            "prod/password",
+            "/prod/db/api_key",
+            "~/db/password",
+            "arn:aws:ssm:x:1:parameter/prod/password",
+            "a=b/token",
+            "DB_PASSWORD",
+            &long,
+        ] {
+            for form in [
+                r#"C {"name":"N", "value":"V"}"#,
+                r#"C {"key":"N", "value":"V"}"#,
+                r#"C {'name':'N', 'value':'V'}"#,
+                r#"C {\"name\":\"N\", \"value\":\"V\"}"#,
+                r#"C {"value":"V", "name":"N"}"#,
+                r#"C [{"name":"N", "value":"V"}]"#,
+                r#"C set(name="N", value="V")"#,
+            ] {
+                let form = form.replace('C', command).replace('V', VALUE);
+                let text = form.replace('N', name);
+                for shown in [
+                    redact_multiline_full(&text).0,
+                    excerpt(&text, None).text,
+                    redact_sensitive_text(&text),
+                ] {
+                    assert!(!shown.contains("Synth"), "{text:?}: {shown:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Of the word, only signs and names show, and nothing where it holds no list or object.
 #[test]
 fn the_word_after_a_package_manager_stays_hidden() {

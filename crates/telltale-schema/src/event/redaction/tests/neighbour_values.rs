@@ -690,6 +690,7 @@ fn a_long_name_and_one_like_a_path_or_a_blob_still_name_their_value() {
             "/home/user/db/password",
             "ab/ab/ab/ab/ab/ab/ab/ab/password",
             "~/service/db_password",
+            "arn:aws:ssm:x:1:parameter/prod/password",
         ]
         .map(str::to_owned),
     );

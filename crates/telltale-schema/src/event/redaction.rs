@@ -23,7 +23,9 @@ use declared_values::{
 };
 use far_names::ClearPart;
 pub use far_names::{FarNames, NamedValues, SamePlace};
-use neighbour_values::{Neighbours, marker_at, mask_all, mask_neighbours, names_secret};
+use neighbour_values::{
+    Neighbours, marker_at, mask_all, mask_neighbours, names_secret, names_value,
+};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -839,14 +841,12 @@ fn structure_of(argument: &str) -> String {
         |word: &str, roles: &[&str]| roles.iter().any(|role| word.eq_ignore_ascii_case(role));
     // Of the word before it, whether it says that a name follows (`name="DB_PASSWORD"`).
     let mut names_next = false;
-    let mut is_kept = |word: &str, rest: &str| {
+    let is_kept = |word: &str, rest: &str, names_next: &mut bool| {
         let is_name = names_secret(word);
-        let is_named = std::mem::take(&mut names_next) && is_name;
         let after = rest.trim_start_matches(['"', '\'', '\\']);
         let is_key = after.starts_with([':', '=']);
-        names_next = is_key && is_role(word, &["name", "key"]);
-        is_named
-            || is_key && (is_name || is_role(word, &["name", "key", "value"]))
+        *names_next = is_key && is_role(word, &["name", "key"]);
+        is_key && (is_name || is_role(word, &["name", "key", "value"]))
             || is_name && word.starts_with('-')
     };
     let mut kept = String::new();
@@ -861,8 +861,15 @@ fn structure_of(argument: &str) -> String {
             kept.push(first);
             first.len_utf8()
         } else {
-            let end = rest.find(is_sign).unwrap_or(rest.len());
-            if is_kept(&rest[..end], &rest[end..]) {
+            let name_end = rest.find(|c| "\"'\\,;(){}[]<>".contains(c));
+            let name = &rest[..name_end.unwrap_or(rest.len())];
+            let is_name = std::mem::take(&mut names_next) && names_value(name);
+            let end = if is_name {
+                name.len()
+            } else {
+                rest.find(is_sign).unwrap_or(rest.len())
+            };
+            if is_name || is_kept(&rest[..end], &rest[end..], &mut names_next) {
                 holds_any = true;
                 kept.push_str(&rest[..end]);
             }

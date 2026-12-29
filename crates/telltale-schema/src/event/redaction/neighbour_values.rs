@@ -1196,7 +1196,8 @@ impl<'a> Tokens<'a> {
                 // A value takes the names before it.
                 Some(None) => None,
                 Some(name) => before.max(name),
-                None => before,
+                // It can be a part of the name before it: `name: a:b/password`.
+                None => before.or(places[next].before),
             };
         }
         for index in (0..self.all.len()).rev() {
@@ -1344,19 +1345,14 @@ impl<'a> Tokens<'a> {
     /// What the value at `index` names.
     fn name(&self, index: usize) -> Option<Name> {
         let item = self.item(index)?;
-        let name = self.name_text(index);
-        // The last part of a path (`/prod/db/password`).
-        let last = name.map(|name| name.rsplit('/').next().unwrap_or(name));
-        let is_path = |name: &str| !name.contains(char::is_whitespace) && !starts_url(name);
-        Some(
-            if name.is_some_and(is_path) && last.is_some_and(names_secret) {
-                Name::Secret
-            } else if is_masked(&self.text[item.content]) {
-                Name::Masked
-            } else {
-                Name::Other
-            },
-        )
+        Some(if self.name_text(index).is_some_and(names_value) {
+            Name::Secret
+        } else if markers(&self.text[item.content]).next().is_some() {
+            // Also where one covers only a part of the name.
+            Name::Masked
+        } else {
+            Name::Other
+        })
     }
 
     /// The value after the name that the quote at `index` opens, in a string deeper
@@ -1405,6 +1401,13 @@ impl<'a> Tokens<'a> {
             .then(|| self.covered_text(quote.end, Some(content)))
             .flatten()
     }
+}
+
+/// Whether `name`, that of an object with a `value`, says that this is a secret: the last
+/// part of a path does (`/prod/db/password`).
+pub(super) fn names_value(name: &str) -> bool {
+    let last = name.rsplit('/').next();
+    last.is_some_and(names_secret) && !name.contains(char::is_whitespace) && !starts_url(name)
 }
 
 /// Whether `name`, which can be a flag, ends as the name of a secret does, where the
