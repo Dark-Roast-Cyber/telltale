@@ -193,7 +193,7 @@ Telltale uses five evidence classes, ordered from safest to most sensitive:
 
 **Redaction rules applied** (in order):
 1. Generic case-insensitive structured assignments in JSON, YAML, `.env`, shell `export`, PowerShell `$env:`, and space-separated secret flags preserve the key/operator while replacing quoted, escaped, unquoted, and supported multiline values. Bounded `\u`, `\x`, and escaped-quote classification covers escaped JSON/key syntax without emitting decoded source syntax; Unicode assignment whitespace includes NBSP and EM SPACE. Quoted keys recognize camel/suffix forms such as `refreshToken`, `databasePassword`, and `secretKey`. Multiline redaction removes the YAML block-style marker so every context is idempotent without absorbing the following assignment.
-   - **A name where a value is read.** `credentials:` with `password: …` on the next line, `secret: {password: …}`, `--token --password …`: the first name's value is read as the second name, which is masked, and the value behind the second is masked too, at any depth. The second name counts as one before a `:` or `=` if it is a secret's name or stands in quotes, and as a secret's flag before a blank. Any other name counts before a `:` with its value on the same line (`token:`, then `prod: …`). A list or a block (`|`, `>`) behind the second name is masked whole. The value is left to the other rules where it is itself a name or holds an assignment. **Limits.** Only the first entry under a name is read so: a second entry with an ordinary name (`api_key:`, `prod: …`, then `dev: …`), an item of a YAML list, an entry with an ordinary name in an object or table (`token = {prod = "…"}`), the words of a `.netrc` line and the content of an XML element are not masked by this rule.
+   - **A name where a value is read.** `credentials:` with `password: …` on the next line, `secret: {password: …}`, `--token --password …`: the first name's value is read as the second name, which is masked, and the value behind the second is masked too, at any depth. The second name counts as one before a `:` or `=` if it is a secret's name or stands in quotes, and as a secret's flag before a blank. Any other name counts before a `:` with its value on the same line (`token:`, then `prod: …`). A list or a block (`|`, `>`) behind the second name is masked whole. The value is left to the other rules where it is itself a name or holds an assignment. **Limits.** Only the first entry under a name is read so: a second entry with an ordinary name (`api_key:`, `prod: …`, then `dev: …`), an item of a YAML list, an entry with an ordinary name in an object or table (`token = {prod = "…"}`), an ordinary name behind a line break that is written as an escape (`token:\n  prod: …`), as in the text that a session record shows of a call's arguments, the words of a `.netrc` line and the content of an XML element are not masked by this rule.
    - **Quoted values over several lines.** A value in quotes that no quote closes on its line can close on a later one. This holds in plain and escaped quotes, for an authorization value in quotes, and for a literal behind a prefix or in a call (`b"…"`, `SecretStr("…")`, `$'…'`). The value ends at the first later quote of its kind (for escaped quotes, a `\` and the quote) within eight line breaks, a `\r\n` counting as one, and the marker covers every line of it, line breaks included. A shell often ends such a value at the same quote, but this reading does not follow any shell's grammar.
    - **What does not close it.** The search stops, and the value ends at its line break as when nothing closes it, at a quote that looks like it opens a string (after a blank, `=`, `(`, `,`, `:`, `[`, `{` or a line's start, and before a character that is no blank and does not end a value, or before blanks and a line break), and at a quote inside a later secret's assignment or flag as the rules read it on one line: in its name, at the quote that opens its value (`TOKEN="`), or inside a value that has not ended there (`TOKEN='a"b'`, `Authorization: a'b`). It also stops after a later secret's declaration that rule 6 reads (`os.environ['TOKEN'] = '…'`, `token string = '…'`, `api_key: str = '…'`, `password := '…'`). That assignment or declaration then stays masked as it is on its own. A line break written as an escape (`\n`) is no line break here: the value is on one line.
    - **Cuts.** Session text read in pieces is not cut inside such a value where a quote after the cut could close it; where no other cut fits, and where the input bound falls in it, the value is dropped from its start. There such a value is found where an assignment that starts within 256 bytes before its quote opens its value at it, read as on one line; not where its quote is written as an escape (`\u0022`). Finding it is charged to the work budget before it is done. An authorization value in quotes that nothing closes before the end of the text keeps its opening quote before the marker, as other values do.
@@ -321,6 +321,31 @@ session-record text are not settled this way.
 Qualify producer and consumer privacy pins together, including rollback and
 pending records; matching schema, semantic or replay identities alone do not
 establish cross-version acceptance. See the [action record contract](embedding.md).
+
+### Cut results
+
+Of a tool result that is a list of content blocks, text over the bounds is left out and
+rules read the rest. Redaction of the rest can show a value that it hides beside the text
+left out, such as one whose name was there. So the rest is shown only where it is certain
+that redaction of the complete list shows all that it can show of the rest alone, letter by
+letter at the same places. Where the same words stand in several places, or something was
+taken out without a marker, that can be unclear, and unclear means no.
+
+It is also no where the list has more than 256 KiB of text, or holds a text that redaction
+cannot read to its end, such as several KiB without a blank. The text of the whole result
+is then withheld:
+
+- Evidence of events and action records, and the text of session records, is `[redacted]`
+  alone. Session records are `truncated`; action evidence is elided on both sides.
+- Such event evidence has no `hash`, which would cover the withheld text alone (see
+  [Hashing Policy](#hashing-policy)).
+- Findings, scores, IDs, and what rules read are the same as of a result that is shown.
+  Identities such as `replay_identity` and `canonical_observation_id` are plain hashes that
+  cover the text, or other parts of the result, together with the time, the call and other
+  fields.
+
+What a result holds beside the text of its blocks, such as a title, is shown as redaction
+leaves it where the text is shown.
 
 ### 3. Hashed Value
 

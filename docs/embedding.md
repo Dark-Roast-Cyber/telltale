@@ -524,12 +524,15 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   (`with_operands_of`, `arguments_or_operands`), and rules read those. A
   result replaced whole that is a list of content blocks is `null` in
   `tool.result` too, and the call keeps text of its blocks
-  (`with_result_text_of`, `result_or_text`), which rules and session records
-  read. At most 64 KiB of text is kept, less where the observation has less
-  room, each block's text whole or not at all. A rule that finds nothing in it is not evaluated.
+  (`with_result_text_of`, `result_or_text`), which rules read. At most 64 KiB of
+  text is kept, less where the observation has less room, each block's text
+  whole or not at all. A rule that finds nothing in it is not evaluated.
   In any list that lost a text, a text that redaction reads otherwise beside the
   lost one is left out and recorded too: it can be the value of a secret whose
-  name is gone. A
+  name is gone. Rules read what is kept either way. To show it, take
+  `shown_result`: it gives the marker `[redacted]` where `withholds_result`, which is
+  where it is not certain that redaction hides without the lost text all that it
+  hides with it (see [cut results](privacy-model.md#cut-results)). A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept
@@ -1213,6 +1216,8 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   can show a part of such a value is withheld: empty, with both `elided` flags set. So
   is every excerpt of a field over 256 KiB that holds a secret's name or a marker. The
   finding, its score and `omissions()` are the same either way.
+- `tool_result` evidence of a [cut result](privacy-model.md#cut-results) that may not be
+  shown is `[redacted]` alone, without `highlight()` and with both `elided` flags set.
 - Where a command opens a quote before a secret's value and never closes it, the
   evidence masks the quote and the first word after it, and shows the rest of the
   command as redaction leaves it: readable, unless the evidence was cut, where the
@@ -1601,6 +1606,9 @@ There is no latency bound; read sources off any latency-sensitive path.
 returned alone on its page, so a page can exceed the page budget by one
 record; memory follows the largest record, as it follows the source for a
 JSONL read.
+
+The text of a [cut tool result](privacy-model.md#cut-results) that may not be shown is
+`[redacted]` alone, and `truncated()` is true. A result without text has empty text.
 
 `truncated()` is also true when the source read itself left part of a value
 out: a tool argument or result over a bound of that client's source read is

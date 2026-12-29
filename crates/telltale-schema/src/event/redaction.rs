@@ -37,6 +37,9 @@ pub(crate) const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
 pub(crate) const REDACTED_SECRET: &str = "[redacted-secret]";
+/// Stands for a whole text that is not shown.
+#[doc(hidden)]
+pub const WITHHELD: &str = "[redacted]";
 const REDACTED_URL: &str = "[redacted-url]";
 const SENSITIVE_PATH: &str = "[sensitive-path]";
 const ENCODED_BLOB: &str = "[encoded-blob]";
@@ -48,7 +51,7 @@ pub(crate) const REPLACEMENT_MARKERS: [&str; 13] = [
     REDACTED_URL,
     SENSITIVE_PATH,
     DIAGNOSTIC_PATH,
-    "[redacted]",
+    WITHHELD,
     "[controlled-domain]",
     "[package-manager-command]",
     "[startup-target]",

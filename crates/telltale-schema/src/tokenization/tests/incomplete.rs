@@ -490,3 +490,38 @@ fn a_field_the_cap_replaces_is_withheld_with_its_family() {
     }
     assert_identity_kept(&input[0], output);
 }
+
+/// That a result may not be shown is decided on its raw text, and holds of the copy.
+#[test]
+fn a_withheld_result_stays_withheld() {
+    let blocks = serde_json::json!([
+        {"type": "text", "text": "x".repeat(70_000)},
+        {"type": "text", "text": format!("the end {}", token("Kept"))},
+    ]);
+    let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(&blocks).unwrap();
+    let tool = ToolObservation::new()
+        .with_name("synthetic_tool")
+        .unwrap()
+        .with_result(converted)
+        .with_bounded_values(replaced)
+        .with_result_text_of(&blocks, 100_000)
+        .unwrap();
+    let input = CanonicalObservationV2::builder(
+        ObservationBody::Tool(tool),
+        ObservationStage::ToolResultReturned,
+        ObservedAt::new(OBSERVED_AT).unwrap(),
+        source("native-withheld"),
+    )
+    .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+    .fact_metadata("tool.result", FactMetadata::reported().unwrap())
+    .build()
+    .unwrap();
+    for mode in [OnIncomplete::Withhold, OnIncomplete::PassRaw] {
+        let tokenized = run(std::slice::from_ref(&input), &config_with(mode, &[]));
+        let ObservationBody::Tool(tool) = tokenized.observations[0].body() else {
+            unreachable!()
+        };
+        assert!(tool.withholds_result());
+        assert_eq!(tool.shown_result(), Some(&JsonValue::string("[redacted]")));
+    }
+}

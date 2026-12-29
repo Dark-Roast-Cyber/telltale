@@ -20,6 +20,14 @@
   fields over 256 KiB that hold a secret's name. Matches, scores, IDs and what is
   reported do not change. 0.8.x shows such items in fields of any length.
   Action records that were stored or sent before are not changed by an update.
+- Fixed, privacy: events, action records and session records could show a value whose name
+  was left out of a cut tool result, mostly beside a very long unbroken text. The text of a
+  cut result is now shown only where it is certain that redaction hides the same without
+  what was left out. Otherwise it is `[redacted]`, and event evidence has no `hash`. This
+  also withholds the text of some ordinary cut results, and of all with more than 256 KiB of
+  text. Findings and scores do not change; the record keys of affected results change once.
+  0.9.0-rc.1 is affected. What was stored or sent before is not changed by an update. See
+  [cut results](docs/privacy-model.md#cut-results).
 - Fixed, privacy: evidence in hook records could show a value whose name was in another
   piece of a large tool input, in the member that holds it, or behind the cut of a long
   result. Such evidence is empty now. Verdicts, findings and scores do not change. 0.8.x

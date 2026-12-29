@@ -21,7 +21,7 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    EvidenceExcerpt, FarNames, PrivacySanitizer, ShownWords, terminal_identifier,
+    EvidenceExcerpt, FarNames, PrivacySanitizer, ShownWords, WITHHELD, terminal_identifier,
     terminal_session_id, terminal_tool_label,
 };
 use telltale_schema::observation::*;
@@ -486,6 +486,14 @@ impl ActionEvidence {
                 excerpt = rendered(excerpt, charge)?;
                 counted_bytes = excerpt.text.len();
             }
+        }
+        if field == "tool_result" && view.result_withheld {
+            excerpt = EvidenceExcerpt {
+                text: WITHHELD.to_owned(),
+                highlight: None,
+                elided_before: true,
+                elided_after: true,
+            };
         }
         Ok(Self {
             field: field.to_owned(),
@@ -1192,6 +1200,8 @@ struct ActionView {
     kind: Option<ToolKind>,
     /// Whether command text was joined from an argv array.
     argv: bool,
+    /// Whether nothing of `tool_result` may be shown.
+    result_withheld: bool,
     /// Whether the command held a lone carriage return, which the shell reader
     /// ends a line at but a POSIX shell keeps in a word.
     lone_return: bool,
@@ -1532,6 +1542,7 @@ fn read_view(
                     text.or_else(|| super::selector::result_text(tool.result_or_text()?))
                 {
                     out.put("tool_result", text.into_owned());
+                    out.result_withheld = tool.withholds_result();
                 }
                 return Ok(out);
             }

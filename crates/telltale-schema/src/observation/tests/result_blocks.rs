@@ -501,9 +501,8 @@ fn a_name_does_not_hide_the_name_of_the_next_value() {
             .iter()
             .map(|text| json!({"type": "text", "text": text}));
         let blocks = blocks.collect::<Vec<_>>();
-        let text =
-            crate::observation::block_text::kept_text(&blocks, SEMANTIC_MAX_TOTAL_BYTES).unwrap();
-        let JsonValue::String(text) = text else {
+        let kept = crate::observation::block_text::kept_text(&blocks, SEMANTIC_MAX_TOTAL_BYTES);
+        let JsonValue::String(text) = kept.unwrap().1 else {
             panic!("text")
         };
         assert!(text.contains("synthetic step") && text.ends_with("synthetic end"));
@@ -512,11 +511,9 @@ fn a_name_does_not_hide_the_name_of_the_next_value() {
     }
 }
 
-/// Redaction can find a name only once its other steps are done, and a value only with
-/// the text on both sides of it.
-#[test]
-fn nothing_shows_that_redaction_hides_in_the_complete_list() {
-    use super::super::block_text::beside_a_cut;
+/// Texts of which redaction hides the value in the last only beside those before the
+/// one before it.
+fn far_name() -> Vec<String> {
     // Reduced from a random list. `<.9>` and `<w9>` stand for nine dots or words.
     let mixed = [
         "password:\n'':['',",
@@ -570,7 +567,15 @@ fn nothing_shows_that_redaction_hides_in_the_complete_list() {
         }
         filled
     };
-    let mixed = mixed.map(filled).to_vec();
+    mixed.map(filled).to_vec()
+}
+
+/// Redaction can find a name only once its other steps are done, and a value only with
+/// the text on both sides of it.
+#[test]
+fn nothing_shows_that_redaction_hides_in_the_complete_list() {
+    use super::super::block_text::beside_a_cut;
+    let mixed = far_name();
     let last = mixed.len() - 2;
     let mixed_kept = (0..26).chain(last..mixed.len()).collect::<Vec<_>>();
     let sides = ["note", "'api_key'", ":'", "Synth00140val-9x7Kq2", ".',"];
@@ -590,5 +595,203 @@ fn nothing_shows_that_redaction_hides_in_the_complete_list() {
             kept.remove(&withheld);
         }
         assert!(!shown(&kept).contains(secret) && !kept.is_empty());
+    }
+}
+
+/// What [`far_name`] makes of a list that is cut: `texts` without those not in `kept`, and
+/// the same list as redaction can read it. Gives whether redaction hides the value there,
+/// and whether the call holds it for its rules, shows it redacted, and withholds it.
+fn cut_far_name(texts: &[String], readable: &[String], kept: &[usize]) -> [bool; 4] {
+    use super::super::block_text::{beside_a_cut, reads_alike};
+    let shows = |text: &str| text.contains("Synth00140");
+    let redacted = |text: &str| crate::event::redact_multiline_full(text).0;
+    let blocks = texts
+        .iter()
+        .map(|text| json!({"type": "text", "text": text}));
+    let blocks = blocks.collect::<Vec<_>>();
+    let texts = texts
+        .iter()
+        .cloned()
+        .enumerate()
+        .collect::<BTreeMap<_, _>>();
+    let mut kept = kept.iter().copied().collect::<BTreeSet<_>>();
+    for left_out in beside_a_cut(&texts, &kept, &mut usize::MAX.clone()) {
+        kept.remove(&left_out);
+    }
+    let held = kept.iter().map(|text| texts[text].as_str());
+    let held = held.collect::<Vec<_>>();
+    let all = held.join("\n");
+    let mut evidence = held
+        .iter()
+        .map(|text| crate::event::redact_sensitive_text(text));
+    [
+        !shows(&redacted(&readable.join("\n"))),
+        shows(&all),
+        shows(&redacted(&all)) || evidence.any(|text| shows(&text)),
+        !reads_alike(&blocks, &kept),
+    ]
+}
+
+/// Redaction reads nothing after a text that it cannot divide, so what it hides there
+/// can be shown once that is left out: the call holds it for its rules and shows nothing.
+/// The first text that is one, where it stands, whether it is kept and how long the
+/// value is make no difference.
+#[test]
+fn a_value_past_a_text_that_cannot_be_divided_is_read_and_not_shown() {
+    let far = far_name();
+    let last = far.len() - 2;
+    let between = |mut texts: Vec<String>| {
+        texts.insert(0, "some first words".to_owned());
+        texts.push("some last words".to_owned());
+        texts
+    };
+    let mut cases = Vec::new();
+    for unit in ["Synth00140val-9x7Kq2.", "Synth00140val9x7Kq2"] {
+        for (bytes, has_break) in [(600, false), (600, true), (1_300, false), (5_000, false)] {
+            let mut value = unit.repeat(bytes / unit.len() + 1);
+            value.truncate(bytes);
+            if has_break {
+                value.insert(bytes / 2, '\n');
+            }
+            for before in [0, 300, 900] {
+                let list = |run: usize| {
+                    let mut texts = far.clone();
+                    let run = "x".repeat(run);
+                    let start = &run[..before.min(run.len())];
+                    texts[last + 1] = format!("{start},'{value}{run}");
+                    between(texts)
+                };
+                let kept = (0..27).chain(last + 1..far.len() + 2);
+                cases.push((list(5_000), list(100), kept.collect::<Vec<_>>()));
+            }
+        }
+    }
+    for (bytes, step) in [(5_000, 6), (300_000, 38)] {
+        for at in (2..far.len()).step_by(step) {
+            for (is_around, is_kept) in [(false, false), (false, true), (true, false)] {
+                let list = |bytes: usize| {
+                    let mut texts = far.clone();
+                    let long = "x".repeat(bytes);
+                    if is_around {
+                        texts[at] = format!("{long}{}{long}", texts[at]);
+                    } else {
+                        texts.insert(at, long);
+                    }
+                    between(texts)
+                };
+                let texts = list(bytes);
+                let place = |text: usize| text + 1 + usize::from(!is_around && text >= at);
+                let kept = (0..26).chain(last..far.len()).map(place);
+                let mut kept = kept.chain([0, texts.len() - 1]).collect::<Vec<_>>();
+                kept.retain(|text| !is_around || *text != at + 1);
+                kept.extend(is_kept.then_some(at + 1));
+                cases.push((texts, list(100), kept));
+            }
+        }
+    }
+    let mut leaks = 0;
+    for (n, (texts, readable, kept)) in cases.iter().enumerate() {
+        let [is_hidden, is_read, shows, is_withheld] = cut_far_name(texts, readable, kept);
+        if is_hidden && shows {
+            leaks += 1;
+            assert!(is_read && is_withheld, "case {n}");
+        }
+    }
+    assert!(leaks > 15, "{leaks}");
+}
+
+/// The call's own reading of a list, as every source makes it.
+fn returned(blocks: &Value) -> ToolObservation {
+    let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(blocks).unwrap();
+    ToolObservation::new()
+        .with_result(converted)
+        .with_bounded_values(replaced)
+        .with_result_text_of(blocks, SEMANTIC_MAX_TOTAL_BYTES)
+        .unwrap()
+}
+
+/// A result shows its text unless a part was left out that could tell more of it.
+#[test]
+fn only_a_result_that_lost_text_can_be_withheld() {
+    let line = |text: &str| json!({"type": "text", "text": text});
+    let words = |count: usize| "some plain words\n".repeat(count);
+    let long = words(4_000);
+    let marker = JsonValue::string(crate::event::WITHHELD);
+    for (what, blocks, is_withheld) in [
+        (
+            "whole",
+            json!([line("password:"), line("Synth"), image(10)]),
+            false,
+        ),
+        (
+            "an image too large",
+            json!([line("Synth"), image(LOCAL_MAX_VALUE_BYTES)]),
+            false,
+        ),
+        ("ordinary", json!([line(&long), line("the end")]), false),
+        ("no text kept", json!([line(&long)]), false),
+        (
+            "values hidden in both, with empty lines between",
+            json!([
+                line(&long),
+                line("password: Synth42\n\ntoken: Synth43\nthe end")
+            ]),
+            false,
+        ),
+        // The same words are hidden in what was left out.
+        (
+            "the same",
+            json!([line(&format!("{long}password: Synth42")), line("Synth42")]),
+            true,
+        ),
+        // Its reading was not finished, or would take too long.
+        (
+            "undivided",
+            json!([line(&"x".repeat(70_000)), line("the end")]),
+            true,
+        ),
+        (
+            "very long",
+            json!([line(&words(20_000)), line("the end")]),
+            true,
+        ),
+    ] {
+        let tool = returned(&blocks);
+        assert_eq!(tool.withholds_result(), is_withheld, "{what}");
+        // The rules read it all the same.
+        assert_ne!(tool.result_or_text(), Some(&marker), "{what}");
+        let shown = if is_withheld {
+            Some(&marker)
+        } else {
+            tool.result_or_text()
+        };
+        assert_eq!(tool.shown_result(), shown, "{what}");
+        // Another result is another decision.
+        assert!(!tool.with_result(JsonValue::Null).withholds_result());
+    }
+}
+
+/// Whatever a list holds, deciding this reads each part of it a fixed number of times.
+#[test]
+fn the_decision_on_a_result_stays_linear() {
+    use super::super::block_text::reads_alike;
+    let took = |unit: &str, bytes: usize| {
+        let text = |bytes: usize| json!({"type": "text", "text": unit.repeat(bytes / unit.len())});
+        let blocks = [text(bytes), text(1_000), text(bytes / 4)];
+        let started = std::time::Instant::now();
+        reads_alike(&blocks, &BTreeSet::from([1, 2]));
+        started.elapsed()
+    };
+    for unit in [
+        "see https://a:Synth42@host.example.invalid/x?y=z now\n",
+        "password=Synth42 '\n",
+        "a b ",
+        "\"\n",
+    ] {
+        let (some, more) = (took(unit, 40_000), took(unit, 160_000));
+        assert!(
+            more < some * 12 + std::time::Duration::from_millis(400),
+            "{unit:?}: {some:?} {more:?}"
+        );
     }
 }

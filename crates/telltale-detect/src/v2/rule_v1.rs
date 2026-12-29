@@ -609,7 +609,7 @@ fn evidence_digest(digest: &mut Sha256, field: &str, hash: &str, observation_id:
     }
 }
 
-fn evidence_field(selector: super::SelectorId) -> &'static str {
+pub(super) fn evidence_field(selector: super::SelectorId) -> &'static str {
     let path = selector.as_str();
     path.strip_prefix("compat.v1.").unwrap_or(path)
 }
@@ -666,7 +666,15 @@ pub(super) fn evidence_material(
         })?;
         RetentionBudget::validate_text(&redacted_value)?;
         budget.charge(value.len())?;
-        Ok((redacted_value, evidence_hash(value)))
+        // The work is that of a text that is shown, so that nothing else depends on it.
+        let is_withheld = selector.reads_result()
+            && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
+        let shown = if is_withheld {
+            telltale_schema::event::WITHHELD.to_owned()
+        } else {
+            redacted_value
+        };
+        Ok((shown, evidence_hash(value)))
     })
 }
 

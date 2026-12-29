@@ -1280,7 +1280,14 @@ fn evidence_items(
     let mut items = Vec::with_capacity(shown.len() * 2);
     for projection in shown {
         budget.charge(projection.evidence.redacted_value.len())?;
-        items.push(projection.evidence.clone());
+        let mut shown = projection.evidence.clone();
+        // Anyone can compute a plain digest, so none is given of a text that is withheld.
+        if shown.redacted_value == telltale_schema::event::WITHHELD
+            && super::SelectorId::is_result_field(&shown.field)
+        {
+            shown.hash = None;
+        }
+        items.push(shown);
         items.push(evidence(
             OBSERVATION_ID_FIELD,
             &projection.observation_id,

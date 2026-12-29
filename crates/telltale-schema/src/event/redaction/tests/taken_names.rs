@@ -114,6 +114,7 @@ fn nothing_else_changes() {
 fn known_gaps_stay_as_they_are() {
     for form in [
         "token:\n- V",
+        r#"{"command":"token:\n  prod: V"}"#,
         "token:\n  \"prod\":\n    \"eu\": \"V\"",
         "api_key:\n  prod: x\n  dev: V",
         "token = {prod = \"V\"}",
