@@ -11,9 +11,33 @@ const START: i64 = 1_700_000_000_000;
 /// A store in which each message is the only one of its session and found by a rule, and
 /// a Claude session that is read before it.
 struct Store {
-    directory: tempfile::TempDir,
+    // Closed before its directory is removed, which Windows asks for.
     writer: rusqlite::Connection,
+    directory: tempfile::TempDir,
     messages: usize,
+}
+
+/// Whether this process runs only the test `name` of this module. If not, it is run in
+/// one that does. A store is only known as read if no other thread opened a file
+/// meanwhile, and the tests beside this one do.
+#[track_caller]
+fn is_alone(name: &str) -> bool {
+    const ALONE: &str = "TELLTALE_TEST_POSITIONS_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ALONE, "1")
+        .args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+    false
 }
 
 fn kept_in<'a>(
@@ -80,8 +104,7 @@ impl Store {
         let work = directory.join(work);
         std::fs::create_dir_all(&work).unwrap();
         // Read each time, so that the clock can move after it.
-        let claude = session(directory, "one.jsonl", false, &attack("one"));
-        std::fs::File::open(claude).unwrap().sync_all().unwrap();
+        session(directory, "one.jsonl", false, &attack("one"));
         settle();
         let (sinks, rules) = (log_to(&work, None), RuleInputs::default());
         let (state, log) = (work.join("state.json"), work.join("events.jsonl"));
@@ -124,22 +147,33 @@ fn goes_back_for_a_message(first: i64, dated: i64, second: (i64, i64), third: i6
 
 #[test]
 fn a_store_read_from_a_position_ahead_of_the_clock_is_read_again() {
-    goes_back_for_a_message(20, 2, (3, 3), 15);
+    if is_alone("a_store_read_from_a_position_ahead_of_the_clock_is_read_again") {
+        goes_back_for_a_message(20, 2, (3, 3), 15);
+    }
 }
 
 #[test]
 fn a_store_is_read_again_once_the_clock_was_set_back() {
-    goes_back_for_a_message(0, -15, (60, 60), -8);
+    if is_alone("a_store_is_read_again_once_the_clock_was_set_back") {
+        goes_back_for_a_message(0, -15, (60, 60), -8);
+    }
 }
 
 /// The position says when the scan began, and the read starts by the clock it finds.
 #[test]
 fn a_store_that_was_read_by_a_later_clock_than_its_scan_began_with_is_read_again() {
-    goes_back_for_a_message(0, -12, (-4, 0), 1);
+    if is_alone("a_store_that_was_read_by_a_later_clock_than_its_scan_began_with_is_read_again") {
+        goes_back_for_a_message(0, -12, (-4, 0), 1);
+    }
 }
 
+/// On Windows every store is read each time.
+#[cfg(unix)]
 #[test]
 fn a_store_is_left_out_while_the_clock_goes_on() {
+    if !is_alone("a_store_is_left_out_while_the_clock_goes_on") {
+        return;
+    }
     let mut store = Store::new();
     store.write(0);
     assert_eq!(store.scan("work", false, (0, 0)), (2, 0));
@@ -154,6 +188,9 @@ fn a_store_is_left_out_while_the_clock_goes_on() {
 /// that. `TELLTALE_POSITION_SEEDS` runs more than the routine number.
 #[test]
 fn whatever_the_clock_does_nothing_is_missed_that_reading_everything_finds() {
+    if !is_alone("whatever_the_clock_does_nothing_is_missed_that_reading_everything_finds") {
+        return;
+    }
     let seeds = std::env::var("TELLTALE_POSITION_SEEDS");
     // The first had messages missed that a read by an earlier clock finds.
     let seeds = seeds.map_or(vec![7, 0], |seeds| (0..seeds.parse().unwrap()).collect());
@@ -192,5 +229,6 @@ fn whatever_the_clock_does_nothing_is_missed_that_reading_everything_finds() {
             assert!(missed.is_empty(), "seed {seed} step {step}: {missed:?}");
         }
     }
-    assert!(left_out > 2 * seeds.len(), "{left_out}");
+    // Windows does not tell which files a store was read from, so it is always read.
+    assert_eq!(left_out > 2 * seeds.len(), cfg!(unix), "{left_out}");
 }
