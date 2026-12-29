@@ -3,7 +3,9 @@
 //! Telltale evaluation, policy, outcome correlation, telemetry) lives here once.
 //! See docs/architecture.md for the contract adapters must uphold.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::ObservationStage;
@@ -25,6 +27,7 @@ use crate::hooks::engine::{
 };
 use crate::hooks::journal::{Line, bound_history, cut_escaped, cut_utf8};
 use crate::hooks::policy::{self, Basis, Inputs};
+use crate::hooks::projection::Places;
 use crate::hooks::state::{
     Grant, GrantOffer, GrantScope, PendingDecision, SessionHandle, SessionState, Settled,
     StateError, Verdict, ledger_identity, ledger_label,
@@ -384,8 +387,8 @@ pub const ANSWER_TOO_LATE: &str = "evaluator_answer_too_late";
 /// and no decision is recorded.
 pub const HOOK_DEADLINE_PASSED: &str = "hook_deadline";
 
-/// The most time for comparing evidence with the text that its call or result was cut
-/// from.
+/// The most time that a call waits for the comparison of evidence with the text that its
+/// call or result was cut from.
 const EVIDENCE_TIME: Duration = Duration::from_millis(400);
 /// How much of a result is read for the names of the values in its evaluated start.
 const RESULT_NAMES_BYTES: usize = 256 * 1024;
@@ -1996,21 +1999,21 @@ impl Runtime {
             Ok(evaluation) if !evaluation.focus_records.is_empty() => &mut evaluation.focus_records,
             _ => return,
         };
-        let until = self.evidence_until();
-        let in_time = || until.is_some_and(|until| Instant::now() < until);
-        let names = in_time().then(|| projected.places.names(&call.input));
-        let mut told = vec![None; focuses.len()];
-        for action in records {
-            let is_line = |focus: &Focus| {
-                let at = action.record.occurred_at();
-                at.is_some_and(|at| same_instant(at, &focus.occurred_at))
-            };
-            let is_told = names.as_ref().is_some_and(|names| {
-                focuses.iter().position(is_line).is_some_and(|variant| {
-                    *told[variant].get_or_insert_with(|| in_time() && names.are_told_by(variant))
-                })
-            });
-            if !is_told {
+        let line_of = |at: &str| {
+            let mut lines = focuses.iter();
+            lines.position(|focus| same_instant(at, &focus.occurred_at))
+        };
+        let lines = records.iter().map(|a| a.record.occurred_at());
+        let lines: Vec<_> = lines.map(|at| at.and_then(line_of)).collect();
+        let wanted: BTreeSet<usize> = lines.iter().flatten().copied().collect();
+        let told = told_until(
+            self.evidence_until(),
+            &projected.places,
+            &call.input,
+            wanted,
+        );
+        for (action, line) in records.iter_mut().zip(lines) {
+            if !line.is_some_and(|line| told.contains(&line)) {
                 action.record.withhold_evidence();
             }
         }
@@ -2587,12 +2590,15 @@ impl Runtime {
         {
             // The name of a value can stand behind the cut.
             let read = cut_utf8(result_text, RESULT_NAMES_BYTES.max(max));
-            let place = SamePlace {
-                in_whole: 0..evaluated_text.len(),
-                in_part: 0,
-            };
-            let is_told = self.evidence_until().is_some()
-                && NamedValues::of(read).are_told_by(evaluated_text, &[place]);
+            let (whole, part) = (read.to_owned(), evaluated_text.to_owned());
+            let found = sent_until(self.evidence_until(), move |sender| {
+                let place = SamePlace {
+                    in_whole: 0..part.len(),
+                    in_part: 0,
+                };
+                let _ = sender.send(NamedValues::of(&whole).are_told_by(&part, &[place]));
+            });
+            let is_told = found == [true];
             if !is_told {
                 for action in &mut evaluation.focus_records {
                     action.record.withhold_evidence();
@@ -2956,6 +2962,46 @@ fn action_of(call: &ToolCall) -> Action {
         tool_name: Some(label(&call.tool_name, Metadata)),
         input_sha256: Some(input_sha256(&call.input)),
     }
+}
+
+/// Everything that `work` sends before `until`. It runs beside the call, which waits no
+/// longer than that for it, whatever it reads; its next send after that fails, and ends it.
+fn sent_until<T: Send + 'static>(
+    until: Option<Instant>,
+    work: impl FnOnce(&mpsc::Sender<T>) + Send + 'static,
+) -> Vec<T> {
+    let Some(until) = until else {
+        return Vec::new();
+    };
+    let (sender, receiver) = mpsc::channel();
+    let started = std::thread::Builder::new().spawn(move || work(&sender));
+    if started.is_err() {
+        return Vec::new();
+    }
+    let left = || until.checked_duration_since(Instant::now());
+    std::iter::from_fn(|| receiver.recv_timeout(left()?).ok()).collect()
+}
+
+/// Which of the variants `wanted` are found before `until` to tell every value that a name
+/// tells in `input`.
+fn told_until(
+    until: Option<Instant>,
+    places: &Arc<Places>,
+    input: &Value,
+    wanted: BTreeSet<usize>,
+) -> Vec<usize> {
+    let (places, input) = (Arc::clone(places), input.clone());
+    sent_until(until, move |sender| {
+        let names = places.names(&input);
+        for variant in wanted {
+            if sender.send((variant, names.are_told_by(variant))).is_err() {
+                return;
+            }
+        }
+    })
+    .into_iter()
+    .filter_map(|(variant, is_told)| is_told.then_some(variant))
+    .collect()
 }
 
 #[cfg(test)]

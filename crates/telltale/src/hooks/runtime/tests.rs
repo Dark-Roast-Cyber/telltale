@@ -627,3 +627,43 @@ fn evidence_takes_a_part_of_the_time_that_is_left() {
         assert!(until.is_none_or(|until| until <= Instant::now() + left / 4));
     }
 }
+
+/// The time ends while the work runs: the call goes on at once with what was sent, and the
+/// work ends at its next send.
+#[test]
+fn a_call_does_not_wait_for_work_past_its_time() {
+    let (gate, wait) = mpsc::channel::<()>();
+    let (ended, end) = mpsc::channel();
+    let until = Instant::now() + Duration::from_millis(100);
+    let sent = sent_until(Some(until), move |sender| {
+        sender.send(1).unwrap();
+        wait.recv().unwrap();
+        ended.send(sender.send(2).is_err()).unwrap();
+    });
+    // The work still waits here, so it did not hold the call.
+    assert_eq!(sent, [1]);
+    assert!(Instant::now() >= until);
+    gate.send(()).unwrap();
+    assert!(end.recv().unwrap());
+    assert!(sent_until(None, |sender| sender.send(1).unwrap()).is_empty());
+    let panics = sent_until(Some(Instant::now() + Duration::from_secs(60)), |sender| {
+        sender.send(1).unwrap();
+        panic!("synthetic");
+    });
+    assert_eq!(panics, [1]);
+}
+
+/// The same with a real comparison: one that is not done in its time tells nothing.
+#[test]
+fn a_comparison_that_ends_too_late_tells_nothing() {
+    let member = "password: ordinary\n".repeat(12_000);
+    let input = json!({"payload": member, "note": "x"});
+    let projected = crate::hooks::projection::project(&input).unwrap();
+    let wanted: BTreeSet<usize> = (0..projected.variants.len()).collect();
+    let told = |time| {
+        let until = Some(Instant::now() + time);
+        told_until(until, &projected.places, &input, wanted.clone())
+    };
+    assert!(!told(Duration::from_secs(120)).is_empty());
+    assert!(told(Duration::from_millis(1)).is_empty());
+}
