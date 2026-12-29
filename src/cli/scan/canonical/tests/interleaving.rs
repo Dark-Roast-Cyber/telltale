@@ -10,12 +10,15 @@
 //! accounting, show what was evaluated.
 
 use super::*;
+use crate::cli::scan::{store_position, unix_ms_now};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use telltale_sources::acquisition::{OPENCODE_SQLITE_RESUME_OVERLAP_MS, SourceRead};
+
+pub(in crate::cli::scan) mod clock_steps;
 
 type Hook = Box<dyn FnMut()>;
 
@@ -356,19 +359,7 @@ impl Scanner {
         if matches!(crash, Crash::BeforeSave) {
             return false;
         }
-        let prior = result
-            .progress
-            .stream()
-            .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(&self.source, stream));
-        match result.sqlite_progress_cursor(false, false, prior) {
-            Some((table, time, true)) => {
-                state.observe_sqlite_ingestion_drain(&self.source, table, time, 1);
-            }
-            Some((table, time, false)) => {
-                state.observe_sqlite_ingestion_cursor(&self.source, table, time, 1);
-            }
-            None => {}
-        }
+        store_position(&mut state, &self.source, &result, unix_ms_now());
         let unfinished = state.source_backlog_unfinished(&self.source);
         state.save_unlocked(&self.state).unwrap();
         result.failure.is_none() && !unfinished
@@ -396,7 +387,12 @@ impl Scanner {
                 None if saved("session_part").is_some() => writer.inline_markers(i64::MIN, 3),
                 None => writer.inline_markers(i64::MIN, i64::MAX),
             });
-        state.observe_sqlite_ingestion_cursor(&self.source, "session_message", newest, 1);
+        state.observe_sqlite_ingestion_cursor(
+            &self.source,
+            "session_message",
+            newest,
+            unix_ms_now(),
+        );
         state.save_unlocked(&self.state).unwrap();
     }
 }
