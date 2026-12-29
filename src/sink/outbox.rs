@@ -279,7 +279,8 @@ pub(crate) struct Outbox {
 /// The pending row of a sink that came first and is due: not to be retried later (after
 /// `?2`), or so much later (after `?3`) that a wrong clock planned it.
 /// Each part takes its rows from the index, and rows without a wait lie there in the
-/// order they came.
+/// order they came. Retries lie there by their time, so of those only the ones that are
+/// due for the longest are compared.
 const NEXT_READY_DELIVERY: &str = "SELECT event_id, sink_id, state, attempt_count,
         next_attempt_at, last_error_class, last_error_status, updated_at
      FROM deliveries
@@ -290,8 +291,11 @@ const NEXT_READY_DELIVERY: &str = "SELECT event_id, sink_id, state, attempt_coun
              ORDER BY rowid LIMIT 1)
          UNION ALL SELECT MIN(rowid) FROM deliveries
              WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at <= ?2
-         UNION ALL SELECT MIN(rowid) FROM deliveries
-             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at > ?3))";
+             ORDER BY next_attempt_at LIMIT 64)
+         UNION ALL SELECT * FROM (
+             SELECT rowid FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at > ?3
+             ORDER BY next_attempt_at LIMIT 64)))";
 
 /// Names an outbox and the deliveries it gave up: how many, when the newest, and
 /// since when it holds events. `None` when there is no outbox or it never held any.

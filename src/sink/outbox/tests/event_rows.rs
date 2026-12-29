@@ -117,6 +117,26 @@ fn the_next_delivery_is_found_without_sorting_the_queue() {
     );
 }
 
+/// Also after an outage, when many retries are due.
+#[test]
+fn the_next_retry_is_found_without_reading_all_that_are_due() {
+    let temp = tempdir().expect("temporary directory");
+    let outbox = Outbox::open(private_outbox_path(&temp)).expect("open outbox");
+    let many = "PRAGMA foreign_keys = OFF;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+        INSERT INTO deliveries SELECT i, 'sink', 'pending', 1, 5000 - i, NULL, NULL, 0 FROM n";
+    outbox.connection.execute_batch(many).expect("retries");
+    let sql = super::super::NEXT_READY_DELIVERY;
+    for (now, latest) in [(10_000, 20_000), (-2, -1)] {
+        let mut statement = outbox.connection.prepare(sql).expect("query");
+        let first = statement.query_row(params!["sink", now, latest], |row| row.get(0));
+        // Of those that are due for the longest, the one that came first.
+        assert_eq!(first, Ok("4937".to_owned()));
+        let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+        assert!(steps < 2_000, "{steps}");
+    }
+}
+
 #[test]
 fn release_blocked_for_sink_releases_matching_rows_without_resetting_history() {
     let temp = tempdir().expect("temporary directory");
