@@ -551,3 +551,109 @@ fn large_inputs_within_the_budget_are_covered() {
         );
     }
 }
+
+/// Random inputs with marked values: a variant that is told to hide everything shows, when
+/// each of its texts is redacted alone, no value that redaction of the whole input or of
+/// its member hides.
+#[test]
+fn a_variant_that_tells_every_value_shows_none() {
+    use telltale_schema::event::redact_multiline_full;
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    fn marks(text: &str) -> std::collections::BTreeSet<&str> {
+        let marks = text.match_indices("Synth");
+        marks.filter_map(|(at, _)| text.get(at..at + 11)).collect()
+    }
+    let names = ["password", "api_key", "region", "note", "env", "command"];
+    let (mut id, mut told, mut untold) = (0, 0, 0);
+    for _ in 0..400 {
+        let mut input = Map::new();
+        for _ in 0..1 + next(4) {
+            let name = names[next(names.len())];
+            let mut value = || {
+                id += 1;
+                format!("Synth{id:06}")
+            };
+            let member = match next(7) {
+                0 => json!(value()),
+                1 => json!([value(), value()]),
+                2 => json!({ name: value(), "note": value() }),
+                3 => json!([{"name": name, "value": value()}]),
+                4 => json!(format!(
+                    "{{\"{name}\": [{}\"{}\"]}}",
+                    "\"é\", ".repeat(900),
+                    value()
+                )),
+                5 => json!(format!(
+                    "{}\n{name}: {}\n",
+                    "wörd \"x\"\n".repeat(700),
+                    value()
+                )),
+                _ => json!(["--password", value(), "a \"b\"", value()]),
+            };
+            input.insert(names[next(names.len())].to_owned(), member);
+        }
+        let input = Value::Object(input);
+        let projected = project(&input).unwrap();
+        let names = projected.names(&input);
+        let (whole, is_cut) = redact_multiline_full(&input.to_string());
+        if is_cut {
+            continue;
+        }
+        let whole = marks(&whole);
+        for (n, variant) in projected
+            .variants
+            .iter()
+            .chain([&projected.history])
+            .enumerate()
+        {
+            let shows = texts(variant).iter().any(|text| {
+                let (shown, _) = redact_multiline_full(text);
+                !marks(&shown).is_subset(&whole)
+            });
+            if names.are_told_by(n) {
+                assert!(!shows, "{variant}");
+                told += 1;
+            } else {
+                untold += 1;
+            }
+        }
+        assert!(!names.are_told_by(projected.variants.len() + 1));
+    }
+    assert!(told > 100 && untold > 100, "{told} {untold}");
+}
+
+/// Pieces are placed in the input by the bytes of its JSON text.
+#[test]
+fn every_piece_stands_where_it_came_from() {
+    let long = "é\"\\\n\u{1}x\u{1F600} ".repeat(900);
+    let input = json!({
+        "command": ["run", long, "\u{1}"],
+        "cfg": {"a": long, "b": [1, true, null, "e\u{301}"]},
+        "paths": ["a", "b\n"],
+        "short": "s",
+    });
+    let projected = project(&input).unwrap();
+    let names = projected.names(&input);
+    for (variant, pieces) in projected.variants.iter().zip(&projected.pieces) {
+        let mut found = Vec::new();
+        for piece in pieces.iter().filter(|piece| !piece.lengths.is_empty()) {
+            let scalars = names.scalars[piece.scalar..].iter();
+            let scalars = scalars.take(piece.lengths.len());
+            let leaf: Vec<_> = scalars.map(|at| &names.input[at.clone()]).collect();
+            let leaf = leaf.join(" ");
+            let text = format!("{}{}", &leaf[..piece.head], &leaf[piece.range.clone()]);
+            found.push(serde_json::from_str::<String>(&format!("\"{text}\"")).unwrap());
+        }
+        let mut texts = texts(variant);
+        texts.retain(|text| !text.is_empty());
+        found.sort_unstable();
+        texts.sort_unstable();
+        assert_eq!(found, texts);
+    }
+}

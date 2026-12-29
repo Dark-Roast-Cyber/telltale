@@ -612,3 +612,18 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         assert_eq!(at_1059(&session), Verdict::Allow);
     }
 }
+
+/// Evidence is compared with the text it was cut from in a part of the time that is left,
+/// and emptied where that is short: a verdict never waits for it.
+#[test]
+fn evidence_takes_a_part_of_the_time_that_is_left() {
+    let mut runtime = Runtime::new(Config::default());
+    assert!(runtime.evidence_until().is_some());
+    for (left, is_compared) in [(0, false), (300, false), (5_000, true)] {
+        let left = Duration::from_millis(left);
+        runtime.deadline = Some(Instant::now() + left);
+        let until = runtime.evidence_until();
+        assert_eq!(until.is_some(), is_compared, "{left:?}");
+        assert!(until.is_none_or(|until| until <= Instant::now() + left / 4));
+    }
+}

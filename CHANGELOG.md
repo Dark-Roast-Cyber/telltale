@@ -20,6 +20,11 @@
   fields over 256 KiB that hold a secret's name. Matches, scores, IDs and what is
   reported do not change. 0.8.x shows such items in fields of any length.
   Action records that were stored or sent before are not changed by an update.
+- Fixed, privacy: evidence in hook records could show a value whose name was in another
+  piece of a large tool input, in the member that holds it, or behind the cut of a long
+  result. Such evidence is empty now. Verdicts, findings and scores do not change. 0.8.x
+  shows such values too. Hook records written before are not changed by an update: a
+  `telemetry.jsonl` or its copies can hold them.
 - Fixed, privacy: a value stayed visible in events, action records and session records
   where its name stands in the place of another secret's value, as in `credentials:` with
   `password: …` on the next line, `secret: {password: …}` or `--token --password …`. It

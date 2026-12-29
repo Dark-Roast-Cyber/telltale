@@ -22,7 +22,7 @@ use declared_values::{
     Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
 };
 use far_names::ClearPart;
-pub use far_names::FarNames;
+pub use far_names::{FarNames, NamedValues, SamePlace};
 use neighbour_values::{Neighbours, marker_at, mask_all, mask_neighbours, names_secret};
 pub use shown_words::ShownWords;
 
@@ -3347,9 +3347,15 @@ fn redact_assignments<E>(
 /// literal behind a prefix or in a call there that does not close on its line
 /// ([`open_value_end`]): the end of `text` where it may close after it.
 fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
+    let spans = assignment_places(text).into_iter();
+    spans.map(|(value, end)| (value.start, end)).collect()
+}
+
+/// [`assignment_spans`], each as its key up to its value, and its end.
+fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
     let mut spans = Vec::new();
     let mut segment_start = 0;
-    let segment = |start: usize, end: usize, spans: &mut Vec<(usize, usize)>| {
+    let segment = |start: usize, end: usize, spans: &mut Vec<(Range<usize>, usize)>| {
         let segment = &text[start..end];
         let classified = decode_assignment_syntax(segment);
         let scanned = classified
@@ -3367,7 +3373,8 @@ fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
             if let Some(assignment) = scanner.scan(offset, true) {
                 let value_end = open_value_end(scanned, offset + assignment.value_start);
                 let end = value_end.unwrap_or(0).max(offset + assignment.end);
-                spans.push((source(offset), source(end)));
+                let value = offset + assignment.value_start;
+                spans.push((source(offset)..source(value), source(end)));
                 offset += assignment.end;
             } else {
                 offset += scanned[offset..].chars().next().map_or(1, char::len_utf8);

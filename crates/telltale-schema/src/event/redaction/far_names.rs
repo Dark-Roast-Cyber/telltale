@@ -13,8 +13,9 @@
 use std::cell::OnceCell;
 use std::ops::Range;
 
+use super::declared_values::merged;
 use super::neighbour_values::{can_name_a_secret, named_values};
-use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, assignment_spans};
+use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, assignment_places, assignment_spans};
 
 /// Where a field holds values that names tell, for each of its excerpts: in order, or
 /// `None` where that is not known.
@@ -110,5 +111,65 @@ impl FarNames {
             // A cut left the hit out of the region.
             ClearPart::None
         }
+    }
+}
+
+/// Where the values that names tell stand in a text of which only parts were read, for
+/// what is told of those parts. `None` where the text is too long to be read.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NamedValues(Option<Vec<Range<usize>>>);
+
+/// The same text in a whole and in a part of it.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SamePlace {
+    pub in_whole: Range<usize>,
+    /// Where it starts in the part.
+    pub in_part: usize,
+}
+
+impl NamedValues {
+    pub fn of(whole: &str) -> Self {
+        Self(if !can_name_a_secret(whole) {
+            Some(Vec::new())
+        } else if whole.len() <= MAX_MULTILINE_INPUT_BYTES {
+            let mut values = named_values(whole);
+            let assigned = assignment_places(whole).into_iter();
+            values.extend(assigned.map(|(key, end)| key.end..end));
+            Some(merged(values))
+        } else {
+            None
+        })
+    }
+
+    /// Whether `part`, read alone, tells everything of the values that the whole text
+    /// holds at `places`.
+    pub fn are_told_by(&self, part: &str, places: &[SamePlace]) -> bool {
+        let Some(values) = &self.0 else {
+            return false;
+        };
+        let held = |place: &SamePlace| {
+            let (range, at) = (place.in_whole.clone(), place.in_part);
+            let first = values.partition_point(|value| value.end <= range.start);
+            let values = values[first..].iter();
+            let values = values.take_while(move |value| value.start < range.end);
+            let range = place.in_whole.clone();
+            values.map(move |value| {
+                let start = value.start.max(range.start) - range.start + at;
+                start..value.end.min(range.end) - range.start + at
+            })
+        };
+        let mut held = places.iter().flat_map(held).peekable();
+        if held.peek().is_none() {
+            return true;
+        }
+        let Self(Some(told)) = Self::of(part) else {
+            return false;
+        };
+        held.all(|value| {
+            let after = told.partition_point(|other| other.start <= value.start);
+            after > 0 && told[after - 1].end >= value.end
+        })
     }
 }

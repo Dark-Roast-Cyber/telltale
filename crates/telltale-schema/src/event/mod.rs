@@ -57,8 +57,8 @@ use identifier::{
 
 pub use inventory::{evidence_hash, path_hash};
 pub use redaction::{
-    ControlledMarker, EvidenceExcerpt, FarNames, PrivacySanitizer, SanitizationContext,
-    SerializedMarkerCheckError, ShownWords, check_serialized_event_markers,
+    ControlledMarker, EvidenceExcerpt, FarNames, NamedValues, PrivacySanitizer, SamePlace,
+    SanitizationContext, SerializedMarkerCheckError, ShownWords, check_serialized_event_markers,
     redact_multiline_bounded, redact_multiline_full, redact_sensitive_text,
 };
 pub(crate) use redaction::{

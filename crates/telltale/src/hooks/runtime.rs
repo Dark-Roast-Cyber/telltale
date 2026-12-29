@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::ObservationStage;
 use serde_json::{Value, json};
 use telltale_schema::event::SanitizationContext::{Metadata, Summary};
+use telltale_schema::event::{NamedValues, SamePlace};
 use telltale_schema::hooks_record::{
     HOOKS_RECORD_MAX_ARRAY_ITEMS, HooksWindowUnit, TELEMETRY_RECORD_TOO_LARGE,
 };
@@ -20,7 +21,7 @@ use time::macros::format_description;
 use crate::hooks::config::{Config, GrantCover, HOST_RULE_ID_PREFIX, Mode, OnError, ReasonDetail};
 use crate::hooks::engine::{
     Engine, EvalStatus, Evaluation, Focus, Limits, PendingScan, RecoveryBudget, Request, ScanTrace,
-    highest_promotion_score,
+    highest_promotion_score, same_instant,
 };
 use crate::hooks::journal::{Line, bound_history, cut_escaped, cut_utf8};
 use crate::hooks::policy::{self, Basis, Inputs};
@@ -382,6 +383,12 @@ pub const ANSWER_TOO_LATE: &str = "evaluator_answer_too_late";
 /// The call had no time left before its evaluation started; it is not evaluated
 /// and no decision is recorded.
 pub const HOOK_DEADLINE_PASSED: &str = "hook_deadline";
+
+/// The most time for comparing evidence with the text that its call or result was cut
+/// from.
+const EVIDENCE_TIME: Duration = Duration::from_millis(400);
+/// How much of a result is read for the names of the values in its evaluated start.
+const RESULT_NAMES_BYTES: usize = 256 * 1024;
 /// No state directory resolves. On a tool request it is also the visibility
 /// limit of a call evaluated without its session (`Runtime::tool_requested`).
 pub const STATE_DIR_UNRESOLVED: &str = "state_dir_unresolved";
@@ -1940,7 +1947,7 @@ impl Runtime {
             });
         }
         if !projected.past_budget {
-            let (result, records, truncated) = self.evaluate(
+            let (mut result, records, truncated) = self.evaluate(
                 ctx,
                 session,
                 lines,
@@ -1949,6 +1956,7 @@ impl Runtime {
                 None,
                 budget,
             );
+            self.withhold_untold(&mut result, &focuses, projected, call);
             return (result, records, truncated, journaled);
         }
         // Read with history after the pieces as later calls will read it: the
@@ -1958,7 +1966,7 @@ impl Runtime {
             stage: ObservationStage::ToolRequested,
             native_id: id.uuid.clone(),
         };
-        let (result, records, truncated) = self.evaluate(
+        let (mut result, records, truncated) = self.evaluate(
             ctx,
             session,
             lines,
@@ -1967,7 +1975,52 @@ impl Runtime {
             Some((&journaled, &focus)),
             budget,
         );
+        // Behind the variants stands what history keeps.
+        focuses.push(focus);
+        self.withhold_untold(&mut result, &focuses, projected, call);
         (result, records, truncated, journaled)
+    }
+
+    /// Empties the evidence of each finding in a variant, of which `focuses` are the
+    /// lines, that does not tell every value a name tells in the whole input: the rules
+    /// read pieces, and redaction read no more. This is after the evaluation and changes
+    /// no verdict; where it could take too long, the evidence is emptied.
+    fn withhold_untold(
+        &self,
+        result: &mut Result<Evaluation, &'static str>,
+        focuses: &[Focus],
+        projected: &crate::hooks::projection::Projection,
+        call: &ToolCall,
+    ) {
+        let records = match result {
+            Ok(evaluation) if !evaluation.focus_records.is_empty() => &mut evaluation.focus_records,
+            _ => return,
+        };
+        let until = self.evidence_until();
+        let in_time = || until.is_some_and(|until| Instant::now() < until);
+        let names = in_time().then(|| projected.names(&call.input));
+        let mut told = vec![None; focuses.len()];
+        for action in records {
+            let is_line = |focus: &Focus| {
+                let at = action.record.occurred_at();
+                at.is_some_and(|at| same_instant(at, &focus.occurred_at))
+            };
+            let is_told = names.as_ref().is_some_and(|names| {
+                focuses.iter().position(is_line).is_some_and(|variant| {
+                    *told[variant].get_or_insert_with(|| in_time() && names.are_told_by(variant))
+                })
+            });
+            if !is_told {
+                action.record.withhold_evidence();
+            }
+        }
+    }
+
+    /// Until when evidence may be compared with the text it was cut from: a part of the
+    /// time that is left, and none where that is short.
+    fn evidence_until(&self) -> Option<Instant> {
+        let time = (self.remaining() / 4).min(EVIDENCE_TIME);
+        (time >= EVIDENCE_TIME / 4).then(|| Instant::now() + time)
     }
 
     /// The evaluation's telemetry, with every limit on what it could see.
@@ -2528,6 +2581,24 @@ impl Runtime {
             None,
             &mut self.call_budget(),
         );
+        if evaluated_text.len() < result_text.len()
+            && let Ok(evaluation) = &mut evaluated.0
+            && !evaluation.focus_records.is_empty()
+        {
+            // The name of a value can stand behind the cut.
+            let read = cut_utf8(result_text, RESULT_NAMES_BYTES.max(max));
+            let place = SamePlace {
+                in_whole: 0..evaluated_text.len(),
+                in_part: 0,
+            };
+            let is_told = self.evidence_until().is_some()
+                && NamedValues::of(read).are_told_by(evaluated_text, &[place]);
+            if !is_told {
+                for action in &mut evaluation.focus_records {
+                    action.record.withhold_evidence();
+                }
+            }
+        }
         if let Ok(evaluation) = &mut evaluated.0
             && journaled_text.len() < evaluated_text.len()
         {
