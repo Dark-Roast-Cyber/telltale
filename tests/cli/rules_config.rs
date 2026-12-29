@@ -2991,16 +2991,27 @@ telltale:
     category: test
     score: 1
     explanation: 'second overflow contribution'
+---
+title: overflow chain
+id: 0c0a4b52-6a5e-4d0c-9d0e-6d6f3b1a7c11
+name: chain.overflow
+taxonomy: telltale
+correlation:
+    type: telltale_chain
+    rules: [rule.one, rule.two]
+telltale:
+    score: 1
+    explanation: 'overflow chain'
 "#,
     )
     .expect("write overflow rules");
-    // Rule v2 bounds a document score at 100; an override can still set a
-    // score the canonical compiler rejects.
+    // A rule scores at most 100. Only an override of a chain can go past what
+    // a session's score can hold.
     let config = temp.path().join("config");
     fs::create_dir_all(config.join("overrides.d")).expect("overrides dir");
     fs::write(
         config.join("overrides.d/overflow.yaml"),
-        "version: 1\noverrides:\n  - rule_id: rule.one\n    score: 18446744073709551615\n    reason: synthetic\n  - rule_id: rule.two\n    score: 18446744073709551615\n    reason: synthetic\n",
+        "version: 1\noverrides:\n  - rule_id: chain.overflow\n    score: 18446744073709551615\n    reason: synthetic\n",
     )
     .expect("write overflow overrides");
 
@@ -3015,7 +3026,7 @@ telltale:
         .expect("run overflow coverage");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("score_out_of_range"), "{stderr}");
+    assert!(stderr.contains("canonical_evaluation_failed"), "{stderr}");
 }
 
 #[test]
