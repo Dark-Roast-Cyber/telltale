@@ -331,33 +331,39 @@ impl Random {
 /// Whatever is done to the files, a scan tells the same as one that reads all of them.
 /// `TELLTALE_UNCHANGED_SEEDS` runs more than the routine number, from
 /// `TELLTALE_UNCHANGED_FIRST_SEED` on.
+/// The routine one had a summary lost once a file was gone and a backfill followed.
 #[test]
 fn random_changes_are_told_as_if_everything_had_been_read() {
     let seeds = std::env::var("TELLTALE_UNCHANGED_SEEDS");
     let seeds = seeds.map_or(1, |seeds| seeds.parse::<u64>().unwrap());
     let mut left_out = 0;
     let first = std::env::var("TELLTALE_UNCHANGED_FIRST_SEED");
-    let first = first.map_or(1, |seed| seed.parse::<u64>().unwrap());
+    let first = first.map_or(416, |seed| seed.parse::<u64>().unwrap());
     for seed in first..first + seeds {
         let home = Home::new();
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut id = 10;
         for step in 0..14 {
             let mut done = String::new();
+            let mut is_gone = false;
             for _ in 0..random.below(3) {
                 id += 1;
                 let name = format!("f{}.jsonl", random.below(6));
-                let session = ["e", "f", "g", "h"][random.below(4)];
+                // Many files of a few sessions, so that most share one.
+                let session = ["e", "e", "e", "f", "f", "g"][random.below(6)];
                 let text = command(session, id, random.below(4));
                 let is_there = home.session(&name).exists();
                 let result = format!("{session}/tool-results/r{}.txt", random.below(5));
                 let folder = home.session(&format!("{session}/tool-results"));
                 let aside = folder.with_file_name("aside");
                 let key = format!("-----BEGIN RSA PRIVATE KEY----- {id}\n");
-                let what = random.below(13);
+                let what = random.below(15);
                 match what {
                     0 | 1 if is_there => home.append(&name, &text),
-                    2 if is_there => fs::remove_file(home.session(&name)).unwrap(),
+                    2 | 13 | 14 if is_there => {
+                        fs::remove_file(home.session(&name)).unwrap();
+                        is_gone = true;
+                    }
                     3 => home.write(&name, MALFORMED_SOURCE),
                     // Its results together can have more than the session has room for.
                     4 | 10 => {
@@ -402,8 +408,9 @@ fn random_changes_are_told_as_if_everything_had_been_read() {
                 done += &format!("{what} {name} {session}; ");
             }
             let what = format!("seed {seed} step {step}: {done}");
-            // One that knows less of the sources than the next, which it saves for it.
-            let between: &[&str] = match random.below(12) {
+            // One that knows less of the sources than the next, which it saves for it. What
+            // it takes for the last scan matters most once a file is gone.
+            let between: &[&str] = match random.below(if is_gone { 6 } else { 12 }) {
                 0 => &["--backfill", "--client", "codex"],
                 1 => &["--backfill", "--max-sources", "2"],
                 2 => &["--client", "codex"],
