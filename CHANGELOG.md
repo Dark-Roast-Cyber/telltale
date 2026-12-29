@@ -19,6 +19,7 @@
 - Fixed, detection: false alarms of bundled rules.
   - `destructive.database_drop` read the closing quote of a table name as the end of the
     statement, so `DELETE FROM "t" WHERE …` counted as emptying the table.
+    An alias without a condition (`DELETE FROM "t" s;`) is still found.
   - `exfil.dns_encoding` took an option such as `--host`, or a name that ends in "host",
     for the lookup command.
   - `exfil.encoded_http` read a path as part of the host name, as in

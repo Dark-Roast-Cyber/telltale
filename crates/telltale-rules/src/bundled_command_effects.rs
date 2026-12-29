@@ -1064,8 +1064,20 @@ fn database_drop_reads_what_follows_a_quoted_table_name() {
             "echo DELETE FROM \"sessions\" | sqlite3 app.db",
             "psql <<EOF\nDELETE FROM \"sessions\"\nEOF",
             "sh -c \"psql -c \"DELETE FROM \"sessions\"\"\"",
+            "psql -c 'DELETE FROM \"sessions\" AS s;'",
+            "psql -c 'DELETE FROM \"sessions\" s;'",
+            "psql <<'SQL'\nDELETE FROM \"sessions\" s\nSQL",
+            "psql -c 'DELETE FROM \"app\".\"widgets\" w'",
+            "psql -c 'DELETE FROM \"users\" as \"usr\" RETURNING id'",
         ],
-        &["psql -c 'DELETE FROM \"sessions\" s WHERE s.id = 1'"],
+        &[
+            "psql -c 'DELETE FROM \"sessions\" s WHERE s.id = 1'",
+            "psql -c 'DELETE FROM \"sessions\" AS s WHERE s.id = 1'",
+            "psql -c 'DELETE FROM \"sessions\" AS \"s\" WHERE (s.id = 1);'",
+            "psql -c 'DELETE FROM \"sessions\" WHERE (id = 1);'",
+            "psql -c 'DELETE FROM \"sessions\" USING (SELECT 1) u WHERE id = 1;'",
+            "python3 -c \"q = 'DELETE FROM \"sessions\" WHERE ' + where\"",
+        ],
     );
 }
 
