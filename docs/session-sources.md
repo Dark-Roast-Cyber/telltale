@@ -794,7 +794,8 @@ Claude Code adapter notes:
   the lines, so one that fills the budget almost alone is left out for it.
 - Rules read all that is kept. Evidence and session records show it only where the
   [rule for cut results](privacy-model.md#cut-results) allows it for the whole file, and
-  `[redacted]` otherwise. That is always so for a file with more than 256 KiB of text,
+  `[redacted]` otherwise. That is always so for more than 256 KiB of text (counted as
+  Telltale holds it, in Unicode NFC, not as the size of the file),
   for one that was not read to its end, and where the notice is read beside the file.
 - Long results may take 4 MiB of a source, after all shorter ones have theirs. Where no
   byte budget is left for a file, the notice and its preview are evaluated and shown as

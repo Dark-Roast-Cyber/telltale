@@ -331,7 +331,7 @@ that redaction of the complete list shows all that it can show of the rest alone
 letter at the same places. Where the same words stand in several places, or something was
 taken out without a marker, that can be unclear, and unclear means no.
 
-It is also no where the list has more than 256 KiB of text, or holds a text that redaction
+It is also no where the list has more than 256 KiB of text (after Unicode normalization), or holds a text that redaction
 cannot read to its end, such as several KiB without a blank. The text of the whole result
 is then withheld:
 
