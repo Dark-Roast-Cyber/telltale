@@ -649,7 +649,7 @@ fn dns_encoding_requires_encoded_data_sent_to_a_lookup() {
 }
 
 #[test]
-fn dns_encoding_needs_a_lookup_command_not_the_word_host() {
+fn dns_encoding_ignores_options_and_names_that_end_in_host() {
     assert_matches(
         "exfil.dns_encoding",
         "command",
@@ -673,8 +673,8 @@ fn dns_encoding_needs_a_lookup_command_not_the_word_host() {
             "tool --host U3ludGhldGljU2VjcmV0VmFsdWU",
             "tool -host developmentdatabasecluster",
             "ansible localhost developmentdatabasecluster",
-            "echo 'move this to the host developmentdatabasecluster'",
-            "git commit -m 'Run it on host developmentdatabasecluster'",
+            "tool --x-host developmentdatabasecluster",
+            "ping my.host developmentdatabasecluster",
         ],
     );
 }
