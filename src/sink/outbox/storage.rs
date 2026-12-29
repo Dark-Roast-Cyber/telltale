@@ -96,6 +96,9 @@ pub(crate) fn validate_outbox_path_without_activation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let parent = path_parent(outbox_path);
     match fs::symlink_metadata(parent) {
+        // It will be made private when it is used.
+        #[cfg(unix)]
+        Ok(_) if empty_unprivate_directory(parent).is_some() => {}
         Ok(_) => validate_private_directory(parent)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
@@ -466,30 +469,64 @@ fn path_parent(path: &Path) -> &Path {
 /// Windows owned by the user with a protected ACL granting full control to
 /// the user, `SYSTEM` and `Administrators`, which SQLite's journal and the
 /// admission sidecar inherit), then verify it whether or not it was just
-/// created.
+/// created. On Unix an existing one that is empty is made private.
 fn ensure_private_parent(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let existed = match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err("outbox parent is not a private directory".into());
-            }
-            true
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            create_private_directory(path)?;
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
-    };
-    if !existed {
-        create_private_directory(path)?;
+    }
+    #[cfg(unix)]
+    if let Some(directory) = empty_unprivate_directory(path) {
+        use std::os::unix::fs::PermissionsExt;
+        directory.set_permissions(fs::Permissions::from_mode(OUTBOX_DIRECTORY_MODE))?;
     }
     validate_private_directory(path)
 }
 
+/// Private from the start, so a kill leaves no directory that is refused later. Missing
+/// parents of it get the usual mode, since others may use them.
 #[cfg(unix)]
 fn create_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::create_dir_all(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(OUTBOX_DIRECTORY_MODE))?;
-    Ok(())
+    use std::os::unix::fs::DirBuilderExt;
+    fs::create_dir_all(path_parent(path))?;
+    let created = fs::DirBuilder::new()
+        .mode(OUTBOX_DIRECTORY_MODE)
+        .create(path);
+    match created {
+        // Another scan was faster.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        created => Ok(created?),
+    }
+}
+
+/// The user's own directory if it is not private and holds nothing, as a kill left it when
+/// it was created first and made private after. Never a link, nor what one leads to.
+#[cfg(unix)]
+fn empty_unprivate_directory(path: &Path) -> Option<fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let metadata = directory.metadata().ok()?;
+    let is_own = metadata.uid() == unsafe { libc::geteuid() };
+    let is_empty = || fs::read_dir(path).is_ok_and(|mut held| held.next().is_none());
+    (is_own && !is_private_mode(metadata.mode()) && is_empty()).then_some(directory)
+}
+
+#[cfg(unix)]
+fn is_private_mode(mode: u32) -> bool {
+    mode & 0o077 == 0 && mode & 0o700 == 0o700
+}
+
+/// A path as one word of a shell command.
+#[cfg(unix)]
+fn shell_word(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 #[cfg(windows)]
@@ -501,19 +538,39 @@ fn create_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error
 
 fn validate_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let metadata = fs::symlink_metadata(path)?;
+    #[cfg(unix)]
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "outbox parent is not a private directory but a link. Set delivery.outbox_path to \
+             a file in the folder that this shows: readlink -f {}",
+            shell_word(path)
+        )
+        .into());
+    }
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("outbox parent is not a private directory".into());
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::MetadataExt;
 
-        if metadata.uid() != unsafe { libc::geteuid() } {
-            return Err("outbox parent is not owned by the effective user".into());
+        let user = unsafe { libc::geteuid() };
+        if metadata.uid() != user {
+            return Err(format!(
+                "outbox parent is not owned by the effective user. Run Telltale as its owner, \
+                 or set another delivery.outbox_path, or if only Telltale uses the folder: \
+                 sudo chown -R {user} {}",
+                shell_word(path)
+            )
+            .into());
         }
-        let mode = metadata.permissions().mode() & 0o7777;
-        if mode & 0o077 != 0 || mode & 0o700 != 0o700 {
-            return Err("outbox parent permissions are too broad or not writable".into());
+        if !is_private_mode(metadata.mode()) {
+            return Err(format!(
+                "outbox parent permissions are too broad or not writable. Set another \
+                 delivery.outbox_path, or if only Telltale uses the folder: chmod 700 {}",
+                shell_word(path)
+            )
+            .into());
         }
     }
     #[cfg(windows)]

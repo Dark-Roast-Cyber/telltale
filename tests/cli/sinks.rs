@@ -2249,10 +2249,11 @@ fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
     assert!(!stderr.contains(hostile_sink));
 }
 
-/// A directory another user could read: `0755` on Unix, a `Users` read grant
+/// A directory in use that another user could read: `0755` on Unix, a `Users` read grant
 /// on Windows.
 fn shared_directory(path: &std::path::Path) {
     fs::create_dir(path).expect("shared directory");
+    fs::write(path.join("other"), b"").expect("a file of another use");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2325,7 +2326,7 @@ fn durable_scan_with_a_shared_outbox_parent_is_rejected_before_artifacts_or_fall
     assert!(stderr.contains("outbox parent"), "stderr: {stderr}");
     assert!(!log_path.exists());
     assert!(!state_path.exists());
-    assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 0);
+    assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 1);
 }
 
 pub(super) fn unauthorized_response() -> String {

@@ -1338,7 +1338,10 @@ Who can read them:
 
 - **Unix:** the owning user, and root. A missing parent is created `0700` and
   the database `0600`. An existing parent must be owned by the effective user,
-  grant nothing to group or others, and give the owner `rwx`; an existing
+  grant nothing to group or others, and give the owner `rwx`. If it is the
+  user's own and empty, as a killed scan of an earlier release could leave
+  it, it is made `0700`. Any other parent is refused, and the message names
+  the command that helps; a link is refused as well. An existing
   database must be owned by the effective user, grant nothing to group or
   others, and have one hard link.
 - **Windows:** the owning user, `SYSTEM` and `Administrators`, as root can

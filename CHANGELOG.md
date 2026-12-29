@@ -98,6 +98,10 @@
 - Fixed, output: when a scan was killed while it deleted a rotated log, and the next log
   got the file identity of the deleted one, durable delivery kept that log for ever and
   compared it in full in every scan. It is now deleted when its turn comes.
+- Fixed, output: on Linux and macOS, a first scan that was killed while it made the outbox
+  folder no longer leaves one that every later scan refuses. The folder is private from the
+  start, and an empty one of the user's own that is too open is made private. The refusal
+  of any other folder now names the command that helps.
 - Changed, output: a local JSONL that is missing is now told once in a warning. Before, its
   events were lost without a word if durable delivery had not read them yet, such as after
   it was off. The names of the rotated logs show it, or rotated logs without an active one.
