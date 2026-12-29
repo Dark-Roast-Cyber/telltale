@@ -142,8 +142,8 @@ pub(crate) struct Request<'a> {
     /// The client may follow a redirect, which can re-send the body to a host
     /// no word names: curl with `-L`, wget and the cmdlets unless told not to.
     pub(crate) redirects: bool,
-    /// Targets without a scheme behind an option this reading does not know:
-    /// each may be that option's value.
+    /// Targets without a scheme that may be no address: behind an option this
+    /// reading does not know, each may be its value, or the file of a URL list.
     pub(crate) doubtful: Vec<&'a str>,
     unknown_option: bool,
     /// What a cmdlet's `-OutFile` names.
@@ -203,6 +203,16 @@ impl<'a> Request<'a> {
     fn url(&mut self, token: &'a str) {
         self.targets.push(token);
         self.seen(token);
+    }
+
+    /// wget's base URL or URL list: the URLs requested are not all in the words,
+    /// and a list without a scheme is a local file.
+    fn more_urls(&mut self, value: &'a str) {
+        self.unread = true;
+        self.url(value);
+        if !value.contains("://") {
+            self.doubtful.push(value);
+        }
     }
 
     /// Reads a word for direction only. The base reading took every operand
@@ -611,12 +621,7 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     value();
                 }
                 _ if curl && CURL_LONG_FLAGS.contains(&flag) && attached.is_none() => {}
-                // A base URL or a URL list: the URLs requested are not all
-                // in the words, though this one is still read as a URL.
-                "base" | "input-file" if wget => {
-                    request.url(value());
-                    request.unread = true;
-                }
+                "base" | "input-file" if wget => request.more_urls(value()),
                 // wgetrc commands can set a proxy or anything else.
                 "execute" | "config" if wget => {
                     value();
@@ -729,10 +734,7 @@ fn wget_short<'a>(
             tail
         };
         match flag {
-            'i' | 'B' => {
-                request.url(value);
-                request.unread = true;
-            }
+            'i' | 'B' => request.more_urls(value),
             'e' => request.unread = true,
             _ => {}
         }

@@ -42,10 +42,10 @@
   - `secret.private_key.read` reads the header of an encrypted key in a tool result.
   - `network.controlled_test_domain.*` reads user information and deeper subdomains.
 - Fixed, action findings: a download run later is linked when the client was also given
-  another address (`curl -O --referer URL URL`) or `-OutFile` was written another way
-  (`-OutFile:file`, `-OutF file`). `iwr … -OutFile file -PassThru | iex` links, and
-  `iwr … -OutFile $file | iex` no longer does. Each request of one
-  `curl` call (`--next`, `-:`) is a download or an upload of its own, so one call can
+  another address (`curl -O --referer URL URL`) or a list (`wget -i FILE URL`), or
+  `-OutFile` was written another way (`-OutFile:file`, `-OutF file`).
+  `iwr … -OutFile file -PassThru | iex` links, and `iwr … -OutFile $file | iex` no longer
+  does. Each request of one `curl` call (`--next`, `-:`) is a download or an upload of its own, so one call can
   have both findings. Destination facts of such a command are not `complete`. Session
   events still judge the whole command.
 - Changed, action records: the native action profile is 22. Every `semantic_identity`
