@@ -274,7 +274,11 @@ still evaluated, and reasoning that was not searched is listed as
 - `source_processing.evaluated_window_count` counts the windows. A source
   still cut after 64 windows is counted in `incomplete_window_source_count`;
    its cursor carries a `draining` flag and a raw `continue_after_time_updated`
-   cut, and the next scan continues strictly after that cut. Embedding scans
+   cut, and the next scan continues strictly after that cut. If the cut is later
+   than ten minutes before the scan that stored it, the next scan starts at those
+   ten minutes instead: a message written after that scan can be dated before the
+   cut. A cut more than ten minutes ahead of the clock stays as it is, with the
+   warning `source_position_ahead_of_clock`. Embedding scans
    evaluate one window per call, with
    `session_part_window:` tokens carrying both checkpoint and cut. The ten-minute overlap returns once a
   window completes;

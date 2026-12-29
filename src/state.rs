@@ -1096,6 +1096,13 @@ impl ScanState {
             .and_then(|cursor| cursor.continue_after_time_updated)
     }
 
+    /// The clock of the scan that stored this position, from before it read.
+    pub(crate) fn sqlite_ingestion_observed_at(&self, source: &Source, table: &str) -> Option<u64> {
+        self.sqlite_ingestion_cursors
+            .get(&sqlite_ingestion_cursor_key(source, table))
+            .map(|cursor| cursor.observed_at_unix_ms)
+    }
+
     pub(crate) fn observe_sqlite_ingestion_cursor(
         &mut self,
         source: &Source,

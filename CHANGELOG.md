@@ -25,6 +25,11 @@
   See [chains that began before the
   overlap](docs/opencode-live-ingestion.md#chains-that-began-before-the-overlap) for what
   is still missed, such as while a backlog is read.
+- Fixed, OpenCode: a message written while a backlog was unfinished could stay unread for
+  good. It happened when the scan had stopped at a time close to the clock or a few
+  minutes ahead of it, and the message was dated before that. The next scan now goes
+  back to ten minutes before the last one, as it does without a backlog. Positions that
+  are already stored are read in this way too.
 - Fixed, output: after more than `keep` + 1 log rotations on one day, or once the clock had
   been ahead, each rotation deleted the newest rotated log instead of the oldest one.
 - Fixed, output: when the connection to Splunk HEC or Elasticsearch broke off or timed

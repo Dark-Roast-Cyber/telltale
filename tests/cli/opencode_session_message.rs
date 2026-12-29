@@ -445,6 +445,70 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
     assert!(cursor.get("continue_after_time_updated").is_none());
 }
 
+/// An unfinished backlog goes on after its cut. What is written after the scan can be
+/// dated before a cut that is near the clock, and is read all the same.
+#[test]
+fn a_backlog_reads_what_was_written_before_a_cut_near_the_clock() {
+    const MINUTE: i64 = 60_000;
+    // The cut and a message written after the scan, relative to the clock, and whether
+    // the next scan goes back to that message.
+    for (cut, written, found) in [
+        (5 * MINUTE, 0, true),
+        // Dated just before the cut, and committed just after it was read.
+        (-1_000, -2_000, true),
+        (-30 * MINUTE, -31 * MINUTE, false),
+        // Told as a position ahead of the clock.
+        (30 * MINUTE, 0, false),
+    ] {
+        let h = Harness::new();
+        let mut writer = Connection::open(&h.database).unwrap();
+        writer.execute_batch(SESSION_SCHEMA).unwrap();
+        let now = std::time::SystemTime::now();
+        let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let now = i64::try_from(now.as_millis()).unwrap();
+        let text = |kind: &str| serde_json::json!({"type": kind});
+        // One window holds 4,096 sessions. The next one fails at its first message.
+        let tx = writer.transaction().unwrap();
+        for n in 0..4_096 {
+            let id = format!("s{n}");
+            session(&tx, &id);
+            message(&tx, &id, &id, 0, now + cut - 4_095 + n, text("system"));
+        }
+        session(&tx, "ses");
+        let after = now + cut + 1;
+        message(&tx, "broken", "ses", 0, after, text("synthetic-unknown"));
+        tx.commit().unwrap();
+        let first = h.successful();
+        assert_eq!(first["source_processing"]["evaluated_window_count"], 1);
+        let saved: Value = serde_json::from_slice(&fs::read(&h.state).unwrap()).unwrap();
+        let cursors = saved["sqlite_ingestion_cursors"].as_object().unwrap();
+        let cursor = cursors.values().next().unwrap();
+        assert_eq!(cursor["continue_after_time_updated"], now + cut);
+
+        let command = bash(
+            "call",
+            "echo synthetic-v2-command-marker",
+            serde_json::json!({"status":"running", "metadata":{}}),
+        );
+        message(&writer, "new", "ses", 1, now + written, assistant(command));
+        // The backlog ends so late that its own overlap does not reach the message.
+        let last = now + cut.max(0) + 11 * MINUTE;
+        message(&writer, "last", "ses", 2, last, text("system"));
+        let repair = "UPDATE session_message SET type = 'system' WHERE id = 'broken'";
+        writer.execute(repair, []).unwrap();
+        let rest = h.successful();
+        h.successful();
+        let command = serde_json::json!(["synthetic.v2.command"]);
+        let told = h.events();
+        let told = told.iter().filter(|event| event["rule_ids"] == command);
+        assert_eq!(told.count(), usize::from(found), "cut {cut}");
+        if !found {
+            // Strictly after the cut, without reading anything again.
+            assert_eq!(rest["source_processing"]["parsed_record_count"], 2);
+        }
+    }
+}
+
 /// A stored time ahead of the clock is taken at its word, and what is written
 /// until then is not selected. Every scan says so while it lasts.
 #[test]
