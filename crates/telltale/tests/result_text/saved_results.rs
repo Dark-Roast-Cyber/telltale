@@ -47,6 +47,11 @@ fn a_command_result_past_the_preview_is_found_at_both_ends() {
 /// out, whichever part is kept.
 #[test]
 fn no_part_of_a_secret_at_an_edge_is_given_out() {
+    check_secrets_at_an_edge(output);
+}
+
+/// `output` is all that a scan of a result with this text gives out.
+pub(super) fn check_secrets_at_an_edge(output: impl Fn(&Pipeline, &str) -> String) {
     let pipelines = [synthetic(), Pipeline::builder().build().unwrap()];
     let value = "Zx9KqL27vbTn48RwYs61Hd";
     let key_line = "Qm7RtXw2LpVz8NcBk5JsYf3HgDa9UeTo4MiPq6WnZr1SxCv0EbKyGuLhAjFdOt2";
