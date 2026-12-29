@@ -602,6 +602,9 @@ struct Place {
     behind: Option<Form>,
     /// Whether the object is a tag.
     in_tag: bool,
+    /// Whether a marker is before it, or for a member before it. It can stand for the
+    /// bracket of the object, and then a secret's name holds that.
+    masked: bool,
     /// What the names before it say that no other value has, and whether in quotes:
     /// the one that says most.
     before: Option<(Name, bool)>,
@@ -945,7 +948,7 @@ impl<'a> Tokens<'a> {
                 }
             }
             found.extend(self.of_object(index, place, source));
-            found.extend(self.of_list(index, source));
+            found.extend(self.of_list(index, place, source));
             found.extend(self.after_line_flag(index, source));
         }
         // A marker before a separator would read as a secret's name, and what follows
@@ -1216,6 +1219,9 @@ impl<'a> Tokens<'a> {
                 places[index].next = Some((next, form));
                 places[next].behind = Some(form);
                 places[next].in_tag = in_tag;
+                places[next].masked = places[index].masked
+                    || is_masked(&self.text[member.key.clone()])
+                    || self.is_after_marker(index);
             }
         }
         // What each names, read once.
@@ -1255,6 +1261,12 @@ impl<'a> Tokens<'a> {
             places[index].after = own.or(later.after.filter(|_| passes));
         }
         places
+    }
+
+    /// Whether nothing but blanks is between token `index` and a marker before it.
+    fn is_after_marker(&self, index: usize) -> bool {
+        let before = &self.text[..self.all[index].start];
+        before.trim_end().ends_with(REDACTED_SECRET)
     }
 
     /// Whether token `index` is a word right behind the one before it.
@@ -1331,16 +1343,20 @@ impl<'a> Tokens<'a> {
     /// as its `value`, which can also be one string. The passes take
     /// its bracket and its first string for the value, so the others are those that
     /// `source` tells.
-    fn of_list(&self, index: usize, source: Option<&Neighbours>) -> Vec<Range<usize>> {
+    fn of_list(
+        &self,
+        index: usize,
+        place: Place,
+        source: Option<&Neighbours>,
+    ) -> Vec<Range<usize>> {
         let mut found = Vec::new();
         let Some(member) = self.first_member(index) else {
             return found;
         };
-        // The passes take the bracket of an object for the value (`"token": {"value": […]`).
-        let is_behind_marker = self.role(&member) == Some("value") && {
-            let before = &self.text[..self.all[index].start];
-            before.trim_end().ends_with(REDACTED_SECRET)
-        };
+        // The passes take the bracket of an object for the value (`"token": {"value": […]`),
+        // also before another member (`"token": {"id": 1, "value": […]`).
+        let is_behind_marker =
+            self.role(&member) == Some("value") && (place.masked || self.is_after_marker(index));
         let key = &self.text[member.key.clone()];
         if !is_behind_marker && !names_secret(key) && !is_masked(key) {
             return found;

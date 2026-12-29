@@ -104,6 +104,8 @@ fn items_deeper_under_a_name_are_in_no_output() {
         for form in [
             r#"{"password": {"value": [I"V"]}}"#,
             r#"{"password": {"value": [I"V"], "n": 1}}{"#,
+            r#"{"password": {"id": 1, "value": [I"V"]}}"#,
+            r#"{"password": {"id": "a", "tags": ["b"], "at": {"n": 1}, "value": [I"V"]}}"#,
             r#"[{"password": {"value": [I"V"]}}"#,
             r#"{"password": [["plainitem"], [I"V"]]}"#,
             r#"{"password": [[[I"V"]], "V"]}"#,
