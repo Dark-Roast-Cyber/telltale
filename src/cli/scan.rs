@@ -923,7 +923,6 @@ fn run_scan_part(
     let mut unevaluated_units = BTreeMap::new();
     let mut unread_records = BTreeMap::new();
     let mut looked_back = Vec::new();
-    let read_sources = admitted.clone();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -1332,8 +1331,9 @@ fn run_scan_part(
             so_far.is_none().then_some(&unchanged),
         );
     } else {
-        // Whatever this one evaluated them with, the state has that now.
-        unchanged::forget(&mut state, read_sources);
+        // It can have evaluated what it read with something else. And what it knows of
+        // the last scan takes the place of what the entries of all others rest on.
+        state.forget_read_sources();
     }
     match (&shared, so_far) {
         (Some(shared), _) => shared.note(&mut state, &sources, |source| {

@@ -599,12 +599,12 @@ A source is read again when any of these holds:
 Every source is read again after another Telltale version was installed, and when the
 rules, settings, policy, allowlist, `--client` selection, output destinations, project
 roots or MCP servers are others than before, or anything else changed the state in
-between, as another release or `telltale cursor reset` does. So it is each time the
+between, as another release, `watch`, `--backfill` or `telltale cursor reset` does. So it is each time the
 running program cannot read its own file, as after it was replaced. With
 `--emit-session-risk-summary`, a source that changed, came or went has the others read
 that share a session with it, now or in the last scan. One that
 gave something to more than 64 sessions counts as sharing all of them, and so does one of
-which this is not known, as after `watch` used the state. With `--baseline-deviation-scoring`, all are
+which this is not known. With `--baseline-deviation-scoring`, all are
 read when the baselines changed.
 
 `--dry-run`, `--history` and `--backfill` always read everything. So does

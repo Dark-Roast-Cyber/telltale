@@ -14,8 +14,8 @@
 //! summaries are emitted these are read together ([`summaries`]).
 //!
 //! `watch` neither uses nor adds entries: it knows more of its own run. It and a
-//! backfill can evaluate with something else, so the entries of what they read go
-//! once they save the state.
+//! backfill can evaluate with something else and look at some sources only, so all
+//! entries go once they save the state.
 
 use super::canonical::CanonicalProcessingResult;
 use super::stamps::{SourceIndex, Stamps, hash_parts, reads_as_stamped, stamps};
@@ -318,13 +318,6 @@ impl Sources {
         for path in self.index.keys().filter(|path| !rest.contains_key(*path)) {
             state.forget_read_source(&path_key(path));
         }
-    }
-}
-
-/// Has the next scan read `sources`, which watch or a backfill read.
-pub(super) fn forget<'a>(state: &mut ScanState, sources: impl IntoIterator<Item = &'a Source>) {
-    for source in sources {
-        state.forget_read_source(&path_key(&canonical_path(&source.path)));
     }
 }
 

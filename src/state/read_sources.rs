@@ -241,7 +241,8 @@ impl ScanState {
         });
     }
 
-    pub(super) fn forget_read_sources(&mut self) {
+    /// Forgets all entries, so that the next scan reads everything.
+    pub(crate) fn forget_read_sources(&mut self) {
         self.seen_detection_fingerprints
             .retain(|key| !key.starts_with(ANY));
     }

@@ -101,6 +101,22 @@ fn a_summary_has_only_the_files_of_its_sessions_read() {
     );
 }
 
+/// A backfill of another client takes the place of what is known of the last scan. So the
+/// next one cannot tell of which sessions a file was that is gone.
+#[test]
+fn a_backfill_of_another_client_has_every_file_read_again() {
+    let home = Home::new();
+    home.write("e1.jsonl", &command("e", 1, 0));
+    home.write("e2.jsonl", &command("e", 2, 2));
+    compared(&home, SUMMARIES, "first");
+    fs::remove_file(home.session("e2.jsonl")).unwrap();
+    let backfill = [SUMMARIES, &["--backfill", "--client", "codex"]].concat();
+    compared(&home, &backfill, "a backfill");
+    let (events, read) = compared(&home, SUMMARIES, "the file is gone");
+    assert_eq!((summaries(&events, "e").len(), read), (1, (4, 0)));
+    assert_eq!(compared(&home, SUMMARIES, "nothing").1, (0, 4));
+}
+
 /// What one of the added files holds has others added.
 #[test]
 fn files_that_share_sessions_in_a_row_are_read_together() {
@@ -386,7 +402,23 @@ fn random_changes_are_told_as_if_everything_had_been_read() {
                 done += &format!("{what} {name} {session}; ");
             }
             let what = format!("seed {seed} step {step}: {done}");
-            left_out += compared(&home, SUMMARIES, &what).1.1;
+            // One that knows less of the sources than the next, which it saves for it.
+            let between: &[&str] = match random.below(12) {
+                0 => &["--backfill", "--client", "codex"],
+                1 => &["--backfill", "--max-sources", "2"],
+                2 => &["--client", "codex"],
+                3 => &["--max-sources", "2"],
+                4 => &["--root", "."],
+                _ => &[],
+            };
+            if !between.is_empty() {
+                let more = [&[], SUMMARIES][random.below(2)];
+                let what = format!("{what}{between:?} {more:?}");
+                compared(&home, &[between, more].concat(), &what);
+                left_out += compared(&home, SUMMARIES, &format!("after {what}")).1.1;
+            } else {
+                left_out += compared(&home, SUMMARIES, &what).1.1;
+            }
         }
     }
     assert!(left_out > 15 * seeds, "{left_out}");
