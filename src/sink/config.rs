@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use crate::sink::http::{RetryConfig, TlsOptions};
 use crate::sink::outbox::CapacityLimits;
@@ -344,8 +345,10 @@ pub(crate) fn load_outputs_config_with_delivery(
     let mut merged: Vec<SinkSpec> = Vec::new();
     let mut delivery = DeliveryConfig::default();
     for path in paths {
-        let text = fs::read_to_string(path)
+        let text = read_yaml_file(path)
             .map_err(|err| format!("could not read outputs config {}: {err}", path.display()))?;
+        check_yaml(&text, MAX_CONFIG_FILE_BYTES)
+            .map_err(|err| format!("invalid outputs config {}: {err}", path.display()))?;
         let doc: OutputsDocRaw = serde_yaml::from_str(&text)
             .map_err(|err| format!("invalid outputs config {}: {err}", path.display()))?;
         if doc.version != SUPPORTED_OUTPUTS_VERSION {

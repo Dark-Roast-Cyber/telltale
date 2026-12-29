@@ -6,7 +6,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use crate::rules::{CommunityRules, RuleInputs, RulePackPaths};
 
@@ -207,13 +206,6 @@ pub(crate) fn discover_allowlists(
 pub(crate) fn load_outputs(
     paths: &[PathBuf],
 ) -> Result<crate::sink::config::LoadedOutputsConfig, Box<dyn std::error::Error>> {
-    for path in paths {
-        let shown = shown_name(path);
-        let text = read_yaml_file(path)
-            .map_err(|error| format!("could not read outputs config {shown}: {error}"))?;
-        check_yaml(&text, MAX_CONFIG_FILE_BYTES)
-            .map_err(|error| format!("invalid outputs config {shown}: {error}"))?;
-    }
     crate::sink::config::load_outputs_config_with_delivery(paths)
         .map_err(|error| name_files(error, paths))
 }
