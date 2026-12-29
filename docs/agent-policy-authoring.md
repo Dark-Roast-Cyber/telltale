@@ -89,7 +89,7 @@ telltale:
 MITRE ATLAS mappings, when specific, go in Sigma `tags` as `atlas.<id>`.
 
 See the [detection content standard](detection-content-standard.md) and the
-[ATLAS coverage map](https://github.com/Dark-Roast-Cyber/telltale-detections/blob/main/docs/atlas-coverage.md).
+[ATLAS coverage map](https://github.com/Dark-Roast-Cyber/agent-detections/blob/main/docs/atlas-coverage.md).
 
 ## Control Decisions
 

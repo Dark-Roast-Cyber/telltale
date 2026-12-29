@@ -384,7 +384,7 @@ Events carry the same metadata for SIEM filtering:
 - `detection_classes`: `security_detection`, `policy_violation`, `threat_hunting`, `compliance_observation`, `operational_health`, or `baseline_deviation`.
 - `signal_types`: `atomic`, `chain`, `correlation`, or `baseline_deviation`.
 - `analytic_intents`: `alert`, `hunt`, `enrich`, `baseline`, or `audit`.
-- `atlas_tags`: optional MITRE ATLAS context tags, from a rule's `atlas.*` Sigma tags. Coverage is tracked in the [ATLAS coverage map](https://github.com/Dark-Roast-Cyber/telltale-detections/blob/main/docs/atlas-coverage.md).
+- `atlas_tags`: optional MITRE ATLAS context tags, from a rule's `atlas.*` Sigma tags. Coverage is tracked in the [ATLAS coverage map](https://github.com/Dark-Roast-Cyber/agent-detections/blob/main/docs/atlas-coverage.md).
 
 ## Context Rules
 
