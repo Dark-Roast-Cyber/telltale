@@ -41,8 +41,7 @@ use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::{
-    LargeSourceBytes, OPENCODE_SQLITE_RESUME_OVERLAP_MS, ResumeDescriptor, ResumePosition,
-    SourceRead,
+    LargeSourceBytes, ResumeDescriptor, ResumePosition, SourceRead,
 };
 
 mod admission;
@@ -2637,30 +2636,19 @@ fn resumable_read_for_scan_source(
         .filter_map(|&stream| {
             let checkpoint = state.sqlite_ingestion_cursor_time_updated(source, stream)?;
             let continue_after = state.sqlite_ingestion_continue_after(source, stream);
-            // What is written after a scan can be dated before its cut, where that is near
-            // the clock. So go back to the overlap before that scan, as after a whole
-            // window. A cut further ahead stays: the clock may not reach it for years, and
-            // each scan would read the same again. The scan says so.
-            let continue_after = continue_after.map(|cut| {
-                let scanned = state.sqlite_ingestion_observed_at(source, stream);
-                match scanned {
-                    Some(at) if !descriptor.is_ahead_of(stream, cut, at) => cut.min(
-                        i64::try_from(at)
-                            .unwrap_or(i64::MAX)
-                            .saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS),
-                    ),
-                    _ => cut,
-                }
-            });
-            Some(ResumePosition {
+            let position = ResumePosition {
                 stream,
                 checkpoint,
                 draining: continue_after.is_some(),
                 continue_after,
-            })
+            };
+            Some((
+                position,
+                state.sqlite_ingestion_observed_at(source, stream)?,
+            ))
         })
         .collect::<Vec<_>>();
-    descriptor.resume(&positions)
+    descriptor.resume_stored(&positions)
 }
 
 #[derive(Debug)]

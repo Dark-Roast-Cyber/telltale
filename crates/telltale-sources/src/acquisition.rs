@@ -1172,6 +1172,31 @@ impl ResumeDescriptor {
         (self.resume)(positions)
     }
 
+    /// [`Self::resume`] for positions stored with the clock of the scan that stored
+    /// them, from before it read, in Unix milliseconds. The read starts no later than
+    /// the overlap before that scan: what is written after it can be dated before a
+    /// position that is near the clock or a little ahead of it. A position that
+    /// [`Self::is_ahead_of`] that clock is resumed as it is: the clock may not reach it
+    /// for years, and each scan would read the same again.
+    pub fn resume_stored(&self, stored: &[(ResumePosition, u64)]) -> SourceRead {
+        let positions = stored.iter().map(|(position, _)| *position);
+        let read = self.resume(&positions.collect::<Vec<_>>());
+        // The one that `resume` goes on from.
+        let last = self.windowed_streams.iter().rev().find_map(|stream| {
+            let mut stored = stored.iter();
+            stored.find(|(position, _)| position.stream == *stream)
+        });
+        let Some((position, scanned)) = last else {
+            return read;
+        };
+        let reached = position.continue_after.unwrap_or(position.checkpoint);
+        if self.is_ahead_of(position.stream, reached, *scanned) {
+            return read;
+        }
+        let scanned = i64::try_from(*scanned).unwrap_or(i64::MAX);
+        read.starting_by(scanned.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS))
+    }
+
     /// The position text of a resume token.
     pub fn encode(&self, position: ResumePosition) -> String {
         (self.encode)(position)

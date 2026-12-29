@@ -277,7 +277,8 @@ still evaluated, and reasoning that was not searched is listed as
    cut, and the next scan continues strictly after that cut. If the cut is later
    than ten minutes before the scan that stored it, the next scan starts at those
    ten minutes instead: a message written after that scan can be dated before the
-   cut. A cut more than ten minutes ahead of the clock stays as it is, with the
+   cut. After a complete window it starts there too, if the position is ahead of the
+   clock. A cut or position more than ten minutes ahead stays as it is, with the
    warning `source_position_ahead_of_clock`. Embedding scans
    evaluate one window per call, with
    `session_part_window:` tokens carrying both checkpoint and cut. The ten-minute overlap returns once a

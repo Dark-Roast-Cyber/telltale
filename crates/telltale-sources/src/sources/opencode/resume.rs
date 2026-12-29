@@ -254,6 +254,16 @@ impl SourceRead {
         }
     }
 
+    /// Start at `latest`, inclusive, unless the read starts earlier. From there on it
+    /// selects messages without parts too, and before that no more of them than it did.
+    pub(crate) fn starting_by(mut self, latest: i64) -> Self {
+        let earlier = |from: i64| from.min(latest);
+        let options = &mut self.options;
+        options.message_min_time_updated = options.message_min_time_updated.map(earlier);
+        self.parts_only_below = self.parts_only_below.map(earlier);
+        self
+    }
+
     /// Re-read the window from `from`, inclusive.
     pub fn reread_from(mut self, from: i64) -> Self {
         self.options.message_min_time_updated = Some(from);
