@@ -47,8 +47,9 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 });
 
 /// One terminal action finding. Every field is always serialized; absent
-/// values are `null`. Fields shared with [`ActionRecordV1`] keep its meaning.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// values are `null`. Fields shared with [`ActionRecordV1`] keep its meaning. `Debug`
+/// shows a hash of the session ID.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordV2 {
     /// Always [`ACTION_RECORD_V2_ID`].
@@ -108,6 +109,12 @@ pub struct ActionRecordV2 {
     pub context: Vec<ActionRecordContext>,
     /// Upload destination facts; only with `exfil.outbound_upload`.
     pub destinations: Option<DestinationFacts>,
+}
+
+impl std::fmt::Debug for ActionRecordV2 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        crate::event::fmt_serialized(formatter, "ActionRecordV2", self)
+    }
 }
 
 impl ActionRecordV2 {

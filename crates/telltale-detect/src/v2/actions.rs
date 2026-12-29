@@ -631,8 +631,9 @@ impl SessionRecordLink {
 ///
 /// This is a Rust value, not a wire format: it deliberately does not implement
 /// `Serialize`. Its cross-process form is the versioned action record
-/// (`telltale.action.v1`) that the core facade projects from a scan.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// (`telltale.action.v1`) that the core facade projects from a scan. `Debug` shows a
+/// hash of the session ID.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ActionFinding {
     canonical_findings: Vec<CanonicalActionFinding>,
@@ -660,6 +661,14 @@ pub struct ActionFinding {
     session_record_link: Option<SessionRecordLink>,
     destination_facts: Option<DestinationFacts>,
 }
+telltale_schema::debug_for_logs!(ActionFinding {
+    canonical_findings, coordinate, finding_kind, severity, supporting_observation_ids,
+    detector_kind, observation_id, kind, stage, tool_name, timeline_index, occurred_at,
+    replay_identity, rule_ids, categories, promotion_score, repeated_chain_points, contributions,
+    evidence, context, session_event_index, session_record_link, destination_facts,
+} instead {
+    session_id: telltale_schema::event::session_for_logs(session_id.as_deref()),
+});
 impl ActionFinding {
     /// The native findings behind this action.
     pub fn canonical_findings(&self) -> &[CanonicalActionFinding] {

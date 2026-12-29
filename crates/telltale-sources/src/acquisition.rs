@@ -14,7 +14,7 @@ use crate::source_read::{Cut, SourceReadError};
 use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
-use telltale_schema::event::terminal_listed_id;
+use telltale_schema::event::{id_for_logs, session_for_logs};
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
     JsonValue, LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES, ObservationBody,
@@ -151,8 +151,8 @@ pub struct EarlierObservation {
 /// only, never source content.
 ///
 /// The two IDs are exact, to find the unit by, and untrusted: the source can
-/// write anything into them, also a credential. `Debug` shows an ID that looks
-/// like it holds one as a marker. Do the same before you log or show the fields.
+/// write anything into them, also a credential. `Debug` shows hashes of them. Do
+/// the same before you log or show the fields.
 #[derive(Clone, Eq, PartialEq)]
 pub struct QuarantinedUnit {
     /// The unit's session ID, when known. Untrusted.
@@ -341,8 +341,8 @@ impl fmt::Debug for QuarantinedUnit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("QuarantinedUnit")
-            .field("session_id", &shown_session(self.session_id.as_deref()))
-            .field("native_id", &shown_native(&self.native_id))
+            .field("session_id", &session_for_logs(self.session_id.as_deref()))
+            .field("native_id", &id_for_logs("source-event", &self.native_id))
             .field("source_sequence", &self.source_sequence)
             .field("code", &self.code)
             .field("bound", &self.bound)
@@ -354,22 +354,13 @@ impl fmt::Debug for BoundedUnit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BoundedUnit")
-            .field("session_id", &shown_session(self.session_id.as_deref()))
-            .field("native_id", &shown_native(&self.native_id))
+            .field("session_id", &session_for_logs(self.session_id.as_deref()))
+            .field("native_id", &id_for_logs("source-event", &self.native_id))
             .field("source_sequence", &self.source_sequence)
             .field("target", &self.target)
             .field("dimension", &self.dimension)
             .finish()
     }
-}
-
-/// The IDs of a unit as the scan summary lists them.
-fn shown_session(id: Option<&str>) -> Option<String> {
-    id.map(|id| terminal_listed_id("session", id))
-}
-
-fn shown_native(id: &str) -> String {
-    terminal_listed_id("source-event", id)
 }
 
 impl BoundedUnit {

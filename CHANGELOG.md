@@ -18,7 +18,8 @@
 - Fixed, embedding: the text of a `DiscoveryError`, which the guide prints, named the
   user's path, and `Debug` of an `Event` a session ID that holds a credential. `Display`
   and `Debug` of public errors, sources, discovery roots, inventory inputs and events now
-  leave paths out and show an event as it is serialized. The fields are unchanged.
+  leave paths and rejected input out and show session IDs by their hash. The fields and
+  what is written are unchanged.
 - Added, embedding: `SourceScanFailure::retry()` says when it can help to scan a failed
   source again, and `unreadable()` tells a locked store, a missing file and a missing
   permission apart. Existing codes and variants are unchanged.

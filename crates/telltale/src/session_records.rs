@@ -238,10 +238,9 @@ pub struct SessionRecordOptions {
 }
 
 impl std::fmt::Debug for SessionRecordOptions {
-    /// Shows the session ID as records report it.
+    /// Shows a hash of the session ID.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let session = self.session_id.as_deref();
-        let session = session.map(telltale_schema::event::terminal_session_id);
+        let session = telltale_schema::event::session_for_logs(self.session_id.as_deref());
         formatter
             .debug_struct("SessionRecordOptions")
             .field("after_ordinal", &self.after_ordinal)
@@ -294,8 +293,14 @@ impl SessionRecordOptions {
     }
 }
 
-/// One redacted record, in store order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+telltale_schema::debug_for_logs!(SessionRecord {
+    ordinal, occurred_at, kind, tool_name, text, truncated, imported, injected, record_key,
+} instead {
+    session_id: telltale_schema::event::session_for_logs(session_id.as_deref()),
+});
+
+/// One redacted record, in store order. `Debug` shows a hash of the session ID.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SessionRecord {
     ordinal: u64,

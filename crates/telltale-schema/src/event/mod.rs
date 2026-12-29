@@ -23,6 +23,7 @@ use crate::source::{Source, SourceInventoryChangeSummary};
 
 mod identifier;
 mod inventory;
+mod log_form;
 mod redaction;
 mod time;
 
@@ -56,6 +57,9 @@ use identifier::{
 };
 
 pub use inventory::{evidence_hash, path_hash};
+pub(crate) use log_form::{evidence_for_logs, fmt_serialized};
+#[doc(hidden)]
+pub use log_form::{id_for_logs, session_for_logs};
 pub use redaction::{
     ControlledMarker, EvidenceExcerpt, PrivacySanitizer, SanitizationContext,
     SerializedMarkerCheckError, ShownWords, check_serialized_event_markers,
@@ -153,7 +157,7 @@ pub const NATIVE_EVENT_CONSTRUCTOR_FAMILIES: &[NativeEventConstructorFamily] = &
 /// One Event 3.0 record as Telltale built it. Fields keep observed values;
 /// serialization, [`Event::emittable`] and [`serialize_event_for_emission`]
 /// apply the terminal privacy policy, and so does `Debug`, which shows the serialized
-/// form. See `docs/telemetry-output.md` for field semantics.
+/// form with hashes of the session IDs. See `docs/telemetry-output.md` for field semantics.
 ///
 /// [`serialize_event_for_emission`]: crate::event::serialize_event_for_emission
 #[derive(Clone)]
@@ -440,10 +444,7 @@ impl Event {
 
 impl std::fmt::Debug for Event {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match serde_json::to_string(self) {
-            Ok(event) => write!(formatter, "Event({event})"),
-            Err(_) => formatter.write_str("Event(invalid_event)"),
-        }
+        fmt_serialized(formatter, "Event", self)
     }
 }
 
@@ -1588,8 +1589,12 @@ pub struct ProcessContext {
 /// its `rule_id`, in decimal, and it carries no hash.
 pub const EVIDENCE_OMITTED_FIELD: &str = "evidence_omitted";
 
+crate::debug_for_logs!(Evidence { field, hash, rule_id } instead {
+    redacted_value: evidence_for_logs(redacted_value),
+});
+
 /// One redacted evidence item.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Evidence {
     /// The evidence field name.
     pub field: String,

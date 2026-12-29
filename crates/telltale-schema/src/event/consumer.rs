@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use super::{
     NATIVE_SCHEMA_VERSION, VALID_ANALYTIC_INTENTS, VALID_DETECTION_CLASSES, VALID_SIGNAL_TYPES,
-    is_canonical_event_id, is_canonical_opaque_identifier_for_kind, parse_event_timestamp,
-    validate_historical_rule_ids, validate_risk_accounting_scope,
+    evidence_for_logs, id_for_logs, is_canonical_event_id, is_canonical_opaque_identifier_for_kind,
+    parse_event_timestamp, validate_historical_rule_ids, validate_risk_accounting_scope,
 };
 use crate::scoring::{
     RiskContribution, canonicalize_terminal_contributions, checked_terminal_risk_sum,
@@ -204,7 +204,7 @@ pub enum Event3RiskEntityType {
 /// 3.0. Family projections expose `source_path_hash` where applicable as
 /// privacy-safe source correlation, not a path, not reversible, or host
 /// identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Event3Common {
     /// Always `3.0`.
     pub schema_version: String,
@@ -248,8 +248,20 @@ pub struct Event3Common {
     pub evidence: Vec<Event3Evidence>,
 }
 
+crate::debug_for_logs!(Event3Common {
+    schema_version, event_id, telltale_version, timestamp, event_time, observed_at, ingested_at,
+    time_source, time_confidence, time_override_reason, severity, risk_score, risk_contributions,
+    client, agent, model, provider, tags, evidence,
+} instead {
+    session_id: id_for_logs("session", session_id),
+});
+
+crate::debug_for_logs!(Event3Evidence { field, hash, rule_id } instead {
+    redacted_value: evidence_for_logs(redacted_value),
+});
+
 /// Terminal evidence is typed separately from the native producer evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Event3Evidence {
     /// The evidence field name.
     pub field: String,
@@ -501,8 +513,19 @@ pub struct Event3ProcessContext {
     pub risk_adjustment: Option<String>,
 }
 
+crate::debug_for_logs!(Event3ProcessChain {
+    event_time, source_path_hash, tool_name, rule_ids, categories, detection_classes,
+    signal_types, analytic_intents, response, informational, confidence, detection_reason,
+    mitre_attack_techniques, risk_entity_type, process,
+} instead {
+    risk_entity_value: match risk_entity_type {
+        Event3RiskEntityType::Session => id_for_logs("session", risk_entity_value),
+        _ => risk_entity_value.clone(),
+    },
+});
+
 /// A process-chain projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Event3ProcessChain {
     /// The source-reported or derived event time.
     pub event_time: Option<String>,

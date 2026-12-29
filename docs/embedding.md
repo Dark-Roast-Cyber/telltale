@@ -299,9 +299,8 @@ What an embedder inherits:
 - **Redaction stays on.** Evidence carries redacted excerpts and hashes; raw
   transcripts never appear. Do not log raw session content around the pipeline;
   see the [privacy model](privacy-model.md). `Display` and `Debug` of errors, sources,
-  discovery roots, results and events are fit for logs: they leave paths out, and show
-  an event as it is serialized and an ID that holds a credential as a marker. The
-  fields hold the exact values.
+  discovery roots, results and events are fit for logs: they leave paths and rejected
+  input out, and show each session ID by its hash. The fields hold the exact values.
 - **Deterministic, offline evaluation.** No network access at scan time; rules,
   scoring, response metadata, and timeline anchors are deterministic.
 - **Vendor-neutral events.** Envelope formatting (Splunk HEC, Elastic bulk)
@@ -552,8 +551,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   its tool calls, was evaluated.
   Session and native IDs are exact, so that you can find the unit, and untrusted: a
   source can write anything into them, also a credential. The `Debug` text of
-  `QuarantinedUnit` and `BoundedUnit` shows an ID that looks like it holds one as a
-  marker such as `[session:…]`. Do not put the fields themselves into logs or a UI.
+  `QuarantinedUnit` and `BoundedUnit` shows each as a hash, such as `[session:…]`. Do
+  not put the fields themselves into logs or a UI.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds

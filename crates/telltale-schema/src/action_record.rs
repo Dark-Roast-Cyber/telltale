@@ -64,8 +64,9 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 
 /// One terminal action finding. Every field is always serialized; absent
 /// values are `null`. Text is redacted and identifiers are terminal, exactly
-/// as the facade's `ActionFinding` accessors return them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// as the facade's `ActionFinding` accessors return them. `Debug` shows a hash of the
+/// session ID.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordV1 {
     /// Always [`ACTION_RECORD_V1_ID`].
@@ -128,6 +129,12 @@ pub struct ActionRecordV1 {
     pub canonical_findings: Vec<ActionRecordFinding>,
     /// Same-pass context; empty unless the scan options enabled it.
     pub context: Vec<ActionRecordContext>,
+}
+
+impl fmt::Debug for ActionRecordV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        crate::event::fmt_serialized(formatter, "ActionRecordV1", self)
+    }
 }
 
 /// One risk contribution to an action.
