@@ -107,6 +107,20 @@ const ENDS: &[&str] = &[
     "", "", "", "", " words", "]", "}", "[", "{", "|", "\"", "'", ",", " a=b", ": >", "\\", " //",
 ];
 
+/// The outputs, and the places of which each shows short texts. Events have evidence of
+/// commands and results alone, and hooks see no message.
+const OUTPUTS: &[(&str, &[&str])] = &[
+    ("event", &["command", "result", "cut"]),
+    ("action v1", PLACES),
+    ("action v2", PLACES),
+    ("session record", PLACES),
+    ("full session record", PLACES),
+    (
+        "hooks record",
+        &["command", "content", "member", "result", "cut"],
+    ),
+];
+
 const PLACES: &[&str] = &["command", "content", "member", "result", "cut", "message"];
 
 struct Random(u64);
@@ -130,9 +144,12 @@ struct Case {
     shape: &'static str,
     place: &'static str,
     made_of: String,
-    value: String,
-    /// Where the value has to be shown, as a control.
+    /// What the planted value starts with, holds and ends with.
+    parts: [String; 3],
+    /// Whether the value has to be shown, as a control.
     has_control: bool,
+    /// Whether every output of such a place shows it, see [`OUTPUTS`].
+    is_short: bool,
     text: String,
     cuts: Vec<usize>,
 }
@@ -153,7 +170,9 @@ fn case(shapes: &[(&'static str, &str)], random: &mut Random, number: usize) -> 
     let long = "a".repeat(random.of(&[20, 118, 119, 120, 400]));
     let has_token_first = random.below(3) == 0;
     let splits = [(); 3].map(|()| random.below(10_000));
-    let made = |name: &str, front: &str, value: String| {
+    let made = |name: &str, front: &str, kind: char| {
+        let parts = ["Start", "Mid", "End"].map(|part| format!("{part}{kind}{number:06}"));
+        let value = parts.join("-");
         // The name and the value last: they can hold the letters of the template.
         let mut text = String::new();
         for c in template.chars() {
@@ -182,18 +201,20 @@ fn case(shapes: &[(&'static str, &str)], random: &mut Random, number: usize) -> 
             shape,
             place,
             made_of: format!("{front:?} {secret} items={items} strings={strings} {end:?}"),
-            value,
+            parts,
             has_control: false,
+            is_short: false,
             text,
             cuts,
         }
     };
-    let hidden = made(secret, front, format!("Synth{number:06}s"));
-    let mut control = made(ordinary, plain_front, format!("Synth{number:06}o"));
+    let hidden = made(secret, front, 's');
+    let mut control = made(ordinary, plain_front, 'o');
     // What a package manager installs is masked whatever it is, and so is what follows
     // `Bearer`; a text whose names a cut left out can be withheld. A long text is not
     // shown in full.
     let is_masked = front.contains("npm") || front.contains("pip") || shape == "bearer";
+    control.is_short = !is_masked && items <= 3 && long.len() <= 120;
     control.has_control = !is_masked && items < 400 && place != "cut";
     [hidden, control]
 }
@@ -284,15 +305,14 @@ fn scan_outputs(pipeline: &Pipeline, cases: &[&Case]) -> Vec<(&'static str, Stri
     };
     let mut bounded = SessionRecordOptions::default();
     bounded.content = SessionRecordContent::all();
+    let mut full = SessionRecordOptions::full_transcript();
+    full.content = SessionRecordContent::all();
     vec![
         ("event", json!(scan.events).to_string()),
         ("action v1", json!(scan.action_records()).to_string()),
         ("action v2", json!(scan.action_records_v2()).to_string()),
         ("session record", sessions(&bounded)),
-        (
-            "full session record",
-            sessions(&SessionRecordOptions::full_transcript()),
-        ),
+        ("full session record", sessions(&full)),
     ]
 }
 
@@ -305,6 +325,9 @@ fn hooks_outputs(cases: &[&Case]) -> Vec<(&'static str, String)> {
         let id = format!("toolu_{n}");
         let answer = if case.place == "message" {
             None
+        } else if case.place == "cut" {
+            harness.pre(name, &id, input.clone());
+            harness.post(name, &id, input, json!({"content": result}))
         } else if let Some(text) = result.as_str().filter(|text| *text != "done") {
             harness.pre_bash(&id, "synthetic-print");
             harness.post_bash(&id, "synthetic-print", text)
@@ -339,9 +362,10 @@ fn judged(
             }
             for case in &cases {
                 for (output, text) in &outputs {
-                    // Without its last letter: a value can be cut short.
-                    if text.contains(&case.value[..case.value.len() - 1]) {
-                        shown.entry(case.value.clone()).or_default().insert(output);
+                    // Any part of it: a value can be cut short at both ends.
+                    if case.parts.iter().any(|part| text.contains(part)) {
+                        let shown = shown.entry(case.parts[0].clone()).or_default();
+                        shown.insert(output);
                     }
                 }
             }
@@ -360,21 +384,68 @@ fn a_planted_value_is_in_no_output() {
         wrong.push(format!("{what}: {shape}, {place}, {made_of}: {start:?}"));
     };
     for [secret, control] in &cases {
-        if let Some(outputs) = shown.get(&secret.value) {
+        if let Some(outputs) = shown.get(&secret.parts[0]) {
             add(format!("shown in {outputs:?}"), secret);
         }
-        if control.has_control && !shown.contains_key(&control.value) {
+        if control.has_control && !shown.contains_key(&control.parts[0]) {
             add("a control is not shown".to_owned(), control);
         }
     }
+    // An output that shows nothing would hide every value.
+    for (output, places) in OUTPUTS {
+        for place in *places {
+            let controls = cases.iter().map(|[_, control]| control);
+            let controls = controls.filter(|case| case.is_short && case.place == *place);
+            let (shows, not): (Vec<_>, Vec<_>) = controls.partition(|case| {
+                let outputs = shown.get(&case.parts[0]);
+                outputs.is_some_and(|outputs| outputs.contains(output))
+            });
+            // What is left of a cut result can be withheld, or its end be out of reach.
+            let is_enough = if *place == "cut" {
+                shows.len() > 2
+            } else {
+                shows.len() > 2 && not.is_empty()
+            };
+            if !is_enough {
+                wrong.push(format!(
+                    "{output} shows {} controls, not {}: {place}, {:?}",
+                    shows.len(),
+                    not.len(),
+                    not.first().map(|case| &case.text)
+                ));
+            }
+        }
+    }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// Hooks read a bare list of text blocks as the JSON that it is. A name in another block
+/// than its value is not masked there, as the documentation says.
+#[test]
+fn a_bare_list_of_blocks_is_read_block_by_block_in_hooks() {
+    let shows = |blocks: [&str; 3]| {
+        let blocks = blocks.map(|text| json!({"type": "text", "text": text}));
+        let of = |response: Value| {
+            let mut harness = Harness::with_limits(generous(), |_| {});
+            harness.pre("mcp__server__run", "toolu_a", json!({"q": 1}));
+            harness.post("mcp__server__run", "toolu_a", json!({"q": 1}), response);
+            let records = std::fs::read_to_string(harness.telemetry_path()).unwrap();
+            assert!(records.contains("result_finding"), "{records}");
+            records.contains("Planted000001")
+        };
+        [of(json!(blocks)), of(json!({"content": blocks}))]
+    };
+    let one = r#"set(name="password", value="Planted000001")"#;
+    assert_eq!(shows(["words", one, TOKEN]), [false, false]);
+    let (name, value) = one.split_at(21);
+    assert_eq!(shows([name, value, TOKEN]), [true, false]);
 }
 
 #[test]
 fn what_is_not_masked_is_what_the_documentation_says() {
     for gap in NOT_MASKED {
         let (cases, shown) = judged(std::slice::from_ref(gap), SEED, 8, false);
-        let is_shown = |[secret, _]: &[Case; 2]| shown.contains_key(&secret.value);
+        let is_shown = |[secret, _]: &[Case; 2]| shown.contains_key(&secret.parts[0]);
         assert!(cases.iter().any(is_shown), "{} is masked now", gap.0);
     }
 }

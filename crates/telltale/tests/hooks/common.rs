@@ -179,9 +179,14 @@ impl Harness {
     }
 
     pub fn post_bash(&mut self, id: &str, command: &str, stdout: &str) -> Option<Value> {
-        let mut payload = self.tool_payload("PostToolUse", "Bash", id, json!({"command": command}));
-        payload["tool_response"] =
+        let response =
             json!({"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false});
+        self.post("Bash", id, json!({"command": command}), response)
+    }
+
+    pub fn post(&mut self, tool: &str, id: &str, input: Value, response: Value) -> Option<Value> {
+        let mut payload = self.tool_payload("PostToolUse", tool, id, input);
+        payload["tool_response"] = response;
         self.send(&payload)
     }
 

@@ -344,6 +344,10 @@ is then withheld:
   cover the text, or other parts of the result, together with the time, the call and other
   fields.
 
+Hooks get a result in one piece from the harness. A bare list of text blocks is read there
+as the JSON that it is, so a value whose name is in another block than the value itself is
+not masked in hook records. Session records, events and action records of a scan mask it.
+
 What a result holds beside the text of its blocks, such as a title, is shown as redaction
 leaves it where the text is shown.
 
