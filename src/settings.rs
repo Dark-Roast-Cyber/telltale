@@ -12,6 +12,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::check_yaml_nesting;
 
 use serde::Deserialize;
 use telltale_detect::v2::SessionScoring;
@@ -497,6 +498,10 @@ fn resolve_observing_files(
             )
             .into());
         }
+        // The parser reads UTF-16 too, which is ASCII with zero bytes to the check.
+        let ascii = bytes.iter().copied().filter(|byte| *byte != 0);
+        check_yaml_nesting(&ascii.collect::<Vec<_>>())
+            .map_err(|err| format!("invalid settings file {}: {err}", shown_name(path)))?;
         let document: SettingsDocument = serde_yaml::from_slice(&bytes)
             .map_err(|err| format!("invalid settings file {}: {err}", shown_name(path)))?;
         if document.version != SUPPORTED_SETTINGS_VERSION {

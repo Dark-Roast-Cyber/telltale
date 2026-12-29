@@ -1945,7 +1945,7 @@ pub fn policy_drops_host_rule(
 ) -> bool {
     let Some(policy) = read(path)
         .ok()
-        .and_then(|text| serde_yaml::from_str::<telltale_rules::RulePolicy>(&text).ok())
+        .and_then(|text| telltale_rules::parse_rule_policy(&text).ok())
     else {
         return false;
     };

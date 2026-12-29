@@ -30,6 +30,7 @@ pub use content::{
 pub use segment::{statement_separator, unquoted, unquoted_with_origin};
 
 use std::collections::{BTreeMap, BTreeSet};
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -849,6 +850,7 @@ pub fn load_rule_set_from_documents(
 /// Parse a rule policy document. Its `version` may be left out; one other than
 /// 1 fails.
 pub fn parse_rule_policy(raw: &str) -> Result<RulePolicy, Box<dyn std::error::Error>> {
+    check_yaml(raw, MAX_CONFIG_FILE_BYTES)?;
     let policy = serde_yaml::from_str::<RulePolicy>(raw)?;
     match policy.version {
         None | Some(1) => Ok(policy),

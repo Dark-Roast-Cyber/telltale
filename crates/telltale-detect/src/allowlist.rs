@@ -3,8 +3,8 @@
 //! effective suppressions for producer provenance. Allowlists run once, after
 //! detection and Event3 projection.
 
-use std::fs;
 use std::path::Path;
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -61,7 +61,7 @@ pub fn load_allowlist(path: Option<&Path>) -> Result<Allowlist, Box<dyn std::err
     let Some(path) = path else {
         return Ok(Allowlist::default());
     };
-    let raw = fs::read_to_string(path)
+    let raw = read_yaml_file(path)
         .map_err(|error| format!("could not read allowlist {}: {error}", path.display()))?;
     Allowlist::from_yaml(&raw)
         .map_err(|error| format!("invalid allowlist {}: {error}", path.display()).into())
@@ -70,6 +70,7 @@ pub fn load_allowlist(path: Option<&Path>) -> Result<Allowlist, Box<dyn std::err
 impl Allowlist {
     /// Its `version` may be left out; one other than 1 fails.
     pub fn from_yaml(raw: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        check_yaml(raw, MAX_CONFIG_FILE_BYTES)?;
         let mut allowlist = serde_yaml::from_str::<Allowlist>(raw)?;
         if let Some(version) = allowlist.version.filter(|version| *version != 1) {
             return Err(format!(

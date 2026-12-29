@@ -7,6 +7,7 @@
 //! [`Config`] directly.
 
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml};
 
 use serde::{Deserialize, Serialize};
 
@@ -281,6 +282,7 @@ impl RuleContent {
         });
         let overrides = self.overrides.iter().find(|path| {
             read(path)
+                .filter(|text| check_yaml(text, MAX_CONFIG_FILE_BYTES).is_ok())
                 .and_then(|text| {
                     serde_yaml::from_str::<telltale_rules::RuleOverrideDocument>(&text).ok()
                 })

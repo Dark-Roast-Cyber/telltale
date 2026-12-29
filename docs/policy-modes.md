@@ -147,7 +147,8 @@ without `enabled_categories` and `enabled_rules` that turns off every rule that 
 be active. It says what it does, as the [`observe`](#observe) policy.
 
 `version` may be left out. If it is there it must be 1, as in
-settings and allowlists.
+settings and allowlists. A policy, allowlist, override, outputs or project file is at
+most 1 MiB, and `[` and `{` nest at most 128 levels deep in any configuration file.
 
 ## Relationship to Other Features
 

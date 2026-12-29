@@ -13,8 +13,8 @@
 //! and the embedding builder in `crates/telltale/src/tests/rule_content/`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::{MAX_CONFIG_FILE_BYTES, check_yaml, read_yaml_file};
 
 use crate::rule_catalog::MAX_CATALOG_ENTRIES;
 use crate::{Pipeline, PipelineError};
@@ -1101,13 +1101,16 @@ fn apply_rule_override(
     skip_unknown: bool,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let source = name.source.as_str();
-    let document = serde_yaml::from_str::<RuleOverrideDocument>(raw).map_err(|error| {
+    let invalid = |error: &dyn std::fmt::Display| {
         ContentFailure::new(
             RuleContentErrorCode::InvalidDocument,
             Some(source),
             format!("invalid rule override file '{source}': {error}"),
         )
-    })?;
+    };
+    check_yaml(raw, MAX_CONFIG_FILE_BYTES).map_err(|error| invalid(&error))?;
+    let document =
+        serde_yaml::from_str::<RuleOverrideDocument>(raw).map_err(|error| invalid(&error))?;
     let label = name.label.as_deref();
     let applied = if skip_unknown {
         content.apply_override_document_skipping(&document, source, label)
@@ -1135,6 +1138,6 @@ fn read_source(path: &Path, replacements: &BTreeMap<PathBuf, &str>) -> std::io::
     }
     match replacements.get(&canonical_or_original(path)) {
         Some(raw) => Ok((*raw).to_string()),
-        None => fs::read_to_string(path),
+        None => read_yaml_file(path),
     }
 }

@@ -574,7 +574,7 @@ telltale:
   the documents in the file, the header being document 1.
 - Each document is read on its own, like a document of a rule file, so YAML
   anchors never reach from one rule into another.
-- A package file is at most 4 MiB.
+- A package file is at most 4 MiB, as is a rule file.
 
 Packages only add definitions: a package never replaces a core rule or another
 package's rule.

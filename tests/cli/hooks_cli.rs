@@ -266,6 +266,41 @@ fn settings_that_cannot_be_read_leave_enforcement_as_the_last_decision_had_it() 
     }
 }
 
+/// 100 KB of nested brackets took the YAML scanner half a minute, past the time a
+/// harness waits; it then runs the call.
+#[test]
+fn nested_configuration_does_not_hold_an_enforcing_hook() {
+    let nested = format!("name: {}\n", "[".repeat(100_000));
+    let hooks = "hooks:\n  mode: enforce\n";
+    let settings = format!("{hooks}  x: {}\n", "[".repeat(60_000));
+    for (file, text) in [
+        ("policies.d/nested.yaml", &nested),
+        ("overrides.d/nested.yaml", &nested),
+        ("rules.d/nested.yaml", &nested),
+        ("rule-packages.d/nested.yaml", &nested),
+        ("settings.d/nested.yaml", &settings),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = common::config_root(dir.path(), hooks);
+        let path = config.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        let env = [("TELLTALE_HOOKS_STATE_DIR", dir.path())];
+        let started = std::time::Instant::now();
+        let (_, stdout, _) = run_in(
+            Some(&config),
+            &pre("rm -f ~/.claude/settings.json"),
+            &env,
+            &[],
+        );
+        assert!(started.elapsed().as_secs() < 20, "{file}");
+        assert!(
+            stdout.contains("deny") || stdout.contains("ask"),
+            "{file}: {stdout}"
+        );
+    }
+}
+
 /// A configuration that does not load and never asked for enforcement is
 /// detect-only: nothing reaches the harness, detection carries on with the
 /// defaults, and the failure is on stderr and in telemetry.

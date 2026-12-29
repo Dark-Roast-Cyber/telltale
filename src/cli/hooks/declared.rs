@@ -5,6 +5,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use telltale_schema::yaml_limits::check_yaml_nesting;
 
 use telltale_core::hooks::config::Config;
 use telltale_core::hooks::harness::Harness;
@@ -87,7 +88,10 @@ pub(super) fn decode(bytes: &[u8]) -> String {
 
 /// Whether settings text sets `hooks.mode` to `enforce`.
 pub(super) fn declares_enforce(text: &str) -> bool {
-    if let Ok(document) = serde_yaml::from_str::<serde_yaml::Value>(text) {
+    // Without the check a nested file takes longer than a harness waits.
+    if check_yaml_nesting(text.as_bytes()).is_ok()
+        && let Ok(document) = serde_yaml::from_str::<serde_yaml::Value>(text)
+    {
         return document
             .get("hooks")
             .and_then(|hooks| hooks.get("mode"))

@@ -149,6 +149,12 @@
   allowlist or outputs file names the kind of file and its name. Before, the name was
   redacted with the path, and an allowlist or a rule file that is gone was not
   mentioned at all.
+- Fixed, configuration and hooks: a YAML file with more than 128 nested `[` or `{` is
+  refused before it is parsed. 100 KB of them kept an enforcing hook busy past the time
+  its harness waits.
+- Changed, configuration: a rule file may hold at most 4 MiB, as a rule package, and an
+  override, policy, allowlist, outputs or project file 1 MiB. This holds for the
+  documents an embedding host passes too.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

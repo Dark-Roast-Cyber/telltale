@@ -268,3 +268,43 @@ fn status_tells_when_the_last_scan_succeeded() {
     host.json(&["scan", "--once"]);
     assert!(last().as_str().unwrap() > first.as_str().unwrap());
 }
+
+/// The YAML scanner took a minute for 200 KB of nested brackets, so a hook that
+/// enforces answered after its harness had gone on. Every kind of file is checked
+/// before it is parsed.
+#[test]
+fn a_nested_or_oversized_configuration_file_is_refused_at_once() {
+    let nested = format!("name: {}\n", "[".repeat(1_000_000));
+    let large = format!("name: a\n{}", "# text\n".repeat(150_000));
+    for (folder, limit) in [
+        ("policies.d", Some("larger than 1048576 bytes")),
+        ("allowlists.d", Some("larger than 1048576 bytes")),
+        ("overrides.d", Some("larger than 1048576 bytes")),
+        ("outputs.d", Some("larger than 1048576 bytes")),
+        ("rules.d", None),
+        ("rule-packages.d", None),
+    ] {
+        let host = Host::new();
+        let file = format!("{folder}/site.yaml");
+        for (text, reason) in [
+            (&nested, Some("nested more than 128 levels deep")),
+            (&large, limit),
+        ] {
+            let Some(reason) = reason else { continue };
+            host.config(&file, text);
+            let started = Instant::now();
+            let output = host.run(&["config", "validate"]);
+            assert!(started.elapsed() < Duration::from_secs(20), "{folder}");
+            assert_eq!(output.status.code(), Some(1));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("site.yaml"), "{folder}: {stderr}");
+            assert!(stderr.contains(reason), "{folder}: {stderr}");
+        }
+    }
+    // A settings file holds at most 64 KiB, which took seconds.
+    let host = Host::new();
+    host.config("settings.d/site.yaml", &nested[..60_000]);
+    let output = host.run(&["config", "validate"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nested more than 128"), "{stderr}");
+}
