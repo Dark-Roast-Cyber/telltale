@@ -3,7 +3,7 @@
 
 use super::*;
 
-const PART_SCHEMA: &str = "
+pub(super) const PART_SCHEMA: &str = "
 CREATE TABLE `session_part` (`message_id` text NOT NULL, `session_id` text NOT NULL, `ordinal` integer NOT NULL,
   `type` text NOT NULL, `call_id` text, `time_created` integer NOT NULL, `time_updated` integer NOT NULL,
   `data` text NOT NULL, CONSTRAINT `session_part_pk` PRIMARY KEY(`message_id`, `ordinal`));

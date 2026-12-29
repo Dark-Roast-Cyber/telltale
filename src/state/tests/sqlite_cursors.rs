@@ -52,8 +52,8 @@ fn sqlite_unfinished_overlap_state_is_validated_and_migrates_without_losing_the_
         path: Path::new("/synthetic/overlap.db").to_path_buf(),
     };
     let mut state = ScanState::default();
-    state.observe_sqlite_ingestion_cursor(&source, "session_message", 1_000_000, 1);
-    state.observe_sqlite_ingestion_drain(&source, "session_message", 600_000, 2);
+    state.observe_sqlite_ingestion_cursor(&source, "session_message", 1_000_000, 1_000_001);
+    state.observe_sqlite_ingestion_drain(&source, "session_message", 600_000, 1_000_002);
     let bytes = state.canonical_bytes().unwrap();
     let loaded = ScanState::validate_native_bytes(&bytes).unwrap();
     assert_eq!(loaded.canonical_bytes().unwrap(), bytes);
@@ -127,6 +127,33 @@ fn sqlite_unfinished_overlap_state_is_validated_and_migrates_without_losing_the_
     );
 }
 
+/// Below the overlap of the checkpoint a scan leaves out messages without parts. One
+/// that was ahead of its scan would hide those that were written since and lie after a
+/// new cut, however many scans the backlog takes.
+#[test]
+fn a_checkpoint_ahead_of_its_scan_goes_back_to_it_while_a_backlog_is_unfinished() {
+    let source = Source {
+        client: ClientId::OpenCode,
+        kind: SourceKind::Sqlite,
+        source_id: "opencode.sqlite".into(),
+        path: Path::new("/synthetic/ahead.db").to_path_buf(),
+    };
+    let mut state = ScanState::default();
+    state.observe_sqlite_ingestion_cursor(&source, "session_part", 1_009, 1_000);
+    for (cut, scanned, checkpoint) in [
+        (992, 1_030, 1_000),
+        (996, 1_040, 1_000),
+        (1_005, 1_050, 1_005),
+    ] {
+        state.observe_sqlite_ingestion_drain(&source, "session_part", cut, scanned);
+        let position = (
+            state.sqlite_ingestion_cursor_time_updated(&source, "session_part"),
+            state.sqlite_ingestion_continue_after(&source, "session_part"),
+        );
+        assert_eq!(position, (Some(checkpoint), Some(cut)));
+    }
+}
+
 /// The stream that reads parts takes over the older stream's checkpoint, so a
 /// catch-up that starts below it neither moves it back nor loses it.
 #[test]
@@ -144,9 +171,9 @@ fn a_superseding_stream_takes_over_the_checkpoint_and_ends_the_older_cursor() {
     let mut state = ScanState::default();
     for source in [&source, &other] {
         state.observe_sqlite_ingestion_cursor(source, "part", 7, 1);
-        state.observe_sqlite_ingestion_cursor(source, "session_message", 1_000_000, 1);
+        state.observe_sqlite_ingestion_cursor(source, "session_message", 1_000_000, 1_000_001);
     }
-    state.observe_sqlite_ingestion_drain(&source, "session_part", 5_000, 2);
+    state.observe_sqlite_ingestion_drain(&source, "session_part", 5_000, 1_000_002);
     let loaded = ScanState::validate_native_bytes(&state.canonical_bytes().unwrap()).unwrap();
     let position = |table| {
         (
