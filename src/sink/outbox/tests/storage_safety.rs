@@ -118,12 +118,12 @@ fn unsafe_outbox_database_is_rejected_without_changing_target() {
     }
 }
 
-/// The outbox parent with this mode, in a folder whose name a shell has to have quoted.
+/// The outbox parent with this mode.
 #[cfg(unix)]
 fn parent_with_mode(temp: &tempfile::TempDir, mode: u32) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let parent = temp.path().join("it's $HOME").join("outbox");
+    let parent = temp.path().join("outbox");
     fs::create_dir_all(&parent).expect("parent");
     fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("permissions");
     parent
@@ -170,11 +170,12 @@ fn a_parent_that_holds_anything_is_refused_with_the_command_that_helps() {
 
         let error = error.to_string();
         assert!(error.contains("permissions are too broad"), "{error}");
-        let command = &error[error.find("chmod 700 ").expect("a command")..];
-        let done = std::process::Command::new("sh")
-            .args(["-c", command])
+        assert!(error.contains("chmod 700 FOLDER"), "{error}");
+        let done = std::process::Command::new("chmod")
+            .arg("700")
+            .arg(&parent)
             .status();
-        assert!(done.expect("shell").success(), "{command}");
+        assert!(done.expect("chmod").success());
         Outbox::open(&path).expect("open outbox");
     }
 }
@@ -191,7 +192,7 @@ fn a_link_to_an_empty_parent_is_refused_and_its_target_left_alone() {
     let error = validate_outbox_path_without_activation(&path).expect_err("a link");
     let error = error.to_string();
     assert!(error.contains("not a private directory"), "{error}");
-    assert!(error.contains("readlink -f '"), "{error}");
+    assert!(error.contains("readlink -f FOLDER"), "{error}");
     assert_eq!(mode_of(&parent), 0o755);
     assert_eq!(fs::read_dir(&parent).expect("parent").count(), 0);
 }

@@ -523,12 +523,6 @@ fn is_private_mode(mode: u32) -> bool {
     mode & 0o077 == 0 && mode & 0o700 == 0o700
 }
 
-/// A path as one word of a shell command.
-#[cfg(unix)]
-fn shell_word(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
-}
-
 #[cfg(windows)]
 fn create_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(telltale_core::windows_security::create_owner_only_dir_all(
@@ -540,16 +534,15 @@ fn validate_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Err
     let metadata = fs::symlink_metadata(path)?;
     #[cfg(unix)]
     if metadata.file_type().is_symlink() {
-        return Err(format!(
-            "outbox parent is not a private directory but a link. Set delivery.outbox_path to \
-             a file in the folder that this shows: readlink -f {}",
-            shell_word(path)
-        )
-        .into());
+        return Err("outbox parent is not a private directory but a link. Set \
+             delivery.outbox_path to a file in the folder it leads to, which this shows: \
+             readlink -f FOLDER (the folder in delivery.outbox_path)"
+            .into());
     }
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("outbox parent is not a private directory".into());
     }
+    // The user sees these without paths, which are masked, so the commands name none.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -559,18 +552,17 @@ fn validate_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Err
             return Err(format!(
                 "outbox parent is not owned by the effective user. Run Telltale as its owner, \
                  or set another delivery.outbox_path, or if only Telltale uses the folder: \
-                 sudo chown -R {user} {}",
-                shell_word(path)
+                 sudo chown -R {user} FOLDER (the folder in delivery.outbox_path)"
             )
             .into());
         }
         if !is_private_mode(metadata.mode()) {
-            return Err(format!(
+            return Err(
                 "outbox parent permissions are too broad or not writable. Set another \
-                 delivery.outbox_path, or if only Telltale uses the folder: chmod 700 {}",
-                shell_word(path)
-            )
-            .into());
+                 delivery.outbox_path, or if only Telltale uses the folder: \
+                 chmod 700 FOLDER (the folder in delivery.outbox_path)"
+                    .into(),
+            );
         }
     }
     #[cfg(windows)]

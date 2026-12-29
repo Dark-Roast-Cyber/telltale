@@ -2246,6 +2246,10 @@ fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("permissions are too broad"), "{stderr}");
+    // Paths are masked in what the user sees, so the command cannot hold one.
+    #[cfg(unix)]
+    assert!(stderr.contains("chmod 700 FOLDER"), "{stderr}");
+    assert!(!stderr.contains("<path>"), "{stderr}");
     assert!(!stderr.contains(hostile_sink));
 }
 
