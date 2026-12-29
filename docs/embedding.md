@@ -341,10 +341,10 @@ with those of `telltale scan`.
       record's `session_event_id` names an event of its own scan only, and the next scan
       replaces the snapshot.
    3. The token that `resume_token_to_store(began)` gives, with its semantic identity and
-      `began`, the time of the clock before the scan. If it gives none, leave the stored
-      one as it is; see [positions and the clock](#positions-and-the-clock).
-7. **Go on at once** with `resume_token()` while `backlog_unfinished()`, also with one
-   that was not to be stored. Not after an interrupted scan: it gives back the token it
+      `began`: the time of the clock before the first scan of this source in this cycle,
+      not before each one; see [positions and the clock](#positions-and-the-clock).
+7. **Go on at once** with `resume_token()`, not with the stored one, while
+   `backlog_unfinished()`. Not after an interrupted scan: it gives back the token it
    began with, so it would stop at the same place. Leave that source for the next cycle.
 8. **Deliver** what the transaction stored, from the database, not from the scan.
 9. **Report** in each cycle every source that failed, was interrupted, or whose position
@@ -2217,34 +2217,37 @@ token and bootstrapping is not an overlap-safe rollback. See the
 
 #### Positions and the clock
 
-A scan from a token that is ahead of the clock succeeds and finds nothing that is written
-before that time. So do not decide by yourself whether to store one: take the clock
-before the scan, and store what `SourceScan::resume_token_to_store(began)` gives. There
-are two ways to get ahead:
+A message can be written after a scan and be dated before the last one it read. A scan
+from a token finds it only if it goes back that far. After a cut (`backlog_unfinished()`)
+a scan goes on strictly after it, and a message dated in the future moves a token ahead of
+the clock. So store what `SourceScan::resume_token_to_store(began)` gives, not
+`resume_token()` itself:
 
-- **A message is dated in the future**, and moves the token to that time. The method gives
-  no token then. How far ahead one may be depends on it:
-  - After a whole window the next scan reads ten minutes of overlap again, so the token
-    may be ahead by that much. `resume_position_ahead_of` tells when it is further, by the
-    rule of the CLI warning `source_position_ahead_of_clock`.
-  - After a cut (`backlog_unfinished()`) the next scan goes on strictly after it. A
-    message that is written now and dated before the cut would never be read, so the cut
-    may not be ahead at all. `resume_position_ahead_of` does not tell this.
+- The next scan from it reads again what is dated up to ten minutes before `began`, after a
+  cut too. Expect these actions again; `check_delivered` recognizes them.
+- Take `began` from the clock once, before the first scan of a source in a cycle, and use
+  it for all scans that go on from each other in memory. The machine can sleep between
+  two windows: with a later time, what was written before the second one can be missed.
+- Go on in memory with `resume_token()`. The stored token would read the last ten minutes
+  again each time.
+- A host that is stopped after one window each time loses nothing, also where the last ten
+  minutes hold more than one window: each cycle begins ten minutes before its clock or
+  earlier, so it goes on as the clock does. Until one cycle gets to the end it is behind by
+  up to ten minutes, and more if no window is finished at all.
+- A message that is written more than ten minutes after its own date can be missed, as with
+  the CLI.
 
-  Accept the findings, and go on with `resume_token()` in memory while
-  `backlog_unfinished()`, so that the messages before the wrong one are read. The next
-  cycle begins at the last token that was stored, or at none, and reads new messages and
-  those since then.
-- **The clock was ahead and is set back.** The stored token was right when you stored it.
-  So store the time of the clock beside each token. While the clock is before that time,
-  scan without a token, accept the findings, and leave the stored token as it is: it can
-  hold an unfinished backlog.
+`resume_position_ahead_of(now)` tells that a store holds a message dated more than ten
+minutes ahead, by the rule of the CLI warning `source_position_ahead_of_clock`. A stored
+token does not go there, so nothing is missed because of it.
 
-In both cases tell the operator in each cycle. A scan without a token begins with the
-newest 5,000 messages of the store, so older ones are not evaluated meanwhile. It ends
-when the clock passes that time, or, for a message with a wrong time, when its session is
-deleted. If a clock was far ahead, delete the stored position to accept the
-[gap](#resuming-opencode-scans) and go on.
+**If the clock was ahead and is set back**, a stored token can be ahead all the same. So
+store `began` beside each token. While the clock is before that time, scan without a
+token, accept the findings, leave the stored token as it is, since it can hold an
+unfinished backlog, and tell the operator in each cycle. A scan without a token begins with
+the newest 5,000 messages of the store, so older ones are not evaluated meanwhile. It ends
+when the clock passes that time. If the clock was far ahead, delete the stored position to
+accept the [gap](#resuming-opencode-scans) and go on.
 
 Treat a stored token that `ResumeToken::parse` or the scan rejects in the same way: keep
 it, scan without one, and report it. A newer or older build may read it.

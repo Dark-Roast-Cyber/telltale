@@ -809,8 +809,8 @@ impl SourceScan {
     /// warns of the same state as `source_backlog_unfinished`.
     ///
     /// Accept the findings, store [`Self::resume_token_to_store`], and scan again with
-    /// [`Self::resume_token`] at once, without waiting for a change, until this is `false`. A scan that was
-    /// interrupted says what the token it resumed from says. `false` when there is no
+    /// [`Self::resume_token`] at once, without waiting for a change, until this is
+    /// `false`. A scan that was interrupted says what the token it resumed from says. `false` when there is no
     /// token: a scan that failed ([`Self::failure`]) says nothing of a backlog, so go
     /// on with the token you have.
     pub fn backlog_unfinished(&self) -> bool {
@@ -824,10 +824,8 @@ impl SourceScan {
     /// that time, so new activity is not evaluated. The CLI warns of the same
     /// state as `source_position_ahead_of_clock`.
     ///
-    /// Do not store such a token, which [`Self::resume_token_to_store`] sees to. Go on
-    /// with the last one that was not ahead, or with none, and tell the operator: the
-    /// clock or the message is wrong.
-    /// `false` when there is no token.
+    /// Do not store such a token but what [`Self::resume_token_to_store`] gives, which is
+    /// never ahead. `false` when there is no token.
     pub fn resume_position_ahead_of(&self, now: std::time::SystemTime) -> bool {
         let now = now
             .duration_since(std::time::UNIX_EPOCH)
@@ -841,23 +839,32 @@ impl SourceScan {
         })
     }
 
-    /// [`Self::resume_token`], where it is safe to store: a scan that goes on from it
-    /// misses nothing that is written from `now` on. `now` is the host's clock from
-    /// before this scan began.
+    /// The token to store after this scan: [`Self::resume_token`], but at most as far as
+    /// a later scan may begin. A message can be written after a scan and be dated before
+    /// the last one it read. So a scan from this token reads again what is dated up to
+    /// ten minutes before `now`, also in an unfinished backlog, which goes on from
+    /// [`Self::resume_token`] without looking back. `None` when there is no token.
     ///
-    /// `None` where the token is ahead of that clock
-    /// ([`Self::resume_position_ahead_of`]), or continues after a cut that is, if only
-    /// by a moment: after a cut nothing earlier is read again. Leave the stored token as
-    /// it is then, and go on with [`Self::resume_token`] in memory while
-    /// [`Self::backlog_unfinished`].
-    pub fn resume_token_to_store(&self, now: std::time::SystemTime) -> Option<&ResumeToken> {
+    /// `now` is the host's clock from before the first of the scans that went on from
+    /// each other in memory while [`Self::backlog_unfinished`]. With a later one, what
+    /// was written during these scans can be missed.
+    pub fn resume_token_to_store(&self, now: std::time::SystemTime) -> Option<ResumeToken> {
         let token = self.resume_token.as_ref()?;
         let since = now.duration_since(std::time::UNIX_EPOCH);
         let millis = since.map_or(0, |since| since.as_millis());
-        let millis = i64::try_from(millis).unwrap_or(i64::MAX);
-        let cut = token.position.continue_after;
-        let safe = cut.is_none_or(|cut| cut < millis) && !self.resume_position_ahead_of(now);
-        safe.then_some(token)
+        let now = i64::try_from(millis).unwrap_or(i64::MAX);
+        let mut position = token.position;
+        // The next scan takes the overlap from a checkpoint, but not from a cut.
+        position.checkpoint = position.checkpoint.min(now);
+        let overlap = telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS;
+        let latest = now.saturating_sub(overlap);
+        position.continue_after = position.continue_after.map(|cut| cut.min(latest));
+        let descriptor = resume_descriptor(&self.source)?;
+        Some(ResumeToken::new(
+            descriptor,
+            token.binding.clone(),
+            position,
+        ))
     }
 
     /// Set when [`ScanControl`] stopped this source before it finished. Only

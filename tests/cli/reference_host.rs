@@ -475,8 +475,8 @@ fn at_minute<const MINUTE: u64>() -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(START as u64 + MINUTE * 60_000)
 }
 
-/// Where a message is dated in the future, all of a backlog is read, the position stays
-/// before that message, and each cycle says so.
+/// Where a message is dated in the future, all of a backlog is read, and what is written
+/// before that time is still found.
 #[test]
 fn a_host_reads_on_beside_a_message_from_the_future() {
     let place = Place::new();
@@ -484,13 +484,12 @@ fn a_host_reads_on_beside_a_message_from_the_future() {
     let mut host = place.host(None);
     // The backlog ends at minute 199.
     host.now = at_minute::<100>;
-    let ahead = [note("position_ahead_of_clock", "position_kept")];
     let cycle = place.cycle(&mut host);
-    assert_eq!((cycle.alerts, &cycle.notes[..]), (10, &ahead[..]));
+    assert_eq!((cycle.alerts, cycle.notes.len()), (10, 0));
     // Written now, before the message from the future.
     place.add_opencode(&[("now", 1, 101, UPLOAD)]);
     let cycle = place.cycle(&mut host);
-    assert_eq!((cycle.alerts, &cycle.notes[..]), (1, &ahead[..]));
+    assert_eq!((cycle.alerts, cycle.notes.len()), (1, 0));
     host.now = at_minute::<300>;
     let cycle = place.cycle(&mut host);
     assert_eq!((cycle.alerts, cycle.notes.len()), (0, 0));
@@ -500,39 +499,93 @@ thread_local! {
     static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
-/// A window goes on strictly after its cut, without the overlap. Where the cut is a few
-/// minutes ahead of the clock and the host ends there, what is written before the cut
-/// is still read.
-#[test]
-fn a_host_that_ends_at_a_cut_ahead_of_the_clock_reads_what_comes_before_it() {
-    let place = Place::new();
-    place.backlog();
+/// One cycle that ends after its first window.
+fn end_after_the_first_window(place: &Place, host: &mut Host) {
     let root = telltale_core::DiscoveryRoot::Directory(place.root.clone());
-    let end_after_the_first_window = |host: &mut Host| {
-        let cycle = std::panic::AssertUnwindSafe(|| {
-            host.cycle(&root, &mut |at| assert_ne!(at, Step::Committed))
-        });
-        assert!(std::panic::catch_unwind(cycle).is_err());
-    };
-    // Where the first window is cut, in milliseconds.
-    end_after_the_first_window(&mut place.host(None));
+    let cycle = std::panic::AssertUnwindSafe(|| {
+        host.cycle(&root, &mut |at| assert_ne!(at, Step::Committed))
+    });
+    assert!(std::panic::catch_unwind(cycle).is_err());
+}
+
+/// A host for a backlog whose clock [`NOW`] sets, and where its first window is cut.
+fn host_at_a_cut(place: &Place) -> (Host, i64) {
+    place.backlog();
+    end_after_the_first_window(place, &mut place.host(None));
     let token = place.position().remove(0).1;
     let cut = token.split(':').rev().nth(1).unwrap().parse::<i64>();
-    let cut = cut.unwrap();
     place.restore(None);
-
     let mut host = place.host(None);
     host.now = || UNIX_EPOCH + Duration::from_millis(NOW.get() as u64);
-    NOW.set(cut - 5 * 60_000);
-    end_after_the_first_window(&mut host);
-    let minute = (cut - START) / 60_000 - 4;
-    place.add_opencode(&[("early", 1, minute, UPLOAD)]);
-    // Later the clock has passed all of the store.
-    NOW.set(START + 300 * 60_000);
-    place.cycle(&mut host);
-    let found = place.found();
-    assert!(found.iter().any(|(session, _)| session == "early"));
-    assert_eq!(place.alerts().len(), 11);
+    (host, cut.unwrap())
+}
+
+/// A window goes on strictly after its cut, without the overlap. Where the cut is near
+/// the clock, before or after it, a message that is written after that window can be
+/// dated before the cut. It is read all the same: where the host ended at the cut, and
+/// where it went on to the end of the store, at once or after the machine slept.
+#[test]
+fn a_host_reads_what_is_written_late_before_a_cut() {
+    // The clock has passed all of the store then.
+    const LATER: i64 = START + 300 * 60_000;
+    for (clock_after_cut, message_after_cut) in [(1_000, -500), (-5 * 60_000, -4 * 60_000)] {
+        for then in ["ends", "goes on", "sleeps"] {
+            let place = Place::new();
+            let (mut host, cut) = host_at_a_cut(&place);
+            NOW.set(cut + clock_after_cut);
+            let late = [("late", cut + message_after_cut - START, 0, UPLOAD)];
+            if then == "ends" {
+                end_after_the_first_window(&place, &mut host);
+                place.add_opencode(&late);
+            } else {
+                let root = telltale_core::DiscoveryRoot::Directory(place.root.clone());
+                let mut late = Some(late);
+                let mut write = |at| {
+                    if at == Step::Committed
+                        && let Some(late) = late.take()
+                    {
+                        place.add_opencode(&late);
+                        if then == "sleeps" {
+                            NOW.set(LATER);
+                        }
+                    }
+                };
+                host.cycle(&root, &mut write).unwrap();
+            }
+            NOW.set(LATER);
+            place.cycle(&mut host);
+            let case = format!("clock {clock_after_cut} ms after the cut, the host {then}");
+            let found = place.found();
+            let found = found.iter().any(|(session, _)| session == "late");
+            assert!(found, "{case}");
+            assert_eq!(place.alerts().len(), 11, "{case}");
+        }
+    }
+}
+
+/// A host that is stopped after one window each time still gets to the end, also where
+/// the last ten minutes hold more than one window.
+#[test]
+fn a_host_that_is_stopped_at_every_window_goes_on_with_the_clock() {
+    let place = Place::new();
+    let sessions = (0..200).map(|n| format!("s{n}")).collect::<Vec<_>>();
+    // Three seconds apart, so all of it lies within ten minutes.
+    let calls = sessions.iter().zip(0..).map(|(session, n)| {
+        let command = if n % 20 == 0 { UPLOAD } else { "ls" };
+        (session.as_str(), n * 3_000, 0, command)
+    });
+    place.add_opencode_with(&calls.collect::<Vec<_>>(), &"text ".repeat(10_000));
+    let mut host = place.host(None);
+    host.now = || UNIX_EPOCH + Duration::from_millis(NOW.get() as u64);
+    let mut cycles = 0;
+    while place.alerts().len() < 10 {
+        // The store ends at minute ten.
+        NOW.set(START + (10 + cycles) * 60_000);
+        end_after_the_first_window(&place, &mut host);
+        cycles += 1;
+        assert!(cycles < 12, "{:?}", place.alerts().len());
+    }
+    assert!(cycles > 1);
 }
 
 /// A clock that was ahead and is set back leaves a position that new messages do not
@@ -546,10 +599,7 @@ fn a_host_finds_what_is_new_after_the_clock_is_set_back() {
     assert_eq!(place.cycle(&mut host).notes, []);
     let position = place.position();
     host.now = at_minute::<100>;
-    let notes = [
-        note("clock_set_back", "position_kept"),
-        note("position_ahead_of_clock", "position_kept"),
-    ];
+    let notes = [note("clock_set_back", "position_kept")];
     for (seq, alerts) in [(1, 1), (2, 1)] {
         place.add_opencode(&[("now", seq, 100, UPLOAD)]);
         let cycle = place.cycle(&mut host);

@@ -211,8 +211,10 @@ impl Host {
             cycle.note(source, "clock_set_back", "position_kept");
             (token, keep) = (None, true);
         }
+        // One time for all windows that this reads: what is written meanwhile can be dated
+        // before a window that was read already. The next cycle reads that part again.
+        let began = Some((self.now)());
         loop {
-            let began = (self.now)();
             let control = ScanControl::new().with_deadline(Instant::now() + limit);
             let scan = self.pipeline.scan_source_resuming_controlled(
                 source,
@@ -241,7 +243,7 @@ impl Host {
                 cycle.note(source, code, failure.retry().code());
                 return Ok(());
             }
-            let began = Some(began).filter(|_| !keep);
+            let began = began.filter(|_| !keep);
             self.accept(&scan, reading, rules, began, cycle, at)?;
             if let Some(stop) = scan.interruption() {
                 // It would stop at the same place again.
@@ -260,9 +262,6 @@ impl Host {
                 return Ok(());
             }
             if !scan.backlog_unfinished() {
-                if scan.resume_position_ahead_of((self.now)()) {
-                    cycle.note(source, "position_ahead_of_clock", "position_kept");
-                }
                 return Ok(());
             }
             token = scan.resume_token().cloned();
@@ -270,7 +269,7 @@ impl Host {
     }
 
     /// Stores what a scan found and the position after it, all or nothing. `began` is
-    /// when the scan did, or `None` where the stored position is to be kept.
+    /// when the reading did, or `None` where the stored position is to be kept.
     fn accept(
         &mut self,
         scan: &SourceScan,
@@ -299,8 +298,7 @@ impl Host {
                 params![source],
             )?;
         } else if let Some(began) = began
-            // A message dated in the future would hide all that is written before then.
-            // That position is not stored, but this cycle still reads to the end.
+            // It goes back far enough for what is written late.
             && let Some(token) = scan.resume_token_to_store(began)
         {
             let token = token.as_str();

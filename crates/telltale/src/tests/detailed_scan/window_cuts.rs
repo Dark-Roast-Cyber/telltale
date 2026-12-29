@@ -402,11 +402,11 @@ fn opencode_v2_unfinished_overlap_resumes_below_prior_checkpoint() {
     );
 }
 
-/// After a cut nothing earlier is read again, so its token waits until the clock has
-/// passed it. A token of a whole window may be ahead by its overlap.
+/// The next scan begins at least ten minutes before the clock: strictly after a cut, and
+/// that much before the checkpoint of a whole window.
 #[cfg(feature = "opencode-sqlite")]
 #[test]
-fn a_token_is_to_be_stored_once_nothing_new_can_come_before_it() {
+fn a_stored_token_goes_back_to_the_overlap_before_the_clock() {
     const START: i64 = 1_789_603_200_000;
     let store = CommandStore::new();
     store.connection.execute_batch("BEGIN").unwrap();
@@ -422,19 +422,28 @@ fn a_token_is_to_be_stored_once_nothing_new_can_come_before_it() {
     let first = store.scan(None);
     let token = first.resume_token().unwrap();
     let cut = token.position.continue_after.expect("a cut window");
-    for now in [cut - 60_000, cut] {
-        assert!(!first.resume_position_ahead_of(at(now)));
-        assert_eq!(first.resume_token_to_store(at(now)), None);
-    }
-    assert_eq!(first.resume_token_to_store(at(cut + 1)), Some(token));
+    let overlap = 10 * 60_000;
+    let stored = |scan: &SourceScan, now: i64| {
+        let token = scan.resume_token_to_store(at(now)).unwrap();
+        // As a host that ends here gets it back.
+        assert_eq!(ResumeToken::parse(token.as_str()).unwrap(), token);
+        (token.position.checkpoint, token.position.continue_after)
+    };
+    assert_eq!(stored(&first, cut + overlap), (cut, Some(cut)));
+    assert_eq!(stored(&first, cut + 1), (cut, Some(cut + 1 - overlap)));
+    let before = cut - 60_000;
+    assert_eq!(stored(&first, before), (before, Some(before - overlap)));
 
     let rest = store.scan(Some(token));
     assert!(!rest.backlog_unfinished());
     let last = START + 4_199;
-    let overlap = 10 * 60_000;
-    let whole = rest.resume_token();
-    assert_eq!(rest.resume_token_to_store(at(last - overlap)), whole);
-    assert_eq!(rest.resume_token_to_store(at(last - overlap - 1)), None);
+    assert_eq!(stored(&rest, last + 1), (last, None));
+    assert_eq!(stored(&rest, last - 1), (last - 1, None));
+    // A message dated far ahead holds nothing up either.
+    assert_eq!(
+        stored(&rest, last - 5 * overlap),
+        (last - 5 * overlap, None)
+    );
 }
 
 /// An OpenCode store of finished shell calls. The commands are text and never run.
