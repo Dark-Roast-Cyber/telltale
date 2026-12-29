@@ -105,7 +105,7 @@ fn no_part_of_a_secret_at_an_edge_is_given_out() {
         key(900),
     ];
     let mut kept = 0;
-    for secret in &secrets {
+    for (index, secret) in secrets.iter().enumerate() {
         for at in EDGE.step_by(5_000) {
             let near = LINE.repeat(at / LINE.len());
             let far = LINE.repeat(1_200);
@@ -119,9 +119,9 @@ fn no_part_of_a_secret_at_an_edge_is_given_out() {
                     let output = output(pipeline, &text);
                     kept += usize::from(output.contains("result-needle"));
                     for whole in [value, key_line] {
-                        let parts = (0..whole.len() - 8).map(|part| &whole[part..part + 8]);
-                        for part in parts {
-                            assert!(!output.contains(part), "{at}: {part} of {}", &secret[..40]);
+                        for part in 0..=whole.len() - 8 {
+                            let is_shown = output.contains(&whole[part..part + 8]);
+                            assert!(!is_shown, "secret {index} near {at}, from {part}");
                         }
                     }
                 }
