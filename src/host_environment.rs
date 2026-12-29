@@ -27,7 +27,7 @@ fn non_empty(name: &str) -> Option<OsString> {
 fn is_ignored(name: &str, value: &OsStr) -> bool {
     static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let path = Path::new(value);
-    if !name.starts_with("XDG_") || value.is_empty() || path.is_absolute() || path.has_root() {
+    if !name.starts_with("XDG_") || value.is_empty() || path.is_absolute() {
         return false;
     }
     let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
@@ -114,4 +114,20 @@ pub(crate) fn hooks_environment() -> telltale_core::hooks::config::HooksEnvironm
         std::env::var_os(name).filter(|value| !is_ignored(name, value))
     })
     .with_temp_dir(std::env::temp_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On Windows a path without a drive depends on the current one.
+    #[test]
+    fn only_an_absolute_xdg_directory_counts() {
+        let absolute = std::env::temp_dir();
+        assert!(absolute.is_absolute());
+        assert!(!is_ignored("XDG_TEST", absolute.as_os_str()));
+        for relative in ["folder", r"\folder", "C:folder"] {
+            assert!(is_ignored("XDG_TEST", OsStr::new(relative)), "{relative}");
+        }
+    }
 }
