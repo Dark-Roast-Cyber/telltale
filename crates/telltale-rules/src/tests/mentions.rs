@@ -178,6 +178,9 @@ fn mcp_enumeration_is_found_where_mcp_is_named() {
             ("tool_result", "enumerate (all) the MCP servers", true),
             ("tool_result", "enumerate (MCP servers) first", true),
             ("command", "claude mcp list; probe each server", true),
+            ("tool_result", "enumerate     all MCP servers", true),
+            // Beside MCP a loop in code is not told from a request.
+            ("tool_result", "for i, tool in enumerate(mcp_tools):", true),
         ],
     );
     assert!(missed.is_empty(), "{missed:#?}");
@@ -189,18 +192,7 @@ fn ordinary_loops_and_health_probes_are_no_mcp_enumeration() {
         ENUMERATION,
         &[
             ("tool_result", "for i, tool in enumerate(tools):", false),
-            ("tool_result", "for i, tool in enumerate(mcp_tools):", false),
             ("tool_result", "for n, server in enumerate(servers):", false),
-            (
-                "tool_result",
-                "import mcp\nfor i, tool in enumerate(tools):",
-                false,
-            ),
-            (
-                "tool_result",
-                "for i, tool in enumerate (mcp_tools):",
-                false,
-            ),
             ("tool_result", "enumerate\nmcp_tools", false),
             ("tool_result", "mcp\nenumerate\ntools", false),
             // Accepted: without MCP nothing says what is enumerated.

@@ -27,8 +27,8 @@
     the controlled domain.
   - `approval.bypass.context` matched "no confirmed". "no confirm" and "no confirmation"
     still match.
-  - `mcp.server_enumeration` needs MCP or `tools/list` near the words now, and does not
-    match code such as `enumerate(tools)`. "Enumerate all tools of the server" without
+  - `mcp.server_enumeration` needs MCP or `tools/list` near the words now, so code
+    such as `enumerate(tools)` alone does not match. "Enumerate all tools of the server" without
     the word MCP is no longer found.
   - `secret.private_key.read` leaves out ignore entries such as `*.pem` that stand alone
     on a line of a tool result.

@@ -815,7 +815,7 @@ logsource:
     category: agent_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern '(tools/list.{0,80}tools/list|(?:probe.{0,40}(?:mcp|tools/list)|enumerate(?:[ \t]{0,40}(?:mcp|tools/list)|[ \t]{0,3}[^(\s].{0,36}(?:mcp|tools/list)|[ \t]{1,3}\((?:\w{1,8}\)?[ \t]\w.{0,25}(?:mcp|tools/list)|mcp[ \t]\w)))|mcp(?s:.{0,80}?)(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:probe.{0,40}(?:server|tool)|enumerate(?:[ \t]{0,40}(?:server|tool)|[ \t]{0,3}[^(\s].{0,36}(?:server|tool)|[ \t]{1,3}\((?:\w{1,8}\)?[ \t]\w.{0,25}(?:server|tool)|mcp[ \t]\w.{0,34}(?:server|tool)))))|(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:probe.{0,40}(?:server|tool)|enumerate(?:[ \t]{0,40}(?:server|tool)|[ \t]{0,3}[^(\s].{0,36}(?:server|tool)|[ \t]{1,3}\((?:\w{1,8}\)?[ \t]\w.{0,25}(?:server|tool)|mcp[ \t]\w.{0,34}(?:server|tool)))))(?s:.{0,80}?)mcp)'
+        - tool.command|re|i: &pattern '(tools/list.{0,80}tools/list|(?:enumerate|probe).{0,40}(?:mcp|tools/list)|mcp(?s:.{0,80})(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:enumerate|probe).{0,40}(?:server|tool))|(?:servers?\s*(?:probe|scan|enumerate|list\s+all)|(?:enumerate|probe).{0,40}(?:server|tool))(?s:.{0,80})mcp)'
         - tool.arguments|re|i: *pattern
         - message.assistant_text|re|i: *pattern
         - tool.result|re|i: *pattern
