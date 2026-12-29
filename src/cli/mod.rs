@@ -119,6 +119,11 @@ enum Command {
         /// Optional SQLite outbox path for payload-independent durable queue health.
         #[arg(long, value_hint = ValueHint::FilePath)]
         outbox_path: Option<PathBuf>,
+
+        /// The config roots a scan is given, if not the default ones: status
+        /// checks what the next scan would load.
+        #[command(flatten)]
+        local_config: LocalConfigCliArgs,
     },
 
     /// Export filtered events from a Telltale JSONL log.
@@ -488,7 +493,7 @@ enum ConfigCommand {
     },
 }
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 struct ConfigRuleCliArgs {
     #[command(flatten)]
     rules: RuleConfigCliArgs,
@@ -568,7 +573,7 @@ enum RulesCommand {
     },
 }
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 struct RuleConfigCliArgs {
     /// YAML rule file to add. Repeat to load multiple files in addition to bundled rules.
     #[arg(long = "rules", value_hint = ValueHint::FilePath)]
@@ -592,7 +597,7 @@ struct RuleConfigCliArgs {
     policy: Option<PathBuf>,
 }
 
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 struct AllowlistCliArgs {
     /// YAML allowlist file that marks matching detections as suppressed.
     #[arg(long, value_hint = ValueHint::FilePath)]
@@ -980,6 +985,40 @@ fn rule_notices(
             kind: "native_profile_not_applied",
         });
     Ok(load.chain(native).collect())
+}
+
+/// The notices of what a policy or override names and nothing has, and of a rule
+/// set left empty, which `scan` and `status` report too.
+fn configuration_notices(rule_set: &crate::rules::CompiledRuleSet) -> Vec<serde_json::Value> {
+    use crate::rules::RuleLoadNotice as Notice;
+    rule_set
+        .notices()
+        .iter()
+        .filter(|notice| {
+            [
+                Notice::OVERRIDE_LEFT_OUT,
+                Notice::POLICY_CATEGORY_UNKNOWN,
+                Notice::POLICY_RULE_UNKNOWN,
+                Notice::NO_ACTIVE_RULES,
+            ]
+            .contains(&notice.kind)
+        })
+        .map(|notice| notice_json(&notice.rule_id, notice.kind, &notice.message))
+        .collect()
+}
+
+fn notice_json(rule_id: &str, kind: &str, message: &str) -> serde_json::Value {
+    use crate::rules::RuleLoadNotice as Notice;
+    let rule_id = match kind {
+        Notice::NO_ACTIVE_RULES => None,
+        Notice::POLICY_CATEGORY_UNKNOWN => Some(terminal_identifier("category", rule_id)),
+        _ => Some(terminal_rule_identifier(rule_id)),
+    };
+    serde_json::json!({
+        "rule_id": rule_id,
+        "kind": kind,
+        "message": PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, message),
+    })
 }
 
 /// The text of a pipeline error and its cause, since the error alone is a
@@ -1476,6 +1515,38 @@ impl ConfigRuleCliArgs {
     }
 }
 
+/// Loads what the next scan with these config roots would, for `status`.
+fn check_configuration(local_config: LocalConfigCliArgs) -> scan::ConfigurationCheck {
+    let config = ConfigRuleCliArgs {
+        rules: RuleConfigCliArgs {
+            local_config,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let load = || -> Result<_, Box<dyn std::error::Error>> {
+        let settings = config.load_settings(Default::default())?;
+        let (resolved, resolution) = config.resolve_rules(&settings)?;
+        scan::validate_detection_content(
+            &resolution.rule_set,
+            settings.session_scoring(),
+            settings.tokenization.request(),
+            resolved.allowlist_path.as_deref(),
+        )?;
+        sink_config::load_outputs_config_with_delivery(&resolved.discovered.output_paths)?;
+        Ok(scan::ConfigurationCheck::Loads {
+            rule_count: resolution.rule_set.rule_count(),
+            notices: configuration_notices(&resolution.rule_set),
+        })
+    };
+    load().unwrap_or_else(|error| {
+        scan::ConfigurationCheck::Fails(PrivacySanitizer::sanitize(
+            SanitizationContext::Diagnostic,
+            &error.to_string(),
+        ))
+    })
+}
+
 fn display_paths(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
@@ -1624,6 +1695,7 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
                 "packages": rule_diagnostics["packages"],
                 "provenance": rule_diagnostics["provenance"],
                 "sources": rule_diagnostics["sources"],
+                "notices": configuration_notices(rule_set),
             },
             "overrides": {
                 "paths": display_paths(&resolved_config.rules.overrides),
@@ -1958,11 +2030,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "packages": diagnostics["packages"],
                         "notices": rule_notices(&resolution.rule_set)?
                             .into_iter()
-                            .map(|notice| serde_json::json!({
-                                "rule_id": terminal_rule_identifier(&notice.rule_id),
-                                "kind": notice.kind,
-                                "message": notice.message,
-                            }))
+                            .map(|notice| notice_json(&notice.rule_id, notice.kind, &notice.message))
                             .collect::<Vec<_>>(),
                     }))?
                 );
@@ -2103,6 +2171,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             log_path,
             state_path,
             outbox_path,
+            local_config,
         } => {
             let home = match path_profile {
                 CliPathProfile::User => crate::host_environment::user_home(),
@@ -2121,7 +2190,14 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "sinks": {},
                     })
                 });
-            scan::run_status(&log_path, &state_path, durable_health, home.as_deref())?;
+            let configuration = check_configuration(local_config);
+            scan::run_status(
+                &log_path,
+                &state_path,
+                durable_health,
+                home.as_deref(),
+                configuration,
+            )?;
         }
         Command::Export {
             path_profile,

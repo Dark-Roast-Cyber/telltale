@@ -26,8 +26,8 @@ use telltale_rules::package::{
 use telltale_rules::process_chain::BUNDLED_PROCESS_CHAIN_RULE_COUNT;
 use telltale_rules::{
     CompiledRuleSet, DefinitionKind, LoadedDefinition, LoadedRules, RegexCache, RuleLoadMode,
-    RuleLoadNotice, RuleOverrideDocument, RuleOverrideError, bundled_default_rules_with,
-    parse_rule_policy,
+    RuleLoadNotice, RuleOverrideDocument, RuleOverrideError, UnsupportedPolicyVersion,
+    bundled_default_rules_with, parse_rule_policy,
 };
 
 /// Managed rule content: tiered rule files, installed rule packages, and
@@ -82,6 +82,20 @@ pub struct RuleResolution {
 /// for a left-out override entry under one of these: the scanner never
 /// carries them. `telltale hooks check` reports every entry a hook leaves out.
 pub(crate) const HOOKS_RULE_PREFIXES: &[&str] = &["tth.tamper.", "tth.test."];
+
+fn owned_by_hooks(rule_id: &str) -> bool {
+    HOOKS_RULE_PREFIXES
+        .iter()
+        .any(|prefix| rule_id.starts_with(prefix))
+}
+
+/// The last part of a path, which messages name: a whole path would be redacted.
+fn file_name(source: &str) -> &str {
+    Path::new(source)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(source)
+}
 
 impl RuleResolution {
     /// A pipeline over the effective set, which keeps [`Self::content`] for
@@ -209,7 +223,7 @@ pub enum RuleContentErrorCode {
     /// A rule document, rule package, override document or policy does not
     /// parse.
     InvalidDocument,
-    /// An override document declares a version other than 1.
+    /// An override document or policy declares a version other than 1.
     UnsupportedVersion,
     /// A definition ID repeats within one tier, across kinds, or where the
     /// tier only adds; or a replacement changes the Rule v2 id it replaces.
@@ -481,10 +495,7 @@ pub fn resolve_rule_set(
     )
     .map(|(mut resolution, skipped)| {
         for rule_id in skipped {
-            if !HOOKS_RULE_PREFIXES
-                .iter()
-                .any(|prefix| rule_id.starts_with(prefix))
-            {
+            if !owned_by_hooks(&rule_id) {
                 resolution.rule_set.add_notice(RuleLoadNotice {
                     rule_id: rule_id
                         .chars()
@@ -628,14 +639,17 @@ pub(crate) fn resolve_rule_content(
         return Err(Box::new(NoRuleDocuments));
     }
     let policy = policy
-        .map(|(name, raw)| {
-            parse_rule_policy(&raw).map_err(|error| {
-                ContentFailure::new(
-                    RuleContentErrorCode::InvalidDocument,
-                    Some(&name.source),
-                    error.to_string(),
-                )
-            })
+        .map(|(name, raw)| match parse_rule_policy(&raw) {
+            Ok(policy) => Ok((name, policy)),
+            Err(error) => Err(ContentFailure::new(
+                if error.is::<UnsupportedPolicyVersion>() {
+                    RuleContentErrorCode::UnsupportedVersion
+                } else {
+                    RuleContentErrorCode::InvalidDocument
+                },
+                Some(&name.source),
+                error.to_string(),
+            )),
         })
         .transpose()?;
     let (mut content, mut diagnostics) = merge_rule_documents(documents)?;
@@ -667,9 +681,14 @@ pub(crate) fn resolve_rule_content(
             document: name.source.clone(),
         }));
     }
+    let mut rule_set = content.compile(policy.as_ref().map(|(_, policy)| policy))?;
+    let policy = policy
+        .as_ref()
+        .map(|(name, policy)| (policy, file_name(&name.source)));
+    rule_set.add_policy_notices(&content, policy, owned_by_hooks);
     Ok((
         RuleResolution {
-            rule_set: content.compile(policy.as_ref())?,
+            rule_set,
             content,
             diagnostics,
         },

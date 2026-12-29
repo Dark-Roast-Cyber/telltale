@@ -43,13 +43,17 @@ parsing, and schema compliance without detection noise.
 
 For the bundled rule pack, disable all of its categories as follows. Custom
 packs need their own categories or rule IDs disabled too; the policy name alone
-does not select any behavior.
+does not select any behavior. A policy that only turns categories or rules off may
+leave no rule active, as this one does. If a policy lists what to keep and nothing is
+left, that is taken for a mistake: see [names that nothing
+has](#names-that-nothing-has).
 
 ```yaml
 # observe-policy.yaml
 name: observe
 disabled_categories:
   - secret_access
+  - credential_access
   - credential_pattern
   - execution
   - download
@@ -62,6 +66,10 @@ disabled_categories:
   - credential_harvesting
   - supply_chain
   - mcp_enumeration
+  - instruction_override
+  - defense_evasion
+  - destructive
+  - network_reference
 ```
 
 ```sh
@@ -125,6 +133,21 @@ Policy YAML controls which rules remain active, not an enforcement
 response or scanner mode. Matching active rules emit deterministic review
 metadata. To ask or deny a tool call, use
 [hooks enforcement](hooks/README.md#detect-only-and-enforce).
+
+### Names that nothing has
+
+A category or rule name that no loaded rule or chain has selects nothing. The policy
+still loads, and each such name is a notice with the name of the policy file in
+`telltale rules validate` (`notices`), `telltale config validate` (`rules.notices`),
+the scan summary (`rule_notices`) and `telltale status` (`configuration.notices`).
+
+If no rule is active at all, that is a `no_active_rules` notice, a warning in the scan
+summary and an attention reason in `telltale status`. There is one exception: a policy
+without `enabled_categories` and `enabled_rules` that turns off every rule that would
+be active. It says what it does, as the [`observe`](#observe) policy.
+
+`version` may be left out. If it is there it must be 1, as in
+settings and allowlists.
 
 ## Relationship to Other Features
 

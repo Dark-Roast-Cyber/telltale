@@ -66,8 +66,15 @@ pub fn load_allowlist(path: Option<&Path>) -> Result<Allowlist, Box<dyn std::err
 }
 
 impl Allowlist {
+    /// Its `version` may be left out; one other than 1 fails.
     pub fn from_yaml(raw: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let mut allowlist = serde_yaml::from_str::<Allowlist>(raw)?;
+        if let Some(version) = allowlist.version.filter(|version| *version != 1) {
+            return Err(format!(
+                "unsupported allowlist version {version}; only version 1 is supported"
+            )
+            .into());
+        }
         allowlist.configured = true;
         Ok(allowlist)
     }

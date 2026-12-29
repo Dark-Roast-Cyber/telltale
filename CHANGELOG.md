@@ -133,6 +133,17 @@
   so scan a fixture tree with its path in `--root`. Where a root is still refused, the
   message and `telltale status` name what was found and the next step. See [fixture
   behavior](docs/session-sources.md#fixture-behavior).
+- Fixed, configuration: a policy that names a category or rule that nothing has, and one
+  that thereby leaves no rule active, is no longer accepted without a word. `rules
+  validate`, `config validate`, the scan summary and `telltale status` list each name with
+  the policy file, and a rule set left empty by mistake is a warning and an attention
+  reason. See [names that nothing has](docs/policy-modes.md#names-that-nothing-has).
+- Changed, configuration: a policy or allowlist with a `version` other than 1 is refused,
+  as in settings and overrides. It may still be left out.
+- Changed, configuration: the documented `observe` policy lists all categories of the
+  bundled rules again. Five were missing, among them `destructive`, so copy it anew.
+- Added, status: `telltale status` loads the configuration that the next scan would and
+  says under `configuration` whether that works. A broken file is an attention reason.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

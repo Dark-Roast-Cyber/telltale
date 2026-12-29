@@ -1380,6 +1380,14 @@ test data and no session store of a harness, so a scan with `--root` of your hom
 refused; `fixture_layout` names the file or folder and the next step. See [fixture
 behavior](session-sources.md#fixture-behavior).
 
+`telltale status` also loads the configuration that the next scan would, and shows it
+under `configuration`: `status` is `ok`, with the number of active rules and the
+[notices](policy-modes.md#names-that-nothing-has), or `invalid`, with the `error` that
+stops every scan. The attention reasons are `no_active_rules` and
+`configuration_invalid`. If scans use `--config-dir` or `--no-local-config`, give
+`status` the same. It does not know a file named by `--rules`, `--policy` or
+`--allowlist`, nor the environment of a service.
+
 The health count, and with it `scanner_errors` and the `max_scanner_errors`
 alert, leaves out `canonical_values_bounded` scanner errors. A tool argument or
 result over its size bound (routine for heredocs and large file writes) is

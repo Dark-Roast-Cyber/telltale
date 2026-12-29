@@ -501,6 +501,7 @@ fn run_scan_part(
         rules
     };
     let rule_count = rule_set.rule_count();
+    let rule_notices = super::configuration_notices(&rule_set);
     let active_policy_name = rule_set.policy_name().map(str::to_string);
     let allowlist = load_allowlist(config.execution.allowlist_path)?;
     let saved_state = if config.history {
@@ -1459,6 +1460,7 @@ fn run_scan_part(
         detection_count,
         session_risk_summary_count,
         rule_count,
+        rule_notices,
         active_policy_name,
         sink_failures,
         alert_persistence_error,
@@ -1506,6 +1508,13 @@ fn report_scan(
             "source_discovery",
         ));
     }
+    if has_no_active_rules(&report.rule_notices) {
+        warnings.push(diagnostic_warning(
+            NO_ACTIVE_RULES,
+            "coverage_limitation",
+            "rules",
+        ));
+    }
     if fixture_root::is_passed_over(config.execution.discovery_root) {
         warnings.push(diagnostic_warning(
             "fixture_layout_not_read",
@@ -1526,6 +1535,7 @@ fn report_scan(
         session_risk_summary_count: report.session_risk_summary_count,
         suppressed_count: report.totals.suppressed_count,
         rule_count: report.rule_count,
+        rule_notices: &report.rule_notices,
         active_policy_name: report.active_policy_name.as_deref(),
         dry_run: config.execution.dry_run,
         log_path: config.execution.log_path,
@@ -2848,6 +2858,47 @@ fn session_risk_summary_evidence(summary: &SessionRiskSummaryAccumulator<'_>) ->
     evidence
 }
 
+/// What the next scan would load, as `status` finds it.
+pub(crate) enum ConfigurationCheck {
+    Loads {
+        rule_count: usize,
+        notices: Vec<serde_json::Value>,
+    },
+    /// Why every scan fails until it is fixed, sanitized.
+    Fails(String),
+}
+
+impl ConfigurationCheck {
+    fn attention_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Fails(_) => Some("configuration_invalid"),
+            Self::Loads { notices, .. } => has_no_active_rules(notices).then_some(NO_ACTIVE_RULES),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        match self {
+            Self::Fails(error) => serde_json::json!({"status": "invalid", "error": error}),
+            Self::Loads {
+                rule_count,
+                notices,
+            } => serde_json::json!({
+                "status": "ok",
+                "rule_count": rule_count,
+                "notices": notices,
+            }),
+        }
+    }
+}
+
+const NO_ACTIVE_RULES: &str = telltale_rules::RuleLoadNotice::NO_ACTIVE_RULES;
+
+fn has_no_active_rules(notices: &[serde_json::Value]) -> bool {
+    notices
+        .iter()
+        .any(|notice| notice["kind"] == NO_ACTIVE_RULES)
+}
+
 /// `home` is the user's home for the user path profile, which scheduled scans name
 /// with `--root`.
 pub(crate) fn run_status(
@@ -2855,6 +2906,7 @@ pub(crate) fn run_status(
     state_path: &Path,
     durable_health: serde_json::Value,
     home: Option<&Path>,
+    configuration: ConfigurationCheck,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let home = fixture_root::HomeStatus::of(home);
     let mut status = match journal_status_json(log_path, state_path, durable_health.clone()) {
@@ -2876,19 +2928,28 @@ pub(crate) fn run_status(
             status
         }
         Err((_, error)) => {
-            return Err(match &home {
-                Some(home) => home.explain(&error.to_string()).into(),
-                None => error,
+            // Without a journal this can be why there is none.
+            return Err(match (&configuration, &home) {
+                (ConfigurationCheck::Fails(why), _) => {
+                    format!("{error}: every scan fails: {why}").into()
+                }
+                (_, Some(home)) => home.explain(&error.to_string()).into(),
+                _ => error,
             });
         }
     };
-    if let Some(home) = home {
-        if let Some(reason) = home.attention_reason() {
-            status["attention_required"] = true.into();
-            if let Some(reasons) = status["attention_reasons"].as_array_mut() {
-                reasons.push(reason.into());
-            }
+    let reasons = [
+        configuration.attention_reason(),
+        home.as_ref().and_then(|home| home.attention_reason()),
+    ];
+    for reason in reasons.into_iter().flatten() {
+        status["attention_required"] = true.into();
+        if let Some(reasons) = status["attention_reasons"].as_array_mut() {
+            reasons.push(reason.into());
         }
+    }
+    status["configuration"] = configuration.json();
+    if let Some(home) = home {
         status["fixture_layout"] = home.json();
     }
     println!("{}", serde_json::to_string(&status)?);
@@ -3003,6 +3064,7 @@ struct ScanSummaryInput<'a> {
     session_risk_summary_count: usize,
     suppressed_count: u64,
     rule_count: usize,
+    rule_notices: &'a [serde_json::Value],
     active_policy_name: Option<&'a str>,
     dry_run: bool,
     log_path: &'a Path,
@@ -3524,6 +3586,7 @@ fn scan_summary_json(summary: ScanSummaryInput<'_>) -> serde_json::Value {
         "suppressed_count": summary.suppressed_count,
         "emitted_count": summary.emitted_count,
         "rule_count": summary.rule_count,
+        "rule_notices": summary.rule_notices,
         "policy": summary.active_policy_name.map(|value| opaque_identifier("policy", value)),
         "log_path": if summary.dry_run {
             None

@@ -1,0 +1,180 @@
+//! Configuration that loads but weakens detection, or does not load: what `scan`,
+//! `config validate`, `rules validate` and `status` say of it.
+
+use super::*;
+
+struct Host {
+    temp: tempfile::TempDir,
+}
+
+impl Host {
+    fn new() -> Self {
+        let temp = tempdir().unwrap();
+        let sessions = temp.path().join(".codex/sessions/2026/04");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(
+            sessions.join("uc001-positive.jsonl"),
+            include_str!("../fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"),
+        )
+        .unwrap();
+        Self { temp }
+    }
+
+    fn config(&self, file: &str, text: &str) -> &Self {
+        let path = self.temp.path().join(".config/telltale").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        self
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
+            .env_clear()
+            .env("HOME", self.temp.path())
+            .current_dir(self.temp.path())
+            .args(args);
+        if ["scan", "status"].contains(&args[0]) {
+            command
+                .arg("--log-path")
+                .arg(self.temp.path().join("events.jsonl"))
+                .arg("--state-path")
+                .arg(self.temp.path().join("state.json"));
+        }
+        command.output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// What the four commands say, each as its list of `(kind, rule_id)`.
+    fn notices(&self) -> [Vec<(String, String)>; 4] {
+        [
+            self.json(&["scan", "--once"])["rule_notices"].clone(),
+            self.json(&["config", "validate"])["rules"]["notices"].clone(),
+            self.json(&["rules", "validate"])["notices"].clone(),
+            self.json(&["status"])["configuration"]["notices"].clone(),
+        ]
+        .map(|notices| {
+            let notices = notices.as_array().cloned().unwrap_or_default();
+            notices
+                .iter()
+                .map(|notice| {
+                    let text = |key: &str| notice[key].as_str().unwrap_or_default().to_owned();
+                    assert!(text("message").contains("site.yaml"), "{notice}");
+                    (text("kind"), text("rule_id"))
+                })
+                .collect()
+        })
+    }
+
+    fn warns_of_no_rules(&self) -> bool {
+        self.json(&["scan", "--once"])["diagnostic_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == "no_active_rules")
+    }
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(kind, id): &(&str, &str)| (kind.to_string(), id.to_string());
+    expected.iter().map(owned).collect()
+}
+
+#[test]
+fn a_misspelt_name_in_a_policy_is_reported_by_every_command() {
+    let host = Host::new();
+    host.config(
+        "policies.d/site.yaml",
+        "disabled_categories: [exfiltrations]\ndisabled_rules: [network.downlod, execution.shell, chain.harvest_then_exfil, tth.tamper.synthetic]\n",
+    );
+    let expected = pairs(&[
+        ("policy_category_unknown", "exfiltrations"),
+        ("policy_rule_unknown", "network.downlod"),
+    ]);
+    for notices in host.notices() {
+        assert_eq!(notices, expected);
+    }
+    assert!(!host.warns_of_no_rules());
+    let status = host.json(&["status"]);
+    assert_eq!(status["attention_required"], false, "{status}");
+}
+
+#[test]
+fn a_policy_that_keeps_nothing_by_mistake_needs_attention() {
+    for policy in [
+        "enabled_categories: [secret-access]\n",
+        "enabled_rules: [execution.shells]\n",
+        "enabled_rules: [execution.shell]\ndisabled_rules: [execution.shell]\n",
+    ] {
+        let host = Host::new();
+        host.config("policies.d/site.yaml", policy);
+        for notices in host.notices() {
+            assert_eq!(
+                notices.last(),
+                pairs(&[("no_active_rules", "")]).last(),
+                "{policy}"
+            );
+        }
+        assert!(host.warns_of_no_rules(), "{policy}");
+        let status = host.json(&["status"]);
+        assert_eq!(status["attention_required"], true, "{policy}");
+        assert_eq!(
+            status["attention_reasons"],
+            serde_json::json!(["no_active_rules"])
+        );
+    }
+}
+
+/// The policy that docs/policy-modes.md shows under this first line.
+fn documented(first_line: &str) -> &'static str {
+    let modes = include_str!("../../docs/policy-modes.md");
+    let policy = &modes[modes.find(first_line).unwrap()..];
+    &policy[..policy.find("```").unwrap()]
+}
+
+/// The documented `observe` setup only turns categories off, so an empty rule set
+/// is what it asks for.
+#[test]
+fn the_documented_observe_policy_is_no_mistake() {
+    let host = Host::new();
+    host.config("policies.d/site.yaml", documented("# config/policy.yaml"));
+    for notices in host.notices() {
+        assert_eq!(notices, []);
+    }
+    let policy = documented("# observe-policy.yaml");
+    host.config("policies.d/site.yaml", policy);
+    for notices in host.notices() {
+        assert_eq!(notices, []);
+    }
+    assert_eq!(host.json(&["config", "validate"])["rule_count"], 0);
+    assert!(!host.warns_of_no_rules());
+    assert_eq!(host.json(&["status"])["attention_required"], false);
+}
+
+/// Settings and overrides refuse a version of another format, and so do policies
+/// and allowlists. Without a version they load as before.
+#[test]
+fn an_unsupported_version_of_a_policy_or_allowlist_is_refused() {
+    for (file, text) in [
+        ("policies.d/site.yaml", "disabled_rules: [execution.shell]"),
+        ("allowlists.d/site.yaml", "suppressions: []"),
+    ] {
+        let host = Host::new();
+        for version in ["", "version: 1\n"] {
+            host.config(file, &format!("{version}{text}\n"));
+            host.json(&["config", "validate"]);
+        }
+        host.config(file, &format!("version: 2\n{text}\n"));
+        for args in [["config", "validate"], ["scan", "--once"]] {
+            let output = host.run(&args);
+            assert_eq!(output.status.code(), Some(1), "{file}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("version 2"), "{file}: {stderr}");
+        }
+    }
+}

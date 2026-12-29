@@ -636,6 +636,9 @@ each with `rule_id`, `kind` and `message`:
 | --- | --- |
 | `filter_case_mismatch` | A filter's case mode differs from its selection's. |
 | `native_profile_not_applied` | A rule replaces a bundled rule by name with different matchers, so the bundled action profile does not apply. |
+| `override_left_out` | An override names a rule or chain that is not loaded. |
+| `policy_category_unknown`, `policy_rule_unknown` | A policy names a category, rule or chain that is not loaded; `rule_id` holds the name. |
+| `no_active_rules` | No rule is active, and no policy says that this is meant; `rule_id` is null. |
 
 `telltale rules show <name>` prints one rule or chain: its metadata, compiled
 field targets and scopes, and notices. `telltale rules catalog` prints the
