@@ -6,9 +6,14 @@ use serde_json::{Value, json};
 use telltale_detect::v2::DetailedEvaluationOptions;
 
 fn rules(count: usize) -> RuleV1CompatibilityPlan {
-    let documents = (0..count).map(|index| {
+    matching((0..count).map(|index| format!("needle{index}x")))
+}
+
+/// A rule for each pattern of a result. A command has a `y` where a pattern has its `x`.
+fn matching(patterns: impl Iterator<Item = String>) -> RuleV1CompatibilityPlan {
+    let documents = patterns.enumerate().map(|(index, pattern)| {
         format!(
-            "title: Synthetic {index}\nid: 00000000-0000-4000-8000-{index:012}\nname: synthetic.r{index}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.result|re: 'needle{index}x'\n    command:\n        - tool.command|re: 'needle{index}y'\n    condition: selection or command\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n"
+            "title: Synthetic {index}\nid: 00000000-0000-4000-8000-{index:012}\nname: synthetic.r{index}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.result|re: '{pattern}'\n    command:\n        - tool.command|re: 'needle{index}y'\n    condition: selection or command\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n"
         )
     });
     let document = documents.collect::<Vec<_>>().join("---\n");
@@ -135,6 +140,37 @@ fn digests_tell_nothing_of_a_withheld_result() {
     assert_eq!(long("one"), long("two"));
     assert_ne!(digests("needle1x one"), digests("needle1x two"));
     assert_ne!(digests("needle1x one"), long("one"));
+}
+
+/// A result that says what stands for a withheld one is no withheld one: were their
+/// digests the same, the second of them would be held back as reported. This holds of a
+/// source read whole and of one read as it comes.
+#[test]
+fn no_shown_text_has_the_digest_of_a_withheld_one() {
+    let rules = matching(["needle|redacted".to_owned()].into_iter());
+    let digests = |content: Value| {
+        let mut row = result(1, "");
+        row["message"]["content"][0]["content"] = content;
+        let dir = tempdir().unwrap();
+        let source = stored(dir.path(), &[row]);
+        let digests = |result: SourceResult| {
+            let [matches] = &result.detection_matches[..] else {
+                panic!("one detection");
+            };
+            assert_eq!(matches.shown.len(), 1);
+            (matches.rule_digests.clone(), matches.shown.clone())
+        };
+        let whole = digests(scan(&source, &rules));
+        let large = digests(large::tests::as_large(|| scan(&source, &rules)));
+        assert_eq!(whole, large);
+        whole
+    };
+    // More text than is judged, so what is kept of it is withheld.
+    let block = |text: &str| json!({"type": "text", "text": text});
+    let mut blocks = vec![block("word \n".repeat(1_300).as_str()); 40];
+    blocks[0] = block("needle");
+    let withheld = digests(json!(blocks));
+    assert_ne!(digests(json!("[redacted]")), withheld);
 }
 
 /// What is found in the ends costs nothing else its place in what is shown.

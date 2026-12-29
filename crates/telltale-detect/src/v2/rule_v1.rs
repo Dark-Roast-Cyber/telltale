@@ -18,9 +18,7 @@ use telltale_rules::{
     RuleV1CompatibilityExport, RuleV1CompatibilityModifier, RuleV1CompatibilityRule,
     RuleV1ContentMatcher,
 };
-use telltale_schema::event::{
-    Evidence, PrivacySanitizer, SanitizationContext, WITHHELD, evidence_hash,
-};
+use telltale_schema::event::{Evidence, PrivacySanitizer, SanitizationContext, evidence_hash};
 use telltale_schema::observation::{
     CanonicalObservationV2, IdentityBasis, IdentityCoordinateValue, JsonValue, ObservationBody,
     ObservationFamily, ObservationStage,
@@ -767,8 +765,9 @@ pub(super) fn evidence_material(
 }
 
 /// The hash by which digests and IDs know the `value` a match is about, and whether that
-/// is withheld. Anyone can try guesses of a text on its hash, so one that is withheld
-/// has the hash of the marker: the observation still tells such matches apart.
+/// is withheld. Anyone can try guesses of a text on its hash, so all that are withheld
+/// have one hash, of bytes that are no text and so of none that is shown. The
+/// observation still tells such matches apart.
 fn match_hash(
     selector: super::SelectorId,
     observation: &CanonicalObservationV2,
@@ -776,8 +775,11 @@ fn match_hash(
 ) -> (String, bool) {
     let is_withheld = selector.reads_result()
         && matches!(observation.body(), ObservationBody::Tool(tool) if tool.withholds_result());
-    let known = if is_withheld { WITHHELD } else { value };
-    (evidence_hash(known), is_withheld)
+    let hash = match is_withheld {
+        true => hex::encode(Sha256::digest(b"telltale:withheld-result:v1\xff")),
+        false => evidence_hash(value),
+    };
+    (hash, is_withheld)
 }
 
 /// Rule v1 metadata reconstructed from matched atomic rules and triggered

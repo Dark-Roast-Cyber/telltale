@@ -878,9 +878,10 @@ fn line_blocks(text: &str, most: usize) -> Vec<serde_json::Value> {
     blocks.into_iter().map(text_block).collect()
 }
 
-/// [`with_values_of`], and whole lines from both ends of a text that has no room and leaves
-/// the call nothing to read: padding hides nothing at an end. What redaction
-/// makes of the whole text is not looked at, so no line is shown. A string with structured bounds counts from the direct ones.
+/// [`with_values_of`], and whole lines from both ends of a text that has no room and
+/// leaves the call nothing to read: padding hides nothing at an end. What redaction makes
+/// of the whole text is not looked at, so no line is shown. A string with structured
+/// bounds counts from the direct ones.
 fn with_result_of(
     body: ToolObservation,
     result: &serde_json::Value,
