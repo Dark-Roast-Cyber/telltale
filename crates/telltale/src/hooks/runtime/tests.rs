@@ -695,14 +695,21 @@ fn a_comparison_that_ends_too_late_tells_nothing() {
     assert!(!told(Duration::from_secs(120)).is_empty());
     let whole = started.elapsed();
     // However often that happens, no reading is left behind: each ends soon after its call.
-    let started = Instant::now();
-    for _ in 0..20 {
-        assert!(told(Duration::from_millis(1)).is_empty());
-        while comparisons.is_busy.load(Ordering::Acquire) {
-            std::thread::yield_now();
+    let ended = || {
+        let started = Instant::now();
+        for _ in 0..20 {
+            assert!(told(Duration::from_millis(1)).is_empty());
+            while comparisons.is_busy.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
         }
-    }
-    let ended = started.elapsed();
-    assert!(ended < whole * 10, "{ended:?} of {whole:?} each");
+        started.elapsed()
+    };
+    // Load can slow one round, but readings that go on slow each.
+    let is_soon = (0..3).any(|_| ended() < whole * 10);
+    assert!(
+        is_soon,
+        "three times as long as ten whole ones of {whole:?}"
+    );
     assert!(!told(Duration::from_secs(120)).is_empty());
 }

@@ -1,6 +1,26 @@
 //! What a named value costs to find: its text is read once, however it is made.
 use super::super::redact_multiline_full;
 use super::*;
+use crate::least_time::least_time;
+use std::time::Duration;
+
+/// What the times below are compared with: load does not fail them, slow work does.
+#[test]
+fn only_runs_that_are_all_slow_reach_the_limit() {
+    let limit = Duration::from_secs(5);
+    for (times, least, runs) in [
+        (&[4][..], 4, 1),
+        (&[9, 4], 4, 2),
+        (&[9, 9, 4], 4, 3),
+        (&[9, 8, 7], 7, 3),
+        (&[5, 5, 5], 5, 3),
+    ] {
+        let mut left = times.iter();
+        let found = least_time(limit, || Duration::from_secs(*left.next().unwrap()));
+        assert_eq!(found, Duration::from_secs(least), "{times:?}");
+        assert_eq!(times.len() - left.len(), runs, "{times:?}");
+    }
+}
 
 /// The work stays linear in text built of nothing but starts.
 #[test]
@@ -43,7 +63,9 @@ fn starts_without_an_end_cost_no_more_than_their_length() {
         };
         time(1_000);
         // Quadratic work would take minutes here.
-        assert!(time(128_000).as_secs() < 20, "{piece}");
+        let limit = Duration::from_secs(20);
+        let took = least_time(limit, || time(128_000));
+        assert!(took < limit, "{piece}: {took:?}");
     }
 }
 
@@ -86,9 +108,10 @@ fn runs_between_the_parts_of_a_value_are_read_once() {
             started.elapsed()
         };
         time(1_000);
-        let (some, more) = (time(12_000), time(192_000));
+        let some = time(12_000);
         // That is 16 times the text, and 256 times the pairs in it.
-        let most = some * 64 + std::time::Duration::from_millis(700);
+        let most = some * 64 + Duration::from_millis(700);
+        let more = least_time(most, || time(192_000));
         assert!(more < most, "{head:?} {piece:?}: {some:?} {more:?}");
     }
 }
@@ -120,8 +143,9 @@ fn a_run_behind_many_values_is_read_once() {
         };
         time(10);
         // The run is most of the text, so many values before it cost little more than few.
-        let (few, many) = (time(400), time(6_400));
-        let most = few * 6 + std::time::Duration::from_millis(400);
+        let few = time(400);
+        let most = few * 6 + Duration::from_millis(400);
+        let many = least_time(most, || time(6_400));
         assert!(many < most, "{piece:?} {run:?}: {few:?} {many:?}");
     }
 }

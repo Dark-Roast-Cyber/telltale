@@ -13,6 +13,8 @@ pub mod effective_configuration;
 pub mod event;
 pub mod event4;
 pub mod hooks_record;
+#[cfg(test)]
+mod least_time;
 pub mod observation;
 pub mod provenance;
 pub mod record;
