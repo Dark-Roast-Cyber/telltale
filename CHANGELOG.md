@@ -116,6 +116,12 @@
   message names the rule. `config validate` accepted it, and every scan then stopped with only
   `score_out_of_range`. `config validate` now also compiles the rules and the tokenization
   setting, so it refuses what stops a scan there.
+- Fixed, hooks: a settings file with `hooks.mode: enforce` that is not UTF-8, such as one
+  saved as Latin-1 or UTF-16, no longer turns enforcement off. Tool calls are denied until
+  it is fixed, as for any other damage. When a settings file or folder cannot be read at
+  all, the hook goes on denying if its last recorded decision was enforcing, and in any
+  case says so on stderr and in a `settings_unreadable` record. See [detect-only and
+  enforcing](docs/hooks/README.md).
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

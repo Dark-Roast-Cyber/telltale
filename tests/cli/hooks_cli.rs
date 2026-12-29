@@ -162,6 +162,93 @@ fn invalid_config_that_asks_for_enforcement_fails_closed_for_tool_calls_only() {
     assert!(stdout.contains("misconfigured"), "{stdout}");
 }
 
+/// Settings that ask for enforcement still do when the file is not UTF-8, as
+/// when an editor saves it in another encoding or its end is damaged.
+#[test]
+fn enforcing_settings_that_are_not_utf_8_still_fail_closed() {
+    let text = "version: 1\n# aktiv f\u{fc}r alle\nhooks:\n  mode: enforce\n";
+    let utf_16 = |bytes: fn(u16) -> [u8; 2]| {
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(bytes)
+            .collect::<Vec<u8>>()
+    };
+    for (name, bytes) in [
+        (
+            "Latin-1",
+            text.chars().map(|c| c as u8).collect::<Vec<u8>>(),
+        ),
+        ("UTF-16LE", utf_16(u16::to_le_bytes)),
+        ("UTF-16BE", utf_16(u16::to_be_bytes)),
+        ("damaged end", [text.as_bytes(), b"\xff\xfe\x80"].concat()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = common::config_root(dir.path(), "");
+        for entry in std::fs::read_dir(config.join("settings.d")).unwrap() {
+            std::fs::write(entry.unwrap().path(), &bytes).unwrap();
+        }
+        let env = [("TELLTALE_HOOKS_STATE_DIR", dir.path())];
+        let (_, stdout, stderr) = run_in(Some(&config), &pre("ls"), &env, &[]);
+        assert!(stdout.contains("misconfigured"), "{name}: {stdout}{stderr}");
+    }
+}
+
+/// A settings file or folder that cannot be read says nothing about
+/// enforcement, so the hook says so, and goes by its last decision for the
+/// harness: who never enforced is not stopped by a wrong file mode.
+#[cfg(unix)]
+#[test]
+fn settings_that_cannot_be_read_leave_enforcement_as_the_last_decision_had_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let attack = pre("rm -f ~/.claude/settings.json");
+    for (mode, enforcing) in [
+        (None, false),
+        (Some("observe"), false),
+        (Some("enforce"), true),
+    ] {
+        for folder in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = common::config_root(
+                dir.path(),
+                &format!("hooks:\n  mode: {}\n", mode.unwrap_or("enforce")),
+            );
+            let env = [("TELLTALE_HOOKS_STATE_DIR", dir.path())];
+            if mode.is_some() {
+                run_in(Some(&config), &pre("ls"), &env, &[]);
+            }
+            let settings = config.join("settings.d");
+            let closed = if folder {
+                settings
+            } else {
+                let mut entries = std::fs::read_dir(settings).unwrap();
+                entries.next().unwrap().unwrap().path()
+            };
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0)).unwrap();
+            if std::fs::read_dir(&closed).is_ok() || std::fs::read(&closed).is_ok() {
+                // A superuser reads everything.
+                return;
+            }
+            // The second call still goes by the decision, not by the first.
+            for call in 0..2 {
+                let name = format!("{mode:?}, folder {folder}, call {call}");
+                let (_, stdout, stderr) = run_in(Some(&config), &attack, &env, &[]);
+                assert_eq!(stdout.contains("misconfigured"), enforcing, "{name}");
+                assert_eq!(stdout.is_empty(), !enforcing, "{name}: {stdout}");
+                assert!(stderr.contains("cannot be read"), "{name}: {stderr}");
+            }
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let telemetry = std::fs::read_to_string(dir.path().join("telemetry.jsonl")).unwrap();
+            let unreadable = telemetry
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|record| record["error_code"] == "settings_unreadable")
+                .inspect(|record| assert!(crate::hooks_record_validator().is_valid(record)))
+                .count();
+            assert_eq!(unreadable, 2, "{mode:?}, folder {folder}: {telemetry}");
+        }
+    }
+}
+
 /// A configuration that does not load and never asked for enforcement is
 /// detect-only: nothing reaches the harness, detection carries on with the
 /// defaults, and the failure is on stderr and in telemetry.

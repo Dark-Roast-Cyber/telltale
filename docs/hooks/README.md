@@ -220,7 +220,18 @@ When the configuration does not load, the hook still reads each `settings.d`
 file on its own. A file that is YAML counts when it sets `hooks.mode:
 enforce`; a file that is not counts when any line holds a `mode: enforce`
 pair, in any quoting or style. One such file is enough, so a broken file
-beside the one that enforces cannot switch enforcement off.
+beside the one that enforces cannot switch enforcement off. The file may be in
+another encoding than UTF-8, such as Latin-1 or UTF-16 with a byte order mark.
+
+A `settings.d` file or folder that cannot be read, for example because of its
+file mode, does not say whether it enforces. The hook then goes by its last
+decision for the harness in the last 1 MiB of the records file: enforcing, tool
+calls are denied until the settings can be read; otherwise, or with no decision
+there, it is detect-only. It says which on stderr and writes a
+`settings_unreadable` error record beside `config_invalid`. Without the
+configuration the hook looks for the records file where the environment or a
+pinned `--state-dir` puts it. If only the unreadable settings name its place,
+enforcement ends; `--expect-enforce` on the hook command prevents that.
 
 Some things are outside the setting, because they are installed into the
 harness and act without the hook: `telltale hooks codex-cli execpolicy`
