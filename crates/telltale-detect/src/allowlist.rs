@@ -55,7 +55,12 @@ struct Suppression {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuppressionMatch {
-    /// The entries that cover the detection.
+    pub name: String,
+}
+
+/// The entries that together cover all of a detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuppressionCoverage {
     pub names: Vec<String>,
 }
 
@@ -137,16 +142,41 @@ impl Allowlist {
         })
     }
 
+    /// The first entry that matches any rule of a detection.
+    ///
+    /// **Deprecated: use [`Self::coverage_of`].** An entry for one rule stands for the
+    /// whole session here, so it hides every other finding of that session too. Kept
+    /// for hosts that call it; Telltale does not. The attribute is missing because the
+    /// API baseline takes it for a change of a minor version.
+    pub fn suppression_for(&self, source: &Source, event: &Event) -> Option<SuppressionMatch> {
+        if event.event_type != "detection" {
+            return None;
+        }
+        let any_of = |allowed: &[String], values: &[String]| {
+            allowed.is_empty() || allowed.iter().any(|allowed| values.contains(allowed))
+        };
+        self.suppressions
+            .iter()
+            .find(|entry| {
+                entry.matches_session(source, event)
+                    && any_of(&entry.rule_ids, &event.rule_ids)
+                    && any_of(&entry.categories, &event.categories)
+            })
+            .map(|entry| SuppressionMatch {
+                name: entry.shown_name(),
+            })
+    }
+
     /// The entries that together cover all of a detection, if they do. An entry
     /// without `rule_ids` and `categories` covers every detection it matches.
     /// Others cover rules, and each rule and chain of the detection that is not
     /// routine has to be covered: one that is not keeps the detection whole.
-    pub fn suppression_for(
+    pub fn coverage_of(
         &self,
         source: &Source,
         event: &Event,
         rules: &RuleCoverage,
-    ) -> Option<SuppressionMatch> {
+    ) -> Option<SuppressionCoverage> {
         if event.event_type != "detection" {
             return None;
         }
@@ -156,7 +186,7 @@ impl Allowlist {
             .filter(|entry| entry.matches_session(source, event))
             .collect::<Vec<_>>();
         if let Some(entry) = entries.iter().find(|entry| !entry.names_rules()) {
-            return Some(SuppressionMatch {
+            return Some(SuppressionCoverage {
                 names: vec![entry.shown_name()],
             });
         }
@@ -168,7 +198,7 @@ impl Allowlist {
             .filter(|entry| event.rule_ids.iter().any(|id| entry.covers(id, rules)))
             .map(|entry| entry.shown_name())
             .collect::<Vec<_>>();
-        (all_covered && !names.is_empty()).then_some(SuppressionMatch { names })
+        (all_covered && !names.is_empty()).then_some(SuppressionCoverage { names })
     }
 }
 
@@ -257,7 +287,17 @@ impl Suppression {
     }
 }
 
+/// Marks a detection as suppressed by one entry.
 pub fn suppress_detection(event: &mut Event, suppression_match: &SuppressionMatch) {
+    suppress(event, std::slice::from_ref(&suppression_match.name));
+}
+
+/// Marks a detection as suppressed by the entries that cover it.
+pub fn suppress_covered_detection(event: &mut Event, coverage: &SuppressionCoverage) {
+    suppress(event, &coverage.names);
+}
+
+fn suppress(event: &mut Event, names: &[String]) {
     if event.event_type != "detection" {
         return;
     }
@@ -266,7 +306,7 @@ pub fn suppress_detection(event: &mut Event, suppression_match: &SuppressionMatc
     event.risk_contributions.clear();
     event.timeline_anchors.clear();
     push_tag(&mut event.tags, "suppressed");
-    for name in &suppression_match.names {
+    for name in names {
         push_tag(&mut event.tags, &format!("allowlist:{name}"));
         event.evidence.push(Evidence {
             field: "allowlist".to_string(),

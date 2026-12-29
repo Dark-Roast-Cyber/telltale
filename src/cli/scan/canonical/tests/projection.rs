@@ -285,7 +285,7 @@ fn metadata_only_sessions_do_not_break_projection_and_ambiguous_sqlite_can_progr
 
 #[test]
 fn complete_projection_precedes_one_existing_allowlist_application() {
-    use crate::allowlist::{Allowlist, suppress_detection};
+    use crate::allowlist::{Allowlist, suppress_covered_detection};
     let directory = tempdir().unwrap();
     let source = source(directory.path().join("synthetic.jsonl"));
     std::fs::write(
@@ -317,9 +317,9 @@ fn complete_projection_precedes_one_existing_allowlist_application() {
     )
     .unwrap();
     let suppression = allowlist
-        .suppression_for(&source, event, &Default::default())
+        .coverage_of(&source, event, &Default::default())
         .unwrap();
-    suppress_detection(event, &suppression);
+    suppress_covered_detection(event, &suppression);
     assert_eq!(event.risk_score, 0);
     assert_eq!(result.status, SourceProcessingStatus::Succeeded);
 }

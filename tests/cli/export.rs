@@ -2189,7 +2189,7 @@ fn native_schema_is_closed() {
     suppress_detection(
         &mut suppressed,
         &SuppressionMatch {
-            names: vec!["synthetic-suppression".to_string()],
+            name: "synthetic-suppression".to_string(),
         },
     );
     let suppressed = serde_json::to_value(suppressed).expect("serialize suppressed detection");

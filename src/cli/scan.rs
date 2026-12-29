@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
-use crate::allowlist::{RuleCoverage, suppress_detection};
+use crate::allowlist::{RuleCoverage, suppress_covered_detection};
 use crate::baseline::BaselineDeviationConfig;
 use crate::cli::historical::{JsonlEventRecord, visit_jsonl_records};
 use crate::config::load_allowlist;
@@ -1013,9 +1013,9 @@ fn run_scan_part(
         let is_detection = detection.event_type == "detection";
         if is_detection
             && let Some(suppression_match) =
-                allowlist.suppression_for(source, detection, &rule_coverage)
+                allowlist.coverage_of(source, detection, &rule_coverage)
         {
-            suppress_detection(detection, &suppression_match);
+            suppress_covered_detection(detection, &suppression_match);
             suppressed_count += 1;
             detection_flow.allowlist_marked_detection_count += 1;
         }
@@ -1821,9 +1821,9 @@ fn join_looked_back(
     let mut joined = BTreeMap::new();
     let suppressed = |source: &Source, event: &Event| {
         let mut event = event.clone();
-        let found = allowlist.suppression_for(source, &event, rules);
+        let found = allowlist.coverage_of(source, &event, rules);
         if let Some(found) = &found {
-            suppress_detection(&mut event, found);
+            suppress_covered_detection(&mut event, found);
         }
         (found.is_some(), event)
     };

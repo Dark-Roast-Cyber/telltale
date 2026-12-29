@@ -211,6 +211,10 @@
   reported whole. After the upgrade, an old session whose detection is no longer covered
   is reported once when a scan reads it again. See [the migration
   guide](docs/migrations/0.9.0.md#an-allowlist-entry-for-a-rule-hides-no-other-finding).
+- Added, `telltale-detect`: `Allowlist::coverage_of`, `SuppressionCoverage`,
+  `RuleCoverage` and `suppress_covered_detection` apply that rule. For a host that calls
+  `Allowlist::suppression_for`, nothing changes, but it should move on: an entry for one
+  rule still hides the whole session there.
 - Added, allowlist: `config validate` and `rules validate` give a notice for an entry with
   `tool_names` and no rules. It hides every finding of a session whose first tool is
   listed, critical ones too.
