@@ -145,18 +145,13 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
     stop.store(true, Ordering::Relaxed);
     let requests = server.join().unwrap();
     admitted.unwrap();
-    // Draining the backlog makes admission wait SLOW_BACKLOG_EVENTS *
-    // SLOW_RESPONSE_DELAY on the remote; half of that separates the outcomes.
-    // Exclude storage work: a hosted Windows run showed a suite-wide
-    // slowdown longer than the entire synthetic HTTP drain.
     let transport = attempts.iter().map(|(_, took)| *took).sum::<Duration>();
-    let drain_allowance = SLOW_RESPONSE_DELAY * SLOW_BACKLOG_EVENTS / 2;
     let timings = format!(
         "transport wait: {transport:?}, first-write latency: {latency:?}, requests: {requests}, \
          attempts (start, duration): {attempts:?}"
     );
-    assert!(transport < drain_allowance, "{timings}");
-    assert!((1..=16).contains(&requests), "{timings}");
+    // The queue has room, so the log is written before anything is sent.
+    assert_eq!((requests, attempts.len()), (0, 0), "{timings}");
     assert!(
         fs::read_to_string(&log_path)
             .unwrap()
@@ -244,7 +239,7 @@ fn full_pending_queue_drains_before_new_admission() {
 }
 
 #[test]
-fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
+fn blocked_delivery_fills_the_queue_until_it_is_released() {
     let directory = tempdir().expect("temporary directory");
     let log_path = directory.path().join("events.jsonl");
     let outbox_path = directory.path().join("private-outbox/outbox.sqlite");
@@ -321,8 +316,12 @@ fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
 
     sinks
         .persist_for_durable_replay(std::slice::from_ref(&second))
-        .expect("release drains before admitting second event");
-    assert_eq!(calls.lock().expect("calls lock").len(), 2);
+        .expect("a released event does not count any more");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    sinks
+        .dispatch_durable_with_clock(&FakeClock::new(i64::MAX / 2))
+        .expect("dispatch");
+    assert_eq!(calls.lock().expect("calls lock").len(), 3);
     let outbox = Outbox::open(&outbox_path).expect("reopen released outbox");
     assert_eq!(
         outbox
@@ -338,7 +337,7 @@ fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
             .expect("second delivery")
             .expect("second row")
             .state,
-        DeliveryState::Pending
+        DeliveryState::Acked
     );
 }
 
