@@ -34,9 +34,9 @@
   - `secret.private_key.read` leaves out ignore entries such as `*.pem` that stand alone
     on a line of a tool result.
 - Fixed, detection: missed forms of bundled rules.
-  - `destructive.git_discard` reads every forced or deleting refspec
-    (`+HEAD:refs/heads/x`, `'+refs/heads/*:refs/heads/*'`, `":$BRANCH"`), joined options
-    (`git push -uf`, `git branch -qD`, `git switch -qf`) and `git branch -d --force`.
+  - `destructive.git_discard` reads forced and deleting refspecs of any shape, also
+    behind options (`+HEAD:refs/heads/x`, `'+refs/heads/*:refs/heads/*'`, `":$BRANCH"`),
+    joined options (`git push -uf`, `git branch -qD`, `git switch -qf`) and `git branch -d --force`.
     More kinds of dry run are recognized.
   - `destructive.database_drop` reads escaped and bracketed names (`\"t\"`, `[dbo].[t]`).
   - `secret.private_key.read` reads the header of an encrypted key in a tool result.
