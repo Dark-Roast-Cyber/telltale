@@ -21,6 +21,7 @@ use cover::{End, beside_script, carried, cover, cover_values, joined, opened_val
 use declared_values::{
     Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
 };
+use far_names::ClearPart;
 pub use far_names::FarNames;
 use neighbour_values::{Neighbours, mask_all, mask_neighbours};
 pub use shown_words::ShownWords;
@@ -2219,9 +2220,9 @@ impl PrivacySanitizer {
     }
 
     /// [`Self::try_sanitize_command_excerpt`] for one of several hits in a field, whose
-    /// `names` are the same for all of them. Beside the excerpt is, where that hides a
-    /// value whose name is far from it, what it would be otherwise: for the accounts of a
-    /// caller, which decide what is reported, and never to be shown.
+    /// `names` are the same for all of them. Beside an excerpt that is withheld for a
+    /// value whose name is far from it is what it would be otherwise: for the accounts of
+    /// a caller, which decide what is reported, and never to be shown.
     #[doc(hidden)]
     pub fn try_sanitize_field_excerpt<E>(
         text: &str,
@@ -2231,23 +2232,24 @@ impl PrivacySanitizer {
         names: &FarNames,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<(EvidenceExcerpt, Option<EvidenceExcerpt>), E> {
-        let found = Self::command_excerpt(text, breaks, shown, hit.clone(), charge)?;
-        let hidden = names.hide(text, hit.as_ref(), found.clone(), |copy| {
-            let Ok(copied) =
-                Self::command_excerpt(copy, breaks, shown, hit.clone(), &mut uncharged);
-            copied
-        });
-        let otherwise = (hidden != found).then_some(found);
-        Ok((hidden, otherwise))
+        let (found, is_far) = Self::command_excerpt(text, breaks, shown, hit, names, charge)?;
+        Ok(if is_far && !found.text.is_empty() {
+            (record_text::withheld(), Some(found))
+        } else {
+            (found, None)
+        })
     }
 
+    /// The excerpt, and whether what it shows can hold a value that only a name far from
+    /// it tells.
     fn command_excerpt<E>(
         text: &str,
         breaks: &[usize],
         shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
+        names: &FarNames,
         charge: &mut dyn FnMut(usize) -> Result<(), E>,
-    ) -> Result<EvidenceExcerpt, E> {
+    ) -> Result<(EvidenceExcerpt, bool), E> {
         let hit = hit.filter(|hit| {
             hit.start < hit.end
                 && hit.end <= text.len()
@@ -2305,6 +2307,18 @@ impl PrivacySanitizer {
             }
         });
         let (window, highlight) = excerpt_window(whole, anchor, highlight);
+        let is_far = match names.clear_part(text, start..end, hit.as_ref()) {
+            ClearPart::All => false,
+            ClearPart::None => true,
+            ClearPart::Between(clear) => {
+                let cut = |at: usize| at - start;
+                let Ok(from) = shown_from(region, cut(clear.start), &redacted, &mut uncharged);
+                let Ok(before) = redact_region(&region[..cut(clear.end)], &mut uncharged);
+                let is_cut_after = clear.end < end;
+                clear.start > start && floor + window.start < from
+                    || is_cut_after && floor + window.end > shown_to(&before, &redacted)
+            }
+        };
         let mut excerpt = whole[window.clone()].to_owned();
         let mut highlight =
             highlight.map(|range| range.start - window.start..range.end - window.start);
@@ -2386,7 +2400,8 @@ impl PrivacySanitizer {
             (record_text::record_text(text), false)
         };
         let fit = EvidenceExcerpt::fit;
-        Ok(mask_neighbours(covered, told, &named, again, fit))
+        let excerpt = mask_neighbours(covered, told, &named, again, fit);
+        Ok((excerpt, is_far))
     }
 }
 
@@ -2658,6 +2673,18 @@ fn shown_from<E>(
     Ok(token_spans(redacted)
         .get(skip)
         .map_or(redacted.len(), |token| token.start))
+}
+
+/// The offset in `redacted` up to which it is `before`, the redaction of the text before
+/// a cut, without its last word, which the cut can stand in. 0 where it is not.
+fn shown_to(before: &str, redacted: &str) -> usize {
+    let words = before.rfind(' ').map_or("", |at| before[..at].trim_end());
+    let rest = redacted.strip_prefix(words);
+    if rest.is_some_and(|rest| rest.starts_with(' ')) {
+        words.len()
+    } else {
+        0
+    }
 }
 
 /// Move a raw end cut back to the start of the fragment that holds it,

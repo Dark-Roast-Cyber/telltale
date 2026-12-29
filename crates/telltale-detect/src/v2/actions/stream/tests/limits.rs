@@ -576,7 +576,7 @@ fn evidence_shows_no_value_whose_name_is_far_before_it() {
         assert!(!secret.is_empty() && secret.len() == other.len());
         for ((text, counted), (_, other)) in secret.iter().zip(&other) {
             assert!(!text.contains("SYNTHVALUE"), "{text}");
-            assert!(text.contains("| bash"), "{text}");
+            assert_eq!(text, "");
             assert_eq!(counted, other);
         }
     }

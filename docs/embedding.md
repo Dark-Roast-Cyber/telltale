@@ -1209,10 +1209,10 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   never shown: a label that would mask them (`--password`, `key =`, `Bearer`,
   the start of a path with spaces) may lie before the cut. Evidence can therefore be empty, with
   `elided_before` set.
-- A value can have its name further away, as an item of a long list. What the
-  redaction of the whole field hides is a marker in the excerpt too. An excerpt for
-  which that cannot be told is withheld, as is one of a field over 256 KiB that holds
-  a secret's name. The finding, its score and `omissions()` are the same either way.
+- A value can have its name further away, as an item of a long list. An excerpt that
+  can show a part of such a value is withheld: empty, with both `elided` flags set. So
+  is every excerpt of a field over 256 KiB that holds a secret's name or a marker. The
+  finding, its score and `omissions()` are the same either way.
 - Where a command opens a quote before a secret's value and never closes it, the
   evidence masks the quote and the first word after it, and shows the rest of the
   command as redaction leaves it: readable, unless the evidence was cut, where the

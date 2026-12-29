@@ -1,5 +1,5 @@
 //! Evidence of a long field beside a list whose name the excerpt's region does not hold.
-use super::super::{MAX_REDACTED_EVIDENCE_BYTES, readers_reading, redact_multiline_full};
+use super::super::{FarNames, MAX_REDACTED_EVIDENCE_BYTES, readers_reading, redact_multiline_full};
 use super::*;
 
 const VALUE: &str = "Synth00140val-9x7Kq2";
@@ -28,85 +28,130 @@ fn shown(text: &str, hit: &str) -> EvidenceExcerpt {
     found
 }
 
+/// `text` as the start of a field over the input bound, and behind 4,500 other bytes.
+fn in_long_field(text: &str) -> [String; 2] {
+    [
+        at_least(text.to_owned(), 5_000),
+        at_least(format!("{} {text}", "word ".repeat(900)), 5_000),
+    ]
+}
+
+fn assert_withheld(text: &str, hit: &str) {
+    let found = shown(text, hit);
+    assert_eq!((found.text.as_str(), &found.highlight), ("", &None));
+}
+
 #[test]
-fn a_list_item_is_hidden_however_far_its_name_is() {
+fn evidence_with_an_item_of_a_far_name_is_withheld() {
     for (what, open, close) in [
         ("JSON", "{\"password\": [", "\"]}"),
         ("spaced", "{ \"password\" : [\n", "\"\n] }"),
         ("no quotes", "password: [", "\"]"),
         ("in an object", "{\"a\": {\"api_key\": [", "\"]}}"),
+        ("below another name", "secret:\n  password: [", "\"]"),
+        ("a marker as the name", "{\"[redacted]\": [", "\"]}"),
     ] {
-        for name in [100, 1_500, 1_600, 3_000, 20_000, 200_000] {
+        for name in [100, 1_600, 3_000, 20_000, 200_000, 300_000] {
             let text = format!("{open}{}\"{VALUE}{close} {NEEDLE}", items(name));
-            for text in [
-                at_least(text.clone(), 4_200),
-                format!("{} {text}", "word ".repeat(900)),
-            ] {
+            for text in in_long_field(&text) {
                 let found = shown(&text, NEEDLE);
-                assert!(
-                    !found.text.contains("Synth"),
-                    "{what} {name}: {}",
-                    found.text
-                );
-                assert!(found.text.contains(NEEDLE), "{what} {name}: {}", found.text);
-                assert!(
-                    found.text.contains("[redacted"),
-                    "{what} {name}: {}",
-                    found.text
-                );
+                assert!(!found.text.contains("Synth"), "{what} {name}");
+                assert_eq!(found.text.is_empty(), name > 100, "{what} {name}");
+                assert!(name > 100 || found.text.contains(NEEDLE), "{what} {name}");
             }
         }
     }
 }
 
+/// The hit is in the item, and the item can be anything: a word, signs, a sentence, or
+/// what also stands elsewhere.
 #[test]
-fn a_hit_in_the_item_has_no_highlight() {
-    let text = format!("{{\"password\": [{}\"{VALUE}\"]}}", items(3_000));
-    let text = at_least(text, 5_000);
-    for hit in [VALUE, "00140", "\"Synth"] {
-        let found = shown(&text, hit);
-        assert!(
-            !found.text.contains("Synth") && !found.text.contains("9x7"),
-            "{hit}: {}",
-            found.text
-        );
-        assert_eq!(found.highlight, None, "{hit}");
-    }
-}
-
-/// The same word is hidden in the list and stays where it is no value.
-#[test]
-fn only_the_place_in_the_list_is_hidden() {
-    let text = format!(
-        "{{\"password\": [{}\"harbour\"]}} {NEEDLE} the harbour opens",
-        items(3_000)
-    );
-    let found = shown(&at_least(text, 5_000), NEEDLE);
-    assert!(!found.text.contains("\"harbour\""), "{}", found.text);
-    assert!(found.text.contains("the harbour opens"), "{}", found.text);
-}
-
-#[test]
-fn every_kind_of_item_is_hidden() {
-    for (item, part) in [
-        ("two Synth00140val", "Synth"),
-        ("Synth.val=9x7Kq2;Synth", "Synth"),
-        ("Synth/9x7Kq2+Kq2==", "9x7"),
-        ("sk-synthetic00140-000000", "00140"),
-        ("schlüsselwort-ü9", "wort"),
-        ("海港九龙", "九龙"),
-        ("+*#!%", "*#"),
-        ("password", "\"password\""),
-        ("it's Synth00140val", "Synth"),
+fn nothing_of_an_item_shows_whatever_it_is() {
+    for item in [
+        "SynthHidden42 !@#%^",
+        "SynthHidden42,!;@",
+        "two Synth00140val",
+        "Synth.val=9x7Kq2;Synth",
+        "+*#!%",
+        "password",
+        "plainitem",
+        "it's Synth00140val",
+        "海港九龙",
+        "HarbourTail",
     ] {
-        for list in ["{\"password\": [", "{\\\"password\\\": ["] {
-            let quote = if list.contains('\\') { "\\\"" } else { "\"" };
-            let items = items(3_000).replace('"', quote);
-            let text = format!("{list}{items}{quote}{item}{quote}]}} {NEEDLE}");
-            let found = shown(&at_least(text, 5_000), NEEDLE);
-            assert!(!found.text.contains(part), "{item} {list}: {}", found.text);
+        for (quote, name) in [("\"", 3_000), ("\\\"", 3_000), ("\"", 300_000)] {
+            let items = items(name).replace('"', quote);
+            let list = format!("{{{quote}password{quote}: [{items}{quote}{item}{quote}]}}");
+            for text in in_long_field(&format!("{list} {NEEDLE} the Harbour, HarbourTail")) {
+                assert_withheld(&text, NEEDLE);
+                // Two of them stand first where the region holds the name.
+                if !["password", "plainitem"].contains(&item) {
+                    assert_withheld(&text, item);
+                }
+            }
         }
     }
+}
+
+/// The edges of what an excerpt shows, one word at a time: an item that it would
+/// show a part of, and one that it would not reach.
+#[test]
+fn an_item_at_the_edge_of_an_excerpt_shows_no_part() {
+    let list = |before: usize, after: usize| {
+        let (lead, tail) = ("abc ".repeat(before / 4), "xyz ".repeat(after / 4));
+        let list = format!("{{\"password\": [{}\"HarbourTail\"]}}", items(3_000));
+        let next = format!("{{\"token\": [\"HarbourTail\", {}]}}", items(3_000));
+        format!("{list} {lead} {NEEDLE} {tail} {next} Harbour Tail HarbourTail")
+    };
+    let mut seen = [0, 0];
+    for bytes in (40..440).step_by(4) {
+        for (before, after) in [(bytes, 2_000), (800, bytes)] {
+            let found = shown(&list(before, after), NEEDLE);
+            for part in ["Harb", "Tail", "our"] {
+                assert!(
+                    !found.text.contains(part),
+                    "{before} {after}: {}",
+                    found.text
+                );
+            }
+            seen[usize::from(found.text.is_empty())] += 1;
+        }
+    }
+    assert!(seen[0] > 20 && seen[1] > 20, "{seen:?}");
+}
+
+/// What counts is the place, not the word: the same word outside the list stays, where
+/// the list is not near it.
+#[test]
+fn a_word_of_the_list_stays_visible_elsewhere() {
+    let list = format!("{{\"password\": [{}\"harbour\"]}}", items(3_000));
+    let text = format!("{list} {} {NEEDLE} the harbour opens", "word ".repeat(200));
+    let found = shown(&at_least(text, 5_000), NEEDLE);
+    assert!(found.text.contains("the harbour opens"), "{}", found.text);
+    assert_eq!(highlighted(&found), NEEDLE);
+}
+
+/// However many hits a field has, its names are read once.
+#[test]
+fn many_hits_read_a_field_once() {
+    let list = format!("{{\"password\": [{}\"{VALUE}\"]}} ", items(3_000));
+    let text = format!("{}{list}", format!("{NEEDLE} some words ").repeat(9_000));
+    let names = FarNames::default();
+    let hits = text.match_indices(NEEDLE).step_by(20).map(|(at, _)| at);
+    ASSIGNMENT_READS.with(|reads| reads.set(0));
+    let mut count = 0;
+    for at in hits {
+        let hit = Some(at..at + NEEDLE.len());
+        let free = &mut |_| Ok::<_, std::convert::Infallible>(());
+        let Ok((found, _)) =
+            PrivacySanitizer::try_sanitize_field_excerpt(&text, &[], None, hit, &names, free);
+        assert!(!found.text.contains("Synth"));
+        count += 1;
+    }
+    let reads = ASSIGNMENT_READS.with(std::cell::Cell::get);
+    // Each hit reads its own region, a few times.
+    let most = 16 * text.len() + count * 40 * super::super::MAX_INPUT_BYTES;
+    assert!(count > 400 && reads < most, "{count} {reads} {most}");
 }
 
 /// A list that no secret's name holds, and one that ended before, hide nothing.
@@ -158,16 +203,6 @@ fn a_far_name_costs_a_caller_nothing() {
     let (other, other_shown) = charged("regions_");
     assert!(!shown && other_shown);
     assert_eq!(secret, other);
-}
-
-/// So is the last line of a YAML block.
-#[test]
-fn a_line_of_a_block_with_a_far_name_is_hidden() {
-    let block = "  plain text of it\n".repeat(150);
-    let text = at_least(format!("password: |\n{block}  {VALUE}\n{NEEDLE}"), 5_000);
-    assert!(!redact_multiline_full(&text).0.contains("Synth"));
-    let found = shown(&text, NEEDLE);
-    assert!(!found.text.contains("Synth"), "{}", found.text);
 }
 
 /// A field that is too long to be read to its end shows nothing if a secret's name is in it.
@@ -231,8 +266,12 @@ fn evidence_shows_no_value_that_the_whole_text_hides() {
         let at = text.find(NEEDLE).unwrap();
         let hit = Some(at..at + NEEDLE.len());
         let free = &mut |_| Ok::<_, std::convert::Infallible>(());
-        let Ok(before) = PrivacySanitizer::command_excerpt(&text, &[], None, hit, free);
-        let found = ids_in(&shown(&text, NEEDLE).text);
+        let names = FarNames::default();
+        let Ok((before, _)) =
+            PrivacySanitizer::command_excerpt(&text, &[], None, hit, &names, free);
+        let found = shown(&text, NEEDLE);
+        assert!(found == before || found.text.is_empty(), "{text}");
+        let found = ids_in(&found.text);
         assert!(found.is_subset(&ids_in(&before.text)), "{text}");
         assert!(is_cut || found.is_subset(&ids_in(&whole)), "{text}");
         hid += usize::from(!is_cut && !ids_in(&before.text).is_subset(&ids_in(&whole)));

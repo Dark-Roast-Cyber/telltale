@@ -436,8 +436,8 @@ pub struct ActionEvidence {
     highlight: Option<Range<usize>>,
     elided_before: bool,
     elided_after: bool,
-    /// Bytes of its text for the accounts that decide what is reported: with the values
-    /// in it that [`FarNames`] hid, so hiding one never changes what else is.
+    /// Bytes of its text for the accounts that decide what is reported: of the text that
+    /// was withheld for [`FarNames`], so withholding it never changes what else is.
     counted_bytes: usize,
 }
 impl ActionEvidence {
@@ -3279,7 +3279,8 @@ impl ActionText for ViewedAction<'_, '_> {
         &mut self,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<ActionEvidence>, ProcessingError> {
-        let mut evidence = evidence(&self.candidate.hits, self.view, budget)?;
+        let mut names = BTreeMap::new();
+        let mut evidence = evidence(&self.candidate.hits, self.view, &mut names, budget)?;
         if let Some((modifier, range)) = &self.candidate.link {
             evidence.push(ActionEvidence::new(
                 "command",
@@ -3287,7 +3288,7 @@ impl ActionText for ViewedAction<'_, '_> {
                 self.view,
                 None,
                 Some(range.clone()),
-                &FarNames::default(),
+                names.entry("command").or_default(),
                 budget,
             )?);
         }
@@ -3303,13 +3304,14 @@ impl ActionText for ViewedAction<'_, '_> {
 }
 
 /// An excerpt of the text each rule matched.
-fn evidence(
-    hits: &[Hit<'_>],
+/// `names` are kept by field, for more evidence of the same view.
+fn evidence<'h>(
+    hits: &[Hit<'h>],
     view: &ActionView,
+    names: &mut BTreeMap<&'h str, FarNames>,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ActionEvidence>, ProcessingError> {
     let mut shown_words = None;
-    let mut names = BTreeMap::<&str, FarNames>::new();
     hits.iter()
         .map(|Hit { rule, field, range }| {
             // The command is redacted once, and only when a rule matched a path.

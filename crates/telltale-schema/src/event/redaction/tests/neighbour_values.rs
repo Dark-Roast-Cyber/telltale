@@ -493,7 +493,7 @@ fn a_name_far_from_its_value_still_tells_it() {
 
 /// Evidence of a long text is cut out of it, and the name can stay outside.
 #[test]
-fn a_name_outside_a_cut_still_tells_its_value() {
+fn a_name_outside_a_cut_still_hides_its_value() {
     let value = filled("{V}");
     let words = |name: &str| (0..900).fold(String::new(), |text, n| text + &format!("{name}{n} "));
     // More than the region of an excerpt before its hit.
@@ -506,12 +506,14 @@ fn a_name_outside_a_cut_still_tells_its_value() {
     ] {
         let text = format!("{}{object} {}", words("before"), words("after"));
         let shown = excerpt(&text, Some(DOWNLOAD));
-        assert_eq!(highlighted(&shown), DOWNLOAD);
-        assert!(
-            shown.text.contains(r#""value":"[redacted-secret]""#),
-            "{}",
-            shown.text
-        );
+        if object.starts_with('{') {
+            // The region begins behind the name, and nothing in it tells the value.
+            assert_eq!(shown.text, "");
+        } else {
+            assert_eq!(highlighted(&shown), DOWNLOAD);
+            let masked = shown.text.contains(r#""value":"[redacted-secret]""#);
+            assert!(masked, "{}", shown.text);
+        }
         assert!(!redact_multiline_full(&text).0.contains(&value));
     }
 }

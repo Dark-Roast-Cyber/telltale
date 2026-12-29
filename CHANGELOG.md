@@ -16,9 +16,9 @@
 - Fixed, privacy: the evidence of action findings and action records could show an item
   of a list that a secret's name holds (`{"password": ["…", "…"]}`), where the field is
   over 4 KiB and the name stands more than about 1.5 KB before what the rule matched.
-  Session records and events masked it. Such evidence now hides what the redaction of
-  the whole field hides, or is empty where that cannot be told. Matches, scores, IDs and
-  what is reported do not change. 0.8.x shows such items in fields of any length.
+  Session records and events masked it. Such evidence is empty now, and so is that of
+  fields over 256 KiB that hold a secret's name. Matches, scores, IDs and what is
+  reported do not change. 0.8.x shows such items in fields of any length.
   Action records that were stored or sent before are not changed by an update.
 - Fixed, privacy: a value stayed visible in events, action records and session records
   where its name stands in the place of another secret's value, as in `credentials:` with

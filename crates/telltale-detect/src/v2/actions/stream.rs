@@ -499,7 +499,7 @@ impl<'a> SourceStream<'a> {
             let shape = self.store.shape(&matched);
             self.store.acts.push((at, shape));
             kept.action = Some(HeldAction {
-                evidence: evidence(&matched.hits, &view, &mut free)?,
+                evidence: evidence(&matched.hits, &view, &mut BTreeMap::new(), &mut free)?,
                 destinations: matched
                     .ids
                     .contains("exfil.outbound_upload")
