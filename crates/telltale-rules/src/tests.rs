@@ -182,6 +182,7 @@ mod compilation;
 mod contributions;
 mod emission;
 mod matching;
+mod mentions;
 mod metadata;
 mod overrides;
 mod policy;
