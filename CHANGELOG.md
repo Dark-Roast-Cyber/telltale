@@ -36,6 +36,38 @@
   `check_delivered` of an action record compares the rules and the severity as well, and
   gives what to store. Keys and records are unchanged. See the
   [migration guide](docs/migrations/0.9.0.md#a-known-alias-does-not-make-an-action-handled).
+- Fixed, sources: records that current Claude Code and Copilot CLI write for
+  themselves no longer mark a session as partly read, which also had it read again at
+  every scan. They are Claude's `api-request-route`, `session-owner` with `via` and
+  `data-flow-records` with `no_content`, and the `hook.start` and `hook.end` events
+  that Copilot writes for each hook. A record of these types in another shape is
+  still listed. So is Claude's `call-started`, unless the file also holds the
+  assistant record of that call.
+- Fixed, sources: commands of Copilot CLI's `powershell` tool, of its MCP tools and of
+  tools that Telltale does not know are evaluated as commands, as those of the other
+  clients are. Sessions with such calls can have new findings.
+- Fixed, sources: a command that a Codex script writes out for a shell tool is read
+  whole when it holds a brace, and wherever it stands among the call's options. Text in
+  strings, comments and patches of the script, a command that is only partly
+  written out, and one given to a member of another object that is named `tools`, are
+  no longer taken for a command of the script. Nor is the script itself where it is
+  given as an option of the call.
+- Fixed, sources: the command of a Codex script that writes out exactly one is
+  evaluated by all rules for commands, not only by those that read whole calls. A
+  finding that such a command now matches in one more place is reported once more.
+- Fixed, sources: a record whose text was cut inside a character, which JavaScript then
+  writes as an escape that is no character (`\ud83d` alone), is read. It was left out
+  whole, with any call in it. The cut character is read as U+FFFD. A call ID that
+  holds one is not used to join records, and a session ID only for records that state
+  the same one. The record is listed.
+- Fixed, sources: a Claude Code tool result that was saved to a file over 64 KiB is
+  evaluated at its start and its end, or, from 1 MiB on, at its start. Only the preview in
+  the session was, and nothing said so: such a result is now listed with
+  `canonical_values_bounded`, and the coverage of its session is partial. Up to
+  4 MiB of such results are read for each session, each file once, which can add a few
+  seconds to a scan of it. What is kept is shown by the same rule as other cut results.
+  Evidence is `[redacted]` for a file with more than 256 KiB of text and for one whose
+  first line is too long to keep, also where it showed the preview before.
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

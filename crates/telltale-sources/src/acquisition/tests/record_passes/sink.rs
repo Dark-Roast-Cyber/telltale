@@ -695,3 +695,22 @@ fn what_comes_after_very_many_damaged_records_is_told() {
     assert_eq!(counted, 65_546);
     assert_eq!(told.observations.len(), 6);
 }
+
+/// Whether Claude Code's note of a call is only that is told by a later record.
+#[test]
+fn a_large_transcript_knows_the_calls_that_come_after_their_notes() {
+    let started = |id: &str| {
+        json!({"type":"call-started","sessionId":"s","toolUseId":id,"name":"Bash",
+            "promptUuid":"p","lastRowUuid":"r","timestamp":"2026-10-16T00:00:00Z",
+            "input":{"command":"true"}})
+    };
+    let call = json!({"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[
+        {"type":"tool_use","id":"c1","name":"Bash","input":{"command":"true"}}]}});
+    let lines = [started("c1"), started("c2"), call].map(|line| line.to_string());
+    let (_, large) = large(ClientId::Claude, "claude.projects", &lines);
+    let units = large.batch.quarantined.iter();
+    let units: Vec<_> = units
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect();
+    assert_eq!(units, [(1, "unknown_discriminator")]);
+}

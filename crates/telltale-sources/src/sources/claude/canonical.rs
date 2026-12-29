@@ -18,7 +18,7 @@ use crate::acquisition::{
 };
 use crate::tool_operation::{
     ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
-    with_source_arguments,
+    with_saved_result, with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -591,6 +591,7 @@ fn tool_body(
             content,
             is_error,
             is_error_present,
+            saved,
         } => {
             if *is_error_present && is_error.is_none() {
                 return Err(mapping(
@@ -605,7 +606,10 @@ fn tool_body(
                 let joined = content
                     .as_array()
                     .and_then(|blocks| joined_texts(blocks, &["text"], "\n"));
-                body = with_joined_result(body, joined.as_ref(), content, bounds)?;
+                body = match saved {
+                    Some(saved) => with_saved_result(body, content, saved, bounds)?,
+                    None => with_joined_result(body, joined.as_ref(), content, bounds)?,
+                };
                 paths.push((
                     "tool.result",
                     if joined.is_some() {

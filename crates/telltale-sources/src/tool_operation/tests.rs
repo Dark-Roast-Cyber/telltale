@@ -333,6 +333,7 @@ fn copilot_declares_its_authored_text_arguments() {
     let expected: &[TextRow] = &[
         ("bash", &["command"], false, false),
         ("Bash", &["command"], false, false),
+        ("powershell", &["command"], false, false),
         ("create", FILE, false, false),
         ("Write", FILE, false, false),
         ("edit", FILE, false, false),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::acquisition::RecordReader;
 
 #[test]
 fn skipped_or_unknown_record_payloads_remain_opaque() {
@@ -116,6 +117,8 @@ fn current_bookkeeping_records_count_as_other() {
 {"type":"tools-used","sessionId":"synthetic","tools":["Bash","Read"]}
 {"type":"tools-used","sessionId":"synthetic","tools":[]}
 {"type":"session-owner","sessionId":"synthetic","accountUuid":"account-synthetic","organizationUuid":"org-synthetic"}
+{"type":"session-owner","sessionId":"synthetic","accountUuid":"account-synthetic","organizationUuid":"org-synthetic","via":"login"}
+{"type":"api-request-route","sessionId":"synthetic","credential":"login","provider":"anthropic"}
 {"type":"agent-setting","sessionId":"synthetic","agentSetting":"agent-synthetic"}
 "#,
     )
@@ -128,8 +131,8 @@ fn current_bookkeeping_records_count_as_other() {
     );
     assert_eq!(batch.observations.len(), 1);
     let counts = &batch.accounting.sessions[0].counts;
-    assert_eq!(counts.native_units, 6);
-    assert_eq!(counts.record_counts.other, 5);
+    assert_eq!(counts.native_units, 8);
+    assert_eq!(counts.record_counts.other, 7);
 }
 
 #[test]
@@ -164,6 +167,8 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
             "accountUuid":account,"organizationUuid":organization})
     };
     let agent = |setting: Value| json!({"type":"agent-setting","sessionId":"synthetic","agentSetting":setting});
+    let route = json!({"type":"api-request-route","sessionId":"synthetic",
+        "credential":"login","provider":"anthropic"});
     let lines = [
         json!({"type":"user","sessionId":"synthetic","content":"valid turn"}),
         extra_bridge,                       // 1: a tool call beside its keys is one
@@ -187,6 +192,14 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
         agent(json!(7)),                    // 19
         json!({"type":"agent-setting","sessionId":"synthetic","agentSetting":"a","extra":1}), // 20
         json!({"type":"agent-setting","agentSetting":"agent"}), // 21
+        with_key(owner(json!("account"), json!("org")), "via", json!("")), // 22
+        with_key(owner(json!("account"), json!("org")), "via", json!({})), // 23
+        with_key(owner(json!("account"), json!("org")), "extra", json!("a")), // 24
+        route.clone(),                      // 25: accepted
+        with_key(route.clone(), "provider", json!(1)), // 26
+        with_key(route.clone(), "credential", json!(format!("{at_limit}x"))), // 27
+        with_key(route.clone(), "url", json!("https://fixture.invalid")), // 28
+        json!({"type":"api-request-route","sessionId":"synthetic","provider":"p"}), // 29
     ];
     let text = lines
         .iter()
@@ -219,6 +232,13 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
             (19, "unknown_discriminator"),
             (20, "unknown_discriminator"),
             (21, "unknown_discriminator"),
+            (22, "unknown_discriminator"),
+            (23, "unknown_discriminator"),
+            (24, "unknown_discriminator"),
+            (26, "unusable_session_metadata"),
+            (27, "unknown_discriminator"),
+            (28, "unknown_discriminator"),
+            (29, "unknown_discriminator"),
         ],
     );
     assert_eq!(batch.observations.len(), 3);
@@ -260,6 +280,7 @@ fn data_flow_and_lineage_records_count_as_other() {
         data_flow(json!([
             call,
             {"tool_use_id":"toolu_synthetic02","tool_name":"Read","no_message":true},
+            {"tool_use_id":"toolu_synthetic10","tool_name":"Read","no_content":true},
             {"tool_use_id":"toolu_synthetic03","tool_name":"","inner_call_index":2,
              "implicit":true,"carried":false},
             {"tool_use_id":"toolu_synthetic04","tool_name":"mcp__synthetic__lookup",
@@ -359,24 +380,25 @@ fn data_flow_and_lineage_records_require_their_native_envelopes() {
         data_flow(json!(vec![call.clone(); 16_385])),
         data_flow(json!([{"response_id":"msg_a","listed":vec!["msg_b"; 65]}])),
         data_flow(json!("not an array")),
-        // 19-22: nested objects.
+        // 19-23: nested objects and flags.
         data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
             "server":{"type":"unknown","command":"synthetic"}}])),
         data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
             "server":{"type":"client_configured","transport":"pipe"}}])),
         data_flow(json!([{"event_id":"evt","touched":{"kind":"file","id":null,"action":"read"}}])),
         data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash","web":[[9]]}])),
-        // 23-25: data-flow-incomplete.
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash","no_content":"text"}])),
+        // 24-26: data-flow-incomplete.
         with_key(incomplete.clone(), "codes", json!([0])),
         with_key(incomplete.clone(), "codes", json!(["code"])),
         with_key(incomplete, "reason", json!("synthetic")),
-        // 26-29: derived-from.
+        // 27-30: derived-from.
         derived(json!({"type":"claude_code_session","id":"s","via":"teleported"})),
         derived(json!({"type":"claude_code_session","id":null,"via":"fork"})),
         derived(json!({"type":"claude_code_session","id":"s","via":"fork","prompt":"x"})),
         json!({"type":"derived-from","v":1,"sessionId":DATA_FLOW_SESSION,
                "sessions":vec![json!({"type":"unknown","id":null,"via":"fork"}); 65]}),
-        // 30-33: fork-context-ref.
+        // 31-34: fork-context-ref.
         with_key(fork.clone(), "contextLength", json!(-1)),
         with_key(fork.clone(), "parentLastUuid", json!(&long)),
         with_key(fork.clone(), "content", json!("synthetic")),
@@ -393,7 +415,7 @@ fn data_flow_and_lineage_records_require_their_native_envelopes() {
             .iter()
             .map(|unit| (unit.source_sequence, unit.code))
             .collect::<Vec<_>>(),
-        (1..=33)
+        (1..=34)
             .map(|sequence| (sequence, "unknown_discriminator"))
             .collect::<Vec<_>>(),
     );
@@ -456,4 +478,151 @@ fn bookkeeping_replays_are_opaque_to_observations_and_activity() {
             "{kind}"
         );
     }
+}
+
+fn call_started(session: &str, id: &str) -> Value {
+    json!({"type":"call-started","sessionId":session,"toolUseId":id,"name":"Bash",
+        "promptUuid":"prompt","lastRowUuid":"row","timestamp":"2026-10-16T00:00:00Z",
+        "input":{"command":"printf PRIVATE"}})
+}
+
+fn calling(kind: &str, session: &str, id: &str) -> Value {
+    json!({"type":kind,"sessionId":session,"message":{"role":"assistant","content":[
+        {"type":"tool_use","id":id,"name":"Bash","input":{"command":"printf synthetic"}}]}})
+}
+
+/// Claude Code announces a call before its assistant record is written. Only
+/// with that record is the call evaluated, wherever in the file it stands.
+#[test]
+fn an_announced_call_is_bookkeeping_only_beside_its_assistant_record() {
+    let started = call_started("synthetic", "toolu_1");
+    let call = calling("assistant", "synthetic", "toolu_1");
+    for lines in [
+        [started.clone(), call.clone()],
+        [call.clone(), started.clone()],
+    ] {
+        let batch = acquire_lines("synthetic-announced.jsonl", &lines);
+        assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+        assert_eq!(
+            batch.accounting.coverage,
+            AccountingCoverage::CompleteSource
+        );
+        assert!(!format!("{:?}", batch.observations).contains("PRIVATE"));
+        let counts = &batch.accounting.sessions[0].counts;
+        assert_eq!((counts.native_units, counts.tool_calls), (2, 1));
+    }
+
+    // What repeats a request, a result, or another call or session is not that call.
+    let result = json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}});
+    let mut changed = vec![started.clone(); 4];
+    changed[0]["input"] = json!("printf PRIVATE");
+    changed[1]["extra"] = json!(1);
+    changed[2]["name"] = json!("");
+    changed[3].as_object_mut().unwrap().remove("lastRowUuid");
+    let alone = [
+        calling("api-request-blob", "synthetic", "toolu_1"),
+        result,
+        calling("assistant", "synthetic", "toolu_2"),
+        calling("assistant", "other", "toolu_1"),
+    ];
+    let cases = alone.map(|beside| (beside, started.clone()));
+    let cases = cases
+        .into_iter()
+        .chain(changed.into_iter().map(|started| (call.clone(), started)));
+    for (beside, started) in cases {
+        let batch = acquire_lines("synthetic-orphan.jsonl", &[beside, started.clone()]);
+        let units = batch.quarantined.iter();
+        let units = units.map(|unit| (unit.source_sequence, unit.code));
+        assert_eq!(
+            units.collect::<Vec<_>>(),
+            [(1, "unknown_discriminator")],
+            "{started}"
+        );
+    }
+}
+
+/// An ID with half a character is none, so no result and no announcement is joined
+/// by it. The call is read as any other.
+#[test]
+fn a_call_with_half_a_character_in_its_id_is_read_and_joined_to_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("synthetic-half.jsonl"),
+    };
+    let lines = [
+        calling("assistant", "synthetic", "ONE"),
+        calling("assistant", "synthetic", "OTHER"),
+        call_started("synthetic", "ONE"),
+        call_started("synthetic", "NAMED"),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let text = text
+        .replace("OTHER", r"\ue000\ud801")
+        .replace("ONE", r"\ud800\ue001");
+    let text = text.replace("NAMED", "\u{fffd}d800\u{fffd}\u{e001}");
+    std::fs::write(&source.path, text).unwrap();
+    let batch = acquire_source(&source, options()).unwrap();
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code));
+    let expected = [
+        (0, "unusable_call_id"),
+        (1, "unusable_call_id"),
+        (2, "unknown_discriminator"),
+        (3, "unknown_discriminator"),
+    ];
+    assert_eq!(units.collect::<Vec<_>>(), expected);
+    let calls = batch.observations.iter().filter_map(|of| match of.body() {
+        ObservationBody::Tool(tool) => {
+            Some((tool.arguments().is_some(), of.correlation().call_id()))
+        }
+        _ => None,
+    });
+    assert_eq!(calls.collect::<Vec<_>>(), [(true, None), (true, None)]);
+}
+
+/// What a record states as its session can be as long as the record. It is read once,
+/// however many calls stand beside it, and not at all where it is no usable ID.
+#[test]
+fn a_session_id_is_read_once_for_all_calls_of_a_record() {
+    use super::super::native::{CALL_SESSIONS, ClaudeReader};
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic-sessions.jsonl".into(),
+    };
+    let blocks = (0..1_000)
+        .map(|at| json!({"type":"tool_use","id":format!("toolu_{at}"),"name":"Bash","input":{}}));
+    let mut call = json!({"type":"assistant","sessionId":"s".repeat(4_000),
+        "message":{"role":"assistant","content":blocks.collect::<Vec<_>>()}});
+    let mut reader = ClaudeReader::new(&source, crate::acquisition::SourceAccess::ByName, false);
+    CALL_SESSIONS.set(0);
+    reader.observe(&mut call);
+    assert_eq!(CALL_SESSIONS.get(), 1);
+    let mut started = call_started(&"s".repeat(4_000), "toolu_999");
+    reader.observe(&mut started);
+    assert!(reader.read(&started).unwrap().is_bookkeeping);
+    assert_eq!(CALL_SESSIONS.get(), 2);
+
+    // Two sessions, and what is no identifier.
+    let mut conflicting = call.clone();
+    conflicting["message"]["sessionId"] = json!("other");
+    let mut long = call.clone();
+    long["sessionId"] = json!("s".repeat(100_000));
+    let mut damaged = call;
+    damaged["sessionId"] = json!({"id": "synthetic"});
+    let mut without = started;
+    without["sessionId"] = json!(["synthetic"]);
+    CALL_SESSIONS.set(0);
+    for record in [&mut conflicting, &mut long, &mut damaged, &mut without] {
+        reader.observe(record);
+        let _ = reader.read(record);
+    }
+    assert_eq!(CALL_SESSIONS.get(), 0);
 }

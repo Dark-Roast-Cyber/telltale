@@ -19,7 +19,7 @@ use std::ops::Range;
 use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     PRODUCTION_RECORD_BYTES, SourceReadError, collect_request_strings, collect_string_values,
-    field_value, nested_string_field,
+    field_value, nested_string_field, without_halves,
 };
 use telltale_schema::observation::{JsonValue, LOCAL_MAX_STRING_BYTES};
 use telltale_schema::record::RecordKind;
@@ -207,6 +207,7 @@ impl RecordReader for CodexReader<'_> {
     type Record = CodexNativeRecord;
 
     fn observe(&mut self, value: &mut Value) {
+        repair_arguments(value);
         if restore_types(value) {
             self.restored.insert(self.observed);
         }
@@ -2652,6 +2653,25 @@ fn codex_content_block(value: &Value) -> CodexContentBlock {
             }
         }
         _ => CodexContentBlock::Unknown,
+    }
+}
+
+/// Replaces the halves of pairs in the arguments of a call, which are an object
+/// as JSON text. A script or a patch is no such text and stays as it is.
+fn repair_arguments(record: &mut Value) {
+    let payload = record.get("payload").is_some_and(Value::is_object);
+    let call = if payload {
+        &mut record["payload"]
+    } else {
+        record
+    };
+    if let Some(Value::String(arguments)) = call.get_mut("arguments")
+        && arguments.trim_start().starts_with('{')
+        && let Some(whole) = without_halves(arguments.as_bytes())
+        && serde_json::from_slice::<serde_json::Map<String, Value>>(&whole).is_ok()
+        && let Ok(whole) = String::from_utf8(whole)
+    {
+        *arguments = whole;
     }
 }
 

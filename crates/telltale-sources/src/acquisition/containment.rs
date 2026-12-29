@@ -572,9 +572,19 @@ fn is_identifier(id: &str) -> bool {
     matches!(bounded_identifier(id), Usable::Yes)
 }
 
+/// Whether results and other records can be joined to a call by this ID.
+pub(crate) fn is_call_id(id: &str) -> bool {
+    matches!(identifier(id), Usable::Yes)
+}
+
+/// U+FFFD stands for what was no character, which can be the same for two IDs.
+fn is_whole(id: &str) -> bool {
+    !id.contains(char::REPLACEMENT_CHARACTER)
+}
+
 /// An observation can carry an identifier whatever its length.
 fn identifier(id: &str) -> Usable {
-    if !id.trim().is_empty() && CorrelationId::source_reported(id).is_ok() {
+    if !id.trim().is_empty() && is_whole(id) && CorrelationId::source_reported(id).is_ok() {
         Usable::Yes
     } else {
         Usable::No
@@ -583,7 +593,7 @@ fn identifier(id: &str) -> Usable {
 
 fn bounded_identifier(id: &str) -> Usable {
     match CorrelationId::source_reported(id) {
-        Ok(kept) if !id.trim().is_empty() => bounded(id, kept.value()),
+        Ok(kept) if !id.trim().is_empty() && is_whole(id) => bounded(id, kept.value()),
         _ => Usable::No,
     }
 }
