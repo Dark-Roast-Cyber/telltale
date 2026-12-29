@@ -676,3 +676,45 @@ fn the_last_string_of_a_list_is_covered_without_its_end() {
         assert!(!shown.contains("Synth"), "{width}");
     }
 }
+
+/// A name has no length from which on it is not read, and none of the other markers that
+/// can stand in its place takes its value from view.
+#[test]
+fn a_long_name_and_one_like_a_path_or_a_blob_still_name_their_value() {
+    let long = |bytes: usize| format!("{}_PASSWORD", "a".repeat(bytes - 9));
+    let mut names: Vec<_> = [127, 128, 129, 130, 300, 1_000].map(long).to_vec();
+    names.extend(
+        [
+            "prod/database/service/password",
+            "/prod/database/service/password",
+            "/home/user/db/password",
+            "ab/ab/ab/ab/ab/ab/ab/ab/password",
+            "~/service/db_password",
+        ]
+        .map(str::to_owned),
+    );
+    for name in names {
+        for form in [
+            "{\"name\": \"N\", \"value\": \"V\"}",
+            "{\"value\": \"V\", \"name\": \"N\"}",
+            "- name: N\n  value: V\n",
+            "<add key=\"N\" value=\"V\"/>",
+            "{\"N\": [\"x\", \"V\"]}",
+            "[\"--N\", \"V\"]",
+            "- --N\n- V\n",
+        ] {
+            let is_path = name.contains('/');
+            if is_path && (form.starts_with("{\"N") || form.contains("--")) {
+                continue;
+            }
+            let text = form.replace('N', &name).replace('V', "Synth00140val");
+            for shown in [
+                redact_multiline_full(&text).0,
+                excerpt(&text, None).text,
+                redact_sensitive_text(&text),
+            ] {
+                assert!(!shown.contains("Synth"), "{text}: {shown}");
+            }
+        }
+    }
+}

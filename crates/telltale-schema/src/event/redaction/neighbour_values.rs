@@ -45,7 +45,7 @@ use super::{
 /// The deepest string inside strings that is read: a quote at depth `n` has
 /// `2^n - 1` backslashes. A command in five nested shells in a log of JSON text
 /// inside JSON text is at 7.
-const MAX_DEPTH: usize = 8;
+pub(super) const MAX_DEPTH: usize = 8;
 /// The first depth whose quoted names the passes do not decode.
 const FIRST_UNREAD_DEPTH: usize = 2;
 /// The backslashes the passes leave of a deeper quote whose first ones they took for
@@ -55,8 +55,6 @@ const SPLIT_QUOTE_SLASHES: usize = (1 << FIRST_UNREAD_DEPTH) - 1;
 const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
 /// The most read of a string that no quote closes.
 const MAX_OPEN_BYTES: usize = 4096;
-/// The longest text that can be a name.
-const MAX_NAME_BYTES: usize = 128;
 /// The most values that one with markers in it is compared with.
 const MAX_VALUES_READ: usize = 4096;
 /// The readings of a text before it is left as the other steps made it.
@@ -800,7 +798,7 @@ impl<'a> Tokens<'a> {
     /// What the closed string or the word at `index` holds, where it can be a name.
     fn name_text(&self, index: usize) -> Option<&'a str> {
         let item = self.item(index).filter(|item| item.next.is_some())?;
-        (item.content.len() <= MAX_NAME_BYTES).then(|| &self.text[item.content])
+        Some(&self.text[item.content])
     }
 
     /// The member whose key starts with token `index`.
@@ -815,9 +813,9 @@ impl<'a> Tokens<'a> {
             _ => return None,
         };
         let is_key = !key.is_empty()
-            && key.len() <= MAX_NAME_BYTES
+            && self.is_mark(separator, b":=")
             && !self.text[key.clone()].contains(['\n', '\r']);
-        (is_key && self.is_mark(separator, b":=")).then_some(Member {
+        is_key.then_some(Member {
             key,
             value: separator + 1,
         })
@@ -1349,7 +1347,7 @@ impl<'a> Tokens<'a> {
         let name = self.name_text(index);
         // The last part of a path (`/prod/db/password`).
         let last = name.map(|name| name.rsplit('/').next().unwrap_or(name));
-        let is_path = |name: &str| name.bytes().all(|b| is_key_byte(b) || b == b'/');
+        let is_path = |name: &str| !name.contains(char::is_whitespace) && !starts_url(name);
         Some(
             if name.is_some_and(is_path) && last.is_some_and(names_secret) {
                 Name::Secret

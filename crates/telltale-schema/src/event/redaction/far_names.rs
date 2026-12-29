@@ -14,7 +14,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 use super::declared_values::merged;
-use super::neighbour_values::{can_name_a_secret, named_values};
+use super::neighbour_values::{MAX_DEPTH, can_name_a_secret, named_values};
 use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, assignment_places};
 
 /// Where a field holds values that names tell, for each of its excerpts: in order, or
@@ -36,7 +36,7 @@ pub(super) enum ClearPart {
 }
 
 /// How often markers are put over what is found, to find what they name.
-const MAX_ROUNDS: usize = 4;
+const MAX_ROUNDS: usize = 8;
 
 /// An assignment: its key up to its value, and its end.
 type Assigned = (Range<usize>, usize);
@@ -44,7 +44,13 @@ type Assigned = (Range<usize>, usize);
 /// The values that a neighbour names in `text`, and its assignments. Redaction reads its own
 /// marker as a secret's name, so a value that stands where a name does is the name of the
 /// list behind it: `password: {"value": ["…", "…"]}`.
-fn told_values(text: &str) -> (Vec<Range<usize>>, Vec<Assigned>) {
+///
+/// `None` where that cannot be told: these go on, or a quote is in more strings than are
+/// read.
+fn told_values(text: &str) -> Option<(Vec<Range<usize>>, Vec<Assigned>)> {
+    if text.contains(&"\\".repeat((1 << (MAX_DEPTH + 1)) - 1)) {
+        return None;
+    }
     let mut values = named_values(text);
     let assigned = assignment_places(text);
     let names = assigned.iter();
@@ -89,11 +95,11 @@ fn told_values(text: &str) -> (Vec<Range<usize>>, Vec<Assigned>) {
         let found = found.map(|value| source(value.start)..source(value.end));
         let found: Vec<_> = found.filter(|value| !known(value)).collect();
         if found.is_empty() {
-            break;
+            return Some((values, assigned));
         }
         values.extend(found);
     }
-    (values, assigned)
+    None
 }
 
 /// What redaction puts a marker over for a value at `value`, without its quotes, and
@@ -143,8 +149,8 @@ fn word_end(text: &str, start: usize) -> usize {
 }
 
 impl Values {
-    fn of(text: &str) -> Self {
-        let (mut values, assigned) = told_values(text);
+    fn of(text: &str) -> Option<Self> {
+        let (mut values, assigned) = told_values(text)?;
         values.extend(assigned.into_iter().map(|(key, end)| key.start..end));
         values.sort_unstable_by_key(|value| (value.start, value.end));
         values.dedup();
@@ -153,7 +159,7 @@ impl Values {
             furthest = furthest.max(value.end);
             (value, furthest)
         });
-        Self(values.collect())
+        Some(Self(values.collect()))
     }
 
     /// Those that `range` holds a part of.
@@ -179,7 +185,8 @@ impl FarNames {
             return ClearPart::All;
         }
         let in_field = self.0.get_or_init(|| match can_name_a_secret(text) {
-            true => (text.len() <= MAX_MULTILINE_INPUT_BYTES).then(|| Values::of(text)),
+            true if text.len() > MAX_MULTILINE_INPUT_BYTES => None,
+            true => Values::of(text),
             false => Some(Values::default()),
         });
         let Some(in_field) = in_field else {
@@ -188,7 +195,7 @@ impl FarNames {
         if in_field.within(region.clone()).next().is_none() {
             return ClearPart::All;
         }
-        let near = Values::of(&text[region.clone()]);
+        let near = Values::of(&text[region.clone()]).unwrap_or_default();
         let is_near = |value: &Range<usize>| {
             value.start >= region.start && {
                 let place = (value.start - region.start, value.end - region.start);
@@ -221,7 +228,7 @@ impl FarNames {
 }
 
 /// Where the values that names tell stand in a text of which only parts were read, for
-/// what is told of those parts. `None` where the text is too long to be read.
+/// what is told of those parts. `None` where that cannot be told.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct NamedValues(Option<Vec<Range<usize>>>);
@@ -240,9 +247,10 @@ impl NamedValues {
         Self(if !can_name_a_secret(whole) {
             Some(Vec::new())
         } else if whole.len() <= MAX_MULTILINE_INPUT_BYTES {
-            let (mut values, assigned) = told_values(whole);
-            values.extend(assigned.into_iter().map(|(key, end)| key.end..end));
-            Some(merged(values))
+            told_values(whole).map(|(mut values, assigned)| {
+                values.extend(assigned.into_iter().map(|(key, end)| key.end..end));
+                merged(values)
+            })
         } else {
             None
         })

@@ -95,6 +95,27 @@ fn evidence_with_an_item_of_a_list_that_a_marker_names_is_withheld() {
     assert!(hidden > 250, "{hidden}");
 }
 
+/// What is not read to its end is unclear, and unclear is withheld: the name of the list is
+/// long, or in more strings than are read.
+#[test]
+fn evidence_is_withheld_at_each_limit_and_past_it() {
+    for bytes in [127, 128, 129, 1_000, 5_000] {
+        let name = format!("{}_PASSWORD", "a".repeat(bytes - 9));
+        let list = format!("{{\"{name}\": [{}\"{VALUE}\"]}}", items(6_000));
+        assert_withheld(&format!("{list} {NEEDLE}"), NEEDLE);
+        assert!(!redact_multiline_full(&list).0.contains(VALUE), "{bytes}");
+    }
+    for depth in 0..11 {
+        let mut list = format!("{{\"password\": [{}\"{VALUE}\"]}}", "\"i\",".repeat(1_500));
+        for _ in 0..depth {
+            list = serde_json::to_string(&list).unwrap();
+        }
+        // With more of it than redaction reads, nothing is read at all.
+        let found = shown(&format!("{list} {NEEDLE}"), NEEDLE);
+        assert!(!found.text.contains("Synth"), "{depth}");
+    }
+}
+
 /// The hit is in the item, and the item can be anything: a word, signs, a sentence, or
 /// what also stands elsewhere.
 #[test]
