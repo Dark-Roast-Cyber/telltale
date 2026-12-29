@@ -3,7 +3,10 @@ use super::*;
 use std::time::{Duration, Instant};
 
 fn failure(source: &Source, control: &ScanControl) -> SourceScanFailure {
-    let pipeline = Pipeline::builder().build().unwrap();
+    failure_with(&Pipeline::builder().build().unwrap(), source, control)
+}
+
+fn failure_with(pipeline: &Pipeline, source: &Source, control: &ScanControl) -> SourceScanFailure {
     let options = DetailedEvaluationOptions::default();
     let sources = std::slice::from_ref(source);
     let batch = pipeline.scan_sources_controlled(sources, &options, control);
@@ -100,6 +103,7 @@ fn a_file_that_may_not_be_read_is_told_from_a_lock() {
 #[cfg(feature = "opencode-sqlite")]
 #[test]
 fn a_locked_store_is_told_and_does_not_outlast_the_deadline() {
+    let pipeline = Pipeline::builder().build().unwrap();
     for (client, source_id) in [
         (ClientId::OpenCode, "opencode.sqlite"),
         (ClientId::OpenClaw, "openclaw.sqlite"),
@@ -116,11 +120,12 @@ fn a_locked_store_is_told_and_does_not_outlast_the_deadline() {
             source_id: source_id.into(),
             path,
         };
+        // The wait itself is tested where it is calculated. Here it is only to be told
+        // from the whole time that is left. Past the deadline there would be no failure.
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(2);
-        let failed = failure(&source, &ScanControl::new().with_deadline(deadline));
-        let waited = started.elapsed();
-        assert!(waited < Duration::from_secs(4), "{source_id}: {waited:?}");
+        let control = ScanControl::new().with_deadline(started + Duration::from_secs(4));
+        let failed = failure_with(&pipeline, &source, &control);
+        assert!(started.elapsed() < Duration::from_secs(4), "{source_id}");
         assert_eq!(failed.unreadable(), Some(UnreadableSource::Locked));
         assert_eq!(failed.retry(), SourceRetry::Soon);
         assert_eq!(
