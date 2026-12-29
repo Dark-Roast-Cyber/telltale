@@ -199,8 +199,10 @@ impl World {
                     _ => (
                         "assistant",
                         json!({"content": [{"type": "tool", "id": format!("call_{marker}"),
+                            "time": {"created": self.writer.now, "ran": self.writer.now, "completed": self.writer.now},
                             "name": "bash", "state": {"status": "completed",
-                            "input": {"command": marker}, "content": []}}]}),
+                            "input": {"command": marker},
+                            "content": [{"type": "text", "text": "ok"}]}}]}),
                     ),
                 };
                 self.writer.next -= 1;
@@ -219,6 +221,8 @@ struct Loss {
 struct Outcome {
     messages: usize,
     losses: Vec<Loss>,
+    /// Links of chains that the scans found, and those of one read of the store.
+    chains: [BTreeSet<[u8; 16]>; 2],
     /// It was read to the end within the scans that it may take.
     ended: bool,
 }
@@ -258,6 +262,7 @@ impl Run {
             let evidence = result.events.iter().flat_map(|event| &event.evidence);
             let found = evidence.flat_map(|evidence| markers(&evidence.redacted_value));
             self.scanner.output.evaluated.extend(found);
+            self.scanner.output.chains.extend(chains(&result));
             state.save_unlocked(&self.scanner.state).unwrap();
         }
         let left = std::mem::take(&mut self.world.borrow_mut().between);
@@ -268,11 +273,26 @@ impl Run {
     }
 }
 
-fn play(seed: u64) -> Outcome {
+/// Each message has the time at which it is written, and the clock is never set back.
+fn put_in_order(acts: &mut [Act]) {
+    for act in acts {
+        match act {
+            Act::Write { after, .. } => *after = 0,
+            Act::Clock(by) => *by = by.abs().max(1_000),
+            Act::Scan { between, .. } => put_in_order(between),
+            Act::Break | Act::Repair => {}
+        }
+    }
+}
+
+fn play(seed: u64, in_order: bool) -> Outcome {
     let mut random = Random::new(seed);
     let kind = KINDS[(seed % 3) as usize];
     let parts = !random.one_in(4);
-    let acts = sequence(&mut random, kind, parts);
+    let mut acts = sequence(&mut random, kind, parts);
+    if in_order {
+        put_in_order(&mut acts);
+    }
     let dir = tempdir().unwrap();
     let path = dir.path().join("synthetic.db");
     NOW.set(Some(START));
@@ -343,6 +363,15 @@ fn play(seed: u64) -> Outcome {
         move_clock(MINUTE);
     }
     BETWEEN.take();
+    let whole = process_canonical_source(
+        &run.scanner.source,
+        &ScanState::default(),
+        CanonicalProcessingOptions::default(),
+        clock(),
+        &run.scanner.plan,
+        None,
+    );
+    assert_eq!(whole.accounting.len(), 1);
     NOW.set(None);
     let world = world.borrow();
     let lost = world.written.iter();
@@ -356,6 +385,7 @@ fn play(seed: u64) -> Outcome {
     Outcome {
         messages,
         losses: losses.collect(),
+        chains: [run.scanner.output.chains.clone(), chains(&whole).collect()],
         ended: finished == 2,
     }
 }
@@ -375,7 +405,7 @@ fn nothing_written_in_time_is_lost_without_a_warning_whatever_the_clock_does() {
     let mut report = String::new();
     for &seed in &seeds {
         let kind = KINDS[(seed % 3) as usize];
-        let outcome = play(seed);
+        let outcome = play(seed, false);
         messages += outcome.messages;
         if !outcome.ended {
             wrong.push(format!("seed {seed}: never read to the end"));
@@ -402,4 +432,22 @@ fn nothing_written_in_time_is_lost_without_a_warning_whatever_the_clock_does() {
     let (failed, all) = (wrong.len(), seeds.len());
     assert!(wrong.is_empty(), "{failed} in {all} sequences: {first:#?}");
     assert!(messages > 0, "the stores were empty");
+}
+
+/// Whatever ends a window or a scan between two steps, the scans find each chain that one
+/// read of the whole store has. Where messages are dated in another order than they are
+/// written, the two can differ.
+#[test]
+fn a_chain_is_found_wherever_windows_and_scans_end() {
+    let seeds = std::env::var("TELLTALE_CLOCK_SEEDS").map_or(24, |seeds| seeds.parse().unwrap());
+    let mut chains = 0;
+    for seed in 0..seeds {
+        let outcome = play(seed, true);
+        let [found, whole] = &outcome.chains;
+        assert!(outcome.ended && outcome.losses.is_empty(), "seed {seed}");
+        let missed = whole.difference(found).count();
+        assert_eq!(missed, 0, "seed {seed}: of {} chains", whole.len());
+        chains += whole.len();
+    }
+    assert!(chains > 0, "the stores had none");
 }

@@ -1,4 +1,4 @@
-//! What a routine read takes of the rows it selects no more.
+//! What a read takes of the rows that were read before it.
 
 use super::*;
 
@@ -42,7 +42,7 @@ fn change(store: &Store, change: &str, seq: i64) {
 }
 
 #[test]
-fn a_routine_read_takes_the_last_ten_calls_and_nothing_else_does() {
+fn a_read_that_goes_on_takes_the_last_ten_calls_and_no_other_does() {
     let store = long_session(30, 30);
     let batch = routine(&store);
     assert_eq!(earlier(&batch), (20..30).collect::<Vec<_>>());
@@ -54,28 +54,83 @@ fn a_routine_read_takes_the_last_ten_calls_and_nothing_else_does() {
         draining,
         continue_after: cut,
     };
+    let history = resume_descriptor(&store.source).unwrap().history();
+    for read in [
+        store.resume(&[position("session_part", true, Some(LAST - 1))]),
+        store.resume(&[position("session_part", true, None)]),
+        history.continue_after(LAST - 1),
+    ] {
+        let batch = store.read(read).unwrap();
+        assert_eq!(earlier(&batch), (20..30).collect::<Vec<_>>());
+        assert_eq!(messages(&batch), ["msg_30"]);
+    }
     for read in [
         store.resume(&[]),
         store.resume(&[position("session_message", false, None)]),
-        store.resume(&[position("session_part", true, Some(LAST - 1))]),
-        store.resume(&[position("session_part", true, None)]),
-        resume_descriptor(&store.source).unwrap().history(),
+        history,
         SourceRead::new(OpenCodeSqliteReadOptions::default().resume_session_messages_after(LAST)),
     ] {
         assert_eq!(earlier(&store.read(read).unwrap()), Vec::<u64>::new());
     }
 }
 
-/// An unfinished window leaves its rows to the next one, which has them itself.
+/// A cut window goes back as any other does. It ends in the order in which rows were
+/// written, so it can leave one to the next window that stands between its own. A chain
+/// would then join steps as if nothing were between them.
 #[test]
-fn a_cut_window_takes_no_earlier_rows() {
-    let store = long_session(20, 20);
-    store.call_message("msg_21", 21, LAST + 1, LAST + 1);
+fn a_cut_window_passes_over_no_row_it_leaves() {
+    for (left, expected) in [(21, vec![]), (23, (10..20).collect())] {
+        let store = long_session(20, 20);
+        store.call_message("msg_22", 22, LAST + 1, LAST + 1);
+        store.session("ses_new");
+        store.call_message_in("ses_new", "new", 0, LAST + 2, LAST + 2);
+        store.call_message("msg_left", left, LAST + 3, LAST + 3);
+        // The second session ends the window. Both rows after it were read.
+        let bounds = Bounds {
+            sessions: 1,
+            ..PRODUCTION
+        };
+        // Read long ago, so it is among the earlier rows.
+        if left == 23 {
+            store.call_message("msg_21", 21, T0, T0);
+        }
+        let batch = with_bounds(bounds, || routine(&store));
+        assert!(batch.progress.is_cut());
+        assert_eq!(messages(&batch), ["msg_20", "msg_22"]);
+        let rows = earlier(&batch);
+        let rows = rows.into_iter().filter(|row| *row != 21);
+        assert_eq!(rows.collect::<Vec<_>>(), expected, "{left}");
+    }
+}
+
+/// In a backlog the bounds go to the sessions that the window has, not to those that
+/// changed last.
+#[test]
+fn a_cut_window_looks_back_at_its_own_sessions_first() {
+    let store = long_session(4, 4);
+    store.session("ses_new");
+    for (seq, time) in [(0, T0), (1, LAST + 1), (2, LAST + 2)] {
+        store.call_message_in("ses_new", &format!("new_{seq}"), seq, time, time);
+    }
     let mut read = store.resume(&[at("session_part", LAST)]);
-    read.options.message_limit = 1;
-    let batch = store.read(read).unwrap();
+    read.options.message_limit = 2;
+    let bounds = Bounds {
+        look_back_rows: (100, 4),
+        ..PRODUCTION
+    };
+    let batch = with_bounds(bounds, || store.read(read).unwrap());
     assert!(batch.progress.is_cut());
-    assert!(batch.look_back.is_empty());
+    let mut rows = batch.look_back.iter();
+    let ids = rows
+        .by_ref()
+        .map(|row| row.observation.source().native_id());
+    let ids = ids
+        .map(|id| id.unwrap().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        ids.into_iter().collect::<Vec<_>>(),
+        ["msg_0", "msg_1", "msg_2", "msg_3"]
+    );
 }
 
 /// The rows are a run without a gap, back from the first selected one.

@@ -173,6 +173,48 @@ fn a_chain_is_found_whatever_time_passed_between_its_steps() {
     }
 }
 
+/// The windows of a backlog end where they are full, also between the steps of a chain.
+/// One scan reads them all here, and each chain is reported once.
+#[test]
+fn a_backlog_read_in_windows_has_the_chains_across_them() {
+    let steps = Steps::new();
+    steps.pass(0);
+    let output = "text ".repeat(20_000);
+    steps.writer.execute_batch("begin").unwrap();
+    let write = |session: &str, seq: i64, minute: i64, command: &str, output: &str| {
+        let id = format!("{session}_{seq}");
+        let time = T0 + minute * MINUTE;
+        let call = assistant(call("shell", &id, command, time, Some(output)));
+        message(&steps.writer, &id, session, seq, time, call);
+    };
+    for minute in 1..400 {
+        write("ses_other", minute, minute, "ls", &output);
+    }
+    // More than the hour that a window reads again of the one before.
+    for start in (20..300).step_by(10) {
+        let id = format!("ses_{start}");
+        session(&steps.writer, &id);
+        write(&id, 1, start, HARVEST, "ok");
+        write(&id, 2, start + 70, UPLOAD, "ok");
+    }
+    steps.writer.execute_batch("commit").unwrap();
+    let chains = steps.chains();
+    let chains = chains.iter().filter(|chain| **chain).count();
+    let summary = steps.harness.successful();
+    let seen = steps.harness.events().into_iter();
+    let seen = seen.filter(|event| event["event_type"] == "detection");
+    let seen = seen.map(|event| event["session_id"].as_str().unwrap().to_owned());
+    let mut reports = std::collections::BTreeMap::<String, usize>::new();
+    for session in seen {
+        *reports.entry(session).or_default() += 1;
+    }
+    assert_eq!(chains, 28, "{summary}");
+    reports.remove("ses_other");
+    // Its first step alone is told at most once before.
+    assert!(reports.values().all(|count| *count <= 2), "{reports:?}");
+    assert!(steps.scan().is_empty());
+}
+
 /// The same chain at another time is another chain, also where its event says the
 /// same as one that was sent.
 #[test]

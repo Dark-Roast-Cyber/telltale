@@ -1598,7 +1598,7 @@ fn select_messages(
     Ok((records, selection.late_from.is_some(), selection.late_from))
 }
 
-/// Tool calls a routine read looks back at in a session. No bundled chain has more
+/// Tool calls a read looks back at in a session. No bundled chain has more
 /// between its steps.
 const LOOK_BACK_CALLS: usize = 10;
 
@@ -1612,7 +1612,7 @@ pub(crate) struct EarlierRows {
     pub(crate) records: Vec<OpenCodeSessionMessageRecord>,
 }
 
-/// What each selected session did before, for a chain whose first step a routine
+/// What each selected session did before, for a chain whose first step this
 /// read selects no more. The read is done: what these rows hold, or what fails
 /// here, changes nothing of it. A session goes without them where one between its
 /// selected rows cannot be had, and all of them do without the unique index on
@@ -1645,10 +1645,14 @@ fn read_back(
         index.replace('"', "\"\"")
     ))?;
     let place = |record: &OpenCodeSessionMessageRecord| Some((record.seq?, record.newest));
-    let mut sessions = BTreeMap::<&str, (i64, BTreeSet<u64>)>::new();
+    let mut sessions = BTreeMap::<&str, (i64, i64, BTreeSet<u64>)>::new();
     for record in &read.records {
         if let (Some(session), Some((seq, newest))) = (record.stated_session(), place(record)) {
-            let (last, selected) = sessions.entry(session).or_insert((newest, BTreeSet::new()));
+            let (from, last, selected) =
+                sessions
+                    .entry(session)
+                    .or_insert((newest, newest, BTreeSet::new()));
+            *from = newest.min(*from);
             *last = newest.max(*last);
             selected.insert(seq);
         }
@@ -1657,9 +1661,10 @@ fn read_back(
     for record in &read.untimed {
         untimed.extend(record.stated_session().zip(record.seq));
     }
-    // The bounds of all of them go to the sessions that changed last.
+    // The bounds of all of them go to the sessions that changed last. In a backlog they
+    // go to those that come first, as the others may be left to the next window.
     let mut order = sessions.into_iter().collect::<Vec<_>>();
-    order.sort_by_key(|(_, (newest, _))| std::cmp::Reverse(*newest));
+    order.sort_by_key(|(_, (from, last, _))| if read.truncated { *from } else { !*last });
 
     let bounds = bounds();
     let (session_rows, all_rows) = bounds.look_back_rows;
@@ -1671,7 +1676,7 @@ fn read_back(
     // The read has these.
     reader.session_bytes = 0;
     let (mut rows_read, mut bytes_read) = (0, 0usize);
-    for (session, (_, selected)) in order {
+    for (session, (.., selected)) in order {
         let (Some(&first), Some(&last)) = (selected.first(), selected.last()) else {
             continue;
         };

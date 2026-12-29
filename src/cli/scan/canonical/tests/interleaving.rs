@@ -130,6 +130,7 @@ impl Writer {
                 insert into session_v2 values ('ses_0', null, null), ('ses_1', null, null);
                 create table session_message (id text primary key, session_id text, type text,
                     seq integer, time_created integer, time_updated integer, data text);
+                create unique index session_message_seq on session_message (session_id, seq);
                 create table session_part (message_id text, session_id text, ordinal integer,
                     type text, call_id text, time_created integer, time_updated integer, data text,
                     primary key (message_id, ordinal));",
@@ -151,6 +152,7 @@ impl Writer {
     fn call(&mut self, name: &str) -> serde_json::Value {
         let marker = self.marker();
         json!({"type": "tool", "id": format!("call_{}", self.next), "name": name,
+               "time": {"created": self.now, "ran": self.now, "completed": self.now},
                "state": {"status": "completed", "input": {"command": marker},
                          "content": [{"type": "text", "text": "ok"}]}})
     }
@@ -158,6 +160,8 @@ impl Writer {
     fn message(&mut self, session: &str, kind: &str, data: &serde_json::Value) {
         self.next += 1;
         let id = format!("msg_{:05}", self.next);
+        let mut data = data.clone();
+        data["time"] = json!({"created": self.now});
         self.store
             .execute(
                 "insert into session_message values (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
@@ -296,6 +300,8 @@ impl Writer {
 struct Output {
     /// Markers in findings.
     evaluated: BTreeSet<String>,
+    /// Links of chains, as detections show them.
+    chains: BTreeSet<[u8; 16]>,
     /// Message and code.
     reported: BTreeSet<(String, String)>,
 }
@@ -305,6 +311,23 @@ struct Scanner {
     state: std::path::PathBuf,
     plan: RuleV1CompatibilityPlan,
     output: Output,
+}
+
+/// The links of the chains that detections show.
+fn chains(result: &CanonicalProcessingResult) -> impl Iterator<Item = [u8; 16]> + '_ {
+    let earlier = result.looked_back.iter().map(|found| &found.matches);
+    let all = result.detection_matches.iter().chain(earlier);
+    all.flat_map(|matches| {
+        let steps = matches.shown_by.values().flatten().collect::<BTreeSet<_>>();
+        let links = matches.shown.iter();
+        links.filter(move |hash| !steps.contains(hash)).copied()
+    })
+    .chain(
+        result
+            .looked_back
+            .iter()
+            .flat_map(|found| found.links.iter().copied()),
+    )
 }
 
 enum Crash {
@@ -478,7 +501,17 @@ fn marker_plan() -> RuleV1CompatibilityPlan {
             "title: synthetic {id}\nid: 1523429f-99fb-4ca1-85ff-dfa1ea08477{id}\nname: synthetic.marker_{id}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: {category}\ndetection:\n    selection:\n        - {field}|re: 'needle_[0-9]{{5}}'\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: 'synthetic'\n    analytic_intent: alert\n    detection_class: security_detection\n    signal_type: atomic\n    tags: [synthetic]\n"
         )
     });
-    let documents = rules.each_ref().map(String::as_str);
+    // Some commands are the first or the last step of a chain.
+    let steps = [("01", "first", "e"), ("56", "last", "f")].map(|(digits, category, id)| {
+        rules[2]
+            .replace("{5}'", &format!("{{4}}[{digits}]'"))
+            .replace("marker_c", &format!("marker_{id}"))
+            .replace("08477c", &format!("08477{id}"))
+            .replace("category: synthetic", &format!("category: {category}"))
+    });
+    let chain = "title: synthetic chain\nid: 1523429f-99fb-4ca1-85ff-dfa1ea084770\nname: synthetic.chain\ntaxonomy: telltale\ncorrelation:\n    type: telltale_chain\n    categories: [first, last]\n    within_calls: 10\ntelltale:\n    score: 1\n    explanation: 'synthetic'\n";
+    let documents = rules.iter().chain(&steps).map(String::as_str);
+    let documents = documents.chain([chain]).collect::<Vec<_>>();
     compile_rule_v1(
         &telltale_rules::load_rule_set_from_documents(&documents, None)
             .unwrap()
