@@ -118,12 +118,13 @@ struct Row {
 pub(crate) fn extract_openclaw_sqlite_records(
     source: &Source,
     with_seqs: bool,
+    lock_deadline: Option<std::time::Instant>,
 ) -> Result<OpenClawSqliteRead, SourceReadError> {
     // Opened like the OpenCode scan reader: discovery has already resolved
     // the path without following links. SQLITE_OPEN_NOFOLLOW would also
     // refuse a symlink anywhere in the path (such as macOS /var).
     let mut connection = Store::open(&source.path)?;
-    connection.busy_timeout(std::time::Duration::from_millis(5000))?;
+    connection.busy_timeout(crate::acquisition::unreadable::lock_wait(lock_deadline))?;
     let snapshot = connection.transaction()?;
     let rows = read_rows(&snapshot, source, with_seqs)?;
     let (by_bytes, unfound_sessions) = commit_with(snapshot, |snapshot| {

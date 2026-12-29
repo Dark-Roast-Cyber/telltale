@@ -1,0 +1,132 @@
+//! Why a source could not be read, and when to try again. [`AcquisitionError`] says
+//! `SourceRead` for a locked store, a missing permission and more, and stays as it is.
+//!
+//! Sources are read on the thread that asks for them, so the reason is kept by thread
+//! while [`noting_unreadable`] runs.
+
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+use super::{AcquisitionError, BoundedReadError};
+
+/// Why a source could not be read at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnreadableSource {
+    /// Another process holds a lock on the store.
+    Locked,
+    /// There is no file at the path (any more).
+    Missing,
+    /// The file may not be read.
+    PermissionDenied,
+    /// The path does not name a regular file, or a link took its place.
+    NotRegular,
+    /// Opening or reading failed in another way.
+    Other,
+}
+
+impl UnreadableSource {
+    /// The closed code, for logs and metrics.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Locked => "source_locked",
+            Self::Missing => "source_missing",
+            Self::PermissionDenied => "source_permission_denied",
+            Self::NotRegular => "non_regular_source",
+            Self::Other => "source_unreadable",
+        }
+    }
+
+    /// Why a path could not be resolved or opened.
+    #[doc(hidden)]
+    pub fn of(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::Missing,
+            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// When it can help to scan a source again that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceRetry {
+    /// It may pass by itself, such as a lock: try again, with a growing pause.
+    Soon,
+    /// The same scan fails again until the file, its permissions or the store change.
+    /// Try again then.
+    AfterChange,
+    /// The source value, its resume token or this build is wrong for it. Another try
+    /// does not help: ask in another way, such as without the token.
+    NotAsAsked,
+}
+
+impl SourceRetry {
+    /// The closed code, for logs and metrics.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Soon => "retry_soon",
+            Self::AfterChange => "retry_after_change",
+            Self::NotAsAsked => "retry_not_as_asked",
+        }
+    }
+
+    /// The advice for a source that could not be acquired.
+    #[doc(hidden)]
+    pub fn of(error: AcquisitionError, unreadable: Option<UnreadableSource>) -> Self {
+        use AcquisitionError as Error;
+        match error {
+            Error::SourceRead | Error::BoundedSourceRead(BoundedReadError::Unreadable) => {
+                match unreadable {
+                    Some(UnreadableSource::Locked | UnreadableSource::Other) | None => Self::Soon,
+                    Some(_) => Self::AfterChange,
+                }
+            }
+            Error::ResumeRegressed
+            | Error::UnsupportedSourceIdentity
+            | Error::SourceKindMismatch
+            | Error::CapabilityNotCompiled
+            | Error::TranscriptSessionRequired => Self::NotAsAsked,
+            Error::UnsupportedSourceSchema
+            | Error::RetiredFormat { .. }
+            | Error::BoundedSourceRead(_)
+            | Error::InvalidAttestation
+            | Error::ConflictingSessionOwnership
+            | Error::InvalidContribution
+            | Error::ContributionCapacity
+            | Error::AttestationCapacity
+            | Error::AccountingOverflow
+            | Error::CanonicalMapping { .. }
+            | Error::CanonicalValidation { .. }
+            | Error::CanonicalBoundValidation { .. }
+            | Error::TranscriptOrderUnavailable => Self::AfterChange,
+        }
+    }
+}
+
+thread_local! {
+    static NOTED: Cell<Option<UnreadableSource>> = const { Cell::new(None) };
+}
+
+/// Runs `read`, and gives why the last file it asked for could not be read.
+#[doc(hidden)]
+pub fn noting_unreadable<T>(read: impl FnOnce() -> T) -> (T, Option<UnreadableSource>) {
+    let replace = |value| NOTED.try_with(|noted| noted.replace(value)).ok().flatten();
+    let earlier = replace(None);
+    let result = read();
+    (result, replace(earlier))
+}
+
+pub(crate) fn note(reason: UnreadableSource) {
+    let _ = NOTED.try_with(|noted| noted.set(Some(reason)));
+}
+
+/// How long a store's reader waits for a lock: five seconds, or half of what is left
+/// until `deadline`, so that the lock is told and other sources have a turn.
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+pub(crate) fn lock_wait(deadline: Option<Instant>) -> Duration {
+    const MOST: Duration = Duration::from_secs(5);
+    let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    left.map_or(MOST, |left| MOST.min(left / 2))
+}

@@ -6,6 +6,11 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Added, embedding: `SourceScanFailure::retry()` says when it can help to scan a failed
+  source again, and `unreadable()` tells a locked store, a missing file and a missing
+  permission apart. Existing codes and variants are unchanged.
+- Fixed, embedding: a scan with a deadline waited five seconds for a locked OpenCode or
+  OpenClaw store, however little time was left. It now waits at most half of it.
 - Fixed, embedding: the guide said to take an action as handled when one of its delivery
   aliases is known. A chain that a later scan finds on such a call was dropped. The new
   `check_delivered` of an action record compares the rules and the severity as well, and

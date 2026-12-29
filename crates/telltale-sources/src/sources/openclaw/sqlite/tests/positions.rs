@@ -28,7 +28,7 @@ fn a_row_of_an_earlier_session_changes_no_position_and_no_identity() {
         let later = vec![header("b"), json!([]), call("pwd"), call("pwd")];
         stored.extend(rows("b", later));
         let (_directory, source) = fixture(&stored);
-        let positions = extract_openclaw_sqlite_records(&source, false).unwrap();
+        let positions = extract_openclaw_sqlite_records(&source, false, None).unwrap();
         for record in &positions.records {
             let row = record.source_sequence as usize;
             assert_eq!(record.session_position, positions.session_positions[row]);

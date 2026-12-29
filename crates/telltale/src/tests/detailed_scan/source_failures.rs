@@ -1,0 +1,114 @@
+//! What a host can tell about a source that failed: why, and when to try again.
+use super::*;
+use std::time::{Duration, Instant};
+
+fn failure(source: &Source, control: &ScanControl) -> SourceScanFailure {
+    let pipeline = Pipeline::builder().build().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    let sources = std::slice::from_ref(source);
+    let batch = pipeline.scan_sources_controlled(sources, &options, control);
+    *batch.unwrap().scans[0].failure().unwrap()
+}
+
+fn told(source: &Source) -> (Option<UnreadableSource>, SourceRetry) {
+    let failure = failure(source, &ScanControl::new());
+    (failure.unreadable(), failure.retry())
+}
+
+#[test]
+fn a_failure_says_why_and_when_to_try_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut source = write_source(root.path(), "a.jsonl", "s", &[]);
+    source.path = root.path().join("missing.jsonl");
+    let missing = (Some(UnreadableSource::Missing), SourceRetry::AfterChange);
+    assert_eq!(told(&source), missing);
+    // The stage and code are those of before.
+    let failed = failure(&source, &ScanControl::new());
+    assert_eq!(failed.stage(), SourceFailureStage::SourceScope);
+    assert_eq!(failed.processing_code(), Some("canonical_invalid_source"));
+
+    source.path = root.path().to_owned();
+    let directory = (Some(UnreadableSource::NotRegular), SourceRetry::AfterChange);
+    assert_eq!(told(&source), directory);
+
+    source.path = root.path().join("damaged.jsonl");
+    std::fs::write(&source.path, "no json\n").unwrap();
+    assert_eq!(told(&source), (None, SourceRetry::AfterChange));
+
+    source.source_id = "unknown".into();
+    assert_eq!(told(&source), (None, SourceRetry::NotAsAsked));
+    let regressed = SourceRetry::of(AcquisitionError::ResumeRegressed, None);
+    assert_eq!(regressed, SourceRetry::NotAsAsked);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_may_not_be_read_is_told_from_a_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let row = call("a", "2026-09-17T00:00:00Z", "ls");
+    let mut sources = vec![write_source(root.path(), "a.jsonl", "s", &[row])];
+    #[cfg(feature = "opencode-sqlite")]
+    {
+        let store = root.path().join("sessions.db");
+        std::fs::write(&store, "").unwrap();
+        sources.push(Source {
+            client: ClientId::OpenCode,
+            kind: SourceKind::Sqlite,
+            source_id: "opencode.sqlite".into(),
+            path: store,
+        });
+    }
+    for source in &sources {
+        std::fs::set_permissions(&source.path, std::fs::Permissions::from_mode(0)).unwrap();
+        // A privileged user reads it all the same.
+        if std::fs::File::open(&source.path).is_ok() {
+            return;
+        }
+        let denied = Some(UnreadableSource::PermissionDenied);
+        assert_eq!(
+            told(source),
+            (denied, SourceRetry::AfterChange),
+            "{source:?}"
+        );
+        let failed = failure(source, &ScanControl::new());
+        assert_eq!(
+            failed.acquisition_error(),
+            Some(AcquisitionError::SourceRead)
+        );
+    }
+}
+
+/// A lock is waited for only as long as the caller gives.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn a_locked_store_is_told_and_does_not_outlast_the_deadline() {
+    for (client, source_id) in [
+        (ClientId::OpenCode, "opencode.sqlite"),
+        (ClientId::OpenClaw, "openclaw.sqlite"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sessions.db");
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch("CREATE TABLE other (id TEXT); BEGIN EXCLUSIVE;")
+            .unwrap();
+        let source = Source {
+            client,
+            kind: SourceKind::Sqlite,
+            source_id: source_id.into(),
+            path,
+        };
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(2);
+        let failed = failure(&source, &ScanControl::new().with_deadline(deadline));
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(4), "{source_id}: {waited:?}");
+        assert_eq!(failed.unreadable(), Some(UnreadableSource::Locked));
+        assert_eq!(failed.retry(), SourceRetry::Soon);
+        assert_eq!(
+            failed.acquisition_error(),
+            Some(AcquisitionError::SourceRead)
+        );
+    }
+}

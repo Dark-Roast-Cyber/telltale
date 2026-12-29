@@ -57,9 +57,10 @@ pub(crate) fn extract_opencode_native_source(
     source: &Source,
     read: SourceRead,
     transcript_order: Option<&TranscriptOrderBudget>,
+    lock_deadline: Option<std::time::Instant>,
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
     let mut conn = Store::open(&source.path)?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    conn.busy_timeout(crate::acquisition::unreadable::lock_wait(lock_deadline))?;
     let snapshot = conn.transaction()?;
     // The schema check is the first read of the snapshot, so a concurrent
     // migration cannot split it from the rows it governs.

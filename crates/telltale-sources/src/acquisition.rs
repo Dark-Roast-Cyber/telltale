@@ -57,6 +57,7 @@ mod records;
 mod sessions;
 pub(crate) mod transcript;
 mod unread;
+pub(crate) mod unreadable;
 use accounting::AMBIGUOUS_SESSION_IDENTITY;
 pub(crate) use accounting::AccountingBuilder;
 #[cfg(any(test, feature = "opencode-sqlite"))]
@@ -91,6 +92,7 @@ pub use transcript::{
 };
 #[doc(hidden)]
 pub use unread::stored_records;
+pub use unreadable::{SourceRetry, UnreadableSource, noting_unreadable};
 
 pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
@@ -1198,6 +1200,8 @@ pub struct AcquisitionOptions {
     pub observed_at: ObservedAt,
     transcript_positions: Option<TranscriptOrderBudget>,
     unlisted_text: bool,
+    #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+    lock_deadline: Option<std::time::Instant>,
 }
 
 impl AcquisitionOptions {
@@ -1206,6 +1210,17 @@ impl AcquisitionOptions {
             observed_at,
             transcript_positions: None,
             unlisted_text: true,
+            lock_deadline: None,
+        }
+    }
+
+    /// Wait for a store that another process has locked no longer than half of
+    /// the time until `deadline`. Without one the wait is five seconds.
+    #[doc(hidden)]
+    pub fn with_lock_deadline(self, deadline: Option<std::time::Instant>) -> Self {
+        Self {
+            lock_deadline: deadline,
+            ..self
         }
     }
 
@@ -1982,6 +1997,7 @@ fn openclaw_sqlite_records(
     let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(
         source,
         options.transcript_positions.is_some(),
+        options.lock_deadline,
     )
     .map_err(map_store_read)?;
     quarantined.extend(read.quarantined);
@@ -2012,10 +2028,28 @@ fn openclaw_sqlite_records(
     Err(AcquisitionError::CapabilityNotCompiled)
 }
 
+/// What [`AcquisitionError::SourceRead`] does not say. A store that could not be
+/// opened was noted there.
+fn note_unreadable(error: &SourceReadError) {
+    unreadable::note(match error {
+        SourceReadError::Locked => UnreadableSource::Locked,
+        SourceReadError::Io(error) => UnreadableSource::of(error),
+        SourceReadError::Bounded(BoundedReadError::Missing) => UnreadableSource::Missing,
+        SourceReadError::Bounded(BoundedReadError::PermissionDenied) => {
+            UnreadableSource::PermissionDenied
+        }
+        SourceReadError::Bounded(BoundedReadError::NonRegularSource) => {
+            UnreadableSource::NotRegular
+        }
+        _ => return,
+    });
+}
+
 /// A read limit and a malformed source keep their class on every read: they are of
 /// what the source holds. Any other failure keeps its bounded reason only where the
 /// access reports one.
 fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> AcquisitionError {
+    note_unreadable(&error);
     let reason = match error {
         SourceReadError::Bounded(reason) => reason,
         SourceReadError::Json(_) | SourceReadError::SchemaDrift { .. } => {
@@ -2075,8 +2109,8 @@ pub(crate) fn acquire_opencode_read(
     #[cfg(feature = "opencode-sqlite")]
     {
         let order = options.transcript_positions.as_ref();
-        let extraction =
-            extract_opencode_native_source(source, read, order).map_err(|error| match error {
+        let extraction = extract_opencode_native_source(source, read, order, options.lock_deadline)
+            .map_err(|error| match error {
                 SourceReadError::ResumeRegressed => AcquisitionError::ResumeRegressed,
                 error => map_store_read(error),
             })?;

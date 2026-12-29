@@ -184,6 +184,7 @@ pub use telltale_schema::source::Source;
 pub use telltale_sources::acquisition::{
     AcquisitionError, BoundedReadError, BoundedUnit, QuarantinedUnit,
 };
+pub use telltale_sources::acquisition::{SourceRetry, UnreadableSource};
 pub use telltale_sources::discovery::{
     DiscoveryError, DiscoveryRoot, ProfileRoots, discover_sources, discover_sources_best_effort,
     discover_watch_roots_for_clients, profile_setting_names,
@@ -703,6 +704,7 @@ pub struct SourceScanFailure {
     stage: SourceFailureStage,
     acquisition: Option<AcquisitionError>,
     processing: Option<telltale_detect::v2::ProcessingError>,
+    unreadable: Option<UnreadableSource>,
 }
 
 impl SourceScanFailure {
@@ -719,6 +721,23 @@ impl SourceScanFailure {
     pub fn processing_code(&self) -> Option<&'static str> {
         self.processing
             .map(telltale_detect::v2::ProcessingError::code)
+    }
+    /// Why the source could not be read at all, such as a lock or a missing file.
+    /// `None` for a source that was read, and refused or not evaluated for what it
+    /// holds.
+    pub fn unreadable(&self) -> Option<UnreadableSource> {
+        self.unreadable
+    }
+    /// When it can help to scan the source again. Keep the resume token you have
+    /// until a scan succeeds.
+    pub fn retry(&self) -> SourceRetry {
+        match (self.acquisition, self.unreadable) {
+            (Some(error), unreadable) => SourceRetry::of(error, unreadable),
+            (None, None) if self.stage == SourceFailureStage::SourceScope => {
+                SourceRetry::NotAsAsked
+            }
+            (None, _) => SourceRetry::AfterChange,
+        }
     }
     /// The closed code carried by the source's Event 3 `scanner_error`.
     pub fn code(&self) -> &'static str {
@@ -892,6 +911,7 @@ impl SourceScan {
                     progress: result.progress,
                     acquisition: None,
                     processing: Some(telltale_detect::v2::ProcessingError::Projection),
+                    unreadable: None,
                 })
             }
         });
@@ -933,6 +953,7 @@ impl SourceScan {
                     stage: error.stage,
                     acquisition: error.acquisition,
                     processing: error.processing,
+                    unreadable: error.unreadable,
                 }),
                 visibility_limits: Vec::new(),
                 quarantined: Vec::new(),
@@ -1402,6 +1423,7 @@ impl Pipeline {
                     BoundedReadError::LimitExceeded,
                 )),
                 processing: None,
+                unreadable: None,
             });
         }
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();

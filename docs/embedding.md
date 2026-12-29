@@ -393,7 +393,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   source, before each source is scanned, between evaluated sessions, and while
   evaluation charges its work budget. One bounded read (a session file, or one
   OpenCode window), discovery, and the projection of finished sessions always
-  complete, and a blocked OS read can outlast a deadline. Reading a [file over 128 MiB](#large-files) stops at the next record.
+  complete, and a blocked OS read can outlast a deadline. A scan waits for a store that
+  another process has locked for up to five seconds, but at most half of the time left. Reading a [file over 128 MiB](#large-files) stops at the next record.
 - A batch scans files over 128 MiB last, so a deadline costs the other sources
   nothing. `scans` and `not_started` keep the order of the input. Large files are
   read in that order too, so one that never finishes in time leaves those after it
@@ -461,6 +462,18 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `capacity_exceeded()` is true when evaluation or projection exceeded a
   per-source capacity (`canonical_processing_bounds` at the `Evaluation` or
   `Projection` stage); see [session-only scans](#session-only-scans).
+  `retry()` tells when another scan of the source can help:
+
+  | `SourceRetry` | Meaning |
+  | --- | --- |
+  | `Soon` | It may pass by itself, such as a lock: try again, with a growing pause. |
+  | `AfterChange` | The same scan fails again until the file, its permissions or the store change. |
+  | `NotAsAsked` | The source value, its resume token or this build is wrong for it. Another try does not help. |
+
+  `unreadable()` says why a source could not be read at all: `Locked`, `Missing`,
+  `PermissionDenied`, `NotRegular` or `Other`. `acquisition_error()` says `SourceRead`
+  for the first and third, and is `None` for a missing or non-regular file. Both have a
+  `code()` for logs. A failed source gives no resume token: keep the one you have.
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
   means a bounded selection or quarantined native units left some source evidence
   unevaluated. No findings is not a clean bill of health for excluded evidence;
@@ -2360,6 +2373,8 @@ Items behind optional features are classified in
 | `SourceScan` | One source's result; see [source outcome](#source-outcome). |
 | `SourceScanFailure` | Why a source failed; `capacity_exceeded()` selects the [session-only](#session-only-scans) fallback. |
 | `SourceFailureStage` | The stage a source failed at. |
+| `SourceRetry` | When it can help to scan a failed source again. |
+| `UnreadableSource` | Why a source could not be read at all. |
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
 | `VisibilityLimit` | Why an evaluation is visibility limited. |
