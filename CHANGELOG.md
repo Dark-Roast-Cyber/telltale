@@ -48,8 +48,9 @@
   file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
   a rotated log that was read completely is deleted by hand. The same holds after
   durable delivery was off for no more rotations than `keep`, also if the last one was
-  interrupted. After more rotations a new outbox is needed, and what still waited in the
-  old one is not sent if its log was deleted. Installations that stopped because of a file
+  interrupted. If the log last read is gone, as after more rotations or when someone
+  deletes the active log, a warning says so and all logs that are left are read again
+  without sending an event twice. Installations that stopped because of a file
   identity go on with the next scan. Where durable delivery still refuses the log, the
   message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
 - Fixed, output: durable delivery no longer passes over events without a word that turn up

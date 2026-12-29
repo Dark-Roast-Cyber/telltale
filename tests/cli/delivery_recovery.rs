@@ -194,6 +194,40 @@ fn a_missing_log_is_told_once() {
     stop(server);
 }
 
+/// Someone deletes the active log while durable delivery is on. Every later scan goes on,
+/// says it once and sends nothing twice.
+#[test]
+fn a_deleted_active_log_stops_no_scan() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    for rotation in ["", "    rotation: { max_size_bytes: 1, keep: 9 }\n"] {
+        let setup = Setup::durable(&server, "{ max_attempts: 3 }");
+        let config = setup.path("conf/outputs.d/outputs.yaml");
+        let outputs = fs::read_to_string(&config).expect("outputs") + rotation;
+        fs::write(&config, outputs).expect("outputs");
+        let rows = || delivery_rows(&setup.path("outbox/outbox.sqlite")).len();
+        let requests = || server.requests.load(std::sync::atomic::Ordering::SeqCst);
+        let before = requests();
+        let scan = |session: &str| {
+            setup.session(session);
+            let output = setup.scan_command().output().expect("scan");
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stderr).expect("text")
+        };
+        for session in ["a", "b", "c"] {
+            assert_eq!(scan(session), "");
+        }
+        let known = rows();
+        fs::remove_file(setup.path("events.jsonl")).expect("delete the active log");
+        let told = scan("d");
+        assert!(told.contains("the log last read is gone"), "{told}");
+        assert!(rows() > known);
+        assert_eq!(scan("e"), "");
+        assert_eq!(requests() - before, rows(), "each event is sent once");
+    }
+    stop(server);
+}
+
 /// The alert about a sink is written after the state was saved, so the next scan does
 /// not find its events again. It has to fail visibly and be raised by the next failure.
 #[test]

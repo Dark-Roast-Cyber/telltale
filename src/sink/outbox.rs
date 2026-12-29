@@ -36,7 +36,7 @@ use storage::{storage_delivery_error, storage_error, storage_message};
 const CURSOR_INTEGRITY_WINDOW: usize = 4 * 1024;
 const MAX_CURSOR_TEXT: usize = 128;
 // These say what a person can do, and have to fit the 200 bytes of a diagnostic.
-const CURSOR_FILE_GONE: &str = "durable JSONL generation metadata contains a missing present generation (the one last read). Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
+const LAST_LOG_IS_GONE: &str = "the log last read is gone: something other than Telltale deleted, moved or replaced it. What durable delivery had not read of it is not sent. Delivery goes on with the logs there are";
 const TRUNCATED_LOG: &str = "durable JSONL generation was truncated: the log last read is shorter than before. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
 const CHANGED_LOG: &str = "durable JSONL generation integrity check failed: the log last read was changed. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
 const CURSOR_IN_A_LINE: &str = "durable ingest cursor is not at a complete line boundary: the log last read was replaced. Set a new delivery.outbox_path: it resends all logs, not what waits only in the old outbox";
@@ -631,22 +631,24 @@ impl Outbox {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| storage_error("begin JSONL ingest", error))?;
-        let current_cursor = read_ingest_cursor(&transaction)?;
+        let mut current_cursor = read_ingest_cursor(&transaction)?;
         let generations = super::jsonl::discover_jsonl_generations(log_path)
             .map_err(|error| storage_error("discover JSONL generations", error))?;
 
         let namespace = journal_namespace(&transaction)?;
         ensure_journal_path(&transaction, path_hash)?;
         ensure_sink_identities(&transaction, sink_ids)?;
-        // Without that file nothing shows what was read of the later ones.
-        if let Some(cursor) = &current_cursor
-            && !generations
-                .iter()
-                .any(|file| file.identity == cursor.generation_id)
-        {
-            return Err(storage_message(CURSOR_FILE_GONE));
+        // Without that file nothing shows what was read of the others. So all are read from
+        // their start, as by a new outbox, but what is stored is known by its event ID.
+        let is_gone = current_cursor.as_ref().is_some_and(|cursor| {
+            let mut files = generations.iter();
+            !files.any(|file| file.identity == cursor.generation_id)
+        });
+        if is_gone {
+            forget_logs(&transaction)?;
+            current_cursor = None;
         }
-        let settled = if is_settled {
+        let settled = if is_settled && !is_gone {
             validate_generation_metadata_readonly(&transaction, path_hash, &generations, false)?;
             Settled::default()
         } else {
@@ -661,8 +663,8 @@ impl Outbox {
         };
 
         if generations.is_empty() {
-            if current_cursor.is_some() {
-                return Err(storage_message(CURSOR_FILE_GONE));
+            if is_gone {
+                super::warn(LAST_LOG_IS_GONE);
             }
             transaction
                 .commit()
@@ -723,6 +725,9 @@ impl Outbox {
         log_lock
             .verify_lock()
             .map_err(|error| storage_error("verify canonical JSONL lock", error))?;
+        if is_gone {
+            super::warn(LAST_LOG_IS_GONE);
+        }
         for name in settled.unread {
             super::warn(&format!(
                 "{name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
@@ -1967,6 +1972,18 @@ fn settle_generations(
         }
     }
     Ok(settled)
+}
+
+/// Drop all that is known of log files, but not what was read from them.
+fn forget_logs(transaction: &Transaction<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    transaction
+        .execute_batch(&format!(
+            "DELETE FROM ingest_cursor;
+             DELETE FROM event_origins;
+             DELETE FROM journal_generations;
+             DELETE FROM meta WHERE key GLOB '{UNREAD_LOG}*';"
+        ))
+        .map_err(|error| storage_error("forget the logs", error))
 }
 
 fn forget_origins(

@@ -1092,9 +1092,9 @@ configuration, scanner state, canonical JSONL with rotations, and outbox with
 its SQLite/coordination sidecars. See the inventory and quiescing guidance in
 [controlled deployment](controlled-deployment.md#back-up-and-quiesce).
 The durable outbox records each present JSONL generation's file identity.
-A restore that creates a new file for the log that was read last is refused even if the
-path and bytes match. Since v0.8.0 this reports
-`durable JSONL generation metadata contains a missing present generation`.
+A restore that creates a new file for the log that was read last is read from its start,
+with a warning that `the log last read is gone`. Events that the outbox has are not sent
+again. Up to 0.9.0-rc.1 this stopped every scan.
 A copied backup is evidence for reconciliation, not a resumable durable set.
 
 #### When durable delivery refuses the log
@@ -1104,8 +1104,7 @@ cannot read the log:
 
 | The message contains | What happened | What you can do |
 | --- | --- | --- |
-| `missing present generation (the one last read)` | The log file that was read last is gone, so nothing shows what was read of the later ones. | Move the file itself back if you have it; a copy has another file identity. Otherwise use a new outbox. |
-| `missing present generation` | Another log file is gone, and nothing shows that all of it was read. | The same. |
+| `missing present generation` | A log file that is not the one last read is gone, and nothing shows that all of it was read. | Move the file itself back if you have it; a copy has another file identity. Otherwise use a new outbox. |
 | `not all of it was read` | A rotated file sorts before the log that was read last, but the outbox does not have all its events. Someone put it there or changed it, or a release up to 0.9.0-rc.1 named it so while durable delivery was off. | Use a new outbox: it reads this file too. If you move the file away instead, delivery goes on, but the events that are only in it are never sent. |
 | `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
 | `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
@@ -1141,7 +1140,7 @@ next one. Keep the copy: when two records ran together in that line, both are on
 You can switch to best-effort delivery and back. The log files written in between are then
 read and sent, so the receiver gets their events a second time. But best-effort delivery
 deletes rotated files beyond `keep`. If the log was rotated more often than that, the file
-that was read last is gone, and you need a new outbox.
+that was read last is gone, as told below.
 
 A warning, `was never read, so its events were not sent`, comes for a file that a release
 up to 0.9.0-rc.1 passed over without telling, once and again if its length changes.
@@ -1156,6 +1155,9 @@ once. It is read from its start if it comes after the log that was read last.
 A log that is missing is told once in a warning, and delivery goes on, because the events
 in it cannot be read any more:
 
+- `the log last read is gone`: durable delivery reads all logs that are left from their
+  start. Events that it has already are not sent again. What was written to the missing
+  file after the last scan read it is not sent.
 - `is missing before`: the names count the logs of a day, and a number was left out after
   the log that was read last. Someone deleted a log that durable delivery had not read,
   such as one from a time when it was off. Releases up to 0.9.0-rc.1 could also leave out
@@ -1583,7 +1585,7 @@ name stays `telltale-events.jsonl`. Rotated files are named
 same-day rotations. Files beyond the keep count are deleted oldest-first.
 With durable delivery a file is deleted only once all its events are in the outbox. If
 Telltale is killed while it deletes one, a file of up to about the max size can stay
-beyond the keep count. Once its events are in the outbox, you can delete it by hand.
+beyond the keep count. A later scan deletes it when its turn comes.
 
 For a Windows user-profile deployment with built-in rotation, set both paths on
 the same Filebeat `filestream` input.
