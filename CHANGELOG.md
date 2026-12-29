@@ -61,6 +61,21 @@
   now take its place, but not one of the log that was read last. A change that keeps the
   length of a file and its last record is not noticed; such a file is kept when its turn
   to be deleted comes.
+- Fixed, output: with durable delivery, adding, removing or renaming a sink stopped every
+  scan with `configured durable sink identities changed`. Scans now go on. An added sink
+  gets events from then on. What waits for a removed one rests until a sink of that name is
+  back. A new server under the same name gets the waiting events: use a new name if it must
+  not. See [when the durable sinks
+  change](docs/telemetry-output.md#when-the-durable-sinks-change).
+- Added, output: `telltale delivery retry-blocked --given-up` sends events again that
+  durable delivery gave up after an outage or another temporary failure. See [releasing
+  blocked deliveries](docs/telemetry-output.md#releasing-blocked-deliveries).
+- Changed, output: with durable delivery, the scan summary said `delivered` while events
+  still waited or were blocked. `delivery.status` can now also be `pending` or `unknown`,
+  and `telltale status --outbox-path` lists `delivery_blocked`, `delivery_given_up`,
+  `delivery_pending` and `delivery_resting` in `attention_reasons`. The health of each sink
+  counts blocked, given-up and resting events apart. These are public values: see the
+  [migration guide](docs/migrations/0.9.0.md#deliverystatus-tells-what-still-waits).
 - Fixed, output: one event that Elasticsearch refused with 429 until the attempts were used
   up kept all later batches of a best-effort scan from being sent, and the alert spoke of
   one failed item. Later batches are now sent if the receiver took a part of the batch.
@@ -73,7 +88,8 @@
   seconds and by durable delivery up to an hour.
 - Fixed, output: with durable delivery, one `telltale scan` sent only the first 100 ms of
   what waited, 1 to 4 of 300 events in a test, and in no particular order. It now sends
-  for up to 5 seconds in all, in the order the events were found. The local log is
+  for up to 5 seconds in all, in the order the events were found; of many retries, those
+  that are due for the longest come first. The local log is
   written before anything is sent, sinks no longer wait for each other, and an outage uses
   up the attempts of one event at a time instead of up to 16. While there is a backlog a
   scan holds its locks for longer, so another one that starts meanwhile is refused more
@@ -82,6 +98,10 @@
 - Fixed, output: when a scan was killed while it deleted a rotated log, and the next log
   got the file identity of the deleted one, durable delivery kept that log for ever and
   compared it in full in every scan. It is now deleted when its turn comes.
+- Fixed, output: on Linux and macOS, a first scan that was killed while it made the outbox
+  folder no longer leaves one that every later scan refuses. The folder is private from the
+  start, and an empty one of the user's own that is too open is made private. The refusal
+  of any other folder now names the command that helps.
 - Changed, output: a local JSONL that is missing is now told once in a warning. Before, its
   events were lost without a word if durable delivery had not read them yet, such as after
   it was off. The names of the rotated logs show it, or rotated logs without an active one.

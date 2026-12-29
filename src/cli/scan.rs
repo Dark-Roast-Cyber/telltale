@@ -2860,11 +2860,12 @@ pub(crate) fn run_status(
             let mut status =
                 status_json("unavailable", None, 0, log_path, state_path, durable_health);
             status["detection_count"] = serde_json::Value::Null;
-            // The scanner state is known without the journal.
-            let reasons = state_attention_reasons(state_path);
+            // The scanner state and the outbox are known without the journal.
+            let mut reasons = state_attention_reasons(state_path);
+            reasons.extend(delivery_attention_reasons(&status["durable_queue_health"]));
             if !reasons.is_empty() {
                 status["attention_required"] = true.into();
-                status["attention_reasons"] = reasons.into();
+                status["attention_reasons"] = reasons.into_iter().collect();
             }
             status["journal_status"] = serde_json::json!({
                 "availability": "unavailable",
@@ -2879,9 +2880,9 @@ pub(crate) fn run_status(
 }
 
 /// The attention reasons that the scanner state gives.
-fn state_attention_reasons(state_path: &Path) -> Vec<&'static str> {
+fn state_attention_reasons(state_path: &Path) -> BTreeSet<&'static str> {
     let Ok(state) = ScanState::load_snapshot(state_path) else {
-        return Vec::new();
+        return BTreeSet::new();
     };
     [
         (state.has_unfinished_backlog(), BACKLOG_UNFINISHED),
@@ -2890,6 +2891,22 @@ fn state_attention_reasons(state_path: &Path) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(applies, reason)| applies.then_some(reason))
     .collect()
+}
+
+/// The attention reasons that the health of the outbox gives, of all its sinks.
+fn delivery_attention_reasons(durable_health: &serde_json::Value) -> BTreeSet<&'static str> {
+    let sinks = durable_health["sinks"].as_object().into_iter().flatten();
+    let given = sinks.filter_map(|(_, sink)| sink["attention_reasons"].as_array());
+    let given = given.flatten().collect::<Vec<_>>();
+    let reasons = crate::sink::outbox::ATTENTION_REASONS.into_iter();
+    reasons
+        .filter(|reason| given.iter().any(|given| *given == reason))
+        .collect()
+}
+
+/// Whether there is an outbox of which nothing is known.
+fn durable_health_is_unavailable(durable_health: &serde_json::Value) -> bool {
+    durable_health["mode"] == "unavailable"
 }
 
 fn journal_status_json(
@@ -2923,9 +2940,12 @@ fn journal_status_json(
         native_alert_reasons.insert("scanner_errors");
     }
     native_alert_reasons.extend(state_attention_reasons(state_path));
+    let delivery = &status["durable_queue_health"];
+    native_alert_reasons.extend(delivery_attention_reasons(delivery));
+    let is_unknown = scanner_errors.is_none() || durable_health_is_unavailable(delivery);
     status["attention_required"] = if !native_alert_reasons.is_empty() {
         true.into()
-    } else if scanner_errors.is_none() {
+    } else if is_unknown {
         serde_json::Value::Null
     } else {
         false.into()
@@ -3470,15 +3490,29 @@ fn diagnostic_warning(
     })
 }
 
+/// Whether an event waits for a sink there is, or is blocked.
+fn events_wait(durable_health: &serde_json::Value) -> bool {
+    let mut sinks = durable_health["sinks"].as_object().into_iter().flatten();
+    sinks.any(|(_, sink)| {
+        sink["pending_depth"]
+            .as_u64()
+            .is_some_and(|depth| depth > 0)
+    })
+}
+
 fn scan_summary_json(summary: ScanSummaryInput<'_>) -> serde_json::Value {
     let delivery_status = if summary.dry_run {
         "not_attempted"
     } else if summary.delivery_posture == crate::sink::DeliveryPosture::NoEnabledSinks {
         "not_delivered"
-    } else if summary.sink_failures.is_empty() {
-        "delivered"
-    } else {
+    } else if !summary.sink_failures.is_empty() {
         "failed"
+    } else if durable_health_is_unavailable(&summary.durable_health) {
+        "unknown"
+    } else if events_wait(&summary.durable_health) {
+        "pending"
+    } else {
+        "delivered"
     };
     let sink_failures: Vec<serde_json::Value> = summary
         .sink_failures

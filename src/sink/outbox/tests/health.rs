@@ -212,3 +212,70 @@ fn given_up_deliveries_are_named() {
     fs::write(&path, "no database").unwrap();
     assert!(!busy(&path));
 }
+
+/// What a receiver refused for good asks for attention for a week, the rest until it is
+/// sent. A clock that was wrong only makes it longer.
+#[test]
+fn attention_ends_only_where_nothing_can_be_done() {
+    let temp = tempdir().expect("temporary directory");
+    let mut outbox = Outbox::open(private_outbox_path(&temp)).expect("open outbox");
+    let event = marked_event("TT_ATTENTION");
+    outbox.insert_event(&event, &["sink"]).expect("event");
+    let came = 1_800_000_000;
+    let sql = format!("UPDATE events SET created_at = {came}");
+    outbox.connection.execute(&sql, []).expect("time");
+    let refused = Some(DeliveryErrorClass::HttpStatus { status: 400 });
+    let exhausted = Some(DeliveryErrorClass::HttpStatus { status: 503 });
+    let unauthorized = Some(DeliveryErrorClass::AuthenticationBlocked { status: 401 });
+    let given_up = &["delivery_given_up"][..];
+    let (minute, day) = (60, 24 * 60 * 60);
+    for (state, class, failed, now, reasons) in [
+        (DeliveryState::Dead, refused, 0, 6 * day, given_up),
+        (DeliveryState::Dead, refused, 0, 8 * day, &[]),
+        (DeliveryState::Dead, refused, 30 * day, 8 * day, given_up),
+        (DeliveryState::Dead, refused, -minute, 8 * day, given_up),
+        (DeliveryState::Dead, exhausted, 0, 800 * day, given_up),
+        (DeliveryState::Dead, None, 0, minute, &[]),
+        (DeliveryState::Pending, None, 0, 59 * minute, &[]),
+        (
+            DeliveryState::Pending,
+            exhausted,
+            0,
+            61 * minute,
+            &["delivery_pending"],
+        ),
+        (
+            DeliveryState::Blocked,
+            unauthorized,
+            0,
+            minute,
+            &["delivery_blocked"],
+        ),
+        (DeliveryState::Acked, None, 0, 800 * day, &[]),
+    ] {
+        let update = DeliveryUpdate {
+            state,
+            attempts: 1,
+            next_attempt_at: None,
+            last_error_class: class,
+            updated_at: (came + failed) * 1_000,
+        };
+        outbox
+            .record_delivery_at(&event.event_id, "sink", update)
+            .expect("record delivery");
+        let health = outbox.health(&["sink"], came + now).expect("health");
+        let sink = &health.sinks[0];
+        assert_eq!(
+            sink.attention_reasons, reasons,
+            "{state:?} {class:?} {failed} {now}"
+        );
+        let is = |wanted, counts: bool| u64::from(state == wanted && counts);
+        assert_eq!(sink.blocked_count, is(DeliveryState::Blocked, true));
+        assert_eq!(
+            sink.given_up_count,
+            is(DeliveryState::Dead, class.is_some())
+        );
+        let can_help = is(DeliveryState::Dead, class == exhausted);
+        assert_eq!(sink.given_up_retryable_count, can_help);
+    }
+}
