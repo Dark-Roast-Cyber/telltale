@@ -4117,14 +4117,19 @@ impl<'a> AssignmentScanner<'a> {
     fn list_end(&self, start: usize) -> usize {
         let text = self.text;
         // In how many strings a quote is: the backslashes of the text before it come in
-        // pairs at that depth.
+        // pairs at that depth. One that is written as its number (`\u0022`) needs one
+        // backslash less.
         let depth_of = |at: usize| {
-            let before = match self.decoded {
-                Some((source, decoded)) => &source[..decoded.source_offset(at + 1) - 1],
-                None => &text[..at],
+            let to_end = match self.decoded {
+                Some((source, decoded)) => &source[..decoded.source_offset(at + 1)],
+                None => &text[..=at],
             };
-            let slashes = before.len() - before.trim_end_matches('\\').len();
-            (slashes + 1).trailing_zeros()
+            let slashes = |before: &str| before.len() - before.trim_end_matches('\\').len();
+            let numbers = ["u0022", "u0027", "x22", "x27"];
+            match numbers.iter().find_map(|n| to_end.strip_suffix(n)) {
+                Some(before) => slashes(before).trailing_zeros() + 1,
+                None => (slashes(&to_end[..to_end.len() - 1]) + 1).trailing_zeros(),
+            }
         };
         let (mut quote, mut depth) = (None, 0);
         let mut end = text.len();
