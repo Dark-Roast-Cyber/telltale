@@ -123,6 +123,12 @@ impl Place {
 
     /// Puts the host's database back, `None` for the time before the first cycle.
     fn restore(&self, database: Option<&[u8]>) {
+        // Windows does not remove a file that is still open.
+        #[cfg(target_os = "linux")]
+        for open in fs::read_dir("/proc/self/fd").unwrap().flatten() {
+            let open = fs::read_link(open.path()).unwrap_or_default();
+            assert!(!open.starts_with(self.root.parent().unwrap()), "{open:?}");
+        }
         for name in ["host.db", "host.db-wal", "host.db-shm"] {
             let path = self.root.with_file_name(name);
             if path.exists() {
@@ -372,8 +378,7 @@ fn a_host_that_is_killed_in_a_later_cycle_goes_on_as_if_nothing_had_happened() {
 fn a_host_compares_with_all_that_it_knows_of_an_action() {
     let place = Place::new();
     place.add_opencode(&[("one", 1, 1, UPLOAD)]);
-    let mut host = place.host(None);
-    place.cycle(&mut host);
+    place.cycle(&mut place.host(None));
     let text = place.rows("SELECT text, '' FROM record").remove(0).0;
     let upload = ActionRecordV2::from_json(text.as_bytes()).unwrap();
     assert!(upload.replay_identity.is_some());
