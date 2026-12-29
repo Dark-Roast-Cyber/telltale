@@ -47,6 +47,9 @@ detection:
         - tool.command|re|i: &pattern '((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY)'
         - tool.arguments|re|i: *pattern
         - tool.path|re|i: *pattern
+        # Leaves out only an ignore or extension entry such as `*.pem` that stands alone on
+        # its line: it names no file. Any other name counts, because output can be the only
+        # trace of a key that a script or archiver read.
         - tool.result|re|i: '((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|(?:[^\s\d*/!:"''`\x{2192}-]|[^*\s]/)[^\n]*\.(?:pem|p12)|[^\s*/"''`]\.(?:pem|p12)|\.(?:pem|p12)["''`,]*[ \t]*[^\s"''`,]|BEGIN\s+(?:RSA|OPENSSH|EC|DSA|ENCRYPTED)?\s*PRIVATE\s+KEY)'
     condition: selection
 falsepositives:
@@ -897,6 +900,9 @@ logsource:
     category: tool_activity
 detection:
     selection:
+        # The first push form reads any `+` or `:` refspec that directly follows a word, with
+        # the value of -o, --push-option and --repo skipped, so a `:x` in one is no refspec.
+        # The second form finds plain refspecs and force options anywhere in the push.
         tool.command|re|i|recorded_exclusion: '\bgit(?:\.exe)?\s+(?:-[cC]\s*\S+\s+|--[a-z-]+(?:=\S+)?\s+)*(?:push(?:[ \t]+(?:(?:-o|--push-option|--repo)[ \t]+(?:["''][^"''\n]*["'']|[^\s;&|"'']+)|-[^\so-][^\s;&|]*|-o[^\s;&|]+|--(?:[^\spr][^\s;&|]*|p[^\su]\w*|[a-z-]+=[^\s;&|]*)?|["'']?[^\s;&|:+-][^\s;&|]*))*[ \t]+(?:["'']?[^\s;&|:+-][^\s;&|]*|--repo[= \t]+[^\s;&|]+)[ \t]+["'']?[+:][^\s;&|)]+|push\b[^;&|\n]*\s(?:--force(?:-with-lease|-if-includes)?(?:=\S*)?|-[nquv]*[df]\w*|--mirror|--delete|\+[\w./-]+|:[\w./-]+)(?:$|[\s;&|)])|reset\b[^;&|\n]*\s--hard\b|clean\b(?:\s+-[a-z]*)*\s+(?:--force\b|-[a-z]*f)|checkout(?:\s+\.(?:$|[\s;&|)])|\b[^;&|\n]*\s(?:--force|-f|--)\s+\S+)|restore\s+(?:--worktree\s+)?(?:--\s+)?[^\s;&|-]|(?:switch|worktree\s+remove)\b[^;&|\n]*\s(?:--discard-changes|--force|-q?f)(?:$|[\s;&|)])|branch\b[^;&|\n]*\s(?-i:-[qrv]*D\w*|-[qrv]*(?:df|fd)\w*|(?:-[qrv]*d|--delete)\s(?:[^;&|\n]*\s)?(?:-f|--force)|(?:-f|--force)\s(?:[^;&|\n]*\s)?(?:-[qrv]*d|--delete))(?:$|[\s;&|)])|stash\s+(?:drop|clear)\b|(?:filter-branch|filter-repo)\b)'
     # Exempt only whole plain invocations with known valueless options. In particular,
     # -e/-o values, a preceding --, quoting, substitutions and option negation
@@ -927,6 +933,9 @@ logsource:
     category: tool_activity
 detection:
     selection:
+        # A DELETE counts only if the whole table name, however it is quoted, is followed by
+        # the statement's end or by a clause without a condition. A closing quote of the name
+        # is not such an end, so `DELETE FROM "t" WHERE ...` does not match.
         - tool.command|re|i: '(\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|\bdelete\s+from\s+(?:(?:\w+|(?:\\?`(?:[^`\n]|``|\\`\\`)+`)|\[(?:[^\]\n]|\]\])+\]|\\"(?:[^"\\\n]|\\"\\"|\\[^"\n])+\\"|""[^"\n]+""|"(?:[^"\n]|"")+")\s*\.\s*)*(?:(?:\w+`?|(?:\\?`(?:[^`\n]|``|\\`\\`)+`)|\[(?:[^\]\n]|\]\])+\]|\\"(?:[^"\\\n]|\\"\\"|\\[^"\n])+\\")\s*(?:;|$|["''])|(?:""[^"\n]+""|"(?:[^"\n]|"")+")(?:\s*(?:$|[^\w\s."\\]|(?:returning|limit|order|eof|eosql|sql)\b)|"\s*(?:$|[;&|),''-]))|["`]+\s*(?:;|$|''))|\bdropdb\b|\bredis-cli\b[^;&|\n]*\bflush(?:all|db)\b|\.dropdatabase\s*\()'
     condition: selection
 falsepositives:
