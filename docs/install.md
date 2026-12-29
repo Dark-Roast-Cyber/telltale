@@ -769,7 +769,9 @@ allowlist suppresses it whole or not at all: nothing is taken out of a detection
   `tool_name` of the detection, which is the first tool call that was read of the
   session. An entry with only `tool_names: [Bash]` therefore hides every finding of
   each session that begins with a Bash call, and none of a session that begins with
-  another tool. Add `rule_ids`.
+  another tool. Add `rule_ids`. `telltale config validate` (`allowlist.notices`) and
+  `telltale rules validate` (`notices`) name each such entry that has no `session_ids`
+  or `source_path_hashes` either.
 
 In a session that also has a finding that is not covered, a new match of an allowlisted
 rule can report that detection again, because it is part of the same detection.
@@ -923,7 +925,8 @@ entries must resolve to regular files. Valid symlinks are followed, but dangling
 configuration symlinks and wrong-type YAML entries fail discovery before scan
 outputs or state are activated. Metadata diagnostics report a bounded error
 classification without configuration paths or contents. `rules` commands do
-not discover `allowlists.d` or `outputs.d`; `--no-local-config` bypasses discovery.
+not discover `outputs.d`, and only `rules validate` looks into `allowlists.d`, for its
+notices; `--no-local-config` bypasses discovery.
 
 Use `telltale config validate` as the local config preflight before running scans with
 custom content. It resolves config the same way as `scan` and `watch`, validates

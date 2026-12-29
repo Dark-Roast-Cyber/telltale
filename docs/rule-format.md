@@ -639,6 +639,7 @@ each with `rule_id`, `kind` and `message`:
 | `override_left_out` | An override names a rule or chain that is not loaded. |
 | `policy_category_unknown`, `policy_rule_unknown` | A policy names a category, rule or chain that is not loaded; `rule_id` holds the name. |
 | `no_active_rules` | No rule is active, and no policy says that this is meant; `rule_id` is null. |
+| `allowlist_entry_by_tool_alone` | An entry in `allowlists.d` has `tool_names` but no rules, session or source, so it [hides whole sessions](install.md#what-an-allowlist-entry-covers), critical findings too. The message gives the file and the entry's place in it; `rule_id` is null. An allowlist that does not load is not reported here: `telltale config validate` refuses it. |
 
 `telltale rules show <name>` prints one rule or chain: its metadata, compiled
 field targets and scopes, and notices. `telltale rules catalog` prints the

@@ -94,6 +94,22 @@ impl Allowlist {
         Ok(allowlist)
     }
 
+    /// The positions, from 1, of the entries that hide whole sessions by the tool
+    /// of their first call: with `tool_names`, and neither rules nor sessions.
+    pub fn entries_by_tool_alone(&self) -> Vec<usize> {
+        self.suppressions
+            .iter()
+            .zip(1..)
+            .filter(|(entry, _)| {
+                !entry.tool_names.is_empty()
+                    && !entry.names_rules()
+                    && entry.session_ids.is_empty()
+                    && entry.source_path_hashes.is_empty()
+            })
+            .map(|(_, position)| position)
+            .collect()
+    }
+
     /// Fails only if the suppression list does not serialize.
     pub fn suppression_provenance(
         &self,

@@ -1005,10 +1005,31 @@ fn configuration_notices(rule_set: &crate::rules::CompiledRuleSet) -> Vec<serde_
         .collect()
 }
 
+const ALLOWLIST_BY_TOOL_ALONE: &str = "allowlist_entry_by_tool_alone";
+
+/// A notice for each allowlist entry that hides whole sessions by their first tool.
+/// A file that does not load has none: `config validate` and `scan` refuse it.
+fn allowlist_notices(path: &Path) -> Vec<serde_json::Value> {
+    let file = crate::config::shown_name(path);
+    let entries = crate::config::load_allowlist(Some(path))
+        .map(|allowlist| allowlist.entries_by_tool_alone())
+        .unwrap_or_default();
+    let message = |entry| {
+        format!(
+            "entry {entry} of the allowlist {file} has tool_names but no rule_ids or categories: \
+             it hides every finding, critical ones too, of a session whose first tool is listed"
+        )
+    };
+    entries
+        .into_iter()
+        .map(|entry| notice_json("", ALLOWLIST_BY_TOOL_ALONE, &message(entry)))
+        .collect()
+}
+
 fn notice_json(rule_id: &str, kind: &str, message: &str) -> serde_json::Value {
     use crate::rules::RuleLoadNotice as Notice;
     let rule_id = match kind {
-        Notice::NO_ACTIVE_RULES => None,
+        Notice::NO_ACTIVE_RULES | ALLOWLIST_BY_TOOL_ALONE => None,
         Notice::POLICY_CATEGORY_UNKNOWN => Some(terminal_identifier("category", rule_id)),
         _ => Some(terminal_rule_identifier(rule_id)),
     };
@@ -1700,6 +1721,13 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
             },
             "policy_path": display_path(resolved_config.rules.policy.as_deref()),
             "allowlist_path": display_path(resolved_config.allowlist_path.as_deref()),
+            "allowlist": {
+                "notices": resolved_config
+                    .allowlist_path
+                    .as_deref()
+                    .map(allowlist_notices)
+                    .unwrap_or_default(),
+            },
         }))?
     );
 
@@ -2016,6 +2044,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             RulesCommand::Validate { config } => {
                 let resolution = config.resolve_rule_set()?;
                 let diagnostics = rule_diagnostics_value(&resolution.diagnostics);
+                let allowlists = crate::config::discover_allowlists(
+                    &config.local_config.config_dirs,
+                    config.local_config.no_local_config,
+                );
                 println!(
                     "{}",
                     serde_json::to_string(&serde_json::json!({
@@ -2028,6 +2060,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "notices": rule_notices(&resolution.rule_set)?
                             .into_iter()
                             .map(|notice| notice_json(&notice.rule_id, notice.kind, &notice.message))
+                            .chain(allowlists.iter().flat_map(|path| allowlist_notices(path)))
                             .collect::<Vec<_>>(),
                     }))?
                 );

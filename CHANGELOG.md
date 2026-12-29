@@ -161,6 +161,9 @@
   reported whole. After the upgrade, an old session whose detection is no longer covered
   is reported once when a scan reads it again. See [the migration
   guide](docs/migrations/0.9.0.md#an-allowlist-entry-for-a-rule-hides-no-other-finding).
+- Added, allowlist: `config validate` and `rules validate` give a notice for an entry with
+  `tool_names` and no rules. It hides every finding of a session whose first tool is
+  listed, critical ones too.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

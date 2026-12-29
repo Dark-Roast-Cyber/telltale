@@ -156,6 +156,46 @@ fn the_documented_observe_policy_is_no_mistake() {
     assert_eq!(host.json(&["status"])["attention_required"], false);
 }
 
+/// An allowlist entry that hides whole sessions by their first tool still loads. Both
+/// commands name its file, its place and its reach.
+#[test]
+fn an_allowlist_entry_by_tool_alone_is_reported_with_its_place() {
+    let host = Host::new();
+    host.config(
+        "allowlists.d/site.yaml",
+        "suppressions:\n\
+         - {name: a, tool_names: [Bash], rule_ids: [network.download]}\n\
+         - {name: private-name, tool_names: [Bash]}\n\
+         - {name: c, tool_names: [Bash], categories: [download]}\n\
+         - {name: d, tool_names: [Bash], session_ids: [one]}\n\
+         - {name: e, clients: [codex]}\n\
+         - {name: f, tool_names: [Bash], clients: [codex]}\n",
+    );
+    for notices in [
+        &host.json(&["config", "validate"])["allowlist"]["notices"],
+        &host.json(&["rules", "validate"])["notices"],
+    ] {
+        let notices = notices.as_array().unwrap();
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        for (notice, entry) in notices.iter().zip([2, 6]) {
+            assert_eq!(notice["kind"], "allowlist_entry_by_tool_alone");
+            assert_eq!(notice["rule_id"], Value::Null);
+            let message = notice["message"].as_str().unwrap();
+            let start = format!("entry {entry} of the allowlist site.yaml has tool_names");
+            assert!(message.starts_with(&start), "{message}");
+            assert!(message.ends_with("whose first tool is listed"), "{message}");
+            assert!(!message.contains("private-name"), "{message}");
+        }
+    }
+
+    // `rules validate` reads no allowlist otherwise, so a broken one is not its error.
+    host.config("allowlists.d/site.yaml", "suppressions: [\n");
+    assert_eq!(
+        host.json(&["rules", "validate"])["notices"],
+        serde_json::json!([])
+    );
+}
+
 /// Settings and overrides refuse a version of another format, and so do policies
 /// and allowlists. Without a version they load as before.
 #[test]

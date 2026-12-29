@@ -190,6 +190,20 @@ pub(crate) fn load_allowlist(
         .map_err(|error| name_files(error, &path.map(Path::to_path_buf)))
 }
 
+/// The `allowlists.d` files, for a command that reads no allowlist and only tells
+/// of them. None if they cannot be listed.
+pub(crate) fn discover_allowlists(
+    explicit_roots: &[PathBuf],
+    no_local_config: bool,
+) -> Vec<PathBuf> {
+    if no_local_config {
+        return Vec::new();
+    }
+    active_config_roots(explicit_roots)
+        .and_then(|roots| discover_yaml_files(&roots, "allowlists.d"))
+        .unwrap_or_default()
+}
+
 pub(crate) fn load_outputs(
     paths: &[PathBuf],
 ) -> Result<crate::sink::config::LoadedOutputsConfig, Box<dyn std::error::Error>> {
