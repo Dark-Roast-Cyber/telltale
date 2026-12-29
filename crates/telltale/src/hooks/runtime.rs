@@ -4,7 +4,7 @@
 //! See docs/architecture.md for the contract adapters must uphold.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -363,6 +363,8 @@ pub struct Runtime {
     /// What the evaluator's client calls the current request
     /// ([`PendingDecision::request_id`]).
     request_id: Option<String>,
+    /// Where evidence is compared with the text it was cut from.
+    comparisons: Comparisons,
     /// How long the current call has waited for its session's lock, over
     /// every time it took it, in nanoseconds; [`NO_LOCK_WAIT`] before it
     /// first tries. Atomic so that the runtime stays `Sync`.
@@ -809,6 +811,7 @@ impl Runtime {
             deadline: None,
             answer_by: None,
             request_id: None,
+            comparisons: Comparisons::default(),
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
             diagnostics: None,
             #[cfg(test)]
@@ -893,6 +896,7 @@ impl Runtime {
             deadline: None,
             answer_by: None,
             request_id: None,
+            comparisons: Comparisons::default(),
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
             diagnostics: None,
             #[cfg(test)]
@@ -2006,7 +2010,7 @@ impl Runtime {
         let lines = records.iter().map(|a| a.record.occurred_at());
         let lines: Vec<_> = lines.map(|at| at.and_then(line_of)).collect();
         let wanted: BTreeSet<usize> = lines.iter().flatten().copied().collect();
-        let told = told_until(
+        let told = self.comparisons.told_until(
             self.evidence_until(),
             &projected.places,
             &call.input,
@@ -2590,13 +2594,17 @@ impl Runtime {
         {
             // The name of a value can stand behind the cut.
             let read = cut_utf8(result_text, RESULT_NAMES_BYTES.max(max));
-            let (whole, part) = (read.to_owned(), evaluated_text.to_owned());
-            let found = sent_until(self.evidence_until(), move |sender| {
-                let place = SamePlace {
-                    in_whole: 0..part.len(),
-                    in_part: 0,
-                };
-                let _ = sender.send(NamedValues::of(&whole).are_told_by(&part, &[place]));
+            let until = self.evidence_until();
+            let found = self.comparisons.sent_until(until, || {
+                let (whole, part) = (read.to_owned(), evaluated_text.to_owned());
+                move |sender: &mpsc::Sender<bool>, goes_on: &dyn Fn() -> bool| {
+                    let place = SamePlace {
+                        in_whole: 0..part.len(),
+                        in_part: 0,
+                    };
+                    let named = NamedValues::of_while(&whole, goes_on);
+                    let _ = sender.send(named.are_told_while(&part, &[place], goes_on));
+                }
             });
             let is_told = found == [true];
             if !is_told {
@@ -2964,44 +2972,87 @@ fn action_of(call: &ToolCall) -> Action {
     }
 }
 
-/// Everything that `work` sends before `until`. It runs beside the call, which waits no
-/// longer than that for it, whatever it reads; its next send after that fails, and ends it.
-fn sent_until<T: Send + 'static>(
-    until: Option<Instant>,
-    work: impl FnOnce(&mpsc::Sender<T>) + Send + 'static,
-) -> Vec<T> {
-    let Some(until) = until else {
-        return Vec::new();
-    };
-    let (sender, receiver) = mpsc::channel();
-    let started = std::thread::Builder::new().spawn(move || work(&sender));
-    if started.is_err() {
-        return Vec::new();
-    }
-    let left = || until.checked_duration_since(Instant::now());
-    std::iter::from_fn(|| receiver.recv_timeout(left()?).ok()).collect()
+/// The comparisons of evidence with the text it was cut from. A runtime has one, and a
+/// process one runtime: at most one of them reads at a time, also after its call went on.
+#[derive(Default)]
+struct Comparisons {
+    is_busy: Arc<AtomicBool>,
 }
 
-/// Which of the variants `wanted` are found before `until` to tell every value that a name
-/// tells in `input`.
-fn told_until(
-    until: Option<Instant>,
-    places: &Arc<Places>,
-    input: &Value,
-    wanted: BTreeSet<usize>,
-) -> Vec<usize> {
-    let (places, input) = (Arc::clone(places), input.clone());
-    sent_until(until, move |sender| {
-        let names = places.names(&input);
-        for variant in wanted {
-            if sender.send((variant, names.are_told_by(variant))).is_err() {
-                return;
-            }
+/// The turn of one comparison, which ends with it, however that ends.
+struct Turn(Arc<AtomicBool>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Comparisons {
+    /// Everything that the work `prepare` makes sends before `until`. It runs beside the
+    /// call, which waits no longer than that for it, whatever it reads. It is asked to end
+    /// then: what it is given says no. Nothing is sent, and nothing prepared, while one
+    /// before it still reads.
+    fn sent_until<T, W>(&self, until: Option<Instant>, prepare: impl FnOnce() -> W) -> Vec<T>
+    where
+        T: Send + 'static,
+        W: FnOnce(&mpsc::Sender<T>, &dyn Fn() -> bool) + Send + 'static,
+    {
+        let Some(until) = until.filter(|until| Instant::now() < *until) else {
+            return Vec::new();
+        };
+        if self.is_busy.swap(true, Ordering::Acquire) {
+            return Vec::new();
         }
-    })
-    .into_iter()
-    .filter_map(|(variant, is_told)| is_told.then_some(variant))
-    .collect()
+        let turn = Turn(Arc::clone(&self.is_busy));
+        let work = prepare();
+        let (sender, receiver) = mpsc::channel();
+        let goes_on = Arc::new(AtomicBool::new(true));
+        let asked = Arc::clone(&goes_on);
+        let started = std::thread::Builder::new().spawn(move || {
+            let _turn = turn;
+            let is_in_time = || asked.load(Ordering::Relaxed) && Instant::now() < until;
+            if is_in_time() {
+                work(&sender, &is_in_time);
+            }
+        });
+        if started.is_err() {
+            return Vec::new();
+        }
+        let left = || until.checked_duration_since(Instant::now());
+        let in_time = std::iter::from_fn(|| {
+            let sent = receiver.recv_timeout(left()?).ok();
+            sent.filter(|_| Instant::now() < until)
+        });
+        let sent = in_time.collect();
+        goes_on.store(false, Ordering::Relaxed);
+        sent
+    }
+
+    /// Which of the variants `wanted` are found before `until` to tell every value that a
+    /// name tells in `input`.
+    fn told_until(
+        &self,
+        until: Option<Instant>,
+        places: &Arc<Places>,
+        input: &Value,
+        wanted: BTreeSet<usize>,
+    ) -> Vec<usize> {
+        let told = self.sent_until(until, || {
+            let (places, input) = (Arc::clone(places), input.clone());
+            move |sender: &mpsc::Sender<_>, goes_on: &dyn Fn() -> bool| {
+                let names = places.names(&input, goes_on);
+                for variant in wanted {
+                    if !goes_on() || sender.send((variant, names.are_told_by(variant))).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let told = told.into_iter();
+        told.filter_map(|(variant, is_told)| is_told.then_some(variant))
+            .collect()
+    }
 }
 
 #[cfg(test)]

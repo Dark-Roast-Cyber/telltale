@@ -45,14 +45,17 @@ type Assigned = (Range<usize>, usize);
 /// marker as a secret's name, so a value that stands where a name does is the name of the
 /// list behind it: `password: {"value": ["…", "…"]}`.
 ///
-/// `None` where that cannot be told: these go on, or a quote is in more strings than are
-/// read.
-fn told_values(text: &str) -> Option<(Vec<Range<usize>>, Vec<Assigned>)> {
+/// `None` where that cannot be told: these go on, a quote is in more strings than are
+/// read, or `goes_on` says no.
+fn told_values(
+    text: &str,
+    goes_on: &dyn Fn() -> bool,
+) -> Option<(Vec<Range<usize>>, Vec<Assigned>)> {
     if text.contains(&"\\".repeat((1 << (MAX_DEPTH + 1)) - 1)) {
         return None;
     }
-    let mut values = named_values(text);
-    let assigned = assignment_places(text);
+    let mut values = named_values(text, goes_on)?;
+    let assigned = assignment_places(text, goes_on)?;
     let names = assigned.iter();
     let names = names.flat_map(|(key, end)| names_at(text, key.end..*end));
     let mut names: Vec<_> = names.collect();
@@ -91,7 +94,7 @@ fn told_values(text: &str) -> Option<(Vec<Range<usize>>, Vec<Assigned>)> {
             let name = names.get(name);
             name.is_some_and(|name| name.start <= value.start)
         };
-        let found = named_values(&marked).into_iter();
+        let found = named_values(&marked, goes_on)?.into_iter();
         let found = found.map(|value| source(value.start)..source(value.end));
         let found: Vec<_> = found.filter(|value| !known(value)).collect();
         if found.is_empty() {
@@ -150,7 +153,7 @@ fn word_end(text: &str, start: usize) -> usize {
 
 impl Values {
     fn of(text: &str) -> Option<Self> {
-        let (mut values, assigned) = told_values(text)?;
+        let (mut values, assigned) = told_values(text, &|| true)?;
         values.extend(assigned.into_iter().map(|(key, end)| key.start..end));
         values.sort_unstable_by_key(|value| (value.start, value.end));
         values.dedup();
@@ -244,10 +247,16 @@ pub struct SamePlace {
 
 impl NamedValues {
     pub fn of(whole: &str) -> Self {
+        Self::of_while(whole, &|| true)
+    }
+
+    /// The same where `goes_on` is asked again and again. Once it says no, reading ends and
+    /// nothing can be told.
+    pub fn of_while(whole: &str, goes_on: &dyn Fn() -> bool) -> Self {
         Self(if !can_name_a_secret(whole) {
             Some(Vec::new())
         } else if whole.len() <= MAX_MULTILINE_INPUT_BYTES {
-            told_values(whole).map(|(mut values, assigned)| {
+            told_values(whole, goes_on).map(|(mut values, assigned)| {
                 values.extend(assigned.into_iter().map(|(key, end)| key.end..end));
                 merged(values)
             })
@@ -259,6 +268,16 @@ impl NamedValues {
     /// Whether `part`, read alone, tells everything of the values that the whole text
     /// holds at `places`.
     pub fn are_told_by(&self, part: &str, places: &[SamePlace]) -> bool {
+        self.are_told_while(part, places, &|| true)
+    }
+
+    /// The same as [`Self::of_while`] reads.
+    pub fn are_told_while(
+        &self,
+        part: &str,
+        places: &[SamePlace],
+        goes_on: &dyn Fn() -> bool,
+    ) -> bool {
         let Some(values) = &self.0 else {
             return false;
         };
@@ -277,7 +296,7 @@ impl NamedValues {
         if held.peek().is_none() {
             return true;
         }
-        let Self(Some(told)) = Self::of(part) else {
+        let Self(Some(told)) = Self::of_while(part, goes_on) else {
             return false;
         };
         held.all(|value| {

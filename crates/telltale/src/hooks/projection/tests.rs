@@ -600,7 +600,7 @@ fn a_variant_that_tells_every_value_shows_none() {
         }
         let input = Value::Object(input);
         let projected = project(&input).unwrap();
-        let names = projected.places.names(&input);
+        let names = projected.places.names(&input, &|| true);
         let (whole, is_cut) = redact_multiline_full(&input.to_string());
         if is_cut {
             continue;
@@ -639,7 +639,7 @@ fn every_piece_stands_where_it_came_from() {
         "short": "s",
     });
     let projected = project(&input).unwrap();
-    let names = projected.places.names(&input);
+    let names = projected.places.names(&input, &|| true);
     let places = &projected.places;
     for (variant, pieces) in projected.variants.iter().zip(&places.pieces) {
         let mut found = Vec::new();
@@ -676,6 +676,6 @@ fn a_long_argv_is_placed_once() {
     let places = &projected.places;
     let held: usize = places.leaves.iter().map(|leaf| leaf.lengths.len()).sum();
     assert_eq!(held, 150_000 + 2);
-    let names = places.names(&input);
+    let names = places.names(&input, &|| true);
     assert!((0..=projected.variants.len()).all(|index| names.are_told_by(index)));
 }

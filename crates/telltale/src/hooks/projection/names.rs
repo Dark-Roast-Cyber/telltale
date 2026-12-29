@@ -102,6 +102,7 @@ pub struct ProjectedNames<'a> {
     leaves: Vec<OnceCell<Leaf>>,
     /// By leaf and start: most pieces are in many variants.
     told: RefCell<HashMap<(usize, usize), bool>>,
+    goes_on: &'a dyn Fn() -> bool,
 }
 
 /// What is read of a leaf once.
@@ -115,10 +116,10 @@ struct Leaf {
 }
 
 impl Leaf {
-    fn text(&self) -> Option<&(String, NamedValues)> {
+    fn text(&self, goes_on: &dyn Fn() -> bool) -> Option<&(String, NamedValues)> {
         let read = || {
             let text = serde_json::from_str::<String>(&format!("\"{}\"", self.escaped)).ok()?;
-            let named = NamedValues::of(&text);
+            let named = NamedValues::of_while(&text, goes_on);
             Some((text, named))
         };
         self.text.get_or_init(read).as_ref()
@@ -126,16 +127,18 @@ impl Leaf {
 }
 
 impl Places {
-    /// What names tell in `input`, which these are of. Reads all of it.
-    pub fn names(&self, input: &Value) -> ProjectedNames<'_> {
+    /// What names tell in `input`, which these are of. Reads all of it, and tells nothing
+    /// more once `goes_on` says no.
+    pub fn names<'a>(&'a self, input: &Value, goes_on: &'a dyn Fn() -> bool) -> ProjectedNames<'a> {
         let (input, scalars) = written(input);
         ProjectedNames {
             places: self,
-            named: NamedValues::of(&input),
+            named: NamedValues::of_while(&input, goes_on),
             input,
             scalars,
             leaves: self.leaves.iter().map(|_| OnceCell::new()).collect(),
             told: RefCell::default(),
+            goes_on,
         }
     }
 }
@@ -146,7 +149,11 @@ impl ProjectedNames<'_> {
     /// the text of a rule does not hold, or more than a piece away in the same value.
     pub fn are_told_by(&self, index: usize) -> bool {
         let pieces = self.places.pieces.get(index);
-        pieces.is_some_and(|pieces| pieces.iter().all(|piece| self.are_told_in(piece)))
+        pieces.is_some_and(|pieces| {
+            pieces
+                .iter()
+                .all(|piece| (self.goes_on)() && self.are_told_in(piece))
+        })
     }
 
     fn are_told_in(&self, piece: &Piece) -> bool {
@@ -211,13 +218,13 @@ impl ProjectedNames<'_> {
         } else {
             format!("{}{own}", leaf.escaped.get(..*head)?)
         };
-        if !self.named.are_told_by(&part, &places) {
+        if !self.named.are_told_while(&part, &places, self.goes_on) {
             return Some(false);
         }
         if own.len() == leaf.escaped.len() {
             return Some(true);
         }
-        let (text, named) = leaf.text()?;
+        let (text, named) = leaf.text(self.goes_on)?;
         let Part { head, range } = &piece.text;
         let part = if piece.rewritten {
             String::new()
@@ -226,7 +233,7 @@ impl ProjectedNames<'_> {
         };
         let places = [(0..*head, 0), (range.clone(), *head)];
         let places = places.map(|(in_whole, in_part)| SamePlace { in_whole, in_part });
-        Some(named.are_told_by(&part, &places))
+        Some(named.are_told_while(&part, &places, self.goes_on))
     }
 }
 

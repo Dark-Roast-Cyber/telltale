@@ -3415,12 +3415,16 @@ fn redact_assignments<E>(
 /// literal behind a prefix or in a call there that does not close on its line
 /// ([`open_value_end`]): the end of `text` where it may close after it.
 fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
-    let spans = assignment_places(text).into_iter();
-    spans.map(|(value, end)| (value.start, end)).collect()
+    let spans = assignment_places(text, &|| true).unwrap_or_default();
+    spans
+        .into_iter()
+        .map(|(value, end)| (value.start, end))
+        .collect()
 }
 
-/// [`assignment_spans`], each as its key up to its value, and its end.
-fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
+/// [`assignment_spans`], each as its key up to its value, and its end. `None` once
+/// `goes_on` says no.
+fn assignment_places(text: &str, goes_on: &dyn Fn() -> bool) -> Option<Vec<(Range<usize>, usize)>> {
     let mut spans = Vec::new();
     let mut segment_start = 0;
     let segment = |start: usize, end: usize, spans: &mut Vec<(Range<usize>, usize)>| {
@@ -3441,6 +3445,9 @@ fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
         );
         let mut offset = 0;
         while offset < scanned.len() {
+            if !goes_on() {
+                return;
+            }
             if let Some(assignment) = scanner.scan(offset, true) {
                 let value = offset + assignment.value_start;
                 let is_part = assignment.is_part;
@@ -3461,7 +3468,7 @@ fn assignment_places(text: &str) -> Vec<(Range<usize>, usize)> {
         segment_start = url.end();
     }
     segment(segment_start, text.len(), &mut spans);
-    spans
+    goes_on().then_some(spans)
 }
 
 /// How far before a quote [`open_value_start`] reads for an assignment whose

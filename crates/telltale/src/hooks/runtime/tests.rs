@@ -628,29 +628,55 @@ fn evidence_takes_a_part_of_the_time_that_is_left() {
     }
 }
 
-/// The time ends while the work runs: the call goes on at once with what was sent, and the
-/// work ends at its next send.
+/// The call waits no longer than it may, whatever the work does, and only what was sent
+/// until then counts.
 #[test]
-fn a_call_does_not_wait_for_work_past_its_time() {
+fn work_beside_a_call_does_not_hold_it() {
+    let comparisons = Comparisons::default();
     let (gate, wait) = mpsc::channel::<()>();
     let (ended, end) = mpsc::channel();
     let until = Instant::now() + Duration::from_millis(100);
-    let sent = sent_until(Some(until), move |sender| {
-        sender.send(1).unwrap();
-        wait.recv().unwrap();
-        ended.send(sender.send(2).is_err()).unwrap();
+    let sent = comparisons.sent_until(Some(until), || {
+        move |sender: &mpsc::Sender<u8>, goes_on: &dyn Fn() -> bool| {
+            sender.send(1).unwrap();
+            wait.recv().unwrap();
+            ended.send(!goes_on() && sender.send(2).is_err()).unwrap();
+        }
     });
     // The work still waits here, so it did not hold the call.
     assert_eq!(sent, [1]);
     assert!(Instant::now() >= until);
+    // Until it ends no other is prepared, however often a call asks.
+    for _ in 0..100 {
+        let later = Some(Instant::now() + Duration::from_secs(60));
+        let sent = comparisons.sent_until(later, || -> fn(&mpsc::Sender<u8>, &dyn Fn() -> bool) {
+            panic!("prepared")
+        });
+        assert!(sent.is_empty());
+    }
     gate.send(()).unwrap();
     assert!(end.recv().unwrap());
-    assert!(sent_until(None, |sender| sender.send(1).unwrap()).is_empty());
-    let panics = sent_until(Some(Instant::now() + Duration::from_secs(60)), |sender| {
-        sender.send(1).unwrap();
-        panic!("synthetic");
-    });
-    assert_eq!(panics, [1]);
+    // Nor is one whose time is over or was none.
+    for until in [None, Some(Instant::now())] {
+        let sent = comparisons.sent_until(until, || -> fn(&mpsc::Sender<u8>, &dyn Fn() -> bool) {
+            panic!("prepared")
+        });
+        assert!(sent.is_empty());
+    }
+    // One that fails gives its turn back.
+    for _ in 0..3 {
+        while comparisons.is_busy.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        let later = Some(Instant::now() + Duration::from_secs(60));
+        let panics = comparisons.sent_until(later, || {
+            |sender: &mpsc::Sender<u8>, _: &dyn Fn() -> bool| {
+                sender.send(1).unwrap();
+                panic!("synthetic");
+            }
+        });
+        assert_eq!(panics, [1]);
+    }
 }
 
 /// The same with a real comparison: one that is not done in its time tells nothing.
@@ -660,10 +686,23 @@ fn a_comparison_that_ends_too_late_tells_nothing() {
     let input = json!({"payload": member, "note": "x"});
     let projected = crate::hooks::projection::project(&input).unwrap();
     let wanted: BTreeSet<usize> = (0..projected.variants.len()).collect();
+    let comparisons = Comparisons::default();
     let told = |time| {
         let until = Some(Instant::now() + time);
-        told_until(until, &projected.places, &input, wanted.clone())
+        comparisons.told_until(until, &projected.places, &input, wanted.clone())
     };
+    let started = Instant::now();
     assert!(!told(Duration::from_secs(120)).is_empty());
-    assert!(told(Duration::from_millis(1)).is_empty());
+    let whole = started.elapsed();
+    // However often that happens, no reading is left behind: each ends soon after its call.
+    let started = Instant::now();
+    for _ in 0..20 {
+        assert!(told(Duration::from_millis(1)).is_empty());
+        while comparisons.is_busy.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+    let ended = started.elapsed();
+    assert!(ended < whole * 10, "{ended:?} of {whole:?} each");
+    assert!(!told(Duration::from_secs(120)).is_empty());
 }

@@ -194,9 +194,12 @@ fn blanks(text: &str) -> String {
 }
 
 /// The ranges of `text` with the values that only a neighbour names, also where one
-/// is repeated, in order.
-pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
+/// is repeated, in order. `None` once `goes_on` says no.
+pub(super) fn named_values(text: &str, goes_on: &dyn Fn() -> bool) -> Option<Vec<Range<usize>>> {
     let tokens = Tokens::new(text);
+    if !goes_on() {
+        return None;
+    }
     let mut found = tokens.values(None);
     let source = Neighbours::new(text);
     if !source
@@ -205,9 +208,12 @@ pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
         .values
         .is_empty()
     {
+        if !goes_on() {
+            return None;
+        }
         found.extend(tokens.values(Some(&source)));
     }
-    beside_urls(text, found)
+    goes_on().then(|| beside_urls(text, found))
 }
 
 /// `end`, the finished text of every other step for a full transcript, with a marker
