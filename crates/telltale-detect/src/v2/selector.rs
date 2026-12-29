@@ -156,25 +156,15 @@ selectors! {
 }
 
 impl SelectorId {
-    /// Those that read what a call returned.
-    const OF_RESULTS: [Self; 4] = [
-        Self::ToolResult,
-        Self::ToolSearchableResult,
-        Self::CompatToolResult,
-        Self::GovernedFacet(governed::TOOL_RESULT_TEXT),
-    ];
-
     /// Whether this reads what a call returned.
     pub(crate) fn reads_result(self) -> bool {
-        Self::OF_RESULTS.contains(&self)
-    }
-
-    /// Whether evidence in `field` is of a selector that [`Self::reads_result`].
-    pub(crate) fn is_result_field(field: &str) -> bool {
-        let mut fields = Self::OF_RESULTS
-            .map(super::rule_v1::evidence_field)
-            .into_iter();
-        fields.any(|of_result| of_result == field)
+        matches!(
+            self,
+            Self::ToolResult
+                | Self::ToolSearchableResult
+                | Self::CompatToolResult
+                | Self::GovernedFacet(governed::TOOL_RESULT_TEXT)
+        )
     }
 
     pub fn required_capability(self) -> Option<CapabilityId> {

@@ -5,7 +5,9 @@ use crate::v2::SelectorId;
 use crate::v2::modifier_link::Calls;
 use crate::v2::process_chain::ReportedChains;
 use crate::v2::related::batches;
-use crate::v2::rule_v1::{Material, ReadSession, RuleV1MatchEvidence, evidence_from};
+use crate::v2::rule_v1::{
+    FieldEvidence, Material, ReadSession, RuleV1MatchEvidence, evidence_from,
+};
 use crate::v2::session::{ProcessRules, SourceSession};
 use std::cell::Cell;
 
@@ -184,13 +186,15 @@ impl ReadSession for View<'_, '_> {
             material,
             |selector, budget| {
                 let field = Unheld::field(selector);
-                let Some((_, text)) = kept.fields.iter().find(|(own, _)| *own == field) else {
+                let Some(kept) = kept.fields.iter().find(|kept| kept.field == field) else {
                     return Ok(None);
                 };
-                budget.charge(text.len())?;
-                Ok(self
-                    .hash(at.0, selector)
-                    .map(|hash| (text.to_string(), hash)))
+                budget.charge(kept.text.len())?;
+                Ok(self.hash(at.0, selector).map(|hash| FieldEvidence {
+                    text: kept.text.to_string(),
+                    hash,
+                    is_withheld: kept.is_withheld,
+                }))
             },
         )
     }

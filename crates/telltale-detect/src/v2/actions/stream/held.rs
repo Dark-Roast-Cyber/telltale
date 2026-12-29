@@ -115,6 +115,14 @@ pub(super) struct HeldCommand {
     pub(super) pipe: Option<Range<usize>>,
 }
 
+/// The redacted text of a field that session rules matched, and whether an event may not
+/// show it.
+pub(super) struct KeptField {
+    pub(super) field: u8,
+    pub(super) text: Box<str>,
+    pub(super) is_withheld: bool,
+}
+
 /// What is held of an observation something matched.
 pub(super) struct Kept {
     pub(super) kind: ObservationFamily,
@@ -122,7 +130,7 @@ pub(super) struct Kept {
     pub(super) tool: Option<Rc<str>>,
     pub(super) time: Option<Box<str>>,
     /// The redacted text of the fields session rules matched.
-    pub(super) fields: Vec<(u8, Box<str>)>,
+    pub(super) fields: Vec<KeptField>,
     pub(super) action: Option<HeldAction>,
     pub(super) command: Option<HeldCommand>,
     /// What is reported of its process-chain matches, by their place.
@@ -164,7 +172,7 @@ impl Kept {
     }
 
     fn bytes(&self) -> usize {
-        let fields = self.fields.iter().map(|(_, text)| 24 + text.len());
+        let fields = self.fields.iter().map(|kept| 24 + kept.text.len());
         let evidence = self.action.iter().flat_map(|action| &action.evidence);
         let evidence = evidence.map(|e| 160 + e.counted_bytes);
         let command = self.command.iter().map(|command| {

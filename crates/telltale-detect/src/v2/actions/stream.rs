@@ -565,12 +565,16 @@ impl<'a> SourceStream<'a> {
         let mut without_text = 0;
         for selector in Unheld::at(0, shown).selectors() {
             let field = Unheld::field(selector);
-            let Some((text, hash)) = evidence_material(selector, o, &mut free)? else {
+            let Some(shown) = evidence_material(selector, o, &mut free)? else {
                 without_text |= 1 << field;
                 continue;
             };
-            self.store.hashes.push((at, field, digest_of(&hash)?));
-            kept.fields.push((field, text.into()));
+            self.store.hashes.push((at, field, digest_of(&shown.hash)?));
+            kept.fields.push(KeptField {
+                field,
+                text: shown.text.into(),
+                is_withheld: shown.is_withheld,
+            });
         }
         for (rule, paths) in matched {
             self.store.matches.push(RuleMatch {

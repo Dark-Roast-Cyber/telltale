@@ -660,3 +660,54 @@ fn a_withheld_result_has_the_findings_of_one_that_is_shown() {
         );
     }
 }
+
+/// What fits an event is counted with the texts themselves, so an event of withheld
+/// results holds as many matches as one of results that are shown.
+#[test]
+fn withheld_results_take_the_room_of_shown_ones_in_an_event() {
+    // Each of five rules shows the text: few calls fill an event.
+    let mut rules = Pipeline::builder().without_bundled_defaults();
+    for n in 0..5 {
+        let rule = RULES.replace("synthetic.result", &format!("synthetic.result{n}"));
+        rules = rules.rules_document(rule.replace("5a5b6c1e", &format!("5a5b6c1{n}")));
+    }
+    let rules = rules.build().unwrap();
+    let event_of = |first: &str| {
+        let needle = format!("result-needle {}", "w ".repeat(400));
+        let blocks = json!([text_block(first), text_block(&needle), image()]);
+        let lines = (0..400).map(|call| {
+            let id = format!("call-{call}");
+            json!({"type": "user", "uuid": format!("u{call}"), "sessionId": SESSION,
+                "timestamp": TIME, "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": blocks}]}})
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let lines = lines.collect::<Vec<_>>();
+        let source = jsonl(
+            directory.path(),
+            ClientId::Claude,
+            "claude.projects",
+            &lines,
+        );
+        let scan = scan(&rules, &source, "sizes");
+        let mut texts = 0;
+        let mut items = Vec::new();
+        for event in &scan.events {
+            let event = serde_json::to_value(event).unwrap();
+            for item in event["evidence"].as_array().unwrap() {
+                let is_shown = item["redacted_value"].to_string().contains("result-needle");
+                texts += usize::from(is_shown);
+                let omitted = item["field"].as_str().unwrap().contains("omitted");
+                let count = omitted.then(|| item["redacted_value"].clone());
+                items.push(json!([item["field"], item["rule_id"], count]));
+            }
+            items.push(json!([event["event_type"], event["timeline_anchors"]]));
+        }
+        (texts, items)
+    };
+    let shown = event_of(&"some plain words\n".repeat(4_000));
+    let withheld = event_of(&"x".repeat(68_000));
+    assert!(shown.0 > 0 && shown.0 < 2_000, "{}", shown.0);
+    assert_eq!(withheld.0, 0);
+    assert_eq!(shown.1, withheld.1);
+}
