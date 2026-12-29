@@ -6,6 +6,8 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
+  of a cycle, with a complete example host that a test kills at each step.
 - Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
   was, so old OpenCode sessions are not read with the new rules. The guide now says how to
   read them, and how to tell known actions under their new keys. See

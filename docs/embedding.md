@@ -227,7 +227,7 @@ fn main() -> Result<(), PipelineError> {
 
 A compile-tested example lives at `crates/telltale/examples/embed_scan.rs`
 (`cargo run -p telltale-core --example embed_scan -- <session-root>`; use a
-synthetic fixture root).
+synthetic fixture root). A host that scans more than once needs [more](#a-hosts-loop).
 
 The builder shares the CLI's rule content, policy, and evaluation
 semantics: bundled core rules plus the embedded community package
@@ -306,6 +306,48 @@ What an embedder inherits:
   scoring, response metadata, and timeline anchors are deterministic.
 - **Vendor-neutral events.** Envelope formatting (Splunk HEC, Elastic bulk)
   belongs at the host's transport boundary.
+
+## A host's loop
+
+This is the whole order of one cycle. The example
+[`reference_host.rs`](../crates/telltale/examples/reference_host.rs) does it with one
+SQLite database. A test ends that host at each step, starts it again and compares what
+it has with `telltale scan`: nothing is missing and nothing is said twice.
+
+1. **Build once.** One `Pipeline` for the life of the process, with
+   `process_chain = true` to find what the CLI finds.
+2. **List** with `discover_sources`. If it fails, take `discover_sources_best_effort`,
+   note the listing as incomplete, and take no source for deleted. Spell the root the
+   same way each time: tokens and source-bound keys rest on the exact path.
+3. **Check the rules.** Where a stored token was made with another semantic identity,
+   plan a second reading; see [replacing rule content](#replacing-rule-content).
+4. **Scan** each source with `scan_source_resuming_controlled`, the stored token or
+   `None`, and a deadline. Session files take no token and are read whole.
+5. **On a failure**, store nothing and keep the token. `retry()` says when to scan again.
+   After `ResumeRegressed`, scan without the token and record a gap. A scan that was
+   [interrupted](#bounded-work) is no failure: store what it has and go on.
+6. **Store, in one transaction** that takes the write lock first:
+   1. For each of `action_records_v2()`, in order: `check_delivered`, then the finding,
+      then its `entries()`; see [host wire](#host-wire-and-durable-handoff).
+   2. The session events, if you keep them. Their IDs are new in each scan and they
+      describe the session as that scan saw it, so replace the one with the same source,
+      session, type and rules. Alert on actions, not on these: a session rule can count
+      what no single action shows, such as any use of a shell.
+   3. The token with its semantic identity, unless
+      `resume_position_ahead_of(SystemTime::now())`; see
+      [resuming OpenCode scans](#resuming-opencode-scans).
+7. **Go on at once** with the new token while `backlog_unfinished()`, unless the position
+   is ahead of the clock.
+8. **Deliver** what the transaction stored, from the database, not from the scan.
+
+A host that is killed before the commit scans the same again, and one that is killed after
+it finds the same actions known. A chain across two windows of a backlog can be missed;
+the CLI finds more of these.
+
+Scans are synchronous and can take seconds: keep them off the threads of an async
+runtime. `Pipeline`, scans, tokens and errors are `Send + Sync`, so several threads can
+scan with one pipeline. Let one at a time work on a source, from reading its token to
+storing the next.
 
 ## Detailed action scanning
 
@@ -2049,11 +2091,10 @@ source, return `None`.
   `resume:v1:opencode.sqlite:session_part_window:<checkpoint>:<cut>:<binding>`.
   Those continue strictly after the raw cut without the overlap, even when the
   cut is below the prior monotone checkpoint. Regression checks still use the
-  checkpoint, not the cut. Persisting each token and scanning again drains a
-  backlog; complete windows return to the overlapping form. A token is opaque, so do
+  checkpoint, not the cut. Complete windows
+  return to the overlapping form. A token is opaque, so do
   not look into its text: `SourceScan::backlog_unfinished()` is `true` after a window
-  that was cut. Scan again at once then, without waiting for a change. After a failed
-  scan it is `false`, and the last token still says where to go on. Older
+  that was cut, and `false` after a failed scan. Older
   `session_message_drain:` tokens still parse, but replay the checkpoint's
   overlap because they do not retain a trustworthy raw cut. Older readers
   reject the new coordinate. A `part` token from a release that read older
@@ -2133,7 +2174,7 @@ source, return `None`.
   ten-minute overlap ahead of the given clock. When it is `true`:
   1. Accept the findings, but do not store the token. Keep the last one that was not
      ahead, or none, and scan with that again. New messages are then read, and those
-     since that token are read again: deduplicate as above.
+     since that token are read again.
   2. Tell the operator. It ends when the clock is right, or the session with the wrong
      time is deleted.
   3. If only a token that is ahead was stored, drop it and scan without one. Messages
