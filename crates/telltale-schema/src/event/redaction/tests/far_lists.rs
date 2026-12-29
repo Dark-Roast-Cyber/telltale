@@ -196,8 +196,15 @@ fn many_hits_read_a_field_once() {
     for at in hits {
         let hit = Some(at..at + NEEDLE.len());
         let free = &mut |_| Ok::<_, std::convert::Infallible>(());
-        let Ok((found, _)) =
-            PrivacySanitizer::try_sanitize_field_excerpt(&text, &[], None, hit, &names, free);
+        let Ok((found, _)) = PrivacySanitizer::try_sanitize_field_excerpt(
+            &text,
+            &[],
+            None,
+            hit,
+            &names,
+            false,
+            free,
+        );
         assert!(!found.text.contains("Synth"));
         count += 1;
     }

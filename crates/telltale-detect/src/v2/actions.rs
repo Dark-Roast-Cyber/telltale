@@ -26,7 +26,7 @@ use telltale_schema::event::{
 };
 use telltale_schema::observation::*;
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
-use telltale_schema::tokenization::{Slot, is_slot_char};
+use telltale_schema::tokenization::Slot;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
@@ -461,32 +461,15 @@ impl ActionEvidence {
             .flat_map(|before| view.added_breaks.iter().map(move |at| before + at))
             .collect();
         // Breaks, shown words and the hit are all on the evaluated text.
-        let (mut excerpt, otherwise) = PrivacySanitizer::try_sanitize_field_excerpt(
+        let (mut excerpt, counted_bytes) = PrivacySanitizer::try_sanitize_field_excerpt(
             text,
             &breaks,
             shown,
             hit,
             names,
+            budget.tokenized,
             &mut |bytes| budget.charge(bytes),
         )?;
-        let mut counted_bytes = otherwise.as_ref().unwrap_or(&excerpt).text.len();
-        // Tokenized mode, as `super::tokenization::sanitized`: render what is
-        // left of each slot, with the highlight, and sanitize that again.
-        // Its own breaks and shown words were applied by the first pass; a cut
-        // in either pass is a cut. Limitation: when the first pass found no
-        // exact highlight and rendering grows the excerpt past the evidence
-        // bound, the second pass has no hit to anchor on and cuts from the
-        // start.
-        if budget.tokenized {
-            let charge = &mut |bytes| budget.charge(bytes);
-            if let Some(otherwise) = otherwise {
-                counted_bytes = rendered(otherwise, charge)?.text.len();
-                excerpt = rendered(excerpt, &mut |_| Ok(()))?;
-            } else {
-                excerpt = rendered(excerpt, charge)?;
-                counted_bytes = excerpt.text.len();
-            }
-        }
         if field == "tool_result" && view.result_withheld {
             excerpt = EvidenceExcerpt {
                 text: WITHHELD.to_owned(),
@@ -531,26 +514,6 @@ impl ActionEvidence {
     pub fn elided_after(&self) -> bool {
         self.elided_after
     }
-}
-
-/// `excerpt` of a tokenized text with what is left of each slot rendered.
-fn rendered(
-    excerpt: EvidenceExcerpt,
-    charge: &mut impl FnMut(usize) -> Result<(), ProcessingError>,
-) -> Result<EvidenceExcerpt, ProcessingError> {
-    if !excerpt.text.contains(is_slot_char) {
-        return Ok(excerpt);
-    }
-    let ranges: Vec<Range<usize>> = excerpt.highlight.clone().into_iter().collect();
-    let (rendered, mut ranges) = telltale_schema::tokenization::render(&excerpt.text, &ranges);
-    let again =
-        PrivacySanitizer::try_sanitize_command_excerpt(&rendered, &[], None, ranges.pop(), charge)?;
-    Ok(EvidenceExcerpt {
-        text: again.text,
-        highlight: again.highlight,
-        elided_before: excerpt.elided_before || again.elided_before,
-        elided_after: excerpt.elided_after || again.elided_after,
-    })
 }
 
 /// What a same-pass context neighbor is; never a tool result.

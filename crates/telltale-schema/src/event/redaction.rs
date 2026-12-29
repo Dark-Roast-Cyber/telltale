@@ -2280,14 +2280,24 @@ impl PrivacySanitizer {
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
         let names = FarNames::default();
-        let excerpts = Self::try_sanitize_field_excerpt(text, breaks, shown, hit, &names, charge);
-        Ok(excerpts?.0)
+        let (found, is_far) = Self::command_excerpt(text, breaks, shown, hit, &names, charge)?;
+        Ok(if is_far && !found.text.is_empty() {
+            record_text::withheld()
+        } else {
+            found
+        })
     }
 
     /// [`Self::try_sanitize_command_excerpt`] for one of several hits in a field, whose
-    /// `names` are the same for all of them. Beside an excerpt that is withheld for a
-    /// value whose name is far from it is what it would be otherwise: for the accounts of
-    /// a caller, which decide what is reported, and never to be shown.
+    /// `names` are the same for all of them, and which can hold slots of a tokenized text
+    /// (`is_tokenized`): what is left of each is rendered, with the highlight, and that is
+    /// sanitized again. Limitation: when the first pass found no exact highlight and
+    /// rendering grows the excerpt past the evidence bound, the second pass has no hit to
+    /// anchor on and cuts from the start.
+    ///
+    /// Beside it is how many bytes a caller is to count for it, which decides what else is
+    /// reported: where it is withheld for a value whose name is far from it, those it
+    /// would have otherwise.
     #[doc(hidden)]
     pub fn try_sanitize_field_excerpt<E>(
         text: &str,
@@ -2295,13 +2305,38 @@ impl PrivacySanitizer {
         shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
         names: &FarNames,
+        is_tokenized: bool,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
-    ) -> Result<(EvidenceExcerpt, Option<EvidenceExcerpt>), E> {
-        let (found, is_far) = Self::command_excerpt(text, breaks, shown, hit, names, charge)?;
-        Ok(if is_far && !found.text.is_empty() {
-            (record_text::withheld(), Some(found))
-        } else {
-            (found, None)
+    ) -> Result<(EvidenceExcerpt, usize), E> {
+        let (mut found, is_far) = Self::command_excerpt(text, breaks, shown, hit, names, charge)?;
+        let is_withheld = is_far && !found.text.is_empty();
+        if is_tokenized {
+            found = Self::rendered_excerpt(found, charge)?;
+        }
+        let counted = found.text.len();
+        if is_withheld {
+            found = record_text::withheld();
+        }
+        Ok((found, counted))
+    }
+
+    /// `excerpt` of a tokenized text with what is left of each slot rendered. A cut in
+    /// either pass is a cut.
+    fn rendered_excerpt<E>(
+        excerpt: EvidenceExcerpt,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<EvidenceExcerpt, E> {
+        if !excerpt.text.contains(crate::tokenization::is_slot_char) {
+            return Ok(excerpt);
+        }
+        let ranges: Vec<Range<usize>> = excerpt.highlight.clone().into_iter().collect();
+        let (rendered, mut ranges) = crate::tokenization::render(&excerpt.text, &ranges);
+        let again = Self::try_sanitize_command_excerpt(&rendered, &[], None, ranges.pop(), charge)?;
+        Ok(EvidenceExcerpt {
+            text: again.text,
+            highlight: again.highlight,
+            elided_before: excerpt.elided_before || again.elided_before,
+            elided_after: excerpt.elided_after || again.elided_after,
         })
     }
 
