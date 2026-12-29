@@ -3,9 +3,10 @@ use std::path::Path;
 use tempfile::tempdir;
 
 use super::{
-    LocalJsonlSink, RotationConfig, cleanup_rotated_files, date_from_days_since_epoch,
-    maybe_rotate_with_mode, parse_rotated_name, rotated_path,
+    LocalJsonlSink, RotationConfig, cleanup_rotated_files, date_from_days_since_epoch, journal,
+    maybe_rotate_with_mode, parse_rotated_name,
 };
+use crate::sink::jsonl::faults::{self, Fault};
 use crate::sink::test_support::make_health_event;
 use crate::sink::{EventSink, emit_events};
 
@@ -95,6 +96,89 @@ fn non_durable_rotation_keeps_only_the_configured_number_of_generations() {
     );
 }
 
+/// The events of each write, by the files that are left, oldest first.
+fn kept_after_each_write(directory: &Path, archives: &[&str], keep: usize) -> Vec<Vec<usize>> {
+    for name in archives {
+        std::fs::write(directory.join(name), "{}\n").expect("archive");
+    }
+    let log_path = directory.join("telltale-events.jsonl");
+    let rotation = RotationConfig {
+        max_size_bytes: 1,
+        keep,
+    };
+    let sink = LocalJsonlSink::with_rotation(&log_path, rotation);
+    let events = [(); 14].map(|()| make_health_event());
+    let kept = events.iter().map(|event| {
+        sink.emit(std::slice::from_ref(event)).expect("emit event");
+        let files = super::discover_jsonl_generations(&log_path).expect("discover files");
+        let files = files.iter().map(|file| std::fs::read_to_string(&file.path));
+        let found = files.filter_map(|text| {
+            let text = text.expect("log");
+            events
+                .iter()
+                .position(|event| text.contains(&event.event_id))
+        });
+        found.collect()
+    });
+    kept.collect()
+}
+
+/// The counters of the day go past 9 and the first names become free again.
+#[test]
+fn rotation_deletes_the_oldest_archive() {
+    let newest = |count: usize| (count.saturating_sub(2)..=count).collect::<Vec<_>>();
+    for archives in [
+        &[][..],
+        // The clock was ahead for a time.
+        &["telltale-events-2999-01-01.jsonl"],
+        &[
+            "telltale-events-2999-01-01.2.jsonl",
+            "telltale-events-2999-01-01.9.jsonl",
+        ],
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let kept = kept_after_each_write(temp.path(), archives, 2);
+        for (count, kept) in kept.into_iter().enumerate() {
+            assert_eq!(kept, newest(count), "{archives:?}: write {count}");
+        }
+    }
+}
+
+/// No file can come after this one. The log grows, and nothing is lost or replaced.
+#[test]
+fn a_log_that_cannot_be_rotated_is_still_written() {
+    let temp = tempdir().expect("tempdir");
+    let last = format!("telltale-events-2999-01-01.{}.jsonl", usize::MAX);
+    let kept = kept_after_each_write(temp.path(), &[&last], 2);
+    assert_eq!(kept.len(), 14);
+    let log = std::fs::read_to_string(temp.path().join("telltale-events.jsonl")).expect("log");
+    assert_eq!(log.lines().count(), 14);
+    assert_eq!(
+        std::fs::read(temp.path().join(last)).expect("archive"),
+        b"{}\n"
+    );
+}
+
+/// A directory is never deleted, and its name is not used again.
+#[test]
+fn rotation_goes_on_beside_a_directory_with_a_name_of_the_pattern() {
+    let temp = tempdir().expect("tempdir");
+    let directory = temp.path().join("telltale-events-2999-01-01.1.jsonl");
+    std::fs::create_dir(&directory).expect("directory");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let rotation = RotationConfig {
+        max_size_bytes: 1,
+        keep: 1,
+    };
+    let sink = LocalJsonlSink::with_rotation(&log_path, rotation);
+    for _ in 0..4 {
+        sink.emit(&[make_health_event()]).expect("emit event");
+    }
+    let names = super::rotated_entries(&log_path).expect("names");
+    let names = names.iter().map(|entry| (entry.counter, entry.is_file));
+    assert_eq!(names.collect::<Vec<_>>(), [(1, false), (4, true)]);
+}
+
 #[test]
 fn reopening_non_durable_sink_appends_without_changing_rotation_policy() {
     let temp = tempdir().expect("tempdir");
@@ -150,17 +234,202 @@ fn rotation_disabled_does_not_rotate() {
     assert!(rotated.is_empty(), "no rotated files when disabled");
 }
 
-#[test]
-fn trailing_partial_jsonl_record_is_refused() {
+/// The log with `last` after one event, once another event was written.
+fn written_after(last: &[u8]) -> (Result<(), String>, Vec<u8>, [Vec<u8>; 2]) {
     let temp = tempdir().expect("tempdir");
-    let log_path = temp.path().join("logs/telltale-events.jsonl");
-    std::fs::create_dir_all(log_path.parent().expect("parent")).expect("parent");
-    std::fs::write(&log_path, b"{\"event_type\":\"partial\"").expect("partial log");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let lines = [make_health_event(), make_health_event()]
+        .map(|event| super::serialize_jsonl_events(&[event]).expect("line"));
+    std::fs::write(&log_path, [&lines[0], last].concat()).expect("log");
+    let result = LocalJsonlSink::new(&log_path).emit_canonical_jsonl_bytes(&lines[1], false);
+    let log = std::fs::read(&log_path).expect("log");
+    (result.map_err(|error| error.to_string()), log, lines)
+}
 
-    let error = LocalJsonlSink::new(&log_path)
-        .emit(&[make_health_event()])
-        .expect_err("partial record must fail closed");
-    assert!(error.to_string().contains("partial record"));
+/// The start of a record with every member that a release can put there.
+const START: &str = r#"{"timestamp":"2026-04-30T23:59:59.000Z","event_time":"at \"nöon\"","observed_at":"2026-04-30T23:59:59.000Z","ingested_at":"2026-04-30T23:59:59.000Z","time_source":"override","time_confidence":"low","time_override_reason":"unparseable_source_timestamp","schema_version":"3.0","event_id":"tellt"#;
+
+/// A process that ended while it wrote leaves part of a record, of any length.
+#[test]
+fn an_unfinished_last_record_is_removed() {
+    let line = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+    let written = &line[..line.len() - 2];
+    // The rest of a record is not looked at, so a few places there are enough.
+    let early = (1..=400).step_by(3).map(|length| &written[..length]);
+    let late = [written.len() / 2, written.len()].map(|length| &written[..length]);
+    let start = START.as_bytes();
+    let every = (1..=start.len()).map(|length| &start[..length]);
+    for last in early.chain(late).chain(every) {
+        let (result, log, [first, next]) = written_after(last);
+        let shown = String::from_utf8_lossy(last);
+        result.unwrap_or_else(|error| panic!("{shown}: {error}"));
+        assert!(log == [first, next].concat(), "{shown}");
+    }
+}
+
+/// It starts like a record, but no release wrote it.
+#[test]
+fn a_last_line_that_contradicts_a_record_is_kept() {
+    for (right, wrong) in [
+        (
+            "2026-04-30T23:59:59.000Z\",\"event_time",
+            "not-a-date\",\"foreign",
+        ),
+        ("2026-04-30", "2026-04-31"),
+        ("2026-04-30T", "2026-04-30 "),
+        ("2026-04-30T23:59:59.000Z", "2026-04-30T23:59:59Z"),
+        ("event_time", "level"),
+        ("observed_at", "foreign"),
+        ("observed_at\":\"2026", "observed_at\":\"x"),
+        ("\"observed_at", " \"observed_at"),
+        ("override\"", "elsewhere\""),
+        ("low", "0.5"),
+        ("unparseable", "other"),
+        ("3.0", "2.0"),
+        (":\"3.0", ":3"),
+    ] {
+        let last = START.replacen(right, wrong, 1);
+        assert_ne!(last, START);
+        let end = last.find(wrong).expect("wrong") + wrong.len();
+        for last in [&last, &last[..end]] {
+            let (result, log, [first, _]) = written_after(last.as_bytes());
+            let error = result.expect_err(last);
+            assert!(
+                error.contains("bytes that are no Telltale record"),
+                "{error}"
+            );
+            assert!(log == [&first, last.as_bytes()].concat(), "{last}");
+        }
+    }
+}
+
+/// Some editors leave out the last line end.
+#[test]
+fn a_whole_last_record_without_a_line_end_is_kept() {
+    let line = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+    let (result, log, [first, next]) = written_after(&line[..line.len() - 1]);
+    result.expect("a later event is written");
+    assert!(log == [first, line, next].concat());
+}
+
+/// Nobody can say what these are, so they are neither removed nor made records.
+#[test]
+fn anything_else_at_the_end_is_kept_and_refused() {
+    let line = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+    let whole = &line[..line.len() - 1];
+    let unknown_id = String::from_utf8(whole.to_vec())
+        .expect("text")
+        .replace("telltale-", "other-");
+    let mut huge = br#"{"timestamp":""#.to_vec();
+    huge.resize(telltale_schema::event::EVENT3_MAX_INPUT_BYTES + 100, b'x');
+    for last in [
+        b"{}".as_slice(),
+        b"12",
+        b"text",
+        b"{\"event_type\":\"partial\"",
+        b"{\"timestamp\":\"\xff",
+        b"\0\0\0\0",
+        &[&line[..40], b"\0\0"].concat(),
+        &[whole, b"\r"].concat(),
+        &[whole, whole].concat(),
+        unknown_id.as_bytes(),
+        &huge,
+    ] {
+        let (result, log, [first, _]) = written_after(last);
+        let error = result.expect_err("refused");
+        let shown = String::from_utf8_lossy(&last[..last.len().min(60)]).into_owned();
+        let place = if last.len() > 1 << 20 {
+            "the last line".to_owned()
+        } else {
+            format!("to its first {} bytes", first.len())
+        };
+        assert!(error.contains(&place), "{shown}: {error}");
+        assert!(log == [&first, last].concat(), "{shown}: the log changed");
+    }
+}
+
+/// A power loss can leave zeros where a record was to be. The message says what they
+/// are and what to do, and doing that is enough.
+#[test]
+fn zero_bytes_at_the_end_are_kept_until_someone_cuts_them_off() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let sink = LocalJsonlSink::new(&log_path);
+    sink.emit(&[make_health_event()]).expect("first event");
+    let whole = std::fs::read(&log_path).expect("log");
+    let damaged = [&whole[..], &[0; 4096]].concat();
+    std::fs::write(&log_path, &damaged).expect("zeros");
+    let error = sink.emit(&[make_health_event()]).expect_err("refused");
+    let error = error.to_string();
+    let advice = format!("cut the original to its first {} bytes", whole.len());
+    for text in ["4096 zero bytes, as after a power loss", &advice] {
+        assert!(error.contains(text), "{error}");
+    }
+    assert!(std::fs::read(&log_path).expect("log") == damaged);
+
+    std::fs::write(&log_path, &whole).expect("cut as told");
+    sink.emit(&[make_health_event()]).expect("goes on");
+    assert!(std::fs::read(&log_path).expect("log").starts_with(&whole));
+}
+
+/// A full disk: some whole records of a batch were written, then part of one.
+#[test]
+fn a_write_that_fails_halfway_leaves_nothing() {
+    let events = [(); 3].map(|()| make_health_event());
+    let batch = super::serialize_jsonl_events(&events).expect("batch");
+    let first = batch.iter().position(|byte| *byte == b'\n').expect("line") + 1;
+    for written in [0, 10, first, first + 10, batch.len()] {
+        let temp = tempdir().expect("tempdir");
+        let log_path = temp.path().join("telltale-events.jsonl");
+        let sink = LocalJsonlSink::new(&log_path);
+        sink.emit(&[make_health_event()]).expect("first event");
+        let before = std::fs::read(&log_path).expect("log");
+        faults::set(&[Fault::Write(written)]);
+        let error = sink.emit(&events).expect_err("failed write");
+        let error = error.downcast_ref::<std::io::Error>().expect("I/O error");
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+        assert!(std::fs::read(&log_path).expect("log") == before);
+        sink.emit(&events).expect("there is room again");
+        assert!(std::fs::read(&log_path).expect("log") == [before, batch.clone()].concat());
+    }
+}
+
+/// What cannot be undone at once is put right by the next write.
+#[test]
+fn a_log_that_cannot_be_cut_back_is_repaired_later() {
+    for undo in [Fault::Truncate, Fault::Sync] {
+        let temp = tempdir().expect("tempdir");
+        let log_path = temp.path().join("telltale-events.jsonl");
+        let sink = LocalJsonlSink::new(&log_path);
+        sink.emit(&[make_health_event()]).expect("first event");
+        let before = std::fs::read(&log_path).expect("log");
+        let next = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+        faults::set(&[Fault::Write(30), undo]);
+        sink.emit_canonical_jsonl_bytes(&next, false)
+            .expect_err("failed write");
+        // The repair can fail too. Then nothing is written, and it is tried again.
+        std::fs::write(&log_path, [&before, &next[..30]].concat()).expect("cut line");
+        faults::set(&[undo]);
+        sink.emit_canonical_jsonl_bytes(&next, false)
+            .expect_err("failed repair");
+        faults::set(&[]);
+        sink.emit_canonical_jsonl_bytes(&next, false)
+            .expect("repaired");
+        assert!(std::fs::read(&log_path).expect("log") == [before, next].concat());
+    }
+}
+
+/// After a failed sync the bytes can be stored, and a reader can have seen them.
+#[test]
+fn a_failed_sync_is_told_and_removes_nothing() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let batch = super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+    faults::set(&[Fault::Sync]);
+    let sink = LocalJsonlSink::new(&log_path);
+    sink.emit_canonical_jsonl_bytes(&batch, false)
+        .expect_err("failed sync");
+    assert!(std::fs::read(&log_path).expect("log") == batch);
 }
 
 #[test]
@@ -225,7 +494,7 @@ fn non_utf8_active_name_fails_before_rotation() {
 #[test]
 fn rotated_path_uses_date_and_extension() {
     let active = Path::new("/tmp/logs/telltale-events.jsonl");
-    let rotated = rotated_path(active, "2026-06-21").expect("rotated path");
+    let rotated = journal::rotated_path(active, "2026-06-21", 0).expect("rotated path");
     assert_eq!(
         rotated,
         Path::new("/tmp/logs/telltale-events-2026-06-21.jsonl")
@@ -465,4 +734,53 @@ fn date_from_days_since_epoch_matches_known_dates() {
 }
 
 #[cfg(test)]
+mod missing;
 mod privacy;
+
+/// A log shipper that opens the log without sharing its deletion. Telltale can still
+/// add to the log and cut it. It cannot rename it, so that write fails, and the first
+/// one after the reader is gone succeeds.
+#[cfg(windows)]
+#[test]
+fn a_reader_without_delete_sharing_costs_no_event() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_AND_WRITE: u32 = 1 | 2;
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let line = || super::serialize_jsonl_events(&[make_health_event()]).expect("line");
+    let [first, second, third] = [line(), line(), line()];
+    std::fs::write(&log_path, [&first[..], &first[..30]].concat()).expect("cut line");
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(READ_AND_WRITE)
+        .open(&log_path)
+        .expect("reader");
+
+    let sink = LocalJsonlSink::new(&log_path);
+    sink.emit_canonical_jsonl_bytes(&second, false)
+        .expect("cut and add");
+    faults::set(&[Fault::Write(30)]);
+    sink.emit_canonical_jsonl_bytes(&third, false)
+        .expect_err("failed write");
+    let whole = [first, second].concat();
+    assert!(std::fs::read(&log_path).expect("log") == whole);
+
+    let rotation = RotationConfig {
+        max_size_bytes: 1,
+        keep: 1,
+    };
+    let rotating = LocalJsonlSink::with_rotation(&log_path, rotation);
+    rotating
+        .emit_canonical_jsonl_bytes(&third, false)
+        .expect_err("the log cannot be renamed");
+    assert!(std::fs::read(&log_path).expect("log") == whole);
+    drop(reader);
+    rotating
+        .emit_canonical_jsonl_bytes(&third, false)
+        .expect("rotated");
+    let files = super::discover_jsonl_generations(&log_path).expect("files");
+    let texts = files
+        .iter()
+        .map(|file| std::fs::read(&file.path).expect("log"));
+    assert!(texts.collect::<Vec<_>>() == [whole, third]);
+}

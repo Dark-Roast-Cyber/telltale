@@ -13,6 +13,7 @@ fn blocked_failure(sink: &str, status: u16) -> SinkFailure {
         error: "synthetic authentication failure".into(),
         prior_attempts: 0,
         prior_error_class: None,
+        undelivered: None,
     }
 }
 

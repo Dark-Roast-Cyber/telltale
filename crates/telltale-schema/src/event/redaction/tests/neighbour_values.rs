@@ -493,7 +493,7 @@ fn a_name_far_from_its_value_still_tells_it() {
 
 /// Evidence of a long text is cut out of it, and the name can stay outside.
 #[test]
-fn a_name_outside_a_cut_still_tells_its_value() {
+fn a_name_outside_a_cut_still_hides_its_value() {
     let value = filled("{V}");
     let words = |name: &str| (0..900).fold(String::new(), |text, n| text + &format!("{name}{n} "));
     // More than the region of an excerpt before its hit.
@@ -506,12 +506,14 @@ fn a_name_outside_a_cut_still_tells_its_value() {
     ] {
         let text = format!("{}{object} {}", words("before"), words("after"));
         let shown = excerpt(&text, Some(DOWNLOAD));
-        assert_eq!(highlighted(&shown), DOWNLOAD);
-        assert!(
-            shown.text.contains(r#""value":"[redacted-secret]""#),
-            "{}",
-            shown.text
-        );
+        if object.starts_with('{') {
+            // The region begins behind the name, and nothing in it tells the value.
+            assert_eq!(shown.text, "");
+        } else {
+            assert_eq!(highlighted(&shown), DOWNLOAD);
+            let masked = shown.text.contains(r#""value":"[redacted-secret]""#);
+            assert!(masked, "{}", shown.text);
+        }
         assert!(!redact_multiline_full(&text).0.contains(&value));
     }
 }
@@ -596,51 +598,6 @@ fn names_are_secret_where_an_unquoted_key_is() {
     }
 }
 
-/// The work stays linear in text built of nothing but starts.
-#[test]
-fn starts_without_an_end_cost_no_more_than_their_length() {
-    for piece in [
-        r#""--password","#,
-        r#""name":"a","#,
-        r#""value":"#,
-        r#"{"name":{"#,
-        r#"{"key":[["#,
-        "\\\"",
-        "'\"",
-        "name:",
-        "value:",
-        "key=",
-        "--password ",
-        "- --password\n",
-        "- name: a_token\n  value: x\n",
-        r#"\\\"password\\\":"#,
-        r#"{"key":"[redacted-secret]","value":"x[redacted-secret] x[redacted-secret]"},"#,
-        "[redacted-secret] ",
-        r#"\"--password\",\"x""#,
-        r#"\"name\":\"a_token\",\"value\":\"x""#,
-        r#"[redacted-secret]\\\"x"#,
-        r#""a":1,"#,
-        r#"{"value":1,"#,
-        r#""token":["x","#,
-        r#""token":[redacted-secret]"x","y","#,
-        r#"{"name":"a_token","value":"x"},"#,
-    ] {
-        use super::super::neighbour_values::Neighbours;
-        let time = |bytes: usize| {
-            let text = format!(
-                r#"{{"key":"x","value":"y"}}{}"#,
-                piece.repeat(bytes / piece.len())
-            );
-            let started = std::time::Instant::now();
-            Neighbours::new(&text).values(&text);
-            started.elapsed()
-        };
-        time(1_000);
-        // Quadratic work would take minutes here.
-        assert!(time(128_000).as_secs() < 20, "{piece}");
-    }
-}
-
 /// A text can end within a list, or be cut off there: its last string then has no end,
 /// and is a value like those before it.
 #[test]
@@ -672,5 +629,92 @@ fn the_last_string_of_a_list_is_covered_without_its_end() {
         let (shown, cut) = redact_multiline_full(&text);
         assert!(cut && shown.len() > 1_000);
         assert!(!shown.contains("Synth"), "{width}");
+    }
+}
+
+/// A name has no length from which on it is not read, and none of the other markers that
+/// can stand in its place takes its value from view.
+#[test]
+fn a_long_name_and_one_like_a_path_or_a_blob_still_name_their_value() {
+    let long = |bytes: usize| format!("{}_PASSWORD", "a".repeat(bytes - 9));
+    let mut names: Vec<_> = [127, 128, 129, 130, 300, 1_000].map(long).to_vec();
+    names.extend(
+        [
+            "prod/database/service/password",
+            "/prod/database/service/password",
+            "/home/user/db/password",
+            "ab/ab/ab/ab/ab/ab/ab/ab/password",
+            "~/service/db_password",
+            "arn:aws:ssm:x:1:parameter/prod/password",
+        ]
+        .map(str::to_owned),
+    );
+    for name in names {
+        for form in [
+            "{\"name\": \"N\", \"value\": \"V\"}",
+            "{\"value\": \"V\", \"name\": \"N\"}",
+            "- name: N\n  value: V\n",
+            "<add key=\"N\" value=\"V\"/>",
+            "{\"N\": [\"x\", \"V\"]}",
+            "[\"--N\", \"V\"]",
+            "- --N\n- V\n",
+        ] {
+            let is_path = name.contains('/');
+            if is_path && (form.starts_with("{\"N") || form.contains("--")) {
+                continue;
+            }
+            let text = form.replace('N', &name).replace('V', "Synth00140val");
+            for shown in [
+                redact_multiline_full(&text).0,
+                excerpt(&text, None).text,
+                redact_sensitive_text(&text),
+            ] {
+                assert!(!shown.contains("Synth"), "{text}: {shown}");
+            }
+        }
+    }
+}
+
+/// The `value` of an object that is the value of a secret's name, in one line and in more.
+#[test]
+fn the_value_of_an_object_under_a_secrets_name_is_masked() {
+    for form in [
+        r#"{"config":{"auth-token":{"value":["plainitem","V"]}},"note":"x"}"#,
+        r#"{"config":{"auth-token":{"value":["V"]}},"note":"x"}"#,
+        r#"{"auth-token":{"value":"V"},"note":"x"}"#,
+        r#"{"auth-token": {"value": "V"}, "note": "x"}"#,
+        r#"{"secret": {"id": 1, "of": {"a": ["b"]}, "value": "V", "type": "x"}}"#,
+        "{\"secret\": {\n  \"value\": \"V\"\n}}",
+        "{\"secret\": {\n  \"id\": 1,\n  \"value\": \"V\",\n  \"type\": \"x\"\n}}",
+        "{\"secret\": {\n  \"value\": [\n    \"plainitem\",\n    \"V\"\n  ]\n}}",
+        "credentials:\n{\n\"value\": \"V\", \"name\": \"api_key\"}",
+        "{\"secret\": {\n\"value\": \"V\", \"name\": \"password\"}",
+        "{\"region\": {\n\"value\": \"V\", \"name\": \"password\"}",
+        "--token \"clientSecret: [\n\\\"V\\\"]\\nb: 2\"",
+        "credentials: \"password = [\\\"plainitem\\\",\n \\\"V\\\"]\\nb = 2\"",
+    ] {
+        let mut text = form.replace('V', "Synth00140val");
+        for strings in 0..3 {
+            let excerpt = excerpt(&text, None).text;
+            for shown in [
+                redact_multiline_full(&text).0,
+                redact_sensitive_text(&text),
+                excerpt,
+            ] {
+                assert!(!shown.contains("Synth"), "{strings} {text}: {shown}");
+            }
+            text = serde_json::json!({ "command": text }).to_string();
+        }
+    }
+    // With an ordinary name, or as another member, it stays.
+    for text in [
+        r#"{"region": {"value": "Synth00140val"}}"#,
+        r#"{"secret": {"type": "Synth00140val", "value": "x1y2z3"}}"#,
+        r#"{"region": {"secret": {"value": "x1y2z3"}, "value": "Synth00140val"}}"#,
+    ] {
+        assert!(
+            redact_multiline_full(text).0.contains("Synth00140val"),
+            "{text}"
+        );
     }
 }

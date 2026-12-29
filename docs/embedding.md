@@ -524,12 +524,16 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   (`with_operands_of`, `arguments_or_operands`), and rules read those. A
   result replaced whole that is a list of content blocks is `null` in
   `tool.result` too, and the call keeps text of its blocks
-  (`with_result_text_of`, `result_or_text`), which rules and session records
-  read. At most 64 KiB of text is kept, less where the observation has less
-  room, each block's text whole or not at all. A rule that finds nothing in it is not evaluated.
-  In any list that lost a text, a text that redaction reads otherwise beside the
-  lost one is left out and recorded too: it can be the value of a secret whose
-  name is gone. A
+  (`with_result_text_of`, `result_or_text`), which rules read. At most 64 KiB of
+  text is kept, less where the observation has less room, each block's text
+  whole or not at all. A rule that finds nothing in it is not evaluated.
+  What is kept can hold the value of a secret whose name is gone. Rules read it
+  all the same. To show it, take
+  `shown_result`: it gives the marker `[redacted]` where `withholds_result`, which is
+  where it is not certain that redaction hides without the lost text all that it
+  hides with it (see [cut results](privacy-model.md#cut-results)). Only
+  `with_result_text_of` finds that out: a host that builds a cut result with
+  `with_result` alone gets `false`, so call it after `with_result`. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept
@@ -1064,6 +1068,14 @@ Three scores exist and must stay distinct: native finding risk
   Native profile 7 adds the `tool_kind` target to the action view for rules that
   select it; the bundled predicates read as in profile 6, and semantic
   identities change from profile 6 while replay identities do not.
+  Native profile 22 reads three things differently. The file a download is saved to is
+  named by what the client requests, not by an option's address (`--referer`), and by
+  every spelling of `-OutFile`; whether a cmdlet passes its response on is read apart
+  from that name. Each curl request between `--next` or `-:` has its own `-G`, and such
+  a command's destination facts are never `complete`. Semantic identities change from
+  profile 21, and with them every `delivery_key` and delivery alias, also of actions
+  that are read as before: a host can be given an action again that it handled. Replay
+  identities do not change.
   Action semantics 3 adds the rule scope `recorded_exclusion`: a custom rule with
   it on `command` selects from the quote-free reading (and each inner command's)
   and judges its exclusion on the recorded text, so a separator or quote inside a
@@ -1209,6 +1221,12 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   never shown: a label that would mask them (`--password`, `key =`, `Bearer`,
   the start of a path with spaces) may lie before the cut. Evidence can therefore be empty, with
   `elided_before` set.
+- A value can have its name further away, as an item of a long list. An excerpt that
+  can show a part of such a value is withheld: empty, with both `elided` flags set. So
+  is every excerpt of a field over 256 KiB that holds a secret's name or a marker. The
+  finding, its score and `omissions()` are the same either way.
+- `tool_result` evidence of a [cut result](privacy-model.md#cut-results) that may not be
+  shown is `[redacted]` alone, without `highlight()` and with both `elided` flags set.
 - Where a command opens a quote before a secret's value and never closes it, the
   evidence masks the quote and the first word after it, and shows the rest of the
   command as redaction leaves it: readable, unless the evidence was cut, where the
@@ -1597,6 +1615,9 @@ There is no latency bound; read sources off any latency-sensitive path.
 returned alone on its page, so a page can exceed the page budget by one
 record; memory follows the largest record, as it follows the source for a
 JSONL read.
+
+The text of a [cut tool result](privacy-model.md#cut-results) that may not be shown is
+`[redacted]` alone, and `truncated()` is true. A result without text has empty text.
 
 `truncated()` is also true when the source read itself left part of a value
 out: a tool argument or result over a bound of that client's source read is
@@ -2021,12 +2042,27 @@ source, return `None`.
   row at `-1`, while a cut at `-1` continues from `0`. This is progress, not
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
+- A store in which every `time_updated` is negative has no checkpoint. A scan that reads
+  such a store to its end has no failure and no token: scan again without one. If its
+  first window is cut, `backlog_unfinished()` is `true` and the token continues in the
+  same process, but `ResumeToken::parse` rejects its text. OpenCode does not write such
+  times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
   above. Expect actions from overlapping reads again and deduplicate with replay
-  identity or source-bound coordinates. Chains whose earlier steps fall before
-  the window are not reconstructed.
+  identity or source-bound coordinates.
+- A complete token also looks back at what the selected sessions did before. Where
+  a selected call completes a chain that began up to ten calls earlier, the scan has
+  the chain, and the actions of those earlier calls again, with the identities they
+  had. A host that knows them by `delivery_aliases()` delivers only what is new.
+  Process-chain findings come from the selected calls alone, and their
+  `timeline_index` counts only those.
+  The rest of the scan, such as counts, quarantined units and the next token, says
+  nothing of the earlier calls. Bootstrap, cut and older drain tokens do not look
+  back, so a chain that begins before their selection is not found; the
+  [limits](opencode-live-ingestion.md#chains-that-began-before-the-overlap) are those
+  of the CLI.
 - Resumed reads evaluate bounded windows and issue cut tokens until the
   selection completes, which `backlog_unfinished()` tells.
 - These resumed acquisition failures are atomic, with `coverage() == None` and

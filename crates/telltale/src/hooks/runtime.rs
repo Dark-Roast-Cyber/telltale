@@ -3,12 +3,15 @@
 //! Telltale evaluation, policy, outcome correlation, telemetry) lives here once.
 //! See docs/architecture.md for the contract adapters must uphold.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::ObservationStage;
 use serde_json::{Value, json};
 use telltale_schema::event::SanitizationContext::{Metadata, Summary};
+use telltale_schema::event::{NamedValues, SamePlace};
 use telltale_schema::hooks_record::{
     HOOKS_RECORD_MAX_ARRAY_ITEMS, HooksWindowUnit, TELEMETRY_RECORD_TOO_LARGE,
 };
@@ -20,10 +23,11 @@ use time::macros::format_description;
 use crate::hooks::config::{Config, GrantCover, HOST_RULE_ID_PREFIX, Mode, OnError, ReasonDetail};
 use crate::hooks::engine::{
     Engine, EvalStatus, Evaluation, Focus, Limits, PendingScan, RecoveryBudget, Request, ScanTrace,
-    highest_promotion_score,
+    highest_promotion_score, same_instant,
 };
 use crate::hooks::journal::{Line, bound_history, cut_escaped, cut_utf8};
 use crate::hooks::policy::{self, Basis, Inputs};
+use crate::hooks::projection::Places;
 use crate::hooks::state::{
     Grant, GrantOffer, GrantScope, PendingDecision, SessionHandle, SessionState, Settled,
     StateError, Verdict, ledger_identity, ledger_label,
@@ -359,6 +363,8 @@ pub struct Runtime {
     /// What the evaluator's client calls the current request
     /// ([`PendingDecision::request_id`]).
     request_id: Option<String>,
+    /// Where evidence is compared with the text it was cut from.
+    comparisons: Comparisons,
     /// How long the current call has waited for its session's lock, over
     /// every time it took it, in nanoseconds; [`NO_LOCK_WAIT`] before it
     /// first tries. Atomic so that the runtime stays `Sync`.
@@ -382,6 +388,12 @@ pub const ANSWER_TOO_LATE: &str = "evaluator_answer_too_late";
 /// The call had no time left before its evaluation started; it is not evaluated
 /// and no decision is recorded.
 pub const HOOK_DEADLINE_PASSED: &str = "hook_deadline";
+
+/// The most time that a call waits for the comparison of evidence with the text that its
+/// call or result was cut from.
+const EVIDENCE_TIME: Duration = Duration::from_millis(400);
+/// How much of a result is read for the names of the values in its evaluated start.
+const RESULT_NAMES_BYTES: usize = 256 * 1024;
 /// No state directory resolves. On a tool request it is also the visibility
 /// limit of a call evaluated without its session (`Runtime::tool_requested`).
 pub const STATE_DIR_UNRESOLVED: &str = "state_dir_unresolved";
@@ -799,6 +811,7 @@ impl Runtime {
             deadline: None,
             answer_by: None,
             request_id: None,
+            comparisons: Comparisons::default(),
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
             diagnostics: None,
             #[cfg(test)]
@@ -883,6 +896,7 @@ impl Runtime {
             deadline: None,
             answer_by: None,
             request_id: None,
+            comparisons: Comparisons::default(),
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
             diagnostics: None,
             #[cfg(test)]
@@ -1940,7 +1954,7 @@ impl Runtime {
             });
         }
         if !projected.past_budget {
-            let (result, records, truncated) = self.evaluate(
+            let (mut result, records, truncated) = self.evaluate(
                 ctx,
                 session,
                 lines,
@@ -1949,6 +1963,7 @@ impl Runtime {
                 None,
                 budget,
             );
+            self.withhold_untold(&mut result, &focuses, projected, call);
             return (result, records, truncated, journaled);
         }
         // Read with history after the pieces as later calls will read it: the
@@ -1958,7 +1973,7 @@ impl Runtime {
             stage: ObservationStage::ToolRequested,
             native_id: id.uuid.clone(),
         };
-        let (result, records, truncated) = self.evaluate(
+        let (mut result, records, truncated) = self.evaluate(
             ctx,
             session,
             lines,
@@ -1967,7 +1982,52 @@ impl Runtime {
             Some((&journaled, &focus)),
             budget,
         );
+        // Behind the variants stands what history keeps.
+        focuses.push(focus);
+        self.withhold_untold(&mut result, &focuses, projected, call);
         (result, records, truncated, journaled)
+    }
+
+    /// Empties the evidence of each finding in a variant, of which `focuses` are the
+    /// lines, that does not tell every value a name tells in the whole input: the rules
+    /// read pieces, and redaction read no more. This is after the evaluation and changes
+    /// no verdict; where it could take too long, the evidence is emptied.
+    fn withhold_untold(
+        &self,
+        result: &mut Result<Evaluation, &'static str>,
+        focuses: &[Focus],
+        projected: &crate::hooks::projection::Projection,
+        call: &ToolCall,
+    ) {
+        let records = match result {
+            Ok(evaluation) if !evaluation.focus_records.is_empty() => &mut evaluation.focus_records,
+            _ => return,
+        };
+        let line_of = |at: &str| {
+            let mut lines = focuses.iter();
+            lines.position(|focus| same_instant(at, &focus.occurred_at))
+        };
+        let lines = records.iter().map(|a| a.record.occurred_at());
+        let lines: Vec<_> = lines.map(|at| at.and_then(line_of)).collect();
+        let wanted: BTreeSet<usize> = lines.iter().flatten().copied().collect();
+        let told = self.comparisons.told_until(
+            self.evidence_until(),
+            &projected.places,
+            &call.input,
+            wanted,
+        );
+        for (action, line) in records.iter_mut().zip(lines) {
+            if !line.is_some_and(|line| told.contains(&line)) {
+                action.record.withhold_evidence();
+            }
+        }
+    }
+
+    /// Until when evidence may be compared with the text it was cut from: a part of the
+    /// time that is left, and none where that is short.
+    fn evidence_until(&self) -> Option<Instant> {
+        let time = (self.remaining() / 4).min(EVIDENCE_TIME);
+        (time >= EVIDENCE_TIME / 4).then(|| Instant::now() + time)
     }
 
     /// The evaluation's telemetry, with every limit on what it could see.
@@ -2528,6 +2588,31 @@ impl Runtime {
             None,
             &mut self.call_budget(),
         );
+        if evaluated_text.len() < result_text.len()
+            && let Ok(evaluation) = &mut evaluated.0
+            && !evaluation.focus_records.is_empty()
+        {
+            // The name of a value can stand behind the cut.
+            let read = cut_utf8(result_text, RESULT_NAMES_BYTES.max(max));
+            let until = self.evidence_until();
+            let found = self.comparisons.sent_until(until, || {
+                let (whole, part) = (read.to_owned(), evaluated_text.to_owned());
+                move |sender: &mpsc::Sender<bool>, goes_on: &dyn Fn() -> bool| {
+                    let place = SamePlace {
+                        in_whole: 0..part.len(),
+                        in_part: 0,
+                    };
+                    let named = NamedValues::of_while(&whole, goes_on);
+                    let _ = sender.send(named.are_told_while(&part, &[place], goes_on));
+                }
+            });
+            let is_told = found == [true];
+            if !is_told {
+                for action in &mut evaluation.focus_records {
+                    action.record.withhold_evidence();
+                }
+            }
+        }
         if let Ok(evaluation) = &mut evaluated.0
             && journaled_text.len() < evaluated_text.len()
         {
@@ -2884,6 +2969,89 @@ fn action_of(call: &ToolCall) -> Action {
             .map(|value| label(value, Metadata)),
         tool_name: Some(label(&call.tool_name, Metadata)),
         input_sha256: Some(input_sha256(&call.input)),
+    }
+}
+
+/// The comparisons of evidence with the text it was cut from. A runtime has one, and a
+/// process one runtime: at most one of them reads at a time, also after its call went on.
+#[derive(Default)]
+struct Comparisons {
+    is_busy: Arc<AtomicBool>,
+}
+
+/// The turn of one comparison, which ends with it, however that ends.
+struct Turn(Arc<AtomicBool>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Comparisons {
+    /// Everything that the work `prepare` makes sends before `until`. It runs beside the
+    /// call, which waits no longer than that for it, whatever it reads. It is asked to end
+    /// then: what it is given says no. Nothing is sent, and nothing prepared, while one
+    /// before it still reads.
+    fn sent_until<T, W>(&self, until: Option<Instant>, prepare: impl FnOnce() -> W) -> Vec<T>
+    where
+        T: Send + 'static,
+        W: FnOnce(&mpsc::Sender<T>, &dyn Fn() -> bool) + Send + 'static,
+    {
+        let Some(until) = until.filter(|until| Instant::now() < *until) else {
+            return Vec::new();
+        };
+        if self.is_busy.swap(true, Ordering::Acquire) {
+            return Vec::new();
+        }
+        let turn = Turn(Arc::clone(&self.is_busy));
+        let work = prepare();
+        let (sender, receiver) = mpsc::channel();
+        let goes_on = Arc::new(AtomicBool::new(true));
+        let asked = Arc::clone(&goes_on);
+        let started = std::thread::Builder::new().spawn(move || {
+            let _turn = turn;
+            let is_in_time = || asked.load(Ordering::Relaxed) && Instant::now() < until;
+            if is_in_time() {
+                work(&sender, &is_in_time);
+            }
+        });
+        if started.is_err() {
+            return Vec::new();
+        }
+        let left = || until.checked_duration_since(Instant::now());
+        let in_time = std::iter::from_fn(|| {
+            let sent = receiver.recv_timeout(left()?).ok();
+            sent.filter(|_| Instant::now() < until)
+        });
+        let sent = in_time.collect();
+        goes_on.store(false, Ordering::Relaxed);
+        sent
+    }
+
+    /// Which of the variants `wanted` are found before `until` to tell every value that a
+    /// name tells in `input`.
+    fn told_until(
+        &self,
+        until: Option<Instant>,
+        places: &Arc<Places>,
+        input: &Value,
+        wanted: BTreeSet<usize>,
+    ) -> Vec<usize> {
+        let told = self.sent_until(until, || {
+            let (places, input) = (Arc::clone(places), input.clone());
+            move |sender: &mpsc::Sender<_>, goes_on: &dyn Fn() -> bool| {
+                let names = places.names(&input, goes_on);
+                for variant in wanted {
+                    if !goes_on() || sender.send((variant, names.are_told_by(variant))).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let told = told.into_iter();
+        told.filter_map(|(variant, is_told)| is_told.then_some(variant))
+            .collect()
     }
 }
 

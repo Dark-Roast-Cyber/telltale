@@ -458,3 +458,256 @@ fn no_value_is_shown_whose_neighbours_name_was_left_out() {
     assert!(!cases.is_empty());
     check(&cases);
 }
+
+/// Texts of which the last holds the value. Redaction hides it beside all of them, but
+/// not beside the first 26 and the one before it alone.
+fn far_name() -> Vec<String> {
+    // Reduced from a random list. `<.9>` and `<w9>` stand for nine dots or words.
+    let mixed = [
+        "password:\n'':['',",
+        "'",
+        "',{''",
+        "''},''",
+        ",l,'',",
+        "'',[],'",
+        "',.,'',",
+        "'',{'''",
+        "'['']''[''[{''",
+        "'",
+        "'[",
+        "'",
+        "']''}'",
+        "'",
+        "'']''{'",
+        "'}'",
+        "'",
+        "'",
+        "'",
+        "'",
+        "'[''",
+        "'']''[''][[",
+        "'",
+        "']]''{'''",
+        "'}''",
+        "'",
+        "'[''['']",
+        ".],'Synth00099val-9x7Kq2<.213>', {'name': 'region', 'value",
+        "',\n'name': 'password'}, 'Synth00104val-9x7Kq2', 'Synth00105val-9x7Kq2<.294>', 'Synth00106val-9x7Kq2<.188> more words', null,",
+        " Synth00107val-9x7Kq2<.22>, Synth00108val-9x7Kq2<.80>, 'Synth00109val-9x7Kq2 more words', 'two Synth00110val-9x7Kq2', '<w195>', Synth00111val-9x7Kq2<.157>, '<w171>', null, 'Synth00112val-9x7Kq2<.153>', 'Synth00113val-9x7Kq2",
+        "..', Synth00114val-9x7Kq2<.83>, 'Synth00115val-9x7Kq2<.215>', 'Synth00116val-9x7Kq2', null,{'note': 'Synth00117val-9x7Kq2',",
+        " 'secrets':Synth00118val-9x7Kq2<.33>}, 'Synth00119val-9x7Kq2<.138>', 'two Synth00120val-9x7Kq2<.223>', 'Synth00121val-9x7Kq2<.53>', [\n'<w5>'], 'Synth00122val-9x7Kq2', 'two Synth00123val-9x7Kq2<.295>', Synth00124val-9x7Kq2<.10>,",
+        " {'api_key': {'api_key'=[\n]}}, 'two Synth00125val-9x7Kq2', 'Synth00126val-9x7Kq2', 'Synth00127val-9x7Kq2<.250> more words",
+        "', 'Synth00128val-9x7Kq2<.201> more words', Synth00129val-9x7Kq2<.123>,",
+        "'two Synth00130val-9x7Kq2<.263>', 'Synth00131val-9x7Kq2'",
+        ", 'Synth00132val-9x7Kq2<.40>', null, 'Synth00133val-9x7Kq2<.214>', {'name': 'api_token',\n    '",
+        "'}",
+        ",'Synth00140val-9x7Kq2",
+    ];
+    let filled = |text: &str| {
+        let mut parts = text.split('<');
+        let mut filled = parts.next().unwrap().to_owned();
+        for part in parts {
+            let (count, rest) = part.split_once('>').unwrap();
+            let (sign, count) = count.split_at(1);
+            let sign = if sign == "w" { "w " } else { sign };
+            filled += &sign.repeat(count.parse().unwrap());
+            filled += rest;
+        }
+        filled
+    };
+    mixed.map(filled).to_vec()
+}
+
+/// Every text and digest of a source's scan and records that a reader can see, with the
+/// findings themselves apart: what matched, its scores and identities.
+fn seen(source: &Source, rules: &Pipeline) -> (String, Vec<Value>, Vec<(String, bool)>) {
+    let scan = scan(rules, source, "seen");
+    let mut found = Vec::new();
+    let mut output = String::new();
+    for event in &scan.events {
+        let event = serde_json::to_value(event).unwrap();
+        found.push(json!([
+            event["rule_ids"],
+            event["risk_score"],
+            event["severity"]
+        ]));
+        output += &event.to_string();
+    }
+    for action in &scan.action_findings {
+        let score = action.promotion_score();
+        found.push(json!([
+            action.rule_ids(),
+            score,
+            action.severity().as_str()
+        ]));
+        output += &format!("{action:?}");
+    }
+    let mut records = Vec::new();
+    for text in [SessionRecordText::Full, SessionRecordText::Bounded] {
+        let mut options = SessionRecordOptions::default();
+        options.content = SessionRecordContent::all();
+        options.text = text;
+        let is_opencode = source.client == ClientId::OpenCode;
+        options.session_id = Some(if is_opencode { "ses_1" } else { SESSION }.to_owned());
+        for record in read_session_records(source, &options).unwrap().records() {
+            if record.kind().as_str() == "tool_result" {
+                records.push((record.text().to_owned(), record.truncated()));
+            }
+        }
+    }
+    (output, found, records)
+}
+
+/// Redaction reads nothing after a text that it cannot divide. A result that is cut there
+/// is read by the rules, and withheld from every output, which says so: evidence and
+/// records hold a marker, and no digest of the text.
+#[test]
+fn a_cut_result_that_cannot_be_judged_is_detected_and_withheld() {
+    let mut long = far_name();
+    let value = "Synth00140val-9x7Kq2.".repeat(239);
+    *long.last_mut().unwrap() = format!(",'{value}{}", "x".repeat(5_000));
+    let rules = synthetic();
+    for (far, tail) in [(far_name(), 16_343), (long, 9_000)] {
+        let mut blocks = vec!["w ".repeat(16_061), "x".repeat(5_000)];
+        blocks.extend(far);
+        blocks.push(format!("result-needle {}", "w ".repeat(tail)));
+        let blocks = json!(
+            blocks
+                .iter()
+                .map(|text| text_block(text))
+                .collect::<Vec<_>>()
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let mut read = 0;
+        for (case, source) in sources(directory.path(), &blocks) {
+            let (output, found, records) = seen(&source, &rules);
+            assert!(!output.contains("Synth00140val"), "{case}, {tail}");
+            let mut shown = records.iter().map(|(text, _)| text);
+            assert!(
+                shown.all(|text| !text.contains("Synth00140val")),
+                "{case}, {tail}"
+            );
+            if found.is_empty() {
+                continue;
+            }
+            read += 1;
+            assert!(!output.contains("result-needle"), "{case}, {tail}");
+            assert_eq!(records.len(), 2, "{case}");
+            for (text, truncated) in records {
+                assert_eq!((text.as_str(), truncated), ("[redacted]", true), "{case}");
+            }
+            let scan = scan(&rules, &source, case);
+            for event in &scan.events {
+                let event = serde_json::to_value(event).unwrap();
+                for item in event["evidence"].as_array().unwrap() {
+                    if item["field"] == "tool_result" {
+                        assert_eq!(item["redacted_value"], "[redacted]", "{case}");
+                        assert_eq!(item.get("hash"), None, "{case}");
+                    }
+                }
+            }
+            for evidence in scan
+                .action_findings
+                .iter()
+                .flat_map(|action| action.evidence())
+            {
+                assert_eq!(evidence.redacted_value(), "[redacted]", "{case}");
+                assert_eq!(evidence.highlight(), None, "{case}");
+                assert!(
+                    evidence.elided_before() && evidence.elided_after(),
+                    "{case}"
+                );
+            }
+        }
+        assert!(read > 3, "the end is read of most: {read}");
+    }
+}
+
+/// The findings of a cut result do not depend on whether it is withheld.
+#[test]
+fn a_withheld_result_has_the_findings_of_one_that_is_shown() {
+    let rules = synthetic();
+    let of = |first: &str| {
+        let blocks = json!([
+            text_block(first),
+            text_block("result-needle Synth42"),
+            image(),
+        ]);
+        let directory = tempfile::tempdir().unwrap();
+        let sources = sources(directory.path(), &blocks);
+        let seen = sources
+            .iter()
+            .map(|(case, source)| (*case, seen(source, &rules)));
+        seen.collect::<Vec<_>>()
+    };
+    let (words, undivided) = ("some plain words\n".repeat(4_000), "x".repeat(68_000));
+    let (shown, withheld) = (of(&words), of(&undivided));
+    for ((case, shown), (_, withheld)) in shown.into_iter().zip(withheld) {
+        assert!(!shown.1.is_empty(), "{case}");
+        assert_eq!(shown.1, withheld.1, "{case}");
+        assert!(shown.0.contains("result-needle Synth42"), "{case}");
+        assert!(!withheld.0.contains("Synth42"), "{case}");
+        assert!(
+            shown
+                .2
+                .iter()
+                .all(|(text, _)| text.contains("result-needle")),
+            "{case}"
+        );
+        assert!(
+            withheld.2.iter().all(|(text, _)| text == "[redacted]"),
+            "{case}"
+        );
+    }
+}
+
+/// What fits an event is counted with the texts themselves, so an event of withheld
+/// results holds as many matches as one of results that are shown.
+#[test]
+fn withheld_results_take_the_room_of_shown_ones_in_an_event() {
+    // Each of five rules shows the text: few calls fill an event.
+    let mut rules = Pipeline::builder().without_bundled_defaults();
+    for n in 0..5 {
+        let rule = RULES.replace("synthetic.result", &format!("synthetic.result{n}"));
+        rules = rules.rules_document(rule.replace("5a5b6c1e", &format!("5a5b6c1{n}")));
+    }
+    let rules = rules.build().unwrap();
+    let event_of = |first: &str| {
+        let needle = format!("result-needle {}", "w ".repeat(400));
+        let blocks = json!([text_block(first), text_block(&needle), image()]);
+        let lines = (0..400).map(|call| {
+            let id = format!("call-{call}");
+            json!({"type": "user", "uuid": format!("u{call}"), "sessionId": SESSION,
+                "timestamp": TIME, "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": id, "content": blocks}]}})
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let lines = lines.collect::<Vec<_>>();
+        let source = jsonl(
+            directory.path(),
+            ClientId::Claude,
+            "claude.projects",
+            &lines,
+        );
+        let scan = scan(&rules, &source, "sizes");
+        let mut texts = 0;
+        let mut items = Vec::new();
+        for event in &scan.events {
+            let event = serde_json::to_value(event).unwrap();
+            for item in event["evidence"].as_array().unwrap() {
+                let is_shown = item["redacted_value"].to_string().contains("result-needle");
+                texts += usize::from(is_shown);
+                let omitted = item["field"].as_str().unwrap().contains("omitted");
+                let count = omitted.then(|| item["redacted_value"].clone());
+                items.push(json!([item["field"], item["rule_id"], count]));
+            }
+            items.push(json!([event["event_type"], event["timeline_anchors"]]));
+        }
+        (texts, items)
+    };
+    let shown = event_of(&"some plain words\n".repeat(4_000));
+    let withheld = event_of(&"x".repeat(68_000));
+    assert!(shown.0 > 0 && shown.0 < 2_000, "{}", shown.0);
+    assert_eq!(withheld.0, 0);
+    assert_eq!(shown.1, withheld.1);
+}

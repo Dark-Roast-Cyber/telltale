@@ -338,6 +338,22 @@ impl WatchProcess {
         }
     }
 
+    /// The first summary that is the wanted one. Others can come before it: a file can be
+    /// seen half written, and a notification can come late.
+    pub(super) fn next_summary_that(
+        &mut self,
+        timeout: Duration,
+        is_wanted: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let summary = self.next_summary(deadline.saturating_duration_since(Instant::now()));
+            if is_wanted(&summary) {
+                return summary;
+            }
+        }
+    }
+
     pub(super) fn wait_for_exit(mut self, timeout: Duration) -> Vec<Value> {
         let deadline = Instant::now() + timeout;
         while self.child.try_wait().expect("poll watch").is_none() {

@@ -40,6 +40,7 @@ fn batch(sessions: usize) -> AcquisitionBatch {
         row_times: None,
         session_positions: None,
         more_sessions: Vec::new(),
+        look_back: Vec::new(),
         transcript_positions: Default::default(),
         source_scale: telltale_schema::observation::SourceScale::FLOOR,
         observations: (0..sessions)

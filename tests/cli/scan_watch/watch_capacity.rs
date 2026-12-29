@@ -354,7 +354,8 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let recovery_started = Instant::now();
     let mut process = spawn("recover");
-    let deadline = recovery_started + Duration::from_secs(30);
+    // Watch looks once a second, and the receiver can take most of another to answer.
+    let deadline = recovery_started + Duration::from_millis(due.saturating_sub(unix_ms()) + 10_000);
     let recovered = loop {
         let snapshot = sustained_process::outbox(&outbox);
         assert_eq!(snapshot["identities"], admitted["identities"]);

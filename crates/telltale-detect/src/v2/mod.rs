@@ -15,7 +15,7 @@ pub use actions::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, ActionModifierSemantics, CanonicalActionFinding,
     ContextOptions, DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions,
-    NativeProfileNotice, ReplayIdentity, SemanticProvenance, SessionRecordLink,
+    NativeProfileNotice, ReplayIdentity, SemanticProvenance, SessionRecordLink, as_reported,
     native_profile_notices,
 };
 pub use control::{ScanControl, ScanStop};
@@ -44,14 +44,14 @@ mod types;
 
 pub use event3::{
     DetectionMatches, Event3CompatibilityContext, Event3SessionMetadata, ProjectedSource,
-    project_event3,
+    is_exportable, project_event3,
 };
 pub use matcher::{MAX_PATTERN_BYTES, MatchState};
 pub use session::{
     CanonicalActivity, CanonicalSessionEvaluation, CanonicalSourceEvaluation, CanonicalSourceInput,
     EvaluationCompletion, EvaluationWorkBudget, OutputOmissions, ProcessingError, VisibilityLimit,
     evaluate_source, evaluate_source_tokenized, evaluate_source_with_options,
-    evaluate_source_with_options_and_work_budget, evaluate_source_with_work_budget,
+    evaluate_source_with_options_and_work_budget, evaluate_source_with_work_budget, links_begun_in,
 };
 
 pub use observation_match::{

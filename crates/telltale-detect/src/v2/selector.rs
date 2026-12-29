@@ -156,6 +156,17 @@ selectors! {
 }
 
 impl SelectorId {
+    /// Whether this reads what a call returned.
+    pub(crate) fn reads_result(self) -> bool {
+        matches!(
+            self,
+            Self::ToolResult
+                | Self::ToolSearchableResult
+                | Self::CompatToolResult
+                | Self::GovernedFacet(governed::TOOL_RESULT_TEXT)
+        )
+    }
+
     pub fn required_capability(self) -> Option<CapabilityId> {
         match self {
             Self::CompatAssistantContext | Self::CompatUserContext => {

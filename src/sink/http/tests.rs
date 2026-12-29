@@ -12,6 +12,13 @@ use crate::sink::{DeliveryError, DeliveryErrorClass};
 /// Mock HTTP server answering each connection with the next status in
 /// `statuses`, then exiting.
 fn start_mock_server(statuses: Vec<u16>) -> (String, thread::JoinHandle<Vec<String>>) {
+    start_mock_server_with_header("X-None: 1", statuses)
+}
+
+fn start_mock_server_with_header(
+    header: &'static str,
+    statuses: Vec<u16>,
+) -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("mock listener");
     let addr = listener.local_addr().expect("mock addr");
     let handle = thread::spawn(move || {
@@ -20,8 +27,9 @@ fn start_mock_server(statuses: Vec<u16>) -> (String, thread::JoinHandle<Vec<Stri
             let (mut stream, _) = listener.accept().expect("accept");
             let request = read_mock_request(&mut stream);
             requests.push(String::from_utf8_lossy(&request).to_string());
-            let response =
-                format!("HTTP/1.1 {status} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let response = format!(
+                "HTTP/1.1 {status} X\r\n{header}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
             stream.write_all(response.as_bytes()).expect("respond");
         }
         requests
@@ -170,6 +178,45 @@ fn post_retries_429_until_success() {
     assert_eq!(response.expect("response").status, 200);
     assert_eq!(attempts, 2);
     assert_eq!(handle.join().expect("mock join").len(), 2);
+}
+
+/// No sooner than it asks, and not at all if a scan cannot wait for so long. A date or
+/// anything else that is no number of seconds is not read.
+#[test]
+fn a_busy_receiver_says_when_to_come_back() {
+    for (header, statuses, waited) in [
+        ("Retry-After: 1", vec![429, 200], true),
+        ("retry-after: 1", vec![503, 200], true),
+        ("Retry-After: 0", vec![429, 200], false),
+        ("Retry-After: 31", vec![429], false),
+        ("Retry-After: -1", vec![429, 200], false),
+        (
+            "Retry-After: Wed, 21 Oct 2099 07:28:00 GMT",
+            vec![429, 200],
+            false,
+        ),
+    ] {
+        let requests = statuses.len();
+        let (url, handle) = start_mock_server_with_header(header, statuses);
+        let client = HttpClient::new(
+            Duration::from_secs(2),
+            fast_retry(2),
+            &TlsOptions::default(),
+        );
+        let began = std::time::Instant::now();
+        let (response, _) = post_with_retries(&client.expect("client"), &url, &[]);
+        assert_eq!(
+            began.elapsed() >= Duration::from_secs(1),
+            waited,
+            "{header}"
+        );
+        assert_eq!(response.is_ok(), requests == 2, "{header}");
+        assert_eq!(
+            handle.join().expect("mock join").len(),
+            requests,
+            "{header}"
+        );
+    }
 }
 
 #[test]

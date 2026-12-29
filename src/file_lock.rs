@@ -231,6 +231,10 @@ pub(crate) struct PinnedFile {
 }
 
 impl PinnedFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn length(&self) -> u64 {
         self.info.length
     }
@@ -651,9 +655,7 @@ impl TempFile {
             .unwrap_or_else(|| OsStr::new("state"))
             .to_os_string();
         for _ in 0..100 {
-            let mut candidate = OsString::from(".");
-            candidate.push(&name);
-            candidate.push(".telltale-tmp-");
+            let mut candidate = temp_prefix(&name);
             candidate.push(Uuid::new_v4().simple().to_string());
             let path = parent.join(candidate);
             match open_temp(&path, mode) {
@@ -719,6 +721,50 @@ impl Drop for TempFile {
     }
 }
 
+/// What the name of every temporary file for `target` starts with. A UUID in its
+/// simple form follows.
+fn temp_prefix(target: &OsStr) -> OsString {
+    let mut prefix = OsString::from(".");
+    prefix.push(target);
+    prefix.push(".telltale-tmp-");
+    prefix
+}
+
+/// Remove the temporary files that killed writers of `target` left beside it: regular
+/// files with exactly the names that [`TempFile`] gives and with no other link. The
+/// caller holds the lock that every writer of `target` takes. All are tried; the first
+/// error is returned.
+pub(crate) fn remove_abandoned_temp_files(target: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(prefix) = target.file_name().map(temp_prefix) else {
+        return Ok(());
+    };
+    let mut result = Ok(());
+    for entry in fs::read_dir(path_parent_or_current(target))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let id = name
+            .as_encoded_bytes()
+            .strip_prefix(prefix.as_encoded_bytes());
+        // Digits 13 and 17 are the version and the variant of a random UUID.
+        let ours = id.is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .iter()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                && id[12] == b'4'
+                && matches!(id[16], b'8' | b'9' | b'a' | b'b')
+        });
+        let path = entry.path();
+        // This is an error for a directory and for a link.
+        if ours && matches!(safe_path_info(&path), Ok(Some(_))) {
+            let removed = stable_file_identity(&path)
+                .and_then(|identity| remove_verified_file(&path, &identity));
+            result = result.and(removed);
+        }
+    }
+    result
+}
+
 pub(crate) fn atomic_replace(
     mut temp: TempFile,
     destination: &Path,
@@ -750,19 +796,34 @@ pub(crate) fn atomic_rename_no_replace(
 pub(crate) fn open_append(
     path: &Path,
 ) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
-    open_append_after(path, || {})
+    open_append_after(path, false, || {})
 }
 
-/// [`open_append`], with `between` run after the check and before the open.
+/// [`open_append`] for a file that may have to be cut back in the same handle. On
+/// Windows a handle that can only append cannot do that, so there the caller has to
+/// go to the end before it writes.
+pub(crate) fn open_log(path: &Path) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
+    open_append_after(path, true, || {})
+}
+
+/// What the open log is now.
+pub(crate) fn log_file_info(file: &File) -> Result<FileInfo, Box<dyn std::error::Error>> {
+    safe_file_info(file, true)
+}
+
+/// [`open_append`], or [`open_log`] when it `can_cut`, with `between` run after the
+/// check and before the open.
 fn open_append_after(
     path: &Path,
+    can_cut: bool,
     between: impl FnOnce(),
 ) -> Result<(File, bool, FileInfo), Box<dyn std::error::Error>> {
     // Kept open until the end; see `FileInfo::is_unchanged_since`.
     let checked = open_checked(path)?;
     between();
     let mut options = OpenOptions::new();
-    options.create(true).append(true).read(true).write(true);
+    options.create(true).read(true).write(true);
+    options.append(!(cfg!(windows) && can_cut));
     configure_no_follow(&mut options);
     configure_mode(&mut options, 0o640);
     let file = options.open(path)?;
