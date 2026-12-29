@@ -6,6 +6,13 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Known limit, scan and watch: when a chain that was reported completes again in the same
+  session, there may be no new alert. For a second script that is downloaded and run, only
+  the download is reported. A second credential read and upload with `azcopy`, also to
+  another target, is not reported at all. The first chain of each kind in a session is.
+  Action findings of the library have every chain. See [a second chain in one
+  session](docs/rule-format.md#a-second-chain-in-one-session) for what is still reported
+  and what helps.
 - Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
   of a cycle, with an example host that a test kills at each step, and says what that host
   leaves out.
