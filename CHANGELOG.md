@@ -67,6 +67,9 @@
   back. A new server under the same name gets the waiting events: use a new name if it must
   not. See [when the durable sinks
   change](docs/telemetry-output.md#when-the-durable-sinks-change).
+- Added, output: `telltale delivery retry-blocked --given-up` sends events again that
+  durable delivery gave up after an outage or another temporary failure. See [releasing
+  blocked deliveries](docs/telemetry-output.md#releasing-blocked-deliveries).
 - Changed, output: with durable delivery, the scan summary said `delivered` while events
   still waited or were blocked. `delivery.status` can now also be `pending` or `unknown`,
   and `telltale status --outbox-path` lists `delivery_blocked`, `delivery_given_up`,

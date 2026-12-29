@@ -290,10 +290,17 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
     if !path.try_exists()? {
         return Ok(None);
     }
-    let outbox = Outbox::open_read_only(path)?;
+    name_given_up(&Outbox::open_read_only(path)?.connection)
+}
+
+fn name_given_up(connection: &Connection) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    // A release changes both counts, so they are read as of one moment.
+    let connection = &connection
+        .unchecked_transaction()
+        .map_err(|error| storage_error("read given-up deliveries", error))?;
     let read = |sql: &str| {
         let row = |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
-        let found = outbox.connection.query_row(sql, [], row).optional();
+        let found = connection.query_row(sql, [], row).optional();
         found.map_err(|error| storage_error("read given-up deliveries", error))
     };
     let Some((since, _)) = read("SELECT created_at, 0 FROM events ORDER BY rowid LIMIT 1")? else {
@@ -303,7 +310,65 @@ pub(crate) fn given_up(path: &Path) -> Result<Option<String>, Box<dyn std::error
         "SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM deliveries
          WHERE state = 'dead' AND last_error_class IS NOT NULL",
     )?;
-    Ok(dead.map(|(count, newest)| format!("{count}@{newest}/{since}")))
+    // Those that were released count on, so that only another one changes the name.
+    let released = ReleasedGivenUp::read(connection)?;
+    Ok(dead.map(|(count, newest)| {
+        let count = count.saturating_add(released.count);
+        format!("{count}@{}/{since}", newest.max(released.newest))
+    }))
+}
+
+/// The given-up deliveries that were released so far, and when the newest of them was
+/// given up.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReleasedGivenUp {
+    count: i64,
+    newest: i64,
+}
+
+impl ReleasedGivenUp {
+    const KEY: &str = "released_given_up";
+
+    fn read(connection: &Connection) -> Result<Self, Box<dyn std::error::Error>> {
+        let sql = "SELECT value FROM meta WHERE key = ?1";
+        let stored = connection.query_row(sql, params![Self::KEY], |row| row.get::<_, String>(0));
+        let stored = stored
+            .optional()
+            .map_err(|error| storage_error("read released deliveries", error))?;
+        stored.map_or(Ok(Self::default()), |stored| {
+            serde_json::from_str(&stored)
+                .map_err(|_| storage_message("stored count of released deliveries is invalid"))
+        })
+    }
+
+    fn write(&self, connection: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+        write_meta(connection, Self::KEY, self)
+    }
+}
+
+fn write_meta(
+    connection: &Connection,
+    key: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let value = serde_json::to_string(value)
+        .map_err(|error| storage_error("encode outbox metadata", error))?;
+    connection
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|error| storage_error("write outbox metadata", error))
+}
+
+/// What became of the given-up deliveries of a sink when they were released.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct GivenUpRelease {
+    pub(crate) released: u64,
+    /// Left as they are, because the sink refused them for good.
+    pub(crate) refused: u64,
 }
 
 impl Outbox {
@@ -1184,6 +1249,86 @@ impl Outbox {
         u64::try_from(changed).map_err(|_| {
             storage_delivery_error("count released blocked deliveries", "row count overflow")
         })
+    }
+
+    /// Make every delivery of a sink that was given up after a temporary failure
+    /// eligible at once, with all its attempts. The last error stays for inspection.
+    /// They do not count towards the limits, as they did not while they were given up. A
+    /// sink that is not configured keeps them as they are.
+    pub(crate) fn release_given_up_for_sink(
+        &mut self,
+        sink_id: &str,
+        now: i64,
+    ) -> Result<GivenUpRelease, Box<dyn std::error::Error>> {
+        let sink_ids = validate_sink_ids(&[sink_id], true)?;
+        let sink_id = &sink_ids[0];
+        let failed = |error| storage_error("release given-up deliveries", error);
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        if !resting::is_configured(&transaction, sink_id)? {
+            return Ok(GivenUpRelease {
+                released: 0,
+                refused: 0,
+            });
+        }
+        let mut last = 0;
+        let mut statement = transaction
+            .prepare(
+                "SELECT last_error_class, last_error_status, COUNT(*), MAX(updated_at),
+                        MAX(rowid)
+                 FROM deliveries
+                 WHERE sink_id = ?1 AND state = 'dead' AND last_error_class IS NOT NULL
+                 GROUP BY last_error_class, last_error_status",
+            )
+            .map_err(failed)?;
+        let row = |row: &rusqlite::Row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        };
+        let groups = statement.query_map(params![sink_id], row).map_err(failed)?;
+        let groups = groups.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+        drop(statement);
+        let mut known = ReleasedGivenUp::read(&transaction)?;
+        let mut result = GivenUpRelease {
+            released: 0,
+            refused: 0,
+        };
+        for (class, status, count, newest, last_row) in groups {
+            let count_of = u64::try_from(count).unwrap_or(0);
+            let is_temporary = decode_error_class(Some(&class), status)?
+                .is_some_and(DeliveryErrorClass::is_retryable);
+            if !is_temporary {
+                result.refused += count_of;
+                continue;
+            }
+            transaction
+                .execute(
+                    "UPDATE deliveries
+                     SET state = 'pending', attempt_count = 0, next_attempt_at = ?1,
+                         updated_at = ?1
+                     WHERE sink_id = ?2 AND state = 'dead' AND last_error_class = ?3
+                       AND last_error_status IS ?4",
+                    params![now, sink_id, class, status],
+                )
+                .map_err(failed)?;
+            result.released += count_of;
+            last = last.max(last_row);
+            known.count = known.count.saturating_add(count);
+            known.newest = known.newest.max(newest);
+        }
+        if result.released > 0 {
+            known.write(&transaction)?;
+            resting::count_after(&transaction, sink_id, last)?;
+        }
+        transaction.commit().map_err(failed)?;
+        Ok(result)
     }
 
     /// Operator action for a blocked sink/event. No automatic path calls this;
@@ -3143,23 +3288,6 @@ fn ensure_sink_identities(
         Some(_) => Ok(()),
         None => write_meta(transaction, "durable_sink_ids", &sink_ids),
     }
-}
-
-fn write_meta(
-    connection: &Connection,
-    key: &str,
-    value: &impl serde::Serialize,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let value = serde_json::to_string(value)
-        .map_err(|error| storage_error("encode outbox metadata", error))?;
-    connection
-        .execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )
-        .map(|_| ())
-        .map_err(|error| storage_error("write outbox metadata", error))
 }
 
 /// The sinks of the last scan, sorted by name.

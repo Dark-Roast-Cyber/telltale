@@ -1248,10 +1248,11 @@ comes. A request that gets no answer adds up to `timeout_ms` to each attempt. No
 connection, a timeout, status 408, 429 or 5xx and a transient HEC code each use up an
 attempt. Refused credentials do not: such an event is `blocked` and waits for you.
 
-An event that is given up counts in `dead_count` and is not sent again.
-`telltale delivery retry-blocked` does not release it: that is only for `blocked`
-events. It stays in the local JSONL, from which you can send it yourself, for example
-with [`telltale export`](#optional-export-and-sink-paths).
+An event that is given up counts in `given_up_count` and is not sent again by itself.
+Once the receiver is back, [`telltale delivery retry-blocked
+--given-up`](#releasing-blocked-deliveries) sends it again. It also stays in the local
+JSONL until that log is deleted, from which you can send it yourself, for example with
+[`telltale export`](#optional-export-and-sink-paths).
 
 If a receiver can be away for longer, set `retry` for each durable sink:
 
@@ -1572,13 +1573,19 @@ telltale delivery retry-blocked \
   --sink corp-splunk
 ```
 
-The command updates only blocked rows for the exact sink identity, not events that
-were [given up](#how-long-durable-delivery-tries). It preserves
+The command updates only blocked rows for the exact sink identity. It preserves
 attempt and error history, and schedules them immediately. It prints only
 `released_blocked=<count>`; a valid sink with no blocked rows reports zero. So does one
 that the last scan did not have, with a warning. Released events do not count towards the
 queue limits any more, nor do events of the sink that came before them. The command waits
 for up to 15 seconds for a scan that is sending.
+
+With `--given-up` it releases the events that were [given
+up](#how-long-durable-delivery-tries) after a temporary failure instead, such as an
+outage: they get all their attempts again. It prints
+`released_given_up=<count> refused_for_good=<count>`. The second count is of events that
+stay given up, because the sink refused what they hold and would again. A request that
+timed out may have arrived, so an event can arrive twice.
 
 `telltale config validate` reports the `outputs.d` delivery posture, while each
 scan summary reports its effective posture and delivery status, including

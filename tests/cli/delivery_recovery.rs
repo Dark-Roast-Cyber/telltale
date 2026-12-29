@@ -100,6 +100,10 @@ impl Setup {
         log.matches("\"event_type\":\"detection\"").count()
     }
 
+    fn all_deliveries(&self) -> usize {
+        delivery_rows(&self.path("outbox/outbox.sqlite")).len()
+    }
+
     fn deliveries(&self, state: &str) -> usize {
         let rows = delivery_rows(&self.path("outbox/outbox.sqlite"));
         rows.iter().filter(|row| row.0 == state).count()
@@ -443,6 +447,23 @@ fn a_scan_and_status_tell_what_is_not_delivered() {
         assert_eq!(status["attention_required"], true, "{state}");
         let reasons = status["attention_reasons"].as_array().expect("reasons");
         assert!(reasons.contains(&reason.into()), "{reasons:?}");
+
+        if state == "dead" {
+            let found = setup.detections();
+            let told = setup.retry_blocked(&["--given-up"]);
+            assert_eq!(
+                told,
+                format!(
+                    "released_given_up={} refused_for_good=0\n",
+                    setup.deliveries("pending")
+                )
+            );
+            setup.scan();
+            assert_eq!(setup.deliveries("acked"), setup.all_deliveries());
+            // They are not found again because fewer are given up now.
+            assert_eq!(setup.detections(), found);
+            assert_eq!(setup.status()["attention_required"], false);
+        }
         stop(server);
     }
 }

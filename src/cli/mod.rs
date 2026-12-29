@@ -418,6 +418,11 @@ enum DeliveryCommand {
         /// Stable configured sink identity to release.
         #[arg(long)]
         sink: String,
+
+        /// Release the deliveries that were given up after a temporary failure
+        /// instead, with all their attempts. What the sink refused for good stays.
+        #[arg(long)]
+        given_up: bool,
     },
 }
 
@@ -1874,7 +1879,11 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Hooks { args } => std::process::exit(hooks::exit_code(&args)),
         Command::Cursor { command } => cursor::run(command)?,
         Command::Delivery { command } => match command {
-            DeliveryCommand::RetryBlocked { outbox_path, sink } => {
+            DeliveryCommand::RetryBlocked {
+                outbox_path,
+                sink,
+                given_up,
+            } => {
                 // No scan sends or takes in events meanwhile.
                 let lock = wait_for_outbox(&outbox_path)?;
                 let mut outbox = crate::sink::outbox::Outbox::open(&outbox_path)?;
@@ -1883,10 +1892,19 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "warning: the last scan had no durable sink of this name, so nothing is released"
                     );
                 }
-                let released =
-                    outbox.release_blocked_for_sink(&sink, crate::sink::outbox::unix_millis())?;
+                let now = crate::sink::outbox::unix_millis();
+                let told = if given_up {
+                    let release = outbox.release_given_up_for_sink(&sink, now)?;
+                    format!(
+                        "released_given_up={} refused_for_good={}",
+                        release.released, release.refused
+                    )
+                } else {
+                    let released = outbox.release_blocked_for_sink(&sink, now)?;
+                    format!("released_blocked={released}")
+                };
                 lock.verify_lock()?;
-                println!("released_blocked={released}");
+                println!("{told}");
             }
         },
         Command::Rules { command } => match command {

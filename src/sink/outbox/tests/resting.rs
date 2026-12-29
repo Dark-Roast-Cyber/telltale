@@ -146,6 +146,8 @@ fn what_is_sent_again_refuses_no_scan_and_goes_out_in_order() {
         (DeliveryState::Pending, true),
         (DeliveryState::Blocked, true),
         (DeliveryState::Blocked, false),
+        (DeliveryState::Dead, true),
+        (DeliveryState::Dead, false),
     ] {
         let mut lab = Lab::new();
         for _ in 0..7 {
@@ -154,13 +156,25 @@ fn what_is_sent_again_refuses_no_scan_and_goes_out_in_order() {
         lab.scan(&["a", "b"]);
         for event in 0..7 {
             lab.record(event, "b", DeliveryState::Acked, 0);
-            if waits_as == DeliveryState::Blocked {
-                lab.record(event, "a", waits_as, 401);
+            match waits_as {
+                DeliveryState::Blocked => lab.record(event, "a", waits_as, 401),
+                DeliveryState::Dead => lab.record(event, "a", waits_as, 503),
+                _ => {}
             }
         }
-        assert!(!lab.admits(at_most(7)), "each counts when it comes");
+        let is_dead = waits_as == DeliveryState::Dead;
+        assert_eq!(
+            lab.admits(at_most(7)),
+            is_dead,
+            "each counts while it waits"
+        );
+        let release = |lab: &mut Lab| {
+            let release = lab.outbox.release_given_up_for_sink("a", 1);
+            release.expect("release").released
+        };
         if returns {
             lab.scan(&["b"]);
+            assert_eq!(release(&mut lab), 0, "the sink is not configured");
             lab.scan(&["a", "b"]);
         }
         let blocked = u64::from(waits_as == DeliveryState::Blocked) * 7;
@@ -168,6 +182,7 @@ fn what_is_sent_again_refuses_no_scan_and_goes_out_in_order() {
             lab.outbox.release_blocked_for_sink("a", 1).unwrap(),
             blocked
         );
+        assert_eq!(release(&mut lab), u64::from(is_dead) * 7);
         assert_eq!(lab.health("a").pending_depth, 7);
         assert_eq!(lab.health("a").resting_count, 0);
         assert!(lab.admits(at_most(1)));

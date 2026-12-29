@@ -137,6 +137,102 @@ fn the_next_retry_is_found_without_reading_all_that_are_due() {
     }
 }
 
+/// Only what failed for something temporary can arrive, so only that is sent again. It
+/// is not news for the sessions either, before it is given up once more.
+#[test]
+fn a_given_up_delivery_is_released_with_fresh_attempts() {
+    let temp = tempdir().expect("temporary directory");
+    let path = private_outbox_path(&temp);
+    let mut outbox = Outbox::open(&path).expect("open outbox");
+    let events = [(); 6].map(|()| marked_event("TT_RELEASE_GIVEN_UP"));
+    let http = |status| Some(DeliveryErrorClass::HttpStatus { status });
+    let unauthorized = Some(DeliveryErrorClass::AuthenticationBlocked { status: 401 });
+    let dead = DeliveryState::Dead;
+    let record = |outbox: &mut Outbox, at: usize, state, class| {
+        let id = &events[at].event_id;
+        record_delivery_for_test(outbox, id, "sink-a", state, 3, None, class).expect("record");
+    };
+    for event in &events {
+        outbox
+            .insert_event(event, &["sink-a", "sink-b"])
+            .expect("insert event");
+    }
+    for (at, state, class) in [
+        (0, dead, http(503)),
+        (1, dead, Some(DeliveryErrorClass::Timeout)),
+        (2, dead, http(400)),
+        (3, dead, None),
+        (4, DeliveryState::Blocked, unauthorized),
+    ] {
+        record(&mut outbox, at, state, class);
+    }
+    let other = &events[0].event_id;
+    record_delivery_for_test(&mut outbox, other, "sink-b", dead, 3, None, http(503))
+        .expect("record");
+
+    let named = || super::super::given_up(&path).expect("name");
+    let before = named();
+    let now = 1_700_000_123_456;
+    let released = outbox
+        .release_given_up_for_sink("sink-a", now)
+        .expect("release");
+    assert_eq!((released.released, released.refused), (2, 1));
+    let state_of = |outbox: &Outbox, at: usize, sink| {
+        let row = outbox.get_delivery(&events[at].event_id, sink);
+        let row = row.expect("read").expect("row");
+        (row.state, row.attempts, row.next_attempt_at)
+    };
+    for at in [0, 1] {
+        let fresh = (DeliveryState::Pending, 0, Some(now));
+        assert_eq!(state_of(&outbox, at, "sink-a"), fresh);
+    }
+    for at in [2, 3] {
+        assert_eq!(state_of(&outbox, at, "sink-a").0, dead);
+    }
+    assert_eq!(state_of(&outbox, 4, "sink-a").0, DeliveryState::Blocked);
+    assert_eq!(state_of(&outbox, 0, "sink-b").0, dead);
+    assert_eq!(named(), before);
+
+    record(&mut outbox, 5, dead, http(400));
+    let after = named();
+    assert_ne!(after, before);
+    record(&mut outbox, 0, dead, http(503));
+    assert_ne!(named(), after);
+}
+
+/// Someone can release them while a scan asks. What is released counts on, so the name
+/// has to be the same before, meanwhile and after.
+#[test]
+fn a_release_meanwhile_does_not_change_the_name() {
+    let temp = tempdir().expect("temporary directory");
+    let path = private_outbox_path(&temp);
+    let mut outbox = Outbox::open(&path).expect("open outbox");
+    let event = marked_event("TT_RELEASE_MEANWHILE");
+    let sinks = (0..150).map(|at| format!("sink-{at}")).collect::<Vec<_>>();
+    let ids = sinks.iter().map(String::as_str).collect::<Vec<_>>();
+    outbox.insert_event(&event, &ids).expect("event");
+    let sql = "UPDATE deliveries SET state = 'dead', last_error_class = 'timeout'";
+    outbox.connection.execute(sql, []).expect("given up");
+    let before = super::super::given_up(&path).expect("name");
+    let is_done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for sink in &sinks {
+                // The one that reads can hold the lock for longer than this waits.
+                while outbox.release_given_up_for_sink(sink, 1).is_err() {}
+            }
+            is_done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let reader = Outbox::open_read_only(&path).expect("reader");
+        while !is_done.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(meanwhile) = super::super::name_given_up(&reader.connection) {
+                assert_eq!(meanwhile, before);
+            }
+        }
+    });
+    assert_eq!(super::super::given_up(&path).expect("name"), before);
+}
+
 #[test]
 fn release_blocked_for_sink_releases_matching_rows_without_resetting_history() {
     let temp = tempdir().expect("temporary directory");
