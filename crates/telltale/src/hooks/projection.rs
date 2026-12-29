@@ -56,17 +56,21 @@
 //! room included, is not evaluated, and is reported as separated, so it floors
 //! the verdict like anything else kept apart.
 
-use std::ops::Range;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use telltale_schema::activity_facts::host_from_url_token;
-use telltale_schema::event::{NamedValues, SamePlace};
 use telltale_schema::observation::{
     LOCAL_MAX_KEY_BYTES, LOCAL_MAX_OBJECT_MEMBERS, LOCAL_MAX_STRING_BYTES, LOCAL_MAX_VALUE_BYTES,
 };
 use unicode_normalization::UnicodeNormalization;
 
 use crate::hooks::journal::cut_utf8;
+
+mod names;
+
+use names::{LeafPlace, Part, Piece, escaped_bytes};
+pub use names::{Places, ProjectedNames};
 
 /// Bytes per chunk; with [`HEAD_BYTES`] under Telltale's string bound.
 pub const CHUNK_BYTES: usize = 3000;
@@ -147,23 +151,8 @@ pub struct Projection {
     /// together then hold more than Telltale takes in one scan, and are
     /// evaluated one by one, the command's first.
     pub past_budget: bool,
-    /// The pieces that each variant holds, and `history` after them.
-    pieces: Vec<Vec<Piece>>,
-}
-
-/// The piece of a leaf that an [`Item`] holds. All sizes are of escaped text.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Piece {
-    /// The first scalar of the input that the leaf is, and the bytes of each: an argv is
-    /// joined out of several, with a blank between them.
-    scalar: usize,
-    lengths: Vec<usize>,
-    /// Of the leaf's start, repeated ahead of the piece.
-    head: usize,
-    /// The piece in the leaf.
-    range: Range<usize>,
-    /// Its text is not the leaf's any more.
-    rewritten: bool,
+    /// Where the pieces that each variant holds stand, and those of `history` after them.
+    pub places: Arc<Places>,
 }
 
 struct Leaf {
@@ -623,21 +612,30 @@ pub fn project(input: &Value) -> Option<Projection> {
         let list = leaf.list.is_some();
         Item::new(key, text, list, index, command, piece, rewritten)
     };
-    let whole_leaf = |index: usize, text: &str| {
+    // Each leaf is placed once, for all of its pieces.
+    let mut places: Vec<LeafPlace> = Vec::new();
+    let mut whole_leaf = |index: usize, text: &str| {
         let leaf = &leaves[index];
-        let length = |text: &str| escaped_len(text) - 2;
         let lengths = leaf.joined.as_ref().map_or_else(
-            || vec![length(text)],
+            || vec![escaped_bytes(text)],
             |items| {
                 let items = items.iter().map(|item| item.nfc().collect::<String>());
-                items.map(|item| length(&item)).collect()
+                items.map(|item| escaped_bytes(&item)).collect()
             },
         );
-        Piece {
+        places.push(LeafPlace {
             scalar: leaf.scalar,
             lengths,
-            range: 0..length(text),
-            ..Piece::default()
+        });
+        let part = |bytes| Part {
+            head: 0,
+            range: 0..bytes,
+        };
+        Piece {
+            leaf: Some(places.len() - 1),
+            text: part(text.len()),
+            escaped: part(escaped_bytes(text)),
+            rewritten: false,
         }
     };
     for (index, leaf) in leaves.iter().enumerate() {
@@ -673,12 +671,16 @@ pub fn project(input: &Value) -> Option<Projection> {
         let (mut raw, mut start) = (0, 0);
         for (n, chunk) in chunks.into_iter().enumerate() {
             let at = chunk.as_ptr() as usize - text.as_ptr() as usize;
-            start += escaped_len(&text[raw..at]) - 2;
+            start += escaped_bytes(&text[raw..at]);
             raw = at;
             let head = if command && n > 0 { head } else { "" };
+            let part = |head, start, bytes| Part {
+                head,
+                range: start..start + bytes,
+            };
             let piece = Piece {
-                head: escaped_len(head) - 2,
-                range: start..start + escaped_len(chunk) - 2,
+                text: part(head.len(), at, chunk.len()),
+                escaped: part(escaped_bytes(head), start, escaped_bytes(chunk)),
                 ..whole.clone()
             };
             items.push(item(index, format!("{head}{chunk}"), piece, &mut rewritten));
@@ -713,6 +715,7 @@ pub fn project(input: &Value) -> Option<Projection> {
     }
     let (history, of_history) = history(&anchors, &rest);
     let projection = |variants: Vec<(Value, Vec<Piece>)>, separated: bool, past_budget: bool| {
+        let leaves = places;
         let (variants, mut pieces): (Vec<_>, Vec<_>) = variants.into_iter().unzip();
         pieces.push(of_history);
         Some(Projection {
@@ -720,7 +723,7 @@ pub fn project(input: &Value) -> Option<Projection> {
             history,
             separated,
             past_budget,
-            pieces,
+            places: Arc::new(Places { leaves, pieces }),
         })
     };
 
@@ -796,147 +799,6 @@ pub fn project(input: &Value) -> Option<Projection> {
         .map(|group| variant(first.iter().chain(group.iter())))
         .collect();
     projection(variants, true, true)
-}
-
-/// `value` as JSON text, normalized, and where in it each scalar stands, in order: of a
-/// string what is between its quotes.
-fn written(value: &Value) -> (String, Vec<Range<usize>>) {
-    fn string(text: &str, out: &mut String) -> Range<usize> {
-        let text: String = text.nfc().collect();
-        let start = out.len() + 1;
-        out.push_str(&Value::String(text).to_string());
-        start..out.len() - 1
-    }
-    fn write(value: &Value, out: &mut String, places: &mut Vec<Range<usize>>) {
-        match value {
-            Value::Object(map) => {
-                out.push('{');
-                for (n, (key, member)) in map.iter().enumerate() {
-                    if n > 0 {
-                        out.push(',');
-                    }
-                    string(key, out);
-                    out.push(':');
-                    write(member, out, places);
-                }
-                out.push('}');
-            }
-            Value::Array(items) => {
-                out.push('[');
-                for (n, item) in items.iter().enumerate() {
-                    if n > 0 {
-                        out.push(',');
-                    }
-                    write(item, out, places);
-                }
-                out.push(']');
-            }
-            Value::String(text) => places.push(string(text, out)),
-            other => {
-                let start = out.len();
-                out.push_str(&other.to_string());
-                places.push(start..out.len());
-            }
-        }
-    }
-    let (mut out, mut places) = (String::new(), Vec::new());
-    write(value, &mut out, &mut places);
-    (out, places)
-}
-
-/// The values that names tell in an input that was projected.
-pub struct ProjectedNames<'a> {
-    projection: &'a Projection,
-    input: String,
-    scalars: Vec<Range<usize>>,
-    named: NamedValues,
-}
-
-impl Projection {
-    /// What names tell in `input`, which this was made of. Reads all of it.
-    pub fn names(&self, input: &Value) -> ProjectedNames<'_> {
-        let (input, scalars) = written(input);
-        ProjectedNames {
-            projection: self,
-            named: NamedValues::of(&input),
-            input,
-            scalars,
-        }
-    }
-}
-
-impl ProjectedNames<'_> {
-    /// Whether each piece in variant `index`, or in `history` behind the last, tells on
-    /// its own every value that a name tells in the input. A name can be a member's, which
-    /// the text of a rule does not hold, or more than a piece away in the same value.
-    pub fn are_told_by(&self, index: usize) -> bool {
-        let pieces = self.projection.pieces.get(index);
-        pieces.is_some_and(|pieces| pieces.iter().all(|piece| self.are_told_in(piece)))
-    }
-
-    fn are_told_in(&self, piece: &Piece) -> bool {
-        // The name of a container has no text of its own.
-        if piece.lengths.is_empty() {
-            return true;
-        }
-        let scalars = self.scalars[piece.scalar..].iter();
-        let scalars: Vec<_> = scalars.zip(&piece.lengths).collect();
-        let leaf: Vec<_> = scalars
-            .iter()
-            .map(|(at, _)| &self.input[(*at).clone()])
-            .collect();
-        let leaf = leaf.join(" ");
-        let (head, own) = (&leaf[..piece.head], &leaf[piece.range.clone()]);
-        let mut places = Vec::new();
-        for (range, at) in [(0..piece.head, 0), (piece.range.clone(), piece.head)] {
-            let mut start = 0;
-            for (scalar, length) in &scalars {
-                let (from, to) = (range.start.max(start), range.end.min(start + *length));
-                if from < to {
-                    let in_input = scalar.start + from - start;
-                    places.push(SamePlace {
-                        in_whole: in_input..in_input + to - from,
-                        in_part: at + from - range.start,
-                    });
-                }
-                start += *length + 1;
-            }
-        }
-        let part = if piece.rewritten {
-            String::new()
-        } else {
-            format!("{head}{own}")
-        };
-        self.named.are_told_by(&part, &places)
-            && (own.len() == leaf.len() || Self::is_told_unescaped(&leaf, piece, &part))
-    }
-
-    /// The same of `leaf` as its text is read by itself, not as JSON.
-    fn is_told_unescaped(leaf: &str, piece: &Piece, part: &str) -> bool {
-        let read = |escaped: &str| serde_json::from_str::<String>(&format!("\"{escaped}\"")).ok();
-        let Range { start, end } = piece.range;
-        let parts = [
-            leaf,
-            part,
-            &leaf[..piece.head],
-            &leaf[..start],
-            &leaf[start..end],
-        ];
-        let [Some(whole), Some(part), Some(head), Some(before), Some(own)] = parts.map(read) else {
-            return false;
-        };
-        let places = [
-            SamePlace {
-                in_whole: 0..head.len(),
-                in_part: 0,
-            },
-            SamePlace {
-                in_whole: before.len()..before.len() + own.len(),
-                in_part: head.len(),
-            },
-        ];
-        NamedValues::of(&whole).are_told_by(&part, &places)
-    }
 }
 
 #[cfg(test)]

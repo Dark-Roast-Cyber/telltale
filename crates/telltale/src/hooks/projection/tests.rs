@@ -600,7 +600,7 @@ fn a_variant_that_tells_every_value_shows_none() {
         }
         let input = Value::Object(input);
         let projected = project(&input).unwrap();
-        let names = projected.names(&input);
+        let names = projected.places.names(&input);
         let (whole, is_cut) = redact_multiline_full(&input.to_string());
         if is_cut {
             continue;
@@ -639,16 +639,24 @@ fn every_piece_stands_where_it_came_from() {
         "short": "s",
     });
     let projected = project(&input).unwrap();
-    let names = projected.names(&input);
-    for (variant, pieces) in projected.variants.iter().zip(&projected.pieces) {
+    let names = projected.places.names(&input);
+    let places = &projected.places;
+    for (variant, pieces) in projected.variants.iter().zip(&places.pieces) {
         let mut found = Vec::new();
-        for piece in pieces.iter().filter(|piece| !piece.lengths.is_empty()) {
-            let scalars = names.scalars[piece.scalar..].iter();
-            let scalars = scalars.take(piece.lengths.len());
+        for piece in pieces {
+            let Some(leaf) = piece.leaf.map(|leaf| &places.leaves[leaf]) else {
+                continue;
+            };
+            let scalars = names.scalars[leaf.scalar..].iter();
+            let scalars = scalars.take(leaf.lengths.len());
             let leaf: Vec<_> = scalars.map(|at| &names.input[at.clone()]).collect();
+            let read = |text: &str| serde_json::from_str::<String>(&format!("\"{text}\"")).unwrap();
             let leaf = leaf.join(" ");
-            let text = format!("{}{}", &leaf[..piece.head], &leaf[piece.range.clone()]);
-            found.push(serde_json::from_str::<String>(&format!("\"{text}\"")).unwrap());
+            let of = |leaf: &str, part: &Part| {
+                format!("{}{}", &leaf[..part.head], &leaf[part.range.clone()])
+            };
+            found.push(read(&of(&leaf, &piece.escaped)));
+            assert_eq!(found.last(), Some(&of(&read(&leaf), &piece.text)));
         }
         let mut texts = texts(variant);
         texts.retain(|text| !text.is_empty());
@@ -656,4 +664,18 @@ fn every_piece_stands_where_it_came_from() {
         texts.sort_unstable();
         assert_eq!(found, texts);
     }
+}
+
+/// The offsets of a long argv are held once, for all of its pieces in all variants.
+#[test]
+fn a_long_argv_is_placed_once() {
+    let items = vec![Value::from("a"); 150_000];
+    let input = json!({"command": items, "note": "x", "cfg": {"a": "b"}});
+    let projected = project(&input).unwrap();
+    assert!(projected.variants.len() > 50);
+    let places = &projected.places;
+    let held: usize = places.leaves.iter().map(|leaf| leaf.lengths.len()).sum();
+    assert_eq!(held, 150_000 + 2);
+    let names = places.names(&input);
+    assert!((0..=projected.variants.len()).all(|index| names.are_told_by(index)));
 }

@@ -1998,7 +1998,7 @@ impl Runtime {
         };
         let until = self.evidence_until();
         let in_time = || until.is_some_and(|until| Instant::now() < until);
-        let names = in_time().then(|| projected.names(&call.input));
+        let names = in_time().then(|| projected.places.names(&call.input));
         let mut told = vec![None; focuses.len()];
         for action in records {
             let is_line = |focus: &Focus| {
