@@ -88,7 +88,8 @@
   seconds and by durable delivery up to an hour.
 - Fixed, output: with durable delivery, one `telltale scan` sent only the first 100 ms of
   what waited, 1 to 4 of 300 events in a test, and in no particular order. It now sends
-  for up to 5 seconds in all, in the order the events were found. The local log is
+  for up to 5 seconds in all, in the order the events were found; of many retries, those
+  that are due for the longest come first. The local log is
   written before anything is sent, sinks no longer wait for each other, and an outage uses
   up the attempts of one event at a time instead of up to 16. While there is a backlog a
   scan holds its locks for longer, so another one that starts meanwhile is refused more

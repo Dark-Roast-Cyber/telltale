@@ -73,6 +73,12 @@ impl Outbox {
         sink_ids: &[&str],
         now_seconds: i64,
     ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
+        // A scan can change the sinks or their rows meanwhile, so all is read as of one
+        // moment.
+        let _moment = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| storage_error("read durable health", error))?;
         let known = self.known_sinks()?;
         let asked = if sink_ids.is_empty() {
             known.clone()

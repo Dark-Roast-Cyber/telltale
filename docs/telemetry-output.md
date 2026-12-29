@@ -1298,7 +1298,8 @@ signals meanwhile. In both:
 
 - the sinks are served at the same time, so a slow one takes nothing from the others, and
   another one begins each time;
-- events go out in the order they were found, a retry that is due in its own place;
+- events go out in the order they were found, a retry that is due in its own place. If more
+  than 64 retries of a sink are due, those that are due for the longest come first;
 - a sink's turn ends at a failure that the next event would meet too, such as no
   connection, 429, 5xx or refused credentials. An outage so uses up the attempts of
   one event at a time;
@@ -1525,14 +1526,16 @@ was written for, and then:
   events that still wait for it rest: they take no room in the queue, no other sink gets
   them, and nothing about them changes. The scan that notices it warns once, and the count
   stays in `resting_count`.
-- **A sink whose name is configured again** gets its resting events without a command, the
-  oldest first, as fast as scans or `watch` can send them. Blocked ones stay blocked until
-  you [release](#releasing-blocked-deliveries) them.
+- **A sink whose name is configured again** gets its resting events without a command, in
+  the [usual order](#durable-storage-boundaries), as fast as scans or `watch` can send
+  them. Blocked ones stay blocked until you [release](#releasing-blocked-deliveries) them.
 
 Events that waited when a name came back do not count towards `max_pending_events` and
 `max_pending_bytes` any more, so they refuse no scan, even if the receiver is still away.
 For a time the queue can so hold more than its limit, by at most what waited for that sink
-before. The same goes for events that you release.
+before. A [release](#releasing-blocked-deliveries) does the same: neither the released
+events count any more nor any event of that sink that came before the last of them, also
+if it waited all the time.
 
 If the end of the local JSONL is damaged so that Telltale cannot repair it, scans are
 refused with what to do, as without a change of sinks. The new sinks count from the first
@@ -1577,7 +1580,8 @@ The command updates only blocked rows for the exact sink identity. It preserves
 attempt and error history, and schedules them immediately. It prints only
 `released_blocked=<count>`; a valid sink with no blocked rows reports zero. So does one
 that the last scan did not have, with a warning. Released events do not count towards the
-queue limits any more, nor do events of the sink that came before them. The command waits
+queue limits any more, nor does any event of the sink that came before the last of them,
+also if it was not blocked. This goes for `--given-up` as well. The command waits
 for up to 15 seconds for a scan that is sending.
 
 With `--given-up` it releases the events that were [given

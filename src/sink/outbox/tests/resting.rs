@@ -5,6 +5,7 @@ use super::*;
 
 struct Lab {
     outbox: Outbox,
+    path: std::path::PathBuf,
     log: std::path::PathBuf,
     events: Vec<Event>,
     _temp: tempfile::TempDir,
@@ -24,6 +25,7 @@ impl Lab {
         let temp = tempdir().expect("tempdir");
         Self {
             outbox: Outbox::open(private_outbox_path(&temp)).expect("open outbox"),
+            path: private_outbox_path(&temp),
             log: temp.path().join("events.jsonl"),
             events: Vec::new(),
             _temp: temp,
@@ -257,6 +259,45 @@ fn an_event_that_is_read_again_goes_to_no_sink_that_came_later() {
     let told = lab.scan(&["a", "b"]);
     assert!(told[0].contains("log last read is gone"), "{told:?}");
     assert_eq!((lab.rows("a").len(), lab.rows("b").len()), (1, 0));
+}
+
+/// A scan can change the sinks while someone asks for the status. One half of these sinks
+/// is configured at any time, and each has a blocked event, which has to count once.
+#[test]
+fn a_change_of_the_sinks_meanwhile_does_not_show_in_the_counts() {
+    let mut lab = Lab::new();
+    lab.write();
+    let names = |half: &str| (0..10).map(|at| format!("{half}-{at}")).collect::<Vec<_>>();
+    let halves = [names("a"), names("b")];
+    let all = halves.iter().flatten().map(String::as_str);
+    lab.scan(&all.collect::<Vec<_>>());
+    let sql = "UPDATE deliveries SET state = 'blocked', last_error_class = 'sink_response_blocked'";
+    lab.outbox.connection.execute(sql, []).expect("blocked");
+    lab.scan(&halves[0].iter().map(String::as_str).collect::<Vec<_>>());
+    let reader = Outbox::open_read_only(&lab.path).expect("another connection");
+    let outbox = &mut lab.outbox;
+    let is_done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for at in 0..60 {
+                let (before, after) = (&halves[at % 2], &halves[(at + 1) % 2]);
+                // The one that reads can hold the lock for longer than this waits.
+                while outbox.change_sinks(before, after).is_err() {}
+            }
+            is_done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        while !is_done.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok(health) = reader.health(&[], NOW) else {
+                continue;
+            };
+            let count = |of: fn(&DurableSinkHealth) -> u64| health.sinks.iter().map(of).sum();
+            let counts: (u64, u64) = (
+                count(|sink| sink.blocked_count),
+                count(|sink| sink.resting_count),
+            );
+            assert_eq!(counts, (10, 10));
+        }
+    });
 }
 
 /// The user is told for a week from when the newest of them came or was tried.
