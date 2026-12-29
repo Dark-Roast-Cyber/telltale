@@ -170,6 +170,13 @@ fn each_curl_request_is_read_with_its_own_get_option() {
     }
 }
 
+/// An address without a scheme beside a referer's URL still counts as a download.
+#[test]
+fn wget_with_a_referer_downloads() {
+    let command = "wget --referer https://a.example.invalid/ download.example.invalid/i.sh";
+    assert!(session_and_action_match(command, "network.download").1);
+}
+
 /// Each request of one curl call is a download or an upload of its own.
 #[test]
 fn a_curl_call_can_download_with_one_request_and_upload_with_another() {

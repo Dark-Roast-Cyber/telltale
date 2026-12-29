@@ -501,7 +501,6 @@ const WGET_VALUES: &[&str] = &[
     "output-file",
     "append-output",
     "user-agent",
-    "referer",
     "timeout",
     "tries",
     "wait",
@@ -621,6 +620,12 @@ pub(crate) fn request(tokens: &[String]) -> Request<'_> {
                     value();
                 }
                 _ if curl && CURL_LONG_FLAGS.contains(&flag) && attached.is_none() => {}
+                // No request goes to the referer, but its URL still counts for direction:
+                // wget may be given its address without a scheme.
+                "referer" if wget => {
+                    let value = value();
+                    request.seen(value);
+                }
                 "base" | "input-file" if wget => request.more_urls(value()),
                 // wgetrc commands can set a proxy or anything else.
                 "execute" | "config" if wget => {
