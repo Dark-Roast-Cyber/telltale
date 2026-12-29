@@ -63,8 +63,9 @@ pub struct InstallSignal {
 }
 
 /// Where install inventory looks. Build one explicitly to keep the
-/// process environment out of the scan.
-#[derive(Debug, Clone)]
+/// process environment out of the scan. `Debug` shows how many
+/// directories there are, and no path.
+#[derive(Clone)]
 pub struct InstallInventoryContext {
     /// The home directory.
     pub home: PathBuf,
@@ -76,6 +77,18 @@ pub struct InstallInventoryContext {
     pub global_storage_roots: Vec<PathBuf>,
     /// Global Node.js package directories.
     pub node_roots: Vec<PathBuf>,
+}
+
+impl std::fmt::Debug for InstallInventoryContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InstallInventoryContext")
+            .field("path_dirs", &self.path_dirs.len())
+            .field("extension_roots", &self.extension_roots.len())
+            .field("global_storage_roots", &self.global_storage_roots.len())
+            .field("node_roots", &self.node_roots.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Launcher naming convention, selectable for metadata-only cross-platform probes.

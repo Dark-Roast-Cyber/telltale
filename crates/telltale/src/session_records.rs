@@ -195,7 +195,7 @@ pub enum SessionRecordText {
 ///
 /// Non-exhaustive, so a new option is not a breaking change: start from
 /// [`Default`] and set fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SessionRecordOptions {
     /// Return only records after this ordinal.
@@ -235,6 +235,29 @@ pub struct SessionRecordOptions {
     /// resolved once and that path is opened without following a link, as a
     /// scan does.
     pub root: Option<telltale_sources::discovery::DiscoveryRoot>,
+}
+
+impl std::fmt::Debug for SessionRecordOptions {
+    /// Shows the session ID as records report it.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let session = self.session_id.as_deref();
+        let session = session.map(telltale_schema::event::terminal_session_id);
+        formatter
+            .debug_struct("SessionRecordOptions")
+            .field("after_ordinal", &self.after_ordinal)
+            .field("after_record_key", &self.after_record_key)
+            .field("since", &self.since)
+            .field("until", &self.until)
+            .field("session_id", &session)
+            .field("max_records", &self.max_records)
+            .field("max_total_bytes", &self.max_total_bytes)
+            .field("max_record_bytes", &self.max_record_bytes)
+            .field("text", &self.text)
+            .field("max_source_bytes", &self.max_source_bytes)
+            .field("content", &self.content)
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 impl Default for SessionRecordOptions {

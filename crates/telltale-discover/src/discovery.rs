@@ -18,8 +18,9 @@ use crate::layout::{self, StoreFiles};
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
 
-/// Why discovery under a root failed.
-#[derive(Debug, Clone, Eq, PartialEq)]
+/// Why discovery under a root failed. `Display` and `Debug` do not name the root, as
+/// they can end in a log. Read it from the field to tell your operator.
+#[derive(Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DiscoveryError {
     /// The root is not a readable directory.
@@ -31,18 +32,27 @@ pub enum DiscoveryError {
 impl fmt::Display for DiscoveryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRoot { root } => {
-                write!(
-                    formatter,
-                    "discovery root is not a readable directory: {}",
-                    root.display()
-                )
+            Self::InvalidRoot { .. } => {
+                formatter.write_str("discovery root is not a readable directory")
             }
-            Self::Traversal { root, source_id } => write!(
+            Self::Traversal { source_id, .. } => write!(
                 formatter,
-                "could not traverse discovery root {} for source {source_id}",
-                root.display()
+                "could not traverse the discovery root for source {source_id}"
             ),
+        }
+    }
+}
+
+impl fmt::Debug for DiscoveryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRoot { .. } => formatter
+                .debug_struct("InvalidRoot")
+                .finish_non_exhaustive(),
+            Self::Traversal { source_id, .. } => formatter
+                .debug_struct("Traversal")
+                .field("source_id", source_id)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -57,10 +67,21 @@ impl std::error::Error for DiscoveryError {}
 /// and store-file overrides). A setting left out is unset. The home directory
 /// is the only trust anchor; a relocated or overridden location never becomes
 /// one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// `Debug` shows the names of the settings, not their values or the home directory.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProfileRoots {
     home: PathBuf,
     settings: BTreeMap<String, OsString>,
+}
+
+impl fmt::Debug for ProfileRoots {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProfileRoots")
+            .field("settings", &self.settings.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Platform data-home settings profile discovery reads besides the registry's.
@@ -111,13 +132,19 @@ impl ProfileRoots {
         names
     }
 
+    /// Every setting given, by name.
+    #[doc(hidden)]
+    pub fn settings(&self) -> &BTreeMap<String, OsString> {
+        &self.settings
+    }
+
     fn setting(&self, name: &str) -> Option<OsString> {
         self.settings.get(name).cloned()
     }
 }
 
-/// Where discovery looks.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where discovery looks. `Debug` shows no path.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DiscoveryRoot {
     /// Stores laid out below this directory, which is also the only trust
@@ -127,6 +154,15 @@ pub enum DiscoveryRoot {
     Directory(PathBuf),
     /// A user profile with the caller's resolved settings.
     Profile(ProfileRoots),
+}
+
+impl fmt::Debug for DiscoveryRoot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Directory(_) => formatter.debug_struct("Directory").finish_non_exhaustive(),
+            Self::Profile(profile) => formatter.debug_tuple("Profile").field(profile).finish(),
+        }
+    }
 }
 
 impl From<&Path> for DiscoveryRoot {

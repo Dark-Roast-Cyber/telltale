@@ -39,11 +39,8 @@ fn checked_discovery_reports_invalid_roots_and_best_effort_preserves_empty_behav
         }
     );
     assert!(discover_sources_best_effort(&missing, supported_clients()).is_empty());
-    assert!(
-        error
-            .to_string()
-            .contains(missing.to_string_lossy().as_ref())
-    );
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains(missing.to_string_lossy().as_ref()));
 }
 
 #[test]

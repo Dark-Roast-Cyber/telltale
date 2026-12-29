@@ -293,7 +293,10 @@ What an embedder inherits:
 
 - **Redaction stays on.** Evidence carries redacted excerpts and hashes; raw
   transcripts never appear. Do not log raw session content around the pipeline;
-  see the [privacy model](privacy-model.md).
+  see the [privacy model](privacy-model.md). `Display` and `Debug` of errors, sources,
+  discovery roots, results and events are fit for logs: they leave paths out, and show
+  an event as it is serialized and an ID that holds a credential as a marker. The
+  fields hold the exact values.
 - **Deterministic, offline evaluation.** No network access at scan time; rules,
   scoring, response metadata, and timeline anchors are deterministic.
 - **Vendor-neutral events.** Envelope formatting (Splunk HEC, Elastic bulk)
@@ -1912,8 +1915,8 @@ Display and Debug render closed codes (`pipeline_discovery_failed`,
 `pipeline_empty_rule_set`, `pipeline_invalid_options`,
 `pipeline_invalid_resume_token`, `pipeline_session_records_failed`,
 `pipeline_invalid_risk_thresholds`) without paths, configuration, or source
-text. `PipelineError` is `Send + Sync`, and every cause is a typed, closed
-value:
+text, and so does every cause, which is a typed, closed value. A `DiscoveryError` keeps
+the root in its field, for your operator. `PipelineError` is `Send + Sync`:
 
 - `Clock(ClockError)`: displays `clock_format_failed`.
 - `Compilation(CompilationError)`: `RuleContent(RuleContentError)` for

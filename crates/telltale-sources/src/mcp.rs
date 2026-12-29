@@ -25,7 +25,8 @@ struct McpConfigDef {
 }
 
 /// Raw host-local configuration metadata, not a construction-sanitized observation.
-#[derive(Debug, Clone, Eq, PartialEq)]
+/// `Debug` leaves out the path, the command and the package.
+#[derive(Clone, Eq, PartialEq)]
 pub struct McpServerInventory {
     /// The client that owns the configuration.
     pub client: ClientId,
@@ -53,6 +54,24 @@ pub struct McpServerInventory {
     pub supported: bool,
     /// Why the entry could not be read, when it could not.
     pub unsupported_reason: Option<String>,
+}
+
+impl std::fmt::Debug for McpServerInventory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpServerInventory")
+            .field("client", &self.client)
+            .field("source_id", &self.source_id)
+            .field("server_name", &self.server_name)
+            .field("transport", &self.transport)
+            .field("url_host", &self.url_host)
+            .field("arg_count", &self.arg_count)
+            .field("env_keys", &self.env_keys)
+            .field("declared_tools", &self.declared_tools)
+            .field("supported", &self.supported)
+            .field("unsupported_reason", &self.unsupported_reason)
+            .finish_non_exhaustive()
+    }
 }
 
 const MCP_CONFIGS: &[McpConfigDef] = &[
@@ -95,11 +114,22 @@ const MCP_CONFIGS: &[McpConfigDef] = &[
 ];
 
 /// Local caller configuration; paths are deliberately not serializable telemetry.
-#[derive(Debug, Clone)]
+/// `Debug` leaves the path out.
+#[derive(Clone)]
 pub struct McpConfigInput {
     client: ClientId,
     source_id: String,
     path: PathBuf,
+}
+
+impl std::fmt::Debug for McpConfigInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpConfigInput")
+            .field("client", &self.client)
+            .field("source_id", &self.source_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl McpConfigInput {
@@ -126,13 +156,22 @@ impl McpConfigInput {
 }
 
 /// Explicit files or the known fixed paths only. Neither mode walks workspaces.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum McpInventoryInput {
     /// Read exactly these files.
     Configs(Vec<McpConfigInput>),
     /// Read the known configuration paths under this home directory.
     FixedRoot(PathBuf),
+}
+
+impl std::fmt::Debug for McpInventoryInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Configs(configs) => formatter.debug_tuple("Configs").field(configs).finish(),
+            Self::FixedRoot(_) => formatter.debug_struct("FixedRoot").finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Whether an inventory observation describes a server or a failure.

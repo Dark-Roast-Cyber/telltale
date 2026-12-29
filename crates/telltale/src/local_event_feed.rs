@@ -78,7 +78,7 @@ impl Default for FeedLimits {
 
 /// Immutable feed configuration. Constructing one does not access the
 /// filesystem; missing journal paths are valid waiting states.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct LocalEventFeedConfig {
     /// The active Event 3 JSONL journal path.
     pub path: PathBuf,
@@ -86,6 +86,17 @@ pub struct LocalEventFeedConfig {
     pub startup: StartupMode,
     /// Resource bounds.
     pub limits: FeedLimits,
+}
+
+impl std::fmt::Debug for LocalEventFeedConfig {
+    /// Leaves the path out.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LocalEventFeedConfig")
+            .field("startup", &self.startup)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LocalEventFeedConfig {

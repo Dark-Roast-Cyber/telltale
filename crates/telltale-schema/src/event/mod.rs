@@ -152,11 +152,11 @@ pub const NATIVE_EVENT_CONSTRUCTOR_FAMILIES: &[NativeEventConstructorFamily] = &
 
 /// One Event 3.0 record as Telltale built it. Fields keep observed values;
 /// serialization, [`Event::emittable`] and [`serialize_event_for_emission`]
-/// apply the terminal privacy policy. See `docs/telemetry-output.md` for field
-/// semantics.
+/// apply the terminal privacy policy, and so does `Debug`, which shows the serialized
+/// form. See `docs/telemetry-output.md` for field semantics.
 ///
 /// [`serialize_event_for_emission`]: crate::event::serialize_event_for_emission
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Event {
     /// The event's primary time (RFC 3339).
     pub timestamp: String,
@@ -435,6 +435,15 @@ impl Event {
     /// re-serialization.
     pub fn historical_derived(&self) -> HistoricalDerivedEvent<'_> {
         HistoricalDerivedEvent { event: self }
+    }
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match serde_json::to_string(self) {
+            Ok(event) => write!(formatter, "Event({event})"),
+            Err(_) => formatter.write_str("Event(invalid_event)"),
+        }
     }
 }
 
