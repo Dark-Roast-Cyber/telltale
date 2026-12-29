@@ -5,7 +5,7 @@
 //! - the `value` of an object, a call or a tag with a `name` or `key`, in either order:
 //!   `{"name": "DB_PASSWORD", "value": "x"}`, also with a line for each in YAML;
 //! - the strings after the first in a list that a secret's name holds:
-//!   `{"token": ["x", "y"]}`;
+//!   `{"token": ["x", "y"]}`, also one more inside, or the `value` of an object there;
 //! - the value of a secret's name in JSON text inside more strings than the passes
 //!   decode (`\\\"password\\\":\\\"x\\\"`), and there also one whose quote the
 //!   passes read as a value of its own.
@@ -45,7 +45,7 @@ use super::{
 /// The deepest string inside strings that is read: a quote at depth `n` has
 /// `2^n - 1` backslashes. A command in five nested shells in a log of JSON text
 /// inside JSON text is at 7.
-const MAX_DEPTH: usize = 8;
+pub(super) const MAX_DEPTH: usize = 8;
 /// The first depth whose quoted names the passes do not decode.
 const FIRST_UNREAD_DEPTH: usize = 2;
 /// The backslashes the passes leave of a deeper quote whose first ones they took for
@@ -55,8 +55,6 @@ const SPLIT_QUOTE_SLASHES: usize = (1 << FIRST_UNREAD_DEPTH) - 1;
 const MAX_NAME_DISTANCE_BYTES: usize = 128 * 1024;
 /// The most read of a string that no quote closes.
 const MAX_OPEN_BYTES: usize = 4096;
-/// The longest text that can be a name.
-const MAX_NAME_BYTES: usize = 128;
 /// The most values that one with markers in it is compared with.
 const MAX_VALUES_READ: usize = 4096;
 /// The readings of a text before it is left as the other steps made it.
@@ -185,7 +183,7 @@ fn markers(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 }
 
 /// The length of the marker at `at`, if there is one.
-fn marker_at(text: &str, at: usize) -> Option<usize> {
+pub(super) fn marker_at(text: &str, at: usize) -> Option<usize> {
     let mut markers = REPLACEMENT_MARKERS.iter();
     let marker = markers.find(|marker| text[at..].starts_with(**marker));
     marker.map(|marker| marker.len())
@@ -196,9 +194,12 @@ fn blanks(text: &str) -> String {
 }
 
 /// The ranges of `text` with the values that only a neighbour names, also where one
-/// is repeated, in order.
-pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
+/// is repeated, in order. `None` once `goes_on` says no.
+pub(super) fn named_values(text: &str, goes_on: &dyn Fn() -> bool) -> Option<Vec<Range<usize>>> {
     let tokens = Tokens::new(text);
+    if !goes_on() {
+        return None;
+    }
     let mut found = tokens.values(None);
     let source = Neighbours::new(text);
     if !source
@@ -207,9 +208,12 @@ pub(super) fn named_values(text: &str) -> Vec<Range<usize>> {
         .values
         .is_empty()
     {
+        if !goes_on() {
+            return None;
+        }
         found.extend(tokens.values(Some(&source)));
     }
-    beside_urls(text, found)
+    goes_on().then(|| beside_urls(text, found))
 }
 
 /// `end`, the finished text of every other step for a full transcript, with a marker
@@ -546,12 +550,19 @@ struct Token {
     /// For a bracket that opens a list, an object or a call, the token after the one
     /// that closes it.
     past: Option<usize>,
+    /// The first token from this one on that is no line break.
+    past_breaks: usize,
 }
 
 /// A text split into tokens.
 struct Tokens<'a> {
     text: &'a str,
     all: Vec<Token>,
+    /// Where the text ends without the mark of a cut, and without the blanks before that.
+    /// Many values can reach up to there.
+    kept_end: usize,
+    /// The blanks behind each marker, from its end.
+    behind_markers: Vec<Range<usize>>,
 }
 
 /// What stands in value position.
@@ -602,6 +613,9 @@ struct Place {
     behind: Option<Form>,
     /// Whether the object is a tag.
     in_tag: bool,
+    /// Whether a marker is before it, or for a member before it. It can stand for the
+    /// bracket of the object, and then a secret's name holds that.
+    masked: bool,
     /// What the names before it say that no other value has, and whether in quotes:
     /// the one that says most.
     before: Option<(Name, bool)>,
@@ -624,6 +638,7 @@ impl<'a> Tokens<'a> {
                 next: 0,
                 value_end: end,
                 past: None,
+                past_breaks: 0,
             });
         };
         let (mut at, mut word) = (0, None);
@@ -691,7 +706,19 @@ impl<'a> Tokens<'a> {
         if let Some(start) = word {
             push(Kind::Word, start, text.len());
         }
-        let mut tokens = Self { text, all };
+        let uncut = text.strip_suffix(TRUNCATED_SUFFIX).unwrap_or(text);
+        let markers = text.match_indices(REDACTED_SECRET);
+        let mut tokens = Self {
+            text,
+            all,
+            kept_end: uncut.trim_end().len(),
+            behind_markers: markers
+                .map(|(at, marker)| {
+                    let end = at + marker.len();
+                    end..text.len() - text[end..].trim_start().len()
+                })
+                .collect(),
+        };
         tokens.link();
         tokens
     }
@@ -701,8 +728,15 @@ impl<'a> Tokens<'a> {
         // The next quote of a kind at the same depth closes a string, unless one of
         // the strings around it ends first.
         let mut closes = [[None; MAX_DEPTH + 1]; 2];
+        // Of each token, the one after the bracket that closes what it stands in, read from
+        // that token on.
+        let mut outside = vec![None; self.all.len() + 1];
         for index in (0..self.all.len()).rev() {
             let token = self.all[index];
+            self.all[index].past_breaks = match token.kind {
+                Kind::Break => self.past_breaks(index + 1),
+                _ => index,
+            };
             match token.kind {
                 Kind::Quote { depth, mark, .. } if depth <= MAX_DEPTH => {
                     let closes = &mut closes[usize::from(mark == b'\'')];
@@ -720,9 +754,18 @@ impl<'a> Tokens<'a> {
                     self.all[index].next = next;
                     self.all[index].value_end = value_end;
                 }
-                Kind::Mark(b'{' | b'[' | b'(') => self.all[index].past = self.past_close(index),
+                Kind::Mark(b'{' | b'[' | b'(') => self.all[index].past = outside[index + 1],
                 _ => {}
             }
+            outside[index] = match token.kind {
+                Kind::Mark(b'}' | b']' | b')') => Some(index + 1),
+                Kind::Mark(b'{' | b'[' | b'(') => self.all[index].past.and_then(|at| outside[at]),
+                Kind::Mark(_) | Kind::Break => outside[index + 1],
+                _ => {
+                    let next = self.item(index).and_then(|item| item.next);
+                    next.and_then(|at| outside[at])
+                }
+            };
         }
         // Read from the start, every other quote of those opens a string.
         let mut last: [Option<usize>; 2] = [None; 2];
@@ -761,11 +804,8 @@ impl<'a> Tokens<'a> {
     }
 
     /// The first token from `index` on that is no line break.
-    fn past_breaks(&self, mut index: usize) -> usize {
-        while self.kind(index) == Some(Kind::Break) {
-            index += 1;
-        }
-        index
+    fn past_breaks(&self, index: usize) -> usize {
+        self.all.get(index).map_or(index, |token| token.past_breaks)
     }
 
     /// The item that starts with token `index`.
@@ -800,7 +840,7 @@ impl<'a> Tokens<'a> {
     /// What the closed string or the word at `index` holds, where it can be a name.
     fn name_text(&self, index: usize) -> Option<&'a str> {
         let item = self.item(index).filter(|item| item.next.is_some())?;
-        (item.content.len() <= MAX_NAME_BYTES).then(|| &self.text[item.content])
+        Some(&self.text[item.content])
     }
 
     /// The member whose key starts with token `index`.
@@ -815,26 +855,12 @@ impl<'a> Tokens<'a> {
             _ => return None,
         };
         let is_key = !key.is_empty()
-            && key.len() <= MAX_NAME_BYTES
+            && self.is_mark(separator, b":=")
             && !self.text[key.clone()].contains(['\n', '\r']);
-        (is_key && self.is_mark(separator, b":=")).then_some(Member {
+        is_key.then_some(Member {
             key,
             value: separator + 1,
         })
-    }
-
-    /// The token after the bracket that closes the one at `index`, once those after it
-    /// have theirs.
-    fn past_close(&self, index: usize) -> Option<usize> {
-        let mut at = index + 1;
-        loop {
-            at = match self.kind(at)? {
-                Kind::Mark(b'}' | b']' | b')') => return Some(at + 1),
-                Kind::Mark(b'{' | b'[' | b'(') => self.all[at].past?,
-                Kind::Mark(_) | Kind::Break => at + 1,
-                _ => self.item(at)?.next?,
-            };
-        }
     }
 
     /// The token after the value at `index`: a string, a word, or a list, an object
@@ -925,8 +951,7 @@ impl<'a> Tokens<'a> {
                     && let Some(value) = self.told(index, source)
                 {
                     let next = self.item(index).and_then(|item| item.next);
-                    let comma = next.filter(|next| self.is_mark(*next, b","));
-                    listed = comma.map(|comma| self.past_breaks(comma + 1));
+                    listed = next.map(|next| self.next_item(next));
                     found.push(value);
                 }
                 found.extend(self.after_flag(index, source));
@@ -934,34 +959,84 @@ impl<'a> Tokens<'a> {
                     && self.text[..self.all[index].start].ends_with(REDACTED_SECRET)
                 {
                     // The passes took this quote's first backslashes for a value.
-                    found.extend(self.behind_split_quote(index));
+                    let value = self.behind_split_quote(index);
+                    if let Some(value) = &value {
+                        // Past the quote that closes it, it can be the first of a list.
+                        let close = self.all.partition_point(|token| token.start < value.end);
+                        listed = Some(self.next_item(close + 1));
+                    }
+                    found.extend(value);
                 } else if depth >= FIRST_UNREAD_DEPTH {
                     found.extend(self.of_deep_name(index, source));
                 }
             }
             found.extend(self.of_object(index, place, source));
-            found.extend(self.of_list(index, source));
+            found.extend(self.of_list(index, place, source));
             found.extend(self.after_line_flag(index, source));
         }
         // A marker before a separator would read as a secret's name, and what follows
         // as its value.
-        found.retain(|value| {
-            let after = self.text[value.end..]
-                .trim_start_matches(|c: char| c.is_whitespace() || is_quote(c) || c == '\\');
-            !after.starts_with([':', '='])
-        });
+        let separators = self.before_separators(&found);
+        found.retain(|value| !separators.contains(&value.end));
         found
     }
 
-    /// Whether only a comma stands between the string at `index` and one that ends in a
-    /// marker. After a quote that is not closed the passes take the name and the bracket
-    /// of a list for the value before it.
+    /// The ends of `values` behind which a separator is the first sign that is no blank,
+    /// quote or backslash.
+    fn before_separators(&self, values: &[Range<usize>]) -> BTreeSet<usize> {
+        let mut ends: Vec<_> = values.iter().map(|value| value.end).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        let mut found = BTreeSet::new();
+        // The end after this one, which was read up to its first sign already.
+        let mut next = self.text.len();
+        for end in ends.into_iter().rev() {
+            let between = self.text[end..next]
+                .trim_start_matches(|c: char| c.is_whitespace() || is_quote(c) || c == '\\');
+            if between.starts_with([':', '=']) || between.is_empty() && found.contains(&next) {
+                found.insert(end);
+            }
+            next = end;
+        }
+        found
+    }
+
+    /// Whether the text was cut off behind `end`, or ends there, but for blanks.
+    fn is_cut_behind(&self, end: usize) -> bool {
+        let mark = self.text.strip_suffix(TRUNCATED_SUFFIX).map(str::len);
+        end == self.text.len() || end >= self.kept_end && mark.is_none_or(|mark| end <= mark)
+    }
+
+    /// The token from `index` on that starts the next item of a list, or of one beside or
+    /// in it.
+    fn next_item(&self, mut index: usize) -> usize {
+        while self.is_mark(index, b",[]") || self.kind(index) == Some(Kind::Break) {
+            index += 1;
+        }
+        index
+    }
+
+    /// Whether nothing stands between the string at `index` and a marker but a comma or a
+    /// break, with what closes or opens a list, or nothing before an escaped quote. After a
+    /// quote that is not closed the passes take the name and the bracket of a list for the
+    /// value before it.
     fn is_behind_marker(&self, index: usize) -> bool {
-        let Some(comma) = index.checked_sub(1).filter(|at| self.is_mark(*at, b",")) else {
-            return false;
-        };
-        let before = self.text[..self.all[comma].start].strip_suffix(['"', '\'']);
-        before.is_some_and(|before| before.ends_with(REDACTED_SECRET))
+        let mut start = index;
+        while start > 0
+            && (self.is_mark(start - 1, b",[]") || self.kind(start - 1) == Some(Kind::Break))
+        {
+            start -= 1;
+        }
+        let before = &self.text[..self.all[start].start];
+        if start == index {
+            let quote = &self.all[index];
+            let is_escaped = matches!(quote.kind, Kind::Quote { depth: 1.., .. });
+            return is_escaped && quote.open.is_none() && before.ends_with(REDACTED_SECRET);
+        }
+        let before = before.strip_suffix(['"', '\'']).unwrap_or(before);
+        let before = before.trim_end_matches('\\');
+        (start..index).any(|at| !self.is_mark(at, b"[]"))
+            && (before.ends_with(REDACTED_SECRET) || before.ends_with(SHORT_MARKER))
     }
 
     /// What to cover of `item`, if it shows anything. `source` tells one that was cut.
@@ -1097,8 +1172,7 @@ impl<'a> Tokens<'a> {
             return None;
         }
         let text = &self.text[value.clone()];
-        let after = self.text[value.end..].trim_start();
-        let is_cut = after.is_empty() || after == TRUNCATED_SUFFIX;
+        let is_cut = self.is_cut_behind(value.end);
         let told = |told: &Told| told.holds(text) || is_cut && told.holds_start(text);
         (!is_marker || told(source?.told())).then_some(value)
     }
@@ -1113,6 +1187,13 @@ impl<'a> Tokens<'a> {
         let of_line = if quoted { None } else { word() };
         of_line.or_else(|| {
             let item = item?;
+            // Each name in a run holds all of the run behind it, so a long one is not
+            // compared. If it starts with markers alone, the last of them has the rest.
+            if !quoted && item.content.len() > MAX_OPEN_BYTES {
+                let end = floor_char_boundary(self.text, item.content.start + MAX_OPEN_BYTES);
+                let start = &self.text[item.content.start..end];
+                return shows(start, char::is_alphanumeric).then_some(item.content);
+            }
             self.cut_off(&item, Some(source))
                 .or_else(|| self.covered(&item, None).filter(is_told))
         })
@@ -1120,15 +1201,12 @@ impl<'a> Tokens<'a> {
 
     /// What `item` holds, where the text was cut off in it and `source` tells it.
     fn cut_off(&self, item: &Item, source: Option<&Neighbours>) -> Option<Range<usize>> {
-        let text = &self.text[item.content.clone()];
         if item.next.is_some() || item.content.end < self.text.len() {
             return None;
         }
-        let kept = text
-            .strip_suffix(TRUNCATED_SUFFIX)
-            .unwrap_or(text)
-            .trim_end();
         let start = item.content.start;
+        // Past that, it starts in the blanks at the end or in the mark of the cut.
+        let kept = self.text.get(start..self.kept_end).unwrap_or_default();
         let cut = !kept.is_empty() && !starts_url(kept) && source?.told().holds_start(kept);
         cut.then(|| start..start + kept.len())
     }
@@ -1138,6 +1216,8 @@ impl<'a> Tokens<'a> {
         let mut places = vec![Place::default(); self.all.len()];
         // Whether a tag is open. A `<` can also stand in code, whose signs end that.
         let mut tag = false;
+        // Several members can end before the same words without a value.
+        let mut bare = 0..0;
         for index in 0..self.all.len() {
             match self.all[index].kind {
                 Kind::Mark(b'<') => tag = self.is_glued_word(index + 1),
@@ -1161,9 +1241,15 @@ impl<'a> Tokens<'a> {
                 Form::Commas
             } else if in_tag && (next == end || quoted) {
                 // Past the attributes without a value (`required`).
-                while self.kind(next) == Some(Kind::Word) && self.first_member(next).is_none() {
-                    next = self.past_breaks(next + 1);
+                if next != bare.start {
+                    bare = next..next;
+                    while self.kind(bare.end) == Some(Kind::Word)
+                        && self.first_member(bare.end).is_none()
+                    {
+                        bare.end = self.past_breaks(bare.end + 1);
+                    }
                 }
+                next = bare.end;
                 Form::Tag
             } else if next > end {
                 Form::Lines
@@ -1175,6 +1261,9 @@ impl<'a> Tokens<'a> {
                 places[index].next = Some((next, form));
                 places[next].behind = Some(form);
                 places[next].in_tag = in_tag;
+                places[next].masked = places[index].masked
+                    || is_masked(&self.text[member.key.clone()])
+                    || self.is_after_marker(index);
             }
         }
         // What each names, read once.
@@ -1198,7 +1287,8 @@ impl<'a> Tokens<'a> {
                 // A value takes the names before it.
                 Some(None) => None,
                 Some(name) => before.max(name),
-                None => before,
+                // It can be a part of the name before it: `name: a:b/password`.
+                None => before.or(places[next].before),
             };
         }
         for index in (0..self.all.len()).rev() {
@@ -1215,19 +1305,30 @@ impl<'a> Tokens<'a> {
         places
     }
 
+    /// Whether nothing but blanks is between token `index` and a marker before it.
+    fn is_after_marker(&self, index: usize) -> bool {
+        let start = self.all[index].start;
+        let next = self
+            .behind_markers
+            .partition_point(|blanks| blanks.start <= start);
+        next.checked_sub(1)
+            .is_some_and(|last| start <= self.behind_markers[last].end)
+    }
+
     /// Whether token `index` is a word right behind the one before it.
     fn is_glued_word(&self, index: usize) -> bool {
         self.kind(index) == Some(Kind::Word) && self.all[index].start == self.all[index - 1].end
     }
 
     /// The member that starts with token `index`. In a run of these (`value:value:x`)
-    /// only the first is a key.
+    /// only the first is a key, or a marker: that can stand for more than the value.
     fn first_member(&self, index: usize) -> Option<Member> {
         let before = index.checked_sub(1).map(|before| &self.all[before]);
         let in_run = before.is_some_and(|before| {
             matches!(before.kind, Kind::Mark(b':' | b'=')) && before.next > index
         });
-        self.member(index).filter(|_| !in_run)
+        let is_key = |member: &Member| !in_run || is_masked(&self.text[member.key.clone()]);
+        self.member(index).filter(is_key)
     }
 
     /// What `member` is to a secret, if it is either: its name or its value.
@@ -1258,38 +1359,100 @@ impl<'a> Tokens<'a> {
         match place.before.or(place.after) {
             Some((Name::Other, _)) => None,
             Some((Name::Secret, quoted)) => {
-                let form = place.behind.or(place.next.map(|(_, form)| form))?;
+                let next = place.next.map(|(_, form)| form);
+                let form = if place.before.is_some() {
+                    place.behind.or(next)
+                } else {
+                    next.or(place.behind)
+                }?;
                 self.member_value(member.value, form, quoted, source)
             }
             Some((Name::Masked, _)) | None => self.told(self.past_breaks(member.value), source?),
         }
     }
 
-    /// The strings of the list that a secret's name at `index` holds. The passes take
+    /// Where the value of the member `value` starts of the object that token `index` opens.
+    fn value_in(&self, index: usize) -> Option<usize> {
+        let mut at = index + 1;
+        loop {
+            let member = self.first_member(self.past_breaks(at))?;
+            let value = self.past_breaks(member.value);
+            if self.role(&member) == Some("value") {
+                return Some(value);
+            }
+            let next = self.past_breaks(self.past_value(value)?);
+            at = self.is_mark(next, b",").then_some(next + 1)?;
+        }
+    }
+
+    /// The strings of the list that a secret's name at `index` holds, or the object there
+    /// as its `value`, which can also be one string. The passes take
     /// its bracket and its first string for the value, so the others are those that
     /// `source` tells.
-    fn of_list(&self, index: usize, source: Option<&Neighbours>) -> Vec<Range<usize>> {
+    fn of_list(
+        &self,
+        index: usize,
+        place: Place,
+        source: Option<&Neighbours>,
+    ) -> Vec<Range<usize>> {
         let mut found = Vec::new();
-        let named = self.first_member(index).filter(|member| {
-            let key = &self.text[member.key.clone()];
-            names_secret(key) || is_masked(key)
-        });
-        let Some(member) = named else {
+        let Some(member) = self.first_member(index) else {
             return found;
         };
-        let start = self.past_breaks(member.value);
+        // The passes take the bracket of an object for the value (`"token": {"value": […]`),
+        // also before another member (`"token": {"id": 1, "value": […]`).
+        let is_behind_marker =
+            self.role(&member) == Some("value") && (place.masked || self.is_after_marker(index));
+        let key = &self.text[member.key.clone()];
+        if !is_behind_marker && !names_secret(key) && !is_masked(key) {
+            return found;
+        }
+        let mut start = self.past_breaks(member.value);
+        // `{"token": {"value": ["x", "y"]}}`.
+        while self.is_mark(start, b"{") {
+            let Some(value) = self.value_in(start) else {
+                return found;
+            };
+            start = value;
+            if matches!(self.kind(start), Some(Kind::Quote { .. })) {
+                let item = self.item(start);
+                found.extend(item.and_then(|item| self.covered(&item, source)));
+                return found;
+            }
+        }
         let told = match self.all.get(start) {
-            Some(token) if token.kind == Kind::Mark(b'[') => None,
+            Some(token) if token.kind == Kind::Mark(b'[') => {
+                if is_behind_marker {
+                    match source {
+                        Some(source) => Some(source.told()),
+                        None => return found,
+                    }
+                } else {
+                    None
+                }
+            }
             Some(token) if self.text[token.start..token.end] == *REDACTED_SECRET => match source {
                 Some(source) => Some(source.told()),
                 None => return found,
             },
             _ => return found,
         };
+        // How many lists are open: behind a marker, which took their brackets, not known.
+        let mut open = if told.is_some() { usize::MAX } else { 1 };
         let mut at = start + 1;
         loop {
             let item = self.past_breaks(at);
-            let next = self.past_value(item);
+            if self.is_mark(item, b"[") {
+                open = open.saturating_add(1);
+                at = item + 1;
+                continue;
+            }
+            let next = if self.is_mark(item, b"]") {
+                open -= 1;
+                Some(item + 1)
+            } else {
+                self.past_value(item)
+            };
             if matches!(self.kind(item), Some(Kind::Quote { .. })) {
                 let covered = self.item(item).and_then(|item| self.covered(&item, source));
                 let is_told = |value: &Range<usize>| {
@@ -1303,11 +1466,12 @@ impl<'a> Tokens<'a> {
             let Some(next) = next else {
                 break;
             };
-            let comma = self.past_breaks(next);
-            if !self.is_mark(comma, b",") {
-                break;
-            }
-            at = comma + 1;
+            let after = self.past_breaks(next);
+            at = match self.kind(after) {
+                Some(Kind::Mark(b',')) if open > 0 => after + 1,
+                Some(Kind::Mark(b']')) if open > 0 => after,
+                _ => break,
+            };
         }
         found
     }
@@ -1346,19 +1510,14 @@ impl<'a> Tokens<'a> {
     /// What the value at `index` names.
     fn name(&self, index: usize) -> Option<Name> {
         let item = self.item(index)?;
-        let name = self.name_text(index);
-        // The last part of a path (`/prod/db/password`).
-        let last = name.map(|name| name.rsplit('/').next().unwrap_or(name));
-        let is_path = |name: &str| name.bytes().all(|b| is_key_byte(b) || b == b'/');
-        Some(
-            if name.is_some_and(is_path) && last.is_some_and(names_secret) {
-                Name::Secret
-            } else if is_masked(&self.text[item.content]) {
-                Name::Masked
-            } else {
-                Name::Other
-            },
-        )
+        Some(if self.name_text(index).is_some_and(names_value) {
+            Name::Secret
+        } else if markers(&self.text[item.content]).next().is_some() {
+            // Also where one covers only a part of the name.
+            Name::Masked
+        } else {
+            Name::Other
+        })
     }
 
     /// The value after the name that the quote at `index` opens, in a string deeper
@@ -1409,13 +1568,31 @@ impl<'a> Tokens<'a> {
     }
 }
 
+/// Whether `name`, that of an object with a `value`, says that this is a secret: the last
+/// part of a path does (`/prod/db/password`).
+pub(super) fn names_value(name: &str) -> bool {
+    let last = name.rsplit('/').next();
+    last.is_some_and(names_secret) && !name.contains(char::is_whitespace) && !starts_url(name)
+}
+
 /// Whether `name`, which can be a flag, ends as the name of a secret does, where the
 /// passes read names: from any of its letters on.
-fn names_secret(name: &str) -> bool {
-    let name = name.trim_start_matches('-');
+pub(super) fn names_secret(name: &str) -> bool {
+    let name = name.trim_start_matches(['-', '\\']);
     !name.is_empty()
         && name.bytes().all(is_key_byte)
         && KeySuffixes::new(name, 0, name.len()).is_secret_from_any()
+}
+
+/// Whether a name of a secret can stand in `text`: also in letters written as escapes,
+/// and as a marker, which stands for one ([`is_masked`]).
+pub(super) fn can_name_a_secret(text: &str) -> bool {
+    text.contains("\\u00")
+        || text.contains("\\x")
+        || markers(text).next().is_some()
+        || text
+            .split(|c: char| !c.is_ascii() || !is_key_byte(c as u8))
+            .any(names_secret)
 }
 
 /// Whether the passes left nothing of a name but markers.
@@ -1430,7 +1607,7 @@ fn is_literal(value: &str) -> bool {
 
 /// Whether `value` starts with a URL that has a scheme. The passes leave such a value
 /// readable, without the credentials in it.
-fn starts_url(value: &str) -> bool {
+pub(super) fn starts_url(value: &str) -> bool {
     let scheme = value
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || b"+.-".contains(b));

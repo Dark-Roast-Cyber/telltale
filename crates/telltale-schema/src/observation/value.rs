@@ -871,20 +871,6 @@ fn block_text_place(blocks: &mut [JsonValue], index: usize) -> Option<(String, &
     Some((pointer, text))
 }
 
-/// Replace the text of a converted result's block.
-pub(super) fn withhold_block_text(blocks: &mut [JsonValue], index: usize) -> Option<BoundedValue> {
-    let (pointer, text) = block_text_place(blocks, index)?;
-    let JsonValue::String(withheld) = std::mem::replace(text, JsonValue::Null) else {
-        return None;
-    };
-    Some(BoundedValue::new(
-        BoundedTarget::Result,
-        &pointer,
-        BoundDimension::EncodedBytes,
-        withheld.len(),
-    ))
-}
-
 fn block_kind(block: &JsonValue) -> Option<&str> {
     match block {
         JsonValue::Object(members) => match members.get("type") {

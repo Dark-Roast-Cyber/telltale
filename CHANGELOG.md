@@ -13,6 +13,47 @@
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
   `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
+- Fixed, privacy: the evidence of action findings and action records could show an item
+  of a list that a secret's name holds (`{"password": ["…", "…"]}`, also one deeper as in
+  `{"password": {"value": ["…", "…"]}}`), where the field is
+  over 4 KiB and the name stands more than about 1.5 KB before what the rule matched.
+  Session records and events masked it. Such evidence is empty now, and so is that of
+  fields over 256 KiB that hold a secret's name. Matches, scores, IDs and what is
+  reported do not change. 0.8.x shows such items in fields of any length.
+  Action records that were stored or sent before are not changed by an update.
+- Fixed, privacy: events, action records and session records could show a value whose name
+  was left out of a cut tool result, mostly beside a very long unbroken text. The text of a
+  cut result is now shown only where it is certain that redaction hides the same without
+  what was left out. Otherwise it is `[redacted]`, and event evidence has no `hash`. This
+  also withholds the text of some ordinary cut results, and of all with more than 256 KiB of
+  text. The record keys of affected results change once. 0.9.0-rc.1 is affected. What was stored or sent before is not changed by an update. See
+  [cut results](docs/privacy-model.md#cut-results).
+- Changed, detection: rules read more of a cut tool result. A text beside a part that was
+  left out, such as the first one after it, was left out too if redaction could need that
+  part to hide a value. Rules read it now, within the same limits, so results that were cut
+  can have more findings. A rule that does not match beside certain words reads these there
+  too, and one that is bound to the start or end of the text can match otherwise.
+- Fixed, privacy: evidence in hook records could show a value whose name was in another
+  piece of a large tool input, in the member that holds it, or behind the cut of a long
+  result. Such evidence is empty now. Verdicts, findings and scores do not change. 0.8.x
+  shows such values too. Hook records written before are not changed by an update: a
+  `telemetry.jsonl` or its copies can hold them.
+- Fixed, privacy: a value stayed visible in events, action records and session records
+  where its name stands in the place of another secret's value, as in `credentials:` with
+  `password: …` on the next line, `secret: {password: …}` or `--token --password …`. The
+  same holds for the `value` of an object under a secret's name (`{"secret": {"value":
+  "…"}}`), a list of lists there, names of more than 128 bytes in a list or an object,
+  and names that are a path from the home directory. These are masked now. Not masked are,
+  among others, a second entry with an ordinary name, an entry with an ordinary name in
+  an object, items of a YAML list, `.netrc` lines and XML elements: see the
+  [limits](docs/privacy-model.md) of rule 1. 0.8.x shows all of these. What was stored or
+  sent before is not changed by an update. The record keys of affected results change once.
+- Fixed, privacy: a value stayed visible in events, action records and session records
+  where a list or an object right behind a package manager's command names it, as in
+  `npm run ["--password", "…"]` or `npm run {"name": "prod/password", "value": "…"}`.
+  What such a text masks elsewhere is masked there too, with the same limits, for the
+  package managers that redaction knows. 0.8.x shows such values too. What was stored or
+  sent before is not changed by an update.
 - Fixed, OpenCode: a damaged position in one message no longer hides late tool results of
   its session. A result stored while a step still ran could stay unread until the step ended.
 - Fixed, OpenCode: a command that a scan found while it ran is no longer reported again
