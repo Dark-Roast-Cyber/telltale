@@ -23,7 +23,7 @@
   quick start and the example now say and do so. The default is unchanged.
 - Fixed, embedding: the text of a `DiscoveryError`, which the guide prints, named the
   user's path, and `Debug` of an `Event` a session ID that holds a credential. `Display`
-  and `Debug` of public errors, sources, discovery roots, inventory inputs and events now
+  and `Debug` of public errors, sources, discovery roots, MCP servers and events now
   leave paths and rejected input out and show session IDs by their hash. The fields and
   what is written are unchanged.
 - Added, embedding: `SourceScanFailure::retry()` says when it can help to scan a failed

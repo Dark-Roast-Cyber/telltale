@@ -336,12 +336,16 @@ with those of `telltale scan`.
    2. The session events, if you keep them. Their IDs are new in each scan and they
       describe the session as that scan saw it, so replace the one with the same source,
       session, type and rules. Alert on actions, not on these: a session rule can count
-      what no single action shows, such as any use of a shell.
+      what no single action shows, such as any use of a shell. To show an alert with the
+      session event of its scan, store a copy of that event with the alert's record: a
+      record's `session_event_id` names an event of its own scan only, and the next scan
+      replaces the snapshot.
    3. The token that `resume_token_to_store(began)` gives, with its semantic identity and
       `began`, the time of the clock before the scan. If it gives none, leave the stored
       one as it is; see [positions and the clock](#positions-and-the-clock).
 7. **Go on at once** with `resume_token()` while `backlog_unfinished()`, also with one
-   that was not to be stored.
+   that was not to be stored. Not after an interrupted scan: it gives back the token it
+   began with, so it would stop at the same place. Leave that source for the next cycle.
 8. **Deliver** what the transaction stored, from the database, not from the scan.
 9. **Report** in each cycle every source that failed, was interrupted, or whose position
    could not be used or stored. Nothing else says that it is not watched as it should be.
@@ -353,6 +357,7 @@ The example does not do the following. Decide on each for your host:
 
 - It does not deliver. The table `alert` is what a sender would work off; see
   [durable handoff](#host-wire-and-durable-handoff) for bounds, retries and receipts.
+- It keeps only the latest session events, not those behind an earlier alert.
 - It deletes nothing: records, keys and the state of sources that are gone stay.
 - It tries a failed source again in each cycle, whatever `retry()` says, and reads one
   source after the other.
