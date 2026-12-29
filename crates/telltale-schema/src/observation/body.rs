@@ -476,7 +476,7 @@ impl InferenceMetrics {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ToolObservation {
     name: Option<String>,
     arguments: Option<JsonValue>,
@@ -494,6 +494,28 @@ pub struct ToolObservation {
     withholds_result: bool,
     /// Whether the text kept is that of [`Self::with_result_ends_of`].
     keeps_ends: bool,
+}
+
+/// Holds a result only as it may be shown ([`ToolObservation::shown_result`]).
+impl std::fmt::Debug for ToolObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let searchable = self.searchable_result.as_ref();
+        f.debug_struct("ToolObservation")
+            .field("name", &self.name)
+            .field("arguments", &self.arguments_or_operands())
+            .field("searchable_arguments", &self.searchable_arguments)
+            .field("result", &self.shown_result())
+            .field(
+                "searchable_result",
+                &searchable.filter(|_| !self.withholds_result),
+            )
+            .field("reported_status", &self.reported_status)
+            .field("is_error", &self.is_error)
+            .field("exit_code", &self.exit_code)
+            .field("operation", &self.operation)
+            .field("bounded_values", &self.bounded_values)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ToolObservation {
