@@ -402,6 +402,41 @@ fn opencode_v2_unfinished_overlap_resumes_below_prior_checkpoint() {
     );
 }
 
+/// After a cut nothing earlier is read again, so its token waits until the clock has
+/// passed it. A token of a whole window may be ahead by its overlap.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn a_token_is_to_be_stored_once_nothing_new_can_come_before_it() {
+    const START: i64 = 1_789_603_200_000;
+    let store = CommandStore::new();
+    store.connection.execute_batch("BEGIN").unwrap();
+    // One window holds 4,096 sessions.
+    for n in 0..4_200 {
+        store.message(&format!("s{n}"), 1, START + n, "system", "{}");
+    }
+    store.connection.execute_batch("COMMIT").unwrap();
+    let at = |millis: i64| {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(u64::try_from(millis).unwrap())
+    };
+
+    let first = store.scan(None);
+    let token = first.resume_token().unwrap();
+    let cut = token.position.continue_after.expect("a cut window");
+    for now in [cut - 60_000, cut] {
+        assert!(!first.resume_position_ahead_of(at(now)));
+        assert_eq!(first.resume_token_to_store(at(now)), None);
+    }
+    assert_eq!(first.resume_token_to_store(at(cut + 1)), Some(token));
+
+    let rest = store.scan(Some(token));
+    assert!(!rest.backlog_unfinished());
+    let last = START + 4_199;
+    let overlap = 10 * 60_000;
+    let whole = rest.resume_token();
+    assert_eq!(rest.resume_token_to_store(at(last - overlap)), whole);
+    assert_eq!(rest.resume_token_to_store(at(last - overlap - 1)), None);
+}
+
 /// An OpenCode store of finished shell calls. The commands are text and never run.
 #[cfg(feature = "opencode-sqlite")]
 pub(super) struct CommandStore {

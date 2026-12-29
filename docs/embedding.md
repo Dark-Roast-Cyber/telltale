@@ -337,11 +337,11 @@ with those of `telltale scan`.
       describe the session as that scan saw it, so replace the one with the same source,
       session, type and rules. Alert on actions, not on these: a session rule can count
       what no single action shows, such as any use of a shell.
-   3. The token with its semantic identity and the time of the clock, unless
-      `resume_position_ahead_of(SystemTime::now())`; see
-      [positions and the clock](#positions-and-the-clock).
-7. **Go on at once** with the new token while `backlog_unfinished()`, also with one that
-   you did not store.
+   3. The token that `resume_token_to_store(began)` gives, with its semantic identity and
+      `began`, the time of the clock before the scan. If it gives none, leave the stored
+      one as it is; see [positions and the clock](#positions-and-the-clock).
+7. **Go on at once** with `resume_token()` while `backlog_unfinished()`, also with one
+   that was not to be stored.
 8. **Deliver** what the transaction stored, from the database, not from the scan.
 9. **Report** in each cycle every source that failed, was interrupted, or whose position
    could not be used or stored. Nothing else says that it is not watched as it should be.
@@ -2107,7 +2107,8 @@ source, return `None`.
 - A host that keeps no token calls `scan_sources_detailed`. A first scan by this method
   can end before the newest messages, and only its token reads them.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
-  findings; restore it with `ResumeToken::parse`, which rejects unknown versions
+  findings, and only the token that
+  [`resume_token_to_store`](#positions-and-the-clock) gives; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
 - A token names its coordinate: OpenCode stores issue
   `resume:v1:opencode.sqlite:session_part:` tokens. After a
@@ -2210,15 +2211,23 @@ token and bootstrapping is not an overlap-safe rollback. See the
 #### Positions and the clock
 
 A scan from a token that is ahead of the clock succeeds and finds nothing that is written
-before that time. There are two ways to get there:
+before that time. So do not decide by yourself whether to store one: take the clock
+before the scan, and store what `SourceScan::resume_token_to_store(began)` gives. There
+are two ways to get ahead:
 
-- **A message is dated in the future**, and moves the token to that time. After each scan,
-  ask `SourceScan::resume_position_ahead_of(SystemTime::now())`. It uses the rule of the
-  CLI warning `source_position_ahead_of_clock`: the token is more than the ten-minute
-  overlap ahead of the given clock. If it is `true`, accept the findings but do not store
-  the token. Go on with it in memory while `backlog_unfinished()`, so that the messages
-  before the wrong one are read. The next cycle begins at the last token that was not
-  ahead, or at none, and reads new messages and those since then.
+- **A message is dated in the future**, and moves the token to that time. The method gives
+  no token then. How far ahead one may be depends on it:
+  - After a whole window the next scan reads ten minutes of overlap again, so the token
+    may be ahead by that much. `resume_position_ahead_of` tells when it is further, by the
+    rule of the CLI warning `source_position_ahead_of_clock`.
+  - After a cut (`backlog_unfinished()`) the next scan goes on strictly after it. A
+    message that is written now and dated before the cut would never be read, so the cut
+    may not be ahead at all. `resume_position_ahead_of` does not tell this.
+
+  Accept the findings, and go on with `resume_token()` in memory while
+  `backlog_unfinished()`, so that the messages before the wrong one are read. The next
+  cycle begins at the last token that was stored, or at none, and reads new messages and
+  those since then.
 - **The clock was ahead and is set back.** The stored token was right when you stored it.
   So store the time of the clock beside each token. While the clock is before that time,
   scan without a token, accept the findings, and leave the stored token as it is: it can

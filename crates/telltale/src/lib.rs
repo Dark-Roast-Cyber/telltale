@@ -808,8 +808,8 @@ impl SourceScan {
     /// one scan reads a bounded part of an OpenCode store, the oldest first. The CLI
     /// warns of the same state as `source_backlog_unfinished`.
     ///
-    /// Accept the findings, store [`Self::resume_token`], and scan again with it at
-    /// once, without waiting for a change, until this is `false`. A scan that was
+    /// Accept the findings, store [`Self::resume_token_to_store`], and scan again with
+    /// [`Self::resume_token`] at once, without waiting for a change, until this is `false`. A scan that was
     /// interrupted says what the token it resumed from says. `false` when there is no
     /// token: a scan that failed ([`Self::failure`]) says nothing of a backlog, so go
     /// on with the token you have.
@@ -824,8 +824,9 @@ impl SourceScan {
     /// that time, so new activity is not evaluated. The CLI warns of the same
     /// state as `source_position_ahead_of_clock`.
     ///
-    /// Do not store such a token. Go on with the last one that was not ahead,
-    /// or with none, and tell the operator: the clock or the message is wrong.
+    /// Do not store such a token, which [`Self::resume_token_to_store`] sees to. Go on
+    /// with the last one that was not ahead, or with none, and tell the operator: the
+    /// clock or the message is wrong.
     /// `false` when there is no token.
     pub fn resume_position_ahead_of(&self, now: std::time::SystemTime) -> bool {
         let now = now
@@ -838,6 +839,25 @@ impl SourceScan {
                 descriptor.is_ahead_of(token.position.stream, token.position.checkpoint, now)
             })
         })
+    }
+
+    /// [`Self::resume_token`], where it is safe to store: a scan that goes on from it
+    /// misses nothing that is written from `now` on. `now` is the host's clock from
+    /// before this scan began.
+    ///
+    /// `None` where the token is ahead of that clock
+    /// ([`Self::resume_position_ahead_of`]), or continues after a cut that is, if only
+    /// by a moment: after a cut nothing earlier is read again. Leave the stored token as
+    /// it is then, and go on with [`Self::resume_token`] in memory while
+    /// [`Self::backlog_unfinished`].
+    pub fn resume_token_to_store(&self, now: std::time::SystemTime) -> Option<&ResumeToken> {
+        let token = self.resume_token.as_ref()?;
+        let since = now.duration_since(std::time::UNIX_EPOCH);
+        let millis = since.map_or(0, |since| since.as_millis());
+        let millis = i64::try_from(millis).unwrap_or(i64::MAX);
+        let cut = token.position.continue_after;
+        let safe = cut.is_none_or(|cut| cut < millis) && !self.resume_position_ahead_of(now);
+        safe.then_some(token)
     }
 
     /// Set when [`ScanControl`] stopped this source before it finished. Only

@@ -496,6 +496,45 @@ fn a_host_reads_on_beside_a_message_from_the_future() {
     assert_eq!((cycle.alerts, cycle.notes.len()), (0, 0));
 }
 
+thread_local! {
+    static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// A window goes on strictly after its cut, without the overlap. Where the cut is a few
+/// minutes ahead of the clock and the host ends there, what is written before the cut
+/// is still read.
+#[test]
+fn a_host_that_ends_at_a_cut_ahead_of_the_clock_reads_what_comes_before_it() {
+    let place = Place::new();
+    place.backlog();
+    let root = telltale_core::DiscoveryRoot::Directory(place.root.clone());
+    let end_after_the_first_window = |host: &mut Host| {
+        let cycle = std::panic::AssertUnwindSafe(|| {
+            host.cycle(&root, &mut |at| assert_ne!(at, Step::Committed))
+        });
+        assert!(std::panic::catch_unwind(cycle).is_err());
+    };
+    // Where the first window is cut, in milliseconds.
+    end_after_the_first_window(&mut place.host(None));
+    let token = place.position().remove(0).1;
+    let cut = token.split(':').rev().nth(1).unwrap().parse::<i64>();
+    let cut = cut.unwrap();
+    place.restore(None);
+
+    let mut host = place.host(None);
+    host.now = || UNIX_EPOCH + Duration::from_millis(NOW.get() as u64);
+    NOW.set(cut - 5 * 60_000);
+    end_after_the_first_window(&mut host);
+    let minute = (cut - START) / 60_000 - 4;
+    place.add_opencode(&[("early", 1, minute, UPLOAD)]);
+    // Later the clock has passed all of the store.
+    NOW.set(START + 300 * 60_000);
+    place.cycle(&mut host);
+    let found = place.found();
+    assert!(found.iter().any(|(session, _)| session == "early"));
+    assert_eq!(place.alerts().len(), 11);
+}
+
 /// A clock that was ahead and is set back leaves a position that new messages do not
 /// reach. They are found, the position is kept, and each cycle says so.
 #[test]

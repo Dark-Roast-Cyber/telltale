@@ -9,6 +9,11 @@
 - Docs, embedding: [a host's loop](docs/embedding.md#a-hosts-loop) gives the whole order
   of a cycle, with an example host that a test kills at each step, and says what that host
   leaves out.
+- Added, embedding: `SourceScan::resume_token_to_store(now)` gives the resume token only
+  where it is safe to store. A token of an unfinished backlog goes on without overlap, so
+  where it was a few minutes ahead of the clock, new messages before it were never read,
+  and `resume_position_ahead_of` did not tell. See
+  [positions and the clock](docs/embedding.md#positions-and-the-clock).
 - Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
   was, so old OpenCode sessions are not read with the new rules. The guide now says how to
   read them, and how to tell known actions under their new keys. See

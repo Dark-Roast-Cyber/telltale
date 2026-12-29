@@ -212,6 +212,7 @@ impl Host {
             (token, keep) = (None, true);
         }
         loop {
+            let began = (self.now)();
             let control = ScanControl::new().with_deadline(Instant::now() + limit);
             let scan = self.pipeline.scan_source_resuming_controlled(
                 source,
@@ -240,7 +241,8 @@ impl Host {
                 cycle.note(source, code, failure.retry().code());
                 return Ok(());
             }
-            self.accept(&scan, reading, rules, keep, cycle, at)?;
+            let began = Some(began).filter(|_| !keep);
+            self.accept(&scan, reading, rules, began, cycle, at)?;
             if let Some(stop) = scan.interruption() {
                 // It would stop at the same place again.
                 let more = (limit * 2).min(LONGEST);
@@ -267,14 +269,14 @@ impl Host {
         }
     }
 
-    /// Stores what a scan found and, unless the stored one is to be kept, the position
-    /// after it, all or nothing.
+    /// Stores what a scan found and the position after it, all or nothing. `began` is
+    /// when the scan did, or `None` where the stored position is to be kept.
     fn accept(
         &mut self,
         scan: &SourceScan,
         reading: Reading,
         rules: &str,
-        keep: bool,
+        began: Option<SystemTime>,
         cycle: &mut Cycle,
         at: &mut dyn FnMut(Step),
     ) -> Result<()> {
@@ -290,25 +292,22 @@ impl Host {
 
         let source = source_key(&scan.source);
         let to_the_end = scan.interruption().is_none() && !scan.backlog_unfinished();
-        // A message dated in the future would hide all that is written before then. So
-        // that position is not stored, but this cycle still reads to the end.
-        let ahead = scan.resume_position_ahead_of((self.now)());
-        match scan.resume_token() {
-            _ if keep => {}
-            _ if to_the_end && matches!(reading, Reading::History) => {
-                work.execute(
-                    "DELETE FROM position WHERE source = ?1 AND reading = 'history'",
-                    params![source],
-                )?;
-            }
-            Some(token) if !ahead => {
-                let now = millis((self.now)());
-                work.execute(
-                    "INSERT OR REPLACE INTO position VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![source, reading.name(), token.as_str(), rules, now],
-                )?;
-            }
-            _ => {}
+        let read_all = to_the_end && matches!(reading, Reading::History);
+        if began.is_some() && read_all {
+            work.execute(
+                "DELETE FROM position WHERE source = ?1 AND reading = 'history'",
+                params![source],
+            )?;
+        } else if let Some(began) = began
+            // A message dated in the future would hide all that is written before then.
+            // That position is not stored, but this cycle still reads to the end.
+            && let Some(token) = scan.resume_token_to_store(began)
+        {
+            let token = token.as_str();
+            work.execute(
+                "INSERT OR REPLACE INTO position VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![source, reading.name(), token, rules, millis(began)],
+            )?;
         }
         at(Step::PositionStored);
         work.commit()?;
