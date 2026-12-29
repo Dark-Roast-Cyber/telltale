@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::action_record::{
     ACTION_RECORD_MAX_INPUT_BYTES, ACTION_RECORD_V1_ID, ActionRecordContext,
     ActionRecordContribution, ActionRecordError, ActionRecordErrorCategory, ActionRecordEvidence,
-    ActionRecordFinding, ActionRecordV1, identity, semantic, structure,
+    ActionRecordFinding, ActionRecordV1, DeliveryCheck, identity, semantic, structure,
 };
 use crate::clients::ClientId;
 use crate::destination_facts::DestinationFacts;
@@ -209,6 +209,14 @@ impl ActionRecordV2 {
     /// [`ActionRecordV1::delivery_aliases`] for the same action.
     pub fn delivery_aliases(&self) -> Vec<String> {
         self.shared_view().delivery_aliases()
+    }
+
+    /// As [`ActionRecordV1::check_delivered`], with the same entries.
+    pub fn check_delivered<E>(
+        &self,
+        lookup: impl FnMut(&str) -> Result<Option<String>, E>,
+    ) -> Result<DeliveryCheck, E> {
+        self.shared_view().check_delivered(lookup)
     }
 
     /// As [`ActionRecordV1::check_session_event`].

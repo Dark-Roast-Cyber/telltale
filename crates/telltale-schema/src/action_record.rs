@@ -31,6 +31,9 @@ use crate::observation::{
 };
 use crate::scoring::RiskContributionType;
 
+mod delivered;
+pub use delivered::{DeliveryCheck, DeliveryNews};
+
 const DELIVERY_KEY_PREFIX: &str = "delivery:v1:sha256:";
 
 /// Value of the `schema` field of every v1 record.
@@ -336,8 +339,11 @@ impl ActionRecordV1 {
     /// identical candidate makes an action ambiguous, which withdraws its
     /// replay identity, and the reverse restores it. The source-bound alias
     /// survives both transitions, and the replay alias matches copies of the
-    /// action in other sources. Treat an action as handled when any alias is
-    /// known, and remember all of them.
+    /// action in other sources.
+    ///
+    /// A known alias says that the call was handled, not that this was said of it: a
+    /// later scan can find a chain on it. Use [`Self::check_delivered`], which asks
+    /// for all of them and compares what was found.
     pub fn delivery_aliases(&self) -> Vec<String> {
         let mut aliases = vec![self.delivery_key()];
         if self.replay_identity.is_some() {

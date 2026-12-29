@@ -415,7 +415,7 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
   (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
   action finding keeps a replay identity, since its uniqueness across the
-  source is unproven. Use coordinates to deduplicate the replayed work.
+  source is unproven. `check_delivered` recognizes the replayed work.
 - If the finished sessions of an interrupted source cannot be finalized (their
   projection exceeds retained capacity, or the work budget ran out), the
   source still reports the stop, with no findings or events, rather than a
@@ -433,8 +433,8 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 - An interrupted scan never advances a resume token: it returns the token it
   resumed from, or none after a bootstrap read, so the next scan re-reads and
   re-evaluates the interrupted work. Findings from sessions that finished
-  before the stop come back again: deduplicate them by coordinates (replay
-  identities are absent on interrupted scans). Quarantined and bounded units
+  before the stop come back again: `check_delivered` recognizes them, also
+  without the replay identities that interrupted scans lack. Quarantined and bounded units
   of the re-read selection are reported again too.
 - A deadline too short for one source makes no progress: every retry stops at
   the same place with the same token. When a source is interrupted again
@@ -1816,8 +1816,26 @@ Event 3 object                                -- session events, unchanged
   a later identical candidate makes an earlier action ambiguous and withdraws
   its replay identity, and a rewrite that removes the candidate restores it.
   The source-bound alias survives both transitions; the replay alias matches a
-  copy of the action in another source. Treat an action as handled when any of
-  its aliases is known, and remember all of them.
+  copy of the action in another source.
+- Handled before: `record.check_delivered(lookup)`. A known alias alone is not enough:
+  a scan can give a call first without the chain it completes, and a later one with it,
+  under the same key. The check asks `lookup` for the value stored under each alias and
+  compares the rules and the severity with all of them together:
+
+  | `news()` | Meaning | What to do |
+  | --- | --- | --- |
+  | `New` | No alias is known. | Add the action. |
+  | `More` | Known, but with rules it did not have, or a higher severity. | Update the stored finding, do not add a second one, and alert as for a new one. |
+  | `ContentUnknown` | Its keys are known, but were stored without a value, or with one this version cannot read. | Compare with the record you stored, or take it as an update. It is said once. |
+  | `Known` | Said before, also when it now says less. | Nothing. |
+
+  Then write `entries()`: each is a key and a short text with the rule IDs and the
+  highest severity so far. There are none when nothing changed. Decide on suppression
+  after the check, and store the entries of a suppressed action too: a chain found on it
+  later is `More`. Look up, store the action and write the entries in one transaction,
+  before you check the next record. Where two processes share the store, take its write
+  lock before the first lookup (`BEGIN IMMEDIATE` in SQLite). Without it both can add the
+  action, or one can overwrite what the other stored, and the action comes again.
   The delivery key and aliases are byte-identical in v1 and v2 for the same
   action and semantic identity. Switching record versions preserves deduplication.
 - Event link: `record.check_session_event(&event)` checks that a detection or
@@ -2037,12 +2055,12 @@ source, return `None`.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
-  above. Expect actions from overlapping reads again and deduplicate with replay
-  identity or source-bound coordinates.
+  above. Expect actions from overlapping reads again; `check_delivered` recognizes them.
 - A complete token also looks back at what the selected sessions did before. Where
   a selected call completes a chain that began up to ten calls earlier, the scan has
   the chain, and the actions of those earlier calls again, with the identities they
-  had. A host that knows them by `delivery_aliases()` delivers only what is new.
+  had. A host that uses `check_delivered` delivers only what is new, also a chain on a call
+  it knows.
   Process-chain findings come from the selected calls alone, and their
   `timeline_index` counts only those.
   The rest of the scan, such as counts, quarantined units and the next token, says
@@ -2059,7 +2077,7 @@ source, return `None`.
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
   | `BoundedSourceRead(LimitExceeded)` | In a store without a `session_part` table, one whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead; with the table, the messages that do not fit are quarantined and passed), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
+  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; `check_delivered` recognizes repeats. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows
@@ -2383,6 +2401,8 @@ Items behind optional features are classified in
 | `ActionRecordHighlight` | Record evidence highlight. |
 | `ActionRecordFinding` | Record native finding. |
 | `ActionRecordContext` | Record context neighbor. |
+| `DeliveryCheck` | What `check_delivered` of a record found, and the entries to store. |
+| `DeliveryNews` | New, more than before, content unknown, or known. |
 | `ActionRecordError` | Strict record readback error. |
 | `ActionRecordErrorCategory` | Its category. |
 | `ACTION_RECORD_V1_ID` | Action record v1 schema ID. |

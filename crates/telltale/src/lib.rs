@@ -210,6 +210,7 @@ pub use telltale_schema::action_record::{
     ACTION_RECORD_MAX_INPUT_BYTES, ACTION_RECORD_V1_ID, ACTION_RECORD_V1_SCHEMA,
     ActionRecordContext, ActionRecordContribution, ActionRecordError, ActionRecordErrorCategory,
     ActionRecordEvidence, ActionRecordFinding, ActionRecordHighlight, ActionRecordV1,
+    DeliveryCheck, DeliveryNews,
 };
 pub use telltale_schema::action_record_v2::{
     ACTION_RECORD_V2_ID, ACTION_RECORD_V2_SCHEMA, ActionRecordV2,
@@ -490,7 +491,8 @@ pub struct ControlledScan {
     /// Every other one ran to its end, which may be a failure
     /// ([`SourceScan::failure`]); read each outcome. A later scan of an
     /// interrupted source reads its selection again, so its findings,
-    /// quarantined and bounded units can repeat: deduplicate by coordinates.
+    /// quarantined and bounded units can repeat:
+    /// [`ActionRecordV2::check_delivered`] recognizes the findings.
     pub scans: Vec<SourceScan>,
     /// Why the batch stopped early; `None` when every source was processed.
     pub stopped: Option<ScanStop>,
@@ -779,7 +781,7 @@ impl SourceScan {
     /// An interrupted scan returns the token it resumed from unchanged (or
     /// `None` after a bootstrap read), so the next scan replays the
     /// interrupted work, including sessions that finished before the stop:
-    /// deduplicate them by coordinates. A deadline too short for the source
+    /// [`ActionRecordV2::check_delivered`] recognizes them. A deadline too short for the source
     /// stops at the same place every time; increase it to make progress.
     pub fn resume_token(&self) -> Option<&ResumeToken> {
         self.resume_token.as_ref()
@@ -1191,7 +1193,7 @@ impl Pipeline {
     /// [`Self::scan_sources_detailed`] instead, which reports the whole
     /// selection as far as it goes. A resumed
     /// read re-reads a fixed overlap before the token's high-water, so expect
-    /// repeated actions (dedup with replay identity or coordinates). A resumed
+    /// repeated actions ([`ActionRecordV2::check_delivered`]). A resumed
     /// unfinished v2 window instead continues after its raw cut, even below the
     /// checkpoint; older cut tokens without that coordinate replay the overlap.
     /// Regression detection always uses the checkpoint. While

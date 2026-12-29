@@ -6,6 +6,11 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Fixed, embedding: the guide said to take an action as handled when one of its delivery
+  aliases is known. A chain that a later scan finds on such a call was dropped. The new
+  `check_delivered` of an action record compares the rules and the severity as well, and
+  gives what to store. Keys and records are unchanged. See the
+  [migration guide](docs/migrations/0.9.0.md#a-known-alias-does-not-make-an-action-handled).
 - Changed, scan: `telltale scan`, once or at an interval, no longer reads sessions that are as they were
   when the last scan with the same state read them. Findings are the same as before.
   `source_processing.unchanged_source_count` counts these sources, and the record and

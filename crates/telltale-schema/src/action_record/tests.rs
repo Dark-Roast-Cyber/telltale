@@ -669,3 +669,164 @@ fn consumer_reads_stored_text_cut_inside_a_marker() {
         }
     }
 }
+
+type Known = std::collections::BTreeMap<String, String>;
+
+/// Checks one record as a host does, and stores what the check gives.
+fn hand_over(known: &mut Known, record: &ActionRecordV1) -> DeliveryNews {
+    let lookup = |key: &str| Ok::<_, ()>(known.get(key).cloned());
+    let check = record.check_delivered(lookup).unwrap();
+    known.extend(
+        check
+            .entries()
+            .map(|(key, value)| (key.into(), value.into())),
+    );
+    check.news().clone()
+}
+
+fn saying(rule_ids: &[&str], severity: &str) -> ActionRecordV1 {
+    let mut record = record();
+    record.rule_ids = rule_ids.iter().map(|id| (*id).to_owned()).collect();
+    record.severity = severity.into();
+    record
+}
+
+fn more(rule_ids: &[&str], severity_raised: bool) -> DeliveryNews {
+    let rule_ids = rule_ids.iter().map(|id| (*id).to_owned()).collect();
+    DeliveryNews::More {
+        rule_ids,
+        severity_raised,
+    }
+}
+
+#[test]
+fn an_action_is_news_when_it_says_more_than_all_before_it() {
+    let mut known = Known::new();
+    for (record, expected) in [
+        (saying(&["upload"], "medium"), DeliveryNews::New),
+        (saying(&["upload"], "medium"), DeliveryNews::Known),
+        (saying(&["chain", "upload"], "high"), more(&["chain"], true)),
+        // Less than before is no news, and is not forgotten either.
+        (saying(&["upload"], "medium"), DeliveryNews::Known),
+        (saying(&["read"], "low"), more(&["read"], false)),
+        // All of it came before, in parts.
+        (
+            saying(&["chain", "read", "upload"], "high"),
+            DeliveryNews::Known,
+        ),
+        (saying(&["upload"], "critical"), more(&[], true)),
+    ] {
+        assert_eq!(
+            hand_over(&mut known, &record),
+            expected,
+            "{:?}",
+            record.rule_ids
+        );
+    }
+}
+
+#[test]
+fn a_known_action_is_compared_under_every_alias() {
+    let mut known = Known::new();
+    let mut withdrawn = saying(&["upload"], "medium");
+    withdrawn.replay_identity = None;
+    assert_eq!(hand_over(&mut known, &withdrawn), DeliveryNews::New);
+    assert_eq!(
+        hand_over(&mut known, &saying(&["upload"], "medium")),
+        DeliveryNews::Known
+    );
+    // The identity's alias now holds it too, for a copy in another source.
+    let mut copy = saying(&["chain", "upload"], "medium");
+    copy.source_path_hash = digest("", '7');
+    assert_eq!(hand_over(&mut known, &copy), more(&["chain"], false));
+    assert_eq!(
+        hand_over(&mut known, &saying(&["chain", "upload"], "medium")),
+        DeliveryNews::Known
+    );
+    // Other rules are another action.
+    let mut other = saying(&["upload"], "medium");
+    other.semantic_identity = digest("semantic:v1:sha256:", 'c');
+    assert_eq!(hand_over(&mut known, &other), DeliveryNews::New);
+}
+
+/// A host that kept keys alone, a damaged value and a later version: said to be so
+/// once, never as an error and never as known.
+#[test]
+fn a_key_without_a_readable_value_never_hides_an_action() {
+    let record = saying(&["upload"], "medium");
+    let long = format!(
+        r#"{{"version":1,"severity":"low","rule_ids":["{}"]}}"#,
+        "x".repeat(200_000)
+    );
+    let later = r#"{"version":2,"severity":"critical","rule_ids":["upload"]}"#;
+    for stored in ["", "{", later, &long] {
+        let mut known = Known::new();
+        let mut withdrawn = record.clone();
+        withdrawn.replay_identity = None;
+        known.insert(withdrawn.delivery_key(), stored.to_owned());
+        assert_eq!(hand_over(&mut known, &record), DeliveryNews::ContentUnknown);
+        assert_eq!(hand_over(&mut known, &record), DeliveryNews::Known);
+        // One value that can be read says what is known.
+        known.insert(record.delivery_key(), stored.to_owned());
+        assert_eq!(hand_over(&mut known, &record), DeliveryNews::Known);
+    }
+    assert_eq!(record.check_delivered(|_| Err("store")), Err("store"));
+}
+
+#[test]
+fn only_what_changes_is_to_be_written() {
+    let mut known = Known::new();
+    let written = |known: &Known, record: &ActionRecordV1| {
+        let lookup = |key: &str| Ok::<_, ()>(known.get(key).cloned());
+        record.check_delivered(lookup).unwrap().entries().count()
+    };
+    let record = saying(&["upload"], "medium");
+    assert_eq!(written(&known, &record), 2);
+    hand_over(&mut known, &record);
+    assert_eq!(written(&known, &record), 0);
+    // A known action in another source has one key more.
+    let mut copy = record.clone();
+    copy.source_path_hash = digest("", '7');
+    assert_eq!(written(&known, &copy), 1);
+    assert_eq!(hand_over(&mut known, &copy), DeliveryNews::Known);
+    assert_eq!(written(&known, &copy), 0);
+    assert_eq!(written(&known, &saying(&["chain", "upload"], "medium")), 2);
+}
+
+/// Copies of one call share what was said of it. A chain that only one of them
+/// completes is news once, also where the call has no replay identity any more.
+#[test]
+fn what_a_copy_said_hides_no_chain_of_another_call() {
+    let mut known = Known::new();
+    let first = saying(&["chain.a", "upload"], "high");
+    assert_eq!(hand_over(&mut known, &first), DeliveryNews::New);
+    let mut fork = saying(&["upload"], "medium");
+    fork.source_path_hash = digest("", '7');
+    assert_eq!(hand_over(&mut known, &fork), DeliveryNews::Known);
+    fork.rule_ids.push("chain.b".into());
+    assert_eq!(hand_over(&mut known, &fork), more(&["chain.b"], false));
+    // Without the identity the key holds what was found, so the values that the fork's
+    // own key took over from the other file do not answer for a new chain.
+    fork.replay_identity = None;
+    fork.rule_ids.push("chain.a".into());
+    fork.canonical_findings[0].finding_id = digest("fnd:v2:sha256:", '9');
+    assert_eq!(hand_over(&mut known, &fork), DeliveryNews::New);
+    // Calls without a replay identity share nothing between sources.
+    let mut alone = first;
+    alone.replay_identity = None;
+    alone.source_path_hash = digest("", '6');
+    assert_eq!(hand_over(&mut known, &alone), DeliveryNews::New);
+}
+
+#[test]
+fn a_stored_value_is_bounded_and_keeps_what_the_record_says() {
+    let mut known = Known::new();
+    let ids = |from: usize| (from..from + 256).map(|n| format!("{n:0>200}")).collect();
+    let mut record = saying(&[], "low");
+    record.rule_ids = ids(0);
+    hand_over(&mut known, &record);
+    record.rule_ids = ids(200);
+    hand_over(&mut known, &record);
+    assert_eq!(hand_over(&mut known, &record), DeliveryNews::Known);
+    assert!(known.values().all(|value| value.len() < 64 * 1024));
+}
