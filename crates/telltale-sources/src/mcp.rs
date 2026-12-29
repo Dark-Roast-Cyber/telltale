@@ -25,7 +25,7 @@ struct McpConfigDef {
 }
 
 /// Raw host-local configuration metadata, not a construction-sanitized observation.
-/// `Debug` leaves out the path, the command and the package.
+/// `Debug` shows only how much the configuration holds, and a hash of the server's name.
 #[derive(Clone, Eq, PartialEq)]
 pub struct McpServerInventory {
     /// The client that owns the configuration.
@@ -57,17 +57,18 @@ pub struct McpServerInventory {
 }
 
 impl std::fmt::Debug for McpServerInventory {
+    /// Leaves out what the configuration says, which can be a path or anything else. The
+    /// server's name is shown as a hash.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = telltale_schema::event::id_for_logs("mcp-server", &self.server_name);
         formatter
             .debug_struct("McpServerInventory")
             .field("client", &self.client)
             .field("source_id", &self.source_id)
-            .field("server_name", &self.server_name)
-            .field("transport", &self.transport)
-            .field("url_host", &self.url_host)
+            .field("server_name", &name)
             .field("arg_count", &self.arg_count)
-            .field("env_keys", &self.env_keys)
-            .field("declared_tools", &self.declared_tools)
+            .field("env_key_count", &self.env_keys.len())
+            .field("declared_tool_count", &self.declared_tools.len())
             .field("supported", &self.supported)
             .field("unsupported_reason", &self.unsupported_reason)
             .finish_non_exhaustive()

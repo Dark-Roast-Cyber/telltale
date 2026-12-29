@@ -201,6 +201,22 @@ fn what_a_scan_takes_and_gives_is_fit_for_logs() {
     shown(&config);
     shown(&McpInventoryInput::Configs(vec![config]));
     shown(&McpInventoryInput::FixedRoot(root.clone()));
+    // Everything in a configuration can be a path.
+    let path = format!("/home/{USER}/tools");
+    let server = json!({"command": format!("{path}/server"), "args": [&path], "type": &path,
+        "env": {&path: "value"}, "tools": [&path]});
+    let remote = json!({"url": format!("https://example.invalid{path}")});
+    let servers = json!({"mcpServers": {&path: server, "remote": remote}});
+    std::fs::write(root.join(".claude.json"), servers.to_string()).unwrap();
+    let servers = discover_mcp_inventory_servers(&root);
+    assert_eq!(servers.len(), 2);
+    let named = servers.iter().find(|server| server.server_name == path);
+    let named = named.expect("the fields hold what the file says");
+    assert!(named.env_keys == [path.as_str()] && named.declared_tools == [path.as_str()]);
+    shown(&servers);
+    let observed = collect_mcp_inventory(&McpInventoryInput::FixedRoot(root.clone()));
+    assert_eq!(observed.len(), 2);
+    shown(&observed);
 
     let pipeline = Pipeline::builder().build().unwrap();
     let mut options = DetailedEvaluationOptions::default();
