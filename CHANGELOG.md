@@ -20,6 +20,12 @@
   the whole field hides, or is empty where that cannot be told. Matches, scores, IDs and
   what is reported do not change. 0.8.x shows such items in fields of any length.
   Action records that were stored or sent before are not changed by an update.
+- Fixed, privacy: a value stayed visible in events, action records and session records
+  where its name stands in the place of another secret's value, as in `credentials:` with
+  `password: …` on the next line, `secret: {password: …}` or `--token --password …`. It
+  is masked now, at any depth. 0.8.x shows such values too. What was stored or sent
+  before is not changed by an update. The record keys of affected results change once.
+  See the [limits](docs/privacy-model.md) of rule 1.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

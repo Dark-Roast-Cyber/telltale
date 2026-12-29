@@ -367,6 +367,7 @@ mod neighbour_values;
 mod record_text;
 mod secrets;
 mod spellings;
+mod taken_names;
 mod truncation;
 mod typed_declarations;
 mod unc_paths;

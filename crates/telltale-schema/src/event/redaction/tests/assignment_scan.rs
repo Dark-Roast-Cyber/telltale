@@ -235,13 +235,15 @@ fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usi
 /// lie past what the chunker reads.
 /// Since a key is charged where it is read, not at each of its offsets, the
 /// charges digest differs again and the output does not.
+/// Since the value behind a name that another name took for its value is masked too,
+/// twelve more differ: each holds two names in a row (`api_key: Password = x`).
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0xA551_6E00, 400, 1_200, 120),
         [
-            "a72c2ccfe14aad26de632429a28f9d0a388ee5ba139c1ef12ff073f7c55f0c2c",
-            "4185658e66330de5163e566c5b81dcfe37c99ce9d581713fe7b0f915d17a179c",
+            "2a09d338caf1733b51b8f5ff0b6bb6862c10b797098057b5807885ace31ac010",
+            "21b92bbaa25e3d5e29f7b3a0be513bb63f352287c01c016db09aeafd5dce021c",
         ]
     );
 }
@@ -250,14 +252,15 @@ fn seeded_assignment_inputs_redact_exactly_as_before() {
 /// single-call bound so the multiline modes cut them into chunks. As for the
 /// shorter inputs, only the charges digest changed with the encoded-URL search,
 /// with the charged search for a quoted value the input bound leaves open, and
-/// with keys charged where they are read.
+/// with keys charged where they are read. One input holds two names in a row, and the
+/// word behind the second is masked since.
 #[test]
 fn seeded_long_run_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0x10C6_2A55, 24, 12_000, 6_000),
         [
-            "af9f1cdbe0bc5d2faa6052cafbace8e32f872b2fb16ba71c8fdd1b5a0250c175",
-            "284f36c7092e93ad8f58e6f6c89768acfd803ce893655571071d9e15ca129b6c",
+            "6e9bb5a8b04d7388d4a6c4801f2dc4b6ab3d9fbb2651640d1937f9a4cdfb8af0",
+            "00589f34360df1b10378188a7dae3b459417e1b699e1f8050da0bd5993b4e2cc",
         ]
     );
 }
@@ -449,6 +452,8 @@ fn assignment_scanner_matches_the_original_at_every_offset() {
                     .unwrap();
                 let old = reference::scan_secret_assignment(&text[offset..], allow_flags)
                     .map(|found| (found.end, found.value_start, found.authorization));
+                // Without what an earlier assignment left for this offset.
+                scanner.taken = None;
                 let new = scanner
                     .scan(offset, allow_flags)
                     .map(|found| (found.end, found.value_start, found.authorization));
