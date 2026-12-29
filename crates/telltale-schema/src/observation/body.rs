@@ -530,6 +530,10 @@ impl ToolObservation {
         self.searchable_arguments = Some(non_empty(&value, ValidationCode::InvalidBody)?);
         Ok(self)
     }
+    /// Sets the result as it is. Where a bounded conversion left out text of its content
+    /// blocks, call [`Self::with_result_text_of`] after this: without it
+    /// [`Self::withholds_result`] is `false`, and what is left is shown although a name
+    /// that was left out may tell a value in it.
     pub fn with_result(mut self, value: JsonValue) -> Self {
         self.result = Some(value);
         self.result_text = None;
@@ -759,7 +763,8 @@ impl ToolObservation {
     }
     /// Whether text of the result's content blocks was left out, and it is not certain
     /// that redaction hides without it all that it hides with it. What is kept is then
-    /// for rules alone: show nothing of it, redacted or not, and no digest of it.
+    /// for rules alone: show nothing of it, redacted or not, and no digest of it. Only
+    /// [`Self::with_result_text_of`] finds that out.
     pub fn withholds_result(&self) -> bool {
         self.withholds_result
     }

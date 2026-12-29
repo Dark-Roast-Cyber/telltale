@@ -531,7 +531,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   all the same. To show it, take
   `shown_result`: it gives the marker `[redacted]` where `withholds_result`, which is
   where it is not certain that redaction hides without the lost text all that it
-  hides with it (see [cut results](privacy-model.md#cut-results)). A
+  hides with it (see [cut results](privacy-model.md#cut-results)). Only
+  `with_result_text_of` finds that out: a host that builds a cut result with
+  `with_result` alone gets `false`, so call it after `with_result`. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept
