@@ -14,7 +14,8 @@
   `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
 - Fixed, privacy: the evidence of action findings and action records could show an item
-  of a list that a secret's name holds (`{"password": ["…", "…"]}`), where the field is
+  of a list that a secret's name holds (`{"password": ["…", "…"]}`, also one deeper as in
+  `{"password": {"value": ["…", "…"]}}`), where the field is
   over 4 KiB and the name stands more than about 1.5 KB before what the rule matched.
   Session records and events masked it. Such evidence is empty now, and so is that of
   fields over 256 KiB that hold a secret's name. Matches, scores, IDs and what is

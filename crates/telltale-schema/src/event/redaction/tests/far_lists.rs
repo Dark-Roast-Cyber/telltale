@@ -63,6 +63,38 @@ fn evidence_with_an_item_of_a_far_name_is_withheld() {
     }
 }
 
+/// Redaction puts a marker over a value that stands where a name does, and reads that as
+/// the name of the list behind it.
+#[test]
+fn evidence_with_an_item_of_a_list_that_a_marker_names_is_withheld() {
+    let mut hidden = 0;
+    for name in ["password", "credentials", "\"token\"", "--password"] {
+        for sign in [":", "=", ": ", ":\n  ", " "] {
+            for second in [
+                "", "''", "\"\"", "prod", "\"prod\"", "'x y'", "\"a:b\"", "0", "true", "\"\\\"\"",
+            ] {
+                for open in [
+                    ":[",
+                    " = [",
+                    ": {\"value\": [",
+                    ":{\"a\": {\"b\": [",
+                    ": [[",
+                    " {\"value\": [",
+                ] {
+                    let head = format!("{name}{sign}{second}{open}");
+                    let text = format!("{head}{}\"{VALUE}\"]}}}} {NEEDLE}", items(6_000));
+                    if redact_multiline_full(&text).0.contains(VALUE) {
+                        continue;
+                    }
+                    hidden += 1;
+                    assert!(!shown(&text, NEEDLE).text.contains("Synth"), "{head:?}");
+                }
+            }
+        }
+    }
+    assert!(hidden > 250, "{hidden}");
+}
+
 /// The hit is in the item, and the item can be anything: a word, signs, a sentence, or
 /// what also stands elsewhere.
 #[test]

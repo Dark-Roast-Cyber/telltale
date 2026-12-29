@@ -15,7 +15,7 @@ use std::ops::Range;
 
 use super::declared_values::merged;
 use super::neighbour_values::{can_name_a_secret, named_values};
-use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, assignment_places, assignment_spans};
+use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, assignment_places};
 
 /// Where a field holds values that names tell, for each of its excerpts: in order, or
 /// `None` where that is not known.
@@ -35,11 +35,117 @@ pub(super) enum ClearPart {
     Between(Range<usize>),
 }
 
+/// How often markers are put over what is found, to find what they name.
+const MAX_ROUNDS: usize = 4;
+
+/// An assignment: its key up to its value, and its end.
+type Assigned = (Range<usize>, usize);
+
+/// The values that a neighbour names in `text`, and its assignments. Redaction reads its own
+/// marker as a secret's name, so a value that stands where a name does is the name of the
+/// list behind it: `password: {"value": ["…", "…"]}`.
+fn told_values(text: &str) -> (Vec<Range<usize>>, Vec<Assigned>) {
+    let mut values = named_values(text);
+    let assigned = assignment_places(text);
+    let names = assigned.iter();
+    let names = names.flat_map(|(key, end)| names_at(text, key.end..*end));
+    let mut names: Vec<_> = names.collect();
+    for _ in 0..MAX_ROUNDS {
+        names.extend(values.iter().cloned());
+        names.sort_unstable_by_key(|name| (name.start, name.end));
+        names.dedup_by(|next, name| {
+            let is_in = next.start < name.end || next == name;
+            name.end = if is_in {
+                name.end.max(next.end)
+            } else {
+                name.end
+            };
+            is_in
+        });
+        // The text with the markers, and where each part between them starts in both.
+        let mut marked = String::with_capacity(text.len());
+        let mut parts = vec![(0, 0)];
+        let mut read_to = 0;
+        for name in &names {
+            marked.push_str(&text[read_to..name.start]);
+            parts.push((marked.len(), name.start));
+            marked.push_str(REDACTED_SECRET);
+            parts.push((marked.len(), name.end));
+            read_to = name.end;
+        }
+        marked.push_str(&text[read_to..]);
+        let source = |at: usize| {
+            let part = parts.partition_point(|(start, _)| *start <= at) - 1;
+            let (start, in_text) = parts[part];
+            let end = parts.get(part + 1).map_or(text.len(), |(_, end)| *end);
+            (in_text + at - start).min(end)
+        };
+        let known = |value: &Range<usize>| {
+            let name = names.partition_point(|name| name.end < value.end);
+            let name = names.get(name);
+            name.is_some_and(|name| name.start <= value.start)
+        };
+        let found = named_values(&marked).into_iter();
+        let found = found.map(|value| source(value.start)..source(value.end));
+        let found: Vec<_> = found.filter(|value| !known(value)).collect();
+        if found.is_empty() {
+            break;
+        }
+        values.extend(found);
+    }
+    (values, assigned)
+}
+
+/// What redaction puts a marker over for a value at `value`, without its quotes, and
+/// where that ends in the start of an object or a list, the name or item behind it.
+fn names_at(text: &str, value: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let is_open = |c: char| c.is_whitespace() || "{[(".contains(c);
+    let held = &text[value.clone()];
+    let own = held.trim_start_matches(is_open);
+    let own = (!own.is_empty()).then(|| value.end - own.len());
+    let opens = held.trim_end().ends_with(['{', '[', '(']);
+    let behind = text[value.end..].trim_start_matches(is_open);
+    let behind = opens.then(|| text.len() - behind.len());
+    let own = own.map(|start| (start, value.end));
+    let behind = behind.map(|start| (start, start));
+    let names = own.into_iter().chain(behind);
+    names.map(|(start, least)| {
+        let end = word_end(text, start);
+        if is_quoted(text, start) {
+            start + 1..end
+        } else {
+            start..end.max(least)
+        }
+    })
+}
+
+fn is_quoted(text: &str, at: usize) -> bool {
+    text[at..].starts_with(['\'', '"', '`'])
+}
+
+/// Where the string or word at `start` ends, without the quote that closes it.
+fn word_end(text: &str, start: usize) -> usize {
+    let rest = &text[start..];
+    let end = if is_quoted(text, start) {
+        let mut is_escaped = false;
+        let quote = rest.chars().next();
+        let end = rest[1..].find(|c| {
+            let ends = Some(c) == quote && !is_escaped;
+            is_escaped = c == '\\' && !is_escaped;
+            ends
+        });
+        end.map_or(1, |end| end + 1)
+    } else {
+        let end = rest.find(|c: char| c.is_whitespace() || ":=,]})".contains(c));
+        end.unwrap_or(rest.len())
+    };
+    start + end
+}
+
 impl Values {
     fn of(text: &str) -> Self {
-        let mut values = named_values(text);
-        let spans = assignment_spans(text).into_iter();
-        values.extend(spans.map(|(start, end)| start..end));
+        let (mut values, assigned) = told_values(text);
+        values.extend(assigned.into_iter().map(|(key, end)| key.start..end));
         values.sort_unstable_by_key(|value| (value.start, value.end));
         values.dedup();
         let mut furthest = 0;
@@ -134,9 +240,8 @@ impl NamedValues {
         Self(if !can_name_a_secret(whole) {
             Some(Vec::new())
         } else if whole.len() <= MAX_MULTILINE_INPUT_BYTES {
-            let mut values = named_values(whole);
-            let assigned = assignment_places(whole).into_iter();
-            values.extend(assigned.map(|(key, end)| key.end..end));
+            let (mut values, assigned) = told_values(whole);
+            values.extend(assigned.into_iter().map(|(key, end)| key.end..end));
             Some(merged(values))
         } else {
             None
