@@ -181,7 +181,10 @@ fn an_allowlist_entry_by_tool_alone_is_reported_with_its_place() {
             assert_eq!(notice["kind"], "allowlist_entry_by_tool_alone");
             assert_eq!(notice["rule_id"], Value::Null);
             let message = notice["message"].as_str().unwrap();
-            let start = format!("entry {entry} of the allowlist site.yaml has tool_names");
+            let start = format!(
+                "entry {entry} of the allowlist allowlists.d{}site.yaml has tool_names",
+                std::path::MAIN_SEPARATOR
+            );
             assert!(message.starts_with(&start), "{message}");
             assert!(message.ends_with("whose first tool is listed"), "{message}");
             assert!(!message.contains("private-name"), "{message}");
@@ -258,7 +261,9 @@ fn an_error_in_a_configuration_file_names_the_file() {
             &failed(&["config", "validate"]),
         ] {
             assert!(error.contains(kind), "{file}: {error}");
-            assert!(error.contains("bad-one.yaml"), "{file}: {error}");
+            // The folder too: other folders can have a file of that name.
+            assert!(error.replace('\\', "/").contains(file), "{file}: {error}");
+            assert!(!error.contains(".config"), "{file}: {error}");
         }
     }
 }

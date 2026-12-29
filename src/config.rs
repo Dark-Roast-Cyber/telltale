@@ -16,6 +16,8 @@ mod windows;
 const SYSTEM_CONFIG_ROOT: &str = "/etc/telltale";
 
 pub(crate) const SETTINGS_FOLDER: &str = "settings.d";
+const ALLOWLISTS_FOLDER: &str = "allowlists.d";
+const OUTPUTS_FOLDER: &str = "outputs.d";
 
 /// The rule folders of a config root: organization, deployment and local
 /// rules, rule packages, overrides and policies.
@@ -59,8 +61,8 @@ pub(crate) fn discover_local_config_files(
     let roots = active_config_roots(explicit_roots)?;
     let (allowlist_paths, output_paths) = if matches!(kind, LocalConfigDiscoveryKind::Scan) {
         (
-            discover_yaml_files(&roots, "allowlists.d")?,
-            discover_yaml_files(&roots, "outputs.d")?,
+            discover_yaml_files(&roots, ALLOWLISTS_FOLDER)?,
+            discover_yaml_files(&roots, OUTPUTS_FOLDER)?,
         )
     } else {
         (Vec::new(), Vec::new())
@@ -121,14 +123,21 @@ impl LocalConfigFiles {
 
 /// The name of a configuration file for an error message. The binary bounds
 /// diagnostics and redacts full paths there, so a file appears by its last part,
-/// escaped: a writable config root can choose any name, and it must not carry
-/// terminal control or bidirectional text.
+/// after the folder if that is one of a config root: files in several folders often
+/// have one name. It is escaped, because a writable config root can choose any name,
+/// and it must not carry terminal control or bidirectional text.
 pub(crate) fn shown_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .escape_default()
-        .to_string()
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.escape_default();
+    let parent = path.parent().and_then(Path::file_name);
+    let folder = [SETTINGS_FOLDER, ALLOWLISTS_FOLDER, OUTPUTS_FOLDER]
+        .into_iter()
+        .chain(RULE_FOLDERS)
+        .find(|folder| parent.is_some_and(|parent| parent == *folder));
+    match folder {
+        Some(folder) => format!("{folder}{}{name}", std::path::MAIN_SEPARATOR),
+        None => name.to_string(),
+    }
 }
 
 /// `error` with each of `files` that it names by its path under its
@@ -199,7 +208,7 @@ pub(crate) fn discover_allowlists(
         return Vec::new();
     }
     active_config_roots(explicit_roots)
-        .and_then(|roots| discover_yaml_files(&roots, "allowlists.d"))
+        .and_then(|roots| discover_yaml_files(&roots, ALLOWLISTS_FOLDER))
         .unwrap_or_default()
 }
 

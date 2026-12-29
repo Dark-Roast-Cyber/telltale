@@ -531,8 +531,9 @@ fn an_out_of_range_admission_limit_fails_scan_and_watch_before_output() {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr).trim_end(),
                 format!(
-                    "invalid scan.max_source_bytes: {value} (settings file 50-admission.yaml); \
-                     expected 1 to 1073741824 bytes, or unset for no admission limit"
+                    "invalid scan.max_source_bytes: {value} (settings file settings.d{}50-admission.yaml); \
+                     expected 1 to 1073741824 bytes, or unset for no admission limit",
+                    std::path::MAIN_SEPARATOR
                 ),
                 "{command:?}"
             );
@@ -597,8 +598,14 @@ fn unordered_risk_thresholds_fail_every_consumer_before_output() {
         if args[1] != "provenance" {
             assert_eq!(
                 stderr.trim_end(),
-                "invalid risk thresholds: low=90 (settings file 50-unordered.yaml) is above \
-                 medium=50 (settings file 50-unordered.yaml); expected low <= medium <= high <= critical",
+                format!(
+                    "invalid risk thresholds: low=90 ({file}) is above medium=50 ({file}); \
+                     expected low <= medium <= high <= critical",
+                    file = format_args!(
+                        "settings file settings.d{}50-unordered.yaml",
+                        std::path::MAIN_SEPARATOR
+                    )
+                ),
                 "{args:?}"
             );
         }

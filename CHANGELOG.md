@@ -196,9 +196,9 @@
   refuses, are an attention reason. Whether a credential can be read is not checked.
   `state_saved_time` tells when the last scan that succeeded ended.
 - Fixed, configuration: an error in a settings, rule, package, override, policy,
-  allowlist or outputs file names the kind of file and its name. Before, the name was
-  redacted with the path, and an allowlist or a rule file that is gone was not
-  mentioned at all.
+  allowlist or outputs file names the kind of file, its folder in the config root and its
+  name, such as `settings.d/site.yaml`. Before, the name was redacted with the path, and
+  an allowlist or a rule file that is gone was not mentioned at all.
 - Fixed, configuration and hooks: a YAML file with more than 128 nested `[` or `{` is
   refused before it is parsed. 100 KB of them kept an enforcing hook busy past the time
   its harness waits.

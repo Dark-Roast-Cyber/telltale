@@ -89,11 +89,19 @@ fn owned_by_hooks(rule_id: &str) -> bool {
         .any(|prefix| rule_id.starts_with(prefix))
 }
 
-/// The last part of a path, which messages name: a whole path would be redacted.
-fn file_name(source: &str) -> &str {
-    Path::new(source)
-        .file_name()
-        .and_then(|name| name.to_str())
+/// The part of the path of a policy that messages name, because a whole path would be
+/// redacted: the file, after the folder if that is the one of a config root.
+fn policy_name(source: &str) -> &str {
+    let path = Path::new(source);
+    let folder = path
+        .parent()
+        .filter(|folder| folder.ends_with("policies.d"));
+    // Without the root and its separator.
+    folder
+        .and_then(Path::parent)
+        .and_then(|root| source.get(root.as_os_str().len()..))
+        .map(|named| named.trim_start_matches(std::path::is_separator))
+        .or_else(|| path.file_name()?.to_str())
         .unwrap_or(source)
 }
 
@@ -689,7 +697,7 @@ pub(crate) fn resolve_rule_content(
     let mut rule_set = content.compile(policy.as_ref().map(|(_, policy)| policy))?;
     let policy = policy
         .as_ref()
-        .map(|(name, policy)| (policy, file_name(&name.source)));
+        .map(|(name, policy)| (policy, policy_name(&name.source)));
     rule_set.add_policy_notices(&content, policy, owned_by_hooks);
     Ok((
         RuleResolution {
