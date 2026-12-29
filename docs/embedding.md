@@ -310,8 +310,9 @@ What an embedder inherits:
 
 This is the whole order of one cycle. The example
 [`reference_host.rs`](../crates/telltale/examples/reference_host.rs) does it with one
-SQLite database. A test ends that host at each step, starts it again and compares what
-it has with `telltale scan`: nothing is missing and nothing is said twice.
+SQLite database. A test ends that host each time it is at a step and starts it again: it
+then has stored exactly what a host has that was not ended. Another compares its findings
+with those of `telltale scan`.
 
 1. **Build once.** One `Pipeline` for the life of the process, with
    `process_chain = true` to find what the CLI finds.
@@ -323,25 +324,42 @@ it has with `telltale scan`: nothing is missing and nothing is said twice.
 4. **Scan** each source with `scan_source_resuming_controlled`, the stored token or
    `None`, and a deadline. Session files take no token and are read whole.
 5. **On a failure**, store nothing and keep the token. `retry()` says when to scan again.
-   After `ResumeRegressed`, scan without the token and record a gap. A scan that was
-   [interrupted](#bounded-work) is no failure: store what it has and go on.
+   After `ResumeRegressed`, scan without the token and report a gap. A scan that was
+   [interrupted](#bounded-work) is no failure: store what it has, and give the source
+   more time in the next cycle, or it stops at the same place for ever. Read such sources
+   last.
 6. **Store, in one transaction** that takes the write lock first:
    1. For each of `action_records_v2()`, in order: `check_delivered`, then the finding,
-      then its `entries()`; see [host wire](#host-wire-and-durable-handoff).
+      then its `entries()`; see [host wire](#host-wire-and-durable-handoff). On `More`
+      keep the record beside the earlier ones of the finding: it can lack what they have,
+      and an alert should show the record it was made from.
    2. The session events, if you keep them. Their IDs are new in each scan and they
       describe the session as that scan saw it, so replace the one with the same source,
       session, type and rules. Alert on actions, not on these: a session rule can count
       what no single action shows, such as any use of a shell.
-   3. The token with its semantic identity, unless
+   3. The token with its semantic identity and the time of the clock, unless
       `resume_position_ahead_of(SystemTime::now())`; see
-      [resuming OpenCode scans](#resuming-opencode-scans).
-7. **Go on at once** with the new token while `backlog_unfinished()`, unless the position
-   is ahead of the clock.
+      [positions and the clock](#positions-and-the-clock).
+7. **Go on at once** with the new token while `backlog_unfinished()`, also with one that
+   you did not store.
 8. **Deliver** what the transaction stored, from the database, not from the scan.
+9. **Report** in each cycle every source that failed, was interrupted, or whose position
+   could not be used or stored. Nothing else says that it is not watched as it should be.
 
 A host that is killed before the commit scans the same again, and one that is killed after
-it finds the same actions known. A chain across two windows of a backlog can be missed;
-the CLI finds more of these.
+it finds the same actions known.
+
+The example does not do the following. Decide on each for your host:
+
+- It does not deliver. The table `alert` is what a sender would work off; see
+  [durable handoff](#host-wire-and-durable-handoff) for bounds, retries and receipts.
+- It deletes nothing: records, keys and the state of sources that are gone stay.
+- It tries a failed source again in each cycle, whatever `retry()` says, and reads one
+  source after the other.
+- It does not repair a position that it reports as `position_kept`.
+- It does not list `quarantined()`, `bounded_units()` and `omissions()`, which say what a
+  successful scan left out.
+- It can miss a chain across two windows of a backlog. The CLI finds more of these.
 
 Scans are synchronous and can take seconds: keep them off the threads of an async
 runtime. `Pipeline`, scans, tokens and errors are `Send + Sync`, so several threads can
@@ -1163,10 +1181,14 @@ changes after `build()`, so replace it as a whole:
 An upgrade of Telltale that changes the native action profile is the same case. After
 either:
 
-- Every delivery key is new, so `check_delivered` says `New` for actions you have. To
-  tell those from news, look for a stored finding with the same `replay_identity` and
-  compare its `rule_ids`. Actions without a replay identity, such as all of the
-  process-chain pack, cannot be recognized and come once more.
+- Every delivery key is new, so `check_delivered` says `New` for actions you have, and
+  after that `More` for what an earlier record already said. For both, look for all
+  stored records with the same `replay_identity`. It is news if a rule is in none of
+  them, or if the severity is above the highest of them: new content can also raise the
+  severity of the same rules. Store the new keys with the finding you have. Actions
+  without a replay identity, such as all of the process-chain pack, cannot be recognized
+  and come once more. One that an [interrupted](#bounded-work) scan gave gets its replay
+  identity from a later scan: add it to the stored records then.
 - Session files are read whole each time, so the new rules see all of them. A resume
   token stays valid and goes on where it was: the new rules see nothing older than its
   ten-minute overlap, and nothing in the scan says so. Store `identity()` of the
@@ -2170,18 +2192,8 @@ source, return `None`.
   and its history gap. Rejection by an older reader during downgrade is not
   permission to discard or rewrite an unfinished token; use the rollback rules
   below.
-- A message dated in the future moves the token to that time. Scans resumed from
-  it succeed and find nothing that is written before then. After each scan, ask
-  `SourceScan::resume_position_ahead_of(SystemTime::now())`. It uses the rule of the
-  CLI warning `source_position_ahead_of_clock`: the token is more than the
-  ten-minute overlap ahead of the given clock. When it is `true`:
-  1. Accept the findings, but do not store the token. Keep the last one that was not
-     ahead, or none, and scan with that again. New messages are then read, and those
-     since that token are read again.
-  2. Tell the operator. It ends when the clock is right, or the session with the wrong
-     time is deleted.
-  3. If only a token that is ahead was stored, drop it and scan without one. Messages
-     older than that bounded selection are not evaluated.
+- A token can come to lie ahead of the clock; see
+  [positions and the clock](#positions-and-the-clock).
 - A token for another source or a non-resumable source returns
   `PipelineError::InvalidResumeToken` before any source I/O.
 
@@ -2194,6 +2206,32 @@ Finish the drain with the new reader before downgrading, or restore a coordinate
 earlier source/state/token snapshot (and matching accepted output). Dropping the
 token and bootstrapping is not an overlap-safe rollback. See the
 [migration guide](migrations/0.7.0.md#opencode-v2-changes-after-rc2).
+
+#### Positions and the clock
+
+A scan from a token that is ahead of the clock succeeds and finds nothing that is written
+before that time. There are two ways to get there:
+
+- **A message is dated in the future**, and moves the token to that time. After each scan,
+  ask `SourceScan::resume_position_ahead_of(SystemTime::now())`. It uses the rule of the
+  CLI warning `source_position_ahead_of_clock`: the token is more than the ten-minute
+  overlap ahead of the given clock. If it is `true`, accept the findings but do not store
+  the token. Go on with it in memory while `backlog_unfinished()`, so that the messages
+  before the wrong one are read. The next cycle begins at the last token that was not
+  ahead, or at none, and reads new messages and those since then.
+- **The clock was ahead and is set back.** The stored token was right when you stored it.
+  So store the time of the clock beside each token. While the clock is before that time,
+  scan without a token, accept the findings, and leave the stored token as it is: it can
+  hold an unfinished backlog.
+
+In both cases tell the operator in each cycle. A scan without a token begins with the
+newest 5,000 messages of the store, so older ones are not evaluated meanwhile. It ends
+when the clock passes that time, or, for a message with a wrong time, when its session is
+deleted. If a clock was far ahead, delete the stored position to accept the
+[gap](#resuming-opencode-scans) and go on.
+
+Treat a stored token that `ResumeToken::parse` or the scan rejects in the same way: keep
+it, scan without one, and report it. A newer or older build may read it.
 
 ## Canonical bound diagnostics
 

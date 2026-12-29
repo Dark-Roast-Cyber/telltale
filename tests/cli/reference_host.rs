@@ -4,6 +4,9 @@ use super::*;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use telltale_core::{ActionRecordV2, Pipeline};
 
 #[allow(dead_code)]
 #[path = "../../crates/telltale/examples/reference_host.rs"]
@@ -78,6 +81,16 @@ impl Place {
         work.commit().unwrap();
     }
 
+    /// More than one window, with ten uploads.
+    fn backlog(&self) {
+        let sessions = (0..200).map(|n| format!("s{n}")).collect::<Vec<_>>();
+        let calls = sessions.iter().zip(0..).map(|(session, n)| {
+            let command = if n % 20 == 0 { UPLOAD } else { "ls" };
+            (session.as_str(), 1, n, command)
+        });
+        self.add_opencode_with(&calls.collect::<Vec<_>>(), &"text ".repeat(10_000));
+    }
+
     fn add_claude(&self, id: &str, command: &str) {
         let path = self.root.join(".claude/projects/p/s.jsonl");
         let row = serde_json::json!({"type": "assistant", "uuid": id, "sessionId": "claude",
@@ -99,15 +112,63 @@ impl Place {
         self.add_opencode(&[
             ("steps", 2, 50, UPLOAD),
             ("other", 2, 51, "cmd.exe /c hostname"),
+            // More than the overlap later: a position that is stored too early hides the
+            // calls above.
+            ("late", 1, 90, "ls"),
         ]);
     }
 
-    fn host(&self, rules: Option<&str>) -> Host {
-        let mut builder = telltale_core::Pipeline::builder();
-        if let Some(rules) = rules {
-            builder = builder.rules_document(rules);
+    /// Puts the host's database back, `None` for the time before the first cycle.
+    fn restore(&self, database: Option<&[u8]>) {
+        for name in ["host.db", "host.db-wal", "host.db-shm"] {
+            let path = self.root.with_file_name(name);
+            if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
         }
-        Host::open(builder.build().unwrap(), &self.database()).unwrap()
+        if let Some(database) = database {
+            fs::write(self.database(), database).unwrap();
+        }
+    }
+
+    /// All that the host has stored, except for the IDs that events get in each scan.
+    fn stored(&self) -> Vec<Vec<String>> {
+        let records = "json_set(text, '$.session_event_id', NULL)";
+        let events = "json_remove(event, '$.event_id', '$.observed_at', '$.ingested_at')";
+        let queries = [
+            format!(
+                "SELECT id || finding || ifnull(replay, '-') || severity || {records} FROM record"
+            ),
+            "SELECT record || ' ' || rule FROM record_rule".into(),
+            "SELECT record || '' FROM alert".into(),
+            "SELECT key || value || finding FROM delivered".into(),
+            "SELECT source || reading || token || rules FROM position".into(),
+            format!("SELECT source || session || type || rules || {events} FROM session_event"),
+        ];
+        let store = Connection::open(self.database()).unwrap();
+        let rows = queries.map(|query| {
+            let mut query = store.prepare(&format!("{query} ORDER BY 1")).unwrap();
+            let rows = query.query_map([], |row| row.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        });
+        rows.into()
+    }
+
+    fn position(&self) -> Vec<(String, String)> {
+        self.rows("SELECT reading, ifnull(token, '') FROM position ORDER BY 1")
+    }
+
+    fn host(&self, rules: Option<&str>) -> Host {
+        static BUNDLED: LazyLock<Arc<Pipeline>> =
+            LazyLock::new(|| Arc::new(Pipeline::builder().build().unwrap()));
+        let pipeline = match rules {
+            None => BUNDLED.clone(),
+            Some(rules) => {
+                let builder = Pipeline::builder().rules_document(rules);
+                Arc::new(builder.build().unwrap())
+            }
+        };
+        Host::open(pipeline, &self.database()).unwrap()
     }
 
     fn cycle(&self, host: &mut Host) -> Cycle {
@@ -168,8 +229,24 @@ impl Place {
         assert!(self.found().is_subset(&cli));
     }
 
+    /// The finding and the rules of each alert, in order: what its own record says.
     fn alerts(&self) -> Vec<(String, String)> {
-        self.rows("SELECT session, rules FROM alert JOIN finding ON finding = id ORDER BY 1, 2")
+        self.rows(
+            "SELECT finding, json_extract(text, '$.rule_ids') FROM alert
+             JOIN record ON alert.record = record.id ORDER BY record.id",
+        )
+    }
+
+    /// Checks and stores records as a scan would give them.
+    fn store(&self, records: &[&ActionRecordV2]) -> Vec<bool> {
+        let mut store = Connection::open(self.database()).unwrap();
+        let work = store.transaction().unwrap();
+        let mut news = Vec::new();
+        for record in records {
+            news.push(example::store_action(&work, record, &mut |_| {}).unwrap());
+        }
+        work.commit().unwrap();
+        news
     }
 
     /// Session and rule of each finding that the CLI has written so far.
@@ -214,8 +291,8 @@ fn host_process() {
     let step = STEPS[step.parse::<usize>().unwrap()];
     let mut left = count.parse::<usize>().unwrap();
     let root = PathBuf::from(root);
-    let pipeline = telltale_core::Pipeline::builder().build().unwrap();
-    let mut host = Host::open(pipeline, &root.with_file_name("host.db")).unwrap();
+    let pipeline = Pipeline::builder().build().unwrap();
+    let mut host = Host::open(Arc::new(pipeline), &root.with_file_name("host.db")).unwrap();
     let root = telltale_core::DiscoveryRoot::Directory(root);
     host.cycle(&root, &mut |at| {
         left -= usize::from(at == step);
@@ -229,13 +306,13 @@ fn host_process() {
 }
 
 #[test]
-fn a_host_that_is_killed_has_each_finding_once_and_all_that_the_cli_has() {
+fn a_host_has_each_finding_once_and_all_that_the_cli_has() {
     let whole = Place::new();
     whole.first_part();
     let mut host = whole.host(None);
     let first = whole.cycle(&mut host);
     assert!(
-        first.complete_listing && first.failed.is_empty(),
+        first.complete_listing && first.notes.is_empty(),
         "{first:?}"
     );
     whole.found_by_cli();
@@ -245,38 +322,105 @@ fn a_host_that_is_killed_has_each_finding_once_and_all_that_the_cli_has() {
     let found = whole.found();
     assert!(found.contains(&chain("steps")) && found.contains(&chain("claude")));
     whole.assert_has_all_of_the_cli();
-    let (alerts, events) = (whole.alerts(), whole.events());
     assert_eq!(whole.cycle(&mut host).alerts, 0, "nothing is said twice");
+}
 
+/// Killed at each time it is at each step, always from the same state: the next cycle
+/// leaves exactly what one that was not killed leaves.
+fn kill_everywhere(place: &Place, before: Option<&[u8]>) {
+    place.second_part();
+    place.restore(before);
+    assert!(place.cycle(&mut place.host(None)).alerts > 1);
+    let whole = place.stored();
     for (step, name) in STEPS.iter().enumerate() {
-        let place = Place::new();
-        let mut killed = 0;
-        for part in [Place::first_part, Place::second_part] {
-            part(&place);
-            // Later and later, until a cycle gets through.
-            let mut count = 1;
-            while place.killed_cycle(step, count) {
-                killed += 1;
-                count += 1;
+        let mut count = 1;
+        loop {
+            place.restore(before);
+            if !place.killed_cycle(step, count) {
+                break;
             }
+            place.cycle(&mut place.host(None));
+            assert_eq!(place.stored(), whole, "{name:?} {count}");
+            count += 1;
         }
-        assert!(killed >= 2, "{name:?}");
-        assert_eq!(place.found(), found, "{name:?}");
-        assert_eq!(place.events(), events, "{name:?}");
-        assert_eq!(place.alerts(), alerts, "{name:?}");
+        assert!(count > 1, "{name:?}");
     }
+}
+
+#[test]
+fn a_host_that_is_killed_in_its_first_cycle_goes_on_as_if_nothing_had_happened() {
+    let place = Place::new();
+    place.first_part();
+    kill_everywhere(&place, None);
+}
+
+#[test]
+fn a_host_that_is_killed_in_a_later_cycle_goes_on_as_if_nothing_had_happened() {
+    let place = Place::new();
+    place.first_part();
+    place.cycle(&mut place.host(None));
+    let first = fs::read(place.database()).unwrap();
+    kill_everywhere(&place, Some(&first));
+}
+
+/// An alert keeps the record it was made from, and the finding sums them all up. After a
+/// change of the rules, which gives new keys, only more than that sum is news.
+#[test]
+fn a_host_compares_with_all_that_it_knows_of_an_action() {
+    let place = Place::new();
+    place.add_opencode(&[("one", 1, 1, UPLOAD)]);
+    let mut host = place.host(None);
+    place.cycle(&mut host);
+    let text = place.rows("SELECT text, '' FROM record").remove(0).0;
+    let upload = ActionRecordV2::from_json(text.as_bytes()).unwrap();
+    assert!(upload.replay_identity.is_some());
+    let with = |rules: &[&str], severity: &str, semantics: &str| {
+        let mut record = upload.clone();
+        record.rule_ids = rules.iter().map(|rule| (*rule).to_owned()).collect();
+        record.severity = severity.into();
+        record.semantic_identity = format!("sem:v1:sha256:{}", semantics.repeat(64));
+        record
+    };
+    const CHAIN: &str = "chain.harvest_then_exfil";
+    const EXFIL: &str = "exfil.outbound_upload";
+
+    place.restore(None);
+    drop(place.host(None));
+    let [a, b, c] = ["a", "b", "c"];
+    let news = place.store(&[
+        &with(&[EXFIL], "medium", a),
+        &with(&[CHAIN], "low", a),
+        // Both together, and each alone, were said.
+        &with(&[CHAIN, EXFIL], "medium", a),
+        // The same with new rules.
+        &with(&[EXFIL], "medium", b),
+        &with(&[CHAIN], "low", b),
+        &with(&[CHAIN], "critical", b),
+        &with(&[EXFIL], "high", c),
+    ]);
+    assert_eq!(news, [true, true, false, false, false, true, false]);
+    let key = with(&[], "", a).delivery_key();
+    let alert = |rule| (key.clone(), format!("[\"{rule}\"]"));
+    assert_eq!(place.alerts(), [alert(EXFIL), alert(CHAIN), alert(CHAIN)]);
+    let sum = place.rows("SELECT id, severity || '' FROM finding");
+    assert_eq!(sum, [(key, "4".to_owned())]);
+
+    // A call that an interrupted scan gave has no replay identity until a later one.
+    let mut part = with(&[EXFIL], "medium", a);
+    part.replay_identity = None;
+    place.restore(None);
+    drop(place.host(None));
+    let whole = with(&[EXFIL], "medium", a);
+    let new_rules = with(&[EXFIL], "medium", b);
+    let news = place.store(&[&part, &whole, &new_rules]);
+    assert_eq!(news, [true, false, false]);
 }
 
 /// A store larger than one window is read to its end in one cycle.
 #[test]
 fn a_host_reads_a_backlog_to_its_end() {
     let place = Place::new();
-    let sessions = (0..200).map(|n| format!("s{n}")).collect::<Vec<_>>();
-    let calls = sessions.iter().zip(0..).map(|(session, n)| {
-        let command = if n % 20 == 0 { UPLOAD } else { "ls" };
-        (session.as_str(), 1, n, command)
-    });
-    place.add_opencode_with(&calls.collect::<Vec<_>>(), &"text ".repeat(10_000));
+    place.backlog();
     let mut windows = 0;
     let root = telltale_core::DiscoveryRoot::Directory(place.root.clone());
     let mut count = |at| windows += usize::from(at == Step::Scanned);
@@ -322,6 +466,124 @@ telltale:
     assert_eq!(place.cycle(&mut host).alerts, 0);
 }
 
+fn note(code: &str, follows: &'static str) -> (String, String, &'static str) {
+    ("opencode.sqlite".into(), code.into(), follows)
+}
+
+/// The clock of the host as minutes after the first message of a store.
+fn at_minute<const MINUTE: u64>() -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(START as u64 + MINUTE * 60_000)
+}
+
+/// Where a message is dated in the future, all of a backlog is read, the position stays
+/// before that message, and each cycle says so.
+#[test]
+fn a_host_reads_on_beside_a_message_from_the_future() {
+    let place = Place::new();
+    place.backlog();
+    let mut host = place.host(None);
+    // The backlog ends at minute 199.
+    host.now = at_minute::<100>;
+    let ahead = [note("position_ahead_of_clock", "position_kept")];
+    let cycle = place.cycle(&mut host);
+    assert_eq!((cycle.alerts, &cycle.notes[..]), (10, &ahead[..]));
+    // Written now, before the message from the future.
+    place.add_opencode(&[("now", 1, 101, UPLOAD)]);
+    let cycle = place.cycle(&mut host);
+    assert_eq!((cycle.alerts, &cycle.notes[..]), (1, &ahead[..]));
+    host.now = at_minute::<300>;
+    let cycle = place.cycle(&mut host);
+    assert_eq!((cycle.alerts, cycle.notes.len()), (0, 0));
+}
+
+/// A clock that was ahead and is set back leaves a position that new messages do not
+/// reach. They are found, the position is kept, and each cycle says so.
+#[test]
+fn a_host_finds_what_is_new_after_the_clock_is_set_back() {
+    let place = Place::new();
+    place.add_opencode(&[("ahead", 1, 200, "ls")]);
+    let mut host = place.host(None);
+    host.now = at_minute::<200>;
+    assert_eq!(place.cycle(&mut host).notes, []);
+    let position = place.position();
+    host.now = at_minute::<100>;
+    let notes = [
+        note("clock_set_back", "position_kept"),
+        note("position_ahead_of_clock", "position_kept"),
+    ];
+    for (seq, alerts) in [(1, 1), (2, 1)] {
+        place.add_opencode(&[("now", seq, 100, UPLOAD)]);
+        let cycle = place.cycle(&mut host);
+        assert_eq!((cycle.alerts, &cycle.notes[..]), (alerts, &notes[..]));
+        assert_eq!(place.position(), position);
+    }
+    host.now = at_minute::<201>;
+    let cycle = place.cycle(&mut host);
+    assert_eq!((cycle.alerts, cycle.notes.len()), (0, 0));
+}
+
+/// A scan that stops at its limit gets more time in each cycle until it gets through,
+/// also the one that reads old sessions with new rules.
+#[test]
+fn a_host_gives_a_slow_source_more_time() {
+    let place = Place::new();
+    place.add_opencode(&[("one", 1, 1, UPLOAD), ("two", 1, 90, UPLOAD)]);
+    let mut host = place.host(None);
+    let until_read = |host: &mut Host| {
+        let mut cycles = 0;
+        while let notes @ [_, ..] = &place.cycle(host).notes[..] {
+            assert_eq!(notes[0], note("scan_deadline_exceeded", "more_time"));
+            cycles += 1;
+            assert!(cycles < 32, "an hour is reached before");
+        }
+        cycles
+    };
+    host.limit = Duration::from_micros(1);
+    assert!(until_read(&mut host) > 1);
+    assert_eq!(place.alerts().len(), 2);
+
+    let forget = "DELETE FROM slow; UPDATE position SET rules = 'earlier'";
+    let store = Connection::open(place.database()).unwrap();
+    store.execute_batch(forget).unwrap();
+    place.cycle(&mut host);
+    let waiting = place.rows("SELECT reading, rules FROM position WHERE reading = 'history'");
+    assert_eq!(waiting.len(), 1, "history that was not read stays planned");
+    until_read(&mut host);
+    let [(reading, _)] = &place.position()[..] else {
+        panic!("{:?}", place.position());
+    };
+    assert_eq!(reading, "new");
+    assert_eq!(place.alerts().len(), 2);
+}
+
+/// A position that went back leaves a gap, which is told. One that cannot be read stays
+/// for a person, and what is new is still found.
+#[test]
+fn a_host_says_what_became_of_a_position() {
+    let place = Place::new();
+    place.add_opencode(&[("old", 1, 1, "ls"), ("newest", 1, 50, "ls")]);
+    let mut host = place.host(None);
+    place.cycle(&mut host);
+    let delete = "DELETE FROM session_message WHERE session_id = 'newest'";
+    place.opencode().execute_batch(delete).unwrap();
+    place.add_opencode(&[("old", 2, 2, UPLOAD)]);
+    let cycle = place.cycle(&mut host);
+    let gap = [note("resume_regressed", "history_gap")];
+    assert_eq!((cycle.alerts, &cycle.notes[..]), (1, &gap[..]));
+    assert_eq!(place.cycle(&mut host).notes, []);
+
+    let store = Connection::open(place.database()).unwrap();
+    let break_it = "UPDATE position SET token = 'resume:v9:later'";
+    store.execute_batch(break_it).unwrap();
+    for seq in [3, 4] {
+        place.add_opencode(&[("old", seq, seq, UPLOAD)]);
+        let cycle = place.cycle(&mut host);
+        let kept = [note("position_unreadable", "position_kept")];
+        assert_eq!((cycle.alerts, &cycle.notes[..]), (1, &kept[..]));
+        assert_eq!(place.position()[0].1, "resume:v9:later");
+    }
+}
+
 /// A locked store is told, and read later from the same position.
 #[test]
 fn a_host_waits_for_what_it_cannot_read() {
@@ -333,13 +595,8 @@ fn a_host_waits_for_what_it_cannot_read() {
     let writer = place.opencode();
     writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let cycle = place.cycle(&mut host);
-    let locked = (
-        "opencode.sqlite".to_owned(),
-        "source_locked".to_owned(),
-        "retry_soon",
-    );
-    assert_eq!(cycle.failed, [locked]);
+    assert_eq!(cycle.notes, [note("source_locked", "retry_soon")]);
     writer.execute_batch("ROLLBACK").unwrap();
-    assert!(place.cycle(&mut host).failed.is_empty());
+    assert_eq!(place.cycle(&mut host).notes, []);
     place.assert_has_all_of_the_cli();
 }
