@@ -289,7 +289,8 @@ A chain can count the calls between its steps and set no time limit. When the
 cursor is up to date, a scan therefore looks back at each session it selects a
 message of: at every message between the selected ones, and before them at the
 messages with the last ten tool calls. If a selected call completes a chain that
-began there, the session's detection has both steps, and it is reported once.
+began there, the session's detection has both steps. It is reported once, but
+for the two cases at the end of this section.
 Earlier messages count for nothing else: not for activity, counts, baselines or
 quarantine.
 
@@ -315,8 +316,12 @@ The state remembers which chains it reported, up to 1,024 hashes for one session
 32,768 for all, the oldest going first. From 1,024 hashes of a session on, or once those
 of a session were dropped, the content of the detection decides: nothing is sent again,
 but a new chain whose event says the same as one that was sent is not reported either.
-After an upgrade, a chain can be sent once more if the earlier release had dropped the
-hashes of its session and kept new ones since.
+
+A chain can be sent once more, without new activity in its session, when its first alert
+had no room to show its last step: the state then does not know that chain until a scan
+that looks back has sent it. After an upgrade, a chain can also be sent once more if the
+earlier release had dropped the hashes of its session and kept new ones since. Neither
+comes again at a later scan.
 
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,
