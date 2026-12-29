@@ -260,9 +260,10 @@ fn a_busy_log_is_found_before_the_sessions_are_read() {
     // Nothing would be written for this one, written anew with what it said.
     store.write("first");
     wait_until(&mut watch, |watch| busy_messages(watch) == 1);
+    // The scans before this one are done, however many they were.
+    while watch.summaries.recv_timeout(Duration::from_secs(2)).is_ok() {}
     drop(lock);
-    // One scan was done before.
-    watch.next_summary(LONG);
+    // The next one is that of the change.
     watch.next_summary(LONG);
 }
 

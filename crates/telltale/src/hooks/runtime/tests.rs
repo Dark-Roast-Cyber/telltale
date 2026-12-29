@@ -612,3 +612,97 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         assert_eq!(at_1059(&session), Verdict::Allow);
     }
 }
+
+/// Evidence is compared with the text it was cut from in a part of the time that is left,
+/// and emptied where that is short: a verdict never waits for it.
+#[test]
+fn evidence_takes_a_part_of_the_time_that_is_left() {
+    let mut runtime = Runtime::new(Config::default());
+    assert!(runtime.evidence_until().is_some());
+    for (left, is_compared) in [(0, false), (300, false), (5_000, true)] {
+        let left = Duration::from_millis(left);
+        runtime.deadline = Some(Instant::now() + left);
+        let until = runtime.evidence_until();
+        assert_eq!(until.is_some(), is_compared, "{left:?}");
+        assert!(until.is_none_or(|until| until <= Instant::now() + left / 4));
+    }
+}
+
+/// The call waits no longer than it may, whatever the work does, and only what was sent
+/// until then counts.
+#[test]
+fn work_beside_a_call_does_not_hold_it() {
+    let comparisons = Comparisons::default();
+    let (gate, wait) = mpsc::channel::<()>();
+    let (ended, end) = mpsc::channel();
+    let until = Instant::now() + Duration::from_millis(100);
+    let sent = comparisons.sent_until(Some(until), || {
+        move |sender: &mpsc::Sender<u8>, goes_on: &dyn Fn() -> bool| {
+            sender.send(1).unwrap();
+            wait.recv().unwrap();
+            ended.send(!goes_on() && sender.send(2).is_err()).unwrap();
+        }
+    });
+    // The work still waits here, so it did not hold the call.
+    assert_eq!(sent, [1]);
+    assert!(Instant::now() >= until);
+    // Until it ends no other is prepared, however often a call asks.
+    for _ in 0..100 {
+        let later = Some(Instant::now() + Duration::from_secs(60));
+        let sent = comparisons.sent_until(later, || -> fn(&mpsc::Sender<u8>, &dyn Fn() -> bool) {
+            panic!("prepared")
+        });
+        assert!(sent.is_empty());
+    }
+    gate.send(()).unwrap();
+    assert!(end.recv().unwrap());
+    // Nor is one whose time is over or was none.
+    for until in [None, Some(Instant::now())] {
+        let sent = comparisons.sent_until(until, || -> fn(&mpsc::Sender<u8>, &dyn Fn() -> bool) {
+            panic!("prepared")
+        });
+        assert!(sent.is_empty());
+    }
+    // One that fails gives its turn back.
+    for _ in 0..3 {
+        while comparisons.is_busy.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        let later = Some(Instant::now() + Duration::from_secs(60));
+        let panics = comparisons.sent_until(later, || {
+            |sender: &mpsc::Sender<u8>, _: &dyn Fn() -> bool| {
+                sender.send(1).unwrap();
+                panic!("synthetic");
+            }
+        });
+        assert_eq!(panics, [1]);
+    }
+}
+
+/// The same with a real comparison: one that is not done in its time tells nothing.
+#[test]
+fn a_comparison_that_ends_too_late_tells_nothing() {
+    let member = "password: ordinary\n".repeat(12_000);
+    let input = json!({"payload": member, "note": "x"});
+    let projected = crate::hooks::projection::project(&input).unwrap();
+    let wanted: BTreeSet<usize> = (0..projected.variants.len()).collect();
+    let comparisons = Comparisons::default();
+    let told = |time| {
+        let until = Some(Instant::now() + time);
+        comparisons.told_until(until, &projected.places, &input, wanted.clone())
+    };
+    let started = Instant::now();
+    assert!(!told(Duration::from_secs(120)).is_empty());
+    let whole = started.elapsed();
+    // However often that happens, no reading is left behind: each ends soon after its call.
+    let started = Instant::now();
+    for _ in 0..20 {
+        assert!(told(Duration::from_millis(1)).is_empty());
+        while comparisons.is_busy.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+    let ended = started.elapsed();
+    assert!(ended < whole * 10, "{ended:?} of {whole:?} each");
+    assert!(!told(Duration::from_secs(120)).is_empty());
+}

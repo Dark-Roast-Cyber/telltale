@@ -7,9 +7,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::event::{EmittableEvent, Event, parse_event_timestamp};
-use crate::sink::http::{
-    HttpClient, HttpResponse, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments,
-};
+use crate::sink::batches::{BatchOutcome, send_batches};
+use crate::sink::http::{HttpClient, HttpResponse, RetryConfig, TlsOptions, join_segments};
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
 
 const DEFAULT_HEC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -98,24 +97,16 @@ impl EventSink for SplunkHecHttpSink {
             ("Authorization", auth.as_str()),
             ("X-Splunk-Request-Channel", self.request_channel.as_str()),
         ];
-        let mut rejected = None;
-        for range in chunk_segment_ranges(&segments, self.max_batch_bytes) {
-            let body = join_segments(&segments[range]);
+        send_batches(&segments, self.max_batch_bytes, |batch| {
+            let body = join_segments(batch);
             // One budget covers transport, HTTP and HEC application failures.
-            let sent = self
-                .client
-                .retry_budget()
-                .retry(|| self.post_once(&headers, &body));
-            match sent {
-                // The next batch holds other events. Any other failure would meet
-                // it too.
-                Err(error) if error.class.is_payload_rejection() => {
-                    rejected.get_or_insert(error);
-                }
-                sent => sent?,
+            let mut budget = self.client.retry_budget();
+            match budget.retry(|| self.post_once(&headers, &body)) {
+                Ok(()) => BatchOutcome::default(),
+                Err(error) => BatchOutcome::failed(error, &budget, batch.len()),
             }
-        }
-        rejected.map_or(Ok(()), |error| Err(error.into()))
+        })?;
+        Ok(())
     }
 
     fn emit_canonical_once(&self, payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {

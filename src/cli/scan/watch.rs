@@ -554,11 +554,12 @@ pub(crate) fn run_watch(
     // Whether a delivery failed.
     let mut deliver = |lock: &mut Busy| -> Result<bool, Box<dyn std::error::Error>> {
         let sinks = config.execution.sinks;
-        let result = if take_up {
-            sinks.persist_for_durable_replay_with_failures(&[])
+        let taken_up = if take_up {
+            sinks.persist_for_durable_replay(&[])
         } else {
-            sinks.deliver_durable()
+            Ok(())
         };
+        let result = taken_up.and_then(|()| sinks.deliver_durable());
         let Some(failures) = lock.attempt(result, Instant::now())? else {
             return Ok(false);
         };

@@ -758,15 +758,18 @@ fn record_parts(
                     )
                 }
                 ObservationStage::ToolResultReturned => {
-                    incomplete = replaced(BoundedTarget::Result);
+                    incomplete = replaced(BoundedTarget::Result) || tool.withholds_result();
                     (
                         SessionRecordKind::ToolResult,
                         tool_name,
-                        match tool.searchable_result() {
+                        match tool
+                            .searchable_result()
+                            .filter(|_| !tool.withholds_result())
+                        {
                             Some(text) => text.to_owned(),
                             // Of a list replaced whole, the text kept.
                             None => tool
-                                .result_or_text()
+                                .shown_result()
                                 .map(result_text)
                                 .transpose()?
                                 .unwrap_or_default(),

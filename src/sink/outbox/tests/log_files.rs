@@ -6,6 +6,7 @@ use super::*;
 use crate::sink::jsonl::faults::{self, Fault};
 
 mod before_cursor;
+mod missing;
 
 const SINKS: &[&str] = &["sink-a"];
 
@@ -109,6 +110,12 @@ impl Journal {
             .map_err(|error| error.to_string())
     }
 
+    /// The names of the logs before which one is missing, as told.
+    fn missing(&mut self) -> Vec<String> {
+        let result = self.outbox.reconcile_jsonl(&self.log_path, SINKS);
+        result.expect("goes on").missing_before
+    }
+
     fn files(&self) -> Vec<JsonlGeneration> {
         discover_jsonl_generations(&self.log_path).expect("files")
     }
@@ -175,8 +182,7 @@ impl Journal {
         let cursor = self.outbox.ingest_cursor().expect("cursor");
         let transaction = self.outbox.connection.transaction().expect("transaction");
         let hash = journal_path_hash(&self.log_path);
-        let settled =
-            settle_generations(&transaction, &self.log_path, &hash, &files, cursor.as_ref());
+        let settled = settle_generations(&transaction, &hash, &files, cursor.as_ref());
         transaction.commit().expect("commit");
         settled.expect("settled")
     }
@@ -306,52 +312,6 @@ fn logs_of_a_time_without_the_outbox_are_read_from_their_start() {
     }
 }
 
-/// The names show that one is gone, and nobody knows what was in it.
-#[test]
-fn a_reused_identity_is_refused_when_a_log_in_the_middle_is_missing() {
-    let (mut journal, _) = rotations_without_the_outbox(3);
-    let files = journal.files();
-    fs::remove_file(&files[files.len() - 3].path).expect("delete");
-    journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
-}
-
-/// Releases up to 0.9.0-rc.1 used free counters again, so what they have read can be
-/// behind a gap.
-#[test]
-fn a_gap_before_a_log_that_was_read_is_no_missing_one() {
-    for changed in [false, true] {
-        let mut journal = Journal::new();
-        for _ in 0..2 {
-            journal.write();
-            journal.reconcile().expect("ingest");
-        }
-        let report = journal
-            .outbox
-            .prune_eligible_rotations(&journal.log_path, 2);
-        assert_eq!(report.pruned, 1);
-        let new = journal.write();
-        let files = journal.files();
-        let [read, _, cursor, _active] = &files[..] else {
-            panic!("{files:?}");
-        };
-        // The cursor's file has the lowest counter, as if that had been free.
-        let first = journal._temp.path().join("events-2020-01-01.jsonl");
-        fs::rename(&cursor.path, first).expect("lowest name");
-        if changed {
-            let other = line(&marked_event("TT_NOT_READ"));
-            let text = [fs::read(&read.path).expect("log"), other].concat();
-            fs::write(&read.path, text).expect("one more record");
-        }
-        journal.reuse();
-        if changed {
-            journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
-        } else {
-            journal.reconcile().expect("nothing is missing");
-            assert!(journal.is_pending(&new));
-        }
-    }
-}
-
 /// What is in it is no Telltale record, so none of the files is taken over.
 #[test]
 fn a_foreign_file_among_the_new_logs_is_refused() {
@@ -388,7 +348,6 @@ fn every_refusal_fits_a_diagnostic() {
     use super::super as outbox;
     for text in [
         outbox::CHANGED_LOG,
-        outbox::CURSOR_FILE_GONE,
         outbox::CURSOR_IN_A_LINE,
         outbox::OTHER_LOG_PATH,
         outbox::TRUNCATED_LOG,
@@ -420,21 +379,61 @@ fn a_rotated_log_that_was_read_can_be_deleted_by_hand() {
     assert_eq!(pending(&journal), 3);
 }
 
+/// The cursor is still in it: more was written before it was rotated. What is there is
+/// read, also if the file comes back later.
 #[test]
-fn a_missing_log_that_was_not_read_to_its_end_is_refused() {
-    let state = "missing present generation";
-    // The cursor is still in it: more was written before it was rotated.
+fn a_log_that_is_gone_before_it_was_read_to_its_end_is_told() {
     let mut journal = Journal::new();
-    append_jsonl_events(&journal.log_path, &[marked_event("TT_UNREAD")]).expect("event");
-    journal.write();
-    let files = discover_jsonl_generations(&journal.log_path).expect("files");
+    let rows = journal.waiting_rows();
+    let unread = marked_event("TT_UNREAD");
+    append_jsonl_events(&journal.log_path, std::slice::from_ref(&unread)).expect("event");
+    let next = journal.write();
+    let files = journal.files();
     let partly_read = &files[files.len() - 2].path;
     let aside = journal._temp.path().join("aside");
     fs::rename(partly_read, &aside).expect("move away");
-    journal.assert_refused(state, "Set a new delivery.outbox_path");
-    fs::rename(&aside, partly_read).expect("move back");
-    assert_eq!(journal.reconcile(), Ok(2));
+    let told = || {
+        let warned = crate::sink::WARNED.take();
+        warned
+            .iter()
+            .filter(|text| text.contains("log last read is gone"))
+            .count()
+    };
+    told();
+    journal.reconcile().expect("goes on");
+    assert_eq!(told(), 1);
+    assert!(journal.is_pending(&next) && !journal.is_pending(&unread));
+    journal.assert_rows(&rows);
+    assert_eq!(journal.reconcile(), Ok(0));
+    assert_eq!(told(), 0);
 
+    // All logs are away for a while, as with a directory that is not mounted.
+    let files = journal.files();
+    let away = files
+        .iter()
+        .map(|file| (file.path.clone(), file.path.with_extension("away")));
+    let away = away.collect::<Vec<_>>();
+    for (path, away) in &away {
+        fs::rename(path, away).expect("move away");
+    }
+    journal.reconcile().expect("goes on without any");
+    let meanwhile = journal.write();
+    journal.reconcile().expect("a new log");
+    assert!(journal.is_pending(&meanwhile));
+    for (path, away) in &away {
+        fs::rename(away, path).expect("move back");
+    }
+    journal.reconcile().expect("goes on");
+    journal.assert_rows(&rows);
+    let report = journal
+        .outbox
+        .prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!(report.protected, 0, "{report:?}");
+}
+
+#[test]
+fn a_missing_log_that_was_not_read_to_its_end_is_refused() {
+    let state = "missing present generation";
     // An earlier release has recorded it without reading it.
     let mut journal = Journal::new();
     let older = journal.older_log(&line(&marked_event("TT_NEVER_READ")));
@@ -522,14 +521,55 @@ fn a_prune_that_was_interrupted_hides_no_event() {
         let report = journal
             .outbox
             .prune_eligible_rotations(&journal.log_path, 0);
-        assert_eq!(report.protected, usize::from(deleted), "{report:?}");
-        if deleted {
-            // As documented, someone can delete it.
-            let files = journal.files();
-            fs::remove_file(&files[files.len() - 2].path).expect("delete by hand");
-            assert_eq!(journal.reconcile(), Ok(0));
-        }
+        assert_eq!(report.protected, 0, "{report:?}");
+        assert_eq!(journal.files().len(), 1);
+        assert_eq!(journal.reconcile(), Ok(0));
     }
+}
+
+/// Two files of one identity, the first deleted by a prune that was interrupted. The
+/// second has fewer records than the outbox has places for, and is one of those kept.
+fn log_after_an_interrupted_prune() -> Journal {
+    let mut journal = Journal::new();
+    fs::remove_file(&journal.rotated).expect("deleted");
+    journal.write();
+    let active = journal.reuse();
+    let connection = &journal.outbox.connection;
+    let sql = "UPDATE journal_generations SET lifecycle = 'prune_pending', pruned_at = NULL WHERE generation_id = ?1";
+    connection.execute(sql, [&active]).expect("interrupted");
+    let sql = "INSERT INTO event_origins SELECT event_id, ?1, 1000000 FROM events LIMIT 1";
+    connection.execute(sql, [&active]).expect("later place");
+    assert_eq!(journal.reconcile(), Ok(1));
+    journal.write();
+    assert_eq!(journal.reconcile(), Ok(1));
+    journal
+}
+
+/// It stays for as long as `keep` says, so this has to be settled once.
+#[test]
+fn the_log_after_an_interrupted_prune_is_compared_in_full_once() {
+    let mut journal = log_after_an_interrupted_prune();
+    assert_eq!(journal.reconcile(), Ok(0));
+    GENERATIONS_READ.set(0);
+    assert_eq!(journal.reconcile(), Ok(0));
+    assert_eq!(GENERATIONS_READ.get(), 1, "only the log read last");
+}
+
+/// What the outbox does not hold is not deleted.
+#[test]
+fn a_log_after_an_interrupted_prune_with_another_record_is_kept() {
+    let mut journal = log_after_an_interrupted_prune();
+    let file = journal.files().remove(1).path;
+    let text = [
+        fs::read(&file).expect("log"),
+        line(&marked_event("TT_ADDED")),
+    ]
+    .concat();
+    fs::write(&file, text).expect("added to");
+    let outbox = &mut journal.outbox;
+    let report = outbox.prune_eligible_rotations(&journal.log_path, 0);
+    assert_eq!(report.protected, 1, "{report:?}");
+    assert!(file.exists());
 }
 
 /// Windows does not delete a file that a reader holds open without sharing that.
@@ -667,17 +707,6 @@ fn a_rotation_that_was_interrupted_does_not_stop_durable_delivery() {
         assert_eq!(journal.reconcile(), Ok(1));
         assert!(journal.is_pending(&next));
     }
-    // One in the middle is missing.
-    let mut journal = Journal::new();
-    for _ in 0..3 {
-        journal.write_best_effort(5).expect("event");
-        journal.reuse();
-    }
-    faults::set(&[Fault::Rotated]);
-    journal.write_best_effort(5).expect_err("killed");
-    let files = journal.files();
-    fs::remove_file(&files[files.len() - 2].path).expect("delete");
-    journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
 }
 
 /// The log that was read last is the oldest one left, so nothing is missing.
@@ -707,10 +736,9 @@ fn as_many_best_effort_rotations_as_are_kept_lose_nothing() {
     }
 }
 
-/// The log that was read last is deleted then, so a new outbox is needed. What waits in
-/// the old one stays there.
+/// The log that was read last is deleted then. All that are left are read.
 #[test]
-fn one_more_best_effort_rotation_needs_a_new_outbox() {
+fn more_best_effort_rotations_than_logs_are_kept_stop_nothing() {
     for keep in [1, 2, 3, 5] {
         let mut journal = Journal::new();
         let rows = journal.waiting_rows();
@@ -719,14 +747,19 @@ fn one_more_best_effort_rotation_needs_a_new_outbox() {
             events.push(journal.write_best_effort(keep).expect("event"));
         }
         journal.reopen();
-        // Another file can have its identity by now, which is refused as well.
-        journal.assert_refused("", "Set a new delivery.outbox_path");
-        journal.assert_rows(&rows);
-        let new = named_private_outbox_path(&journal._temp, "new");
-        journal.outbox = Outbox::open(new).expect("new outbox");
-        assert_eq!(journal.reconcile(), Ok(keep + 1));
+        if let Err(refusal) = journal.reconcile() {
+            // The file system gave another file its identity, as a copy over it would have.
+            assert!(
+                refusal.contains("Set a new delivery.outbox_path"),
+                "{refusal}"
+            );
+            journal.assert_rows(&rows);
+            let new = named_private_outbox_path(&journal._temp, "new");
+            journal.outbox = Outbox::open(new).expect("new outbox");
+            assert_eq!(journal.reconcile(), Ok(keep + 1));
+        } else {
+            journal.assert_rows(&rows);
+        }
         assert!(events.iter().all(|event| journal.is_pending(event)));
-        journal.reopen();
-        journal.assert_rows(&rows);
     }
 }

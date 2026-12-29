@@ -684,6 +684,21 @@ impl HooksActionRecord {
         *shared_field!(self, stage)
     }
 
+    /// Empties the text of its evidence, as of a field cut on both sides. Its delivery
+    /// key does not depend on that.
+    pub fn withhold_evidence(&mut self) {
+        let evidence = match self {
+            Self::V1(record) => &mut record.evidence,
+            Self::V2(record) => &mut record.evidence,
+        };
+        for evidence in evidence {
+            evidence.redacted_value.clear();
+            evidence.highlight = None;
+            evidence.elided_before = true;
+            evidence.elided_after = true;
+        }
+    }
+
     /// The action's source-reported time.
     pub fn occurred_at(&self) -> Option<&str> {
         shared_field!(self, occurred_at).as_deref()

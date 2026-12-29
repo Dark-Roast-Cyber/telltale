@@ -21,12 +21,12 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    EvidenceExcerpt, PrivacySanitizer, ShownWords, terminal_identifier, terminal_session_id,
-    terminal_tool_label,
+    EvidenceExcerpt, FarNames, PrivacySanitizer, ShownWords, WITHHELD, terminal_identifier,
+    terminal_session_id, terminal_tool_label,
 };
 use telltale_schema::observation::*;
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
-use telltale_schema::tokenization::{Slot, is_slot_char};
+use telltale_schema::tokenization::Slot;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
@@ -436,6 +436,9 @@ pub struct ActionEvidence {
     highlight: Option<Range<usize>>,
     elided_before: bool,
     elided_after: bool,
+    /// Bytes of its text for the accounts that decide what is reported: of the text that
+    /// was withheld for [`FarNames`], so withholding it never changes what else is.
+    counted_bytes: usize,
 }
 impl ActionEvidence {
     fn new(
@@ -444,6 +447,7 @@ impl ActionEvidence {
         view: &ActionView,
         shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
+        names: &FarNames,
         budget: &mut RetentionBudget,
     ) -> Result<Self, ProcessingError> {
         let text = view.text(field);
@@ -457,36 +461,21 @@ impl ActionEvidence {
             .flat_map(|before| view.added_breaks.iter().map(move |at| before + at))
             .collect();
         // Breaks, shown words and the hit are all on the evaluated text.
-        let mut excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+        let (mut excerpt, counted_bytes) = PrivacySanitizer::try_sanitize_field_excerpt(
             text,
             &breaks,
             shown,
             hit,
+            names,
+            budget.tokenized,
             &mut |bytes| budget.charge(bytes),
         )?;
-        // Tokenized mode, as `super::tokenization::sanitized`: render what is
-        // left of each slot, with the highlight, and sanitize that again.
-        // Its own breaks and shown words were applied by the first pass; a cut
-        // in either pass is a cut. Limitation: when the first pass found no
-        // exact highlight and rendering grows the excerpt past the evidence
-        // bound, the second pass has no hit to anchor on and cuts from the
-        // start.
-        if budget.tokenized && excerpt.text.contains(is_slot_char) {
-            let ranges: Vec<Range<usize>> = excerpt.highlight.clone().into_iter().collect();
-            let (rendered, mut ranges) =
-                telltale_schema::tokenization::render(&excerpt.text, &ranges);
-            let again = PrivacySanitizer::try_sanitize_command_excerpt(
-                &rendered,
-                &[],
-                None,
-                ranges.pop(),
-                &mut |bytes| budget.charge(bytes),
-            )?;
+        if field == "tool_result" && view.result_withheld {
             excerpt = EvidenceExcerpt {
-                text: again.text,
-                highlight: again.highlight,
-                elided_before: excerpt.elided_before || again.elided_before,
-                elided_after: excerpt.elided_after || again.elided_after,
+                text: WITHHELD.to_owned(),
+                highlight: None,
+                elided_before: true,
+                elided_after: true,
             };
         }
         Ok(Self {
@@ -496,6 +485,7 @@ impl ActionEvidence {
             highlight: excerpt.highlight,
             elided_before: excerpt.elided_before,
             elided_after: excerpt.elided_after,
+            counted_bytes,
         })
     }
     /// The evidence field, such as `command`.
@@ -1196,6 +1186,8 @@ struct ActionView {
     kind: Option<ToolKind>,
     /// Whether command text was joined from an argv array.
     argv: bool,
+    /// Whether nothing of `tool_result` may be shown.
+    result_withheld: bool,
     /// Whether the command held a lone carriage return, which the shell reader
     /// ends a line at but a POSIX shell keeps in a word.
     lone_return: bool,
@@ -1536,6 +1528,7 @@ fn read_view(
                     text.or_else(|| super::selector::result_text(tool.result_or_text()?))
                 {
                     out.put("tool_result", text.into_owned());
+                    out.result_withheld = tool.withholds_result();
                 }
                 return Ok(out);
             }
@@ -3290,7 +3283,8 @@ impl ActionText for ViewedAction<'_, '_> {
         &mut self,
         budget: &mut RetentionBudget,
     ) -> Result<Vec<ActionEvidence>, ProcessingError> {
-        let mut evidence = evidence(&self.candidate.hits, self.view, budget)?;
+        let mut names = BTreeMap::new();
+        let mut evidence = evidence(&self.candidate.hits, self.view, &mut names, budget)?;
         if let Some((modifier, range)) = &self.candidate.link {
             evidence.push(ActionEvidence::new(
                 "command",
@@ -3298,6 +3292,7 @@ impl ActionText for ViewedAction<'_, '_> {
                 self.view,
                 None,
                 Some(range.clone()),
+                names.entry("command").or_default(),
                 budget,
             )?);
         }
@@ -3313,9 +3308,11 @@ impl ActionText for ViewedAction<'_, '_> {
 }
 
 /// An excerpt of the text each rule matched.
-fn evidence(
-    hits: &[Hit<'_>],
+/// `names` are kept by field, for more evidence of the same view.
+fn evidence<'h>(
+    hits: &[Hit<'h>],
     view: &ActionView,
+    names: &mut BTreeMap<&'h str, FarNames>,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ActionEvidence>, ProcessingError> {
     let mut shown_words = None;
@@ -3329,7 +3326,8 @@ fn evidence(
             } else {
                 None
             };
-            ActionEvidence::new(field, &rule.id, view, shown, range.clone(), budget)
+            let names = names.entry(*field).or_default();
+            ActionEvidence::new(field, &rule.id, view, shown, range.clone(), names, budget)
         })
         .collect()
 }
@@ -3952,7 +3950,7 @@ impl<'a> ActionEvaluator<'a> {
             .transpose()?;
         let bytes = evidence
             .iter()
-            .map(|e| e.redacted_value.len() + e.field.len() + e.rule_id.len())
+            .map(|e| e.counted_bytes + e.field.len() + e.rule_id.len())
             .sum::<usize>()
             + context
                 .iter()
@@ -3980,7 +3978,7 @@ impl<'a> ActionEvaluator<'a> {
         budget.add_detail(
             evidence
                 .iter()
-                .map(|e| e.redacted_value.len())
+                .map(|e| e.counted_bytes)
                 .chain(context.iter().map(|e| e.redacted_text.len()))
                 .sum(),
         );

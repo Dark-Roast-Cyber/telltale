@@ -61,14 +61,14 @@ pub(crate) use log_form::{evidence_for_logs, fmt_serialized};
 #[doc(hidden)]
 pub use log_form::{id_for_logs, session_for_logs};
 pub use redaction::{
-    ControlledMarker, EvidenceExcerpt, PrivacySanitizer, SanitizationContext,
-    SerializedMarkerCheckError, ShownWords, check_serialized_event_markers,
-    redact_multiline_bounded, redact_multiline_full, redact_sensitive_text,
+    ControlledMarker, EvidenceExcerpt, FarNames, NamedValues, PrivacySanitizer, SamePlace,
+    SanitizationContext, SerializedMarkerCheckError, ShownWords, WITHHELD,
+    check_serialized_event_markers, redact_multiline_bounded, redact_multiline_full,
+    redact_sensitive_text,
 };
 pub(crate) use redaction::{
-    MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS, contains_credential_material,
-    contains_high_confidence_credential_marker, floor_char_boundary, named_value_ranges,
-    private_key_ranges,
+    MAX_MULTILINE_INPUT_BYTES, REPLACEMENT_MARKERS, contains_credential_material,
+    contains_high_confidence_credential_marker,
 };
 pub use time::{format_timestamp, parse_event_timestamp};
 
