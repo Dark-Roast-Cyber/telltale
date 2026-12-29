@@ -491,6 +491,45 @@ fn a_position_a_little_ahead_hides_nothing_after_a_small_step_of_the_clock() {
     }
 }
 
+/// The machine can sleep between two windows of one scan. Its last message is then far
+/// later than its start, and what was written meanwhile can lie long before that.
+#[test]
+fn a_scan_that_took_long_leaves_nothing_before_its_last_message_unread() {
+    const MINUTE: i64 = 60_000;
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let now = clock();
+    let last = serde_json::json!({"type": "system"});
+    message(&writer, "last", "ses", 1, now - 1_000, last);
+    h.successful();
+    // As if that scan had begun an hour before.
+    let mut saved: Value = serde_json::from_slice(&fs::read(&h.state).unwrap()).unwrap();
+    let cursors = saved["sqlite_ingestion_cursors"].as_object_mut().unwrap();
+    let cursor = cursors.values_mut().next().unwrap();
+    cursor["observed_at_unix_ms"] = (now - 60 * MINUTE).into();
+    fs::write(&h.state, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let command = bash(
+        "call",
+        "echo synthetic-v2-command-marker",
+        serde_json::json!({"status":"running", "metadata":{}}),
+    );
+    message(
+        &writer,
+        "new",
+        "ses",
+        0,
+        now - 59 * MINUTE,
+        assistant(command),
+    );
+    h.successful();
+    let told = h.events();
+    let command = serde_json::json!(["synthetic.v2.command"]);
+    let told = told.iter().filter(|event| event["rule_ids"] == command);
+    assert_eq!(told.count(), 1);
+}
+
 /// An unfinished backlog goes on after its cut. What is written after the scan can be
 /// dated before a cut that is near the clock, and is read all the same.
 #[test]

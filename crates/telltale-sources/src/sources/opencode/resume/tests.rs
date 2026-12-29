@@ -54,12 +54,13 @@ fn positions_round_trip_through_canonical_token_text() {
 #[test]
 fn a_stored_position_goes_back_to_the_overlap_of_its_scan() {
     const MINUTE: i64 = 60_000;
-    let read = |text: &str| {
+    let read_at = |text: &str, now: u64| {
         let position = decode(text).unwrap();
-        let read = DESCRIPTOR.resume_stored(&[(position, 6_000_000)]);
+        let read = DESCRIPTOR.resume_stored(&[(position, 6_000_000)], now);
         let start = read.options.message_min_time_updated.unwrap();
         (start, read.parts_only_below.unwrap())
     };
+    let read = |text: &str| read_at(text, 6_000_000);
     let from = 90 * MINUTE;
     for (text, expected) in [
         // Whole windows: at the clock, a little ahead, and further.
@@ -83,12 +84,19 @@ fn a_stored_position_goes_back_to_the_overlap_of_its_scan() {
     ] {
         assert_eq!(read(text), expected, "{text}");
     }
+    // The scan took long: the clock has reached what was ahead of its start.
+    for text in [
+        "session_part:9600000",
+        "session_part_window:9600000:9600000",
+    ] {
+        assert_eq!(read_at(text, 9_600_000), (from, from), "{text}");
+    }
     // Of two positions, the clock of the one that the read goes on from counts.
     let parts = decode("session_part:6000000").unwrap();
     let message = decode("session_message:9000000").unwrap();
-    let both = DESCRIPTOR.resume_stored(&[(message, 1), (parts, 6_000_000)]);
+    let both = DESCRIPTOR.resume_stored(&[(message, 1), (parts, 6_000_000)], 6_000_000);
     assert_eq!(both.options.message_min_time_updated, Some(from));
-    assert_eq!(DESCRIPTOR.resume_stored(&[]), bootstrap());
+    assert_eq!(DESCRIPTOR.resume_stored(&[], 1), bootstrap());
 }
 
 #[test]

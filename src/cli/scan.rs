@@ -879,7 +879,8 @@ fn run_scan_part(
         {
             source_processing.regressed_source_count += 1;
         }
-        if state.source_position_ahead_of(source, observed_at_unix_ms) {
+        // By the clock of now: this scan can have taken long.
+        if state.source_position_ahead_of(source, unix_ms_now()) {
             source_processing.position_ahead_source_count += 1;
         }
         if let BaselineReplacement::Replace(summaries) = result.baseline_replacement {
@@ -2648,7 +2649,7 @@ fn resumable_read_for_scan_source(
             ))
         })
         .collect::<Vec<_>>();
-    descriptor.resume_stored(&positions)
+    descriptor.resume_stored(&positions, unix_ms_now())
 }
 
 #[derive(Debug)]

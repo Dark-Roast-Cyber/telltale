@@ -1175,10 +1175,11 @@ impl ResumeDescriptor {
     /// [`Self::resume`] for positions stored with the clock of the scan that stored
     /// them, from before it read, in Unix milliseconds. The read starts no later than
     /// the overlap before that scan: what is written after it can be dated before a
-    /// position that is near the clock or a little ahead of it. A position that
-    /// [`Self::is_ahead_of`] that clock is resumed as it is: the clock may not reach it
-    /// for years, and each scan would read the same again.
-    pub fn resume_stored(&self, stored: &[(ResumePosition, u64)]) -> SourceRead {
+    /// position that is near the clock or a little ahead of it, or that the scan reached
+    /// long after it began. A position that [`Self::is_ahead_of`] `now_unix_ms`, the
+    /// clock of this scan, is resumed as it is: the clock may not reach it for years, and
+    /// each scan would read the same again.
+    pub fn resume_stored(&self, stored: &[(ResumePosition, u64)], now_unix_ms: u64) -> SourceRead {
         let positions = stored.iter().map(|(position, _)| *position);
         let read = self.resume(&positions.collect::<Vec<_>>());
         // The one that `resume` goes on from.
@@ -1190,7 +1191,7 @@ impl ResumeDescriptor {
             return read;
         };
         let reached = position.continue_after.unwrap_or(position.checkpoint);
-        if self.is_ahead_of(position.stream, reached, *scanned) {
+        if self.is_ahead_of(position.stream, reached, now_unix_ms) {
             return read;
         }
         let scanned = i64::try_from(*scanned).unwrap_or(i64::MAX);
