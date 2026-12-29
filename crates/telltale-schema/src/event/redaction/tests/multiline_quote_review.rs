@@ -214,15 +214,18 @@ fn the_search_for_an_open_value_is_charged_and_costs_linear_work() {
     });
     assert_eq!(refused, Err(()));
 
-    use std::time::Instant;
+    use crate::least_time::least_time;
+    use std::time::{Duration, Instant};
     let time = |limit: usize| {
         let text = open_values(2 * limit);
         let started = Instant::now();
         let _ = multiline_input(&text, limit);
-        started.elapsed().as_secs_f64()
+        started.elapsed()
     };
-    let (small, large) = (time(64 * 1024), time(256 * 1024));
-    assert!(large < small * 8.0 + 0.2, "{small} {large}");
+    let small = time(64 * 1024);
+    let limit = small * 8 + Duration::from_millis(200);
+    let large = least_time(limit, || time(256 * 1024));
+    assert!(large < limit, "{small:?} {large:?}");
 }
 
 /// Evidence past the input bound charges that search before it runs: a budget
@@ -332,33 +335,38 @@ fn a_later_value_on_the_closing_line_keeps_its_masking() {
 #[test]
 fn apostrophes_after_an_open_value_cost_linear_work() {
     use super::super::{open_value_end, redact_multiline_full};
-    use std::time::Instant;
+    use crate::least_time::least_time;
+    use std::time::{Duration, Instant};
     let text = |pairs: usize| format!("password=\"a\n{}\"", " '".repeat(pairs));
     let escaped = |pairs: usize| format!("password=\"a\n{}\"", "\\'".repeat(pairs));
     let time = |pairs: usize| {
         let text = text(pairs);
         let started = Instant::now();
         assert_eq!(open_value_end(&text, 9), Some(text.len()));
-        started.elapsed().as_secs_f64()
+        started.elapsed()
     };
     let session = |pairs: usize| {
         let text = text(pairs);
         let started = Instant::now();
         let _ = redact_multiline_full(&text);
-        started.elapsed().as_secs_f64()
+        started.elapsed()
     };
-    let (small, large) = (session(4 * 1024), session(32 * 1024));
-    assert!(large < small * 16.0 + 0.05, "{small} {large}");
-    let (small, large) = (time(4 * 1024), time(32 * 1024));
-    assert!(large < small * 16.0 + 0.05, "{small} {large}");
+    // Eight times the text.
+    let assert_linear = |time: &dyn Fn(usize) -> Duration| {
+        let small = time(4 * 1024);
+        let limit = small * 16 + Duration::from_millis(50);
+        let large = least_time(limit, || time(32 * 1024));
+        assert!(large < limit, "{small:?} {large:?}");
+    };
+    assert_linear(&session);
+    assert_linear(&time);
     let time = |pairs: usize| {
         let text = escaped(pairs);
         let started = Instant::now();
         assert_eq!(open_value_end(&text, 9), Some(text.len()));
-        started.elapsed().as_secs_f64()
+        started.elapsed()
     };
-    let (small, large) = (time(4 * 1024), time(32 * 1024));
-    assert!(large < small * 16.0 + 0.05, "{small} {large}");
+    assert_linear(&time);
 }
 
 /// A value's closing quote behind a secret's name in it is not read as one

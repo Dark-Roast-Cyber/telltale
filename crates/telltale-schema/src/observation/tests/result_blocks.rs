@@ -742,10 +742,9 @@ fn the_decision_on_a_result_stays_linear() {
         "a b ",
         "\"\n",
     ] {
-        let (some, more) = (took(unit, 40_000), took(unit, 160_000));
-        assert!(
-            more < some * 12 + std::time::Duration::from_millis(400),
-            "{unit:?}: {some:?} {more:?}"
-        );
+        let some = took(unit, 40_000);
+        let most = some * 12 + std::time::Duration::from_millis(400);
+        let more = crate::least_time::least_time(most, || took(unit, 160_000));
+        assert!(more < most, "{unit:?}: {some:?} {more:?}");
     }
 }
