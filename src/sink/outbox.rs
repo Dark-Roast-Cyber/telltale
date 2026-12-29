@@ -234,10 +234,12 @@ pub(crate) struct IngestCursor {
     pub(crate) window_hash: [u8; 32],
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub(crate) struct ReconcileResult {
     pub(crate) ingested_events: usize,
     pub(crate) ingested_bytes: usize,
+    /// The names of the logs now read before which one is missing.
+    pub(crate) missing_before: Vec<String>,
 }
 
 /// The file with a last line without a line end, and where that line starts.
@@ -575,10 +577,7 @@ impl Outbox {
         let path_hash = journal_path_hash(log_path);
         let log_lock = SidecarLock::acquire_lock_only(log_path)
             .map_err(|error| storage_error("lock canonical JSONL", error))?;
-        let mut result = ReconcileResult {
-            ingested_events: 0,
-            ingested_bytes: 0,
-        };
+        let mut result = ReconcileResult::default();
         let mut is_settled = false;
         loop {
             let (ingested, unfinished) = self
@@ -586,6 +585,7 @@ impl Outbox {
             is_settled = true;
             result.ingested_events += ingested.ingested_events;
             result.ingested_bytes += ingested.ingested_bytes;
+            result.missing_before.extend(ingested.missing_before);
             let Some((path, confirmed)) = unfinished else {
                 return Ok(result);
             };
@@ -635,7 +635,6 @@ impl Outbox {
         } else {
             let settled = settle_generations(
                 &transaction,
-                log_path,
                 path_hash,
                 &generations,
                 current_cursor.as_ref(),
@@ -651,11 +650,7 @@ impl Outbox {
             transaction
                 .commit()
                 .map_err(|error| storage_error("commit empty JSONL ingest", error))?;
-            let nothing = ReconcileResult {
-                ingested_events: 0,
-                ingested_bytes: 0,
-            };
-            return Ok((nothing, None));
+            return Ok((ReconcileResult::default(), None));
         }
 
         // Nothing before the cursor is read again, and nothing after an unfinished line
@@ -691,6 +686,14 @@ impl Outbox {
 
         let plan =
             build_reconciliation_plan(&snapshots, current_cursor.as_ref(), &namespace, path_hash)?;
+        // The cursor goes to the last of these files, so this is told once. A new outbox
+        // cannot tell a missing log from one that an earlier outbox was done with.
+        let missing_before = if current_cursor.is_some() {
+            let read = &generations[first..first + snapshots.len()];
+            names_after_a_gap(&transaction, log_path, read)?
+        } else {
+            Vec::new()
+        };
         if plan.advance {
             for payload in &plan.payloads {
                 insert_payload_transaction(&transaction, payload, sink_ids)?;
@@ -721,9 +724,19 @@ impl Outbox {
                 "warning: {deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
             );
         }
+        for name in &missing_before {
+            let text = format!(
+                "warning: at least one local JSONL file is missing before {name}. Its events were not read, so durable delivery does not send them. Delivery goes on with the later files"
+            );
+            eprintln!(
+                "{}",
+                PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &text)
+            );
+        }
         let ingested = ReconcileResult {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,
+            missing_before,
         };
         let unfinished = plan
             .unfinished
@@ -1613,49 +1626,6 @@ fn all_are_stored(
     Ok(true)
 }
 
-fn generation_origins_match(
-    connection: &Connection,
-    generation_id: &str,
-    payloads: &[Event3DurablePayload],
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let origin_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM event_origins WHERE generation_id = ?1",
-            params![generation_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| storage_error("count JSONL generation origins", error))?;
-    if origin_count < 0 || u64::try_from(origin_count).ok() != Some(payloads.len() as u64) {
-        return Ok(false);
-    }
-
-    for payload in payloads {
-        let Some(offset) = payload.generation_offset else {
-            return Ok(false);
-        };
-        let origin_event_id = connection
-            .query_row(
-                "SELECT event_id FROM event_origins
-                 WHERE generation_id = ?1 AND byte_offset = ?2",
-                params![
-                    generation_id,
-                    i64::try_from(offset).map_err(|_| {
-                        storage_message("durable event origin offset is too large")
-                    })?
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| storage_error("read JSONL generation origin", error))?;
-        if origin_event_id.as_deref() != Some(payload.event_id.as_str())
-            || !event_is_already_stored(connection, payload)?
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 #[derive(Debug)]
 struct JournalSnapshot {
     name: String,
@@ -1869,7 +1839,6 @@ struct Settled {
 /// here or when the records are compared with the files.
 fn settle_generations(
     transaction: &Transaction<'_>,
-    log_path: &Path,
     path_hash: &str,
     generations: &[JsonlGeneration],
     cursor: Option<&IngestCursor>,
@@ -1955,9 +1924,6 @@ fn settle_generations(
         let mut file = open_pinned_read(&generations[position].path)
             .map_err(|error| storage_error("open JSONL cursor generation", error))?;
         verify_cursor_against_file(cursor, &mut file)?;
-        if !nothing_is_missing(transaction, log_path, &generations[position..])? {
-            return Ok(settled);
-        }
     }
     // What was read from a deleted file with the same identity is not in this one. An
     // interrupted prune keeps its origins, which protect the file.
@@ -2044,46 +2010,39 @@ fn forget_what_was_told(
     Ok(())
 }
 
-/// Whether the names of the files from the cursor on show that none between them is
-/// gone: each rotation takes the next counter of its day, or starts a later day. A
-/// release that took free counters again leaves gaps. Behind one, a file is accepted
-/// only if every record in it is stored.
-fn nothing_is_missing(
+/// The files whose names show that one before them is gone: each rotation takes the
+/// next counter of its day, or starts a later day. A release that took free counters
+/// again leaves gaps too, so a file of which every record is stored is none of them.
+fn names_after_a_gap(
     connection: &Connection,
     log_path: &Path,
     files: &[JsonlGeneration],
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let rotated = files.iter().filter(|file| !file.is_active);
+    let rotated = rotated.collect::<Vec<_>>();
+    if rotated.len() < 2 {
+        return Ok(Vec::new());
+    }
     let (stem, extension) = journal::rotation_components(log_path)?;
     let name = |file: &JsonlGeneration| {
         journal::parse_rotated_name(file.path.file_name()?.to_str()?, &stem, &extension)
     };
-    // There is no active log after a rotation that was interrupted.
-    let rotated = files.iter().filter(|file| !file.is_active);
-    for pair in rotated.collect::<Vec<_>>().windows(2) {
+    let mut names = Vec::new();
+    for pair in rotated.windows(2) {
         let (Some((day, counter)), Some((next_day, next_counter))) = (name(pair[0]), name(pair[1]))
         else {
-            return Ok(false);
+            continue;
         };
         let follows = if next_day == day {
             counter.checked_add(1) == Some(next_counter)
         } else {
             next_day > day && next_counter == 0
         };
-        if !follows && !is_stored_completely(connection, pair[1])? {
-            return Ok(false);
+        if !follows && stored_records(connection, pair[1]).is_none() {
+            names.push(file_name(&pair[1].path));
         }
     }
-    Ok(true)
-}
-
-/// Whether the outbox holds every record of a file, as read from this very file.
-fn is_stored_completely(
-    connection: &Connection,
-    file: &JsonlGeneration,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let progress = read_generation(file)?;
-    Ok(progress.complete
-        && generation_origins_match(connection, &file.identity, &progress.payloads)?)
+    Ok(names)
 }
 
 /// The records of a file if the outbox holds each of them, from whatever file.

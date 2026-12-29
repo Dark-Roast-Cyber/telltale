@@ -733,6 +733,7 @@ fn date_from_days_since_epoch_matches_known_dates() {
 }
 
 #[cfg(test)]
+mod missing;
 mod privacy;
 
 /// A log shipper that opens the log without sharing its deletion. Telltale can still

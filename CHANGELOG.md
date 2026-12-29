@@ -50,8 +50,7 @@
   durable delivery was off for no more rotations than `keep`, also if the last one was
   interrupted. After more rotations a new outbox is needed, and what still waited in the
   old one is not sent if its log was deleted. Installations that stopped because of a file
-  identity go on with the next scan if the names of the logs show none missing, which they
-  do not for the last logs of a day. Where durable delivery still refuses the log, the
+  identity go on with the next scan. Where durable delivery still refuses the log, the
   message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
 - Fixed, output: durable delivery no longer passes over events without a word that turn up
   before the log that was read last, in a file that was put there by hand or that was
@@ -64,6 +63,12 @@
 - Fixed, output: when a scan was killed while it deleted a rotated log, and the next log
   got the file identity of the deleted one, durable delivery kept that log for ever and
   compared it in full in every scan. It is now deleted when its turn comes.
+- Changed, output: a local JSONL that is missing is now told once in a warning. Before, its
+  events were lost without a word if durable delivery had not read them yet, such as after
+  it was off. The names of the rotated logs show it, or rotated logs without an active one.
+  The last log of a day and an active log without rotated ones still [leave nothing to
+  notice](docs/telemetry-output.md#when-durable-delivery-refuses-the-log). Such a gap no
+  longer stops delivery when a later log has the file identity of a deleted one.
 - Changed, output: when a line in the middle of the local JSONL is damaged or empty,
   durable delivery names the file and the line and says how to go on without losing
   another event.

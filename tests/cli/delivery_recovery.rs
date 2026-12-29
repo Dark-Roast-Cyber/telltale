@@ -130,6 +130,51 @@ fn a_disk_that_was_full_once_costs_no_event() {
     stop(server);
 }
 
+/// Someone deletes logs while durable delivery is off. The scan that meets it says so,
+/// and no later one.
+#[test]
+fn a_missing_log_is_told_once() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    let setup = Setup::durable(&server, "{ max_attempts: 3 }");
+    let config = setup.path("conf/outputs.d/outputs.yaml");
+    let rotation = "    rotation: { max_size_bytes: 1, keep: 9 }\n";
+    let durable = fs::read_to_string(&config).expect("outputs") + rotation;
+    let log = serde_json::to_string(&setup.path("events.jsonl")).expect("path");
+    let local = format!(
+        "version: 1\nsinks:\n  - name: canonical\n    type: jsonl\n    path: {log}\n{rotation}"
+    );
+    let scan = |outputs: &str, session: &str| {
+        fs::write(&config, outputs).expect("outputs");
+        setup.session(session);
+        let output = setup.scan_command().output().expect("scan");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).expect("text")
+    };
+    let rotated = |counter: &str| {
+        let mut names = fs::read_dir(setup.temp.path()).expect("logs").flatten();
+        let name = names.find(|entry| {
+            let name = entry.file_name().into_string().expect("name");
+            name.starts_with("events-") && name.ends_with(&format!("{counter}.jsonl"))
+        });
+        name.expect("rotated log").path()
+    };
+    assert_eq!(scan(&durable, "a"), "");
+    for session in ["b", "c", "d", "e"] {
+        assert_eq!(scan(&local, session), "");
+    }
+    fs::remove_file(rotated(".2")).expect("delete a rotated log");
+    fs::remove_file(setup.path("events.jsonl")).expect("delete the active log");
+    let told = scan(&local, "f");
+    assert!(told.contains("the local JSONL was gone"), "{told}");
+    assert_eq!(scan(&local, "g"), "");
+    let told = scan(&durable, "h");
+    assert!(told.contains("is missing before events-"), "{told}");
+    assert_eq!(told.lines().count(), 1, "{told}");
+    assert_eq!(scan(&durable, "i"), "");
+    stop(server);
+}
+
 /// The alert about a sink is written after the state was saved, so the next scan does
 /// not find its events again. It has to fail visibly and be raised by the next failure.
 #[test]

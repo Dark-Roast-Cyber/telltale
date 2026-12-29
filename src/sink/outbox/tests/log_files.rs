@@ -6,6 +6,7 @@ use super::*;
 use crate::sink::jsonl::faults::{self, Fault};
 
 mod before_cursor;
+mod missing;
 
 const SINKS: &[&str] = &["sink-a"];
 
@@ -109,6 +110,12 @@ impl Journal {
             .map_err(|error| error.to_string())
     }
 
+    /// The names of the logs before which one is missing, as told.
+    fn missing(&mut self) -> Vec<String> {
+        let result = self.outbox.reconcile_jsonl(&self.log_path, SINKS);
+        result.expect("goes on").missing_before
+    }
+
     fn files(&self) -> Vec<JsonlGeneration> {
         discover_jsonl_generations(&self.log_path).expect("files")
     }
@@ -175,8 +182,7 @@ impl Journal {
         let cursor = self.outbox.ingest_cursor().expect("cursor");
         let transaction = self.outbox.connection.transaction().expect("transaction");
         let hash = journal_path_hash(&self.log_path);
-        let settled =
-            settle_generations(&transaction, &self.log_path, &hash, &files, cursor.as_ref());
+        let settled = settle_generations(&transaction, &hash, &files, cursor.as_ref());
         transaction.commit().expect("commit");
         settled.expect("settled")
     }
@@ -303,52 +309,6 @@ fn logs_of_a_time_without_the_outbox_are_read_from_their_start() {
             .outbox
             .prune_eligible_rotations(&journal.log_path, 0);
         assert_eq!(report.protected, 0, "{report:?}");
-    }
-}
-
-/// The names show that one is gone, and nobody knows what was in it.
-#[test]
-fn a_reused_identity_is_refused_when_a_log_in_the_middle_is_missing() {
-    let (mut journal, _) = rotations_without_the_outbox(3);
-    let files = journal.files();
-    fs::remove_file(&files[files.len() - 3].path).expect("delete");
-    journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
-}
-
-/// Releases up to 0.9.0-rc.1 used free counters again, so what they have read can be
-/// behind a gap.
-#[test]
-fn a_gap_before_a_log_that_was_read_is_no_missing_one() {
-    for changed in [false, true] {
-        let mut journal = Journal::new();
-        for _ in 0..2 {
-            journal.write();
-            journal.reconcile().expect("ingest");
-        }
-        let report = journal
-            .outbox
-            .prune_eligible_rotations(&journal.log_path, 2);
-        assert_eq!(report.pruned, 1);
-        let new = journal.write();
-        let files = journal.files();
-        let [read, _, cursor, _active] = &files[..] else {
-            panic!("{files:?}");
-        };
-        // The cursor's file has the lowest counter, as if that had been free.
-        let first = journal._temp.path().join("events-2020-01-01.jsonl");
-        fs::rename(&cursor.path, first).expect("lowest name");
-        if changed {
-            let other = line(&marked_event("TT_NOT_READ"));
-            let text = [fs::read(&read.path).expect("log"), other].concat();
-            fs::write(&read.path, text).expect("one more record");
-        }
-        journal.reuse();
-        if changed {
-            journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
-        } else {
-            journal.reconcile().expect("nothing is missing");
-            assert!(journal.is_pending(&new));
-        }
     }
 }
 
@@ -708,17 +668,6 @@ fn a_rotation_that_was_interrupted_does_not_stop_durable_delivery() {
         assert_eq!(journal.reconcile(), Ok(1));
         assert!(journal.is_pending(&next));
     }
-    // One in the middle is missing.
-    let mut journal = Journal::new();
-    for _ in 0..3 {
-        journal.write_best_effort(5).expect("event");
-        journal.reuse();
-    }
-    faults::set(&[Fault::Rotated]);
-    journal.write_best_effort(5).expect_err("killed");
-    let files = journal.files();
-    fs::remove_file(&files[files.len() - 2].path).expect("delete");
-    journal.assert_refused("reappeared as", "Set a new delivery.outbox_path");
 }
 
 /// The log that was read last is the oldest one left, so nothing is missing.

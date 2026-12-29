@@ -135,9 +135,15 @@ impl LocalJsonlSink {
         } else {
             false
         };
+        let is_gone = !rotated && active_log_is_gone(&self.path, &self.rotation)?;
         let created = tail::append(&self.path, bytes, &lock)?;
         if rotated || created {
             sync_parent(&self.path)?;
+        }
+        if is_gone {
+            eprintln!(
+                "warning: the local JSONL was gone while rotated ones are there, so a new one was begun. Unless a scan was killed while it rotated the log, something else deleted or moved it, and events that were only in it are lost or not sent"
+            );
         }
         lock.verify_lock()?;
         Ok(())
@@ -168,6 +174,17 @@ pub(crate) fn discover_jsonl_generations(
             is_active: generation.is_active,
         })
         .collect())
+}
+
+/// Whether there is no active log although there was one: only its rotation leaves
+/// rotated logs, and makes the next active one at once.
+fn active_log_is_gone(
+    path: &Path,
+    rotation: &RotationConfig,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    Ok(rotation.is_enabled()
+        && !path.try_exists()?
+        && rotated_entries(path)?.iter().any(|entry| entry.is_file))
 }
 
 /// Check if the active file exceeds the rotation threshold and rotate if so.

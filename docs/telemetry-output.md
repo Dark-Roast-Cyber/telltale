@@ -1109,7 +1109,7 @@ cannot read the log:
 | `not all of it was read` | A rotated file sorts before the log that was read last, but the outbox does not have all its events. Someone put it there or changed it, or a release up to 0.9.0-rc.1 named it so while durable delivery was off. | Use a new outbox: it reads this file too. If you move the file away instead, delivery goes on, but the events that are only in it are never sent. |
 | `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
 | `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
-| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last, or the names show that a log between them is missing. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
+| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
 | `different canonical JSONL journal` | The path of the local JSONL has changed. | Set it back, or use a new outbox. |
 | `is damaged or empty` | A line in the middle of the named log is no Telltale record. A new outbox does not help, because it reads the same line. | Delete that line as shown below. |
 | `then cut the original to its first` | The log, or a rotated one, ends with bytes that are no record. | Stop Telltale, copy the file, and cut the original to the length that the message names. |
@@ -1151,9 +1151,21 @@ there.
 Two changes do not stop anything. A rotated log file that was read completely can be
 deleted by hand: its events are in the outbox, and a warning says that it is gone. And a
 new log file can get the file identity of a deleted one, which some file systems do at
-once. It is read from its start if it comes after the log that was read last and the names
-show no missing log between them. The names count the logs of a day, so a log that is
-missing at the end of one day is not noticed when the next day begins with its first name.
+once. It is read from its start if it comes after the log that was read last.
+
+A log that is missing is told once in a warning, and delivery goes on, because the events
+in it cannot be read any more:
+
+- `is missing before`: the names count the logs of a day, and a number was left out after
+  the log that was read last. Someone deleted a log that durable delivery had not read,
+  such as one from a time when it was off. Releases up to 0.9.0-rc.1 could also leave out
+  a number by themselves.
+- `the local JSONL was gone`: there are rotated logs but no active one, in either delivery
+  mode. This also comes after a scan that was killed while it rotated the log; then nothing
+  is lost.
+
+Two cases leave nothing to notice: the last log of a day, when the next day begins with its
+first name, and the active log as long as there is no rotated one.
 
 Do not change rotated logs. Telltale notices when the end of one that was read no longer
 is what it read, as when an event was added. It does not notice a change that keeps the
