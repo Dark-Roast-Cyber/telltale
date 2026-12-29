@@ -140,6 +140,12 @@ fn a_refused_root_is_explained_by_scan_and_status() {
             }
         }
 
+        // A file in the place of the folder of sessions is no store.
+        fs::create_dir(place.home.join(".codex")).unwrap();
+        fs::write(place.home.join(".codex/sessions"), b"").unwrap();
+        assert_eq!(scan().status.code(), Some(1));
+        fs::remove_dir_all(place.home.join(".codex")).unwrap();
+
         // A store that exists ends it, and one that goes brings it back.
         store_attack(&place.home);
         assert_success(&scan());

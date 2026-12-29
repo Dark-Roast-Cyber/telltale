@@ -1207,11 +1207,21 @@ fn holds_real_store(root: &Path, registry: &[ClientDef]) -> bool {
             let fixture = source_def.fixture_path(root);
             let own = layout::store_files(source_def)
                 .map(|store| store_data_directory(store, root, None));
+            // Only the kind that a harness makes: a file in the place of its folder
+            // holds no session.
+            let is_store = |path: PathBuf| match source_def.pattern {
+                SourcePattern::ExactFile(name)
+                    if path.file_name().is_some_and(|file| file == name) =>
+                {
+                    path.is_file()
+                }
+                _ => path.is_dir(),
+            };
             real_search_roots_on(current_host_platform(), &directory, *source_def)
                 .into_iter()
                 .filter(|path| *path != fixture)
                 .chain(own)
-                .any(|path| path.exists())
+                .any(is_store)
         })
 }
 
