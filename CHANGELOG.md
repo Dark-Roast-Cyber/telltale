@@ -13,6 +13,45 @@
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
   `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
+- Fixed, output: after more than `keep` + 1 log rotations on one day, or once the clock had
+  been ahead, each rotation deleted the newest rotated log instead of the oldest one.
+- Fixed, output: when the connection to Splunk HEC or Elasticsearch broke off or timed
+  out within the body of a successful answer, durable delivery held the event as
+  `blocked`, and best-effort delivery did not try again. Both now retry it, as after no
+  answer. Splunk HEC can then store an event twice. Events that are already blocked still
+  need `telltale delivery retry-blocked`.
+- Fixed, output: durable delivery no longer waits for a retry that was planned while the
+  clock was wrong, days or years ahead. A retry more than 24 hours ahead is due at once.
+- Fixed, scan: the temporary state files that a killed scan left are removed by the next
+  scan. Each was as large as the state file, and they stayed for ever.
+- Fixed, output: a local JSONL that ends in the middle of a record, as after a full disk
+  or a killed scan, no longer stops every later scan. After a write that fails halfway the
+  log is cut back to what it was. What a killed process left is removed by the next scan
+  with a warning, or gets its line end if only that is missing. An unfinished line counts
+  as Telltale's if it starts as every release starts a record, up to the schema version;
+  what follows is not compared. Any other end of the log is still refused, and the error
+  now says what is there and how to go on. With durable delivery, removing such a line by
+  hand is no longer taken for lost events.
+- Fixed, output: durable delivery no longer stops for good when a new log file gets the
+  file identity of a deleted one, as XFS and ext4 often do after a rotation, nor when
+  a rotated log that was read completely is deleted by hand. The same holds after
+  durable delivery was off for no more rotations than `keep`, also if the last one was
+  interrupted. After more rotations a new outbox is needed, and what still waited in the
+  old one is not sent if its log was deleted. Installations that stopped because of a file
+  identity go on with the next scan if the names of the logs show none missing, which they
+  do not for the last logs of a day. Where durable delivery still refuses the log, the
+  message says [what you can do](docs/telemetry-output.md#when-durable-delivery-refuses-the-log).
+- Fixed, output: durable delivery no longer passes over events without a word that turn up
+  before the log that was read last, in a file that was put there by hand or that was
+  added to after it was read. Unless the outbox already has all events of the file, the
+  scan is refused with its name. A file that an earlier release passed over is named in a
+  warning, and again if its length changes. A true copy of a rotated log that was read can
+  now take its place, but not one of the log that was read last. A change that keeps the
+  length of a file and its last record is not noticed; such a file is kept when its turn
+  to be deleted comes.
+- Changed, output: when a line in the middle of the local JSONL is damaged or empty,
+  durable delivery names the file and the line and says how to go on without losing
+  another event.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

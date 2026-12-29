@@ -301,6 +301,19 @@ pub fn rotated_path(active: &Path, date: &str, counter: usize) -> io::Result<Pat
     Ok(active.with_file_name(format!("{stem}-{date}{suffix}.{extension}")))
 }
 
+/// The date and counter of the next archive: later than the `newest` there is, also
+/// when older ones were deleted or the clock went back.
+#[doc(hidden)]
+pub fn next_rotation(newest: Option<(String, usize)>, today: &str) -> io::Result<(String, usize)> {
+    match newest {
+        Some((date, counter)) if date.as_str() >= today => counter
+            .checked_add(1)
+            .map(|counter| (date, counter))
+            .ok_or_else(|| other("rotation counter exhausted")),
+        _ => Ok((today.to_owned(), 0)),
+    }
+}
+
 /// Atomically rename a rotation without overwriting an existing generation.
 pub fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]

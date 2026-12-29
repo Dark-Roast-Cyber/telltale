@@ -1,18 +1,19 @@
 //! The local JSONL sink: the canonical first write, with append, tail repair
 //! and date-based rotation.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::event::{Event, PrivacySanitizer, SanitizationContext, serialize_event_for_emission};
-use crate::file_lock::{
-    RotationNamespace, SidecarLock, atomic_rename_no_replace, open_append, safe_path_info,
-    sync_parent,
-};
+use crate::file_lock::{RotationNamespace, SidecarLock, atomic_rename_no_replace, sync_parent};
 use crate::sink::EventSink;
 use telltale_sources::journal;
+
+mod tail;
+#[cfg(test)]
+pub(crate) use tail::faults;
+pub(crate) use tail::{Tail, repair_tail};
 
 pub(crate) fn serialize_jsonl_events(
     events: &[Event],
@@ -24,40 +25,6 @@ pub(crate) fn serialize_jsonl_events(
         bytes.push(b'\n');
     }
     Ok(bytes)
-}
-
-fn append_jsonl_bytes(path: &Path, bytes: &[u8]) -> Result<bool, Box<dyn std::error::Error>> {
-    ensure_jsonl_tail(path)?;
-    let (mut file, created, info) = open_append(path)?;
-    file.write_all(bytes)?;
-    file.flush()?;
-    file.sync_all()?;
-    let current = safe_path_info(path)?.ok_or("log target disappeared during append")?;
-    if current.identity != info.identity || current.links != info.links {
-        return Err("log target changed during append".into());
-    }
-    Ok(created)
-}
-
-fn ensure_jsonl_tail(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mut file = match OpenOptions::new().read(true).open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let length = file.metadata()?.len();
-    if length == 0 {
-        return Ok(());
-    }
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0u8; 1];
-    file.read_exact(&mut last)?;
-    if last[0] != b'\n' {
-        return Err(
-            "local JSONL ends with a partial record; repair or replace it before retrying".into(),
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -72,8 +39,8 @@ pub(crate) fn append_jsonl_events(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let _lock = SidecarLock::acquire_lock_only(path)?;
-    let created = append_jsonl_bytes(path, &bytes)?;
+    let lock = SidecarLock::acquire_lock_only(path)?;
+    let created = tail::append(path, &bytes, &lock)?;
     if created {
         sync_parent(path)?;
     }
@@ -158,13 +125,17 @@ impl LocalJsonlSink {
             rotation_components(&self.path)?;
         }
         let lock = SidecarLock::acquire_lock_only(&self.path)?;
-        ensure_jsonl_tail(&self.path)?;
+        // With an outbox, reconciliation has done this, and has seen to it that
+        // nothing it read is touched.
+        if let Tail::Refused(reason) = repair_tail(&self.path, &lock, 0)? {
+            return Err(reason.into());
+        }
         let rotated = if self.rotation.is_enabled() {
             maybe_rotate_with_mode(&self.path, &self.rotation, self.preserve_rotated)?
         } else {
             false
         };
-        let created = append_jsonl_bytes(&self.path, bytes)?;
+        let created = tail::append(&self.path, bytes, &lock)?;
         if rotated || created {
             sync_parent(&self.path)?;
         }
@@ -224,37 +195,27 @@ fn rotate_file(
     config: &RotationConfig,
     preserve_rotated: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let date = current_date_utc();
-    let mut final_path = rotated_path(path, &date)?;
-
-    // If the date-stamped file already exists (same-day rotation), append a counter.
-    let mut counter = 1;
-    while final_path.exists() {
-        final_path = rotated_with_counter(path, &date, counter)?;
-        counter += 1;
-    }
-
-    atomic_rename_no_replace(path, &final_path)?;
+    // Whatever has a name of the pattern takes it, also what is never cleaned up.
+    let newest = rotated_entries(path)?.pop();
+    let newest = newest.map(|entry| (entry.date, entry.counter));
+    let (date, counter) = match journal::next_rotation(newest, &current_date_utc()) {
+        Ok(next) => next,
+        // Only a file that Telltale did not name has such a counter. Events matter more
+        // than the size of the log.
+        Err(error) => {
+            eprintln!("warning: the local JSONL is not rotated: {error}");
+            return Ok(false);
+        }
+    };
+    atomic_rename_no_replace(path, &journal::rotated_path(path, &date, counter)?)?;
+    #[cfg(test)]
+    faults::check(faults::Fault::Rotated)?;
 
     if !preserve_rotated {
         cleanup_rotated_files(path, config.keep)?;
     }
     sync_parent(path)?;
     Ok(true)
-}
-
-/// Generate the rotated file path: `telltale-events-2026-06-21.jsonl`
-fn rotated_path(active: &Path, date: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    Ok(journal::rotated_path(active, date, 0)?)
-}
-
-/// Generate a counter-suffixed rotated path: `telltale-events-2026-06-21.1.jsonl`
-fn rotated_with_counter(
-    active: &Path,
-    date: &str,
-    counter: usize,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    Ok(journal::rotated_path(active, date, counter)?)
 }
 
 fn rotation_components(active: &Path) -> Result<(String, String), Box<dyn std::error::Error>> {
@@ -268,6 +229,7 @@ struct RotatedFileEntry {
     date: String,
     counter: usize,
     path: PathBuf,
+    is_file: bool,
 }
 
 /// Parse a rotated file name into its date and counter components.
@@ -277,35 +239,43 @@ fn parse_rotated_name(name: &str, stem: &str, ext: &str) -> Option<(String, usiz
     journal::parse_rotated_name(name, stem, ext)
 }
 
+/// Everything with a name of the exact built-in rotation pattern, oldest first:
+/// by date, and within a day by the number of the counter.
+fn rotated_entries(active: &Path) -> Result<Vec<RotatedFileEntry>, Box<dyn std::error::Error>> {
+    let parent = active
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (stem, ext) = rotation_components(active)?;
+
+    let mut rotated = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((date, counter)) = name
+            .to_str()
+            .and_then(|name| parse_rotated_name(name, &stem, &ext))
+        else {
+            continue;
+        };
+        rotated.push(RotatedFileEntry {
+            date,
+            counter,
+            path: entry.path(),
+            is_file: entry.file_type().is_ok_and(|kind| kind.is_file()),
+        });
+    }
+    rotated.sort();
+    Ok(rotated)
+}
+
 /// Delete rotated files beyond `keep`, oldest-first.
 /// Only matches the exact built-in rotation pattern to avoid deleting
 /// externally-managed files (e.g., logrotate's `telltale-events-20260621.jsonl`).
 fn cleanup_rotated_files(active: &Path, keep: usize) -> Result<(), Box<dyn std::error::Error>> {
-    let parent = active.parent().unwrap_or_else(|| Path::new("."));
-    let (stem, ext) = rotation_components(active)?;
-
-    let entries: Vec<_> = fs::read_dir(parent)?.collect::<Result<_, _>>()?;
-    let mut rotated: Vec<RotatedFileEntry> = entries
-        .into_iter()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            // Skip directories and symlinks — only manage regular files.
-            let file_type = entry.file_type().ok()?;
-            if !file_type.is_file() {
-                return None;
-            }
-            let (date, counter) = parse_rotated_name(name, &stem, &ext)?;
-            Some(RotatedFileEntry {
-                date,
-                counter,
-                path: entry.path(),
-            })
-        })
-        .collect();
-
-    // Sort by (date, counter) so same-day files order correctly numerically.
-    rotated.sort();
+    let mut rotated = rotated_entries(active)?;
+    // Skip directories and symlinks — only manage regular files.
+    rotated.retain(|entry| entry.is_file);
 
     let to_delete = if keep == 0 {
         &rotated[..]

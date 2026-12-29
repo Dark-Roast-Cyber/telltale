@@ -4,6 +4,7 @@
 //! bodies.
 
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
@@ -186,12 +187,21 @@ impl HttpClient {
             DeliveryError::new(class, 1, format!("{operation} failed: {err}"))
         })?;
         let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .read_to_string()
-            .unwrap_or_else(|err| format!("<unreadable response body: {err}>"));
+        let body = response.body_mut().read_to_string();
         let class = match status {
-            200..=299 => return Ok(HttpResponse { status, body }),
+            200..=299 => {
+                let body = match body {
+                    Ok(body) => body,
+                    Err(err) => match lost_answer(&err) {
+                        Some(class) => {
+                            let message = format!("{operation} failed: {err}");
+                            return Err(DeliveryError::new(class, 1, message));
+                        }
+                        None => format!("<unreadable response body: {err}>"),
+                    },
+                };
+                return Ok(HttpResponse { status, body });
+            }
             300..=399 => DeliveryErrorClass::SinkResponseBlocked,
             401 | 403 => DeliveryErrorClass::AuthenticationBlocked { status },
             status => DeliveryErrorClass::HttpStatus { status },
@@ -201,6 +211,19 @@ impl HttpClient {
             1,
             format!("{operation} failed with HTTP {status}"),
         ))
+    }
+}
+
+/// The class of an answer that broke off or did not come to its end in time. The
+/// receiver may have stored the events or not, as with no answer at all. `None` for
+/// an answer that arrived but breaks the protocol or is too large: it would again.
+fn lost_answer(error: &ureq::Error) -> Option<DeliveryErrorClass> {
+    match error {
+        ureq::Error::Timeout(_) => Some(DeliveryErrorClass::Timeout),
+        ureq::Error::Io(error) if error.kind() != io::ErrorKind::InvalidData => {
+            Some(DeliveryErrorClass::TransportNoResponse)
+        }
+        _ => None,
     }
 }
 

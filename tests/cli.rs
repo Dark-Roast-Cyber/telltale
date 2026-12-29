@@ -794,6 +794,9 @@ mod damaged_fields;
 mod damaged_records;
 #[path = "cli/declared_role_scan.rs"]
 mod declared_role_scan;
+#[cfg(target_os = "linux")]
+#[path = "cli/delivery_recovery.rs"]
+mod delivery_recovery;
 #[path = "cli/export.rs"]
 mod export;
 #[path = "cli/injected_messages.rs"]

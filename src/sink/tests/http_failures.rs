@@ -44,6 +44,10 @@ enum Reply {
     Disconnect,
     /// Read the request and stay silent until the client gives up.
     Hang,
+    /// Send exactly this text, then close.
+    Raw(String),
+    /// Send exactly this text, then stay silent until the client gives up.
+    RawThenHang(String),
 }
 
 /// Answer one connection per reply, in order. Returns each request body; a
@@ -64,10 +68,19 @@ fn serve(replies: Vec<Reply>) -> (String, thread::JoinHandle<Vec<String>>) {
             let request = String::from_utf8(read_mock_request(&mut stream)).expect("utf-8");
             let (head, body) = request.split_once("\r\n\r\n").expect("request body");
             bodies.push(body.to_string());
+            let hangs = matches!(reply, Reply::RawThenHang(_));
             let (status, headers, response) = match reply {
                 Reply::Disconnect => continue,
                 Reply::Hang => {
                     silent.push(stream);
+                    continue;
+                }
+                Reply::Raw(text) | Reply::RawThenHang(text) => {
+                    // The client may close first when it has read enough.
+                    let _ = stream.write_all(text.as_bytes());
+                    if hangs {
+                        silent.push(stream);
+                    }
                     continue;
                 }
                 Reply::Status(status) => (status, String::new(), PRIVATE.to_string()),
@@ -618,6 +631,80 @@ fn redirects_are_refused_and_blocked_in_both_modes() {
                 std::io::ErrorKind::WouldBlock,
                 "{kind:?} followed a {status} redirect"
             );
+        }
+    }
+}
+
+/// The start of an answer whose body is not complete.
+fn cut_answer(status: u16) -> String {
+    format!("HTTP/1.1 {status} X\r\nContent-Length: 500\r\n\r\n{PRIVATE}")
+}
+
+/// The receiver may have stored the event, or not: as with no answer at all.
+#[test]
+fn a_success_that_breaks_off_is_no_answer() {
+    use Reply::{Accept, Raw, RawThenHang};
+    let chunk = "HTTP/1.1 200 X\r\nTransfer-Encoding: chunked\r\n\r\n50\r\n{\"co";
+    for kind in [Kind::Hec, Kind::Elastic] {
+        let prefix = format!(
+            "durable delivery attempt for sink remote: {}",
+            kind.request()
+        );
+        for (reply, class) in [
+            (Raw(cut_answer(200)), TransportNoResponse),
+            (Raw(cut_answer(202)), TransportNoResponse),
+            (Raw(chunk.into()), TransportNoResponse),
+            (RawThenHang(cut_answer(200)), Timeout),
+        ] {
+            let (result, bodies) = emit_one(kind, 2, vec![reply.clone(), Accept]);
+            assert_eq!(bodies.len(), 2, "{kind:?}: {result:?}");
+            assert_outcome(kind, result, &None);
+
+            let failure = dispatch_once(kind, reply);
+            let text = format!("{prefix} failed: …");
+            assert_durable_failure(kind, failure, DeliveryState::Pending, class, &text);
+        }
+    }
+}
+
+/// The status has already said what became of the request.
+#[test]
+fn a_failure_keeps_its_status_when_its_body_breaks_off() {
+    use DeliveryState::{Blocked, Dead, Pending};
+    for kind in [Kind::Hec, Kind::Elastic] {
+        for (status, state, class) in [
+            (302, Blocked, SinkResponseBlocked),
+            (400, Dead, HttpStatus { status: 400 }),
+            (401, Blocked, AuthenticationBlocked { status: 401 }),
+            (503, Pending, HttpStatus { status: 503 }),
+        ] {
+            let failure = dispatch_once(kind, Reply::Raw(cut_answer(status)));
+            let text = format!(
+                "durable delivery attempt for sink remote: {} failed with HTTP {status}",
+                kind.request()
+            );
+            assert_durable_failure(kind, failure, state, class, &text);
+        }
+    }
+}
+
+/// These answers arrived. The receiver would give them again.
+#[test]
+fn a_complete_answer_that_cannot_be_read_stays_blocked() {
+    let answers = [
+        "Content-Length: 5\r\n\r\n{\"cod".to_string(),
+        "Content-Length: 0\r\n\r\n".into(),
+        "Transfer-Encoding: chunked\r\n\r\nnot a length\r\n".into(),
+        format!("Connection: close\r\n\r\n{}", " ".repeat(11 << 20)),
+    ];
+    for kind in [Kind::Hec, Kind::Elastic] {
+        for answer in &answers {
+            let reply = Reply::Raw(format!("HTTP/1.1 200 X\r\n{answer}"));
+            let (failures, row, requests) = dispatch_once(kind, reply);
+            assert_eq!(requests, 1);
+            assert_eq!(failures.len(), 1);
+            assert_eq!(row.state, DeliveryState::Blocked, "{:?}", failures[0]);
+            assert_eq!(row.last_error_class, Some(SinkResponseBlocked));
         }
     }
 }

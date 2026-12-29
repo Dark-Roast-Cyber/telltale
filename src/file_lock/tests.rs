@@ -328,7 +328,7 @@ fn append_opens_only_the_checked_file_as_it_was() {
         fs::write(&log, "log\n").expect("log");
         chmod(&log, 0o640);
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let opened = open_append_after(&log, || step(&log, &other));
+        let opened = open_append_after(&log, false, || step(&log, &other));
         if opened.is_ok() != accepted {
             wrong.push(name);
         }
@@ -349,7 +349,7 @@ fn append_keeps_the_checked_file_open() {
     fs::write(&log, "log\n").expect("log");
     let log = log.canonicalize().expect("path");
     let mut held = false;
-    open_append_after(&log, || {
+    open_append_after(&log, false, || {
         let mut handles = fs::read_dir("/proc/self/fd").expect("handles");
         held = handles.any(|handle| fs::read_link(handle.unwrap().path()).is_ok_and(|p| p == log));
     })
