@@ -643,6 +643,52 @@ fn starts_without_an_end_cost_no_more_than_their_length() {
     }
 }
 
+/// Nor does one with long runs of what can stand between two parts of a value: each is
+/// read once, not again for every part or name around it.
+#[test]
+fn runs_between_the_parts_of_a_value_are_read_once() {
+    use super::super::NamedValues;
+    let list = r#"{"password": ["a", "b"]} "#;
+    for (head, piece) in [
+        ("password: x", "\n"),
+        ("password: x", "\r"),
+        ("password: x", "\r\n"),
+        ("password: x", "\n "),
+        ("password: x", "\n\t"),
+        ("password: x", " "),
+        ("password: x", "\t"),
+        (list, "\n"),
+        (list, "\r\n"),
+        (list, "\n\u{a0}"),
+        (list, r"\n"),
+        (list, "\n,"),
+        (list, "["),
+        (list, "{\""),
+        (list, "\"[\" 'a' "),
+        // Names in a run, each of which holds all behind it.
+        (list, "[redacted]="),
+        (list, "[redacted-secret]:name="),
+        (list, "secret=[redacted-secret]:"),
+        ("<a [redacted]=[redacted]=[redacted]=x ", "a "),
+        ("npm run \"", "name="),
+        ("npm run \"", "name=a/"),
+    ] {
+        let time = |bytes: usize| {
+            let text = format!("{head}{}", piece.repeat(bytes / piece.len()));
+            let started = std::time::Instant::now();
+            redact_multiline_full(&text);
+            let _ = NamedValues::of(&text);
+            excerpt(&text, None);
+            started.elapsed()
+        };
+        time(1_000);
+        let (some, more) = (time(12_000), time(192_000));
+        // That is 16 times the text, and 256 times the pairs in it.
+        let most = some * 64 + std::time::Duration::from_millis(700);
+        assert!(more < most, "{head:?} {piece:?}: {some:?} {more:?}");
+    }
+}
+
 /// A text can end within a list, or be cut off there: its last string then has no end,
 /// and is a value like those before it.
 #[test]

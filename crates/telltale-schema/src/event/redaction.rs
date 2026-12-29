@@ -24,7 +24,7 @@ use declared_values::{
 use far_names::ClearPart;
 pub use far_names::{FarNames, NamedValues, SamePlace};
 use neighbour_values::{
-    Neighbours, marker_at, mask_all, mask_neighbours, names_secret, names_value,
+    Neighbours, marker_at, mask_all, mask_neighbours, names_secret, names_value, starts_url,
 };
 pub use shown_words::ShownWords;
 
@@ -831,6 +831,38 @@ fn run_passes<E>(
     Ok(redacted)
 }
 
+/// The name that can stand at a place of an argument, up to a sign that no name holds.
+/// Words up to one such sign share its last part, so that is read once for them all.
+#[derive(Default)]
+struct NameParts {
+    end: usize,
+    last_blank: Option<usize>,
+    last_part: usize,
+    is_secret: bool,
+}
+
+impl NameParts {
+    /// The length of the name of a secret ([`names_value`]) at `at`, if one is there.
+    fn at(&mut self, text: &str, at: usize) -> Option<usize> {
+        if at >= self.end {
+            let name = text[at..].split(|c| "\"'\\,;(){}[]<>".contains(c)).next()?;
+            self.end = at + name.len();
+            self.last_blank = name.rfind(char::is_whitespace).map(|blank| at + blank);
+            self.last_part = name.rfind('/').map_or(at, |slash| at + slash + 1);
+            self.is_secret = names_value(&text[self.last_part..self.end]);
+            note_reads(name.len());
+        }
+        let is_secret = if at > self.last_part {
+            names_value(&text[at..self.end])
+        } else {
+            self.is_secret
+        };
+        let is_blank = self.last_blank.is_some_and(|blank| blank >= at);
+        let is_name = is_secret && !is_blank && !starts_url(&text[at..self.end]);
+        is_name.then_some(self.end - at)
+    }
+}
+
 /// What stays of `argument`, the word after a package manager's command: the quotes and
 /// signs of a list or an object that starts or ends in it, and the names there, since
 /// they tell which of the words behind it are values (`["--password",`, then `"…"]`).
@@ -854,6 +886,7 @@ fn structure_of(argument: &str) -> String {
     let mut kept = String::new();
     let mut holds_any = false;
     let mut rest = argument;
+    let mut names = NameParts::default();
     while let Some(first) = rest.chars().next() {
         let end = if let Some(marker) = marker_at(rest, 0) {
             kept.push_str(&rest[..marker]);
@@ -863,15 +896,15 @@ fn structure_of(argument: &str) -> String {
             kept.push(first);
             first.len_utf8()
         } else {
-            let name_end = rest.find(|c| "\"'\\,;(){}[]<>".contains(c));
-            let name = &rest[..name_end.unwrap_or(rest.len())];
-            let is_name = std::mem::take(&mut names_next) && names_value(name);
-            let end = if is_name {
-                name.len()
+            let at = argument.len() - rest.len();
+            let name = std::mem::take(&mut names_next).then(|| names.at(argument, at));
+            let is_name = name.flatten();
+            let end = if let Some(len) = is_name {
+                len
             } else {
                 rest.find(is_sign).unwrap_or(rest.len())
             };
-            if is_name || is_kept(&rest[..end], &kept, &rest[end..], &mut names_next) {
+            if is_name.is_some() || is_kept(&rest[..end], &kept, &rest[end..], &mut names_next) {
                 holds_any = true;
                 kept.push_str(&rest[..end]);
             }
