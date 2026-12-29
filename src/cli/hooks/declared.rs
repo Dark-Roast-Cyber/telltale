@@ -74,7 +74,7 @@ fn read(path: &Path) -> std::io::Result<Vec<u8>> {
 /// holds ASCII as it is, such as UTF-8 and Latin-1. Other bytes are replaced.
 pub(super) fn decode(bytes: &[u8]) -> String {
     let utf_16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]]));
+        let units = bytes.as_chunks::<2>().0.iter().map(|pair| unit(*pair));
         char::decode_utf16(units)
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()

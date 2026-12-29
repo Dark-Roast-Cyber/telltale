@@ -240,7 +240,7 @@ fn settings_that_cannot_be_read_leave_enforcement_as_the_last_decision_had_it() 
                 let mut entries = std::fs::read_dir(settings).unwrap();
                 entries.next().unwrap().unwrap().path()
             };
-            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o0)).unwrap();
             if std::fs::read_dir(&closed).is_ok() || std::fs::read(&closed).is_ok() {
                 // A superuser reads everything.
                 return;
