@@ -1118,6 +1118,22 @@ changes after `build()`, so replace it as a whole:
    then swap. A different identity is a semantic rebaseline; keep admitted
    pending work across it.
 
+An upgrade of Telltale that changes the native action profile is the same case. After
+either:
+
+- Every delivery key is new, so `check_delivered` says `New` for actions you have. To
+  tell those from news, look for a stored finding with the same `replay_identity` and
+  compare its `rule_ids`. Actions without a replay identity, such as all of the
+  process-chain pack, cannot be recognized and come once more.
+- Session files are read whole each time, so the new rules see all of them. A resume
+  token stays valid and goes on where it was: the new rules see nothing older than its
+  ten-minute overlap, and nothing in the scan says so. Store `identity()` of the
+  provenance beside each token. Where it differs, scan the store a second time from no
+  token until `backlog_unfinished()` is `false`, with a position of its own, and keep the
+  old token for what is new. Do not drop the old one: what was written since could be
+  missed. The second scan begins with the newest 5,000 messages of the store; new rules
+  do not reach older ones.
+
 The builder takes the CLI's rule content tiers as text and resolves them with
 the same code, so a fleet that runs both can give them the same tuning. In
 tier order:

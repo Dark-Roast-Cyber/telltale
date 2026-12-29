@@ -6,6 +6,10 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
+  was, so old OpenCode sessions are not read with the new rules. The guide now says how to
+  read them, and how to tell known actions under their new keys. See
+  [replacing rule content](docs/embedding.md#replacing-rule-content).
 - Docs, embedding: the guide said that a library scan has the CLI's defaults. It finds
   process chains only with `process_chain = true`, which the CLI sets. The guide, the
   quick start and the example now say and do so. The default is unchanged.
