@@ -282,8 +282,8 @@ fn every_scan_rereads_the_rule_files_discovered_at_startup() {
     let error = scan().expect_err("the edited rule file is read again");
     assert!(
         error.starts_with(&format!(
-            "invalid rule document '{}'",
-            "deployment:deployment.yaml"
+            "invalid rule document 'deployment:rules.d{}deployment.yaml'",
+            std::path::MAIN_SEPARATOR
         )),
         "{error}"
     );
