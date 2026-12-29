@@ -143,8 +143,12 @@ impl Shared {
         result: &CanonicalProcessingResult,
         emit_activity: bool,
     ) {
-        let events = result.events.iter();
-        let taken = events
+        // What is found with the earlier rows of a store may take the place of an event.
+        let looked_back = result.looked_back.iter().map(|earlier| &earlier.event);
+        let taken = result
+            .events
+            .iter()
+            .chain(looked_back)
             .filter(|event| takes_part_in_summary(event))
             .filter(|event| emit_activity || event.event_type != "activity");
         // As `summarize_session_risk_events` tells sessions apart.

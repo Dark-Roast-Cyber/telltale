@@ -151,3 +151,27 @@ fn a_source_is_found_a_few_times_at_most() {
         assert!(visits <= 3 * 1_000 + 2 * unknown, "{visits}");
     }
 }
+
+/// A read can find that a session of which it has nothing else completed a chain.
+#[test]
+fn a_source_is_of_the_sessions_that_it_looked_back_at() {
+    let mut event = telltale_schema::event::scanner_error_event(&source("a"), &"synthetic");
+    event.event_type = "detection".to_owned();
+    event.session_id = "s".to_owned();
+    let mut result = CanonicalProcessingResult::unsupported("synthetic");
+    result
+        .looked_back
+        .push(telltale_core::canonical_runtime::LookedBack {
+            event,
+            matches: Default::default(),
+            links: Vec::new(),
+            replaces: None,
+        });
+    let mut shared = Shared {
+        salt: String::new(),
+        closure: Closure::default(),
+        given: BTreeMap::new(),
+    };
+    shared.add((0, &source("a")), &result, false);
+    assert_eq!(shared.given[&0].sessions.len(), 1);
+}
