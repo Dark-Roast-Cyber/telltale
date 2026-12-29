@@ -38,6 +38,8 @@ mod journal_line_identity;
 mod ledger;
 #[path = "hooks/native_parity.rs"]
 mod native_parity;
+#[path = "hooks/planted_values.rs"]
+mod planted_values;
 #[path = "hooks/projection_padding.rs"]
 mod projection_padding;
 #[path = "hooks/scenarios.rs"]
