@@ -31,6 +31,9 @@ use crate::observation::{
 };
 use crate::scoring::RiskContributionType;
 
+mod delivered;
+pub use delivered::{DeliveryCheck, DeliveryNews};
+
 const DELIVERY_KEY_PREFIX: &str = "delivery:v1:sha256:";
 
 /// Value of the `schema` field of every v1 record.
@@ -61,8 +64,9 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 
 /// One terminal action finding. Every field is always serialized; absent
 /// values are `null`. Text is redacted and identifiers are terminal, exactly
-/// as the facade's `ActionFinding` accessors return them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// as the facade's `ActionFinding` accessors return them. `Debug` shows a hash of the
+/// session ID.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordV1 {
     /// Always [`ACTION_RECORD_V1_ID`].
@@ -125,6 +129,12 @@ pub struct ActionRecordV1 {
     pub canonical_findings: Vec<ActionRecordFinding>,
     /// Same-pass context; empty unless the scan options enabled it.
     pub context: Vec<ActionRecordContext>,
+}
+
+impl fmt::Debug for ActionRecordV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        crate::event::fmt_serialized(formatter, "ActionRecordV1", self)
+    }
 }
 
 /// One risk contribution to an action.
@@ -336,8 +346,11 @@ impl ActionRecordV1 {
     /// identical candidate makes an action ambiguous, which withdraws its
     /// replay identity, and the reverse restores it. The source-bound alias
     /// survives both transitions, and the replay alias matches copies of the
-    /// action in other sources. Treat an action as handled when any alias is
-    /// known, and remember all of them.
+    /// action in other sources.
+    ///
+    /// A known alias says that the call was handled, not that this was said of it: a
+    /// later scan can find a chain on it. Use [`Self::check_delivered`], which asks
+    /// for all of them and compares what was found.
     pub fn delivery_aliases(&self) -> Vec<String> {
         let mut aliases = vec![self.delivery_key()];
         if self.replay_identity.is_some() {

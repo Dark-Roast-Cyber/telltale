@@ -101,8 +101,10 @@ impl Basis<'_> {
             format!("{risk_thresholds:?} {session_scoring:?} {operational_alerts:?}"),
             format!("{emit_activity} {emit_session_risk_summary} {baselines}"),
             format!("{max_source_bytes:?} {clients:?}"),
-            format!("{root:?} {discovery_root:?} {project_config_paths:?}"),
-            format!("{:?} {:?}", self.workspace_roots, self.mcp_servers),
+            format!("{root:?} {project_config_paths:?}"),
+            root_text(discovery_root),
+            format!("{:?}", self.workspace_roots),
+            servers_text(self.mcp_servers),
             format!("{log_path:?} {}", sinks.destinations()),
             format!("{:?}", baselines.then_some(self.baselines)),
         ];
@@ -110,6 +112,45 @@ impl Basis<'_> {
         hash_parts(&mut hasher, parts.iter().map(String::as_bytes));
         hasher.finalize().into()
     }
+}
+
+/// Where discovery looks, with its paths: the `Debug` text of this type is for logs and
+/// leaves them out.
+pub(super) fn root_text(root: &crate::discovery::DiscoveryRoot) -> String {
+    use crate::discovery::DiscoveryRoot;
+    match root {
+        DiscoveryRoot::Directory(path) => format!("directory {path:?}"),
+        DiscoveryRoot::Profile(profile) => {
+            format!("profile {:?} {:?}", profile.home(), profile.settings())
+        }
+        _ => unreachable!("a root of another kind needs a text of its own"),
+    }
+}
+
+/// The MCP servers with all that their `Debug` text leaves out. It names every field, so
+/// that a new one cannot be left out unnoticed.
+pub(super) fn servers_text(servers: &[telltale_core::inventory::McpServerInventory]) -> String {
+    let texts = servers.iter().map(|server| {
+        let telltale_core::inventory::McpServerInventory {
+            client,
+            source_id,
+            path,
+            server_name,
+            transport,
+            command,
+            package,
+            url_host,
+            arg_count,
+            env_keys,
+            declared_tools,
+            supported,
+            unsupported_reason,
+        } = server;
+        let place = (client, source_id, path, server_name, transport);
+        let start = (command, package, url_host, arg_count, env_keys);
+        format!("{place:?} {start:?} {declared_tools:?} {supported} {unsupported_reason:?}")
+    });
+    format!("{:?}", texts.collect::<Vec<_>>())
 }
 
 /// The sources of a scan or a part of one, as they are before any is read.

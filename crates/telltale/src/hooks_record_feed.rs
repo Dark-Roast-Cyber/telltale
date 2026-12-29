@@ -18,7 +18,7 @@ const READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_GENERATIONS: usize = 256;
 
 /// Configuration of a [`HooksRecordFeed`].
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct HooksRecordFeedConfig {
     /// The active Hooks records JSONL path.
     pub path: PathBuf,
@@ -33,6 +33,20 @@ pub struct HooksRecordFeedConfig {
     pub max_generations: usize,
     /// Most directory entries examined to find generations.
     pub max_directory_entries: usize,
+}
+
+impl std::fmt::Debug for HooksRecordFeedConfig {
+    /// Leaves the path out.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HooksRecordFeedConfig")
+            .field("startup", &self.startup)
+            .field("max_records_per_poll", &self.max_records_per_poll)
+            .field("max_bytes_per_poll", &self.max_bytes_per_poll)
+            .field("max_generations", &self.max_generations)
+            .field("max_directory_entries", &self.max_directory_entries)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HooksRecordFeedConfig {

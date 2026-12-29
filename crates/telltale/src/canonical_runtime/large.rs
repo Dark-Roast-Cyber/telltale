@@ -165,6 +165,7 @@ pub(super) fn process(
         progress: AcquisitionProgress::None,
         acquisition,
         processing,
+        unreadable: None,
     };
     // Its actions get no links to session records, whose reader holds a source
     // whole.

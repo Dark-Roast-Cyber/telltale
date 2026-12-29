@@ -78,8 +78,9 @@ pub struct RiskContribution {
     rationale: String,
 }
 
-/// Why risk contributions or an event's risk fields are not valid.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why risk contributions or an event's risk fields are not valid. `Display` and `Debug`
+/// show an ID that is no rule ID by its hash.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RiskAccountingError {
     /// A contribution has zero points.
@@ -130,32 +131,46 @@ pub enum RiskAccountingError {
     DuplicateCorrelationValue { field: &'static str },
 }
 
+impl std::fmt::Debug for RiskAccountingError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "RiskAccountingError({self})")
+    }
+}
+
 impl std::fmt::Display for RiskAccountingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // What was refused as an ID can be any text.
+        let shown = crate::event::terminal_rule_identifier;
         match self {
             Self::NonPositiveContribution(id) => {
+                let id = shown(id);
                 write!(formatter, "risk contribution {id} must be positive")
             }
             Self::EmptyContributionId => {
                 formatter.write_str("risk contribution id must not be empty")
             }
             Self::RationaleTooLong(id) => {
+                let id = shown(id);
                 write!(formatter, "risk contribution {id} rationale is too long")
             }
             Self::RationaleContainsControlCharacter(id) => write!(
                 formatter,
-                "risk contribution {id} rationale contains a control character"
+                "risk contribution {} rationale contains a control character",
+                shown(id)
             ),
             Self::InvalidRationale(id) => {
+                let id = shown(id);
                 write!(formatter, "risk contribution {id} has invalid rationale")
             }
             Self::InvalidContributionId(id) => {
+                let id = shown(id);
                 write!(formatter, "risk contribution id {id} is not canonical")
             }
             Self::UnsafeRationale(id) => {
                 write!(
                     formatter,
-                    "risk contribution {id} rationale contains a credential marker"
+                    "risk contribution {} rationale contains a credential marker",
+                    shown(id)
                 )
             }
             Self::Overflow => formatter.write_str("risk contribution total overflowed u64"),
@@ -166,21 +181,26 @@ impl std::fmt::Display for RiskAccountingError {
                 )
             }
             Self::ConflictingContribution(id) => {
-                write!(formatter, "conflicting risk contribution {id}")
+                write!(formatter, "conflicting risk contribution {}", shown(id))
             }
             Self::NonCanonicalContributions => {
                 formatter.write_str("risk contributions are not in canonical order")
             }
-            Self::InvalidRuleId(id) => write!(formatter, "rule id {id} is not canonical"),
+            Self::InvalidRuleId(id) => {
+                write!(formatter, "rule id {} is not canonical", shown(id))
+            }
             Self::ContributionTypeNotAllowed {
                 event_type,
                 id,
                 contribution_type,
             } => write!(
                 formatter,
-                "risk contribution {id} of type {contribution_type:?} is not allowed on {event_type} events"
+                "risk contribution {} of type {contribution_type:?} is not allowed on {} events",
+                shown(id),
+                crate::event::terminal_identifier("event-type", event_type)
             ),
             Self::ContributionRuleIdMissing(id) => {
+                let id = shown(id);
                 write!(formatter, "risk contribution {id} is missing from rule_ids")
             }
             Self::EmptyEventField { event_type, field } => {

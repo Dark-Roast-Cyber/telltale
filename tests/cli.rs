@@ -828,6 +828,8 @@ mod opencode_session_message;
 mod opencode_window_contract;
 #[path = "cli/provenance.rs"]
 mod provenance;
+#[path = "cli/reference_host.rs"]
+mod reference_host;
 #[path = "cli/release_public_boundary.rs"]
 mod release_public_boundary;
 #[path = "cli/rules_config.rs"]

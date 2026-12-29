@@ -341,7 +341,7 @@ fn an_openclaw_store_retains_no_more_than_the_bound() {
                 continue;
             };
             read += usize::from(!batch.observations.is_empty());
-            let store = extract_openclaw_sqlite_records(&source, false);
+            let store = extract_openclaw_sqlite_records(&source, false, None);
             let bound = store.unwrap_or_else(|_| panic!("a store")).retained_bound;
             assert!(retained_bytes(&batch.observations) <= bound);
         }

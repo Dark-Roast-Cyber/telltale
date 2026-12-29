@@ -713,9 +713,14 @@ fn a_message_left_out_for_room_is_not_named_by_what_its_id_holds() {
     let sampled = batch.quarantined.iter();
     let sampled = sampled.filter(|unit| unit.code == "older_messages_not_sampled");
     assert_eq!(sampled.count(), 1);
-    let shown = format!("{:?}", batch.quarantined);
-    assert!(shown.contains("\"row-4"), "{shown}");
-    assert!(!shown.contains(SECRET), "{shown}");
+    // The fields themselves: `Debug` shows only hashes of them.
+    let ids = batch.quarantined.iter().flat_map(|unit| {
+        let session = unit.session_id.as_deref();
+        session.into_iter().chain([unit.native_id.as_str()])
+    });
+    let ids = ids.collect::<Vec<_>>();
+    assert!(ids.iter().any(|id| id.starts_with("row-4")), "{ids:?}");
+    assert!(!ids.iter().any(|id| id.contains(SECRET)), "{ids:?}");
 }
 
 /// The transcript of a session shows its other messages, and says that one is

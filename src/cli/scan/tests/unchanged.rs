@@ -34,6 +34,47 @@ fn described<'a>(
     config
 }
 
+/// The `Debug` text of these types is for logs and has no path. The key must have it.
+#[test]
+fn the_key_changes_with_each_path_it_rests_on() {
+    use crate::cli::scan::unchanged::{root_text, servers_text};
+    use crate::discovery::{DiscoveryRoot, ProfileRoots};
+    use telltale_core::inventory::McpServerInventory;
+    let profile = ProfileRoots::new("/a").with_setting("CODEX_HOME", "/c");
+    let roots = [
+        DiscoveryRoot::Directory("/a".into()),
+        DiscoveryRoot::Directory("/b".into()),
+        DiscoveryRoot::Profile(ProfileRoots::new("/a")),
+        DiscoveryRoot::Profile(ProfileRoots::new("/b")),
+        DiscoveryRoot::Profile(profile.clone()),
+        DiscoveryRoot::Profile(profile.with_setting("CODEX_HOME", "/d")),
+    ];
+    let texts = roots.iter().map(root_text).collect::<BTreeSet<_>>();
+    assert_eq!(texts.len(), roots.len(), "{texts:?}");
+
+    let server = McpServerInventory {
+        client: ClientId::Codex,
+        source_id: "codex.mcp_config".into(),
+        path: "/a/config.toml".into(),
+        server_name: "files".into(),
+        transport: None,
+        command: Some("/a/run".into()),
+        package: None,
+        url_host: None,
+        arg_count: 0,
+        env_keys: Vec::new(),
+        declared_tools: Vec::new(),
+        supported: true,
+        unsupported_reason: None,
+    };
+    let mut servers = vec![server; 4];
+    servers[1].path = "/b/config.toml".into();
+    servers[2].command = Some("/b/run".into());
+    servers[3].package = Some("files".into());
+    let texts = servers.iter().map(std::slice::from_ref).map(servers_text);
+    assert_eq!(texts.collect::<BTreeSet<_>>().len(), servers.len());
+}
+
 /// Long enough for what was just written to be told from a later write.
 fn settle() {
     thread::sleep(Duration::from_millis(60));
