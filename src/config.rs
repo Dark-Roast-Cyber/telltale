@@ -379,6 +379,18 @@ fn config_metadata_result(
     })
 }
 
+/// The settings folder of `root`, or `None` where discovery takes it for absent:
+/// not when a root that was named, or pinned, is gone, or behind a dangling link.
+#[cfg(feature = "hooks")]
+pub(crate) fn settings_folder(root: &Path, explicit: bool) -> io::Result<Option<PathBuf>> {
+    let required = explicit || pinned_user_config_root() == Some(root);
+    if config_metadata(root, !required)?.is_none() {
+        return Ok(None);
+    }
+    let folder = root.join(SETTINGS_FOLDER);
+    Ok(config_metadata(&folder, true)?.map(|_| folder))
+}
+
 /// The config roots a command reads: the explicit roots when any are given,
 /// else the default roots, whether or not they exist yet.
 #[cfg(feature = "hooks")]

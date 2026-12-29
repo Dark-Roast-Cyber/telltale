@@ -211,11 +211,11 @@ fn enforcing_settings_that_are_not_utf_8_still_fail_closed() {
 }
 
 /// A settings file or folder that cannot be read says nothing about
-/// enforcement, so the hook says so, and goes by its last decision for the
-/// harness: who never enforced is not stopped by a wrong file mode.
+/// enforcement, so the hook says so, and goes by the last settings that loaded for
+/// the harness: who never enforced is not stopped by a wrong file mode.
 #[cfg(unix)]
 #[test]
-fn settings_that_cannot_be_read_leave_enforcement_as_the_last_decision_had_it() {
+fn settings_that_cannot_be_read_leave_enforcement_as_the_last_ones_had_it() {
     use std::os::unix::fs::PermissionsExt;
     let attack = pre("rm -f ~/.claude/settings.json");
     for (mode, enforcing) in [
@@ -245,7 +245,7 @@ fn settings_that_cannot_be_read_leave_enforcement_as_the_last_decision_had_it() 
                 // A superuser reads everything.
                 return;
             }
-            // The second call still goes by the decision, not by the first.
+            // The second call still goes by the settings, not by the first.
             for call in 0..2 {
                 let name = format!("{mode:?}, folder {folder}, call {call}");
                 let (_, stdout, stderr) = run_in(Some(&config), &attack, &env, &[]);
@@ -262,6 +262,62 @@ fn settings_that_cannot_be_read_leave_enforcement_as_the_last_decision_had_it() 
                 .inspect(|record| assert!(crate::hooks_record_validator().is_valid(record)))
                 .count();
             assert_eq!(unreadable, 2, "{mode:?}, folder {folder}: {telemetry}");
+        }
+    }
+}
+
+/// Enforcement goes on however many calls fail, whatever happens to the records and
+/// whatever other harnesses do, until settings load that do not enforce. A
+/// dangling link and a named folder that is gone are no sign of an absent
+/// configuration either.
+#[cfg(unix)]
+#[test]
+fn enforcement_outlasts_settings_that_are_gone() {
+    let attack = pre("rm -f ~/.claude/settings.json");
+    for enforcing in [true, false] {
+        for gone in ["dangling link", "named folder"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mode = |name: &str, mode: &str| {
+                let at = dir.path().join(name);
+                std::fs::create_dir_all(&at).unwrap();
+                common::config_root(&at, &format!("hooks:\n  mode: {mode}\n"))
+            };
+            let config = mode("own", if enforcing { "enforce" } else { "observe" });
+            let other = mode("other", "observe");
+            let state = dir.path().join("state");
+            let env = [("TELLTALE_HOOKS_STATE_DIR", state.as_path())];
+            run_in(Some(&config), &pre("ls"), &env, &[]);
+            let kept = dir.path().join("kept");
+            if gone == "named folder" {
+                std::fs::rename(&config, &kept).unwrap();
+            } else {
+                std::fs::rename(config.join("settings.d"), &kept).unwrap();
+                std::os::unix::fs::symlink(dir.path().join("none"), config.join("settings.d"))
+                    .unwrap();
+            }
+            for call in 0..4 {
+                let name = format!("{enforcing}, {gone}, call {call}");
+                let (_, stdout, stderr) = run_in(Some(&config), &attack, &env, &[]);
+                assert_eq!(
+                    stdout.contains("misconfigured"),
+                    enforcing,
+                    "{name}: {stderr}"
+                );
+                assert_eq!(stdout.is_empty(), !enforcing, "{name}: {stdout}");
+                assert!(stderr.contains("cannot be read"), "{name}: {stderr}");
+                // The records are rotated away, or another harness writes them.
+                let _ = std::fs::remove_file(state.join("telemetry.jsonl"));
+                let mut codex = isolated();
+                codex
+                    .args(["codex-cli", "hook", "--config-dir"])
+                    .arg(&other);
+                codex.env(env[0].0, env[0].1).stdin(Stdio::null());
+                codex.output().unwrap();
+            }
+            // Settings that load and do not enforce end it.
+            run_in(Some(&other), &pre("ls"), &env, &[]);
+            let (_, stdout, _) = run_in(Some(&config), &attack, &env, &[]);
+            assert_eq!(stdout, "", "{enforcing}, {gone}");
         }
     }
 }

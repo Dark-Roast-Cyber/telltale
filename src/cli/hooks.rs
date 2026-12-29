@@ -1351,13 +1351,22 @@ fn hook(
                         Declared::Nothing => false,
                         Declared::Unreadable => {
                             unreadable = true;
-                            declared::last_decision_enforced(&fallback_config(), harness)
+                            fallback_config()
+                                .resolved_state_dir()
+                                .is_ok_and(|dir| declared::was_enforcing(&dir, harness))
                         }
                     }
             })
         })
         .unwrap_or(Gate::Enforce)
     };
+    // Kept where a hook looks for it that cannot read the settings.
+    if !detect_only
+        && loaded.is_ok()
+        && let Ok(dir) = fallback_config().resolved_state_dir()
+    {
+        declared::remember_enforcing(&dir, harness, gate == Gate::Enforce);
+    }
     if gate == Gate::DetectOnly {
         // Detached: the process exits when `hook` returns. A thread that
         // cannot start leaves the harness's own timeout.
@@ -1494,7 +1503,8 @@ fn evaluate(
 
 /// The configuration an event is evaluated under, or `Err(())` when it did not
 /// load and the gate is enforcing. `unreadable`: no settings file that was read
-/// asks for enforcement, and one cannot be read, so the last decision set the gate.
+/// asks for enforcement, and one cannot be read, so the last settings that loaded set
+/// the gate.
 fn resolve_config(
     harness: Harness,
     loaded: Result<Config, String>,
@@ -1519,9 +1529,9 @@ fn resolve_config(
                 eprintln!(
                     "telltale hooks: a settings file or folder cannot be read, so whether it sets hooks.mode: enforce is unknown: {}",
                     if gate == Gate::Enforce {
-                        "the last recorded decision was enforcing, so tool calls are denied"
+                        "the last settings that loaded enforced, so tool calls are denied"
                     } else {
-                        "no enforcing decision was recorded last, so NOTHING IS ENFORCED"
+                        "no settings that enforced loaded last, so NOTHING IS ENFORCED"
                     }
                 );
             }

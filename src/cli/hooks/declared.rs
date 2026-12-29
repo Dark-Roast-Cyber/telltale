@@ -7,17 +7,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use telltale_schema::yaml_limits::check_yaml_nesting;
 
-use telltale_core::hooks::config::Config;
 use telltale_core::hooks::harness::Harness;
-use telltale_core::hooks::state::open_operator_input;
-use telltale_core::hooks::telemetry::visit_active_suffix;
-use telltale_schema::hooks_record::{HooksMode, HooksRecordKind};
-use telltale_sources::journal::JournalFile;
+use telltale_core::hooks::state::{create_fresh, create_private_dir, open_operator_input};
 
 /// The most that is read of one file: many times what a settings file may hold.
 const MAX_READ_BYTES: u64 = 1024 * 1024;
-/// How far back the last decision is looked for in the records file.
-const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 
 /// What settings that did not load say about enforcement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +27,11 @@ pub(super) fn by_settings(config_dirs: &[PathBuf]) -> Declared {
     crate::host_environment::hooks_environment().panic_if_forced("declare");
     let mut declared = Declared::Nothing;
     for root in crate::config::config_roots(config_dirs) {
-        let entries = match std::fs::read_dir(root.join(crate::config::SETTINGS_FOLDER)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        let entries = match crate::config::settings_folder(&root, !config_dirs.is_empty())
+            .and_then(|folder| folder.map(std::fs::read_dir).transpose())
+        {
+            Ok(Some(entries)) => entries,
+            Ok(None) => continue,
             Err(_) => {
                 declared = Declared::Unreadable;
                 continue;
@@ -112,26 +108,38 @@ pub(super) fn declares_enforce(text: &str) -> bool {
         .any(|(key, value)| unquote(key) == "mode" && unquote(value) == "enforce")
 }
 
-/// Whether the last decision recorded for `harness` was made while enforcing:
-/// the only sign left when the settings cannot be read. A hook that denies
-/// because its configuration did not load records no decision, so the answer
-/// stays the same until the settings can be read.
-pub(super) fn last_decision_enforced(config: &Config, harness: Harness) -> bool {
-    let Ok(path) = config.resolved_telemetry_path() else {
-        return false;
+/// The mark in the state directory that says that the last settings that loaded
+/// for `harness` enforced.
+fn mark(state_dir: &Path, harness: Harness) -> PathBuf {
+    state_dir.join(format!("enforcing-{}", harness.name()))
+}
+
+/// Keep the mark in step with settings that loaded. It is all that is left to go
+/// by when they cannot be read later, so a failure to write it is reported.
+/// A hook that does not enforce creates nothing.
+pub(super) fn remember_enforcing(state_dir: &Path, harness: Harness, enforcing: bool) {
+    let mark = mark(state_dir, harness);
+    if enforcing == std::fs::symlink_metadata(&mark).is_ok() {
+        return;
+    }
+    let changed = if enforcing {
+        create_private_dir(state_dir).and_then(|()| create_fresh(&mark).map(drop))
+    } else {
+        std::fs::remove_file(&mark)
     };
-    let Ok(mut file) = JournalFile::open(&path) else {
-        return false;
-    };
-    let mut enforced = false;
-    let read = visit_active_suffix(&mut file, MAX_RECORD_BYTES, |record| {
-        if let Ok(record) = record
-            && record.kind == HooksRecordKind::Decision
-            && record.harness.name == harness.name()
-            && let Some(decision) = record.decision
-        {
-            enforced = decision.mode == HooksMode::Enforce;
-        }
-    });
-    read.is_ok() && enforced
+    // Another call of the harness may have done the same in between.
+    if let Err(error) = changed
+        && enforcing != std::fs::symlink_metadata(&mark).is_ok()
+    {
+        eprintln!(
+            "telltale hooks: cannot record whether tool calls are enforced: {:?}",
+            error.kind()
+        );
+    }
+}
+
+/// Whether the last settings that loaded for `harness` enforced. Only settings that
+/// load change the answer, so it stays the same until they can be read again.
+pub(super) fn was_enforcing(state_dir: &Path, harness: Harness) -> bool {
+    std::fs::symlink_metadata(mark(state_dir, harness)).is_ok()
 }

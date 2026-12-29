@@ -119,8 +119,10 @@
 - Fixed, hooks: a settings file with `hooks.mode: enforce` that is not UTF-8, such as one
   saved as Latin-1 or UTF-16, no longer turns enforcement off. Tool calls are denied until
   it is fixed, as for any other damage. When a settings file or folder cannot be read at
-  all, the hook goes on denying if its last recorded decision was enforcing, and in any
-  case says so on stderr and in a `settings_unreadable` record. See [detect-only and
+  all, is a link to nothing, or a named or pinned folder is gone, the hook goes on denying
+  if the last settings that loaded for the harness enforced, and in any case says so on
+  stderr and in a `settings_unreadable` record. The hook has to have run once since the
+  upgrade for that. See [detect-only and
   enforcing](docs/hooks/README.md).
 - Fixed, configuration: a relative path in `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
   `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is ignored, with one line on stderr. Before, the
