@@ -15,7 +15,6 @@ use time::OffsetDateTime;
 use crate::allowlist::{load_allowlist, suppress_detection};
 use crate::baseline::BaselineDeviationConfig;
 use crate::cli::historical::{JsonlEventRecord, visit_jsonl_records};
-use crate::discovery::is_fixture_root;
 use crate::event::{
     Event, Evidence, HealthEventInput, OperationalAlertConfig, OperationalAlertInput,
     PrivacySanitizer, SanitizationContext, SessionRiskSummaryEventInput, evidence_hash,
@@ -48,6 +47,7 @@ mod admission;
 mod canonical;
 mod diagnostics;
 mod discovery;
+pub(super) mod fixture_root;
 mod parts;
 mod processing;
 mod stamps;
@@ -241,13 +241,18 @@ fn validate_scan_execution_paths(
         &execution.sinks.local_persistence_paths(),
         &execution.sinks.local_rotation_namespaces(),
     )?;
-    if !execution.dry_run && !execution.allow_fixtures && is_fixture_root(execution.root) {
-        return Err(
-            "refusing to write fixture/demo data to log path; use --dry-run or --allow-fixtures"
-                .into(),
-        );
+    match fixture_refusal(execution) {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Why this scan or watch may not write what it finds, if its root is test data.
+fn fixture_refusal(execution: ScanExecutionConfig<'_>) -> Option<String> {
+    if execution.dry_run || execution.allow_fixtures {
+        return None;
+    }
+    fixture_root::refusal(execution.discovery_root)
 }
 
 pub(super) fn validate_scan_execution(
@@ -1497,6 +1502,13 @@ fn report_scan(
     }) {
         warnings.push(diagnostic_warning(
             "session_store_environment_ignored",
+            "coverage_limitation",
+            "source_discovery",
+        ));
+    }
+    if fixture_root::is_passed_over(config.execution.discovery_root) {
+        warnings.push(diagnostic_warning(
+            "fixture_layout_not_read",
             "coverage_limitation",
             "source_discovery",
         ));
@@ -2836,12 +2848,16 @@ fn session_risk_summary_evidence(summary: &SessionRiskSummaryAccumulator<'_>) ->
     evidence
 }
 
+/// `home` is the user's home for the user path profile, which scheduled scans name
+/// with `--root`.
 pub(crate) fn run_status(
     log_path: &Path,
     state_path: &Path,
     durable_health: serde_json::Value,
+    home: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let status = match journal_status_json(log_path, state_path, durable_health.clone()) {
+    let home = fixture_root::HomeStatus::of(home);
+    let mut status = match journal_status_json(log_path, state_path, durable_health.clone()) {
         Ok(status) => status,
         Err((reason, _)) if durable_health["mode"] == "durable" => {
             let mut status =
@@ -2859,8 +2875,22 @@ pub(crate) fn run_status(
             });
             status
         }
-        Err((_, error)) => return Err(error),
+        Err((_, error)) => {
+            return Err(match &home {
+                Some(home) => home.explain(&error.to_string()).into(),
+                None => error,
+            });
+        }
     };
+    if let Some(home) = home {
+        if let Some(reason) = home.attention_reason() {
+            status["attention_required"] = true.into();
+            if let Some(reasons) = status["attention_reasons"].as_array_mut() {
+                reasons.push(reason.into());
+            }
+        }
+        status["fixture_layout"] = home.json();
+    }
     println!("{}", serde_json::to_string(&status)?);
     Ok(())
 }

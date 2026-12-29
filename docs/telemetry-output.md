@@ -604,6 +604,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   client's [relocation variables](session-sources.md#relocation-variables) is
   set. That root does not read those variables, so a relocated store is not
   scanned.
+  `fixture_layout_not_read` (the same classification and basis) reports that the
+  root holds session stores and also a [fixture tree or its
+  marker](session-sources.md#fixture-behavior), which was not read.
   Discovery and project-load diagnostics never include roots, paths, source IDs,
   loader errors, or operating-system error text.
   Post-RC1 development builds also emit `source_coverage_partial` with

@@ -126,6 +126,13 @@
   `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is ignored, with one line on stderr. Before, the
   directory a command ran in, such as a cloned repository, could supply the rules and
   policies. State that was kept under such a path is not read any more.
+- Fixed, scan and watch: a folder such as `~/codex/sessions`, or a `.telltale-fixtures`
+  file, no longer makes Telltale take a home for its own test data while the home holds
+  session stores. Watch then found nothing more without a word, and `scan` refused. The
+  default root is now always the user's profile, whatever the current directory holds,
+  so scan a fixture tree with its path in `--root`. Where a root is still refused, the
+  message and `telltale status` name what was found and the next step. See [fixture
+  behavior](docs/session-sources.md#fixture-behavior).
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 

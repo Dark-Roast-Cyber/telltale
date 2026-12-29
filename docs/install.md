@@ -1375,6 +1375,10 @@ finishes the backlog, and is reported without a readable journal too.
 the clock, so what is written until then is not evaluated.
 `telltale cursor list` shows which stored cursor is
 draining; if its store no longer exists, reset that cursor.
+`scan_root_taken_for_fixtures` means that your home holds what looks like Telltale's
+test data and no session store of a harness, so a scan with `--root` of your home is
+refused; `fixture_layout` names the file or folder and the next step. See [fixture
+behavior](session-sources.md#fixture-behavior).
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`
 alert, leaves out `canonical_values_bounded` scanner errors. A tool argument or

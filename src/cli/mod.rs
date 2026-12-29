@@ -755,6 +755,7 @@ impl ScanExecutionArgs {
 impl PreparedScanExecution {
     fn activate(&mut self, runtime: &serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
         scan::validate_scan_execution(self.config(runtime))?;
+        scan::fixture_root::warn_of_ignored_marker(&self.discovery_root);
         if !self.dry_run {
             self.sink_set.activate_persistent_replay()?;
             self.effective_configuration["outputs"]["delivery"]["durable_queue_health"] =
@@ -2103,6 +2104,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             state_path,
             outbox_path,
         } => {
+            let home = match path_profile {
+                CliPathProfile::User => crate::host_environment::user_home(),
+                CliPathProfile::System | CliPathProfile::Project => None,
+            };
             let path_profile = path_profile.into();
             let path_defaults = crate::host_environment::path_defaults();
             let log_path = paths::resolve_log_path(path_profile, log_path, &path_defaults);
@@ -2116,7 +2121,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "sinks": {},
                     })
                 });
-            scan::run_status(&log_path, &state_path, durable_health)?;
+            scan::run_status(&log_path, &state_path, durable_health, home.as_deref())?;
         }
         Command::Export {
             path_profile,

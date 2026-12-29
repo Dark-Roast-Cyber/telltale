@@ -79,11 +79,10 @@ pub(crate) fn discovery_profile() -> ProfileRoots {
     )
 }
 
-/// What `--root` selects: the default `.` is the user's profile, unless the
-/// current directory holds the synthetic fixture layout; any other value is
-/// that directory.
+/// What `--root` selects: the default `.` is the user's profile, whatever the
+/// current directory holds; any other value is that directory.
 pub(crate) fn discovery_root(root: &Path) -> DiscoveryRoot {
-    if root == Path::new(".") && !telltale_sources::discovery::is_fixture_root(root) {
+    if root == Path::new(".") {
         DiscoveryRoot::Profile(discovery_profile())
     } else {
         DiscoveryRoot::Directory(root.to_path_buf())
