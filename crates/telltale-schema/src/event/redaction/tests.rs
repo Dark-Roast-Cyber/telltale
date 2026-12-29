@@ -351,6 +351,7 @@ mod encoded_urls;
 mod escaped_credentials;
 mod escaped_paths;
 mod excerpts;
+mod far_lists;
 mod flags_and_identifiers;
 mod marker_checker;
 mod multiline;

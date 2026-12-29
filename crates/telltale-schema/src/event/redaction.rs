@@ -13,6 +13,7 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod far_names;
 mod neighbour_values;
 mod record_text;
 mod shown_words;
@@ -20,6 +21,7 @@ use cover::{End, beside_script, carried, cover, cover_values, joined, opened_val
 use declared_values::{
     Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
 };
+pub use far_names::FarNames;
 use neighbour_values::{Neighbours, mask_all, mask_neighbours};
 pub use shown_words::ShownWords;
 
@@ -2211,7 +2213,32 @@ impl PrivacySanitizer {
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
-        Self::command_excerpt(text, breaks, shown, hit, charge)
+        let names = FarNames::default();
+        let excerpts = Self::try_sanitize_field_excerpt(text, breaks, shown, hit, &names, charge);
+        Ok(excerpts?.0)
+    }
+
+    /// [`Self::try_sanitize_command_excerpt`] for one of several hits in a field, whose
+    /// `names` are the same for all of them. Beside the excerpt is, where that hides a
+    /// value whose name is far from it, what it would be otherwise: for the accounts of a
+    /// caller, which decide what is reported, and never to be shown.
+    #[doc(hidden)]
+    pub fn try_sanitize_field_excerpt<E>(
+        text: &str,
+        breaks: &[usize],
+        shown: Option<&ShownWords>,
+        hit: Option<Range<usize>>,
+        names: &FarNames,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(EvidenceExcerpt, Option<EvidenceExcerpt>), E> {
+        let found = Self::command_excerpt(text, breaks, shown, hit.clone(), charge)?;
+        let hidden = names.hide(text, hit.as_ref(), found.clone(), |copy| {
+            let Ok(copied) =
+                Self::command_excerpt(copy, breaks, shown, hit.clone(), &mut uncharged);
+            copied
+        });
+        let otherwise = (hidden != found).then_some(found);
+        Ok((hidden, otherwise))
     }
 
     fn command_excerpt<E>(

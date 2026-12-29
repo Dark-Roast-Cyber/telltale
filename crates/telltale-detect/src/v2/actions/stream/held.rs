@@ -166,7 +166,7 @@ impl Kept {
     fn bytes(&self) -> usize {
         let fields = self.fields.iter().map(|(_, text)| 24 + text.len());
         let evidence = self.action.iter().flat_map(|action| &action.evidence);
-        let evidence = evidence.map(|e| 160 + e.redacted_value.len());
+        let evidence = evidence.map(|e| 160 + e.counted_bytes);
         let command = self.command.iter().map(|command| {
             let breaks = command.view.added_breaks.len() + 4 * command.stages.len();
             400 + command.view.text("command").len() + 8 * breaks

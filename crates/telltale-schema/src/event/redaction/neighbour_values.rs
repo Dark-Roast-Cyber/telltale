@@ -62,7 +62,7 @@ const MAX_VALUES_READ: usize = 4096;
 /// The readings of a text before it is left as the other steps made it.
 const MAX_ROUNDS: usize = 4;
 /// The marker of a value where [`REDACTED_SECRET`] has no room.
-const SHORT_MARKER: &str = "[redacted]";
+pub(super) const SHORT_MARKER: &str = "[redacted]";
 /// What a value without quotes says when it is none.
 const LITERALS: [&str; 5] = ["null", "true", "false", "none", "undefined"];
 
@@ -185,7 +185,7 @@ fn markers(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 }
 
 /// The length of the marker at `at`, if there is one.
-fn marker_at(text: &str, at: usize) -> Option<usize> {
+pub(super) fn marker_at(text: &str, at: usize) -> Option<usize> {
     let mut markers = REPLACEMENT_MARKERS.iter();
     let marker = markers.find(|marker| text[at..].starts_with(**marker));
     marker.map(|marker| marker.len())
@@ -409,7 +409,7 @@ fn words<'a>(texts: impl IntoIterator<Item = &'a str>) -> Words {
 
 /// `text` with each marker over its range, and over a marker right after it: one does
 /// for a value whose rest already has one.
-fn put(text: &str, markers: &[(Range<usize>, &str)]) -> String {
+pub(super) fn put(text: &str, markers: &[(Range<usize>, &str)]) -> String {
     let mut marked = String::with_capacity(text.len());
     let mut read_to = 0;
     for (span, marker) in markers {
@@ -430,7 +430,7 @@ fn shown(text: &str) -> impl Iterator<Item = char> {
 }
 
 /// The parts of `text` between its markers.
-fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
     let mut read_to = 0;
     let markers = markers(text).chain(std::iter::once(text.len()..text.len()));
     markers.map(move |marker| {
@@ -1416,6 +1416,15 @@ fn names_secret(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(is_key_byte)
         && KeySuffixes::new(name, 0, name.len()).is_secret_from_any()
+}
+
+/// Whether a secret's name can stand in `text`, also in letters written as escapes.
+pub(super) fn holds_a_secrets_name(text: &str) -> bool {
+    text.contains("\\u00")
+        || text.contains("\\x")
+        || text
+            .split(|c: char| !c.is_ascii() || !is_key_byte(c as u8))
+            .any(names_secret)
 }
 
 /// Whether the passes left nothing of a name but markers.

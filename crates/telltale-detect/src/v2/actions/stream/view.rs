@@ -330,8 +330,9 @@ impl ActionText for HeldText<'_, '_> {
             .map_or_else(Vec::new, |action| action.evidence.clone());
         if let Some((modifier, view, span)) = &self.link {
             let span = trimmed(view.text("command"), span.clone());
-            let shown =
-                ActionEvidence::new("command", &modifier.id, view, None, Some(span), budget)?;
+            let names = FarNames::default();
+            let id = &modifier.id;
+            let shown = ActionEvidence::new("command", id, view, None, Some(span), &names, budget)?;
             evidence.push(shown);
         }
         Ok(evidence)

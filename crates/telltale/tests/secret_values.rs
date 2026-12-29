@@ -313,6 +313,32 @@ fn a_value_that_an_argument_beside_it_names_is_in_no_output() {
     }
 }
 
+/// The items of a list stand any distance behind the name that holds them, in a command,
+/// a written file and the arguments of another tool.
+#[test]
+fn a_value_far_from_its_name_is_in_no_output_of_a_scan() {
+    for items in [100, 200, 1_000] {
+        let items = "\"plainitem\", ".repeat(items);
+        let list = format!("{{\"password\": [{items}\"{VALUE}\"]}}");
+        let command = format!(
+            "cat <<END\n{list}\nEND\n{DOWNLOAD}; {}",
+            "echo words; ".repeat(400)
+        );
+        let mut body = call("call-a", "Bash", json!({"command": command}));
+        let input = json!({"file_path": "/tmp/a.sh", "content": command});
+        body += &call("call-b", "Write", input);
+        body += &call("call-c", "mcp__server__run", json!({"text": command}));
+        for (output, records) in scan_outputs(&body) {
+            assert!(!records.is_empty(), "{output}: no record");
+            let shows = |text: &str| records.iter().any(|record| record.contains(text));
+            assert!(!shows(VALUE), "{output} shows the value");
+            if output.starts_with("action record") {
+                assert!(shows("| bash"), "{output} hides what runs");
+            }
+        }
+    }
+}
+
 /// The same where the value starts with blanks or a separator, in either order of the
 /// members, in a command, in a short message and in one of more than 64 KiB.
 #[test]

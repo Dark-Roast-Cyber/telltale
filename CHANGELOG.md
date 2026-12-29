@@ -13,6 +13,13 @@
   rules, settings or outputs, everything is read again. `--rebuild-baselines` and
   `--fail-on-source-errors` read everything at any time. See [what a repeated scan
   reads](docs/install.md#what-a-repeated-scan-reads).
+- Fixed, privacy: the evidence of action findings and action records could show an item
+  of a list that a secret's name holds (`{"password": ["…", "…"]}`), where the field is
+  over 4 KiB and the name stands more than about 1.5 KB before what the rule matched.
+  Session records and events masked it. Such evidence now hides what the redaction of
+  the whole field hides, or is empty where that cannot be told. Matches, scores, IDs and
+  what is reported do not change. 0.8.x shows such items in fields of any length.
+  Action records that were stored or sent before are not changed by an update.
 - Fixed, detection: events and action records no longer mask words of the bundled rules'
   own text, as in "redacted-secret harvesting followed by exfiltration is a data theft
   pattern". The explanations of 10 core rules and the reasons of 11 process-chain rules

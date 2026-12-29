@@ -21,8 +21,8 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    EvidenceExcerpt, PrivacySanitizer, ShownWords, terminal_identifier, terminal_session_id,
-    terminal_tool_label,
+    EvidenceExcerpt, FarNames, PrivacySanitizer, ShownWords, terminal_identifier,
+    terminal_session_id, terminal_tool_label,
 };
 use telltale_schema::observation::*;
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
@@ -436,6 +436,9 @@ pub struct ActionEvidence {
     highlight: Option<Range<usize>>,
     elided_before: bool,
     elided_after: bool,
+    /// Bytes of its text for the accounts that decide what is reported: with the values
+    /// in it that [`FarNames`] hid, so hiding one never changes what else is.
+    counted_bytes: usize,
 }
 impl ActionEvidence {
     fn new(
@@ -444,6 +447,7 @@ impl ActionEvidence {
         view: &ActionView,
         shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
+        names: &FarNames,
         budget: &mut RetentionBudget,
     ) -> Result<Self, ProcessingError> {
         let text = view.text(field);
@@ -457,13 +461,15 @@ impl ActionEvidence {
             .flat_map(|before| view.added_breaks.iter().map(move |at| before + at))
             .collect();
         // Breaks, shown words and the hit are all on the evaluated text.
-        let mut excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+        let (mut excerpt, otherwise) = PrivacySanitizer::try_sanitize_field_excerpt(
             text,
             &breaks,
             shown,
             hit,
+            names,
             &mut |bytes| budget.charge(bytes),
         )?;
+        let mut counted_bytes = otherwise.as_ref().unwrap_or(&excerpt).text.len();
         // Tokenized mode, as `super::tokenization::sanitized`: render what is
         // left of each slot, with the highlight, and sanitize that again.
         // Its own breaks and shown words were applied by the first pass; a cut
@@ -471,23 +477,15 @@ impl ActionEvidence {
         // exact highlight and rendering grows the excerpt past the evidence
         // bound, the second pass has no hit to anchor on and cuts from the
         // start.
-        if budget.tokenized && excerpt.text.contains(is_slot_char) {
-            let ranges: Vec<Range<usize>> = excerpt.highlight.clone().into_iter().collect();
-            let (rendered, mut ranges) =
-                telltale_schema::tokenization::render(&excerpt.text, &ranges);
-            let again = PrivacySanitizer::try_sanitize_command_excerpt(
-                &rendered,
-                &[],
-                None,
-                ranges.pop(),
-                &mut |bytes| budget.charge(bytes),
-            )?;
-            excerpt = EvidenceExcerpt {
-                text: again.text,
-                highlight: again.highlight,
-                elided_before: excerpt.elided_before || again.elided_before,
-                elided_after: excerpt.elided_after || again.elided_after,
-            };
+        if budget.tokenized {
+            let charge = &mut |bytes| budget.charge(bytes);
+            if let Some(otherwise) = otherwise {
+                counted_bytes = rendered(otherwise, charge)?.text.len();
+                excerpt = rendered(excerpt, &mut |_| Ok(()))?;
+            } else {
+                excerpt = rendered(excerpt, charge)?;
+                counted_bytes = excerpt.text.len();
+            }
         }
         Ok(Self {
             field: field.to_owned(),
@@ -496,6 +494,7 @@ impl ActionEvidence {
             highlight: excerpt.highlight,
             elided_before: excerpt.elided_before,
             elided_after: excerpt.elided_after,
+            counted_bytes,
         })
     }
     /// The evidence field, such as `command`.
@@ -524,6 +523,26 @@ impl ActionEvidence {
     pub fn elided_after(&self) -> bool {
         self.elided_after
     }
+}
+
+/// `excerpt` of a tokenized text with what is left of each slot rendered.
+fn rendered(
+    excerpt: EvidenceExcerpt,
+    charge: &mut impl FnMut(usize) -> Result<(), ProcessingError>,
+) -> Result<EvidenceExcerpt, ProcessingError> {
+    if !excerpt.text.contains(is_slot_char) {
+        return Ok(excerpt);
+    }
+    let ranges: Vec<Range<usize>> = excerpt.highlight.clone().into_iter().collect();
+    let (rendered, mut ranges) = telltale_schema::tokenization::render(&excerpt.text, &ranges);
+    let again =
+        PrivacySanitizer::try_sanitize_command_excerpt(&rendered, &[], None, ranges.pop(), charge)?;
+    Ok(EvidenceExcerpt {
+        text: again.text,
+        highlight: again.highlight,
+        elided_before: excerpt.elided_before || again.elided_before,
+        elided_after: excerpt.elided_after || again.elided_after,
+    })
 }
 
 /// What a same-pass context neighbor is; never a tool result.
@@ -3268,6 +3287,7 @@ impl ActionText for ViewedAction<'_, '_> {
                 self.view,
                 None,
                 Some(range.clone()),
+                &FarNames::default(),
                 budget,
             )?);
         }
@@ -3289,6 +3309,7 @@ fn evidence(
     budget: &mut RetentionBudget,
 ) -> Result<Vec<ActionEvidence>, ProcessingError> {
     let mut shown_words = None;
+    let mut names = BTreeMap::<&str, FarNames>::new();
     hits.iter()
         .map(|Hit { rule, field, range }| {
             // The command is redacted once, and only when a rule matched a path.
@@ -3299,7 +3320,8 @@ fn evidence(
             } else {
                 None
             };
-            ActionEvidence::new(field, &rule.id, view, shown, range.clone(), budget)
+            let names = names.entry(*field).or_default();
+            ActionEvidence::new(field, &rule.id, view, shown, range.clone(), names, budget)
         })
         .collect()
 }
@@ -3922,7 +3944,7 @@ impl<'a> ActionEvaluator<'a> {
             .transpose()?;
         let bytes = evidence
             .iter()
-            .map(|e| e.redacted_value.len() + e.field.len() + e.rule_id.len())
+            .map(|e| e.counted_bytes + e.field.len() + e.rule_id.len())
             .sum::<usize>()
             + context
                 .iter()
@@ -3950,7 +3972,7 @@ impl<'a> ActionEvaluator<'a> {
         budget.add_detail(
             evidence
                 .iter()
-                .map(|e| e.redacted_value.len())
+                .map(|e| e.counted_bytes)
                 .chain(context.iter().map(|e| e.redacted_text.len()))
                 .sum(),
         );
