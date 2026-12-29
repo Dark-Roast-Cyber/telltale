@@ -135,15 +135,14 @@ impl LocalJsonlSink {
         } else {
             false
         };
-        let is_gone = !rotated && active_log_is_gone(&self.path, &self.rotation)?;
+        if !rotated && active_log_is_gone(&self.path, &self.rotation)? {
+            super::warn(
+                "the local JSONL was gone while rotated ones are there, so a new one was begun. Unless a scan was killed while it rotated the log, something else deleted or moved it, and events that were only in it are lost or not sent",
+            );
+        }
         let created = tail::append(&self.path, bytes, &lock)?;
         if rotated || created {
             sync_parent(&self.path)?;
-        }
-        if is_gone {
-            eprintln!(
-                "warning: the local JSONL was gone while rotated ones are there, so a new one was begun. Unless a scan was killed while it rotated the log, something else deleted or moved it, and events that were only in it are lost or not sent"
-            );
         }
         lock.verify_lock()?;
         Ok(())

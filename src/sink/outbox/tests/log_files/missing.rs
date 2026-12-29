@@ -29,6 +29,41 @@ fn a_log_that_is_missing_in_the_middle_is_told_once() {
     }
 }
 
+/// Nothing tells it again once it is stored, so it is told before. Here another process
+/// reads the outbox, which keeps the scan from storing anything.
+#[test]
+fn a_missing_log_is_told_even_if_nothing_is_stored() {
+    let mut journal = Journal::new();
+    for _ in 0..4 {
+        journal.write();
+    }
+    let files = journal.files();
+    fs::remove_file(&files[files.len() - 3].path).expect("delete");
+    let reader = Connection::open(&journal.outbox_path).expect("reader");
+    let begin = "BEGIN; SELECT count(*) FROM events";
+    reader.execute_batch(begin).expect("read");
+    let zero = std::time::Duration::ZERO;
+    journal
+        .outbox
+        .connection
+        .busy_timeout(zero)
+        .expect("no wait");
+    let told = || {
+        let warned = crate::sink::WARNED.take();
+        warned
+            .iter()
+            .filter(|text| text.contains("is missing before"))
+            .count()
+    };
+    journal.reconcile().expect_err("not stored");
+    assert_eq!(told(), 1);
+    reader.execute_batch("COMMIT").expect("done");
+    for again in [1, 0] {
+        journal.reconcile().expect("goes on");
+        assert_eq!(told(), again);
+    }
+}
+
 /// What the old outbox read and deleted since is no loss to a new one.
 #[test]
 fn a_new_outbox_tells_of_no_missing_log() {

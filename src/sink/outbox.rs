@@ -706,33 +706,25 @@ impl Outbox {
         log_lock
             .verify_lock()
             .map_err(|error| storage_error("verify canonical JSONL lock", error))?;
-        transaction
-            .commit()
-            .map_err(|error| storage_error("commit JSONL ingest", error))?;
         for name in settled.unread {
-            let text = format!(
-                "warning: {name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
-            );
-            eprintln!(
-                "{}",
-                PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &text)
-            );
+            super::warn(&format!(
+                "{name} was never read, so its events were not sent; an earlier release passed it over. To send them, use a new delivery.outbox_path"
+            ));
         }
         if settled.deleted > 0 {
             let deleted = settled.deleted;
-            eprintln!(
-                "warning: {deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
-            );
+            super::warn(&format!(
+                "{deleted} rotated local JSONL file(s) were deleted by something other than Telltale; their events are in the outbox, and delivery goes on"
+            ));
         }
         for name in &missing_before {
-            let text = format!(
-                "warning: at least one local JSONL file is missing before {name}. Its events were not read, so durable delivery does not send them. Delivery goes on with the later files"
-            );
-            eprintln!(
-                "{}",
-                PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &text)
-            );
+            super::warn(&format!(
+                "at least one local JSONL file is missing before {name}. Its events were not read, so durable delivery does not send them. Delivery goes on with the later files"
+            ));
         }
+        transaction
+            .commit()
+            .map_err(|error| storage_error("commit JSONL ingest", error))?;
         let ingested = ReconcileResult {
             ingested_events: plan.payloads.len(),
             ingested_bytes: plan.ingested_bytes,

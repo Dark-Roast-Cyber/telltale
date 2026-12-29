@@ -238,6 +238,20 @@ impl std::error::Error for DeliveryError {
     }
 }
 
+/// Tells the user something that nothing tells again once the caller has stored that it
+/// knows it, so this comes before. A scan that is killed in between tells it twice.
+fn warn(text: &str) {
+    #[cfg(test)]
+    WARNED.with_borrow_mut(|warned| warned.push(text.to_owned()));
+    let text = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, text);
+    eprintln!("warning: {text}");
+}
+
+#[cfg(test)]
+thread_local! {
+    static WARNED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A failure once something was written. A lock that another process holds is no
 /// reason to try again then: that would write the same events twice.
 pub(crate) fn after_write(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
