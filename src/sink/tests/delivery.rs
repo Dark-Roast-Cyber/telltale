@@ -219,6 +219,10 @@ struct FakeClock {
     now: AtomicI64,
     monotonic: Mutex<std::time::Instant>,
     dispatch_step: std::time::Duration,
+    /// The dispatch looks at the clock on this thread, and what sends on others.
+    dispatches: std::thread::ThreadId,
+    /// How late it is on the others.
+    late: std::time::Duration,
 }
 
 impl FakeClock {
@@ -227,6 +231,8 @@ impl FakeClock {
             now: AtomicI64::new(now),
             monotonic: Mutex::new(std::time::Instant::now()),
             dispatch_step: std::time::Duration::ZERO,
+            dispatches: std::thread::current().id(),
+            late: std::time::Duration::ZERO,
         }
     }
 
@@ -250,6 +256,9 @@ impl DeliveryClock for FakeClock {
     fn monotonic_now(&self) -> std::time::Instant {
         let mut now = self.monotonic.lock().expect("monotonic clock lock");
         let instant = *now;
+        if std::thread::current().id() != self.dispatches {
+            return instant + self.late;
+        }
         *now += self.dispatch_step;
         instant
     }

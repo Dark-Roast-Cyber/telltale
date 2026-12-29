@@ -80,6 +80,30 @@ fn no_request_begins_after_the_deadline_and_no_sink_is_always_last() {
     }
 }
 
+/// What sends a row can begin long after the row was chosen, on a machine that is busy.
+/// The row is then as if it had not been chosen.
+#[test]
+fn a_request_that_would_begin_too_late_uses_no_attempt() {
+    for (late, sent) in [(9, 1), (10, 0), (60, 0)] {
+        let directory = tempdir().expect("directory");
+        let (sink, calls) = ScriptedDurableSink::new("remote", []);
+        let (sinks, events, path) = waiting(directory.path(), 1, vec![Box::new(sink)]);
+        let clock = FakeClock {
+            late: late * SECOND,
+            ..FakeClock::new(1_000)
+        };
+        let failures = sinks.dispatch_within(&clock, &scan_budget());
+        assert!(failures.expect("dispatch").is_empty());
+        assert_eq!(calls.lock().expect("calls").len(), sent, "{late}");
+        let outbox = Outbox::open(&path).expect("outbox");
+        let row = outbox.get_delivery(&events[0].event_id, "remote");
+        let row = row.expect("lookup").expect("row");
+        assert_eq!(usize::try_from(row.attempts), Ok(sent));
+        assert_eq!(row.state == DeliveryState::Pending, sent == 0);
+        assert_eq!(row.next_attempt_at, None);
+    }
+}
+
 /// Only a full queue is a reason to send before the log is written.
 #[test]
 fn an_event_that_is_refused_for_something_else_starts_no_delivery() {

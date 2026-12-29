@@ -203,7 +203,7 @@ pub(crate) struct ReadyDelivery {
 /// Clock used by the durable scheduler. Retry times use Unix milliseconds so a
 /// configured sub-second backoff cannot collapse into an immediate retry.
 /// Dispatch work budgets use monotonic time, independently of retry eligibility.
-pub(crate) trait DeliveryClock {
+pub(crate) trait DeliveryClock: Sync {
     fn now_millis(&self) -> i64;
 
     fn monotonic_now(&self) -> std::time::Instant {

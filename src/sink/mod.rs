@@ -971,11 +971,16 @@ impl SinkSet {
                                         (delivery_error_details(error.as_ref()), asked)
                                     })
                                 }));
-                            let _ = answered.send((at, row.row, sent));
+                            let _ = answered.send((at, row.row, Some(sent)));
                         });
                         return Ok(true);
                     }
                 }
+                            // It can begin late. The row is then left as it is.
+                            if spent() >= limit {
+                                let _ = answered.send((at, row.row, None));
+                                return;
+                            }
                 Ok::<_, Box<dyn std::error::Error>>(false)
             };
             for offset in 0..lanes.len() {
@@ -1008,6 +1013,9 @@ impl SinkSet {
             }
         });
         budget.spend(spent());
+                let Some(sent) = sent else {
+                    continue;
+                };
         if let Some(error) = stopped {
             return Err(error);
         }
