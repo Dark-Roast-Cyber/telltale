@@ -5,8 +5,10 @@
 //! session-store relocations and overrides, path overrides, `PATH`, project
 //! configuration) is resolved here and passed explicitly.
 
-use std::ffi::OsString;
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use telltale_sources::discovery::{DiscoveryRoot, ProfileRoots, profile_setting_names};
 use telltale_sources::install_inventory::InstallInventoryContext;
@@ -16,7 +18,29 @@ use telltale_sources::paths::{LOG_PATH_ENV, PathDefaults, STATE_PATH_ENV};
 pub(crate) const PROJECT_CONFIG_ENV: &str = "TELLTALE_PROJECT_CONFIG";
 
 fn non_empty(name: &str) -> Option<OsString> {
-    std::env::var_os(name).filter(|value| !value.is_empty())
+    std::env::var_os(name).filter(|value| !value.is_empty() && !is_ignored(name, value))
+}
+
+/// Whether `value` is a relative XDG base directory, which the specification has
+/// ignored: it would make the current directory, such as a cloned repository, the
+/// user's configuration, state or session store. Says so once for each variable.
+fn is_ignored(name: &str, value: &OsStr) -> bool {
+    static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let path = Path::new(value);
+    if !name.starts_with("XDG_") || value.is_empty() || path.is_absolute() || path.has_root() {
+        return false;
+    }
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    if told.insert(name.to_owned()) {
+        eprintln!("telltale: {name} is not an absolute path and is ignored");
+    }
+    true
+}
+
+/// The directory an XDG base directory variable names, if it is set to one.
+pub(crate) fn xdg_directory(name: &str) -> Option<OsString> {
+    debug_assert!(name.starts_with("XDG_"));
+    non_empty(name)
 }
 
 fn path(name: &str) -> Option<PathBuf> {
@@ -48,7 +72,7 @@ pub(crate) fn path_defaults() -> PathDefaults {
 pub(crate) fn discovery_profile() -> ProfileRoots {
     profile_setting_names().into_iter().fold(
         ProfileRoots::new(user_home().unwrap_or_else(|| PathBuf::from("."))),
-        |profile, name| match std::env::var_os(name) {
+        |profile, name| match std::env::var_os(name).filter(|value| !is_ignored(name, value)) {
             Some(value) => profile.with_setting(name, value),
             None => profile,
         },
@@ -87,6 +111,8 @@ pub(crate) fn project_config_paths() -> Vec<PathBuf> {
 /// process.
 #[cfg(feature = "hooks")]
 pub(crate) fn hooks_environment() -> telltale_core::hooks::config::HooksEnvironment {
-    telltale_core::hooks::config::HooksEnvironment::from_lookup(|name| std::env::var_os(name))
-        .with_temp_dir(std::env::temp_dir())
+    telltale_core::hooks::config::HooksEnvironment::from_lookup(|name| {
+        std::env::var_os(name).filter(|value| !is_ignored(name, value))
+    })
+    .with_temp_dir(std::env::temp_dir())
 }

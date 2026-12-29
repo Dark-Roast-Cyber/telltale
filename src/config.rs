@@ -328,7 +328,7 @@ pub(crate) fn user_config_root() -> Option<PathBuf> {
         None
     };
     user_config_root_from(
-        std::env::var_os("XDG_CONFIG_HOME"),
+        crate::host_environment::xdg_directory("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
         profile,
     )
@@ -339,7 +339,7 @@ pub(crate) fn user_config_root() -> Option<PathBuf> {
 pub(crate) fn user_config_root_source() -> Option<(&'static str, PathBuf)> {
     let root = user_config_root()?;
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let name = if set("XDG_CONFIG_HOME") {
+    let name = if crate::host_environment::xdg_directory("XDG_CONFIG_HOME").is_some() {
         "XDG_CONFIG_HOME"
     } else if set("HOME") {
         "HOME"

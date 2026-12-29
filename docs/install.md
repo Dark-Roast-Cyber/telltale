@@ -653,6 +653,10 @@ roots are checked in deterministic order:
   `%USERPROFILE%\.config\telltale` is the final fallback; it is the same
   directory Git Bash resolves through `HOME`.
 
+A relative path in `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` or
+`XDG_RUNTIME_DIR` is ignored, with one line on stderr, as if the variable were not
+set.
+
 A deployment tool that changes these files under running hooks should follow
 the update order in
 [hooks/README.md](hooks/README.md#updating-configuration-in-place).
@@ -912,8 +916,8 @@ Do not edit bundled defaults in place.
 
 `settings.d` files hold the operational choices that otherwise need `TELLTALE_*`
 variables or flags, so one deployed file gives every workstation, VM, and
-container the same behavior. Every key is optional; the values shown are the
-defaults:
+container the same behavior. Each file needs `version: 1`; every other key is
+optional, and the values shown are the defaults:
 
 ```yaml
 version: 1

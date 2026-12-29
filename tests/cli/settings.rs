@@ -26,6 +26,49 @@ fn telltale(home: &Path) -> Command {
     command
 }
 
+/// A relative XDG base directory is ignored, as its specification says: it
+/// would make the directory a command runs in, such as a cloned repository,
+/// the user's configuration, state or session store.
+#[test]
+fn a_relative_xdg_directory_is_ignored_with_a_word_about_it() {
+    let temp = tempdir().expect("tempdir");
+    let (home, project) = (temp.path().join("home"), temp.path().join("project"));
+    let policies = project.join("nested/telltale/policies.d");
+    fs::create_dir_all(&home).expect("home");
+    fs::create_dir_all(&policies).expect("policies");
+    fs::write(policies.join("p.yaml"), "enabled_categories: [none]\n").expect("policy");
+
+    let run = |args: &[&str]| {
+        let output = telltale(&home)
+            .args(args)
+            .env("XDG_CONFIG_HOME", "nested")
+            .env("XDG_STATE_HOME", "nested-state")
+            .env("XDG_DATA_HOME", "nested-data")
+            .current_dir(&project)
+            .output()
+            .expect("run telltale");
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.stdout, stderr)
+    };
+    let (stdout, stderr) = run(&["config", "validate"]);
+    let validated: serde_json::Value = serde_json::from_slice(&stdout).expect("JSON");
+    assert!(
+        validated["rule_count"].as_u64().expect("count") > 0,
+        "{validated}"
+    );
+    assert_eq!(validated["policy_path"], serde_json::Value::Null);
+    let told = "XDG_CONFIG_HOME is not an absolute path and is ignored";
+    assert_eq!(stderr.matches(told).count(), 1, "{stderr}");
+
+    let (_, stderr) = run(&["scan", "--once"]);
+    for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"] {
+        assert_eq!(stderr.matches(name).count(), 1, "{name}: {stderr}");
+    }
+    let entries = fs::read_dir(&project).expect("project").count();
+    assert_eq!(entries, 1, "a scan writes nothing into the project");
+}
+
 #[test]
 fn deployed_settings_drive_scan_and_report_each_origin() {
     let temp = tempdir().expect("tempdir");

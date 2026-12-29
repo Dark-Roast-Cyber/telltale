@@ -162,6 +162,23 @@ fn invalid_config_that_asks_for_enforcement_fails_closed_for_tool_calls_only() {
     assert!(stdout.contains("misconfigured"), "{stdout}");
 }
 
+/// A relative `XDG_STATE_HOME` would keep the session state in whatever
+/// directory the harness runs in. It is ignored.
+#[cfg(not(windows))]
+#[test]
+fn a_relative_state_home_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let relative = std::path::Path::new("telltale-relative-state-home");
+    let env = [("HOME", home.as_path()), ("XDG_STATE_HOME", relative)];
+    let (code, _, stderr) = run_in(None, &pre("ls"), &env, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(stderr.matches("XDG_STATE_HOME").count(), 1, "{stderr}");
+    assert!(!relative.exists(), "{stderr}");
+    assert!(home.join(".local/state/telltale/hooks").is_dir());
+}
+
 /// Settings that ask for enforcement still do when the file is not UTF-8, as
 /// when an editor saves it in another encoding or its end is damaged.
 #[test]

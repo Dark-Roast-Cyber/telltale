@@ -122,6 +122,10 @@
   all, the hook goes on denying if its last recorded decision was enforcing, and in any
   case says so on stderr and in a `settings_unreadable` record. See [detect-only and
   enforcing](docs/hooks/README.md).
+- Fixed, configuration: a relative path in `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+  `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` is ignored, with one line on stderr. Before, the
+  directory a command ran in, such as a cloned repository, could supply the rules and
+  policies. State that was kept under such a path is not read any more.
 
 ## 0.9.0-rc.1 — published prerelease (seven-platform native verified, 2026-12-28)
 
