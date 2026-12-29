@@ -60,6 +60,14 @@
   now take its place, but not one of the log that was read last. A change that keeps the
   length of a file and its last record is not noticed; such a file is kept when its turn
   to be deleted comes.
+- Fixed, output: with durable delivery, one `telltale scan` sent only the first 100 ms of
+  what waited, 1 to 4 of 300 events in a test, and in no particular order. It now sends
+  for up to 5 seconds in all, in the order the events were found. The local log is
+  written before anything is sent, sinks no longer wait for each other, and an outage uses
+  up the attempts of one event at a time instead of up to 16. While there is a backlog a
+  scan holds its locks for longer, so another one that starts meanwhile is refused more
+  often. See [durable storage
+  boundaries](docs/telemetry-output.md#durable-storage-boundaries).
 - Fixed, output: when a scan was killed while it deleted a rotated log, and the next log
   got the file identity of the deleted one, durable delivery kept that log for ever and
   compared it in full in every scan. It is now deleted when its turn comes.

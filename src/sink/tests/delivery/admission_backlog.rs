@@ -145,18 +145,13 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
     stop.store(true, Ordering::Relaxed);
     let requests = server.join().unwrap();
     admitted.unwrap();
-    // Draining the backlog makes admission wait SLOW_BACKLOG_EVENTS *
-    // SLOW_RESPONSE_DELAY on the remote; half of that separates the outcomes.
-    // Exclude storage work: a hosted Windows run showed a suite-wide
-    // slowdown longer than the entire synthetic HTTP drain.
     let transport = attempts.iter().map(|(_, took)| *took).sum::<Duration>();
-    let drain_allowance = SLOW_RESPONSE_DELAY * SLOW_BACKLOG_EVENTS / 2;
     let timings = format!(
         "transport wait: {transport:?}, first-write latency: {latency:?}, requests: {requests}, \
          attempts (start, duration): {attempts:?}"
     );
-    assert!(transport < drain_allowance, "{timings}");
-    assert!((1..=16).contains(&requests), "{timings}");
+    // The queue has room, so the log is written before anything is sent.
+    assert_eq!((requests, attempts.len()), (0, 0), "{timings}");
     assert!(
         fs::read_to_string(&log_path)
             .unwrap()

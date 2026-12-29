@@ -1065,9 +1065,7 @@ impl Outbox {
                    AND state = 'pending'
                    AND (next_attempt_at IS NULL OR next_attempt_at <= ?2
                         OR next_attempt_at > ?3)
-                 ORDER BY CASE WHEN next_attempt_at > ?3 THEN ?2
-                               ELSE COALESCE(next_attempt_at, 0) END,
-                          updated_at, event_id
+                 ORDER BY rowid
                  LIMIT 1",
                 params![sink_id, now_millis, latest],
                 |row| {

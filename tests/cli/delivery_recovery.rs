@@ -1,7 +1,9 @@
 //! A log write that fails on a full disk, in both delivery modes.
 
 use super::*;
-use crate::sinks::{SwitchableStatusServer, accepted_hec_response, start_switchable_status_server};
+use crate::sinks::{
+    SwitchableStatusServer, accepted_hec_response, delivery_rows, start_switchable_status_server,
+};
 use std::path::PathBuf;
 use std::process::Output;
 use tempfile::TempDir;
@@ -127,6 +129,23 @@ fn a_disk_that_was_full_once_costs_no_event() {
         });
         assert_eq!(of_second.count(), 1);
     }
+    stop(server);
+}
+
+/// The receiver takes everything, so one scan delivers what it found.
+#[test]
+fn one_scan_delivers_its_events_to_a_receiver_that_takes_them() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    let setup = Setup::durable(&server, "{ max_attempts: 3 }");
+    for index in 0..60 {
+        setup.session(&format!("session-{index}"));
+    }
+    let summary = setup.scan();
+    let rows = delivery_rows(&setup.path("outbox/outbox.sqlite"));
+    assert!(rows.len() > 60, "{rows:?}");
+    assert!(rows.iter().all(|row| row.0 == "acked"), "{rows:?}");
+    assert_eq!(summary["delivery"]["status"], "delivered");
     stop(server);
 }
 

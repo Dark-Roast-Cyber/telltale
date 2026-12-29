@@ -1253,33 +1253,40 @@ about 45 hours, and each further one adds up to a day. Consider before you use i
 ### Durable storage boundaries
 
 Durable admission is serialized for cooperating Telltale writers by the private
-outbox sidecar lock. A ready-work drain runs before the capacity gate, so an
-acknowledged pending row can release capacity without a restart; blocked and
-retry-delayed rows remain capacity-consuming until their normal state transition
-or an explicit blocked-delivery release. The admission lock covers recovery,
-ready-work selection, transport attempts and result commits, capacity inspection,
-JSONL append, and reconciliation. Standalone dispatch uses the same owner across
-selection, transport, and result commit, even with distinct scanner-state paths;
-admission predrain reuses its held owner without recursive locking. Contention
-fails immediately with structured `DurableStorage`: the losing invocation does
-not send, update delivery state, or prune generations. This is not a distributed
-lock service and does not prevent at-least-once crash replay duplicates.
+outbox sidecar lock. The canonical JSONL is written and the scanner state saved before
+anything is sent. Only when the queue has no room for a batch is ready work sent first,
+for at most half of the time below, so an acknowledged row can release capacity without
+a restart; blocked and retry-delayed rows remain capacity-consuming until their normal
+state transition or an explicit release. The admission lock covers recovery, selection,
+transport attempts and result commits, capacity inspection, JSONL append, and
+reconciliation, also with distinct scanner-state paths. Contention fails immediately with
+structured `DurableStorage`: the losing invocation does not send, update delivery state,
+or prune generations. This is not a distributed lock service and does not prevent
+at-least-once crash replay duplicates.
 
-Each dispatch invocation now selects at most 16 rows per sink and stops selecting
-for that sink after 100 ms. An in-flight request may finish up to its configured
-transport timeout; this is not a 100 ms cancellation deadline. Each configured
-sink receives its own share, so a large backlog in one cannot exhaust another's
-share. Unselected rows remain durable for later invocations. A full queue can
-still reject admission if the bounded drain does not free enough capacity.
-Total network time scales with configured sink count and timeouts, not backlog
-length. Reconciliation and storage costs remain separate limitations below.
+`telltale scan` begins deliveries for at most 5 seconds in all, however many sinks there
+are. What is left waits for the next scan. `telltale watch` delivers once a second, at
+most 16 events for each sink and none begun after 100 ms, so it notices changes and stop
+signals meanwhile. In both:
+
+- the sinks are served at the same time, so a slow one takes nothing from the others;
+- events go out in the order they were found, a retry that is due in its own place;
+- a sink's turn ends at a failure that the next event would meet too, such as no
+  connection, 429, 5xx or refused credentials. An outage so uses up the attempts of
+  one event at a time;
+- a request under way may still take the sink's `timeout_ms`. A scan holds the state,
+  log and outbox locks until then, and another scan that starts meanwhile is refused.
+
+Total network time therefore depends on the time budget and the longest timeout, not on
+the backlog or the number of sinks. An alert about a failed sink is sent to the others
+outside this budget. Reconciliation and storage costs remain separate limitations below.
 
 Queue capacity is set under `delivery:` in `outputs.d` with
 `max_pending_events` (default 100000) and `max_pending_bytes` (default
 536870912, 512 MiB). Both must be positive, and best-effort delivery rejects
 them. They limit admission of new work into the pending queue; they are not a
 disk quota (see terminal payload retention below). Replay of already accepted
-canonical JSONL and the ready-work drain continue at or over a limit, including
+canonical JSONL and the delivery of ready work continue at or over a limit, including
 after a limit is lowered. A refusal is structured `DurableStorage` naming
 `pending_events` or `pending_bytes`:
 

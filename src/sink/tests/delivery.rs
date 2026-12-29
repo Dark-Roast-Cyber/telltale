@@ -400,7 +400,7 @@ fn assert_dispatch_ownership(first_admits: bool, second_admits: bool) {
     let (release_b, wait_b) = channel();
     let a_calls = Arc::new(AtomicI64::new(0));
     let b_calls = Arc::new(AtomicI64::new(0));
-    let a = paired_sink_set(
+    let mut a = paired_sink_set(
         &log,
         &path,
         Box::new(ControlledDurableSink {
@@ -410,6 +410,12 @@ fn assert_dispatch_ownership(first_admits: bool, second_admits: bool) {
             fails: false,
         }),
     );
+    // Admission sends only when the queue has no room, and two events never fit.
+    let too_many = [make_health_event(), make_health_event()];
+    if first_admits {
+        let limits = capacity_limits(1, u64::MAX);
+        a.enable_persistent_replay_with_capacity(path.clone(), vec!["remote".into()], limits);
+    }
     let b = paired_sink_set(
         &log,
         &path,
@@ -425,7 +431,7 @@ fn assert_dispatch_ownership(first_admits: bool, second_admits: bool) {
         let mut release_b = ReleaseSend(Some(release_b));
         let first = scope.spawn(|| {
             let result = if first_admits {
-                a.persist_for_durable_replay_with_failures(&[])
+                a.persist_for_durable_replay_with_failures(&too_many)
             } else {
                 a.dispatch_durable_with_clock(&FakeClock::new(1_000))
             };
@@ -456,7 +462,8 @@ fn assert_dispatch_ownership(first_admits: bool, second_admits: bool) {
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
         release_a.release();
-        assert_eq!(first.join().unwrap(), Ok(0));
+        let first = first.join().unwrap();
+        assert_eq!(first.is_err(), first_admits, "{first:?}");
         let row = Outbox::open(&path)
             .unwrap()
             .get_delivery(&event.event_id, "remote")
@@ -652,6 +659,7 @@ fn assert_poison_delivery_progress(dispatch_step_millis: u64, deferred: bool) {
 mod admission_backlog;
 mod busy_locks;
 mod delivery_alerts;
+mod delivery_budget;
 mod dispatch_ownership;
 mod persistent_replay;
 mod replay_capacity;

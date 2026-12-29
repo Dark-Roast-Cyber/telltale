@@ -29,7 +29,7 @@ use crate::install_inventory::{
 use crate::process_chain::ProcessChainConfig;
 use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
-use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
+use crate::sink::{DeliveryBudget, DeliveryErrorClass, SinkFailure, SinkSet};
 use crate::state::{
     ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated, UnitIdentity,
 };
@@ -401,6 +401,7 @@ fn run_scan_part(
     save_policy: StateSavePolicy,
     recorder: &mut ScanRecorder<'_>,
     so_far: Option<parts::SoFar<'_>>,
+    budget: &DeliveryBudget,
 ) -> Result<ScanReport, Box<dyn std::error::Error>> {
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
@@ -1271,18 +1272,21 @@ fn run_scan_part(
             ScanPhase::CanonicalWrite
         });
         verify_lock()?;
+        // What the later parts find is not to wait for the delivery of this one.
+        let turn = DeliveryBudget::turn();
+        let budget = if later.is_empty() { budget } else { &turn };
         if persistent_replay {
             sink_failures = config
                 .execution
                 .sinks
-                .persist_for_durable_replay_with_failures(&emitted_events)?;
+                .persist_within(&emitted_events, budget)?;
             if let Some(prepared_state) = prepared_state {
                 recorder.enter(ScanPhase::StateSave);
                 verify_lock()?;
                 prepared_state.install_replace(config.execution.state_path)?;
             }
             recorder.enter(ScanPhase::RemoteDelivery);
-            match config.execution.sinks.deliver_durable() {
+            match config.execution.sinks.deliver_durable_within(budget) {
                 Ok(failures) => sink_failures.extend(failures),
                 // The events are stored and the state is saved, so a retry of this
                 // scan would find nothing for the other sinks. Watch delivers what
@@ -1376,7 +1380,7 @@ fn run_scan_part(
                     config
                         .execution
                         .sinks
-                        .persist_for_durable_replay(&selection.alerts)?;
+                        .persist_within(&selection.alerts, budget)?;
                 }
                 config
                     .execution

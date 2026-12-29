@@ -234,9 +234,13 @@ fn authentication_failures_block_until_each_row_is_explicitly_released() {
     let sinks = durable_sink_set(&outbox_path, sink, retry_config(3, 10));
     let clock = FakeClock::new(4_000);
 
-    sinks
-        .dispatch_durable_with_clock(&clock)
-        .expect("block authentication failures");
+    // The next row would meet the same, so each turn tries one.
+    for calls_so_far in [1, 2] {
+        sinks
+            .dispatch_durable_with_clock(&clock)
+            .expect("block authentication failures");
+        assert_eq!(calls.lock().expect("calls lock").len(), calls_so_far);
+    }
     let outbox = Outbox::open(&outbox_path).expect("reopen blocked outbox");
     for (event, status) in [(&first, 401), (&second, 403)] {
         let row = outbox
@@ -455,7 +459,7 @@ fn crash_after_remote_success_before_ack_replays_without_loss() {
 }
 
 /// No retry is planned more than a day ahead, so a later one comes from a clock that
-/// was ahead. It is due now, after what was due before.
+/// was ahead. It is due now, in its turn.
 #[test]
 fn a_retry_planned_by_a_wrong_clock_is_due() {
     const DAY: i64 = 24 * 60 * 60 * 1_000;
@@ -501,7 +505,7 @@ fn a_retry_planned_by_a_wrong_clock_is_due() {
             .record_delivery_at(&ready.row.event_id, "remote", update)
             .expect("ack");
     }
-    assert_eq!(handed_out, [1, 2, 0]);
+    assert_eq!(handed_out, [0, 1, 2]);
 }
 
 /// What waits is in the outbox, so it is sent although its log file is gone.

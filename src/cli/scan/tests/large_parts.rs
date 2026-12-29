@@ -272,7 +272,15 @@ fn a_state_saved_between_two_parts_is_gone_on_from() {
     let mut recorder = ScanRecorder::disabled();
     let policy = StateSavePolicy::OnChange;
     let first = with_config(directory, &sinks, &rules, Some(&large), |config| {
-        run_scan_part(config, ScanTargets::Full, policy, &mut recorder, None).unwrap()
+        run_scan_part(
+            config,
+            ScanTargets::Full,
+            policy,
+            &mut recorder,
+            None,
+            &DeliveryBudget::turn(),
+        )
+        .unwrap()
     });
     assert_eq!(logged(directory, "detection"), ["small"]);
     session(directory, "other.jsonl", false, &attack("other"));
@@ -290,7 +298,15 @@ fn a_state_saved_between_two_parts_is_gone_on_from() {
         later: &[],
     };
     let part = with_config(directory, &sinks, &rules, Some(&large), |config| {
-        run_scan_part(config, targets, policy, &mut recorder, Some(so_far)).unwrap()
+        run_scan_part(
+            config,
+            targets,
+            policy,
+            &mut recorder,
+            Some(so_far),
+            &DeliveryBudget::turn(),
+        )
+        .unwrap()
     });
     assert_eq!(part.detection_count, 1);
     assert_eq!(logged(directory, "detection"), reported);

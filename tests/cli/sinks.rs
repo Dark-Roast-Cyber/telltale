@@ -2707,15 +2707,15 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
     assert_authentication_failure_summary(&released);
     let released_rows = delivery_rows(&outbox_path);
     assert_eq!(released_rows.len(), second_rows.len());
-    assert!(
-        released_rows.iter().all(|row| {
-            row.0 == "blocked"
-                && row.1 == 2
-                && row.2.as_deref() == Some("authentication_blocked")
-                && row.3 == Some(401)
-        }),
-        "released rows: {released_rows:?}"
-    );
+    // The others would meet the same, so they wait for the next scan.
+    let mut states = released_rows
+        .iter()
+        .map(|row| (row.0.as_str(), row.1))
+        .collect::<Vec<_>>();
+    states.sort_unstable();
+    let mut expected = vec![("pending", 1); second_rows.len()];
+    expected[0] = ("blocked", 2);
+    assert_eq!(states, expected, "released rows: {released_rows:?}");
     assert_eq!(
         sink_delivery_alert_count(&log_path),
         2,
@@ -2723,7 +2723,7 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
     );
     assert_eq!(
         requests.load(std::sync::atomic::Ordering::SeqCst),
-        second_rows.len() + released_rows.len()
+        second_rows.len() + 1
     );
 
     *response.lock().expect("switch response") = accepted_hec_response();
