@@ -44,7 +44,10 @@ impl Place {
                 "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
                     seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
-                CREATE UNIQUE INDEX i ON session_message (session_id, seq);",
+                CREATE UNIQUE INDEX i ON session_message (session_id, seq);
+                CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER,
+                    type TEXT, call_id TEXT, time_created INTEGER, time_updated INTEGER,
+                    data TEXT, PRIMARY KEY (message_id, ordinal));",
             )
             .unwrap();
         place
@@ -532,8 +535,13 @@ fn a_host_reads_what_is_written_late_before_a_cut() {
         for then in ["ends", "goes on", "sleeps"] {
             let place = Place::new();
             let (mut host, cut) = host_at_a_cut(&place);
-            NOW.set(cut + clock_after_cut);
-            let late = [("late", cut + message_after_cut - START, 0, UPLOAD)];
+            let now = cut + clock_after_cut;
+            NOW.set(now);
+            // The second one is exactly as old as the overlap reaches.
+            let late = [
+                ("late", cut + message_after_cut - START, 0, UPLOAD),
+                ("oldest", now - 600_000 - START, 0, UPLOAD),
+            ];
             if then == "ends" {
                 end_after_the_first_window(&place, &mut host);
                 place.add_opencode(&late);
@@ -556,9 +564,11 @@ fn a_host_reads_what_is_written_late_before_a_cut() {
             place.cycle(&mut host);
             let case = format!("clock {clock_after_cut} ms after the cut, the host {then}");
             let found = place.found();
-            let found = found.iter().any(|(session, _)| session == "late");
-            assert!(found, "{case}");
-            assert_eq!(place.alerts().len(), 11, "{case}");
+            for late in ["late", "oldest"] {
+                let found = found.iter().any(|(session, _)| session == late);
+                assert!(found, "{late}: {case}");
+            }
+            assert_eq!(place.alerts().len(), 12, "{case}");
         }
     }
 }

@@ -810,9 +810,9 @@ impl SourceScan {
     ///
     /// Accept the findings, store [`Self::resume_token_to_store`], and scan again with
     /// [`Self::resume_token`] at once, without waiting for a change, until this is
-    /// `false`. A scan that was interrupted says what the token it resumed from says. `false` when there is no
-    /// token: a scan that failed ([`Self::failure`]) says nothing of a backlog, so go
-    /// on with the token you have.
+    /// `false`. A scan that was interrupted says what the token it resumed from says.
+    /// `false` when there is no token: a scan that failed ([`Self::failure`]) says
+    /// nothing of a backlog, so go on with the token you have.
     pub fn backlog_unfinished(&self) -> bool {
         let token = self.resume_token.as_ref();
         token.is_some_and(|token| token.position.draining)
@@ -854,10 +854,11 @@ impl SourceScan {
         let millis = since.map_or(0, |since| since.as_millis());
         let now = i64::try_from(millis).unwrap_or(i64::MAX);
         let mut position = token.position;
-        // The next scan takes the overlap from a checkpoint, but not from a cut.
+        // The next scan takes the overlap from a checkpoint, but not from a cut, and goes
+        // on strictly after that one.
         position.checkpoint = position.checkpoint.min(now);
         let overlap = telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS;
-        let latest = now.saturating_sub(overlap);
+        let latest = now.saturating_sub(overlap).saturating_sub(1);
         position.continue_after = position.continue_after.map(|cut| cut.min(latest));
         let descriptor = resume_descriptor(&self.source)?;
         Some(ResumeToken::new(
