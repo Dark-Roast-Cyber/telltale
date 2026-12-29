@@ -276,6 +276,23 @@ pub(crate) struct Outbox {
     capacity_scan_limit: u64,
 }
 
+/// The pending row of a sink that came first and is due: not to be retried later (after
+/// `?2`), or so much later (after `?3`) that a wrong clock planned it.
+/// Each part takes its rows from the index, and rows without a wait lie there in the
+/// order they came.
+const NEXT_READY_DELIVERY: &str = "SELECT event_id, sink_id, state, attempt_count,
+        next_attempt_at, last_error_class, last_error_status, updated_at
+     FROM deliveries
+     WHERE rowid = (SELECT MIN(first) FROM (
+         SELECT * FROM (
+             SELECT rowid AS first FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at IS NULL
+             ORDER BY rowid LIMIT 1)
+         UNION ALL SELECT MIN(rowid) FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at <= ?2
+         UNION ALL SELECT MIN(rowid) FROM deliveries
+             WHERE sink_id = ?1 AND state = 'pending' AND next_attempt_at > ?3))";
+
 /// Names an outbox and the deliveries it gave up: how many, when the newest, and
 /// since when it holds events. `None` when there is no outbox or it never held any.
 /// Rows closed because their event was not to be sent have no error and do not count.
@@ -1050,15 +1067,7 @@ impl Outbox {
         let row = self
             .connection
             .query_row(
-                "SELECT event_id, sink_id, state, attempt_count, next_attempt_at,
-                        last_error_class, last_error_status, updated_at
-                 FROM deliveries
-                 WHERE sink_id = ?1
-                   AND state = 'pending'
-                   AND (next_attempt_at IS NULL OR next_attempt_at <= ?2
-                        OR next_attempt_at > ?3)
-                 ORDER BY rowid
-                 LIMIT 1",
+                NEXT_READY_DELIVERY,
                 params![sink_id, now_millis, latest],
                 |row| {
                     Ok((

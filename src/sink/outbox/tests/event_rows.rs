@@ -100,6 +100,23 @@ fn stores_canonical_terminal_event_bytes_and_reuses_them_for_retry_and_dead_stat
     assert_payload_is_safe(&dead_payload, marker, "outbox-dead-payload");
 }
 
+/// It is asked for each row, so it must not go through all that wait.
+#[test]
+fn the_next_delivery_is_found_without_sorting_the_queue() {
+    let temp = tempdir().expect("temporary directory");
+    let outbox = Outbox::open(private_outbox_path(&temp)).expect("open outbox");
+    let sql = format!("EXPLAIN QUERY PLAN {}", super::super::NEXT_READY_DELIVERY);
+    let mut plan = outbox.connection.prepare(&sql).expect("plan");
+    let steps = plan
+        .query_map(params!["sink", 1, 2], |row| row.get::<_, String>(3))
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .expect("steps");
+    assert!(
+        !steps.iter().any(|step| step.contains("TEMP B-TREE")),
+        "{steps:?}"
+    );
+}
+
 #[test]
 fn release_blocked_for_sink_releases_matching_rows_without_resetting_history() {
     let temp = tempdir().expect("temporary directory");
