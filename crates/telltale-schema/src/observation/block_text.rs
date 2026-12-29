@@ -14,7 +14,7 @@ use crate::event::{
 const MAX_PASSED_OVER: usize = 16;
 /// The longest list whose texts from the end have half of the room. Of a longer one the
 /// texts from the start have all that they fill.
-const SHARED_BYTES: usize = 1024 * 1024;
+pub(super) const SHARED_BYTES: usize = 1024 * 1024;
 
 /// The texts of a list's content blocks that hold any, by block index.
 pub(super) fn texts_of(blocks: &[serde_json::Value]) -> BTreeMap<usize, String> {
@@ -29,10 +29,11 @@ pub(super) fn texts_of(blocks: &[serde_json::Value]) -> BTreeMap<usize, String> 
 /// by newlines as text rules read a list, within the direct text bound and
 /// `room` encoded bytes. See
 /// [`ToolObservation::with_result_text_of`](super::ToolObservation::with_result_text_of)
-/// for which texts are kept.
+/// for which texts are kept. Both ends have room where the list is not over `shared`.
 pub(super) fn kept_text(
     blocks: &[serde_json::Value],
     room: usize,
+    shared: usize,
 ) -> Option<(BTreeSet<usize>, JsonValue)> {
     let texts = texts_of(blocks);
     let mut kept = BTreeSet::new();
@@ -40,9 +41,9 @@ pub(super) fn kept_text(
     let mut bytes = TOOL_RESULT_MAX_TEXT_BYTES;
     let total = texts.values().map(|text| text.len() + 1).sum::<usize>();
     // Half is left to the texts from the end.
-    let half = match total {
-        ..=SHARED_BYTES => (room / 2, bytes / 2),
-        _ => (0, 0),
+    let half = match total <= shared {
+        true => (room / 2, bytes / 2),
+        false => (0, 0),
     };
     let mut keep = |order: &mut dyn Iterator<Item = (&usize, &String)>, left: (usize, usize)| {
         let mut passed_over = 0;

@@ -348,7 +348,7 @@ impl SelectorRegistry {
             SelectorId::CompatToolResult | SelectorId::GovernedFacet(governed::TOOL_RESULT_TEXT)
         ) && let ObservationBody::Tool(tool) = observation.body()
             && tool.searchable_result().is_none()
-            && let Some(JsonValue::Null) = tool.result()
+            && tool.result() != tool.result_or_text()
             && let Some(JsonValue::String(text)) = tool.result_or_text()
         {
             budget.charge(text.len())?;

@@ -187,7 +187,27 @@ detection:
 its text parts in order, joined by newlines, up to 64 KiB in all; an image or
 other non-text part is never read as text. A part may hold text Telltale did not
 read: a rule that matches the text beside it still matches, and one that does
-not is reported as not evaluated for that call rather than as a miss. `tool.command` and `tool.arguments` are read at every
+not is reported as not evaluated for that call rather than as a miss.
+
+<a id="long-results"></a>
+Of a result that is one text over 64 KiB, or a shorter one that has no room in its call
+(quotes and line breaks count twice there), `tool.result` holds whole lines from its
+start and its end, about half of 64 KiB each, or less where the call's arguments need
+the room. This is the same for every client, for one string and for one block, also
+beside an image. The call stays listed with `canonical_values_bounded` and coverage
+stays partial, as the middle is not read. A finding there is complete: its rule, score,
+session, call and time are as usual. Only its evidence is `[redacted]`, as nothing
+decides on the whole text what else would have to be hidden, and an action found only
+there has no replay identity. To see what matched, open the session itself at that call.
+Not read, and listed the same way, are:
+
+- a line that is over 64 KiB by itself, or has no room beside the others;
+- a long text beside a block of the same result that can be read;
+- long results in a session file over 128 MiB, or in a source that is out of work or has
+  more matches than are shown, so that they cost no other call its place;
+- a result that is neither a string nor a list of blocks, such as a JSON object.
+
+`tool.command` and `tool.arguments` are read at every
 tool stage, results included. A field the source did not record does not match. When a source
 cannot show a kind of evidence at all, the rule is reported as not evaluated
 for that source rather than as a miss; [agent capability

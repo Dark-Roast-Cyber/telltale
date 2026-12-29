@@ -1291,7 +1291,7 @@ fn evaluate_source_inner<'a>(
     let mut retained_bytes = 0usize;
     for observation in input.observations {
         retained_bytes = retained_bytes
-            .checked_add(observation.retained_byte_len())
+            .checked_add(observation.bounded_byte_len())
             .filter(|bytes| *bytes <= bounds.canonical_retained)
             .ok_or(ProcessingError::Bounds)?;
         if observation.source().adapter_id() != input.source_id
