@@ -32,7 +32,7 @@
   left out, such as the first one after it, was left out too if redaction could need that
   part to hide a value. Rules read it now, within the same limits, so results that were cut
   can have more findings. A rule that does not match beside certain words reads these there
-  too.
+  too, and one that is bound to the start or end of the text can match otherwise.
 - Fixed, privacy: evidence in hook records could show a value whose name was in another
   piece of a large tool input, in the member that holds it, or behind the cut of a long
   result. Such evidence is empty now. Verdicts, findings and scores do not change. 0.8.x
