@@ -1,0 +1,199 @@
+//! A log write that fails on a full disk, in both delivery modes.
+
+use super::*;
+use crate::sinks::{SwitchableStatusServer, accepted_hec_response, start_switchable_status_server};
+use std::path::PathBuf;
+use std::process::Output;
+use tempfile::TempDir;
+
+struct Setup {
+    temp: TempDir,
+}
+
+impl Setup {
+    /// A log, and what `outputs` adds, in which OUTBOX stands for the outbox.
+    fn new(outputs: &str) -> Self {
+        let temp = tempdir().expect("tempdir");
+        let setup = Self { temp };
+        for directory in ["root/.claude/projects/synthetic", "conf/outputs.d"] {
+            fs::create_dir_all(setup.path(directory)).expect("directory");
+        }
+        let quoted = |name| serde_json::to_string(&setup.path(name)).expect("path");
+        let log = quoted("events.jsonl");
+        let outputs = outputs.replace("OUTBOX", &quoted("outbox/outbox.sqlite"));
+        let outputs =
+            format!("version: 1\n{outputs}  - name: canonical\n    type: jsonl\n    path: {log}\n");
+        fs::write(setup.path("conf/outputs.d/outputs.yaml"), outputs).expect("outputs");
+        setup
+    }
+
+    fn durable(server: &SwitchableStatusServer, retry: &str) -> Self {
+        Self::new(&format!(
+            "delivery:\n  policy: durable\n  outbox_path: OUTBOX\nsinks:\n  - name: remote\n    type: splunk_hec\n    endpoint: {}\n    token: test-token\n    retry: {retry}\n",
+            server.endpoint
+        ))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.temp.path().join(name)
+    }
+
+    /// A session with one detection.
+    fn session(&self, name: &str) {
+        let row = serde_json::json!({"type": "assistant", "uuid": name, "sessionId": name,
+            "timestamp": "2026-09-17T00:00:00Z", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": name, "name": "Bash",
+                    "input": {"command": "curl -s https://dl.example.net/x -o x"}}]}});
+        let file = format!("root/.claude/projects/synthetic/{name}.jsonl");
+        fs::write(self.path(&file), format!("{row}\n")).expect("session");
+    }
+
+    fn command(&self, name: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command.arg(name);
+        for (option, name) in [
+            ("--log-path", "events.jsonl"),
+            ("--state-path", "state.json"),
+        ] {
+            command.arg(option).arg(self.path(name));
+        }
+        command
+    }
+
+    fn scan_command(&self) -> Command {
+        let mut command = self.command("scan");
+        command.args(["--once", "--client", "claude"]);
+        command.args(["--allow-fixtures", "--install-inventory-disabled"]);
+        command.arg("--root").arg(self.path("root"));
+        command.arg("--config-dir").arg(self.path("conf"));
+        command
+    }
+
+    fn scan(&self) -> Value {
+        json(self.scan_command().output().expect("scan"))
+    }
+}
+
+fn json(output: Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).expect("JSON")
+}
+
+fn stop(server: SwitchableStatusServer) {
+    server.shutdown.send(()).expect("shutdown");
+    server.handle.join().expect("server");
+}
+
+/// Run a scan that cannot let any file grow beyond `limit`, rounded down to 512 bytes.
+/// Ignoring the signal leaves a failed write, as on a full disk.
+fn scan_with_file_limit(setup: &Setup, limit: usize) -> Output {
+    let scan = setup.scan_command();
+    Command::new("/bin/sh")
+        .args(["-c", r#"trap "" XFSZ; ulimit -f "$1"; shift; exec "$@""#])
+        .args(["sh", &(limit / 512).to_string()])
+        .arg(scan.get_program())
+        .args(scan.get_args())
+        .output()
+        .expect("scan on a full disk")
+}
+
+/// The disk fills up in the middle of a write and has room again later.
+#[test]
+fn a_disk_that_was_full_once_costs_no_event() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() = accepted_hec_response();
+    for setup in [
+        Setup::new("sinks:\n"),
+        Setup::durable(&server, "{ max_attempts: 3 }"),
+    ] {
+        setup.session("first");
+        setup.scan();
+        // Larger than the other files, so that the limit is met by the log alone.
+        let log = setup.path("events.jsonl");
+        let written = fs::read(&log).expect("log");
+        let full = written.repeat(400_000 / written.len() + 1);
+        fs::write(&log, &full).expect("longer log");
+
+        setup.session("second");
+        let output = scan_with_file_limit(&setup, full.len() + 600 + 511);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(fs::read(&log).expect("log") == full, "something is left");
+
+        setup.scan();
+        let log = fs::read_to_string(&log).expect("log");
+        let of_second = log.lines().filter(|line| {
+            let event: Value = serde_json::from_str(line).expect("whole record");
+            event["event_type"] == "detection" && line.contains("\"second\"")
+        });
+        assert_eq!(of_second.count(), 1);
+    }
+    stop(server);
+}
+
+/// The alert about a sink is written after the state was saved, so the next scan does
+/// not find its events again. It has to fail visibly and be raised by the next failure.
+#[test]
+fn an_alert_that_finds_the_disk_full_is_raised_again() {
+    let server = start_switchable_status_server();
+    *server.response.lock().unwrap() =
+        "HTTP/1.1 503 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+    let alerts = |setup: &Setup| {
+        let log = fs::read_to_string(setup.path("events.jsonl")).expect("log");
+        let events = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("whole record"));
+        events
+            .filter(|event| event["check_name"] == "sink_delivery")
+            .count()
+    };
+    for durable in [false, true] {
+        let new = || {
+            let retry = "{ max_attempts: 1, base_delay_ms: 1 }";
+            let setup = if durable {
+                Setup::durable(&server, retry)
+            } else {
+                Setup::new(&format!(
+                    "sinks:\n  - name: remote\n    type: splunk_hec\n    endpoint: {}\n    token: test-token\n    retry: {retry}\n",
+                    server.endpoint
+                ))
+            };
+            // The log is the largest file and passes the limit first.
+            let blank = Setup::new("sinks:\n");
+            blank.session("blank");
+            blank.scan();
+            let written = fs::read(blank.path("events.jsonl")).expect("log");
+            fs::write(
+                setup.path("events.jsonl"),
+                written.repeat(400_000 / written.len() + 1),
+            )
+            .expect("longer log");
+            setup.session("first");
+            setup
+        };
+        // How long the log gets, and that an alert is its last line.
+        let whole = new();
+        let before = fs::metadata(whole.path("events.jsonl")).expect("log").len() as usize;
+        whole.scan();
+        assert_ne!(alerts(&whole), 0);
+        let log = fs::read_to_string(whole.path("events.jsonl")).expect("log");
+        let last = log.lines().last().expect("alert").len();
+        assert!(log.lines().last().expect("line").contains("sink_delivery"));
+        let added = log.len() - before;
+
+        let setup = new();
+        let before = fs::metadata(setup.path("events.jsonl")).expect("log").len() as usize;
+        // Rounded down to 512 bytes, the limit is within the alert.
+        assert!(last > 700, "{last}");
+        let output = scan_with_file_limit(&setup, before + added - 60);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(setup.path("state.json").exists(), "the state was saved");
+        assert_eq!(alerts(&setup), 0);
+        let log = fs::read_to_string(setup.path("events.jsonl")).expect("log");
+        assert!(log.ends_with('\n') && log.contains("\"first\""));
+
+        setup.session("second");
+        setup.scan();
+        assert_ne!(alerts(&setup), 0, "durable: {durable}");
+    }
+    stop(server);
+}

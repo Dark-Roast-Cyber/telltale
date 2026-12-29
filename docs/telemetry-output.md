@@ -1034,13 +1034,22 @@ is the durable record. Local JSONL serializes the complete batch before opening
 the file, holds a permanent sidecar lock across
 rotation and append, flushes and synchronizes the file before returning, and
 therefore before scanner state commit. Empty batches return before lock,
-rotation, or file creation. A trailing partial record is refused
-rather than silently concatenated or discarded. Without durable delivery,
-repair or replace the file before retrying. With durable delivery, preserve the
-generation and follow the recovery boundary below. On Unix, file creation and
+rotation, or file creation. On Unix, file creation and
 rotation also sync the parent directory. On Windows, writable file handles are
 flushed and renames use write-through semantics; parent-directory durability is
 not asserted.
+
+A write that fails halfway, as on a full disk, is undone: the file is cut back to what
+it was, and the scan fails. If the disk refuses the synchronization instead, the bytes
+stay, because they can already be stored or read; the scan fails with a warning, and
+what the next scan finds again is in the log twice. A process that is killed while it
+writes can leave whole records, which are then in the log twice too, and a last one
+without its end. The next scan removes that unfinished record, or adds the line end if
+nothing else is missing, and says so on stderr. It does this only if what follows the
+last line end is certainly the start of a Telltale record, or a valid one. Anything else
+is kept and the write is refused, such as the zero bytes that a power loss can leave.
+The error says how many bytes at the start of the file are good: stop Telltale, copy the
+file, and cut the original to that length.
 
 ## Delivery Guarantees
 
@@ -1063,9 +1072,11 @@ Splunk HEC delivery requires an HTTP 2xx response containing a JSON object with
 integer `code: 0`; HTTP success alone is not acceptance. Known transient HEC
 codes (8–9, 17–20, 23–27) share the bounded retry budget with transport failures,
 429, and 5xx. Token/authentication codes (1–4, 21–22) block durable rows; known
-payload rejections (5–7, 10–16) dead-letter them. Unknown codes and missing or
-malformed responses block durable rows for operator investigation, rather than
-acknowledging or declaring the event poison. Response text is never included in
+payload rejections (5–7, 10–16) dead-letter them. A 2xx response that breaks off or
+times out before its end counts as no response and is retried, for Elasticsearch too.
+A response that declares no length and is cut looks like a malformed one, so it blocks.
+Unknown codes and complete but empty or malformed responses block durable rows for
+operator investigation, rather than acknowledging or declaring the event poison. Response text is never included in
 delivery diagnostics. This checks HEC request acceptance, not indexer acknowledgment.
 
 **Durable rollback boundary (Issue 69):** HEC response validation adds persisted
@@ -1081,10 +1092,73 @@ configuration, scanner state, canonical JSONL with rotations, and outbox with
 its SQLite/coordination sidecars. See the inventory and quiescing guidance in
 [controlled deployment](controlled-deployment.md#back-up-and-quiesce).
 The durable outbox records each present JSONL generation's file identity.
-A restore that creates new generation files is refused even if the paths
-and bytes match. Since v0.8.0 this reports
+A restore that creates a new file for the log that was read last is refused even if the
+path and bytes match. Since v0.8.0 this reports
 `durable JSONL generation metadata contains a missing present generation`.
 A copied backup is evidence for reconciliation, not a resumable durable set.
+
+#### When durable delivery refuses the log
+
+These states stop every scan, because Telltale cannot tell which events it has read or
+cannot read the log:
+
+| The message contains | What happened | What you can do |
+| --- | --- | --- |
+| `missing present generation (the one last read)` | The log file that was read last is gone, so nothing shows what was read of the later ones. | Move the file itself back if you have it; a copy has another file identity. Otherwise use a new outbox. |
+| `missing present generation` | Another log file is gone, and nothing shows that all of it was read. | The same. |
+| `not all of it was read` | A rotated file sorts before the log that was read last, but the outbox does not have all its events. Someone put it there or changed it, or a release up to 0.9.0-rc.1 named it so while durable delivery was off. | Use a new outbox: it reads this file too. If you move the file away instead, delivery goes on, but the events that are only in it are never sent. |
+| `generation was truncated` | The log is shorter than what was read of it, as after an older version was copied over it. | Use a new outbox. |
+| `integrity check failed` or `complete line boundary` | The part of the log that was read has changed, or another file has its identity. | Use a new outbox. |
+| `reappeared as` | A rotated file has the identity of a log file that was deleted earlier. It sorts before the log that was read last, or the names show that a log between them is missing. | Use a new outbox. If you do not need its events, you can move that file out of the log directory instead. |
+| `different canonical JSONL journal` | The path of the local JSONL has changed. | Set it back, or use a new outbox. |
+| `is damaged or empty` | A line in the middle of the named log is no Telltale record. A new outbox does not help, because it reads the same line. | Delete that line as shown below. |
+| `then cut the original to its first` | The log, or a rotated one, ends with bytes that are no record. | Stop Telltale, copy the file, and cut the original to the length that the message names. |
+
+An unfinished last line is different. If it can be the start of a Telltale record, the next
+scan removes it and says so in a warning. It is compared with the first members of a record
+up to `schema_version`: their order, the times and the known words. What follows is not
+compared, and a line that ends earlier shows less. So an unfinished line of another program
+is removed as well if it starts exactly like that.
+
+To use a new outbox, stop Telltale and set `delivery.outbox_path` to a path that does
+not exist yet. The next scan reads all log files that are there and sends all their
+events, so the receiver gets those again that it already has. Events that still wait in
+the old outbox and are in no log file any more are not sent. Keep the old outbox until
+you know that you do not need them.
+
+To delete a damaged line, stop Telltale and copy the log to another directory. Then write
+the copy back without that line, here line 12. This works on Linux and macOS:
+
+```sh
+cp -p telltale-events.jsonl /another/directory/damaged.jsonl
+LC_ALL=C sed '12d' /another/directory/damaged.jsonl > telltale-events.jsonl
+```
+
+The log has to stay the same file, so do not use `sed -i` or an editor that saves a new
+file. All other events are read. If more than one line is damaged, the next scan names the
+next one. Keep the copy: when two records ran together in that line, both are only there.
+
+You can switch to best-effort delivery and back. The log files written in between are then
+read and sent, so the receiver gets their events a second time. But best-effort delivery
+deletes rotated files beyond `keep`. If the log was rotated more often than that, the file
+that was read last is gone, and you need a new outbox.
+
+A warning, `was never read, so its events were not sent`, comes for a file that a release
+up to 0.9.0-rc.1 passed over without telling, once and again if its length changes.
+Delivery goes on. A new outbox sends the events of that file too, as long as the file is
+there.
+
+Two changes do not stop anything. A rotated log file that was read completely can be
+deleted by hand: its events are in the outbox, and a warning says that it is gone. And a
+new log file can get the file identity of a deleted one, which some file systems do at
+once. It is read from its start if it comes after the log that was read last and the names
+show no missing log between them. The names count the logs of a day, so a log that is
+missing at the end of one day is not noticed when the next day begins with its first name.
+
+Do not change rotated logs. Telltale notices when the end of one that was read no longer
+is what it read, as when an event was added. It does not notice a change that keeps the
+length and the last record. Before a file is deleted, all its records are compared with the
+outbox, and one that differs stays on disk.
 
 There is no supported restore procedure for an earlier durable snapshot.
 If recovery is needed, preserve the complete live set and use a compatible
@@ -1463,6 +1537,9 @@ to a date-stamped rotated file and starts a fresh active file. The active file
 name stays `telltale-events.jsonl`. Rotated files are named
 `telltale-events-YYYY-MM-DD.jsonl`, with a counter suffix (`.1`, `.2`) for
 same-day rotations. Files beyond the keep count are deleted oldest-first.
+With durable delivery a file is deleted only once all its events are in the outbox. If
+Telltale is killed while it deletes one, a file of up to about the max size can stay
+beyond the keep count. Once its events are in the outbox, you can delete it by hand.
 
 For a Windows user-profile deployment with built-in rotation, set both paths on
 the same Filebeat `filestream` input.
