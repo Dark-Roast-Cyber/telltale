@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ActionRecordV1, severity_rank};
+use super::{ActionRecordV1, severity_rank, validate_rule_ids};
 
 const STORED_VERSION: u8 = 1;
 
@@ -65,42 +65,74 @@ impl DeliveryCheck {
 }
 
 /// What all earlier records of one action said together.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Delivered {
     version: u8,
-    severity: Option<String>,
-    rule_ids: BTreeSet<String>,
+    severity: String,
+    /// In order, each once.
+    rule_ids: Vec<String>,
+    /// Whether there were more rules than `rule_ids` has room for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    more_rules: bool,
 }
 
 impl Delivered {
+    fn of(record: &ActionRecordV1) -> Self {
+        let rule_ids = record.rule_ids.iter().cloned().collect::<BTreeSet<_>>();
+        Self {
+            version: STORED_VERSION,
+            severity: record.severity.clone(),
+            rule_ids: rule_ids.into_iter().collect(),
+            more_rules: false,
+        }
+    }
+
+    /// Only a value that could have been written here counts. Another one could say of a
+    /// finding that it is known.
     fn parse(text: &str) -> Option<Self> {
         if text.len() > MAX_STORED_BYTES {
             return None;
         }
         let stored: Self = serde_json::from_str(text).ok()?;
-        (stored.version == STORED_VERSION && stored.rule_ids.len() <= MAX_STORED_RULES)
-            .then_some(stored)
+        let rules = &stored.rule_ids;
+        let valid = stored.version == STORED_VERSION
+            && severity_rank(&stored.severity).is_some()
+            && !rules.is_empty()
+            && rules.len() <= MAX_STORED_RULES
+            && (!stored.more_rules || rules.len() == MAX_STORED_RULES)
+            && rules.is_sorted_by(|left, right| left < right)
+            && validate_rule_ids(rules).is_ok();
+        valid.then_some(stored)
     }
 
-    fn add(&mut self, severity: Option<String>, rule_ids: impl IntoIterator<Item = String>) {
-        if severity.as_deref().and_then(severity_rank)
-            > self.severity.as_deref().and_then(severity_rank)
-        {
-            self.severity = severity;
+    /// Takes in what another value says. Rules that are here keep their room.
+    fn add(&mut self, other: Self) {
+        if severity_rank(&other.severity) > severity_rank(&self.severity) {
+            self.severity = other.severity;
         }
-        for id in rule_ids {
-            if self.rule_ids.len() < MAX_STORED_RULES {
-                self.rule_ids.insert(id);
+        self.more_rules |= other.more_rules;
+        let mut rules = std::mem::take(&mut self.rule_ids)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        for id in other.rule_ids {
+            if rules.len() < MAX_STORED_RULES {
+                rules.insert(id);
+            } else {
+                self.more_rules |= !rules.contains(&id);
             }
         }
+        self.rule_ids = rules.into_iter().collect();
     }
 
     fn news(&self, record: &ActionRecordV1) -> DeliveryNews {
-        let new = record.rule_ids.iter();
-        let new = new.filter(|id| !self.rule_ids.contains(*id));
+        // A rule that is not listed may be one of those that had no room.
+        let new = record.rule_ids.iter().filter(|id| {
+            let listed = self.rule_ids.binary_search(id).is_ok();
+            !listed && !self.more_rules
+        });
         let rule_ids = new.cloned().collect::<Vec<_>>();
-        let severity_raised =
-            severity_rank(&record.severity) > self.severity.as_deref().and_then(severity_rank);
+        let severity_raised = severity_rank(&record.severity) > severity_rank(&self.severity);
         if rule_ids.is_empty() && !severity_raised {
             DeliveryNews::Known
         } else {
@@ -119,6 +151,10 @@ impl ActionRecordV1 {
     /// [delivery alias](Self::delivery_aliases). What the values say counts together.
     /// Return an empty text for a key that was stored without a value.
     ///
+    /// A value lists at most 256 rules. Once the records of one action had more than
+    /// that together, only a higher severity is news for it: whether a rule that is not
+    /// listed was said before cannot be told then.
+    ///
     /// Look up, accept the action and write [`DeliveryCheck::entries`] in one
     /// transaction, before the next record is checked. Where two processes share the
     /// store, the transaction has to take the write lock before the first lookup.
@@ -133,9 +169,10 @@ impl ActionRecordV1 {
         }
         let mut earlier: Option<Delivered> = None;
         for text in found.iter().filter_map(|(_, text)| text.as_deref()) {
-            if let Some(stored) = Delivered::parse(text) {
-                let all = earlier.get_or_insert_default();
-                all.add(stored.severity, stored.rule_ids);
+            match (Delivered::parse(text), &mut earlier) {
+                (Some(stored), Some(all)) => all.add(stored),
+                (Some(stored), None) => earlier = Some(stored),
+                (None, _) => {}
             }
         }
         let news = match &earlier {
@@ -143,14 +180,10 @@ impl ActionRecordV1 {
             None if found.iter().any(|(_, text)| text.is_some()) => DeliveryNews::ContentUnknown,
             None => DeliveryNews::New,
         };
-        let mut all = Delivered {
-            version: STORED_VERSION,
-            ..Delivered::default()
-        };
-        // The record's own first, should they not all have room.
-        all.add(Some(self.severity.clone()), self.rule_ids.iter().cloned());
-        if let Some(earlier) = earlier {
-            all.add(earlier.severity, earlier.rule_ids);
+        let mut all = Delivered::of(self);
+        if let Some(mut earlier) = earlier {
+            earlier.add(all);
+            all = earlier;
         }
         let value = serde_json::to_string(&all).expect("strings and a number always encode");
         let changed = found.into_iter();

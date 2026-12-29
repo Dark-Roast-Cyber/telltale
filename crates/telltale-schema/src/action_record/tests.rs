@@ -703,18 +703,21 @@ fn more(rule_ids: &[&str], severity_raised: bool) -> DeliveryNews {
 fn an_action_is_news_when_it_says_more_than_all_before_it() {
     let mut known = Known::new();
     for (record, expected) in [
-        (saying(&["upload"], "medium"), DeliveryNews::New),
-        (saying(&["upload"], "medium"), DeliveryNews::Known),
-        (saying(&["chain", "upload"], "high"), more(&["chain"], true)),
+        (saying(&["exfil.upload"], "medium"), DeliveryNews::New),
+        (saying(&["exfil.upload"], "medium"), DeliveryNews::Known),
+        (
+            saying(&["chain.found", "exfil.upload"], "high"),
+            more(&["chain.found"], true),
+        ),
         // Less than before is no news, and is not forgotten either.
-        (saying(&["upload"], "medium"), DeliveryNews::Known),
-        (saying(&["read"], "low"), more(&["read"], false)),
+        (saying(&["exfil.upload"], "medium"), DeliveryNews::Known),
+        (saying(&["file.read"], "low"), more(&["file.read"], false)),
         // All of it came before, in parts.
         (
-            saying(&["chain", "read", "upload"], "high"),
+            saying(&["chain.found", "file.read", "exfil.upload"], "high"),
             DeliveryNews::Known,
         ),
-        (saying(&["upload"], "critical"), more(&[], true)),
+        (saying(&["exfil.upload"], "critical"), more(&[], true)),
     ] {
         assert_eq!(
             hand_over(&mut known, &record),
@@ -728,23 +731,26 @@ fn an_action_is_news_when_it_says_more_than_all_before_it() {
 #[test]
 fn a_known_action_is_compared_under_every_alias() {
     let mut known = Known::new();
-    let mut withdrawn = saying(&["upload"], "medium");
+    let mut withdrawn = saying(&["exfil.upload"], "medium");
     withdrawn.replay_identity = None;
     assert_eq!(hand_over(&mut known, &withdrawn), DeliveryNews::New);
     assert_eq!(
-        hand_over(&mut known, &saying(&["upload"], "medium")),
+        hand_over(&mut known, &saying(&["exfil.upload"], "medium")),
         DeliveryNews::Known
     );
     // The identity's alias now holds it too, for a copy in another source.
-    let mut copy = saying(&["chain", "upload"], "medium");
+    let mut copy = saying(&["chain.found", "exfil.upload"], "medium");
     copy.source_path_hash = digest("", '7');
-    assert_eq!(hand_over(&mut known, &copy), more(&["chain"], false));
+    assert_eq!(hand_over(&mut known, &copy), more(&["chain.found"], false));
     assert_eq!(
-        hand_over(&mut known, &saying(&["chain", "upload"], "medium")),
+        hand_over(
+            &mut known,
+            &saying(&["chain.found", "exfil.upload"], "medium")
+        ),
         DeliveryNews::Known
     );
     // Other rules are another action.
-    let mut other = saying(&["upload"], "medium");
+    let mut other = saying(&["exfil.upload"], "medium");
     other.semantic_identity = digest("semantic:v1:sha256:", 'c');
     assert_eq!(hand_over(&mut known, &other), DeliveryNews::New);
 }
@@ -753,13 +759,26 @@ fn a_known_action_is_compared_under_every_alias() {
 /// once, never as an error and never as known.
 #[test]
 fn a_key_without_a_readable_value_never_hides_an_action() {
-    let record = saying(&["upload"], "medium");
+    let record = saying(&["exfil.upload"], "medium");
     let long = format!(
         r#"{{"version":1,"severity":"low","rule_ids":["{}"]}}"#,
         "x".repeat(200_000)
     );
-    let later = r#"{"version":2,"severity":"critical","rule_ids":["upload"]}"#;
-    for stored in ["", "{", later, &long] {
+    let later = r#"{"version":2,"severity":"critical","rule_ids":["exfil.upload"]}"#;
+    // Each could hide the record if it counted: by its severity, by its rules or by
+    // saying that there were more rules.
+    let damaged = [
+        r#"{"version":1,"severity":"severe","rule_ids":["exfil.upload"]}"#,
+        r#"{"version":1,"severity":null,"rule_ids":["exfil.upload"]}"#,
+        r#"{"version":1,"rule_ids":["exfil.upload"]}"#,
+        r#"{"version":1,"severity":"critical","rule_ids":[]}"#,
+        r#"{"version":1,"severity":"critical","rule_ids":["exfil.upload",""]}"#,
+        r#"{"version":1,"severity":"critical","rule_ids":["exfil.upload","exfil.upload"]}"#,
+        r#"{"version":1,"severity":"critical","rule_ids":["file.read","exfil.upload"]}"#,
+        r#"{"version":1,"severity":"critical","rule_ids":["file.read"],"more_rules":true}"#,
+        r#"{"version":1,"severity":"critical","rule_ids":["exfil.upload"],"other":1}"#,
+    ];
+    for stored in ["", "{", later, &long].into_iter().chain(damaged) {
         let mut known = Known::new();
         let mut withdrawn = record.clone();
         withdrawn.replay_identity = None;
@@ -780,7 +799,7 @@ fn only_what_changes_is_to_be_written() {
         let lookup = |key: &str| Ok::<_, ()>(known.get(key).cloned());
         record.check_delivered(lookup).unwrap().entries().count()
     };
-    let record = saying(&["upload"], "medium");
+    let record = saying(&["exfil.upload"], "medium");
     assert_eq!(written(&known, &record), 2);
     hand_over(&mut known, &record);
     assert_eq!(written(&known, &record), 0);
@@ -790,7 +809,10 @@ fn only_what_changes_is_to_be_written() {
     assert_eq!(written(&known, &copy), 1);
     assert_eq!(hand_over(&mut known, &copy), DeliveryNews::Known);
     assert_eq!(written(&known, &copy), 0);
-    assert_eq!(written(&known, &saying(&["chain", "upload"], "medium")), 2);
+    assert_eq!(
+        written(&known, &saying(&["chain.found", "exfil.upload"], "medium")),
+        2
+    );
 }
 
 /// Copies of one call share what was said of it. A chain that only one of them
@@ -798,9 +820,9 @@ fn only_what_changes_is_to_be_written() {
 #[test]
 fn what_a_copy_said_hides_no_chain_of_another_call() {
     let mut known = Known::new();
-    let first = saying(&["chain.a", "upload"], "high");
+    let first = saying(&["chain.a", "exfil.upload"], "high");
     assert_eq!(hand_over(&mut known, &first), DeliveryNews::New);
-    let mut fork = saying(&["upload"], "medium");
+    let mut fork = saying(&["exfil.upload"], "medium");
     fork.source_path_hash = digest("", '7');
     assert_eq!(hand_over(&mut known, &fork), DeliveryNews::Known);
     fork.rule_ids.push("chain.b".into());
@@ -820,13 +842,25 @@ fn what_a_copy_said_hides_no_chain_of_another_call() {
 
 #[test]
 fn a_stored_value_is_bounded_and_keeps_what_the_record_says() {
-    let mut known = Known::new();
-    let ids = |from: usize| (from..from + 256).map(|n| format!("{n:0>200}")).collect();
-    let mut record = saying(&[], "low");
-    record.rule_ids = ids(0);
-    hand_over(&mut known, &record);
-    record.rule_ids = ids(200);
-    hand_over(&mut known, &record);
-    assert_eq!(hand_over(&mut known, &record), DeliveryNews::Known);
-    assert!(known.values().all(|value| value.len() < 64 * 1024));
+    let of = |from: usize| {
+        let mut record = saying(&[], "low");
+        record.rule_ids = (from..from + 256)
+            .map(|n| format!("rule.{}{n:0>3}", "a_".repeat(40)))
+            .collect();
+        record
+    };
+    for (first, second) in [(of(0), of(200)), (of(200), of(0))] {
+        let mut known = Known::new();
+        assert_eq!(hand_over(&mut known, &first), DeliveryNews::New);
+        let news = hand_over(&mut known, &second);
+        assert!(matches!(news, DeliveryNews::More { rule_ids, .. } if rule_ids.len() == 200));
+        // Not every rule has room any more. It is quiet then, whichever comes.
+        for record in [&first, &second, &first, &second] {
+            assert_eq!(hand_over(&mut known, record), DeliveryNews::Known);
+        }
+        let mut raised = first.clone();
+        raised.severity = "high".into();
+        assert_eq!(hand_over(&mut known, &raised), more(&[], true));
+        assert!(known.values().all(|value| value.len() < 64 * 1024));
+    }
 }

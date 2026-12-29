@@ -1909,7 +1909,10 @@ Event 3 object                                -- session events, unchanged
   | `Known` | Said before, also when it now says less. | Nothing. |
 
   Then write `entries()`: each is a key and a short text with the rule IDs and the
-  highest severity so far. There are none when nothing changed. Decide on suppression
+  highest severity so far. There are none when nothing changed. Keep the text as it is:
+  one that is not exactly valid gives `ContentUnknown`. It lists at most 256 rules. Once an
+  action had more than that over all its records, only a higher severity is still `More`.
+  Decide on suppression
   after the check, and store the entries of a suppressed action too: a chain found on it
   later is `More`. Look up, store the action and write the entries in one transaction,
   before you check the next record. Where two processes share the store, take its write
