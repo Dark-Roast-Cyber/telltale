@@ -196,6 +196,8 @@ pub(crate) struct DeliveryError {
     pub attempts: u32,
     pub message: String,
     pub undelivered: Option<Undelivered>,
+    /// How long the receiver asked to wait.
+    retry_after: Option<std::time::Duration>,
     /// The lock another process held, if that is why.
     busy: Option<crate::file_lock::LockBusy>,
     /// Whether the durable queue has no room, which a delivery can change.
@@ -214,6 +216,7 @@ impl DeliveryError {
             attempts,
             message,
             undelivered: None,
+            retry_after: None,
             busy: None,
             queue_is_full: false,
         }
@@ -962,7 +965,11 @@ impl SinkSet {
                             // The receiver is waited for, also if this panics.
                             let sent =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    send().map_err(|error| delivery_error_details(error.as_ref()))
+                                    send().map_err(|error| {
+                                        let asked = error.downcast_ref::<DeliveryError>();
+                                        let asked = asked.and_then(|error| error.retry_after);
+                                        (delivery_error_details(error.as_ref()), asked)
+                                    })
                                 }));
                             let _ = answered.send((at, row.row, sent));
                         });
@@ -987,7 +994,9 @@ impl SinkSet {
                 };
                 under_way -= 1;
                 let sent = sent.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                let next = match lanes[at].record(outbox, row, sent, now) {
+                // The wait for a retry begins now, not when the dispatch began.
+                let answered = clock.now_millis();
+                let next = match lanes[at].record(outbox, row, sent, answered) {
                     Ok(true) if stopped.is_none() => send_next(outbox, &mut lanes, at),
                     Ok(_) => Ok(false),
                     Err(error) => Err(error),

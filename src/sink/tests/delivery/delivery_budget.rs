@@ -203,6 +203,59 @@ fn an_outage_uses_up_the_attempts_of_one_row() {
     }
 }
 
+/// Takes some time to refuse an event for now, on a clock of its own.
+struct BusySink {
+    clock: Arc<FakeClock>,
+    takes: i64,
+    asks: Option<Duration>,
+}
+
+impl EventSink for BusySink {
+    fn name(&self) -> &str {
+        "remote"
+    }
+
+    fn emit(&self, _events: &[Event]) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+
+    fn emit_canonical_once(&self, _payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        self.clock.advance(self.takes);
+        let class = DeliveryErrorClass::HttpStatus { status: 429 };
+        let mut error = DeliveryError::new(class, 1, "busy");
+        error.retry_after = self.asks;
+        Err(error.into())
+    }
+}
+
+/// A dispatch can take seconds, and a wait that is over when it begins is none. The
+/// receiver can ask for a longer one, but not for days.
+#[test]
+fn the_wait_for_a_retry_begins_with_the_answer() {
+    for (asks, wait) in [
+        (None, 10),
+        (Some(Duration::ZERO), 10),
+        (Some(120 * SECOND), 120_000),
+        (Some(Duration::MAX), 3_600_000),
+    ] {
+        let directory = tempdir().expect("directory");
+        let clock = Arc::new(FakeClock::new(1_000));
+        let sink = BusySink {
+            clock: Arc::clone(&clock),
+            takes: 4_000,
+            asks,
+        };
+        let (sinks, events, path) = waiting(directory.path(), 1, vec![Box::new(sink)]);
+        sinks
+            .dispatch_within(&*clock, &scan_budget())
+            .expect("dispatch");
+        let outbox = Outbox::open(&path).expect("outbox");
+        let row = outbox.get_delivery(&events[0].event_id, "remote");
+        let row = row.expect("lookup").expect("row");
+        assert_eq!(row.next_attempt_at, Some(5_000 + wait), "{asks:?}");
+    }
+}
+
 /// A retry that is due comes before what was found later, or steady input would keep
 /// it back for ever.
 #[test]

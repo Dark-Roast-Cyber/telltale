@@ -67,6 +67,8 @@
   refused, are uncertain or were never sent: `event_count`, `refused_count`,
   `uncertain_count` and `not_sent_count` are new. See [what a failure
   says](docs/telemetry-output.md#delivery-guarantees).
+- Added, output: a `Retry-After` in seconds is honoured, by a best-effort sink up to 30
+  seconds and by durable delivery up to an hour.
 - Fixed, output: with durable delivery, one `telltale scan` sent only the first 100 ms of
   what waited, 1 to 4 of 300 events in a test, and in no particular order. It now sends
   for up to 5 seconds in all, in the order the events were found. The local log is

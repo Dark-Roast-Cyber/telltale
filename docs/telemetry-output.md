@@ -1201,7 +1201,12 @@ refuses other items for now (408, 429 or 5xx) until `max_attempts` is used up; t
 batch then waits for as long as another attempt would have. Any other failure, such as no
 connection, a request that is refused as a whole until its attempts are used up, a batch
 of which nothing was taken, or refused credentials, ends the delivery and is the one
-reported. `Retry-After` is not read.
+reported.
+
+If the receiver answers 429 or 5xx with a `Retry-After` in seconds, the next attempt does
+not come sooner. Durable delivery waits for at most an hour because of it. A best-effort
+sink waits for up to 30 seconds, and makes no other attempt if it is asked for more. A date
+is not read.
 
 A failure of a best-effort sink says what became of its events, in `sink_failures` of the
 scan summary and in the `sink_delivery_failure` alert:

@@ -188,6 +188,8 @@ impl HttpClient {
             DeliveryError::new(class, 1, format!("{operation} failed: {err}"))
         })?;
         let status = response.status().as_u16();
+        let retry_after = response.headers().get("retry-after");
+        let retry_after = retry_after.and_then(|value| value.to_str().ok()?.trim().parse().ok());
         let body = response.body_mut().read_to_string();
         let class = match status {
             200..=299 => {
@@ -207,11 +209,10 @@ impl HttpClient {
             401 | 403 => DeliveryErrorClass::AuthenticationBlocked { status },
             status => DeliveryErrorClass::HttpStatus { status },
         };
-        Err(DeliveryError::new(
-            class,
-            1,
-            format!("{operation} failed with HTTP {status}"),
-        ))
+        let message = format!("{operation} failed with HTTP {status}");
+        let mut error = DeliveryError::new(class, 1, message);
+        error.retry_after = retry_after.map(Duration::from_secs);
+        Err(error)
     }
 }
 
@@ -228,6 +229,9 @@ fn lost_answer(error: &ureq::Error) -> Option<DeliveryErrorClass> {
     }
 }
 
+/// A scan does not wait longer than this for a receiver that asks for it.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+
 /// One best-effort request's attempt cap and exponential backoff. The first
 /// attempt does not sleep; each later attempt sleeps the current delay and
 /// doubles it. Elasticsearch item resends draw from the same budget as the
@@ -237,6 +241,8 @@ pub(crate) struct RetryBudget {
     max_attempts: u32,
     used: u32,
     delay: Duration,
+    /// How long the receiver asked to wait before the next attempt.
+    retry_after: Duration,
     met_uncertainty: bool,
 }
 
@@ -246,6 +252,7 @@ impl RetryBudget {
             max_attempts: retry.max_attempts.max(1),
             used: 0,
             delay: Duration::from_millis(retry.base_delay_ms),
+            retry_after: Duration::ZERO,
             met_uncertainty: false,
         }
     }
@@ -270,7 +277,7 @@ impl RetryBudget {
 
     fn begin_attempt(&mut self) {
         if self.used > 0 {
-            thread::sleep(self.delay);
+            thread::sleep(self.delay.max(self.retry_after));
             self.delay = self.delay.saturating_mul(2);
         }
         self.used += 1;
@@ -298,7 +305,10 @@ impl RetryBudget {
                 error.class,
                 DeliveryErrorClass::TransportNoResponse | DeliveryErrorClass::Timeout
             );
-            if !retries_request(error.class) || self.exhausted() {
+            self.retry_after = error.retry_after.unwrap_or_default();
+            // Sooner than asked is no answer to a receiver that is busy.
+            let is_too_long = self.retry_after > MAX_WAIT;
+            if !retries_request(error.class) || self.exhausted() || is_too_long {
                 let mut error = if no_response {
                     last_response_error.unwrap_or(error)
                 } else {

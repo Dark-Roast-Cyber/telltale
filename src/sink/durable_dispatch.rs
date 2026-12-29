@@ -7,6 +7,12 @@ use super::outbox::{self, DeliveryState, DeliveryUpdate, Outbox, ReadyDelivery};
 use super::{DeliveryErrorClass, SinkEntry, SinkFailure, after_write};
 use crate::event::{PrivacySanitizer, SanitizationContext};
 
+/// A receiver cannot put a retry off for longer than this.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// Why a row was not taken, and how long the receiver asked to wait.
+pub(super) type Failure = ((DeliveryErrorClass, String), Option<Duration>);
+
 /// For how long new deliveries may start. One scan has one for all it sends, so it
 /// counts what each step of the scan spends.
 #[derive(Debug)]
@@ -93,7 +99,7 @@ impl DeliveryLane<'_> {
         &mut self,
         outbox: &mut Outbox,
         row: outbox::DeliveryRow,
-        sent: Result<(), (DeliveryErrorClass, String)>,
+        sent: Result<(), Failure>,
         now: i64,
     ) -> Result<bool, Box<dyn std::error::Error>> {
         let name = self.entry.sink.name();
@@ -105,7 +111,7 @@ impl DeliveryLane<'_> {
             last_error_class: None,
             updated_at: now,
         };
-        let Err((class, message)) = sent else {
+        let Err(((class, message), asked)) = sent else {
             outbox
                 .record_delivery_at(&row.event_id, name, update)
                 .map_err(after_write)?;
@@ -132,7 +138,9 @@ impl DeliveryLane<'_> {
             DeliveryState::Blocked
         } else if class.is_retryable() && attempts < retry.max_attempts.max(1) {
             let at = outbox::next_retry_at(now, retry.base_delay_ms, attempts);
-            update.next_attempt_at = Some(at);
+            let asked = asked.unwrap_or_default().min(MAX_RETRY_AFTER).as_millis();
+            let asked = now.saturating_add(i64::try_from(asked).unwrap_or(i64::MAX));
+            update.next_attempt_at = Some(at.max(asked));
             DeliveryState::Pending
         } else {
             DeliveryState::Dead
