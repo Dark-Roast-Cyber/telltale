@@ -265,7 +265,7 @@ impl ToolSpec {
     /// The row read against a call's arguments. `roles` is false for a call the
     /// row may not be the tool of: it keeps the kind and operands, which only add
     /// readings, and gets no argument role, which replaces one.
-    fn operation(
+    pub(crate) fn operation(
         &self,
         arguments: Option<&JsonValue>,
         roles: bool,

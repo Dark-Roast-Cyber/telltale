@@ -16,7 +16,7 @@ fn command(lead: usize) -> String {
 
 /// The rule ids a scan of `lines` stored for `client` detects, and the scan's
 /// source accounting.
-fn scan(client: &str, relative: &str, lines: &[Value]) -> (BTreeSet<String>, Value) {
+pub(super) fn scan(client: &str, relative: &str, lines: &[Value]) -> (BTreeSet<String>, Value) {
     let temp = tempdir().unwrap();
     let store = temp.path().join("stores").join(relative);
     fs::create_dir_all(store.parent().unwrap()).unwrap();

@@ -61,6 +61,9 @@
 - Fixed, scan: where a Codex or OpenCode script writes out several commands, rules that
   read text see each of them in full. Before, they saw Codex's as they stand in the
   script, so a command on a later line of a multi-line string could be missed.
+- Fixed, scan: the calls that Codex's `multi_tool_use.parallel` holds are read as the
+  calls they are. Before, their commands were only read as part of one JSON text, so
+  download-and-run chains and the command of a long call were missed.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

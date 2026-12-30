@@ -5,14 +5,18 @@
 //! arguments hold authored text (a command, terminal input or a message to
 //! another agent) declares the whole string as text.
 
+use serde_json::Value;
 use telltale_schema::observation::{
     JsonValue,
     ToolKind::{Delegate, FileRead, FileWrite, Other, Shell, Web},
-    ToolOperation,
+    ToolOperation, shell_quoted_argv,
 };
 
-use crate::sources::script::{Inputs, script_calls};
+use crate::sources::script::{Inputs, patch_contents, script_calls};
 use crate::tool_operation::{Members, ToolSpec};
+
+const PARALLEL: &str = "multi_tool_use.parallel";
+const PATCH_KEYS: &[&str] = &["input", "command", "patch"];
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
     // The command is an argv array.
@@ -34,19 +38,20 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
         .session_whole_text(),
     // A patch arrives as freeform text or under one of these keys.
     ToolSpec::new("apply_patch", FileWrite)
-        .patch(&["input", "command", "patch"])
-        .session_text(&["input", "command", "patch"])
+        .patch(PATCH_KEYS)
+        .session_text(PATCH_KEYS)
         .whole_text(),
-    // The code-mode script tools run a script that calls other tools. It is
-    // the argument text, or one of these keys.
+    // The code-mode tool runs a script that calls other tools. It is the
+    // argument text, or one of these keys.
     ToolSpec::new("exec", Other)
         .session_text(&["command", "cmd"])
         .whole_text()
         .script(exec_calls),
-    ToolSpec::new("multi_tool_use.parallel", Other)
+    // Holds other calls, as JSON.
+    ToolSpec::new(PARALLEL, Other)
         .session_text(&["command", "cmd"])
         .session_whole_text()
-        .script(exec_calls),
+        .script(parallel_calls),
     // A hosted search carries the action it ran: only opening a page has a URL.
     ToolSpec::new("web_search", Web).urls(&["url"]).optional(),
     ToolSpec::new("spawn_agent", Delegate).session_whole_text(),
@@ -94,6 +99,80 @@ fn script_text(arguments: Option<&JsonValue>) -> Option<String> {
     let members = Members::of(arguments);
     let raw = members.raw().map(str::to_owned);
     raw.or_else(|| ["cmd", "command"].iter().find_map(|key| members.text(key)))
+}
+
+/// The calls that `multi_tool_use.parallel` holds: a list `tool_uses`, each entry with
+/// the tool as `recipient_name`, `functions.<name>` for a built-in one, and its
+/// arguments as `parameters`. Each is read as a call of its own is. `None` where there
+/// is no such list.
+fn parallel_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
+    let Some(JsonValue::String(text)) = arguments else {
+        return None;
+    };
+    let arguments: Value = serde_json::from_str(text).ok()?;
+    let uses = arguments.get("tool_uses")?.as_array()?;
+    let operation = ToolOperation::new(Other).with_replaces_command();
+    Some(uses.iter().fold(operation, with_parallel_call))
+}
+
+fn with_parallel_call(operation: ToolOperation, entry: &Value) -> ToolOperation {
+    let name = entry["recipient_name"].as_str().unwrap_or_default();
+    let name = name.strip_prefix("functions.").unwrap_or(name);
+    // Text is a script or a patch, or an encoded object.
+    let (parameters, text) = match &entry["parameters"] {
+        Value::String(text) => (serde_json::from_str(text).unwrap_or_default(), text.clone()),
+        parameters => (parameters.clone(), parameters.to_string()),
+    };
+    let text = JsonValue::string(text);
+    let row = TOOLS
+        .iter()
+        .find(|spec| spec.name() == name && name != PARALLEL);
+    let call = row.map_or(ToolOperation::new(Other), |spec| {
+        spec.operation(Some(&text), true, false)
+    });
+    let mut commands = call.commands().to_vec();
+    let mut authored = call.authored_contents().to_vec();
+    if call.has_roles() {
+        authored.push(
+            patch_contents(&patch_text(&text).unwrap_or_default())
+                .1
+                .join("\n"),
+        );
+    } else if !call.replaces_command() {
+        let command = ["cmd", "command"]
+            .iter()
+            .find_map(|key| command_of(parameters.get(key)?));
+        commands = command.into_iter().collect();
+    }
+    let operation = commands
+        .into_iter()
+        .fold(operation, ToolOperation::with_command);
+    let operation = authored
+        .into_iter()
+        .fold(operation, ToolOperation::with_authored_content);
+    let paths = call.written_paths().iter();
+    let operation = paths.fold(operation, ToolOperation::with_written_path);
+    let operation = call
+        .read_paths()
+        .iter()
+        .fold(operation, ToolOperation::with_read_path);
+    call.urls().iter().fold(operation, ToolOperation::with_url)
+}
+
+fn patch_text(arguments: &JsonValue) -> Option<String> {
+    let members = Members::of(Some(arguments));
+    let raw = members.raw().map(str::to_owned);
+    raw.or_else(|| PATCH_KEYS.iter().find_map(|key| members.text(key)))
+}
+
+/// A command given as text or as an argv.
+fn command_of(value: &Value) -> Option<String> {
+    if let Value::String(command) = value {
+        return Some(command.clone());
+    }
+    let words = value.as_array()?.iter();
+    let words = words.map(|word| word.as_str().map(JsonValue::string));
+    shell_quoted_argv(&JsonValue::array(words.collect::<Option<_>>()?))
 }
 
 #[cfg(test)]

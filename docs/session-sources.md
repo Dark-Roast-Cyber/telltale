@@ -773,15 +773,18 @@ Codex adapter notes:
 - A completed item's record holds the ID of the rollout's root session
   (`session.root_id`). Where a rollout holds more than is kept of it, a record
   without room for all of its values goes without that ID.
-- A code-mode script (`exec`, `multi_tool_use.parallel`) is JavaScript, not shell
-  input, and is never run or evaluated. Read of it are the commands of the shell
-  tools and the patches of `apply_patch` that it calls as `tools.<name>(…)`, where
-  each is written out as one string. A command that the script puts together, takes
-  from a variable or a template with values, or calls under another name is not
-  read. The command of a script that writes out exactly one is evaluated as a
-  direct call's is; several are evaluated as lines of the call's argument text. The
-  script tool still counts as no shell. A script whose brackets or strings do not
-  close is evaluated as command text.
+- `multi_tool_use.parallel` holds a list of calls as JSON. Each is read as the call of
+  the tool it names: its command, patch, paths and URL. Of a tool that Telltale does not
+  know, such as an MCP server's, a `cmd` or `command` is read. The call itself counts as
+  one call and no shell.
+- A code-mode script (`exec`) is JavaScript, not shell input, and is never run or
+  evaluated. Read of it are the commands of the shell tools and the patches of
+  `apply_patch` that it calls as `tools.<name>(…)`, where each is written out as one
+  string. A command that the script puts together, takes from a variable or a template
+  with values, or calls under another name is not read. The command of a script that
+  writes out exactly one is evaluated as a direct call's is; several are evaluated as
+  lines of the call's argument text. The script tool still counts as no shell. A script
+  whose brackets or strings do not close is evaluated as command text.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
