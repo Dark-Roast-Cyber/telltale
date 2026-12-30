@@ -31,7 +31,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
 /// Versions what the action view reads, the shared transfer reading included.
-const NATIVE_ACTION_PROFILE_VERSION: u32 = 22;
+const NATIVE_ACTION_PROFILE_VERSION: u32 = 23;
 pub const REPLAY_ALGORITHM_VERSION: u32 = 1;
 /// Canonical action-only content; the frozen Event3 modifier remains unchanged.
 pub const DEFAULT_ACTION_DOWNLOAD_LINK_SCORE: u64 = 50;
@@ -2933,10 +2933,57 @@ fn shell_stage(tokens: &[String]) -> bool {
     })
 }
 
-/// A command stage that installs or runs a package.
+/// A command stage that installs a package, or fetches and runs one. Running a
+/// script or program of the project (`npm run build`, `cargo run`) is neither.
 fn package_stage(tokens: &[String]) -> bool {
+    let manager = command_word(tokens);
+    if !package_manager(manager) {
+        return false;
+    }
+    let mut words = tokens.iter().skip(1).map(String::as_str);
+    let option = |word: &str| word.starts_with('-');
+    match words.find(|word| install_verb(word) || matches!(*word, "run" | "init")) {
+        None => false,
+        Some("init") => {
+            matches!(manager, "npm" | "pnpm" | "yarn" | "bun")
+                && words.next().is_some_and(|word| !option(word))
+        }
+        Some("run") => match manager {
+            "pipx" => true,
+            "go" => words
+                .find(|word| !option(word))
+                .is_some_and(|program| program.contains('@')),
+            "uv" => {
+                // Up to the program. A word behind an option may be its value or the
+                // program, so either can be the installer: `uv run -q pip install x`.
+                let mut words = words.peekable();
+                let mut after_option = false;
+                while let Some(word) = words.next() {
+                    if word.starts_with("--with") {
+                        return true;
+                    }
+                    if !option(word) {
+                        let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+                        if package_manager(name) && words.peek().is_some_and(|w| install_verb(w)) {
+                            return true;
+                        }
+                        if !after_option {
+                            return false;
+                        }
+                    }
+                    after_option = option(word);
+                }
+                false
+            }
+            _ => false,
+        },
+        Some(_) => true,
+    }
+}
+
+fn package_manager(name: &str) -> bool {
     matches!(
-        command_word(tokens),
+        name,
         "npm"
             | "pnpm"
             | "yarn"
@@ -2951,12 +2998,11 @@ fn package_stage(tokens: &[String]) -> bool {
             | "apt-get"
             | "dnf"
             | "yum"
-    ) && tokens.iter().skip(1).any(|s| {
-        matches!(
-            s.as_str(),
-            "install" | "add" | "i" | "get" | "run" | "create" | "x"
-        )
-    })
+    )
+}
+
+fn install_verb(word: &str) -> bool {
+    matches!(word, "install" | "add" | "i" | "get" | "create" | "x")
 }
 
 fn contains(

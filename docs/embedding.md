@@ -1170,6 +1170,11 @@ Three scores exist and must stay distinct: native finding risk
   profile 21, and with them every `delivery_key` and delivery alias, also of actions
   that are read as before: a host can be given an action again that it handled. Replay
   identities do not change.
+  Native profile 23 reads `run` as a package install only where it fetches the package
+  it runs (`pipx run`, `uv run --with`, `go run` with a version), and a public key file
+  with a suffix in its name (`id_ed25519_work.pub`) as no private key. Semantic
+  identities, delivery keys and delivery aliases change from profile 22 as they did
+  before; replay identities do not.
   Action semantics 3 adds the rule scope `recorded_exclusion`: a custom rule with
   it on `command` selects from the quote-free reading (and each inner command's)
   and judges its exclusion on the recorded text, so a separator or quote inside a

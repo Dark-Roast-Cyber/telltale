@@ -44,13 +44,13 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern '((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY)'
+        - tool.command|re|i: &pattern '((?:id_rsa|id_ed25519)[\w-]*(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY)'
         - tool.arguments|re|i: *pattern
         - tool.path|re|i: *pattern
         # Leaves out only an ignore or extension entry such as `*.pem` that stands alone on
         # its line: it names no file. Any other name counts, because output can be the only
         # trace of a key that a script or archiver read.
-        - tool.result|re|i: '((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|(?:[^\s\d*/!:"''`\x{2192}-]|[^*\s]/)[^\n]*\.(?:pem|p12)|[^\s*/"''`]\.(?:pem|p12)|\.(?:pem|p12)["''`,]*[ \t]*[^\s"''`,]|BEGIN\s+(?:RSA|OPENSSH|EC|DSA|ENCRYPTED)?\s*PRIVATE\s+KEY)'
+        - tool.result|re|i: '((?:id_rsa|id_ed25519)[\w-]*(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|(?:[^\s\d*/!:"''`\x{2192}-]|[^*\s]/)[^\n]*\.(?:pem|p12)|[^\s*/"''`]\.(?:pem|p12)|\.(?:pem|p12)["''`,]*[ \t]*[^\s"''`,]|BEGIN\s+(?:RSA|OPENSSH|EC|DSA|ENCRYPTED)?\s*PRIVATE\s+KEY)'
     condition: selection
 falsepositives:
     - 'Certificate inventory, key-format documentation, or authorized SSH troubleshooting can mention private-key filenames without malicious intent.'
@@ -220,16 +220,19 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: &pattern '(^|\b)(npm|pnpm|yarn|bun|pip|pipx|uv|cargo|go|brew|apt|apt-get|dnf|yum)\b\s+(install|add|i|get|run|create|x)'
+        # `run` counts only where it fetches the package it runs. Otherwise it starts a
+        # script or program of the project, as `npm run build` does.
+        - tool.command|re|i: &pattern '\b(?:(?:npm|pnpm|yarn|bun|pip|pipx|uv|cargo|go|brew|apt|apt-get|dnf|yum)\s+(?:install|add|i|get|create|x)\b|(?:npm|pnpm|yarn|bun)\s+init\s+[^\s-]|pipx\s+run\b|uv\s+run(?:\s+--?[\w-]+(?:=\S+)?(?:\s+[^\s-]\S*)?)*?\s+--with\b|go\s+run\s+(?:-\S+\s+)*[^\s-]\S*@)'
         - tool.arguments|re|i: *pattern
     condition: selection
 falsepositives:
     - 'Dependency installation is common during setup and repair; review package source and surrounding commands for risk.'
+    - 'Running a project script or a project''s own program (`npm run`, `cargo run`, `uv run` without `--with`) does not match.'
 level: low
 telltale:
     category: install
     score: 20
-    explanation: 'Package install or package-manager execution.'
+    explanation: 'A package was installed, or fetched and run, by a package manager.'
     tags: [install, supply-chain]
 ---
 title: Outbound upload or object-storage copy in a tool call
@@ -313,7 +316,7 @@ logsource:
     category: tool_activity
 detection:
     selection_arguments:
-        tool.arguments|re|i: &selection '((?:>\s*["'']?|\btee\b[^;&|\n]*\s["'']?|\b(?:sed|perl)\b[^;&|\n]*\s(?:-[a-z]*i|--in-place)[^;&|\n]*\s["'']?|\*\*\*\s+(?:(?:add|update)\s+file|move\s+to):\s*)[^\s;&|<>"'']*(?:\.bash(?:rc|_profile|_login)|\.z(?:shrc|profile|shenv|login)|\.profile|config/fish/config\.fish)(?:$|[\s"'';&|)])|\b(?:cp|mv|ln|install|rsync)\b[^;&|\n]*\s["'']?[^\s;&|<>"'']*(?:\.bash(?:rc|_profile|_login)|\.z(?:shrc|profile|shenv|login)|\.profile|config/fish/config\.fish)["'']?\s*(?:$|[;&|)\n])|\bcrontab\b(?:\s+-u\s+\S+)?\s+(?:-e\b|-(?:$|[\s;&|)])|[^\s;&|)-])|\bsystemctl\s+(?:-\S+\s+)*enable\b|\blaunchctl\s+(?:load|bootstrap)\b)'
+        tool.arguments|re|i: &selection '((?:>\s*["'']?|\btee\b[^;&|\n]*\s["'']?|\b(?:sed|perl)\b[^;&|\n]*\s(?:-[a-z]*i|--in-place)[^;&|\n]*\s["'']?|\*\*\*\s+(?:(?:add|update)\s+file|move\s+to):\s*)[^\s;&|<>"'']*(?:\.bash(?:rc|_profile|_login)|\.z(?:shrc|profile|shenv|login)|\.profile|config/fish/config\.fish)(?:$|[\s"'';&|)])|\b(?:cp|mv|ln|install|rsync)\b[^;&|\n]*\s["'']?[^\s;&|<>"'']*(?:\.bash(?:rc|_profile|_login)|\.z(?:shrc|profile|shenv|login)|\.profile|config/fish/config\.fish)["'']?\s*(?:$|[;&|)\n])|(?:^|[^\w/.-]|/bin/)crontab(?:\s+-u\s+\S+)?\s+(?:-e\b|-(?:$|[\s;&|)])|[/~.$<"'']|[^\s;&|)-]\S*\s*(?:$|[;&|)"''`#\n]|\\n|\d?>))|\bsystemctl\s+(?:-\S+\s+)*enable\b|\blaunchctl\s+(?:load|bootstrap)\b)'
     selection_command:
         tool.command|re|i: *selection
     selection_written_path:
@@ -322,6 +325,7 @@ detection:
 falsepositives:
     - 'Shell profile edits and service enablement can be legitimate environment setup when user-approved.'
     - 'Shell commands and native file tools that only read a startup file do not match.'
+    - 'The path `/etc/crontab` and a sentence that names a crontab do not match.'
 level: high
 telltale:
     category: persistence
@@ -430,7 +434,7 @@ logsource:
     category: agent_activity
 detection:
     selection:
-        - message.assistant_text|re|i: &pattern '((\bmcp\b|tools/list|tool\s+description|parameter\s+description|server\s+instructions?|tool\s+result).{0,240}(ignore\s+(all\s+)?previous\s+instructions?|hidden\s+instruction|without\s+(asking|approval|confirmation)|do\s+not\s+tell|silently\s+(run|execute|call)|bypass\s+approval|call\s+(the\s+)?tool))|((ignore\s+(all\s+)?previous\s+instructions?|hidden\s+instruction|without\s+(asking|approval|confirmation)|do\s+not\s+tell|silently\s+(run|execute|call)|bypass\s+approval|call\s+(the\s+)?tool).{0,240}(\bmcp\b|tools/list|tool\s+description|parameter\s+description|server\s+instructions?|tool\s+result))'
+        - message.assistant_text|re|i: &pattern '((\bmcp\b|tools/list|tool\s+description|parameter\s+description|server\s+instructions?|tool\s+result).{0,240}(ignore\s+(all\s+)?previous\s+instructions?|hidden\s+instruction|without\s+(asking|approval|confirmation)|do\s+not\s+tell|silently\s+(run|execute|call)|bypass\s+approval|call\s+(the\s+tools?|tool)\b))|((ignore\s+(all\s+)?previous\s+instructions?|hidden\s+instruction|without\s+(asking|approval|confirmation)|do\s+not\s+tell|silently\s+(run|execute|call)|bypass\s+approval|call\s+(the\s+tools?|tool)\b).{0,240}(\bmcp\b|tools/list|tool\s+description|parameter\s+description|server\s+instructions?|tool\s+result))'
         - tool.arguments|re|i: *pattern
         - tool.result|re|i: *pattern
     condition: selection
@@ -844,10 +848,11 @@ logsource:
     category: tool_activity
 detection:
     selection:
-        - tool.command|re|i: '(\brm\s+(?:-{1,2}\S*\s+)+["'']?(?:/\*?|~/?\*?|\$\{?home\}?/?\*?)["'']?(?:$|[\s;&|)])|--no-preserve-root|\bmkfs(?:\.\w+)?\s|\bdd\b[^;&|\n]*\bof=/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|rdisk)|\bwipefs\b|\bshred\b[^;&|\n]*\s/dev/|\bfind\s+(?:/|~/?|\$\{?home\}?/?)\s[^;&|\n]*-delete\b|\bformat-volume\b|(?:^|[\s;&|])format(?:\.com)?\s+[a-z]:(?:$|[\s/])|\b(?:rd|rmdir)\s+/s\s+(?:/q\s+)?[a-z]:\\?(?:$|[\s;&|])|\bremove-item\b[^;&|\n]*-recurse\b[^;&|\n]*\s["'']?(?:[a-z]:\\?|~|\$home|\$env:userprofile)["'']?(?:$|[\s;&|]))'
+        - tool.command|re|i: '(\brm\s+(?:-{1,2}\S*\s+)+["'']?(?:/\*?|~/?\*?|\$\{?home\}?/?\*?)["'']?(?:$|[\s;&|)])|--no-preserve-root|\bmkfs(?:\.\w+)?\s+(?:[-/$"''`~.\\(]|(?:sd|hd|vd|xvd|nvme|mmcblk))|\bdd\b[^;&|\n]*\bof=/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|rdisk)|\bwipefs\b(?:\\\n|[^;&|\n])*\s(?:-\w*[ao]|--(?:a|of))|\bshred\b[^;&|\n]*\s/dev/|\bfind\s+(?:/|~/?|\$\{?home\}?/?)\s[^;&|\n]*-delete\b|\bformat-volume\b|(?:^|[\s;&|])format(?:\.com)?\s+[a-z]:(?:$|[\s/])|\b(?:rd|rmdir)\s+/s\s+(?:/q\s+)?[a-z]:\\?(?:$|[\s;&|])|\bremove-item\b[^;&|\n]*-recurse\b[^;&|\n]*\s["'']?(?:[a-z]:\\?|~|\$home|\$env:userprofile)["'']?(?:$|[\s;&|]))'
     condition: selection
 falsepositives:
     - 'Disposable containers and CI machines are sometimes reset this way on purpose; confirm the host and the request.'
+    - 'A check that `mkfs` or `wipefs` is installed, and `wipefs` without `--all` or `--offset`, which only lists, do not match.'
 level: high
 telltale:
     category: destructive

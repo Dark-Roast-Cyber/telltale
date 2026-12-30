@@ -289,7 +289,10 @@ pub(super) fn names_credentials(path: &str) -> bool {
             let after = &path[at + name.len()..];
             // The newer names count as whole words only.
             let whole = !path[..at].ends_with(word) && !after.starts_with(|c| word(c) || c == '-');
-            !after.starts_with(".pub") && (whole || KEYS[..2].contains(name))
+            // The older two may have more to their name, which `.pub` follows.
+            let rest = after.trim_start_matches(|c| word(c) || c == '-');
+            let public = after.starts_with(".pub") || rest.starts_with(".pub");
+            !public && (whole || KEYS[..2].contains(name))
         })
     };
     let env = |step: &str| {

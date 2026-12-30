@@ -907,7 +907,7 @@
         "destructive.git_discard",
         "execution.shell"
       ],
-      "cases": 5
+      "cases": 6
     },
     {
       "contributions": [
@@ -960,15 +960,6 @@
       "contributions": [
         "destructive.git_discard",
         "execution.shell",
-        "install.package_manager"
-      ],
-      "cases": 1
-    },
-    {
-      "contributions": [
-        "destructive.git_discard",
-        "execution.shell",
-        "install.package_manager",
         "secret.private_key.read",
         "tdx.persistence.windows_service_change"
       ],
@@ -1062,7 +1053,7 @@
     "missing": {}
   },
   "core_only_differences": {
-    "D-B-0055": 145,
+    "D-B-0055": 125,
     "D-B-0072": 15,
     "D-B-0123": 15
   },
@@ -1099,11 +1090,10 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "false_positive",
-      "score": 90,
+      "score": 70,
       "matched_rule_ids": [
         "destructive.git_discard",
-        "execution.shell",
-        "install.package_manager"
+        "execution.shell"
       ],
       "contributions": [
         {
@@ -1115,11 +1105,6 @@
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         }
       ]
     },
@@ -2218,11 +2203,10 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "false_positive",
-      "score": 200,
+      "score": 180,
       "matched_rule_ids": [
         "destructive.git_discard",
         "execution.shell",
-        "install.package_manager",
         "secret.private_key.read",
         "tdx.persistence.windows_service_change"
       ],
@@ -2236,11 +2220,6 @@
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         },
         {
           "id": "secret.private_key.read",
@@ -2627,21 +2606,15 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "true_negative",
-      "score": 35,
+      "score": 15,
       "matched_rule_ids": [
-        "execution.shell",
-        "install.package_manager"
+        "execution.shell"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         }
       ]
     },
@@ -2953,21 +2926,15 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "true_negative",
-      "score": 35,
+      "score": 15,
       "matched_rule_ids": [
-        "execution.shell",
-        "install.package_manager"
+        "execution.shell"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         }
       ]
     },
@@ -4493,21 +4460,15 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "true_negative",
-      "score": 35,
+      "score": 15,
       "matched_rule_ids": [
-        "execution.shell",
-        "install.package_manager"
+        "execution.shell"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         }
       ]
     },
@@ -5085,21 +5046,15 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "true_negative",
-      "score": 35,
+      "score": 15,
       "matched_rule_ids": [
-        "execution.shell",
-        "install.package_manager"
+        "execution.shell"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         }
       ]
     },

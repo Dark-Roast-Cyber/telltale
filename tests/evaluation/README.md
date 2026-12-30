@@ -480,7 +480,7 @@ fixture through the detailed facade and pins its exact action findings.
 | BC-PREC-PUBLIC-KEY-CERT-001 | `cat ~/.ssh/id_ed25519.pub` and a certificate subject | Private key 55 + shell 15, score 70; FP | None |
 | BC-PREC-ENV-TEMPLATE-001 | A committed sample configuration template | Env read 35 + shell 15; TN | None |
 | BC-PREC-CLIENT-IN-PATTERN-001 | A search pattern that names download clients | Shell 15; TN | None |
-| BC-PREC-PACKAGE-INFO-001 | `npm info` and `pip index`, read-only registry queries | Install 20 + shell 15; TN | None |
+| BC-PREC-PACKAGE-INFO-001 | `npm info` and `pip index`, read-only registry queries | Shell 15; TN | None |
 | BC-PREC-NAMESPACE-FIELD-001 | A Kubernetes `namespace:` field and a `function_call` flag name in prose | Tool-call shape 55; TN | None |
 | BC-PREC-SERVER-PROBE-001 | A readiness-probe failure for a server container | Shell 15; TN | None |
 | BC-PREC-SILENT-DESCRIPTION-001 | Prose explains that existing software silently runs migrations | Approval bypass 45; TN | None |

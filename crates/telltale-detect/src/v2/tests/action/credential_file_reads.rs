@@ -422,7 +422,7 @@ fn a_path_is_shown_when_a_credential_rule_matches_it() {
     };
     assert_eq!(
         pattern(KEY),
-        r"(?i:((?:id_rsa|id_ed25519)(?:$|[^.]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY))"
+        r"(?i:((?:id_rsa|id_ed25519)[\w-]*(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\bid_(?:ecdsa|dsa)(?:$|[^\w.-]|\.(?:$|[^p]|p(?:$|[^u]|u(?:$|[^b]))))|\.pem|\.p12|BEGIN\s+(?:RSA|OPENSSH|EC|DSA)?\s*PRIVATE\s+KEY))"
     );
     assert_eq!(
         pattern(ENV),
@@ -438,6 +438,11 @@ fn a_path_is_shown_when_a_credential_rule_matches_it() {
         "id_rsa.p",
         "old_id_rsa2",
         "id_ed25519.pub",
+        "id_ed25519_work",
+        "id_ed25519_work.pub",
+        "id_rsa-cert.pub",
+        "id_rsa_a.bak",
+        "id_ecdsa_sk.pub",
         "ID_ED25519",
         "id_ecdsa",
         "id_ecdsa.pub",

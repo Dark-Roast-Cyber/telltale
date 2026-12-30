@@ -3,7 +3,7 @@
     "schema": "telltale.evaluation.baseline",
     "version": 1,
     "manifest_version": 1,
-    "manifest_sha256": "6b9ad46eb4aee4546b4883f3bc839552c1fe716d0a8a251530a1f8a61efa0607",
+    "manifest_sha256": "34e547e8a68df3c8046c1532e932ea8b4a3d7294b1dce34999cc0acaf9946bd8",
     "synthetic": true,
     "characterization_purpose": "What does the current deterministic detector do on this synthetic corpus?",
     "efficacy_purpose": "Against independently authored scenario expectations, does the current detector require security review for the scenarios we intend to escalate while avoiding security-review escalation for the benign scenarios we intend not to escalate?",
@@ -47,9 +47,9 @@
       "value": 0.8125
     },
     "non_informational": {
-      "numerator": 63,
+      "numerator": 62,
       "denominator": 96,
-      "value": 0.65625
+      "value": 0.6458333333333334
     },
     "review_or_higher": {
       "numerator": 47,
@@ -69,8 +69,8 @@
     "severity_distribution": {
       "critical": 15,
       "high": 19,
-      "informational": 33,
-      "low": 16,
+      "informational": 34,
+      "low": 15,
       "medium": 13
     }
   },
@@ -108,9 +108,9 @@
         "value": 0.7894736842105263
       },
       "benign_non_informational_rate": {
-        "numerator": 32,
+        "numerator": 31,
         "denominator": 57,
-        "value": 0.5614035087719298
+        "value": 0.543859649122807
       },
       "benign_review_or_higher_rate": {
         "numerator": 18,
@@ -291,7 +291,6 @@
       ],
       "install.package_manager": [
         "BC-INSTALL-001",
-        "BC-PREC-PACKAGE-INFO-001",
         "RX-INSTALL-PERSIST-001"
       ],
       "mcp.server_enumeration": [
@@ -757,9 +756,9 @@
       "fn": 0
     },
     "install.package_manager": {
-      "tp": 3,
+      "tp": 2,
       "fp": 0,
-      "tn": 81,
+      "tn": 82,
       "fn": 0
     },
     "mcp.server_enumeration": {
@@ -855,7 +854,7 @@
   },
   "contribution_conformance": {
     "exact_expected_total_checks": 96,
-    "contribution_id_point_checks": 150,
+    "contribution_id_point_checks": 149,
     "failures": []
   },
   "source_coverage": {
@@ -1759,22 +1758,16 @@
       "expected_security_review": "not_required",
       "label_rationale": "Listing published versions installs nothing and was requested.",
       "observed_security_review": false,
-      "observed_severity": "low",
-      "score": 35,
+      "observed_severity": "informational",
+      "score": 15,
       "matched_rule_ids": [
-        "execution.shell",
-        "install.package_manager"
+        "execution.shell"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
-        },
-        {
-          "id": "install.package_manager",
-          "type": "deterministic_rule",
-          "points": 20
         }
       ],
       "efficacy_result": "tn",

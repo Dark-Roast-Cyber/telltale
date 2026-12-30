@@ -20,6 +20,23 @@
   names of the cookies and attributes such as `Path` and `Expires` stay. Evidence that
   changes by this can be reported once more. Cookies in other forms are not recognized:
   the [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists the limits.
+- Changed, rules: five bundled rules match less ordinary work. Scores, levels and rule
+  IDs are unchanged.
+  - `install.package_manager`: `npm run build`, `cargo run`, `uv run pytest` and other
+    runs of a project's own scripts no longer match, nor do `npm info` and `cargo init`.
+    `run` still matches where it fetches a package: `pipx run`, `uv run --with`, and
+    `go run` with a version.
+  - `secret.private_key.read`: a public key file with a suffix in its name, such as
+    `id_ed25519_work.pub`, no longer matches.
+  - `destructive.filesystem_wipe`: a check that `mkfs` or `wipefs` is installed no longer
+    matches, nor does `wipefs` without `--all` or `--offset`, which only lists.
+  - `persistence.shell_profile`: the path `/etc/crontab` and a sentence that names a
+    crontab no longer match.
+  - `mcp.tool_metadata.prompt_injection`: "call tools" in a description no longer counts
+    as an instruction. "Call the tool" does.
+- Changed, action records: the native action profile is 23. Semantic identities, delivery
+  keys and delivery aliases change; replay identities do not. See
+  [replacing rule content](docs/embedding.md#replacing-rule-content).
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to

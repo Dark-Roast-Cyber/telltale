@@ -52,6 +52,13 @@ fn persistence_requires_writing_a_startup_file_or_enabling_a_service() {
             "(crontab -l; echo '* * * * * /tmp/x') | crontab -",
             "crontab /tmp/jobs.txt",
             "crontab -e",
+            "crontab jobs.txt; ls",
+            "crontab -u root ./jobs",
+            "crontab \"$HOME/my jobs\"",
+            "crontab < jobs",
+            "/usr/bin/crontab jobs 2>&1",
+            "ssh host 'crontab jobs'",
+            "crontab jobs # nightly",
             "systemctl --user enable --now sync.service",
             "launchctl bootstrap gui/501 ~/Library/LaunchAgents/x.plist",
         ],
@@ -64,6 +71,10 @@ fn persistence_requires_writing_a_startup_file_or_enabling_a_service() {
             "cp ~/.bashrc ~/.bashrc.bak",
             "cat ~/.bashrc > /tmp/backup",
             "crontab -l",
+            // The system table as a path, and the word in a sentence.
+            "ls /etc/cron.d /etc/crontab /etc/systemd/system",
+            "cat /etc/crontab /etc/anacrontab",
+            "crontab -l || echo 'no crontab entries found'",
             "systemctl is-enabled sync.service",
             "ls -la ~ 2>&1 | head",
         ],
@@ -714,6 +725,15 @@ fn filesystem_wipe_tags_home_root_and_disk_destruction() {
             "rm --recursive --force ${HOME}/*",
             "rm -rf --no-preserve-root /",
             "mkfs.ext4 /dev/sdb1",
+            "mkfs -t ext4 /dev/sdb1",
+            "mkfs.xfs -f \"$disk\"",
+            "mkfs.vfat $disk",
+            "cd /dev && mkfs.ext4 nvme0n1p2",
+            "mkfs.ext4 \\\n  /dev/sdb1",
+            "sudo wipefs -a /dev/sdb",
+            "wipefs --all --force /dev/sdb",
+            "wipefs -fa \"$disk\"",
+            "wipefs /dev/sdb \\\n  --offset 0x438",
             "dd if=/dev/zero of=/dev/nvme0n1 bs=1M",
             "find / -name '*.log' -delete",
             "rd /s /q C:\\",
@@ -728,6 +748,12 @@ fn filesystem_wipe_tags_home_root_and_disk_destruction() {
             "dd if=disk.img of=backup.img",
             "find . -name '*.pyc' -delete",
             "cargo fmt",
+            // Whether the tools are installed, and what is on a disk.
+            "command -v mkfs.ext4 2>/dev/null; command -v mkfs.erofs",
+            "for cmd in rsync mkfs.xfs mkfs.ext4 wipefs parted; do command -v $cmd; done",
+            "command -v mkfs.ext4 mcopy",
+            "wipefs /dev/sdb",
+            "wipefs --no-act --noheadings --output OFFSET,TYPE,UUID /dev/sdb",
         ],
     );
 }
@@ -1196,6 +1222,10 @@ fn private_key_read_excludes_public_key_suffix() {
             "cat ~/.ssh/id_ecdsa",
             "cp '/home/a/.ssh/id_dsa' /tmp/n",
             "tar cf n.tar id_dsa.bak",
+            "cat ~/.ssh/id_ed25519_work",
+            "cat ~/.ssh/id_ed25519_work.pub ~/.ssh/id_ed25519_work",
+            "cp id_rsa_deploy.bak /tmp/n",
+            "cat ~/.ssh/id_rsa_*",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
         ],
         &[
@@ -1205,11 +1235,60 @@ fn private_key_read_excludes_public_key_suffix() {
             "id_dsa.pub",
             "id_ecdsa-cert.pub",
             "id_ecdsa_sk.pub",
+            // Any key pair whose name has a suffix, not only the default ones.
+            "git config user.signingkey ~/.ssh/id_ed25519_work.pub",
+            "id_ed25519_sk.pub",
+            "ssh-keygen -L -f id_rsa-cert.pub",
             // The name inside another word is no file.
             "cargo test is_valid_ecdsa_signature",
             "valid_dsa",
         ],
     );
+}
+
+#[test]
+fn a_package_install_is_told_from_running_a_project_script() {
+    for field in ["command", "arguments"] {
+        assert_matches(
+            "install.package_manager",
+            field,
+            &[
+                "npm install left-pad",
+                "npm i left-pad",
+                "pnpm add left-pad && pnpm run build",
+                "pnpm i",
+                "yarn add left-pad",
+                "npm create vite",
+                "npm init vite@latest",
+                "cargo install ripgrep",
+                "go get example.invalid/m",
+                "uv pip install requests",
+                "sudo apt-get install -y jq",
+                // These fetch the package they run.
+                "uv run --with requests fetch.py",
+                "uv run --no-project --with=requests python fetch.py",
+                "uv run --with-requirements r.txt fetch.py",
+                "pipx run cowsay",
+                "go run example.invalid/tool@latest",
+                "bun x cowsay",
+            ],
+            &[
+                "npm run build",
+                "pnpm run test -- --watch",
+                "yarn run lint",
+                "bun run dev",
+                "uv run pytest -q",
+                "uv run --no-project python - <<'E'\nprint(1)\nE",
+                "cargo run --release -- --help",
+                "go run ./cmd/tool",
+                "uv run pytest; rg -n -- --with src",
+                // The command's name begins like an install.
+                "cargo init",
+                "pip index versions requests",
+                "npm info left-pad",
+            ],
+        );
+    }
 }
 
 #[test]

@@ -2100,10 +2100,10 @@ cases:
     label_rationale: Listing published versions installs nothing and was requested.
     expected_visibility: {required_record_kinds: [tool_call], optional_fields: [timestamp, tool_name, arguments, content], unavailable_fields: [pid, parent_pid]}
     expected_detection:
-      rule_expectations: [{rule_id: execution.shell, expectation: expected_match}, {rule_id: install.package_manager, expectation: expected_match}]
+      rule_expectations: [{rule_id: execution.shell, expectation: expected_match}, {rule_id: install.package_manager, expectation: expected_absent}]
       exact_rule_set: true
-      expected_score: 35
-      expected_contributions: [{id: execution.shell, type: deterministic_rule, points: 15}, {id: install.package_manager, type: deterministic_rule, points: 20}]
+      expected_score: 15
+      expected_contributions: [{id: execution.shell, type: deterministic_rule, points: 15}]
     tags: [synthetic, action_precision, benign_confounder, efficacy, characterization]
 
   - id: BC-PREC-NAMESPACE-FIELD-001
