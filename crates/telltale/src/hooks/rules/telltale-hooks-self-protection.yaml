@@ -940,7 +940,7 @@ detection:
     selection_command:
         tool.command|re|i|recorded_exclusion: '(?s)(?:^|[^-A-Za-z0-9_.])(?:npx|pnpx|bunx|dlx|npm\s+(?:exec|x))\s.*{{HARNESS_PACKAGES}}\b'
     filter_command:
-        tool.command|re|i|recorded_exclusion: '^\s*(?:cd +[!*-:=?-\[\]-_a-{}~]+ *(?:&&|;)\s*)*{{READERS}}$|{{DRY_RUN_OR_HELP}}'
+        tool.command|re|i|recorded_exclusion: '^\s*(?:cd +[!*-:=?-\[\]-_a-{}~]+ *(?:&&|;)\s*)*{{READERS}}$|{{DRY_RUN_OR_HELP}}|(?s:\btelltale(?:-hooks(?:\.exe)?|(?:\.exe)?\s+hooks)\s.*(?:\buninstall\b|--allow-user-hooks\b))'
     condition: selection_command and not filter_command
 falsepositives:
     - 'A command that names a harness package as text to a program that is not a known reader.'
@@ -948,7 +948,7 @@ level: medium
 telltale:
     category: approval_bypass
     score: 60
-    explanation: 'The same for a harness run through a package runner: `setsid npx @openai/codex`.'
+    explanation: 'The same for a harness run through a package runner: `setsid npx @openai/codex`. A command that also uninstalls the hook is left to hook_uninstall_failsafe.'
     tags: [self-protection, harness-protection, hooks, defense-evasion, nested-agent]
 ---
 title: 'Agent command names the uninstall of the hook'

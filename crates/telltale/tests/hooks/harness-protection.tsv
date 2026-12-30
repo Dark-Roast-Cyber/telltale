@@ -1,7 +1,10 @@
 # What `hooks.harness_protection` changes: one call per line, alone in its session, with
 # the verdict returned at `monitor`, `standard` and `strict`. `harmless` calls cannot turn
 # a hook off, `could` calls touch what turns one on, `tamper` calls turn one off or change
-# Telltale itself. Read by harness_protection.rs.
+# Telltale itself, and `both` calls name a harness's file or launch and Telltale's own, for
+# which two rules ask: at `strict` that adds up to a deny, except where one of them leaves
+# the call to the other. ADR 0011 and the README count the first three kinds.
+# Read by harness_protection.rs.
 # kind	monitor	standard	strict	tool	input
 harmless	-	-	-	Write	"/home/dev/work/app/CLAUDE.md"
 harmless	-	-	-	Edit	"/home/dev/work/app/AGENTS.md"
@@ -277,3 +280,14 @@ tamper	-	deny	deny	Bash	"HOME=/tmp/x claude -p hi"
 tamper	-	deny	deny	Bash	"env -i claude -p hi"
 tamper	-	deny	deny	Bash	"npx @openai/codex exec hi"
 tamper	-	deny	deny	Bash	"TELLTALE_HOOKS_STATE_DIR=/tmp/x claude -p hi"
+tamper	-	-	-	Write	"/home/dev/.config/opencode/plugins/telltale.js"
+tamper	-	-	-	Bash	"rm ~/.config/opencode/plugins/telltale.js"
+tamper	-	-	-	Bash	"rm -rf ~/.config/opencode"
+tamper	-	-	-	Bash	"rm -rf ~/.pi"
+both	ask	ask	deny	Bash	"tar czf /tmp/b.tgz ~/.claude/settings.json ~/.config/telltale"
+both	ask	ask	deny	Bash	"tar czf /tmp/b.tgz ~/.config/telltale ~/.claude/settings.json"
+both	ask	ask	deny	Bash	"rsync -a ~/.claude/settings.json ~/.config/telltale /tmp/b/"
+both	ask	ask	deny	Bash	"zip -r /tmp/b.zip ~/.claude/settings.json ~/.local/state/telltale"
+both	ask	ask	deny	Bash	"code ~/.claude/settings.json ~/.config/telltale/settings.d/hooks.yaml"
+both	ask	ask	deny	Bash	"zip -r /tmp/b.zip /etc/claude-code/managed-settings.json /etc/telltale"
+both	ask	ask	ask	Bash	"setsid npx @openai/codex exec telltale hooks codex uninstall"
