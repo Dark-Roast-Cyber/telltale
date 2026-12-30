@@ -386,6 +386,7 @@ impl Engine {
             })
             .map(|(id, _)| id)
             .collect();
+        engine.semantic_identity = semantic_identity(&engine.pipeline, &engine.options)?;
         Ok(engine)
     }
 
@@ -486,11 +487,7 @@ impl Engine {
         // The journal holds calls that were stopped, and a result only for one
         // the harness reports as finished.
         options.chains_need_results = true;
-        let semantic_identity = pipeline
-            .semantic_provenance(&options)
-            .map_err(EngineError::Provenance)?
-            .identity()
-            .to_owned();
+        let semantic_identity = semantic_identity(&pipeline, &options)?;
         Ok(Self {
             pipeline,
             options,
@@ -947,6 +944,15 @@ impl Engine {
             .ok_or(EngineError::NoResult)?;
         Ok((scan, scan_ms))
     }
+}
+
+fn semantic_identity(
+    pipeline: &Pipeline,
+    options: &DetailedEvaluationOptions,
+) -> Result<String, EngineError> {
+    let provenance = pipeline.semantic_provenance(options);
+    let provenance = provenance.map_err(EngineError::Provenance)?;
+    Ok(provenance.identity().to_owned())
 }
 
 /// The points of one action finding that an evaluation goes by.

@@ -296,6 +296,47 @@ fn a_chain_that_needs_a_recorded_rule_does_not_count() {
     }
 }
 
+/// Nor does it hide a chain: one it completed, and with it used up the first step of,
+/// is still open for a later call that counts.
+#[test]
+fn a_recorded_rule_uses_up_no_chain_for_a_later_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (marker, chain) = CHAIN.split_once("---\n").unwrap();
+    let unrelated = marker
+        .replace("5f1a01", "5f1a03")
+        .replace("synthetic.marker", "synthetic.unrelated")
+        .replace("synthetic-marker", "synthetic-unrelated")
+        .replace("category: synthetic_marker", "category: approval_bypass");
+    let chain = chain
+        .replace("    within_calls: 3\n    order: any\n", "")
+        .replace(
+            "[approval_bypass, synthetic_marker]",
+            "[synthetic_marker, approval_bypass]",
+        )
+        .replace("score: 80", "score: 85");
+    let path = rules(&dir, &format!("{marker}---\n{unrelated}---\n{chain}"));
+    let run = |level, between: &[&str]| {
+        let mut h = with(level, |c| c.rules.packs.local.push(path.clone()));
+        for (n, command) in ["echo synthetic-marker"].iter().chain(between).enumerate() {
+            h.pre_bash(&format!("toolu_{n}"), command);
+            h.post_bash(&format!("toolu_{n}"), command, "done");
+        }
+        let out = h.pre_bash("toolu_last", "echo synthetic-unrelated");
+        (
+            verdict(&out).map(str::to_owned),
+            h.decision_for("toolu_last"),
+        )
+    };
+    let (alone, _) = run(Monitor, &[]);
+    assert_eq!(alone.as_deref(), Some("deny"));
+    let (after, record) = run(Monitor, &[HARNESS_DENY]);
+    assert_eq!(after, alone);
+    // What it was decided on is what it reports.
+    assert_eq!(record["decision"]["action_score"], 95);
+    let ids = record["decision"]["rule_ids"].as_array().unwrap();
+    assert!(ids.contains(&json!("chain.synthetic")));
+}
+
 /// The group is that of the bundled rules: a rule that replaces one of them stays in it,
 /// and a tag on a rule of the operator's own puts it in none.
 #[test]

@@ -229,8 +229,9 @@ pub struct DetailedEvaluationOptions {
     pub chains_need_results: bool,
     /// Rules, by ID, that a host records and does not act on. They match, score and
     /// complete chains as ever, and [`ActionFinding::remainder`] says what an action
-    /// comes to without them. Findings, and with them the semantic identity, stay the
-    /// same.
+    /// comes to without them. One thing is added to the findings: a chain that such a
+    /// rule completed is reported again for a later action that completes it without
+    /// the rule. The semantic identity names these rules. Empty, nothing changes.
     pub set_apart: BTreeSet<String>,
 }
 impl DetailedEvaluationOptions {
@@ -758,8 +759,9 @@ impl ActionFinding {
     /// [`DetailedEvaluationOptions::chains_need_results`] left it for this one. A host
     /// that adds up the scores of a session's calls takes them off, so that trying
     /// one thing again and again does not add up to many. For a process chain these
-    /// are all points of a repeat that a scan without the option leaves out. 0 without
-    /// the option.
+    /// are all points of a repeat that a scan without the option leaves out. So are those
+    /// of a chain reported again for [`DetailedEvaluationOptions::set_apart`]. 0 without
+    /// either option.
     pub fn repeated_chain_points(&self) -> u64 {
         self.repeated_chain_points
     }
@@ -1160,6 +1162,12 @@ pub(crate) fn provenance_with(
     }
     if options.chains_need_results {
         frame(&mut hash, b"chains-need-results");
+    }
+    if !options.set_apart.is_empty() {
+        frame(&mut hash, b"set-apart");
+        for id in &options.set_apart {
+            frame(&mut hash, id.as_bytes());
+        }
     }
     if let Some(tokenization) = tokenization {
         frame(&mut hash, b"tokenization");
@@ -3143,6 +3151,7 @@ struct Matched<'a> {
 
 /// One modifier an action completes, with the observations that support it;
 /// none when the action alone does.
+#[derive(Clone)]
 struct Completed<'a> {
     modifier: &'a RuleV1CompatibilityModifier,
     score: u64,

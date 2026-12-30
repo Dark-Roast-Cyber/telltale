@@ -423,9 +423,11 @@ second detector or an Event 3 conversion loop.
   repeat it reports is one more event with the full score of its rule. Other session events
   and the session's rule score do not change.
   `set_apart` names rules that a host records and does not act on. They match, score and
-  complete chains as before, and findings and the semantic identity stay the same.
-  `ActionFinding::remainder` then says what an action comes to without them: its score,
-  the repeated part of it, and the rules and chains left out. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
+  complete chains as before. `ActionFinding::remainder` then says what an action comes to
+  without them: its score, the repeated part of it, and the rules and chains left out. A
+  chain that such a rule completed is reported again, as a repeat, for a later action that
+  completes it without the rule, and the semantic identity depends on the names. An empty
+  set changes nothing. There is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
 ### Bounded work

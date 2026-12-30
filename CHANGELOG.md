@@ -26,7 +26,8 @@
   [harness protection](docs/hooks/README.md#harness-protection).
 - Added, embedding: `DetailedEvaluationOptions::set_apart` names rules a host records and
   does not act on, and `ActionFinding::remainder` says what an action comes to without
-  them. Findings and the semantic identity do not change.
+  them. A chain that such a rule completed is reported again for a later action that
+  completes it without the rule. An empty set, the default, changes nothing.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell

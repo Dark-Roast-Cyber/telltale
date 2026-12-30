@@ -458,6 +458,15 @@ impl<'a, F: Name> SessionLinks<'a, F> {
             let kept = rules.clone().map(|rule| rule.id.clone()).collect();
             let categories = rules.clone().map(|rule| rule.category.clone()).collect();
             let other = without.follow(place, &kept, &categories, commands, budget)?;
+            // A chain that a rule set apart completed earlier, and used up the first step
+            // of, is still open without that rule. The action completes it again.
+            for done in &other.completed {
+                let id = &done.modifier.id;
+                if !linked.completed.iter().any(|done| done.modifier.id == *id) {
+                    linked.repeated += done.score;
+                    linked.completed.push(done.clone());
+                }
+            }
             linked.remainder = Some(remainder(&linked, &other, ids, rules));
         }
         Ok(linked)
@@ -465,8 +474,8 @@ impl<'a, F: Name> SessionLinks<'a, F> {
 }
 
 /// What is left of an action that completes `all` with every rule and `without` with
-/// `rules` alone. A chain counts only if it is one of both, so this is never more than
-/// the action.
+/// `rules` alone. `all` has every chain of `without`, so this is never more than the
+/// action.
 fn remainder<'a>(
     all: &Linked<'a>,
     without: &Linked<'a>,
@@ -481,7 +490,6 @@ fn remainder<'a>(
     };
     let all_chains = chains(all);
     let mut kept = chains(without);
-    kept.retain(|id, _| all_chains.contains_key(id));
     let chain_points = kept.values().sum::<u64>();
     kept.extend(rules.map(|rule| (rule.id.as_str(), rule.score)));
     ActionRemainder {
