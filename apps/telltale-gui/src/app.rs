@@ -997,6 +997,7 @@ pub mod testing {
     }
 
     /// The key of what has the focus.
+    #[cfg(unix)]
     pub fn focused(runtime: &rune::Runtime<App>) -> Option<String> {
         let elements = runtime.elements();
         elements.iter().find(|at| at.focused)?.key.clone()
@@ -1011,6 +1012,7 @@ pub mod testing {
     }
 
     /// Asks to quit, and whether the app does.
+    #[cfg(unix)]
     pub fn quits(runtime: &mut rune::Runtime<App>) -> bool {
         runtime.update(quit);
         runtime.frame(0.1);
