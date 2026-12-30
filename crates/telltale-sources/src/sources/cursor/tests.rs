@@ -128,6 +128,26 @@ fn a_call_is_named_for_the_tool_it_reaches() {
     assert_eq!(patched.written_paths(), ["/w/new.txt"]);
 }
 
+/// Where a wrapped call has no `arguments`, what it does have is kept.
+#[test]
+fn a_wrapped_call_without_arguments_keeps_its_input() {
+    let mcp = json!({"server":"notes","toolName":"run","args":{"command":"ls"}});
+    let dynamic = json!({"namespace":"app","toolName":"run","input":"ls"});
+    let batch = acquire(&[said(
+        "assistant",
+        json!([
+            call("CallMcpTool", mcp.clone()),
+            call("CallDynamicTool", dynamic.clone()),
+        ]),
+    )]);
+    let tools = tools(&batch);
+    assert_eq!(tools[0].name(), Some("mcp__notes__run"));
+    for (tool, input) in tools.iter().zip([mcp, dynamic]) {
+        let input = JsonValue::try_from_source_value(&input).unwrap();
+        assert_eq!(tool.arguments(), Some(&input));
+    }
+}
+
 /// What Cursor does not write is listed, and blinds nothing beside it.
 #[test]
 fn a_bad_line_is_quarantined_alone() {

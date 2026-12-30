@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use telltale_schema::clients::NativeSource;
 
 use crate::acquisition::containment::{has_block, is_result, restore_calls, restore_type};
@@ -196,8 +196,9 @@ fn content_block(value: &Value) -> PiContentBlock {
 
 /// A call as the tool it reaches. Cursor's model calls an MCP tool through
 /// `CallMcpTool`, whose arguments name the server and the tool and hold the
-/// tool's own; it gets the name an MCP tool has in other sources. A tool of
-/// another namespace (`CallDynamicTool`) keeps its name beside it. Some models
+/// tool's own; it gets the name an MCP tool has in other sources. Without
+/// `arguments` the whole input is kept, because the key is a third party's
+/// report. A tool of another namespace (`CallDynamicTool`) keeps its name beside it. Some models
 /// see the built-in tools under a `functions.` prefix.
 fn tool_use(block: &Map<String, Value>) -> PiContentBlock {
     let name = stated_text(block.get("name"));
@@ -219,7 +220,7 @@ fn tool_use(block: &Map<String, Value>) -> PiContentBlock {
     };
     let inner = || {
         let arguments = input.and_then(|input| input.get("arguments"));
-        Some(arguments.cloned().unwrap_or_else(|| json!({})))
+        arguments.or(input).cloned()
     };
     let own = |name: &str| name.strip_prefix("functions.").unwrap_or(name).to_owned();
     match name.as_deref().map(own).as_deref() {
