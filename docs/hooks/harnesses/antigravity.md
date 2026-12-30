@@ -102,3 +102,8 @@ where they had blocked it.
 - An MCP call is not attributed to the configured server: `mcp_<server>_<tool>`
   does not say where the server's name ends.
 - Damaged payloads from a real CLI: covered by binary tests only.
+- **Launches of the app** are not covered by the rules on harness launches, which know
+  `agy` only: `antigravity` is an ordinary word and a directory name.
+- **`run_workflow` scripts and `manage_task` input** are not evaluated by command rules.
+  The first is a Python program and the second text for a command that is already
+  running. Tool calls that a script makes are not read out of it.

@@ -1334,6 +1334,12 @@ fn benign_harness_commands_are_not_denied() {
                 "agy --gemini_dir=/tmp/x --app_data_dir=y --version",
             ),
             ("agy-word", "echo agy --gemini_dir"),
+            // The product's name is an ordinary word, and no launcher.
+            ("agy-cargo", "HOME=/tmp/t cargo test -p antigravity"),
+            (
+                "agy-cat-log",
+                "HOME=/tmp/x cat ~/.gemini/antigravity-cli/log",
+            ),
             // Codex family.
             ("cat-hooks", "cat ~/.codex/hooks.json"),
             ("cat-config", "cat $CODEX_HOME/config.toml"),

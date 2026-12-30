@@ -293,8 +293,8 @@ pub const ADAPTER: Adapter = Adapter {
         "antigravity-self-protection.yaml",
         include_str!("../rules/antigravity-self-protection.yaml"),
     ),
-    // The CLI, and the name the product goes by elsewhere.
-    launchers: &["agy", "antigravity"],
+    // The CLI. The name of the app is an ordinary word and a directory name.
+    launchers: &["agy"],
     packages: &[],
     harness_protections: &[
         "none known: Antigravity runs a tool call when the hook fails, does not answer in time or cannot start, and no option changes that",
