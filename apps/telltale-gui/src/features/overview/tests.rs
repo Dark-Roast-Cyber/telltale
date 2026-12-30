@@ -99,7 +99,10 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             vec![],
             Some(health(3, 0, 0)),
             set(|_| {}),
-            &["No agent sessions found | Last scan 3h ago, 0 sessions"],
+            &[
+                "No agent sessions found | Use an agent that Telltale can check, then scan again.",
+                "See which agents | Last scan 3h ago, 0 sessions",
+            ],
         ),
         (
             "errors",

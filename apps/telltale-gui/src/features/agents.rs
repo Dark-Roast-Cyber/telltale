@@ -266,9 +266,14 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
-    let (found, others): (Vec<&Agent>, Vec<&Agent>) = agents
+    let (found, mut others): (Vec<&Agent>, Vec<&Agent>) = agents
         .iter()
         .partition(|agent| agent.presence == Presence::Found);
+    let mut possible = Vec::new();
+    // Nothing to check: say what Telltale could, and where it looks for it.
+    if agents.iter().all(|agent| agent.sessions == 0) {
+        (possible, others) = others.into_iter().partition(|agent| agent.supported);
+    }
     let mut content = col().gap(ui::SECTION);
     content = if found.is_empty() {
         content.child(
@@ -281,18 +286,27 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
         content.child(ui::section(
             k,
             "On this computer",
-            found.into_iter().map(|agent| agent_row(agent, scanned, k)),
+            found
+                .into_iter()
+                .map(|agent| agent_row(agent, &agent.about(scanned), k)),
         ))
     };
+    if !possible.is_empty() {
+        let rows = possible.into_iter().map(|agent| {
+            let places = sources(&agent.id).first().map(location);
+            agent_row(agent, &places.unwrap_or_default(), k)
+        });
+        content = content.child(ui::section(k, "Agents Telltale can check", rows));
+    }
     if !others.is_empty() {
         content = content.child(not_found(app, &others, k));
     }
     ui::page(k, "agents-page", content)
 }
 
-fn agent_row(agent: &Agent, scanned: bool, k: &Kit) -> El {
-    let about = agent.about(scanned);
-    let hooks = agent.hooks.map(hooks_label);
+fn agent_row(agent: &Agent, about: &str, k: &Kit) -> El {
+    let is_found = agent.presence == Presence::Found;
+    let hooks = agent.hooks.filter(|_| is_found).map(hooks_label);
     let id = agent.id.clone();
     let mut control = row().gap(ui::NEAR).center_y();
     if let (Some(label), Some(install)) = (hooks, agent.hooks) {
@@ -304,7 +318,7 @@ fn agent_row(agent: &Agent, scanned: bool, k: &Kit) -> El {
     if let Some(hooks) = hooks {
         label.push_str(&format!(", {hooks}"));
     }
-    ui::setting(k, &agent.name, &about, control)
+    ui::setting(k, &agent.name, about, control)
         .key(format!("agent-{}", agent.id))
         .role("button")
         .label(label)

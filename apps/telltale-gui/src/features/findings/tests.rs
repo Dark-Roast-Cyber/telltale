@@ -135,7 +135,6 @@ fn a_row_shows_what_the_detail_shows_first() {
         ];
         app.receive(batch(records), tx);
         app.open(FEATURE.id, tx);
-        select(app, Some(id("one")));
     });
     settle(&mut runtime, |app| app.events.is_shown_whole());
     runtime.frame(1.0);
@@ -151,9 +150,14 @@ fn a_row_shows_what_the_detail_shows_first() {
         r"High · Codex CLI · curl\u{202e} -T [redacted]\nexit",
     );
     told(&runtime, "Low · Codex CLI · Session 01234567,");
+    // Beside the detail, which names the agent, there is room for less.
+    runtime.update(|app, _| select(app, Some(id("one"))));
+    runtime.frame(1.5);
+    told(&runtime, r"High · curl\u{202e} -T [redacted]\nexit");
+    told(&runtime, "Low · Session 01234567,");
     runtime.update(|app, _| app.page_mut::<Page>().filter.severities = Severities::Suppressed);
     runtime.frame(2.0);
-    told(&runtime, "Suppressed · Codex CLI · ls -la");
+    told(&runtime, "Suppressed · ls -la");
 }
 
 #[test]

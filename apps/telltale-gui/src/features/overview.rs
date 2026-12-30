@@ -7,7 +7,7 @@ use rune_kit::{Button, ButtonVariant, Kit, LinkVariant, SegmentedControl};
 use time::{Duration, OffsetDateTime};
 
 use super::findings::{self, Severities, Target};
-use super::{Feature, Group, Pages};
+use super::{Feature, Group, Pages, agents};
 use crate::app::App;
 use crate::events::{self, Finding, Health, Severity, Window};
 use crate::monitor::MonitorState;
@@ -27,6 +27,7 @@ pub static FEATURE: Feature = Feature {
 };
 
 const RECENT: usize = 5;
+const NO_SESSIONS: &str = "No agent sessions found";
 /// Without live monitoring, a scan older than this leaves a gap.
 const STALE: Duration = Duration::days(1);
 
@@ -211,6 +212,7 @@ fn headline(app: &App, k: &Kit, tally: Tally, window: Window) -> El {
         .gap(ui::HAIR)
         .child(title)
         .children(others(k, tally, window))
+        .children(nothing_to_check(app, k, tally))
         .child(quiet(k, freshness(app)).wrap());
     let labels = Window::ALL.map(Window::label);
     let current = Window::ALL.iter().position(|other| *other == window);
@@ -241,7 +243,7 @@ fn title(health: Option<&Health>, tally: Tally, window: Window) -> String {
         (0, 0) if tally.iter().any(|count| *count > 0) => "Nothing urgent".into(),
         (0, 0) => match health {
             Some(health) if health.has_errors() => "The last scan had errors".into(),
-            Some(health) if health.sessions() == 0 => "No agent sessions found".into(),
+            Some(health) if health.sessions() == 0 => NO_SESSIONS.into(),
             _ => format!("Nothing found in {}", window.label()),
         },
         (critical, 0) => ui::count(critical, "critical finding"),
@@ -277,6 +279,26 @@ fn others(k: &Kit, tally: Tally, window: Window) -> Option<El> {
         line = line.children(before).child(link);
     }
     Some(line)
+}
+
+/// What to do about [`NO_SESSIONS`].
+fn nothing_to_check(app: &App, k: &Kit, tally: Tally) -> Option<El> {
+    let health = app.events.health.as_ref()?;
+    if health.has_errors() || health.sessions() > 0 || tally != Tally::default() {
+        return None;
+    }
+    let words = quiet(
+        k,
+        "Use an agent that Telltale can check, then scan again.\u{a0}",
+    );
+    let agents = app.available(&agents::FEATURE).then(|| {
+        ui::link("See which agents")
+            .variant(LinkVariant::Muted)
+            .on_press(|app: &mut App, tx: &mut Tx| app.open(agents::FEATURE.id, tx))
+            .build(k)
+            .key("overview-agents")
+    });
+    Some(row().flex_wrap().child(words).children(agents))
 }
 
 /// How new the answer is.

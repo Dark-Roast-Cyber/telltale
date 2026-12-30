@@ -580,25 +580,29 @@ pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App)) -> El {
         .build(k)
 }
 
-/// What a finding looks like in any list.
+/// What a finding looks like in any list. A `narrow` one keeps its room for the
+/// command and leaves the agent to the detail.
 pub fn finding(k: &Kit, finding: &Finding, rules: &Rules, narrow: bool) -> El {
     let common = finding.record.common();
     let agent = crate::harness::agent_name(&common.client);
     let evidence = finding.evidence(rules);
     let code = evidence.first().map(|at| inert_line(&at.redacted_value));
-    let about = match (finding.suppressed, &code) {
-        (true, _) => format!("Suppressed \u{b7} {agent}"),
-        (false, Some(_)) => agent,
-        (false, None) => {
-            let id: String = common.session_id.chars().take(SHORT_ID).collect();
-            format!("{agent} \u{b7} Session {}", inert_line(&id))
-        }
-    };
+    let mut about = Vec::new();
+    if finding.suppressed {
+        about.push("Suppressed".to_owned());
+    }
+    if !narrow {
+        about.push(agent);
+    }
+    if code.is_none() {
+        let id: String = common.session_id.chars().take(SHORT_ID).collect();
+        about.push(format!("Session {}", inert_line(&id)));
+    }
     let entry = Entry {
         title: finding.title(rules),
         ink: k.c.text_base,
         severity: (!finding.suppressed).then_some(finding.severity),
-        about,
+        about: about.join(" \u{b7} "),
         code,
         end: &clock(finding.at),
     };

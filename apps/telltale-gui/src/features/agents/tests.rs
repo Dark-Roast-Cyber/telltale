@@ -163,3 +163,25 @@ fn enter_opens_an_agent_and_leads_back_to_it() {
     enter(&mut runtime);
     assert_eq!(selected(&runtime).as_deref(), Some("codex"));
 }
+
+#[test]
+fn without_sessions_the_page_says_which_agents_can_be_checked_and_where() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    runtime.update(|app, tx| {
+        app.open("agents", tx);
+        let page = app.page_mut::<Page>();
+        let ticket = page.inventory.begin();
+        let known = inventory(&[
+            ("codex", "Codex CLI", "not_found"),
+            ("cursor", "Cursor", "not_found"),
+        ]);
+        page.inventory.finish(ticket, Ok(known));
+    });
+    testing::settle_all(&mut runtime);
+    look::check(&mut runtime, "agent-codex");
+    let place = location(&sources("codex")[0]);
+    let elements = runtime.elements();
+    assert!(elements.iter().any(|at| at.text.as_ref() == Some(&place)));
+    assert!(runtime.find("agent-cursor").is_none());
+}
