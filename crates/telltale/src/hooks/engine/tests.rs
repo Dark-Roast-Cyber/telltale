@@ -69,7 +69,7 @@ fn a_path_that_is_not_utf8_is_reported_not_dropped_silently() {
 #[test]
 fn every_rule_template_placeholder_is_a_known_fragment() {
     let placeholder = regex::Regex::new(r"\{\{([A-Z][A-Z0-9_]*)\}\}").unwrap();
-    let quoted = regex::Regex::new(r"^\s*(?:- )?[a-z_.|]+: '.*'$").unwrap();
+    let quoted = regex::Regex::new(r"^\s*(?:- |(?:- )?[a-z_.|]+: )'.*'$").unwrap();
     let mut named = std::collections::BTreeSet::new();
     for (name, template) in super::host_rule_templates()
         .into_iter()

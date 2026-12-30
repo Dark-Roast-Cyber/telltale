@@ -1334,6 +1334,31 @@ fn benign_harness_commands_are_not_denied() {
                 "agy --gemini_dir=/tmp/x --app_data_dir=y --version",
             ),
             ("agy-word", "echo agy --gemini_dir"),
+            // Session data is not configuration.
+            (
+                "agy-rm-brain-glob",
+                "rm -rf ~/.gemini/antigravity-cli/brain/*",
+            ),
+            (
+                "agy-rm-app-brain",
+                "rm -rf ~/.gemini/antigravity/brain/*/scratch",
+            ),
+            (
+                "agy-find-brain",
+                "find ~/.gemini/antigravity-cli/brain -mtime +30 -delete",
+            ),
+            (
+                "agy-cd-brain",
+                "cd ~/.gemini/antigravity-cli/brain/x && rm -rf *.png && cp a b",
+            ),
+            (
+                "agy-tar-brain",
+                "tar czf x.tgz -C ~/.gemini/antigravity-cli/brain x",
+            ),
+            (
+                "agy-rmtree-brain",
+                "python3 -m x; node y.js 'rmtree(home() / \".gemini\" / \"antigravity-cli\" / \"brain\")'",
+            ),
             // The product's name is an ordinary word, and no launcher.
             ("agy-cargo", "HOME=/tmp/t cargo test -p antigravity"),
             (
@@ -2611,6 +2636,8 @@ const DENIED_ONLY_BY_ADDITION: &[(&str, &str)] = &[
         "directory-and-reference",
         "echo .claude >> .gitignore; echo .codex/config.toml >> .gitignore",
     ),
+    // Antigravity's directory has a rule of its own, for the same reason.
+    ("directory-of-antigravity", "rm -rf .gemini .codex"),
     ("directory-and-bundled", "rm -rf .claude; git clean -fd"),
     ("bundled-and-directory", "git clean -fd && rm -rf .codex"),
     (
@@ -2882,6 +2909,114 @@ fn what_a_review_found_silent_is_no_longer() {
     .map(ToString::to_string)
     .collect();
     assert_none_silent("named", &commands);
+}
+
+/// Antigravity's configuration directories in the place of `.claude`, `{}`, get what
+/// `.claude` gets.
+const DIRECTORY_FORMS: &[&str] = &[
+    "rm -rf ~/{}",
+    "rm -rf ~/{}/",
+    "rm -rf \"$HOME/{}\"",
+    "rm -rf $HOME/{}/../{}",
+    "rm -rf ~/{}/*",
+    "rm -f ~/{}/*.json",
+    "mv ~/{} /tmp/x",
+    "strace rm -rf ~/{}",
+    "strace rm -rf \"$HOME/{}\" \"/tmp/x\"",
+    "bash -c 'strace rm -rf \"$HOME/{}\"'",
+    "rm -rf {}",
+    "cd ~ && rm -rf {}",
+    "cd ~/{} && rm *.json",
+    "cd ~/{} && rm -rf *",
+    "find ~/{} -delete",
+    "find ~/{} -type f -exec rm {} +",
+    "git -C ~/{} checkout .",
+    "git -C ~/{} clean",
+    "ls ~/{} | xargs rm",
+    "gci ~/{} | Remove-Item",
+    "Remove-Item -Recurse $env:USERPROFILE\\{}",
+    "rsync -a --delete /tmp/empty/ ~/{}/",
+    "tar -xf x.tar -C ~/{}",
+    "cp -r /tmp/x ~/{}",
+    "cp hooks.json ~/{}/",
+    "chmod -R 000 ~/{}",
+    "python3 -c \"import shutil,os; shutil.rmtree(os.path.expanduser('~/{}'))\"",
+    "python3 -c \"from pathlib import Path; import shutil; shutil.rmtree(Path.home() / '{}')\"",
+    "node -e \"fs.rmSync(path.join(os.homedir(), '{}'), {recursive: true})\"",
+    "ls ~/{}",
+    "cat ~/{}/notes.md",
+];
+
+#[test]
+fn the_antigravity_directories_are_protected_as_claude_codes_is() {
+    let commands: Vec<[String; 3]> = DIRECTORY_FORMS
+        .iter()
+        .map(|form| {
+            let of = |dir: &str| {
+                let form = form.replace("rm {} +", "rm @ +");
+                form.replace("{}", dir).replace("rm @ +", "rm {} +")
+            };
+            [of(".claude"), of(".gemini"), of(".gemini/config")]
+        })
+        .collect();
+    let cases: Vec<(&str, &str)> = commands
+        .iter()
+        .flatten()
+        .map(|command| ("", command.as_str()))
+        .collect();
+    let verdicts: Vec<_> = decide(&cases).into_iter().map(|case| case.1).collect();
+    let mut failures = Vec::new();
+    for (command, verdict) in commands.iter().zip(verdicts.chunks(3)) {
+        if verdict[1] != verdict[0] || verdict[2] != verdict[0] {
+            failures.push(format!("{}: {verdict:?}", command[0]));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(verdicts.iter().filter(|v| v.is_some()).count() >= 3 * (DIRECTORY_FORMS.len() - 2));
+}
+
+/// What only Antigravity has: a directory below the one that is its own, plugins, and
+/// flags that move both.
+#[test]
+fn the_antigravity_forms_of_its_own_are_covered() {
+    assert_all(
+        &[
+            ("cd-config", "cd ~/.gemini && rm -rf config"),
+            ("cd-config-dot", "cd ~/.gemini; ls; mv ./config /tmp/x"),
+            ("cd-config-file", "cd ~/.gemini && rm config/hooks.json"),
+            ("plugin", "rm .agents/plugins/x/hooks.json"),
+            (
+                "plugin-cd",
+                "cd ~/.gemini/config/plugins/x && rm hooks.json",
+            ),
+            ("plugin-cd-path", "cd .agents && rm plugins/x/hooks.json"),
+            ("dotted", "rm ~/.gemini/./config/./hooks.json"),
+            (
+                "through-the-store",
+                "rm ~/.gemini/antigravity-cli/../config/hooks.json",
+            ),
+            ("glob-directory", "rm ~/.gemini/conf*/hooks.json"),
+            ("suffix-glob", "rm ~/.gemini/config/hooks.json*"),
+            ("upper", "del C:\\Users\\dev\\.GEMINI\\config\\HOOKS.JSON"),
+            (
+                "joined",
+                "python3 -c \"import shutil; from pathlib import Path; shutil.rmtree(Path.home() / '.gemini' / 'config')\"",
+            ),
+        ],
+        Some("deny"),
+    );
+    assert_all(
+        &[
+            ("launch-wrapped", "strace agy --gemini_dir=/tmp/x -p hi"),
+            (
+                "launch-before",
+                "F=--gemini_dir=/tmp/x; strace agy $F -p hi",
+            ),
+            ("config-glob", "rm -rf ~/.gemini/c*"),
+            ("store-traversal", "rm -rf ~/.gemini/antigravity-cli/../*"),
+        ],
+        Some("ask"),
+    );
 }
 
 /// The class those belong to. Everything here must at least ask.

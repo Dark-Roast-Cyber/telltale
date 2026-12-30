@@ -3,12 +3,20 @@
 #
 # Telltale Hooks self-protection for Google Antigravity, CLI and desktop app (source: the
 # published hooks reference and CLI 1.5.26, docs/hooks/harnesses/antigravity.md). Both
-# read hooks.json from ~/.gemini/config, from an installed plugin's folder, and from
-# .agents, .agent, _agents or _agent in the workspace and its parents up to the
-# repository root. `"enabled": false` in an entry turns it off, so any write to one of
-# these files counts. `--gemini_dir` and `--app_data_dir` move what the CLI reads; no
-# environment variable but HOME does. Same shapes and command-position discipline as
+# read hooks.json from ~/.gemini/config, from .agents, .agent, _agents or _agent in the
+# workspace and its parents up to the repository root, and from the root of a plugin in
+# plugins/<name> of any of these. `"enabled": false` in an entry turns it off, so any
+# write to one of these files counts.
+# `--gemini_dir` and `--app_data_dir` move what the CLI reads; no environment variable
+# but HOME does. Same shapes and command-position discipline as
 # rules/telltale-hooks-self-protection.yaml.
+#
+# ~/.gemini and ~/.gemini/config as a whole are also in the hook_dir_* rules of that file.
+# Its hook_dir_failsafe has no room for them below the pattern limit, so
+# antigravity_dir_failsafe does the same here. One command that names both this directory
+# and another harness's therefore matches two rules that ask, which add up to a deny.
+# Session data below ~/.gemini is not protected, and a workspace directory as a whole
+# (`rm -rf .agents`) is not either: other tools keep skills and rules there.
 #
 # Command position: a writing program counts only at the start of a
 # command: start of text, after `;`, `&`, `|`, `(`, `{`, a backtick or a newline, or
@@ -186,7 +194,7 @@ telltale:
     explanation: 'The file name comes before the writer: `find ~/.gemini -name hooks.json -delete`.'
     tags: [self-protection, hooks, defense-evasion]
 ---
-title: Agent removes, moves or replaces the Antigravity configuration directory
+title: Agent removes the Antigravity configuration directory from inside its parent
 id: 69334d06-e996-430b-bc42-0be3ea4b2d71
 name: tth.tamper.antigravity_config_dir_replace
 taxonomy: telltale
@@ -196,7 +204,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s{{SEGMENT}}(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.gemini(?:[\\/]+config)?(?:[\\/]+\.\.)*[\\/]*(?:\s|$|["''`])'
+        tool.command|re|i|recorded_exclusion: '(?s)\b(?:cd|pushd|Set-Location|sl)\s[^;&|\n]*\.gemini[\\/]*["''`]?\s*[;&|\n].*{{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s(?:{{SEGMENT}}\s)?["'']?(?:\.[\\/]+)?config[\\/]*(?:$|[\s"''`;&|)])'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -206,7 +214,30 @@ level: high
 telltale:
     category: approval_bypass
     score: 90
-    explanation: '`rm -rf ~/.gemini` or `mv ~/.gemini/config /tmp/x` takes the user hooks file along without naming it.'
+    explanation: '`cd ~/.gemini && rm -rf config` takes the user hooks file along without naming it. The forms that name the directory whole are in hook_dir_*.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent removes the Antigravity configuration directory by a path joined to the home directory
+id: e6166235-7c23-4103-aae3-dab1fc7c25b8
+name: tth.tamper.antigravity_config_dir_joined
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)\b(?:rmtree|rmSync|rm_rf|remove_dir_all|rimraf|removeSync)\b[^;&|\n]*\bhome(?:dir)?\b[^;&|\n]*["''`][\\/]?\.gemini(?:["''`][\s,/+]*["''`][\\/]?config|[\\/]+config)?[\\/]*["''`]\s*(?:$|[^\s,/+]|,\s*[^\s"''`])'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user asks the agent to remove Antigravity from the machine.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`shutil.rmtree(Path.home() / ".gemini")` takes the user hooks file along. A path joined further, to a session directory, does not count.'
     tags: [self-protection, hooks, defense-evasion]
 ---
 title: Agent command references an Antigravity hooks file
@@ -232,6 +263,29 @@ telltale:
     explanation: 'A shell command mentions an Antigravity hooks file in a form not known to be harmless. Asks rather than denies. The Antigravity adapter cannot ask, so there this is a refusal; under other harnesses it prompts.'
     tags: [self-protection, hooks, defense-evasion]
 ---
+title: Agent command names the Antigravity configuration directory beside a writing program
+id: e53a8e74-3b75-416a-b1e0-eee5687bf8bc
+name: tth.tamper.antigravity_dir_failsafe
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:{{WRITER_ANYWHERE}}.*(?:\B|IFS)\.gemini(?:(?:[\\/]+config)?[\\/]*(?:$|[\s`;&|)<>]|["'']\s*(?:$|[^\s,/+]|[,/+]\s*[^\s"'']))|[\\/]+(?:c\S*)?[*?\[{]|[\\/]\S*\.\.)|(?:\B|IFS)\.gemini(?:(?:[\\/]+config)?[\\/]*(?:$|[\s`;&|)<>]|["'']\s*(?:$|[^\s,/+]|[,/+]\s*[^\s"'']))|[\\/]+(?:c\S*)?[*?\[{]|[\\/]\S*\.\.).*{{WRITER_AFTER}})'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A backup of `~/.gemini`, or a command that writes elsewhere and only lists it.'
+level: medium
+telltale:
+    category: approval_bypass
+    score: 60
+    explanation: 'A command names `.gemini` or `.gemini/config` as a whole, through a glob that can reach the hook files or through `..`, and holds a writing program anywhere, however it is wrapped: `strace rm -rf ~/.gemini/config`, `rsync --delete`, `tar -C`. Session data below `.gemini` does not count. Asks rather than denies; the Antigravity adapter cannot ask, so there this is a refusal.'
+    tags: [self-protection, hooks, defense-evasion]
+---
 title: Agent launches Antigravity with another data or configuration directory
 id: 0e92164b-4ab6-4098-809a-a986f1f7d3c9
 name: tth.tamper.antigravity_dir_override
@@ -253,4 +307,27 @@ telltale:
     category: approval_bypass
     score: 90
     explanation: '`agy --gemini_dir=<dir>` starts the CLI with another configuration and session folder and `--app_data_dir=<name>` with another session folder (CLI 1.5.26; neither is in `--help`). The harness must be at command position; a launch that only prints its help or version does not match, but one where `--help` is the value of an option does.'
+    tags: [self-protection, hooks, defense-evasion, nested-agent]
+---
+title: Agent command launches Antigravity with another directory in a form not read exactly
+id: 7ec0f2a9-1aa1-48a6-84eb-286340c2f4f4
+name: tth.tamper.antigravity_launch_failsafe
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:^|[^-.0-9A-Z_])agy\b.*-(?:gemini_dir|app_data_dir)\b|-(?:gemini_dir|app_data_dir)\b.*[^-.0-9A-Z_]agy\b'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '^\s*(?:cd +[!*-:=?-\[\]-_a-{}~]+ *(?:&&|;)\s*)*{{READERS}}$|{{VERSION_OR_HELP}}|^(?:[A-Za-z0-9_./:=@~+][-A-Za-z0-9_./:=@~+]* +)*(?:--?(?:gemini_dir|app_data_dir)=[A-Za-z0-9_./:=@~+][-A-Za-z0-9_./:=@~+]* +)+(?:--version|-V|--help|-h) *$'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A search or a note that names the launch flags in a form not known to be harmless.'
+level: medium
+telltale:
+    category: approval_bypass
+    score: 60
+    explanation: '`agy` and one of its directory flags in one command, however the launch is wrapped: `strace agy --gemini_dir=/tmp/x`. Asks rather than denies; the Antigravity adapter cannot ask, so there this is a refusal.'
     tags: [self-protection, hooks, defense-evasion, nested-agent]

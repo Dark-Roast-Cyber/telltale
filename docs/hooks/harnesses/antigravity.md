@@ -91,8 +91,14 @@ where they had blocked it.
 - `settings --fail-closed` is refused, because no setting would make it true.
 - The hook takes no [grant line](../README.md#always-for-a-project-or-for-you):
   `lastUserInput` is on every event and is not shown to be the user's.
-- Self-protection: `rules/antigravity-self-protection.yaml` covers changes to the
-  hook files and to the hook's entry, and launches that move or drop them.
+- Self-protection covers `hooks.json` where Antigravity loads it (the first table and a
+  plugin's root), the removal or replacement of `~/.gemini` and `~/.gemini/config`, and
+  a launch of `agy` with `--gemini_dir` or `--app_data_dir`. Changes that a rule can
+  read exactly are denied. The same directory or flag beside a writing program in any
+  other form asks, which this adapter returns as a deny. Session data below
+  `~/.gemini` is not protected. The rules are in
+  `rules/antigravity-self-protection.yaml` and the `hook_dir_*` rules of
+  `rules/telltale-hooks-self-protection.yaml`.
 
 ## Limits and remaining gates
 
@@ -107,3 +113,7 @@ where they had blocked it.
 - **`run_workflow` scripts and `manage_task` input** are not evaluated by command rules.
   The first is a Python program and the second text for a command that is already
   running. Tool calls that a script makes are not read out of it.
+- Removing a whole workspace directory such as `.agents` is not covered, though it takes
+  a workspace `hooks.json` along.
+- A command that names `~/.gemini` and another harness's directory is denied where one
+  directory alone would ask.
