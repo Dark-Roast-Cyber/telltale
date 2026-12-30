@@ -10,6 +10,11 @@
   so it holds up a tool call for less time. The call runs, and a `hook_deadline` error
   record now says that it was not evaluated; before there was no record. An evaluator that
   does not answer always leaves time to evaluate the call in the hook itself.
+- Fixed, hooks, OpenCode and Pi plugins: with `mode: "enforce"`, a config root that is gone
+  or does not load now denies the call, where the call ran. The plugin waits 60 s for
+  Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.
+  A call over 1 MiB is now evaluated and recorded; it was not, and ran in `detect_only`.
+  Copy the new plugin file over the old one together with the binary.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell

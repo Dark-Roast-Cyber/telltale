@@ -235,8 +235,9 @@ as `{protocol: "telltale.hook-reply.v1", mode, output}`. `output: null` confirms
 successful no-op; empty stdout is an unavailable reply. Existing native
 command-hook output is unchanged without the flag. `--detect-only` can only
 restrict loaded configuration and runtime accounting, including broken config;
-it cannot enable enforcement. The v2 pilot plugin uses both flags and has its
-own bounded subprocess/failure policy. Startup plugin load failure remains an
+it cannot enable enforcement. The OpenCode and Pi plugins pass it in detect-only
+mode and `--expect-enforce` in enforce mode, and have their own bounded
+subprocess/failure policy. Startup plugin load failure remains an
 upstream fail-open limit, not a CLI guarantee.
 
 The plugin's caller deadline is independent of stdio closure and child

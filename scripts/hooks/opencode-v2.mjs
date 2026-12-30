@@ -4,17 +4,23 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { isAbsolute } from "node:path"
 
-const FAILURE_CLASSES = ["capacity", "timeout", "input_size", "spawn", "stdin", "stdout",
+const FAILURE_CLASSES = ["capacity", "timeout", "spawn", "stdin", "stdout",
   "exit", "reply_size", "reply_invalid"]
 const failureClass = error =>
   FAILURE_CLASSES.includes(error?.message) ? error.message : "internal"
+
+// Above Telltale's own limits, because a child killed here leaves no record:
+// it stops waiting after 25 s when it enforces, and gives up after 10 s when
+// it only records, where a longer wait would only hold up the call.
+const DEFAULT_TIMEOUT_MS = { enforce: 60000, detect_only: 15000 }
+const MAX_TIMEOUT_MS = { enforce: 120000, detect_only: 30000 }
 
 export function createPlugin({
   executable,
   configDirs,
   mode = "detect_only",
   onError = "deny",
-  timeoutMs = 15000,
+  timeoutMs = DEFAULT_TIMEOUT_MS[mode],
   maxReplyBytes = 65536,
   maxConcurrent = 4,
   maxQueued = 32,
@@ -23,11 +29,12 @@ export function createPlugin({
   if (!isAbsolute(executable ?? "") || !Array.isArray(configDirs) || !configDirs.length ||
       configDirs.some(p => !isAbsolute(p)) ||
       !["enforce", "detect_only"].includes(mode) || !["deny", "noop"].includes(onError) ||
-      !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 ||
+      !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS.enforce ||
       !Number.isInteger(maxReplyBytes) || maxReplyBytes < 1 || maxReplyBytes > 1048576 ||
       !Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 16 ||
       !Number.isInteger(maxQueued) || maxQueued < 0 || maxQueued > 256)
     throw new Error("Telltale: invalid operator plugin configuration")
+  const limitMs = Math.min(timeoutMs, MAX_TIMEOUT_MS[mode])
 
   let active = 0
   const waiting = [] // Callbacks waiting for a child slot, oldest first.
@@ -59,13 +66,14 @@ export function createPlugin({
     }
   }
   const args = ["hooks", "opencode", "hook", "--json-reply",
-    ...(mode === "detect_only" ? ["--detect-only"] : []),
+    // Enforcing, a configuration that does not load denies the call.
+    mode === "enforce" ? "--expect-enforce" : "--detect-only",
     ...configDirs.flatMap(p => ["--config-dir", p])]
 
+  // No size limit here: Telltale has one, and records a call that is over it.
   async function request(payload) {
     const input = JSON.stringify(payload)
-    if (Buffer.byteLength(input) > 1048576) throw new Error("input_size")
-    const deadline = performance.now() + timeoutMs
+    const deadline = performance.now() + limitMs
     await slot(deadline)
     if (performance.now() >= deadline) {
       free()
