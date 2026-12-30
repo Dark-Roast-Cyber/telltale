@@ -32,6 +32,7 @@ use crate::sources::claude::native::ClaudeReader;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
 use crate::sources::codex::native::CodexReader;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
+use crate::sources::cursor::native::CursorReader;
 use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use crate::sources::envelope::native::EnvelopeReader;
 #[cfg(feature = "opencode-sqlite")]
@@ -1470,6 +1471,7 @@ pub fn reads_large_sources(source: &Source) -> bool {
                 | ClientId::OpenClaw
                 | ClientId::Qwen
                 | ClientId::Pi
+                | ClientId::Cursor
         )
         && !source.client.owns_hook_journal(&source.source_id)
 }
@@ -1795,7 +1797,8 @@ fn acquire_source_impl(
         | (ClientId::Copilot, SESSION_EVENTS_ID)
         | (ClientId::OpenClaw, "openclaw.agents")
         | (ClientId::Qwen, "qwen.projects")
-        | (ClientId::Pi, "pi.sessions") => SourceKind::Jsonl,
+        | (ClientId::Pi, "pi.sessions")
+        | (ClientId::Cursor, "cursor.agent_transcripts") => SourceKind::Jsonl,
         (ClientId::Codex, "codex.archived_sessions") => SourceKind::ArchivedJsonl,
         (ClientId::Codex, "codex.headless_sessions") => SourceKind::HeadlessJsonl,
         (ClientId::OpenClaw, "openclaw.sqlite") => {
@@ -1917,6 +1920,16 @@ fn acquire_source_impl(
         ClientId::Pi => {
             let mut canonical = PiCanonicalOptions::new(options.observed_at);
             acquire_jsonl_records(source, reading, PiReader::new(), sink, |records, room| {
+                canonical.room = room;
+                project_pi_native_records(records, &canonical)
+            })?
+        }
+        // Its lines are read as Pi messages (see `cursor::native`).
+        ClientId::Cursor => {
+            let mut canonical = PiCanonicalOptions::new(options.observed_at)
+                .with_adapter(crate::sources::cursor::native::ADAPTER);
+            let reader = CursorReader::new(&source.path);
+            acquire_jsonl_records(source, reading, reader, sink, |records, room| {
                 canonical.room = room;
                 project_pi_native_records(records, &canonical)
             })?

@@ -115,6 +115,9 @@ impl NativeSource {
         "claude_cowork.projects",
         "claude_cowork",
     );
+    /// Experimental.
+    pub const CURSOR_AGENT_TRANSCRIPTS: Self =
+        Self::new(ClientId::Cursor, "cursor.agent_transcripts", "cursor");
 
     /// Every native source: those of the supported clients in source-registry
     /// order, then those of the experimental clients in theirs.
