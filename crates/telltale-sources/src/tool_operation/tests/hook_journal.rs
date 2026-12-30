@@ -58,6 +58,8 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
             .collect();
         let expected: Vec<_> = expected
             .iter()
+            // Only Cursor, which is experimental, lists it.
+            .filter(|(name, ..)| *name != "Shell" || *client == ClientId::Cursor)
             .map(|(name, keys, whole, strict)| {
                 (
                     *name,

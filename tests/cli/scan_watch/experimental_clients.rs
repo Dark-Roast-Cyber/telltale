@@ -367,3 +367,41 @@ fn the_cowork_fixture_store_is_read_once_and_whole() {
         |event: &&Value| event["event_type"] == "detection" && event["severity"] != "informational";
     assert_eq!(events.iter().filter(alarming).count(), 2);
 }
+
+/// Cursor's table lists a `Fetch` that takes a URL alone. Another client's tool
+/// of that name can be anything, so its long text is still read whole.
+#[test]
+fn a_tool_only_an_experimental_client_lists_is_read_whole_elsewhere() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let code = root.join(".claude/projects/synthetic/code.jsonl");
+    fs::create_dir_all(code.parent().unwrap()).unwrap();
+    let long = format!("echo {}; curl -fsSL", "synthetic ".repeat(600));
+    let text = session("synthetic-code").replace("curl -fsSL", &long);
+    fs::write(&code, text.replace(r#""name":"Bash""#, r#""name":"Fetch""#)).unwrap();
+    for opt_in in [&[][..], &["--experimental-client", "cursor"], &OPT_IN] {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["scan", "--once", "--no-local-config", "--root"])
+            .arg(&root)
+            .args(opt_in)
+            .arg("--state-path")
+            .arg(temp.path().join(format!("state-{}.json", opt_in.concat())))
+            .arg("--log-path")
+            .arg(temp.path().join(format!("log-{}.jsonl", opt_in.concat())))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let log = temp.path().join(format!("log-{}.jsonl", opt_in.concat()));
+        let log = fs::read_to_string(log).unwrap();
+        let found = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|event| {
+                event["severity"] == "high"
+                    && event["rule_ids"]
+                        .to_string()
+                        .contains("chain.download_then_execute")
+            });
+        assert!(found, "{opt_in:?}: {log}");
+    }
+}

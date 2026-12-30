@@ -418,7 +418,7 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
         ("PowerShell", &["command"], false, false),
         (
             "Write",
-            &["content", "contents", "file_text", "new_str", "old_str"],
+            &["content", "file_text", "new_str", "old_str"],
             false,
             false,
         ),
@@ -446,6 +446,10 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             let declared = argument_text(own, Some(name), ValueBounds::Replace);
             let mut actual: Vec<&str> = declared.keys().iter().map(String::as_str).collect();
             let mut keys = keys.to_vec();
+            // Cursor's own row adds the key its transcripts use.
+            if (*client, *name) == (ClientId::Cursor, "Write") {
+                keys.push("contents");
+            }
             actual.sort_unstable();
             keys.sort_unstable();
             let strict = *strict && *client == ClientId::OpenCode;
@@ -466,6 +470,54 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             );
         }
     }
+}
+
+/// An experimental client is read only on opt-in, so what its table lists says
+/// nothing of a call of another client, opted in or not.
+#[test]
+fn an_experimental_table_changes_no_other_clients_text() {
+    let supported = || {
+        let clients = crate::clients::supported_clients().iter();
+        clients.map(|client| client.id)
+    };
+    let every_bound = [
+        ValueBounds::Replace,
+        ValueBounds::OmitText,
+        ValueBounds::FitTo(1_000),
+        ValueBounds::Fit,
+        ValueBounds::Listed(None),
+        ValueBounds::Listed(Some(1_000)),
+        ValueBounds::Small,
+        ValueBounds::Whole,
+        ValueBounds::Strict,
+    ];
+    let mut unlisted = 0;
+    for experimental in crate::clients::experimental_clients() {
+        let rows = table(experimental.id).expect("every client has a table");
+        for (client, own) in tables() {
+            if client == experimental.id {
+                continue;
+            }
+            for name in rows.iter().map(ToolSpec::name) {
+                let listed = supported()
+                    .filter_map(table)
+                    .chain([own])
+                    .flatten()
+                    .any(|spec| spec.is_named(name));
+                for bounds in every_bound {
+                    let actual = argument_text(own, Some(name), bounds);
+                    let without = argument_text_with(own, supported(), Some(name), bounds);
+                    assert_eq!(actual, without, "{client:?} {name} {bounds:?}");
+                    if !listed {
+                        unlisted += 1;
+                        let unknown = argument_text(own, Some("NoSuchTool"), bounds);
+                        assert_eq!(actual, unknown, "{client:?} {name} {bounds:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(unlisted > 0);
 }
 
 #[test]

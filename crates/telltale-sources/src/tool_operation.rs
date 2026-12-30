@@ -21,10 +21,10 @@
 //! A row also declares which argument keys hold authored text (commands, file
 //! bodies, patches, prompts, messages) and so keep the direct-text budget
 //! instead of the structured string bound when the call is converted
-//! ([`argument_text`]). A tool name's text declaration holds wherever that
-//! exact name is read, as the one shared list it replaces did: a hook journal
-//! reports some tools under another harness's spelling. It changes the bound
-//! only; detection reads a key as content only through `authored()`.
+//! ([`argument_text`]). A supported client's text declaration of a tool name
+//! holds wherever that exact name is read, as the one shared list it replaces
+//! did: a hook journal reports some tools under another harness's spelling. An
+//! experimental client's holds for that client only. It changes the bound only; detection reads a key as content only through `authored()`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -337,13 +337,17 @@ pub(crate) fn declare_in(
 }
 
 /// The authored text declared for a call named `name`: its row in `table`
-/// together with every registered table's row of that exact name, so a name
+/// together with every supported client's row of that exact name, so a name
 /// keeps its declaration wherever it is read (a hook journal can report a tool
-/// under another harness's spelling). Another harness's row only widens a
-/// bound: what makes the arguments invalid is `table`'s own to say. For no
-/// name, one no table lists, and one MCP servers give their tools, no key is
-/// known to be a control, so every string is text, but under
-/// [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+/// under another harness's spelling). What makes the arguments invalid is
+/// `table`'s own to say. For no name, one none of these tables lists, and one
+/// MCP servers give their tools, no key is known to be a control, so every
+/// string is text, but under [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+///
+/// So a row also narrows: a name that becomes listed keeps long text under the
+/// keys its rows declare only. An experimental client's rows are therefore read
+/// for that client alone. Its opt-in, or its being built in, changes no other
+/// client's calls.
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
 /// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
@@ -353,12 +357,22 @@ pub(crate) fn argument_text(
     name: Option<&str>,
     bounds: ValueBounds,
 ) -> ArgumentText {
+    let shared = crate::clients::supported_clients().iter();
+    argument_text_with(table, shared.map(|client| client.id), name, bounds)
+}
+
+/// [`argument_text`], where the tables of `sharing` are the shared ones.
+fn argument_text_with(
+    table: &[ToolSpec],
+    sharing: impl Iterator<Item = ClientId>,
+    name: Option<&str>,
+    bounds: ValueBounds,
+) -> ArgumentText {
     let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
     let own = table.iter().map(|spec| (spec, true));
-    let shared = ClientId::ALL
-        .iter()
-        .filter_map(|client| self::table(*client))
+    let shared = sharing
+        .filter_map(self::table)
         .flatten()
         .map(|spec| (spec, false));
     let mut strict = false;
