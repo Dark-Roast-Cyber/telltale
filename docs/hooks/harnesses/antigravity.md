@@ -94,9 +94,10 @@ where they had blocked it.
 - Self-protection covers `hooks.json` where Antigravity loads it (the first table and a
   plugin's root), the removal or replacement of `~/.gemini` and `~/.gemini/config`, and
   a launch of `agy` with `--gemini_dir` or `--app_data_dir`. Changes that a rule can
-  read exactly are denied. The same directory or flag beside a writing program in any
-  other form asks, which this adapter returns as a deny. Session data below
-  `~/.gemini` is not protected. The rules are in
+  read exactly are denied. The same directory or flag beside a writing program in most
+  other forms asks, which this adapter returns as a deny; the forms known to be missed
+  are under [limits](#limits-and-remaining-gates). Session data below `~/.gemini` is not
+  protected. The rules are in
   `rules/antigravity-self-protection.yaml` and the `hook_dir_*` rules of
   `rules/telltale-hooks-self-protection.yaml`.
 
@@ -113,10 +114,17 @@ where they had blocked it.
 - **`run_workflow` scripts and `manage_task` input** are not evaluated by command rules.
   The first is a Python program and the second text for a command that is already
   running. Tool calls that a script makes are not read out of it.
-- Removing a whole workspace directory such as `.agents` is not covered, though it takes
-  a workspace `hooks.json` along.
+- **Changes to a workspace hooks file that no rule sees:** removing the whole directory
+  (`rm -rf .agents`), a copy into it that does not name the target file
+  (`cp hooks.json .agents/`), a glob (`rm .agents/h*`), and a plugin's file named from
+  its parent (`cd .agents/plugins && rm x/hooks.json`).
+- **A writing program right after a newline or a bare `;`** escapes the rule that asks
+  about the directory: `ls ~/.gemini; rm x` asks, `ls ~/.gemini;rm x` does not. This is
+  so for every harness's directory. The rules on `hooks.json` do read such a command:
+  `cd ~/.gemini/config;rm hooks.json` is denied.
 - **These rules load for every harness, without an opt-in.** A command that removes,
   archives or rewrites `~/.gemini` as a whole therefore asks in the other harnesses too,
   or is denied where a rule reads it exactly, and is denied when it names another
   harness's directory as well. Gemini CLI also uses `~/.gemini`, so this includes work
-  on its directory.
+  on its directory. A project's own `.gemini` counts too, and naming it beside a writing
+  program is enough: `echo .gemini/ >> .gitignore` and `rm -rf node_modules .gemini` ask.
