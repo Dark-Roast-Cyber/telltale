@@ -336,10 +336,10 @@ fn choose_file(app: &mut App, _: &mut Tx) {
                 directory,
                 ..FileDialogOptions::default()
             };
-            tx.open_file(options, |app: &mut App, answer, tx| match answer {
-                Ok(Some(path)) => edit(app, |form| form.path = Some(path)),
-                Ok(None) => {}
-                Err(error) => app.fail(error.to_string(), tx),
+            tx.open_file(options, |app: &mut App, answer, tx| {
+                if let Some(path) = app.picked(answer, tx) {
+                    edit(app, |form| form.path = Some(path));
+                }
             });
         },
     );
@@ -350,10 +350,10 @@ fn choose_root(_: &mut App, tx: &mut Tx) {
         title: "Choose a home folder".into(),
         ..FileDialogOptions::default()
     };
-    tx.open_folder(options, |app: &mut App, answer, tx| match answer {
-        Ok(Some(path)) => edit(app, |form| form.root = Some(path)),
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
+    tx.open_folder(options, |app: &mut App, answer, tx| {
+        if let Some(path) = app.picked(answer, tx) {
+            edit(app, |form| form.root = Some(path));
+        }
     });
 }
 

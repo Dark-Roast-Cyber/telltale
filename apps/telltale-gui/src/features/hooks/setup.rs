@@ -145,16 +145,17 @@ fn save(app: &mut App, tx: &mut Tx) {
         ),
         ..FileDialogOptions::default()
     };
-    tx.save_file(options, move |app: &mut App, answer, tx| match answer {
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
-        Ok(Some(path)) => app.spawn(
+    tx.save_file(options, move |app: &mut App, answer, tx| {
+        let Some(path) = app.picked(answer, tx) else {
+            return;
+        };
+        app.spawn(
             move || write(&path, &document, shared.as_deref()),
             |app, result, tx| match result {
                 Ok(()) => app.notify("Hooks saved.", tx),
                 Err(error) => app.fail(error, tx),
             },
-        ),
+        );
     });
 }
 

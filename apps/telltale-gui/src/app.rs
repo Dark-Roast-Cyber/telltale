@@ -34,6 +34,25 @@ const SAVE_WAIT: Duration = Duration::from_secs(10);
 /// A `telltale` that ignores being stopped is ended after two more seconds.
 const QUIT_WAIT: Duration = Duration::from_secs(14);
 
+/// Stops a build without Rune's feature `native-file-dialog`, which is not one
+/// of its defaults: no file dialog would open.
+const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
+
+/// What to say when a file dialog fails with Rune's `error`: nothing when the
+/// button was pressed twice and the first dialog is still there.
+fn no_dialog(error: &str) -> Option<String> {
+    if error.contains("already open") {
+        return None;
+    }
+    // On Linux the dialog belongs to the desktop, which can lack one.
+    let hint = if error.contains("no XDG desktop portal") {
+        ". Install one, such as xdg-desktop-portal-gtk."
+    } else {
+        ""
+    };
+    Some(format!("The file dialog failed: {error}{hint}"))
+}
+
 /// What a confirmed question does.
 pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
 
@@ -230,6 +249,17 @@ impl App {
     /// Shows a failure for a few seconds.
     pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
         self.show_notice(message.into(), true, tx);
+    }
+
+    /// The path chosen in a file dialog. Says so when the dialog failed, and
+    /// nothing when the user cancelled it.
+    pub fn picked(&mut self, answer: rune::FileDialogResult, tx: &mut Tx) -> Option<PathBuf> {
+        answer.unwrap_or_else(|error| {
+            if let Some(message) = no_dialog(&error.to_string()) {
+                self.fail(message, tx);
+            }
+            None
+        })
     }
 
     fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
@@ -662,7 +692,9 @@ impl App {
         tx.open_file(
             rune::FileDialogOptions::default(),
             |app: &mut App, answer, tx| {
-                let Ok(Some(path)) = answer else { return };
+                let Some(path) = app.picked(answer, tx) else {
+                    return;
+                };
                 if Cli::locate(Some(&path)).is_none() {
                     app.fail("That file is not a program.", tx);
                     return;
@@ -1004,6 +1036,30 @@ pub mod testing {
         look::check(&mut runtime, "confirm-go");
         runtime.update(|app, _| (app.cli, app.confirm) = (None, None));
         look::check(&mut runtime, "choose-program");
+    }
+
+    #[test]
+    fn a_file_dialog_that_fails_says_why_and_a_cancelled_or_second_one_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), None));
+        runtime.click("choose-program");
+        runtime.resolve_file_dialog(None).unwrap();
+        assert!(runtime.state.notice.is_none());
+
+        runtime.click("choose-program");
+        runtime.refuse_file_dialog("a file dialog is already open");
+        assert!(runtime.state.notice.is_none());
+
+        runtime.click("choose-program");
+        runtime.refuse_file_dialog("no XDG desktop portal FileChooser is available");
+        look::check(&mut runtime, "notice");
+        let elements = runtime.elements();
+        let mut texts = elements.iter().filter_map(|e| e.text.as_deref());
+        assert!(texts.any(|text| text.ends_with("Install one, such as xdg-desktop-portal-gtk.")));
+        assert_eq!(
+            no_dialog("file dialog portal timed out").unwrap(),
+            "The file dialog failed: file dialog portal timed out"
+        );
     }
 
     /// Every file below `folder` with its contents.

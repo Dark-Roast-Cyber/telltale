@@ -188,8 +188,8 @@ fn choose_file(app: &mut App, tx: &mut Tx) {
         file_name: Some(name.into()),
         ..FileDialogOptions::default()
     };
-    tx.save_file(options, move |app: &mut App, answer, tx| match answer {
-        Ok(Some(path)) => {
+    tx.save_file(options, move |app: &mut App, answer, tx| {
+        if let Some(path) = app.picked(answer, tx) {
             app.notify("Exporting\u{2026}", tx);
             app.run(args, move |app, output, tx| {
                 match output.and_then(Output::text) {
@@ -204,8 +204,6 @@ fn choose_file(app: &mut App, tx: &mut Tx) {
                 }
             });
         }
-        Ok(None) => {}
-        Err(_) => app.fail("The file dialog could not be opened.", tx),
     });
 }
 

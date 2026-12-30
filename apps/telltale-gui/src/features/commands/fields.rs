@@ -305,10 +305,8 @@ fn browse(k: &Kit, command: &str, spec: &ArgSpec, at: usize, hint: ValueHint) ->
             };
             let (owner, id) = (owner.clone(), id.clone());
             let done = move |app: &mut App, answer: rune::FileDialogResult, tx: &mut Tx| {
-                let path = match answer {
-                    Ok(Some(path)) => path,
-                    Ok(None) => return,
-                    Err(error) => return app.fail(error.to_string(), tx),
+                let Some(path) = app.picked(answer, tx) else {
+                    return;
                 };
                 let Ok(path) = path.into_os_string().into_string() else {
                     app.fail("That path has characters this app cannot pass on.", tx);

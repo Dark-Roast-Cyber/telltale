@@ -98,10 +98,10 @@ pub fn test_file(tx: &mut Tx) {
         filters: vec![("Codex sessions".into(), vec!["jsonl".into()])],
         ..FileDialogOptions::default()
     };
-    tx.open_file(options, |app: &mut App, answer, tx| match answer {
-        Ok(Some(path)) => test(app, &path, tx),
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
+    tx.open_file(options, |app: &mut App, answer, tx| {
+        if let Some(path) = app.picked(answer, tx) {
+            test(app, &path, tx);
+        }
     });
 }
 
@@ -153,10 +153,10 @@ pub fn export(tx: &mut Tx) {
         filters: vec![("YAML".into(), vec!["yaml".into(), "yml".into()])],
         ..FileDialogOptions::default()
     };
-    tx.save_file(options, |app: &mut App, answer, tx| match answer {
-        Ok(Some(path)) => export_to(app, &path),
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
+    tx.save_file(options, |app: &mut App, answer, tx| {
+        if let Some(path) = app.picked(answer, tx) {
+            export_to(app, &path);
+        }
     });
 }
 
