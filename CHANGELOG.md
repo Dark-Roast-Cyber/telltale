@@ -41,6 +41,9 @@
   with a scripted model; the desktop app reads the same hook file and is unverified. A
   hook that fails lets the call run, and an approval request is returned as a deny. See
   the [contract](docs/hooks/harnesses/antigravity.md).
+- Added, MCP inventory: Google Antigravity's `~/.gemini/config/mcp_config.json`
+  (experimental), read only on opt-in. A file with comments or trailing commas is
+  reported as invalid.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

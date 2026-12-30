@@ -43,6 +43,7 @@ inference.
 | OpenClaw | `.openclaw/config.json` | supported | Reads common JSON MCP server objects when present. |
 | Qwen CLI | `.qwen/settings.json` | supported | Reads common JSON MCP server objects when present. |
 | Cursor (experimental) | `.cursor/mcp.json`, workspace `.cursor/mcp.json` within depth 4 | [on opt-in](install.md#experimental-clients) | Reads the `mcpServers` JSON object. `envFile` is not opened. Has its own file, server and byte limits. |
+| Google Antigravity (experimental) | `.gemini/config/mcp_config.json` | [on opt-in](install.md#experimental-clients) | Reads `mcpServers`, with `serverUrl` before `url`. Declared tools are the `enabledTools` list, or else the names under the `tools` object. A file with comments or trailing commas, which Antigravity accepts, is reported as `invalid_json_mcp_config`. Workspace `.agents/mcp_config.json` and plugin files are not read. Has its own file, server and byte limits. |
 | GitHub Copilot | `~/.copilot/mcp-config.json` or `$COPILOT_HOME/mcp-config.json`; trusted workspace `.mcp.json` and `.github/mcp.json` | not inventoried | The CLI supports JSONC and workspace trust and precedence, which the static reader does not reproduce. |
 
 Isolated Linux runs of Copilot CLI 1.0.117 loaded a local stdio echo server

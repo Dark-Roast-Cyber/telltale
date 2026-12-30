@@ -17,12 +17,30 @@ enum ConfigFormat {
     Toml,
 }
 
+/// The server keys a client's configuration has beside the common ones.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct ServerKeys {
+    /// The remote URL, read before `url`.
+    url: Option<&'static str>,
+    /// The only tools the client offers from the server, when not empty.
+    enabled_tools: Option<&'static str>,
+    /// `tools` may be an object keyed by tool name.
+    tools_by_name: bool,
+}
+
+const COMMON_KEYS: ServerKeys = ServerKeys {
+    url: None,
+    enabled_tools: None,
+    tools_by_name: false,
+};
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct McpConfigDef {
     client: ClientId,
     id: &'static str,
     relative_path: &'static str,
     format: ConfigFormat,
+    keys: ServerKeys,
 }
 
 /// Raw host-local configuration metadata, not a construction-sanitized observation.
@@ -84,42 +102,63 @@ const MCP_CONFIGS: &[McpConfigDef] = &[
         id: "codex.mcp_config",
         relative_path: ".codex/config.toml",
         format: ConfigFormat::Toml,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Claude,
         id: "claude.user_mcp_config",
         relative_path: ".claude.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Claude,
         id: "claude.project_mcp_config",
         relative_path: ".mcp.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::OpenCode,
         id: "opencode.mcp_config",
         relative_path: ".config/opencode/opencode.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::OpenClaw,
         id: "openclaw.mcp_config",
         relative_path: ".openclaw/config.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Qwen,
         id: "qwen.mcp_config",
         relative_path: ".qwen/settings.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
+    },
+    // https://antigravity.google/docs/mcp.md (read 2026-12-30). A file with
+    // comments or trailing commas, which the harness accepts, is reported as
+    // `invalid_json_mcp_config`.
+    McpConfigDef {
+        client: ClientId::Antigravity,
+        id: "antigravity.mcp_config",
+        relative_path: ".gemini/config/mcp_config.json",
+        format: ConfigFormat::Json,
+        keys: ServerKeys {
+            url: Some("serverUrl"),
+            enabled_tools: Some("enabledTools"),
+            tools_by_name: true,
+        },
     },
     McpConfigDef {
         client: ClientId::Cursor,
         id: "cursor.mcp_config",
         relative_path: ".cursor/mcp.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
 ];
 
@@ -131,12 +170,14 @@ const WORKSPACE_MCP_CONFIGS: &[McpConfigDef] = &[
         id: "claude.workspace_mcp_config",
         relative_path: ".mcp.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
     McpConfigDef {
         client: ClientId::Cursor,
         id: "cursor.workspace_mcp_config",
         relative_path: ".cursor/mcp.json",
         format: ConfigFormat::Json,
+        keys: COMMON_KEYS,
     },
 ];
 
@@ -358,6 +399,7 @@ pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObser
             id: definition.id,
             path: input.path,
             format: definition.format,
+            keys: definition.keys,
         };
         let parsed = read_mcp_config(&config, &mut remaining_bytes, 256 - observations.len());
         match parsed {
@@ -577,6 +619,7 @@ struct DiscoveredMcpConfig {
     id: &'static str,
     path: PathBuf,
     format: ConfigFormat,
+    keys: ServerKeys,
 }
 
 #[cfg(test)]
@@ -599,6 +642,7 @@ fn discover_mcp_configs_in_workspaces(
                     id: definition.id,
                     path,
                     format: definition.format,
+                    keys: definition.keys,
                 })
         })
         .collect::<Vec<_>>();
@@ -647,6 +691,7 @@ fn discover_mcp_configs_in_workspaces(
                 id: definition.id,
                 path: entry.into_path(),
                 format: definition.format,
+                keys: definition.keys,
             });
         }
     }
@@ -770,7 +815,10 @@ fn inventory_from_json_server(
     object: &serde_json::Map<String, Value>,
 ) -> McpServerInventory {
     let command = string_value(object, "command");
-    let url_host = string_value(object, "url").and_then(|url| host_from_url(&url));
+    let url_host = (config.keys.url)
+        .and_then(|key| string_value(object, key))
+        .or_else(|| string_value(object, "url"))
+        .and_then(|url| host_from_url(&url));
     let transport = string_value(object, "transport")
         .or_else(|| string_value(object, "type"))
         .or_else(|| url_host.as_ref().map(|_| "http".to_string()))
@@ -785,7 +833,16 @@ fn inventory_from_json_server(
         .and_then(Value::as_object)
         .map(|env| sorted_keys(env.keys()))
         .unwrap_or_default();
-    let declared_tools = declared_tools(object.get("tools"));
+    let enabled_tools = (config.keys.enabled_tools)
+        .map(|key| declared_tools(object.get(key)))
+        .filter(|tools| !tools.is_empty());
+    let declared_tools = match (enabled_tools, object.get("tools")) {
+        (Some(tools), _) => tools,
+        (None, Some(Value::Object(tools))) if config.keys.tools_by_name => {
+            sorted_keys(tools.keys())
+        }
+        (None, tools) => declared_tools(tools),
+    };
     let package = command
         .as_deref()
         .and_then(package_from_command)

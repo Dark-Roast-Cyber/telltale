@@ -350,6 +350,7 @@ fn toml_env_values_never_become_inventory_fields() {
         id: "codex.mcp_config",
         path: temp.path().join("config.toml"),
         format: ConfigFormat::Toml,
+        keys: super::COMMON_KEYS,
     };
     fs::write(&config.path, "[mcp_servers.s]\ncommand = 'node'\nargs = []\n[mcp_servers.s.env]\ncommand = 'TT_ENV_COMMAND_VALUE'\nurl = 'TT_ENV_URL_VALUE'\n").unwrap();
     let servers = super::read_mcp_config(&config, &mut (4 * 1024 * 1024), 256).unwrap();
@@ -372,6 +373,7 @@ fn parses_codex_toml_mcp_servers_without_toml_dependency() {
         id: "codex.mcp_config",
         path: temp.path().join("config.toml"),
         format: ConfigFormat::Toml,
+        keys: super::COMMON_KEYS,
     };
     let inventory = parse_toml_mcp_config(
         &config,
@@ -609,6 +611,7 @@ fn codex_toml_unrelated_multiline_with_fake_mcp_preserves_declared_tools() {
         id: "codex.mcp_config",
         path: temp.path().join("config.toml"),
         format: ConfigFormat::Toml,
+        keys: super::COMMON_KEYS,
     };
     let raw = r#"
 instructions = """
@@ -726,4 +729,75 @@ fn experimental_configs_take_nothing_from_supported_ones() {
     assert_eq!(cursor[0].source.source_id, "cursor.workspace_mcp_config");
     assert_eq!(cursor[0].servers, Err("mcp_inventory_limit_exceeded"));
     assert_eq!(cursor[1].source.source_id, "cursor.mcp_config");
+}
+
+/// The same server entry read for a client that has the added keys and for
+/// every client that does not, whose results they must not change.
+#[test]
+fn added_server_keys_are_read_only_for_the_client_that_has_them() {
+    let raw = serde_json::json!({"mcpServers": {
+        "remote": {"serverUrl": "https://user:secret@one.invalid/mcp", "headers": {"A": "secret"}},
+        "both": {"serverUrl": "https://one.invalid/mcp", "url": "https://two.invalid/mcp"},
+        "plain": {"url": "https://two.invalid/mcp", "tools": ["listed"]},
+        "limited": {"command": "node", "enabledTools": ["b", "a"], "tools": {"hidden": {}}},
+        "named": {"command": "node", "enabledTools": [], "tools": {"b": {"eager": true}, "a": {}}},
+    }})
+    .to_string();
+    let read = |definition: &super::McpConfigDef| {
+        let config = super::DiscoveredMcpConfig {
+            client: definition.client,
+            id: definition.id,
+            path: "synthetic".into(),
+            format: definition.format,
+            keys: definition.keys,
+        };
+        super::parse_mcp_config_text(&config, &raw, 256)
+            .into_iter()
+            .map(|server| {
+                let host = server.url_host.unwrap_or_default();
+                let tools = server.declared_tools.join(",");
+                (server.server_name, host, tools, server.supported)
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |name: &str, host: &str, tools: &str, supported| {
+        (
+            name.to_owned(),
+            host.to_owned(),
+            tools.to_owned(),
+            supported,
+        )
+    };
+    let json = super::MCP_CONFIGS
+        .iter()
+        .filter(|definition| definition.format == super::ConfigFormat::Json);
+    let (added, common): (Vec<&super::McpConfigDef>, Vec<_>) =
+        json.partition(|definition| definition.keys != super::COMMON_KEYS);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].client, ClientId::Antigravity);
+    assert_eq!(
+        read(added[0]),
+        [
+            row("both", "one.invalid", "", true),
+            row("limited", "", "a,b", true),
+            row("named", "", "a,b", true),
+            row("plain", "two.invalid", "listed", true),
+            row("remote", "one.invalid", "", true),
+        ]
+    );
+    assert_eq!(common.len(), 6);
+    for definition in common {
+        assert_eq!(
+            read(definition),
+            [
+                row("both", "two.invalid", "", true),
+                row("limited", "", "", true),
+                row("named", "", "", true),
+                row("plain", "two.invalid", "listed", true),
+                row("remote", "", "", false),
+            ],
+            "{}",
+            definition.id
+        );
+    }
 }
