@@ -1383,12 +1383,29 @@ fn real_search_roots_on(
 ) -> Vec<PathBuf> {
     let Some(store) = layout::store_files(&source_def) else {
         let default = real_search_root_on(platform, root, source_def);
-        let Some(profile) = root.profile() else {
-            return vec![default];
-        };
-        return relocated_search_roots(default, source_def.relocations, &profile.home, |name| {
-            profile.setting(name)
+        let profile = root.profile();
+        let home = profile.map_or_else(|| root.path(), |profile| &profile.home);
+        let mut roots = relocated_search_roots(default, source_def.relocations, home, |name| {
+            profile
+                .filter(|_| windows_directory(name).is_none())
+                .and_then(|profile| profile.setting(name))
         });
+        if platform == HostPlatform::Windows {
+            for place in source_def.relocations {
+                let Some(below_home) = windows_directory(place.variable) else {
+                    continue;
+                };
+                let set = profile
+                    .and_then(|profile| profile.setting(place.variable))
+                    .map(PathBuf::from)
+                    .filter(|directory| directory.is_absolute());
+                roots.push(
+                    set.unwrap_or_else(|| home.join(below_home))
+                        .join(place.relative_path),
+                );
+            }
+        }
+        return roots;
     };
     let Some(profile) = root.profile() else {
         let mut roots = known_store_roots(platform, root.path(), source_def, store);
@@ -1886,11 +1903,22 @@ pub fn environment_configures_sources(
             source
                 .relocations
                 .iter()
+                .filter(|relocation| windows_directory(relocation.variable).is_none())
                 .any(|relocation| set(relocation.variable, &[]))
                 || layout::home_replacement(source.root).is_some_and(|home| set(home.variable, &[]))
                 || layout::store_files(source)
                     .is_some_and(|store| set(store.override_variable, store.override_unset_values))
         })
+}
+
+/// Where Windows has the directory that `variable` names, below the home directory.
+/// The variable is always set there, so that it is set says nothing of a store.
+fn windows_directory(variable: &str) -> Option<&'static str> {
+    match variable {
+        "APPDATA" => Some("AppData/Roaming"),
+        "LOCALAPPDATA" => Some("AppData/Local"),
+        _ => None,
+    }
 }
 
 /// A variable value names something: it is neither empty nor one of the

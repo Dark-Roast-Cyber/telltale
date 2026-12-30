@@ -257,3 +257,113 @@ fn a_transcript_of_an_experimental_client_needs_the_flag() {
         assert!(!output.stdout.is_empty());
     }
 }
+
+const PARENT: &str = "11111111-1111-4111-8111-111111111111";
+const BRANCH: &str = "22222222-2222-4222-8222-222222222222";
+
+/// The app starts a branched session with a copy of the parent's transcript, whose
+/// records keep the parent's session. A call in it is one call.
+#[test]
+fn a_call_copied_into_a_branched_session_is_reported_once() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let store = data_home(&root).join("Claude/local-agent-mode-sessions/account/org");
+    let write = |session: &str, id: &str, text: &str| {
+        let project = store.join(session).join(".claude/projects/session");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(id).with_extension("jsonl"), text).unwrap();
+    };
+    write("local_parent", PARENT, &session(PARENT));
+    write(
+        "local_branch",
+        BRANCH,
+        &(session(PARENT) + &session(BRANCH)),
+    );
+
+    let log = temp.path().join("events.jsonl");
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["scan", "--once", "--no-local-config", "--client", CLIENT])
+        .args(OPT_IN)
+        .arg("--root")
+        .arg(&root)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"))
+        .arg("--log-path")
+        .arg(&log)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let log = fs::read_to_string(log).unwrap();
+    let events = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let detections = events.filter(|event| event["event_type"] == "detection");
+    let mut sessions: Vec<_> = detections
+        .map(|event| event["session_id"].as_str().unwrap().to_owned())
+        .collect();
+    sessions.sort_unstable();
+    assert_eq!(sessions, [PARENT, BRANCH]);
+}
+
+/// The fixture store: a shell call in the virtual machine and one of a subagent,
+/// each beside its benign twin; a damaged line; a branched copy; an audit log.
+#[test]
+fn the_cowork_fixture_store_is_read_once_and_whole() {
+    const SHELL: &str = "chain.download_then_execute";
+    let temp = tempdir().unwrap();
+    let log = temp.path().join("events.jsonl");
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["scan", "--once", "--allow-fixtures", "--no-local-config"])
+        .args([
+            "--root",
+            "tests/fixtures/session_stores",
+            "--client",
+            CLIENT,
+        ])
+        .args(OPT_IN)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"))
+        .arg("--log-path")
+        .arg(&log)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        summary["source_counts"],
+        serde_json::json!({"claude_cowork.jsonl": 4})
+    );
+    let processing = &summary["source_processing"];
+    assert_eq!(processing["unclassified_tool_calls"], 0);
+    assert_eq!(processing["tool_operand_drift"], 0);
+    let units = processing["quarantined_units"].as_array().unwrap();
+    let mut codes: Vec<_> = units
+        .iter()
+        .map(|unit| unit["code"].as_str().unwrap())
+        .collect();
+    codes.sort_unstable();
+    let copied = "foreign_session_record";
+    assert_eq!(codes, [copied, copied, copied, "unreadable_record"]);
+
+    let log = fs::read_to_string(log).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let with = |rule: &str| {
+        let detections = events.iter().filter(|event| {
+            let rules = event["rule_ids"].as_array();
+            event["event_type"] == "detection"
+                && rules.is_some_and(|ids| ids.iter().any(|id| id == rule))
+        });
+        detections
+            .map(|event| event["session_id"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let session = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    assert_eq!(with(SHELL), [session]);
+    assert_eq!(with("chain.harvest_then_exfil"), [session]);
+    let alarming =
+        |event: &&Value| event["event_type"] == "detection" && event["severity"] != "informational";
+    assert_eq!(events.iter().filter(alarming).count(), 2);
+}

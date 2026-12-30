@@ -119,18 +119,18 @@ fn an_explicit_home_searches_the_default_locations_on_every_platform() {
                 ProfileRoots::new(home).with_setting("LOCALAPPDATA", home.join("AppData/Local")),
             );
         }
-        for source in supported_clients().iter().flat_map(|client| client.sources) {
+        let registry = &crate::clients::selected_registry(telltale_schema::clients::ClientId::ALL);
+        for source in registry.iter().flat_map(|client| client.sources) {
             assert_ne!(
                 source.root,
                 PathRoot::ProjectLocal,
                 "{}: the default root adds ~/github and ~/projects, an explicit root does not",
                 source.id
             );
-            let explicit =
-                source_search_roots_on(platform, &home.into(), *source, supported_clients());
+            let explicit = source_search_roots_on(platform, &home.into(), *source, registry);
             for profile in &profiles {
                 let mut expected =
-                    source_search_roots_on(platform, &profile.into(), *source, supported_clients());
+                    source_search_roots_on(platform, &profile.into(), *source, registry);
                 expected.extend(
                     INTENDED
                         .iter()
@@ -211,7 +211,7 @@ fn an_explicit_home_finds_the_files_the_default_root_finds() {
 /// client, and naming it hides no supported store.
 #[test]
 fn an_experimental_store_is_found_only_when_its_client_is_named() {
-    use crate::clients::{experimental_clients, selected_registry};
+    use crate::clients::{SourcePattern, experimental_clients, selected_registry};
     use telltale_discover::discovery::discover_sources_with_projects_for_clients;
     use telltale_schema::clients::ClientId;
 
@@ -222,8 +222,14 @@ fn an_experimental_store_is_found_only_when_its_client_is_named() {
         std::fs::create_dir_all(supported.parent().unwrap()).unwrap();
         std::fs::write(&supported, b"{}\n").unwrap();
         let store = discovery::source_search_root(home, client.sources[0]);
-        std::fs::create_dir_all(&store).unwrap();
-        std::fs::write(store.join("session.jsonl"), b"{}\n").unwrap();
+        let below = match client.sources[0].pattern {
+            SourcePattern::ExtensionBelow { directories, .. } => {
+                directories[0].replace('*', "synthetic")
+            }
+            _ => String::new(),
+        };
+        std::fs::create_dir_all(store.join(&below)).unwrap();
+        std::fs::write(store.join(&below).join("session.jsonl"), b"{}\n").unwrap();
 
         let found = |clients: &[ClientId]| {
             let registry = selected_registry(clients);

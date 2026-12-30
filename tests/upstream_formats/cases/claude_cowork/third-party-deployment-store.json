@@ -1,0 +1,52 @@
+{
+  "description": "A deployment with a third-party model provider keeps the app's data in Claude-3p.",
+  "harness": "claude-cowork",
+  "upstream": [
+    "https://github.com/anthropics/claude-code/blob/ff48a07d3757af172f872b73df0d97143f0330d9/CHANGELOG.md"
+  ],
+  "status": "known_gap",
+  "note": "Synthetic and inferred: no transcript that Cowork wrote has been read. The Claude desktop app has no public source; that name was read from its 20.10192.1 build. No such store has been seen, so it is not searched. Promoting it needs one.",
+  "platforms": [
+    "macos"
+  ],
+  "discover": {
+    "client": "claude_cowork",
+    "files": {
+      "Library/Application Support/Claude-3p/local-agent-mode-sessions/synthetic-account/synthetic-organization/local_synthetic/.claude/projects/session/33333333-3333-4333-8333-333333333333.jsonl": {
+        "jsonl": [
+          {
+            "type": "user",
+            "uuid": "u1",
+            "sessionId": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-12-30T00:00:01.000Z",
+            "cwd": "/synthetic/work",
+            "version": "2.1.358",
+            "message": {
+              "role": "user",
+              "content": "Hello."
+            }
+          }
+        ]
+      },
+      "Library/Application Support/Claude-3p/local-agent-mode-sessions/synthetic-account/synthetic-organization/local_synthetic/audit.jsonl": {
+        "jsonl": [
+          {
+            "type": "user",
+            "uuid": "u1",
+            "sessionId": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-12-30T00:00:01.000Z",
+            "cwd": "/synthetic/work",
+            "version": "2.1.358",
+            "message": {
+              "role": "user",
+              "content": "Hello."
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 0
+  }
+}

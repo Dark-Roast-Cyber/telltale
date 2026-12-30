@@ -15,7 +15,8 @@
 //! otherwise the key keeps its structural reading, so a command in a patch
 //! key is still a command. A tool missing from a table is left undeclared, and
 //! so is a call whose arguments hold no operand. A name an MCP server gives
-//! its tools is never declared, whatever a table lists.
+//! its tools is never declared, unless the harness serves that tool itself and
+//! its own table says so ([`ToolSpec::own_server`]).
 //!
 //! A row also declares which argument keys hold authored text (commands, file
 //! bodies, patches, prompts, messages) and so keep the direct-text budget
@@ -37,9 +38,10 @@ use telltale_schema::observation::{
 };
 
 use crate::acquisition::{CanonicalError, Retention, ToolTableCounts};
-use crate::sources::{claude, codex, copilot, openclaw, opencode, pi, qwen};
+use crate::sources::{claude, claude_cowork, codex, copilot, openclaw, opencode, pi, qwen};
 
 /// One built-in tool of one harness.
+#[derive(Clone, Copy)]
 pub(crate) struct ToolSpec {
     name: &'static str,
     kind: ToolKind,
@@ -76,6 +78,8 @@ pub(crate) struct ToolSpec {
     /// A tool whose argument is a script that calls other tools: the source's
     /// own reading of the calls the script names. See [`ToolSpec::script`].
     script: Option<ScriptReader>,
+    /// See [`ToolSpec::own_server`].
+    own_server: bool,
 }
 
 /// Reads the calls a script tool's arguments name, or `None` to leave the
@@ -101,7 +105,21 @@ impl ToolSpec {
             session_whole_text: false,
             strict_text: false,
             script: None,
+            own_server: false,
         }
+    }
+
+    /// The harness gives its model this built-in tool through an MCP server of its
+    /// own, so the name is one MCP servers give their tools. Only a call of that
+    /// harness is matched to the row: elsewhere the name can be anyone's.
+    pub(crate) const fn own_server(mut self) -> Self {
+        self.own_server = true;
+        self
+    }
+
+    /// Whether a call named `name` is one of this row's tool.
+    fn is_named(&self, name: &str) -> bool {
+        self.name == name && (self.own_server || !mcp_shaped(name))
     }
 
     /// The tool runs a script that calls other tools. `reader` returns the
@@ -310,8 +328,7 @@ pub(crate) fn declare_in(
     }
     let operation = body
         .name()
-        .filter(|name| !mcp_shaped(name))
-        .and_then(|name| table.iter().find(|spec| spec.name == name))
+        .and_then(|name| table.iter().find(|spec| spec.is_named(name)))
         .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none()));
     match operation {
         Some(operation) => body.with_operation(operation),
@@ -347,7 +364,8 @@ pub(crate) fn argument_text(
     let mut strict = false;
     let rows = own
         .chain(shared)
-        .filter(|(spec, _)| name.is_some_and(|name| spec.name == name && !mcp_shaped(name)));
+        .filter(|(spec, own)| *own || !spec.own_server)
+        .filter(|(spec, _)| name.is_some_and(|name| spec.is_named(name)));
     let mut listed = false;
     for (spec, own) in rows {
         listed = true;
@@ -1025,8 +1043,8 @@ pub(crate) fn bounded_records(
 /// The table of one source's harness.
 pub(crate) fn table(client: ClientId) -> Option<&'static [ToolSpec]> {
     Some(match client {
-        // Cowork runs Claude Code.
-        ClientId::Claude | ClientId::ClaudeCowork => claude::tools::TOOLS,
+        ClientId::Claude => claude::tools::TOOLS,
+        ClientId::ClaudeCowork => claude_cowork::tools::TOOLS,
         ClientId::Codex => codex::tools::TOOLS,
         ClientId::Copilot => copilot::tools::TOOLS,
         ClientId::OpenClaw => openclaw::tools::TOOLS,
@@ -1037,7 +1055,8 @@ pub(crate) fn table(client: ClientId) -> Option<&'static [ToolSpec]> {
     })
 }
 
-/// A name MCP servers give their tools, which no harness table lists.
+/// A name MCP servers give their tools. A harness table lists one only for a tool
+/// of its own server ([`ToolSpec::own_server`]).
 pub(crate) fn mcp_shaped(name: &str) -> bool {
     let name = name.trim_start().to_ascii_lowercase();
     name.strip_prefix("mcp")

@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use telltale_schema::observation::{ObservationBody, ObservedAt};
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
-use telltale_sources::clients::{ClientDef, ClientSourceDef, supported_clients};
+use telltale_sources::clients::{
+    ClientDef, ClientSourceDef, experimental_clients, supported_clients,
+};
 
 #[path = "upstream_formats/field_mutations.rs"]
 mod field_mutations;
@@ -181,6 +183,7 @@ fn load_cases() -> Vec<(String, Case)> {
 fn client_def(client: &str) -> &'static ClientDef {
     supported_clients()
         .iter()
+        .chain(experimental_clients())
         .find(|def| def.id.as_str() == client)
         .unwrap_or_else(|| panic!("{client} is not a registered client"))
 }
@@ -188,6 +191,7 @@ fn client_def(client: &str) -> &'static ClientDef {
 fn source_def(source_id: &str) -> (&'static ClientDef, ClientSourceDef) {
     supported_clients()
         .iter()
+        .chain(experimental_clients())
         .find_map(|client| {
             client
                 .sources
@@ -365,7 +369,8 @@ fn run_acquire(name: &str, acquire: &Acquire, dir: &Path) -> Outcome {
 }
 
 fn run_discover(name: &str, discover: &Discover, dir: &Path) -> Outcome {
-    client_def(&discover.client);
+    let client = client_def(&discover.client).id;
+    let experimental = experimental_clients().iter().any(|def| def.id == client);
     let home = dir.join("home");
     let work = dir.join("work");
     fs::create_dir_all(&home).expect("home");
@@ -389,6 +394,9 @@ fn run_discover(name: &str, discover: &Discover, dir: &Path) -> Outcome {
         .arg(dir.join("state.json"))
         .arg("--log-path")
         .arg(dir.join("events.jsonl"));
+    if experimental {
+        command.args(["--experimental-client", &discover.client]);
+    }
     for key in ["PATH", "SystemRoot", "windir"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);

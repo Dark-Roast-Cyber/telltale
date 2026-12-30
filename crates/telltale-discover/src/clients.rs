@@ -63,6 +63,10 @@ pub(crate) fn has_hex32_after(name: &str, markers: &[&str]) -> bool {
 /// default location; an explicit root never does. A value that is still
 /// relative after home expansion is ignored: it resolves against the harness's
 /// working directory, which discovery cannot know.
+///
+/// `APPDATA` and `LOCALAPPDATA` are no relocations but directories of Windows: a
+/// source that names one has a place in it on Windows alone. Below an explicit
+/// root, or unset, each is where Windows has it in a home directory.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Relocation {
     pub variable: &'static str,

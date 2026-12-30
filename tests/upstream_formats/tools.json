@@ -284,6 +284,10 @@
       }
     ]
   },
+  "claude-cowork": {
+    "evidence": "unrecorded",
+    "scope": "The table is Claude Code's, recorded above, with the two tools the app serves itself (mcp__workspace__bash and mcp__workspace__web_fetch). Their names and argument keys were read from the Claude desktop app 20.10192.1, which publishes no list to cite."
+  },
   "codex": {
     "evidence": "source",
     "complete": true,

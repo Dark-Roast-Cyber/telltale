@@ -1873,16 +1873,15 @@ fn acquire_source_impl(
                     // replaced.
                     .with_strict_values();
             }
-            acquire_jsonl_records(
-                source,
-                reading,
-                ClaudeReader::new(source, access, hook_journal),
-                sink,
-                |records, room| {
-                    canonical.room = room;
-                    project_claude_native_records(records, &canonical)
-                },
-            )?
+            let mut reader = ClaudeReader::new(source, access, hook_journal);
+            // A branched session starts with a copy of its parent's records.
+            if source.client == ClientId::ClaudeCowork && !hook_journal {
+                reader = reader.without_copies();
+            }
+            acquire_jsonl_records(source, reading, reader, sink, |records, room| {
+                canonical.room = room;
+                project_claude_native_records(records, &canonical)
+            })?
         }
         ClientId::Codex => {
             let mut canonical = CodexCanonicalOptions::new(options.observed_at);

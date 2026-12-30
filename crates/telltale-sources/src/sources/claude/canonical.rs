@@ -106,7 +106,10 @@ pub(crate) fn project_claude_native_records(
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
     match error {
         CanonicalError::Mapping { code, .. }
-            if matches!(*code, "unknown_discriminator" | "unknown_content_block") =>
+            if matches!(
+                *code,
+                "unknown_discriminator" | "unknown_content_block" | "foreign_session_record"
+            ) =>
         {
             Some(code)
         }
@@ -141,6 +144,12 @@ fn project_record(
 ) -> Result<(), CanonicalError> {
     if record.is_bookkeeping {
         return Ok(());
+    }
+    if record.foreign {
+        return Err(mapping(
+            "foreign_session_record",
+            "record is a copy of another session's",
+        ));
     }
     if record
         .discriminator
