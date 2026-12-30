@@ -974,6 +974,41 @@ pub mod testing {
         }
     }
 
+    /// The color around the message that the configuration does not load.
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_configuration_looks_the_same_on_every_page() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("telltale");
+        let invalid = r#"{"configuration":{"valid":false},"harnesses":[],"evaluator":"config_invalid","telemetry":{}}"#;
+        let answers = format!(
+            "#!/bin/sh\n\
+             [ \"$*\" = 'hooks status --json' ] && {{ echo '{invalid}'; exit; }}\n\
+             echo 'invalid risk thresholds: low=90' >&2; exit 1\n"
+        );
+        script(&program, &answers);
+        let mut runtime = runtime(app(root.path(), program.to_str()));
+        let danger = crate::ui::kit(true).c.danger;
+        for page in ["rules", "settings", "hooks", "files"] {
+            runtime.update(|app, tx| app.open(page, tx));
+            settle_all(&mut runtime);
+            for step in 1..=10 {
+                runtime.frame(1.0 + f64::from(step) * 0.2);
+            }
+            let elements = runtime.elements();
+            let shown = |words: &str| {
+                let mut titles = elements.iter();
+                titles.find(|at| at.text.as_deref() == Some(words) && !at.exiting)
+            };
+            let title = shown(crate::ui::CONFIG_PROBLEM).unwrap_or_else(|| panic!("on {page}"));
+            assert!(shown("Invalid risk thresholds: low=90").is_some(), "{page}");
+            let around = std::iter::successors(title.parent, |&at| elements[at].parent);
+            let edge = around.map(|at| elements[at].border_color).find_map(|it| it);
+            assert_eq!(edge, Some(danger.border), "{page}");
+            look::check(&mut runtime, "config-problem");
+        }
+    }
+
     #[test]
     fn large_text_fits_the_sidebar() {
         let root = tempfile::tempdir().unwrap();

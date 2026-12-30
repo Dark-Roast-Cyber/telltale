@@ -124,15 +124,15 @@ fn a_failed_refresh_takes_back_what_the_page_said_and_offered() {
 #[test]
 fn the_mode_claims_nothing_without_working_hooks() {
     let status = |json: &str| serde_json::from_str::<Status>(json).unwrap();
-    assert!(effect(&status(STATUS), Some(true)).contains("stopped"));
+    assert!(effect(&status(STATUS), true).contains("stopped"));
     for state in ["absent", "altered", "unavailable"] {
         let without = status(&STATUS.replace("present", state));
         for enforce in [true, false] {
-            assert!(effect(&without, Some(enforce)).starts_with("Takes effect once"));
+            assert!(effect(&without, enforce).starts_with("Takes effect once"));
         }
     }
     let invalid = status(&STATUS.replace(r#""valid":true"#, r#""valid":false"#));
-    assert_eq!(effect(&invalid, Some(true)), "");
+    assert_eq!(effect(&invalid, true), "");
 }
 
 #[test]

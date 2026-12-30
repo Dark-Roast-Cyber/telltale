@@ -459,14 +459,8 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         // `on_key` would not hear keys typed in the editor.
         .on_key_preview(on_key)
         .children(check.map(|error| {
-            Callout::warning()
-                .banner()
-                .title(ui::CONFIG_PROBLEM)
-                .description(ui::plain(error))
-                .wrap_anywhere()
-                .role("alert")
-                .build(k)
-                .key("check-failed")
+            let problem = ui::config_problem(k, &ui::plain(error), None);
+            el().w_full().padding(ui::INSET).child(problem)
         }))
         .child(body)
 }

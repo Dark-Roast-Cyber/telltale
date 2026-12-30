@@ -3,8 +3,8 @@
 
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
-    Button, ButtonVariant, CopyButton, DescriptionList, IconButton, IconButtonVariant, Kit,
-    PaletteSeed, ScrollBar, Spinner, glyphs,
+    Button, ButtonVariant, Callout, CopyButton, DescriptionList, IconButton, IconButtonVariant,
+    Kit, PaletteSeed, ScrollBar, Spinner, glyphs,
 };
 use time::OffsetDateTime;
 
@@ -244,11 +244,19 @@ pub fn failed(k: &Kit, reason: &str) -> El {
     if !is_about_config(reason) {
         return empty(k, "This could not be loaded", &plain(reason), Some(retry));
     }
-    let actions = row()
-        .gap(NEAR)
-        .child(open_files(k, "failed-files"))
-        .child(retry);
-    empty(k, CONFIG_PROBLEM, &plain(reason), Some(actions))
+    let problem = config_problem(k, &plain(reason), [open_files(k, "failed-files"), retry]);
+    col().w_full().padding(EDGE).child(column(problem))
+}
+
+/// Says that the configuration does not load, in the same way on every page.
+pub fn config_problem(k: &Kit, reason: &str, actions: impl IntoIterator<Item = El>) -> El {
+    let callout = Callout::danger()
+        .title(CONFIG_PROBLEM)
+        .description(reason)
+        .wrap_anywhere()
+        .role("alert");
+    let callout = actions.into_iter().fold(callout, Callout::action);
+    callout.build(k).key("config-problem")
 }
 
 /// What every page calls a configuration Telltale refuses.

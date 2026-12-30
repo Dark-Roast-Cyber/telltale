@@ -309,14 +309,9 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 
 fn invalid(app: &App, k: &Kit) -> El {
     let reason = app.page::<Page>().problem.clone();
-    let mut callout = Callout::danger()
-        .title(ui::CONFIG_PROBLEM)
-        .description(reason.unwrap_or_else(|| "Looking for the reason…".into()))
-        .wrap_anywhere();
-    if is_offered(app, "files") {
-        callout = callout.action(ui::open_files(k, "hooks-files"));
-    }
-    callout.build(k)
+    let reason = reason.as_deref().unwrap_or("Looking for the reason…");
+    let files = is_offered(app, "files").then(|| ui::open_files(k, "hooks-files"));
+    ui::config_problem(k, reason, files)
 }
 
 /// Instead of the last known settings, which may no longer apply.
@@ -335,16 +330,15 @@ fn unread(error: &str, k: &Kit) -> El {
 }
 
 /// What the mode does now, as far as it is known.
-fn effect(status: &Status, enforce: Option<bool>) -> &'static str {
+fn effect(status: &Status, enforce: bool) -> &'static str {
     let installed = |harness: &Harness| harness.install() == Install::Installed;
     match enforce {
-        Some(_) if !status.configuration.valid => "",
-        Some(_) if !status.harnesses.iter().any(installed) => {
+        _ if !status.configuration.valid => "",
+        _ if !status.harnesses.iter().any(installed) => {
             "Takes effect once an agent has hooks installed"
         }
-        Some(true) => "In agents with hooks, risky calls are stopped or you are asked first",
-        Some(false) => "In agents with hooks, calls are checked and recorded, never stopped",
-        None => "",
+        true => "In agents with hooks, risky calls are stopped or you are asked first",
+        false => "In agents with hooks, calls are checked and recorded, never stopped",
     }
 }
 
@@ -354,24 +348,18 @@ fn mode(page: &Page, status: &Status, k: &Kit) -> El {
         .and_then(Value::as_str)
         .map(|mode| mode == "enforce");
     // Nothing to choose from until it is known what applies.
-    let control = enforce.map_or_else(rune::el, |enforce| {
-        SegmentedControl::new(&["Observe", "Enforce"], Some(enforce.into()))
+    let choice = enforce.map(|chosen| {
+        let control = SegmentedControl::new(&["Observe", "Enforce"], Some(chosen.into()))
             .key("hooks-mode")
             .label("Mode")
             .segment_key(0, "mode-observe")
             .segment_key(1, "mode-enforce")
             .fit()
             .on_pick(|app: &mut App, index, _| choose_mode(app, index == 1))
-            .build(k)
+            .build(k);
+        ui::setting(k, "Mode", effect(status, chosen), control)
     });
-    ui::section(
-        k,
-        "",
-        [
-            ui::setting(k, "Mode", effect(status, enforce), control),
-            state(status, k),
-        ],
-    )
+    ui::section(k, "", choice.into_iter().chain([state(status, k)]))
 }
 
 /// Is the evaluator up, is it used, and does the configuration load.
