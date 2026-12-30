@@ -7,11 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::prefs::Prefs;
-use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, row};
-use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar, Select, SelectOption,
-    SelectState, TextInput, glyphs,
-};
+use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col};
+use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, Select, SelectOption, SelectState};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -50,6 +47,8 @@ pub(super) enum Severities {
     /// High and critical.
     Urgent,
     Only(Severity),
+    /// What an allowlist entry matched, which no other choice shows.
+    Suppressed,
 }
 
 impl Severities {
@@ -57,6 +56,7 @@ impl Severities {
         [Self::Any, Self::Urgent]
             .into_iter()
             .chain(Severity::ALL.map(Self::Only))
+            .chain([Self::Suppressed])
     }
 
     fn label(self) -> &'static str {
@@ -64,14 +64,17 @@ impl Severities {
             Self::Any => "Any severity",
             Self::Urgent => "High and critical",
             Self::Only(severity) => severity.label(),
+            Self::Suppressed => "Suppressed",
         }
     }
 
-    fn admits(self, severity: Severity) -> bool {
+    fn admits(self, finding: &Finding) -> bool {
         match self {
+            Self::Suppressed => finding.suppressed,
+            _ if finding.suppressed => false,
             Self::Any => true,
-            Self::Urgent => severity >= Severity::High,
-            Self::Only(only) => severity == only,
+            Self::Urgent => finding.is_urgent(),
+            Self::Only(only) => finding.severity == only,
         }
     }
 }
@@ -82,7 +85,6 @@ struct Filter {
     client: Option<String>,
     /// `None` for all time.
     window: Option<Window>,
-    suppressed: bool,
 }
 
 /// What another page can ask this one to show.
@@ -163,8 +165,7 @@ impl Page {
             .findings()
             .take_while(|finding| start.is_none_or(|start| finding.at >= start))
             .filter(|finding| {
-                (self.filter.suppressed || !finding.suppressed)
-                    && self.filter.severities.admits(finding.severity)
+                self.filter.severities.admits(finding)
                     && self
                         .filter
                         .client
@@ -213,8 +214,8 @@ fn badge(app: &App) -> Option<String> {
         .count();
     match unseen {
         0 => None,
-        1..100 => Some(unseen.to_string()),
-        _ => Some("99+".into()),
+        1..100 => Some(format!("{unseen} new")),
+        _ => Some("99+ new".into()),
     }
 }
 
@@ -257,19 +258,13 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     ui::split(k, "findings-body", list, detail, |app| select(app, None))
 }
 
-/// The search and the filters: in one line, or in a `narrow` list in two.
 fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
     let page = app.page::<Page>();
     let filter = &page.filter;
-    let search = TextInput::new(&page.search)
-        .label("Search findings")
-        .placeholder("Search")
-        .leading_icon(&glyphs::SEARCH)
-        .width(None)
+    let search = ui::search("Search findings", &page.search)
         .on_edit(|app: &mut App| &mut app.page_mut::<Page>().search)
         .build(k)
-        .key("findings-search")
-        .w_full();
+        .key("findings-search");
 
     let severity = Severities::all()
         .zip(0..)
@@ -279,6 +274,8 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
     let current = Severities::all().position(|other| other == filter.severities);
     let severity = Select::options("findings-severity", severity)
         .label("Severity")
+        // All of them, or the last ones would not be seen.
+        .max_height(k.text_size(300.0))
         .current(current.map(|index| index.to_string()).as_deref())
         .open_state(&page.severity_select, |app: &mut App| {
             &mut app.page_mut::<Page>().severity_select
@@ -328,50 +325,7 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
         })
         .build(k, layer);
 
-    let has_suppressed =
-        filter.suppressed || app.events.findings().any(|finding| finding.suppressed);
-    let mut suppressed = has_suppressed.then(|| {
-        let (icon, label) = if filter.suppressed {
-            (&glyphs::EYE, "Hide suppressed")
-        } else {
-            (&glyphs::EYE_OFF, "Show suppressed")
-        };
-        IconButton::new(icon)
-            .variant(IconButtonVariant::Ghost)
-            .label(label)
-            .help(label)
-            .on_press(|app: &mut App| {
-                let filter = &mut app.page_mut::<Page>().filter;
-                filter.suppressed = !filter.suppressed;
-            })
-            .build(k)
-            .key("findings-suppressed")
-    });
-    // The menus fill the second line, so there it goes beside the search.
-    let beside_search = suppressed.take_if(|_| narrow);
-    let search = rune::el().grow(1.0).min_w(0.0).child(search);
-    let search = row()
-        .gap(ui::TIGHT)
-        .center_y()
-        .child(search)
-        .children(beside_search);
-    row()
-        .key("findings-filters")
-        .w_full()
-        .flex_wrap()
-        .px(ui::INSET)
-        .py(ui::NEAR)
-        .gap(ui::TIGHT)
-        .center_y()
-        .child(if narrow {
-            search.w_full()
-        } else {
-            search.grow(1.0).min_w(200.0)
-        })
-        .child(severity)
-        .child(client)
-        .child(window)
-        .children(suppressed)
+    ui::filters(search, [severity, client, window], narrow)
 }
 
 fn list(app: &App, k: &Kit) -> El {
@@ -425,10 +379,11 @@ fn list(app: &App, k: &Kit) -> El {
 
 fn finding_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let selected = app.page::<Page>().selected.as_deref();
-    let selected = selected.is_some_and(|id| finding.is(id));
+    let is_selected = selected.is_some_and(|id| finding.is(id));
     let id = finding.id().to_owned();
-    let row = ui::finding(k, finding, app.events.rules());
-    ui::selectable(k, row, selected)
+    let narrow = selected.is_some() || !ui::is_wide(k, "findings-body");
+    let row = ui::finding(k, finding, app.events.rules(), narrow);
+    ui::selectable(k, row, is_selected)
         .key(finding.id().to_owned())
         .role("option")
         .on_press(move |app: &mut App| select(app, Some(id.clone())))

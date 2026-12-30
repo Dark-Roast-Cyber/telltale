@@ -431,7 +431,7 @@ fn chart(k: &Kit, tally: &Tally, window: Window) -> El {
 
 fn recent_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let id = finding.id().to_owned();
-    ui::finding(k, finding, app.events.rules())
+    ui::finding(k, finding, app.events.rules(), false)
         .key(format!("recent-{id}"))
         .role("button")
         .focusable(true)

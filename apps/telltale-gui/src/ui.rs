@@ -1,10 +1,11 @@
 //! The look the pages share. Use these before building anything new, so pages
 //! stay alike.
 
-use rune::{Color, El, ScrollSpec, Shadow, TextStyle, Tx, col, el, hex, row, text};
+use rune::time::LocalTime;
+use rune::{Color, El, ScrollSpec, Shadow, Span, TextEdit, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, CopyButton, DescriptionList, IconButton, IconButtonVariant,
-    Kit, Link, LinkUnderline, PaletteSeed, ScrollBar, Spinner, SwitchLook, glyphs,
+    Kit, Link, LinkUnderline, PaletteSeed, ScrollBar, Spinner, SwitchLook, TextInput, glyphs,
 };
 use time::OffsetDateTime;
 
@@ -43,6 +44,8 @@ pub const ICON_SMALL: f32 = 14.0;
 
 /// The widest a column of settings or prose gets.
 pub const READABLE: f32 = 760.0;
+/// Characters of a session ID that tell it from others.
+const SHORT_ID: usize = 8;
 /// A field at the end of a [`setting`], for [`Kit::text_size`].
 pub const FIELD: f32 = 168.0;
 
@@ -399,9 +402,11 @@ pub fn severity_color(k: &Kit, severity: Severity) -> Color {
     }
 }
 
-/// A dot and the severity's name.
+/// The severity's name in its color.
 pub fn severity(k: &Kit, severity: Severity) -> El {
-    status(k, severity_color(k, severity), severity.label())
+    text(severity.label())
+        .font(k.ty.small_medium)
+        .color(severity_color(k, severity))
 }
 
 /// A dot and what its colour means.
@@ -414,13 +419,56 @@ pub fn dot(color: Color) -> El {
     el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
 }
 
-/// Two lines after a dot: a row of any list. The caller adds the key, the
-/// press and what is at the end.
-pub fn entry(k: &Kit, mark: Color, title: String, ink: Color, about: El) -> El {
-    let words = col().grow(1.0).min_w(0.0).gap(HAIR);
-    item(k, TWO_LINES)
-        .child(dot(mark))
-        .child(words.child(label(k, title).color(ink)).child(about))
+/// A row of a list: a title, and below it what tells it from its neighbors.
+/// The caller adds the key, the role and the press.
+pub struct Entry<'a> {
+    pub title: String,
+    pub ink: Color,
+    /// The first of the words below the title, in its color.
+    pub severity: Option<Severity>,
+    pub about: String,
+    /// After those words, as code.
+    pub code: Option<String>,
+    /// At the right: a time or a state.
+    pub end: &'a str,
+}
+
+impl Entry<'_> {
+    /// In a `narrow` list the title has its line to itself.
+    pub fn build(self, k: &Kit, narrow: bool) -> El {
+        let word = self.severity.map_or("", Severity::label);
+        let code = self.code.unwrap_or_default();
+        let words = [word, &self.about, &code];
+        let words = words.into_iter().filter(|words| !words.is_empty());
+        let about = words.collect::<Vec<_>>().join(" \u{b7} ");
+        let spoken = format!("{}, {about}, {}", self.title, self.end);
+        // One text, so that all of it stands on one line.
+        let mut spans = Vec::new();
+        if let Some(severity) = self.severity {
+            let color = severity_color(k, severity);
+            let weight = k.ty.small_medium.weight;
+            spans.push(Span::new(0, word.len()).color(color).weight(weight));
+        }
+        if !code.is_empty() {
+            let code = Span::new(about.len() - code.len(), about.len());
+            spans.push(code.mono().color(k.c.text_muted));
+        }
+        let about = small(k, about).spans(spans);
+        let about = about.grow(1.0).min_w(0.0).truncate();
+        let title = label(k, self.title).color(self.ink);
+        let title = title.grow(1.0).min_w(0.0);
+        // Digits of one width, so that times stand below each other.
+        let end = small(k, self.end).font_features([(*b"tnum", 1)]);
+        let line = |words: El| row().w_full().gap(INSET).center_y().child(words);
+        let [title, about] = if narrow {
+            [line(title), line(about).child(end)]
+        } else {
+            [line(title).child(end), line(about)]
+        };
+        let lines = col().grow(1.0).min_w(0.0).gap(HAIR);
+        let lines = lines.child(title).child(about);
+        item(k, TWO_LINES).child(lines).label(spoken)
+    }
 }
 
 /// Shows where the keyboard is on a `row` of a list, inside its edge: Rune
@@ -429,7 +477,7 @@ pub fn focus_mark(k: &Kit, row: El) -> El {
     k.focus_ring(row, 2.0, -2.0)
 }
 
-/// An [`entry`] that opens beside its list, reached with the arrow keys.
+/// An [`Entry`] that opens beside its list, reached with the arrow keys.
 pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
     focus_mark(k, entry)
         .focusable(true)
@@ -527,19 +575,56 @@ pub fn close_detail(k: &Kit, wide: bool, close: fn(&mut App)) -> El {
         .build(k)
 }
 
-/// What a finding looks like in any list. The caller adds the key, the role
-/// and the press.
-pub fn finding(k: &Kit, finding: &Finding, rules: &Rules) -> El {
-    let (title, about, when) = (finding.title(rules), finding.about(), ago(finding.at));
-    let label = format!("{title}, {about}, {when}");
-    let mark = severity_color(k, finding.severity);
-    // Below the title, which needs the width.
-    let about = row()
-        .w_full()
-        .gap(NEAR)
-        .child(small(k, about).grow(1.0).min_w(0.0).truncate())
-        .child(small(k, when));
-    entry(k, mark, title, k.c.text_base, about).label(label)
+/// What a finding looks like in any list.
+pub fn finding(k: &Kit, finding: &Finding, rules: &Rules, narrow: bool) -> El {
+    let common = finding.record.common();
+    let agent = crate::harness::agent_name(&common.client);
+    let evidence = finding.evidence(rules);
+    let code = evidence.first().map(|at| inert_line(&at.redacted_value));
+    let about = match (finding.suppressed, &code) {
+        (true, _) => format!("Suppressed \u{b7} {agent}"),
+        (false, Some(_)) => agent,
+        (false, None) => {
+            let id: String = common.session_id.chars().take(SHORT_ID).collect();
+            format!("{agent} \u{b7} Session {}", inert_line(&id))
+        }
+    };
+    let entry = Entry {
+        title: finding.title(rules),
+        ink: k.c.text_base,
+        severity: (!finding.suppressed).then_some(finding.severity),
+        about,
+        code,
+        end: &clock(finding.at),
+    };
+    entry.build(k, narrow)
+}
+
+/// The search over a list. `what` is what it looks for: "Search rules".
+pub fn search(what: &str, typed: &TextEdit) -> TextInput {
+    let search = TextInput::new(typed)
+        .label(what)
+        .placeholder(what)
+        .leading_icon(&glyphs::SEARCH)
+        .width(None);
+    if typed.text.is_empty() {
+        search
+    } else {
+        search.clear_button()
+    }
+}
+
+/// A [`search`] and the menus that narrow its list. The menus stay together:
+/// beside the search, or in a `narrow` list below it.
+pub fn filters(search: El, menus: [El; 3], narrow: bool) -> El {
+    let search = col().w_full().min_w(0.0).child(search);
+    let menus = row().gap(TIGHT).children(menus);
+    let bar = if narrow {
+        col().child(search)
+    } else {
+        row().center_y().child(search.grow(1.0))
+    };
+    bar.w_full().px(INSET).py(NEAR).gap(TIGHT).child(menus)
 }
 
 /// Short facts in a detail, each after its label.
@@ -626,9 +711,42 @@ fn since(at: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
+/// A moment on the user's own clock, as short as its age allows: "21:14",
+/// "Mon 21:14", "12 Dec".
+pub fn clock(at: OffsetDateTime) -> String {
+    clock_at(at, OffsetDateTime::now_utc(), |at| local(at).offset)
+}
+
+/// `offset` has the seconds between UTC and the user's clock at a moment.
+fn clock_at(
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+    offset: impl Fn(OffsetDateTime) -> i32,
+) -> String {
+    let [at, now] = [at, now].map(|at| at + time::Duration::seconds(offset(at).into()));
+    let time = format!("{:02}:{:02}", at.hour(), at.minute());
+    let short = |name: String| name.chars().take(3).collect::<String>();
+    match (now.date() - at.date()).whole_days() {
+        0 => time,
+        1..7 => format!("{} {time}", short(at.weekday().to_string())),
+        _ => {
+            let day = format!("{} {}", at.day(), short(at.month().to_string()));
+            if at.year() == now.year() {
+                day
+            } else {
+                format!("{day} {}", at.year())
+            }
+        }
+    }
+}
+
+fn local(at: OffsetDateTime) -> LocalTime {
+    LocalTime::at(at.unix_timestamp() * 1000)
+}
+
 /// The date and time on the user's own clock: "2026-12-25 08:06".
 pub fn local_time(at: OffsetDateTime) -> String {
-    let at = rune::time::LocalTime::at(at.unix_timestamp() * 1000);
+    let at = local(at);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
         at.year, at.month, at.day, at.hour, at.minute
@@ -674,7 +792,7 @@ pub mod icons {
 
 #[cfg(test)]
 mod tests {
-    use super::{count, plain, since, words};
+    use super::{clock_at, count, plain, since, words};
     use crate::config::MANAGED;
     use time::{Duration, OffsetDateTime};
 
@@ -685,6 +803,40 @@ mod tests {
             .map(|seconds| since(now - Duration::seconds(seconds), now));
         assert_eq!(words, ["now", "now", "1m", "3h", "2d"]);
         assert_eq!(since(OffsetDateTime::UNIX_EPOCH, now), "57w");
+    }
+
+    #[test]
+    fn a_time_is_that_of_the_users_clock() {
+        use time::macros::datetime;
+        // Berlin, where summer time ended on 25 October 2026 at 01:00 UTC.
+        let berlin = |at| match at < datetime!(2026-10-25 01:00 UTC) {
+            true => 2 * 3600,
+            false => 3600,
+        };
+        let now = datetime!(2026-10-26 08:00 UTC);
+        for (at, told) in [
+            (datetime!(2026-10-26 07:05 UTC), "08:05"),
+            // Midnight there is not midnight in UTC.
+            (datetime!(2026-10-25 23:00 UTC), "00:00"),
+            (datetime!(2026-10-25 22:59 UTC), "Sun 23:59"),
+            // The same hour twice, each on the clock of its moment.
+            (datetime!(2026-10-25 00:30 UTC), "Sun 02:30"),
+            (datetime!(2026-10-25 01:30 UTC), "Sun 02:30"),
+            (datetime!(2026-10-19 21:59 UTC), "19 Oct"),
+            (datetime!(2026-10-20 08:00 UTC), "Tue 10:00"),
+            (datetime!(2025-12-31 23:30 UTC), "1 Jan"),
+            (datetime!(2025-12-31 21:30 UTC), "31 Dec 2025"),
+            // The clock was set back since.
+            (datetime!(2026-10-26 09:30 UTC), "10:30"),
+            (datetime!(2026-10-28 09:30 UTC), "28 Oct"),
+        ] {
+            assert_eq!(clock_at(at, now, berlin), told, "{at}");
+        }
+        let auckland = |_| 13 * 3600;
+        let at = datetime!(2026-10-26 02:00 UTC);
+        assert_eq!(clock_at(at, now, auckland), "15:00");
+        let at = datetime!(2026-10-25 10:00 UTC);
+        assert_eq!(clock_at(at, now, auckland), "Sun 23:00");
     }
 
     #[test]

@@ -14,17 +14,15 @@ use serde::Deserialize;
 use telltale_core::local_event_feed::{
     FeedLimits, FeedNoticeCode, LocalEventFeed, LocalEventFeedConfig, StartupMode,
 };
-use telltale_schema::event::{Event3Family, Event3Record, Event3Severity};
+use telltale_schema::event::{Event3Evidence, Event3Family, Event3Record, Event3Severity};
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::app::App;
 use crate::cli::{Cancel, Output};
-use crate::harness::agent_name;
 use crate::jobs::{Load, UiSender};
 
-use crate::inert::name;
 pub use crate::inert::{inert, inert_line};
 
 /// Most findings kept in memory; older ones stay in the journal.
@@ -137,6 +135,9 @@ pub struct Finding {
 /// The evidence field that names a session step.
 const STEP: &str = "canonical_observation_id";
 
+/// Evidence about Telltale's own record keeping, not about the activity.
+const BOOKKEEPING: [&str; 3] = [STEP, "allowlist", "tool_kind"];
+
 /// A piece of evidence, for the rule and the session step it belongs to.
 #[derive(PartialEq, Eq)]
 struct Cited<'a> {
@@ -213,18 +214,18 @@ impl Finding {
         }
     }
 
-    /// The line under a title: "Critical · Codex CLI · shell".
-    pub fn about(&self) -> String {
-        let standing = if self.suppressed {
-            "Suppressed"
-        } else {
-            self.severity.label()
-        };
-        let client = agent_name(&self.record.common().client);
-        match self.tool() {
-            Some(tool) => format!("{standing} \u{b7} {client} \u{b7} {}", name(tool)),
-            None => format!("{standing} \u{b7} {client}"),
-        }
+    /// The evidence without repeats, the most telling first: what the leading
+    /// rule matched, and commands before their raw form.
+    pub fn evidence(&self, rules: &Rules) -> Vec<&Event3Evidence> {
+        let lead = self.lead_rule(rules);
+        let mut known = HashSet::new();
+        let evidence = self.record.common().evidence.iter();
+        let mut evidence: Vec<_> = evidence
+            .filter(|at| !BOOKKEEPING.contains(&at.field.as_str()))
+            .filter(|at| known.insert((&at.field, &at.redacted_value)))
+            .collect();
+        evidence.sort_by_key(|at| (at.rule_id.as_deref() != lead, at.field != "command"));
+        evidence
     }
 
     /// Whether `id` is this finding's, or that of a report it replaced.

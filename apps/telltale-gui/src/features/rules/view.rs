@@ -4,10 +4,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, Collapsible, Kit, Menu, MenuItem, NumberField, ScrollBar, Select,
-    SelectOption, Switch, TextInput, glyphs,
+    SelectOption, Switch, glyphs,
 };
 
 use super::data::{Rule, Snapshot, Source};
@@ -55,8 +55,9 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .filter(|rule| page.is_shown(rule))
         .map(|rule| rule.entry.id.clone())
         .collect();
+    let narrow = is_narrow(page, k);
     let list = col()
-        .child(filters(page, snapshot, k, layer))
+        .child(filters(page, snapshot, k, layer, narrow))
         .child(list(k, shown));
     let detail = page.selected.as_deref();
     let detail = detail.map(|id| details(page, id, k, ui::is_wide(k, "rules-body")));
@@ -65,17 +66,15 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     })
 }
 
-fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El {
-    let mut search = TextInput::new(&page.filter.search)
-        .label("Search rules")
-        .placeholder("Search")
-        .leading_icon(&glyphs::SEARCH)
-        .width(None)
-        .on_edit(|app: &mut App| &mut app.page_mut::<Page>().filter.search);
-    if !page.filter.search.text.is_empty() {
-        search = search.clear_button();
-    }
-    let search = search.build(k).key("rules-search");
+fn is_narrow(page: &Page, k: &Kit) -> bool {
+    page.selected.is_some() || !ui::is_wide(k, "rules-body")
+}
+
+fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
+    let search = ui::search("Search rules", &page.filter.search)
+        .on_edit(|app: &mut App| &mut app.page_mut::<Page>().filter.search)
+        .build(k)
+        .key("rules-search");
     let states = [(ON, "On"), (OFF, "Off"), (CHANGED, "Changed")];
     let states = states.map(|(id, label)| (id.to_owned(), label.to_owned()));
     let severities = Severity::ALL
@@ -96,17 +95,12 @@ fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El
         })
         .collect();
     let categories = categories.into_iter().map(|(label, id)| (id, label));
-    row()
-        .w_full()
-        .flex_wrap()
-        .center_y()
-        .px(ui::INSET)
-        .py(ui::NEAR)
-        .gap(ui::TIGHT)
-        .child(col().grow(1.0).min_w(200.0).child(search))
-        .child(filter(page, STATE, "Any state", states, k, layer))
-        .child(filter(page, SEVERITY, "Any severity", severities, k, layer))
-        .child(filter(page, CATEGORY, "Any category", categories, k, layer))
+    let menus = [
+        filter(page, STATE, "Any state", states, k, layer),
+        filter(page, SEVERITY, "Any severity", severities, k, layer),
+        filter(page, CATEGORY, "Any category", categories, k, layer),
+    ];
+    ui::filters(search, menus, narrow)
 }
 
 fn filter(
@@ -178,44 +172,41 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
     let Some(rule) = page.rule(id) else {
         return col().key(row_key(id));
     };
-    let category = category_name(category_id(rule));
-    let about = match rule.severity {
-        Some(severity) => format!("{} · {category}", severity.label()),
-        None => category,
-    };
     let on = page.setting(rule).enabled;
-    let dot = rule.severity.map_or(Color::TRANSPARENT, |severity| {
-        ui::severity_color(k, severity)
-    });
-    let ink = if on { k.c.text_base } else { k.c.text_faint };
+    let end = match on {
+        false => "Off",
+        true if page.is_changed(rule) => "Changed",
+        true => "",
+    };
+    let entry = ui::Entry {
+        title: rule.title().to_owned(),
+        ink: if on { k.c.text_base } else { k.c.text_faint },
+        severity: rule.severity,
+        about: category_name(category_id(rule)),
+        code: None,
+        end,
+    };
+    let row = entry.build(k, is_narrow(page, k));
     let open = id.to_owned();
-    let title = rule.title().to_owned();
-    let switch = rule_switch(page, rule, "rule-switch", k);
-    let label = format!("{title}, {about}");
-    let about = ui::small(k, about).truncate();
-    let row = ui::entry(k, dot, title, ink, about).child(switch);
     ui::selectable(k, row, page.selected.as_deref() == Some(id))
         .key(row_key(id))
         .role("listitem")
-        .label(label)
         .on_press(move |app: &mut App| super::select(app, Some(open.clone())))
 }
 
 /// The rule's switch, or a locked one that says what decides instead.
-fn rule_switch(page: &Page, rule: &Rule, key: &str, k: &Kit) -> El {
+fn rule_switch(page: &Page, rule: &Rule, k: &Kit) -> El {
     let id = rule.entry.id.clone();
     let switch = Switch::new(page.setting(rule).enabled)
-        .key(format!("{key}-{id}"))
+        .key(format!("rule-switch-{id}"))
         .label(rule.title())
         .hide_label();
-    // Arrow keys go from rule to rule; Tab reaches the switch.
-    let switch = match &rule.enabled_lock {
+    match &rule.enabled_lock {
         Some(reason) => switch.disabled(true).build(k).help(reason.clone()),
         None => switch
             .on_toggle(move |app: &mut App| super::toggle(app, &id))
             .build(k),
-    };
-    switch.focus_group_item(false)
+    }
 }
 
 fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
@@ -241,7 +232,6 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .w_full()
         .gap(GAP)
         .child(ui::detail_head(k, title, kind, close, wide))
-        .child(controls(page, rule, k))
         .child(ui::field(k, "What it looks for", &entry.explanation));
     if !entry.when_all_categories.is_empty() {
         let names = entry.when_all_categories.iter();
@@ -260,10 +250,10 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         });
         body = body.child(links_field(k, "Needs all of", links));
     }
-    if !entry.falsepositives.is_empty() {
-        let known = entry.falsepositives.join("\n");
-        body = body.child(ui::field(k, "Known false positives", &known));
+    if let Some((first, more)) = entry.falsepositives.split_first() {
+        body = body.child(false_positives(page, k, first, more));
     }
+    body = body.child(controls(page, rule, k));
     let techniques: Vec<_> = entry
         .attack_techniques
         .iter()
@@ -300,11 +290,29 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .child(ui::pane(k, &format!("rule-details-{id}"), body))
 }
 
+/// They can be long, and one is enough to see what they are about.
+fn false_positives(page: &Page, k: &Kit, first: &str, more: &[String]) -> El {
+    let known = if page.all_false_positives {
+        [&[first.to_owned()], more].concat().join("\n\n")
+    } else {
+        first.to_owned()
+    };
+    let field = ui::field(k, "Known false positives", &known);
+    if more.is_empty() || page.all_false_positives {
+        return field;
+    }
+    let show = ui::link(format!("Show {} more", more.len()))
+        .on_press(|app: &mut App| app.page_mut::<Page>().all_false_positives = true)
+        .build(k)
+        .key("rule-more");
+    field.items_start().child(show)
+}
+
 fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
     let id = &rule.entry.id;
     let setting = page.setting(rule);
     let state = rule.enabled_lock.as_deref().unwrap_or_default();
-    let switch = rule_switch(page, rule, "rule-detail-switch", k);
+    let switch = rule_switch(page, rule, k);
     let target = id.clone();
     let score = NumberField::new(&page.score)
         .label("Score")
@@ -330,7 +338,7 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
         None => "Added to a session's risk".into(),
     };
     let mut rows = vec![
-        ui::setting(k, "Report this", state, switch),
+        ui::setting(k, "Use this rule", state, switch),
         ui::setting(k, "Score", &about, score),
     ];
     if page.is_changed(rule) {

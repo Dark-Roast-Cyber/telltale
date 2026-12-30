@@ -48,7 +48,7 @@ fn every_state_keeps_to_the_sizes() {
             page.definition_open = true;
             page.definition.value = Some((id.into(), "id: a".into()));
         });
-        look::check(&mut runtime, &format!("rule-detail-switch-{id}"));
+        look::check(&mut runtime, &format!("rule-switch-{id}"));
     }
     runtime.update(|app, _| tools::report_for_test(app));
     look::check(&mut runtime, "rules-report-dialog");
@@ -96,6 +96,8 @@ fn a_switch_shows_its_new_state_at_once_and_goes_back_when_saving_fails() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = page(root.path());
     assert!(!is_on(&runtime.state, "a.read"));
+    runtime.update(|app, _| select(app, Some("a.read".into())));
+    runtime.frame(0.2);
     runtime.click("rule-switch-a.read");
     assert!(is_on(&runtime.state, "a.read"));
     testing::settle(&mut runtime, is_idle);
@@ -126,6 +128,8 @@ fn arrow_keys_go_from_rule_to_rule() {
 fn a_rule_a_policy_turned_off_cannot_be_turned_on() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = page(root.path());
+    runtime.update(|app, _| select(app, Some("tdx.b".into())));
+    runtime.frame(0.2);
     runtime.click("rule-switch-tdx.b");
     runtime.update(|app, _| toggle(app, "tdx.b"));
     assert!(!is_on(&runtime.state, "tdx.b") && is_idle(&runtime.state));

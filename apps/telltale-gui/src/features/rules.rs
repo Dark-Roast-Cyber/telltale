@@ -45,7 +45,7 @@ pub struct Page {
     /// `rules show` of one rule, by its id.
     definition: Load<(String, String)>,
     definition_open: bool,
-    /// The list's share of the width beside the details.
+    all_false_positives: bool,
     changes: Changes,
     tools: MenuState,
     report: Option<tools::Report>,
@@ -149,6 +149,7 @@ fn init(pages: &mut Pages) {
         score: NumberFieldState::empty(),
         definition: Load::default(),
         definition_open: false,
+        all_false_positives: false,
         changes: Changes::default(),
         tools: MenuState::new(),
         report: None,
@@ -225,6 +226,7 @@ fn select(app: &mut App, id: Option<String>) {
         .map(|rule| page.setting(rule).score as f64);
     page.score = NumberFieldState::new(score);
     page.definition_open = false;
+    page.all_false_positives = false;
     page.selected = id;
 }
 

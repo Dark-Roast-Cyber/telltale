@@ -32,11 +32,13 @@ fn shown(app: &App) -> Vec<String> {
 }
 
 #[test]
-fn filters_narrow_the_list_and_suppressed_findings_are_hidden_first() {
+fn filters_narrow_the_list_and_suppressed_findings_have_their_own() {
     let (_root, mut app) = with_findings();
     assert_eq!(shown(&app), ["new", "claude", "old"].map(id));
-    app.page_mut::<Page>().filter.suppressed = true;
-    assert_eq!(shown(&app).len(), 4);
+    app.page_mut::<Page>().filter.severities = Severities::Suppressed;
+    assert_eq!(shown(&app), [id("quiet")]);
+    app.page_mut::<Page>().filter.severities = Severities::Only(Severity::Info);
+    assert!(shown(&app).is_empty());
     app.page_mut::<Page>().filter.severities = Severities::Urgent;
     assert_eq!(shown(&app), ["claude", "old"].map(id));
     app.page_mut::<Page>().filter.window = Some(Window::Week);
@@ -111,6 +113,49 @@ fn hostile_text_from_a_real_log_is_written_out_wherever_it_is_shown() {
     }
 }
 
+/// A row tells its finding from others by the first evidence in the detail.
+#[test]
+fn a_row_shows_what_the_detail_shows_first() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    let evidence = |value: &str, rule: &str| json!({"field": "command", "redacted_value": value, "hash": "b".repeat(64), "rule_id": rule});
+    runtime.update(|app, tx| {
+        let records = vec![
+            detection("one", "high", HOUR, |event| {
+                event["evidence"][0]["redacted_value"] = json!("curl\u{202e} -T [redacted]\nexit");
+                event["evidence"][0]["rule_id"] = json!("execution.shell");
+                let others = event["evidence"].as_array_mut().unwrap();
+                others.insert(0, evidence("ls", "execution.other"));
+            }),
+            detection("bare", "low", HOUR * 2, |event| {
+                event["evidence"].as_array_mut().unwrap().remove(0);
+                event["session_id"] = json!("0123456789abcdef");
+            }),
+            detection("quiet", "low", HOUR * 3, suppress),
+        ];
+        app.receive(batch(records), tx);
+        app.open(FEATURE.id, tx);
+        select(app, Some(id("one")));
+    });
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    runtime.frame(1.0);
+    let told = |runtime: &rune::Runtime<App>, words: &str| {
+        let texts = on_screen(runtime);
+        assert!(
+            texts.iter().any(|text| text.contains(words)),
+            "{words}: {texts:?}"
+        );
+    };
+    told(
+        &runtime,
+        r"High · Codex CLI · curl\u{202e} -T [redacted]\nexit",
+    );
+    told(&runtime, "Low · Codex CLI · Session 01234567,");
+    runtime.update(|app, _| app.page_mut::<Page>().filter.severities = Severities::Suppressed);
+    runtime.frame(2.0);
+    told(&runtime, "Suppressed · Codex CLI · ls -la");
+}
+
 #[test]
 fn every_state_keeps_to_the_sizes() {
     let root = tempfile::tempdir().unwrap();
@@ -131,6 +176,26 @@ fn every_state_keeps_to_the_sizes() {
         select(app, Some(last));
     });
     look::check(&mut runtime, "finding-more");
+    runtime.click("findings-severity-trigger");
+    runtime.frame(2.0);
+    runtime.settle_all();
+    runtime.frame(3.0);
+    let elements = runtime.elements();
+    let mut last = elements
+        .iter()
+        .filter(|at| at.text.as_deref() == Some("Suppressed"));
+    let menu = |at: &rune::ElementInfo| {
+        let mut parents = std::iter::successors(at.parent, |&at| elements[at].parent);
+        parents.find(|&at| elements[at].role == "listbox")
+    };
+    let last = last
+        .find(|at| menu(at).is_some())
+        .expect("it is in the menu");
+    let list = &elements[menu(last).unwrap()];
+    let bottom = |at: &rune::ElementInfo| at.rect[1] + at.rect[3];
+    assert!(bottom(last) <= bottom(list), "the menu cuts its last entry");
+    runtime.key(Key::Escape.into());
+    runtime.settle_all();
     runtime.set_viewport((720.0, 720.0), 1.0);
     look::check(&mut runtime, "finding-more");
     for (button, dialog) in [
@@ -175,7 +240,7 @@ fn an_open_finding_stays_open_when_a_later_report_replaces_it() {
 #[test]
 fn the_badge_counts_urgent_findings_until_the_page_is_opened() {
     let (_root, mut app) = with_findings();
-    assert_eq!(badge(&app).as_deref(), Some("2"));
+    assert_eq!(badge(&app).as_deref(), Some("2 new"));
     mark_seen(&mut app);
     assert_eq!(badge(&app), None);
 }

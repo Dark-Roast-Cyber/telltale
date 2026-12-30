@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rune::{El, FileDialogOptions, Tx, col, row};
+use rune::{El, FileDialogOptions, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Select, SelectOption, SelectState};
 use time::format_description::well_known::Rfc3339;
 
@@ -121,8 +121,9 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(select),
     );
     let is_searched = !page.search.text.trim().is_empty();
-    let about = about(&page.filter, is_searched);
-    body = body.child(ui::note(k, about));
+    let about = about(&page.filter, is_searched).into_iter();
+    let about = about.map(|line| text(line).font(k.ty.ui).color(k.c.text_muted).wrap());
+    body = body.child(col().w_full().gap(ui::TIGHT).children(about));
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(close)
@@ -146,21 +147,27 @@ fn export_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
     layer.append(&mut inner);
 }
 
-/// What an export holds, and where that differs from the page.
-fn about(filter: &Filter, is_searched: bool) -> String {
-    let mut about = scope(filter) + ".";
-    if !filter.suppressed {
-        about.push_str(" Includes suppressed findings.");
-    }
+/// What an export holds, and where that differs from the page, line by line.
+fn about(filter: &Filter, is_searched: bool) -> Vec<String> {
+    let differs = match filter.severities {
+        // `telltale export` cannot tell them apart.
+        Severities::Suppressed => "Includes findings that are not suppressed",
+        _ => "Includes suppressed findings",
+    };
+    let mut about = vec![scope(filter), differs.into()];
     if is_searched {
-        about.push_str(" Ignores the search.");
+        about.push("Ignores the search".into());
     }
     about
 }
 
 /// The filter in words: "High and critical, codex, 7 days".
 fn scope(filter: &Filter) -> String {
-    let mut parts = vec![filter.severities.label().to_owned()];
+    let severities = match filter.severities {
+        Severities::Suppressed => Severities::Any,
+        other => other,
+    };
+    let mut parts = vec![severities.label().to_owned()];
     parts.push(
         filter
             .client
@@ -214,7 +221,7 @@ fn write(path: &Path, events: &str) -> Result<(), String> {
 fn export_args(filter: &Filter, format: &str) -> Vec<String> {
     let mut args = vec!["export".to_owned(), "--format".into(), format.into()];
     let severities: &[&str] = match filter.severities {
-        Severities::Any => &[],
+        Severities::Any | Severities::Suppressed => &[],
         Severities::Urgent => &["high", "critical"],
         Severities::Only(Severity::Critical) => &["critical"],
         Severities::Only(Severity::High) => &["high"],
@@ -314,7 +321,6 @@ mod tests {
             severities: Severities::Urgent,
             client: Some("--codex".into()),
             window: Some(Window::Day),
-            suppressed: false,
         };
         let args = export_args(&filter, "summary");
         assert_eq!(
@@ -337,10 +343,11 @@ mod tests {
     #[test]
     fn the_dialog_says_where_an_export_differs_from_the_page() {
         let mut filter = Filter::default();
-        assert!(about(&filter, false).ends_with(". Includes suppressed findings."));
-        filter.suppressed = true;
-        assert_eq!(about(&filter, false), scope(&filter) + ".");
-        assert!(about(&filter, true).ends_with(". Ignores the search."));
+        let all = "Any severity, any agent, all time";
+        assert_eq!(about(&filter, false), [all, "Includes suppressed findings"]);
+        filter.severities = Severities::Suppressed;
+        let but = "Includes findings that are not suppressed";
+        assert_eq!(about(&filter, true), [all, but, "Ignores the search"]);
     }
 
     #[test]
