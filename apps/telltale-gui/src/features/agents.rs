@@ -10,7 +10,7 @@ use telltale_schema::clients::ClientId;
 use telltale_sources::clients::{ClientSourceDef, PathRoot, supported_clients};
 use time::OffsetDateTime;
 
-use super::{FEATURES, Feature, Group, Pages};
+use super::{Feature, Group, Pages, hooks};
 use crate::app::App;
 use crate::cli::Output;
 use crate::events::inert_line;
@@ -97,6 +97,8 @@ struct Agent {
     /// Session files in the last scan.
     sessions: u32,
     hooks: Option<Install>,
+    /// What `telltale hooks` calls it.
+    harness: String,
     last_finding: Option<OffsetDateTime>,
 }
 
@@ -148,6 +150,7 @@ fn agents(
             .map_or(harness.name.as_str(), |guide| guide.client.as_str());
         let agent = find_or_add(&mut agents, id);
         agent.hooks = Some(harness.install());
+        agent.harness.clone_from(&harness.name);
         // Hooks in its settings: the agent has been used here.
         if matches!(harness.install(), Install::Installed) {
             agent.presence = Presence::Found;
@@ -180,6 +183,7 @@ impl Agent {
             supported: ClientId::from_name(id).is_some(),
             sessions: 0,
             hooks: None,
+            harness: String::new(),
             last_finding: None,
         }
     }
@@ -235,12 +239,6 @@ fn select(app: &mut App, tx: &mut Tx, id: Option<String>) {
     }
 }
 
-fn is_offered(app: &App, id: &str) -> bool {
-    FEATURES
-        .iter()
-        .any(|feature| feature.id == id && app.available(feature))
-}
-
 fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     if page.reader.is_open() {
@@ -283,7 +281,7 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
         )
     } else {
         let scanned = app.events.health.is_some();
-        content.child(ui::section(
+        content.child(ui::listed(
             k,
             "On this computer",
             found
@@ -291,75 +289,63 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
                 .map(|agent| agent_row(agent, &agent.about(scanned), k)),
         ))
     };
-    if !possible.is_empty() {
+    let has_possible = !possible.is_empty();
+    if has_possible {
         let rows = possible.into_iter().map(|agent| {
             let places = sources(&agent.id).first().map(location);
             agent_row(agent, &places.unwrap_or_default(), k)
         });
-        content = content.child(ui::section(k, "Agents Telltale can check", rows));
+        content = content.child(ui::listed(k, "Agents Telltale can check", rows));
     }
     if !others.is_empty() {
-        content = content.child(not_found(app, &others, k));
+        let title = if has_possible {
+            "Other agents"
+        } else {
+            "Not found on this computer"
+        };
+        content = content.child(not_found(app, title, &others, k));
     }
     ui::page(k, "agents-page", content)
 }
 
 fn agent_row(agent: &Agent, about: &str, k: &Kit) -> El {
-    let is_found = agent.presence == Presence::Found;
-    let hooks = agent.hooks.filter(|_| is_found).map(hooks_label);
+    let hooks = agent.hooks.filter(|_| agent.presence == Presence::Found);
+    let entry = ui::Entry {
+        title: agent.name.clone(),
+        ink: k.c.text_base,
+        severity: None,
+        about: about.to_owned(),
+        code: None,
+        end: hooks.map_or("", hooks_label),
+    };
     let id = agent.id.clone();
-    let mut control = row().gap(ui::NEAR).center_y();
-    if let (Some(label), Some(install)) = (hooks, agent.hooks) {
-        control = control.child(ui::status(k, install_color(k, install), label));
-    }
-    let open = rune::icon(&glyphs::CHEVRON_RIGHT, k.text_size(ui::ICON_SMALL));
-    control = control.child(open.color(k.c.icon_muted));
-    let mut label = format!("{}, {about}", agent.name);
-    if let Some(hooks) = hooks {
-        label.push_str(&format!(", {hooks}"));
-    }
-    ui::setting(k, &agent.name, about, control)
+    ui::opens(k, entry.build(k, false))
         .key(format!("agent-{}", agent.id))
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .hover(k.c.hover)
         .on_press(move |app: &mut App, tx: &mut Tx| select(app, tx, Some(id.clone())))
 }
 
 fn hooks_label(install: Install) -> &'static str {
     match install {
-        Install::Installed => "Hooks installed",
+        Install::Installed => "Hooks on",
         Install::Altered => "Hooks altered",
         Install::Missing => "No hooks",
         Install::Unknown => "Hooks unknown",
     }
 }
 
-fn install_color(k: &Kit, install: Install) -> rune::Color {
-    match install {
-        Install::Installed => k.c.success.fg,
-        Install::Altered | Install::Unknown => k.c.warning.fg,
-        Install::Missing => k.c.icon_muted,
-    }
-}
-
-fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
+fn not_found(app: &App, title: &str, others: &[&Agent], k: &Kit) -> El {
     let open = app.page::<Page>().others_open;
-    let mut section = Collapsible::new(
-        format!("Not found on this computer ({})", others.len()),
-        open,
-    )
-    .key("agents-not-found")
-    .ghost()
-    .arrow_always()
-    .on_toggle(|app: &mut App| {
-        let page = app.page_mut::<Page>();
-        page.others_open = !page.others_open;
-    });
+    let mut section = Collapsible::new(format!("{title} ({})", others.len()), open)
+        .key("agents-not-found")
+        .ghost()
+        .arrow_always()
+        .on_toggle(|app: &mut App| {
+            let page = app.page_mut::<Page>();
+            page.others_open = !page.others_open;
+        });
     if open {
         let rows = others.iter().map(|agent| {
-            let mut line = ui::item(k, ui::COMPACT).py(ui::TIGHT).child(
+            let mut line = ui::item(k, ui::COMPACT).px(0.0).py(ui::TIGHT).child(
                 text(agent.name.clone())
                     .font(k.ty.ui)
                     .color(k.c.text_muted)
@@ -376,12 +362,7 @@ fn not_found(app: &App, others: &[&Agent], k: &Kit) -> El {
             }
             line.key(format!("other-{}", agent.id))
         });
-        section = section.child(
-            rune::el()
-                .w_full()
-                .pt(ui::NEAR)
-                .child(ui::section(k, "", rows)),
-        );
+        section = section.child(col().w_full().pt(ui::NEAR).children(rows));
     }
     section.build(k)
 }
@@ -429,16 +410,25 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
     let about = agent.about(app.events.health.is_some());
     let mut facts = vec![ui::setting(k, "Sessions", &about, read)];
     if let Some(install) = agent.hooks {
-        let state = ui::status(k, install_color(k, install), install.label());
-        let mut control = row().gap(ui::INSET).center_y().child(state);
-        if is_offered(app, "hooks") {
-            control = control.child(
-                Button::new("Open hooks")
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(|app: &mut App, tx: &mut Tx| app.open("hooks", tx))
-                    .build(k)
-                    .key("agent-hooks"),
-            );
+        let mut control = row().gap(ui::INSET).center_y();
+        control = control.child(ui::status(k, install));
+        if app.available(&hooks::FEATURE) {
+            let harness = agent.harness.clone();
+            let is_missing = install == Install::Missing;
+            let button = Button::new(if is_missing {
+                "Set up\u{2026}"
+            } else {
+                "Open hooks"
+            })
+            .variant(ButtonVariant::Neutral)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                if is_missing {
+                    hooks::set_up(app, &harness, tx);
+                } else {
+                    app.open(hooks::FEATURE.id, tx);
+                }
+            });
+            control = control.child(button.build(k).key("agent-hooks"));
         }
         facts.push(ui::setting(k, "Hooks", "", control));
     }
@@ -450,8 +440,7 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .wrap_anywhere()
                 .selectable(true);
-            let words = col().grow(1.0).min_w(0.0).gap(ui::HAIR).child(place);
-            ui::item(k, ui::TWO_LINES).child(words.child(ui::small(k, source.id)))
+            ui::item(k, ui::SETTING).child(place.grow(1.0).min_w(0.0))
         });
         content = content.child(ui::section(k, "Where Telltale looks", rows));
     }

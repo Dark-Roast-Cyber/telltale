@@ -81,7 +81,7 @@ fn the_installed_telltale_has_every_setting_the_catalog_describes() {
 #[test]
 fn a_setting_this_app_does_not_know_still_appears() {
     let shown: Shown = serde_json::from_value(json!({"settings": {
-        "hooks.review.idle_timeout_secs": {"value": 120, "default": 60},
+        "watch.review.idle_timeout_secs": {"value": 120, "default": 60},
         "sandbox.enabled": {"value": true, "default": false, "origin": "default"},
         "sandbox.profile.enabled": {"value": true, "default": false},
     }}))
@@ -89,10 +89,10 @@ fn a_setting_this_app_does_not_know_still_appears() {
     let settings = join(shown, &[], &|_| None);
     let groups = view::groups(&settings, &[]);
     let titles: Vec<_> = groups.iter().map(|(title, _)| title.as_str()).collect();
-    assert_eq!(titles, ["Hooks", "Sandbox"]);
+    assert_eq!(titles, ["Scanning", "Sandbox"]);
     let labels: Vec<_> = settings.keys().map(|key| catalog::label(key)).collect();
-    assert_eq!(labels, ["Review idle timeout", "Enabled", "Profile"]);
-    let key = "hooks.review.idle_timeout_secs";
+    assert_eq!(labels, ["Enabled", "Profile", "Review idle timeout"]);
+    let key = "watch.review.idle_timeout_secs";
     let Control::Number {
         scale: Some(scale),
         optional: false,
@@ -175,12 +175,11 @@ fn a_search_finds_labels_and_keys() {
         find(&["heartbeat"]),
         ["events.health_heartbeat_interval_seconds"]
     );
-    assert_eq!(
-        find(&["hooks", "deny", "session"]),
-        ["hooks.thresholds.session_deny"]
-    );
-    assert!(find(&["no such setting"]).is_empty());
-    assert_eq!(find(&[]).len(), settings.len());
+    assert_eq!(find(&["scanning", "ms"]).len(), 2);
+    // Those have their home on another page.
+    assert!(find(&["hooks"]).is_empty() && find(&["community"]).is_empty());
+    let elsewhere = settings.keys().filter(|key| is_elsewhere(key)).count();
+    assert_eq!(find(&[]).len() + elsewhere, settings.len());
 }
 
 #[test]
@@ -268,12 +267,12 @@ fn every_state_keeps_to_the_sizes() {
     let mut runtime = loaded(root.path());
     look::check(&mut runtime, "settings-telltale");
     runtime.update(|app, _| {
-        change(app, "hooks.state_dir", json!("~/hooks"));
+        change(app, "diagnostics.path", json!("~/file"));
         let page = app.page_mut::<Page>();
         let groups = view::groups(page.settings.value.as_ref().unwrap(), &[]);
         page.expanded = groups.into_iter().map(|(title, _)| title).collect();
     });
-    look::check(&mut runtime, "undo-hooks.state_dir");
+    look::check(&mut runtime, "undo-diagnostics.path");
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
         let outputs = page.outputs.value.get_or_insert_default();
@@ -307,20 +306,23 @@ fn every_control_ends_at_one_edge() {
 fn a_switch_saves_only_its_own_key() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
-    let (x, y) = runtime.find("control-rules.community").unwrap();
+    let (x, y) = runtime.find("control-detections.process_chain").unwrap();
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
     runtime.frame(0.2);
     settle(&mut runtime);
     let written = managed(root.path());
     assert!(
-        written.ends_with("version: 1\nrules:\n  community: false\n"),
+        written.ends_with("version: 1\ndetections:\n  process_chain: false\n"),
         "{written}"
     );
     // The fake still reports the default: the page must say so.
     let page = runtime.state.page::<Page>();
-    assert!(page.errors["rules.community"].starts_with("Saved, but"));
-    assert_eq!(page.setting("rules.community").unwrap().value, json!(true));
+    assert!(page.errors["detections.process_chain"].starts_with("Saved, but"));
+    assert_eq!(
+        page.setting("detections.process_chain").unwrap().value,
+        json!(true)
+    );
 }
 
 #[cfg(unix)]
@@ -366,51 +368,33 @@ fn a_value_that_applies_anyway_is_taken_out_of_the_file() {
 fn a_path_must_be_complete() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());
-    runtime.update(|app, _| change(app, "hooks.state_dir", json!("~/hooks")));
+    runtime.update(|app, _| change(app, "diagnostics.path", json!("~/file")));
     let page = runtime.state.page::<Page>();
-    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+    assert!(page.errors.contains_key("diagnostics.path") && page.saving.is_none());
 
-    runtime.update(|app, _| retry(app, "hooks.state_dir"));
+    runtime.update(|app, _| retry(app, "diagnostics.path"));
     let page = runtime.state.page::<Page>();
-    assert!(page.errors.contains_key("hooks.state_dir") && page.saving.is_none());
+    assert!(page.errors.contains_key("diagnostics.path") && page.saving.is_none());
 
     // It also replaces a complete path that still waits for its turn.
     runtime.update(|app, _| {
         change(app, "log_rotation.keep", json!(9));
-        change(app, "hooks.state_dir", json!("/full"));
-        change(app, "hooks.state_dir", json!("relative"));
+        change(app, "diagnostics.path", json!("/full"));
+        change(app, "diagnostics.path", json!("relative"));
     });
     settle(&mut runtime);
     let written = managed(root.path());
-    assert!(written.contains("keep: 9") && !written.contains("state_dir"));
+    assert!(written.contains("keep: 9") && !written.contains("path: /"));
 
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
         page.tab = Tab::Telltale;
-        page.search = TextEdit::new("hooks.state_dir");
+        page.search = TextEdit::new("diagnostics.path");
     });
     runtime.frame(1.0);
     runtime.frame(2.0);
-    assert!(runtime.find("undo-hooks.state_dir").is_some());
-    assert!(runtime.find("again-hooks.state_dir").is_none());
-}
-
-#[cfg(unix)]
-#[test]
-fn enforcing_asks_here_as_on_the_hooks_page() {
-    let root = tempfile::tempdir().unwrap();
-    let mut runtime = loaded(root.path());
-    let file = root
-        .path()
-        .join("config/telltale/settings.d/90-telltale-gui.yaml");
-    runtime.update(|app, _| change(app, "hooks.mode", json!("enforce")));
-    runtime.frame(0.5);
-    runtime.frame(1.0);
-    let page = runtime.state.page::<Page>();
-    assert!(page.saving.is_none() && page.drafts.is_empty() && !file.exists());
-    runtime.click("confirm-go");
-    settle(&mut runtime);
-    assert!(managed(root.path()).contains("mode: enforce"));
+    assert!(runtime.find("undo-diagnostics.path").is_some());
+    assert!(runtime.find("again-diagnostics.path").is_none());
 }
 
 #[cfg(unix)]
@@ -432,4 +416,10 @@ fn saved_changes_restart_the_monitor_once() {
     });
     let written = managed(root.path());
     assert!(written.contains("keep: 8") && written.contains("emit_activity: true"));
+    // Monitoring does not read what is about hooks.
+    runtime.update(|app, _| change(app, "hooks.on_error", json!("deny")));
+    crate::app::testing::settle(&mut runtime, |app| {
+        app.page::<Page>().saving.is_none() && managed(root.path()).contains("on_error")
+    });
+    assert!(watching(&runtime.state) && starts().lines().count() == 2);
 }

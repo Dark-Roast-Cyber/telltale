@@ -408,14 +408,18 @@ fn definition(page: &Page, id: &str, k: &Kit) -> El {
 pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     let mut bar = row().gap(ui::INSET).center_y();
-    // Settings has this switch too, so it can go where it would be cut off.
+    // Where the switch would be cut off it is in the menu.
     let least = k.text_size(440.0);
     let fits = rune::memo::layout_with("rules-body", move |rect| rect[2] >= least).unwrap_or(true);
-    if let (true, Some(on), Some(snapshot)) = (fits, page.community(), &page.rules.value) {
+    let snapshot = page.rules.value.as_ref();
+    let community = page
+        .community()
+        .zip(snapshot.map(|snapshot| &snapshot.community.lock));
+    if let (true, Some((on, lock))) = (fits, community) {
         let switch = Switch::new(on)
             .key("rules-community")
             .label("Community rules");
-        bar = bar.child(match &snapshot.community.lock {
+        bar = bar.child(match lock {
             Some(reason) => switch.disabled(true).build(k).help(reason.clone()),
             None => switch.on_toggle(super::toggle_community).build(k),
         });
@@ -426,7 +430,7 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .expanded(page.tools.is_open())
         .build(k)
         .key("rules-tools");
-    let menu = Menu::new("rules-tools-menu")
+    let mut menu = Menu::new("rules-tools-menu")
         .label("Tools")
         .trigger(trigger)
         .open_state(&page.tools, |app: &mut App| {
@@ -447,5 +451,13 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("rules-export")
                 .on_select_tx(|_: &mut App, tx| tools::export(tx)),
         );
+    if let (false, Some((on, lock))) = (fits, community) {
+        let item = MenuItem::new("Community rules")
+            .key("rules-community")
+            .checked(on)
+            .disabled(lock.is_some())
+            .on_select_tx(|app: &mut App, _: &mut Tx| super::toggle_community(app));
+        menu = menu.item(item);
+    }
     bar.child(menu.build(k, layer))
 }

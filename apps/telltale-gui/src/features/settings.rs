@@ -3,12 +3,13 @@
 //! The settings come from `telltale config show`, so a new one appears without
 //! a change here; [`catalog`] only adds words. A change is saved at once, one
 //! key at a time, and a refused one stays on the page with Telltale's reason.
+//! Those about hooks are shown by the page Hooks, with the same rows.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use rune::{TextEdit, Tx};
-use rune_kit::{NumberFieldState, SelectState};
+use rune::{El, TextEdit, Tx};
+use rune_kit::{Kit, NumberFieldState, SelectState};
 use serde_json::Value;
 
 use super::{Feature, Group, Pages, hooks};
@@ -17,8 +18,9 @@ use crate::cli::Output;
 use crate::jobs::Load;
 use crate::ui::icons;
 
-pub(super) mod catalog;
+mod catalog;
 mod data;
+mod rows;
 mod view;
 
 use catalog::{Empty, Scale};
@@ -97,7 +99,7 @@ fn load_version(app: &mut App) {
     });
 }
 
-fn load(app: &mut App) {
+pub(super) fn load(app: &mut App) {
     let Some(cli) = app.cli.clone() else { return };
     let environment = app.environment.clone();
     let ticket = app.page_mut::<Page>().settings.begin();
@@ -125,6 +127,59 @@ fn load_outputs(app: &mut App) {
         move || data::load_outputs(&cli, &environment),
         move |app, result, _| app.page_mut::<Page>().outputs.finish(ticket, result),
     );
+}
+
+/// Whether another page shows the setting `key`.
+fn is_elsewhere(key: &str) -> bool {
+    key == "rules.community" || key.starts_with(hooks::SETTINGS)
+}
+
+/// Whether the settings are read, and why not.
+pub(super) fn loaded(app: &App) -> Result<bool, &str> {
+    let settings = &app.page::<Page>().settings;
+    match &settings.error {
+        Some(error) => Err(error),
+        None => Ok(settings.value.is_some()),
+    }
+}
+
+/// What a setting says that is on or one of several, with the change being made.
+pub(super) fn value<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
+    app.page::<Page>().current(key)
+}
+
+/// The row of one setting for another page, with that page's words about it.
+pub(super) fn row(app: &App, key: &str, help: &str, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let page = app.page::<Page>();
+    Some(rows::row(
+        page,
+        key,
+        page.setting(key)?,
+        Some(help),
+        k,
+        layer,
+    ))
+}
+
+/// A section of another page with the settings below `prefix`, but for `but`.
+pub(super) fn section(
+    app: &App,
+    title: &str,
+    prefix: &str,
+    but: &str,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let page = app.page::<Page>();
+    let keys = page
+        .settings
+        .value
+        .iter()
+        .flat_map(|settings| settings.keys());
+    let keys = keys.filter(|key| key.starts_with(prefix) && *key != but);
+    let mut keys: Vec<_> = keys.cloned().collect();
+    keys.sort_by_key(|key| catalog::rank(key));
+    rows::section(page, title, &keys, true, k, layer)
 }
 
 /// How a setting is changed.
@@ -211,6 +266,29 @@ impl Page {
         self.drafts.get(key).unwrap_or(&setting.value)
     }
 
+    fn current(&self, key: &str) -> Option<&Value> {
+        Some(self.value(key, self.setting(key)?))
+    }
+
+    /// Why a switch must stay as it is: Telltale takes these only together.
+    fn held(&self, key: &str) -> Option<&'static str> {
+        let on = |key| self.current(key).and_then(Value::as_bool) == Some(true);
+        match key {
+            hooks::SELF_PROTECTION if on(key) => {
+                match (on(hooks::TAMPER_PREVENTION), on(hooks::GRANTS)) {
+                    (true, true) => Some("Turn off tamper prevention and grants first"),
+                    (true, false) => Some("Turn off tamper prevention first"),
+                    (false, true) => Some("Turn off grants first"),
+                    (false, false) => None,
+                }
+            }
+            hooks::TAMPER_PREVENTION | hooks::GRANTS => {
+                (!on(key) && !on(hooks::SELF_PROTECTION)).then_some("Needs self protection")
+            }
+            _ => None,
+        }
+    }
+
     fn is_pending(&self, key: &str) -> bool {
         self.saving.as_deref() == Some(key) || self.waiting.iter().any(|other| other == key)
     }
@@ -259,12 +337,13 @@ impl Page {
 }
 
 /// Changes a setting. The value it already has clears a refused change.
-fn change(app: &mut App, key: &str, value: Value) {
+pub(super) fn change(app: &mut App, key: &str, value: Value) {
     let page = app.page_mut::<Page>();
     let Some(setting) = page.setting(key) else {
         return;
     };
-    if setting.lock.is_some() || *page.value(key, setting) == value {
+    let locked = setting.lock.is_some() || page.held(key).is_some();
+    if locked || *page.value(key, setting) == value {
         return;
     }
     if setting.value == value && !page.is_pending(key) {
@@ -336,10 +415,16 @@ fn save_next(app: &mut App) {
     }
     let Some(key) = page.waiting.pop_front() else {
         let changed = !page.saved.is_empty();
+        let is_hook = |key: &&String| key.starts_with(hooks::SETTINGS);
+        let hooked = page.saved.keys().filter(is_hook).count();
+        let watched = hooked < page.saved.len();
         // A load that ended during a save was dropped.
         let stale = page.settings.is_loading();
-        if changed {
+        if watched {
             app.restart_monitor();
+        }
+        if hooked > 0 {
+            hooks::load_state(app);
         }
         if changed || stale {
             load(app);

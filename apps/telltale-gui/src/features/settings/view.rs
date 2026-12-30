@@ -1,14 +1,10 @@
 //! What the settings page looks like.
 
 use rune::{ColorScheme, El, Tx, col, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, NumberField, SegmentedControl, Select,
-    SelectAppearance, SelectOption, Switch, TextInput, glyphs,
-};
-use serde_json::Value;
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch, TextInput, glyphs};
 
-use super::data::{Outputs, Queue, Setting, Settings, Sink, SinkQueue};
-use super::{Control, Page, Tab, catalog, control};
+use super::data::{Outputs, Queue, Settings, Sink, SinkQueue};
+use super::{Page, Tab, catalog, is_elsewhere, rows};
 use crate::app::{self, App};
 use crate::features::FEATURES;
 use crate::ui;
@@ -90,7 +86,7 @@ fn telltale(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
         .collect();
     let sections: Vec<El> = groups(settings, &words)
         .into_iter()
-        .map(|(title, keys)| section(page, settings, &title, &keys, words.is_empty(), k, layer))
+        .map(|(title, keys)| rows::section(page, &title, &keys, words.is_empty(), k, layer))
         .collect();
     if sections.is_empty() {
         let clear = Button::new("Clear search")
@@ -98,15 +94,17 @@ fn telltale(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
             .on_press(|app: &mut App| app.page_mut::<Page>().search = Default::default())
             .build(k)
             .key("settings-clear");
-        return ui::empty(k, "No settings match", "Try another word.", Some(clear));
+        let elsewhere = "Hook settings are on Hooks, community rules on Rules.";
+        return ui::empty(k, "No settings match", elsewhere, Some(clear));
     }
     scroll(k, "settings-telltale", sections)
 }
 
-/// The settings that match every word, in page order.
+/// The settings of this page that match every word, in page order.
 pub fn groups(settings: &Settings, words: &[String]) -> Vec<(String, Vec<String>)> {
     let mut keys: Vec<&String> = settings
         .keys()
+        .filter(|key| !is_elsewhere(key))
         .filter(|key| {
             let help = catalog::known(key).map_or("", |known| known.help);
             let label = catalog::label(key);
@@ -125,292 +123,6 @@ pub fn groups(settings: &Settings, words: &[String]) -> Vec<(String, Vec<String>
         }
     }
     groups
-}
-
-fn section(
-    page: &Page,
-    settings: &Settings,
-    title: &str,
-    keys: &[String],
-    fold: bool,
-    k: &Kit,
-    layer: &mut Vec<El>,
-) -> El {
-    let is_advanced = |key: &&String| catalog::known(key).is_some_and(|known| known.advanced);
-    let expanded = !fold || page.expanded.contains(title);
-    let (advanced, common): (Vec<_>, Vec<_>) = keys.iter().partition(is_advanced);
-    let shown = common
-        .into_iter()
-        .chain(advanced.iter().copied().filter(|key| {
-            // A refused change is never out of sight.
-            expanded || page.errors.contains_key(*key)
-        }));
-    let rows: Vec<El> = shown
-        .map(|key| setting_row(page, key, &settings[key], k, layer))
-        .collect();
-    let mut content = col()
-        .key(format!("group-{title}"))
-        .w_full()
-        .gap(ui::TIGHT)
-        .items_start()
-        .child(ui::section(k, title, rows));
-    if fold && !advanced.is_empty() {
-        let changed = advanced
-            .iter()
-            .filter(|key| settings[**key].is_changed())
-            .count();
-        let label = match (expanded, changed) {
-            (true, _) => "Hide advanced".to_owned(),
-            (false, 0) => "Show advanced".to_owned(),
-            (false, changed) => format!("Show advanced ({changed} changed)"),
-        };
-        let group = title.to_owned();
-        let toggle = Button::new(label)
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .expanded(expanded)
-            .on_press(move |app: &mut App| {
-                let open = &mut app.page_mut::<Page>().expanded;
-                if !open.remove(&group) {
-                    open.insert(group.clone());
-                }
-            })
-            .build(k)
-            .key(format!("advanced-{title}"));
-        // Its words start where those in the card do.
-        content = content.child(row().pl(ui::HAIR).child(toggle));
-    }
-    content
-}
-
-fn setting_row(page: &Page, key: &str, setting: &Setting, k: &Kit, layer: &mut Vec<El>) -> El {
-    let label = catalog::label(key);
-    let help = catalog::known(key).map_or("", |known| known.help);
-    let about = match (&setting.lock, &setting.from) {
-        (Some(lock), _) => lock.clone(),
-        (None, Some(file)) if !setting.own && help.is_empty() => format!("Set in {file}"),
-        (None, Some(file)) if !setting.own => {
-            format!("{}. Set in {file}", help.trim_end_matches('.'))
-        }
-        _ => help.to_owned(),
-    };
-    let mut side = row().gap(ui::NEAR).center_y();
-    if setting.is_changed() {
-        if setting.can_reset() {
-            let target = key.to_owned();
-            let reset = Button::new("Reset")
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press(move |app: &mut App| super::reset(app, &target))
-                .build(k)
-                .key(format!("reset-{key}"))
-                .label(format!("Reset {label}"));
-            side = side.child(reset.group_opacity(0.0, 1.0));
-        }
-        side = side.child(ui::small(k, "Changed"));
-    }
-    let side = side.child(editor(page, key, setting, &label, k, layer));
-    let mut content = col()
-        .key(format!("setting-{key}"))
-        .w_full()
-        .hover_group()
-        .child(ui::setting(k, &label, &about, side));
-    if let Some(error) = page.errors.get(key) {
-        content = content.child(refused(page, key, error, k));
-    }
-    content
-}
-
-fn refused(page: &Page, key: &str, error: &str, k: &Kit) -> El {
-    let button = |label: &str, name: &str, act: fn(&mut App, &str)| {
-        let target = key.to_owned();
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press(move |app: &mut App| act(app, &target))
-            .build(k)
-            .key(format!("{name}-{key}"))
-    };
-    let mut line = row()
-        .key(format!("error-{key}"))
-        .w_full()
-        .px(ui::INSET)
-        .pb(ui::NEAR)
-        .gap(ui::NEAR)
-        .center_y()
-        .child(
-            ui::note(k, error)
-                .role("alert")
-                .color(k.c.danger.fg)
-                .grow(1.0)
-                .min_w(0.0),
-        );
-    let draft = page.drafts.get(key);
-    if draft.is_some_and(|value| super::problem(key, value).is_none()) {
-        line = line.child(button("Try again", "again", super::retry));
-    }
-    line.child(button("Undo", "undo", super::undo))
-}
-
-fn editor(
-    page: &Page,
-    key: &str,
-    setting: &Setting,
-    label: &str,
-    k: &Kit,
-    layer: &mut Vec<El>,
-) -> El {
-    let value = page.value(key, setting);
-    let locked = setting.lock.is_some();
-    let invalid = page.errors.contains_key(key);
-    let id = format!("control-{key}");
-    let target = key.to_owned();
-    match control(key, setting) {
-        Control::Switch(_) => {
-            let on = value.as_bool().unwrap_or_default();
-            Switch::new(on)
-                .key(id)
-                .label(label)
-                .hide_label()
-                .disabled(locked)
-                .on_toggle(move |app: &mut App| super::change(app, &target, Value::from(!on)))
-                .build(k)
-        }
-        Control::Choice(choices) => {
-            let current = value.as_str().unwrap_or_default();
-            let mut options: Vec<_> = choices
-                .iter()
-                .map(|(id, label)| SelectOption::new(*id, *label))
-                .collect();
-            // A value from a later Telltale is shown as it is.
-            if !choices.iter().any(|(id, _)| *id == current) {
-                options.push(SelectOption::new(current, ui::words(current)));
-            }
-            let access = target.clone();
-            let closed = Default::default();
-            Select::options(id, options)
-                .label(label)
-                .current(Some(current))
-                .disabled(locked)
-                .invalid(invalid)
-                .open_state(page.selects.get(key).unwrap_or(&closed), {
-                    move |app: &mut App| {
-                        let selects = &mut app.page_mut::<Page>().selects;
-                        selects.entry(access.clone()).or_default()
-                    }
-                })
-                .on_choose(move |app: &mut App, choice: &str, _: &mut Tx| {
-                    super::change(app, &target, Value::from(choice));
-                })
-                .appearance(SelectAppearance::Field)
-                .width(k.text_size(ui::FIELD))
-                .build(k, layer)
-        }
-        Control::Number { scale, optional } => {
-            let Some(state) = page.numbers.get(key) else {
-                return col();
-            };
-            let access = target.clone();
-            let mut field = NumberField::new(state)
-                .label(label)
-                .controlled_value(super::to_field(value, scale))
-                .allow_empty(optional)
-                .width(Some(k.text_size(ui::FIELD)))
-                .disabled(locked)
-                .invalid(invalid)
-                .on_edit_opt(move |app: &mut App| app.page_mut::<Page>().numbers.get_mut(&access))
-                .on_commit(move |app: &mut App, typed| {
-                    super::change(app, &target, super::from_field(typed, scale));
-                });
-            if !value.as_f64().is_some_and(|value| value < 0.0) {
-                field = field.min(0.0);
-            }
-            field = match scale {
-                Some(scale) if scale.factor > 1 => field.decimals(3).suffix(scale.suffix),
-                Some(scale) => field.integer().suffix(scale.suffix),
-                None if value.is_f64() => field.decimals(3),
-                None => field.integer(),
-            };
-            if optional {
-                field = field.placeholder("Not set");
-            }
-            field.build(k).key(id)
-        }
-        Control::Text => {
-            let Some(edit) = page.texts.get(key) else {
-                return col();
-            };
-            let access = target.clone();
-            let blurred = target.clone();
-            TextInput::new(edit)
-                .label(label)
-                .placeholder("Automatic")
-                .width(Some(k.text_size(ui::FIELD)))
-                .disabled(locked)
-                .invalid(invalid)
-                .on_edit(move |app: &mut App| {
-                    let texts = &mut app.page_mut::<Page>().texts;
-                    texts.entry(access.clone()).or_default()
-                })
-                .on_submit(move |app: &mut App, _: &mut Tx| commit_text(app, &target))
-                .on_blur(move |app: &mut App, _: &mut Tx| commit_text(app, &blurred))
-                .build(k)
-                .key(id)
-        }
-        Control::File => row()
-            .gap(ui::NEAR)
-            .center_y()
-            .child(
-                text(summary(value))
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .help(details(value)),
-            )
-            .child(ui::open_files(k, &id).label(format!("Edit {label} in config files"))),
-    }
-}
-
-fn commit_text(app: &mut App, key: &str) {
-    let page = app.page::<Page>();
-    if let (Some(edit), Some(setting)) = (page.texts.get(key), page.setting(key)) {
-        let value = super::from_text(&edit.text, setting);
-        super::change(app, key, value);
-    }
-}
-
-pub fn summary(value: &Value) -> String {
-    let entries = match value {
-        Value::Array(entries) => entries.len(),
-        Value::Object(entries) => entries.len(),
-        _ => 0,
-    };
-    match entries {
-        0 => "None".into(),
-        1 => "1 entry".into(),
-        many => format!("{many} entries"),
-    }
-}
-
-/// One line for each entry: "seconds 60, ask 100, deny 200".
-fn details(value: &Value) -> String {
-    let plain = |value: &Value| match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    };
-    let pairs = |value: &Value| match value {
-        Value::Object(fields) => {
-            let fields = fields
-                .iter()
-                .map(|(name, value)| format!("{} {}", name.replace('_', " "), plain(value)));
-            fields.collect::<Vec<_>>().join(", ")
-        }
-        other => plain(other),
-    };
-    match value {
-        Value::Array(entries) if entries.is_empty() => "None".into(),
-        Value::Array(entries) => entries.iter().map(pairs).collect::<Vec<_>>().join("\n"),
-        other => pairs(other),
-    }
 }
 
 fn outputs(app: &App, page: &Page, k: &Kit) -> El {

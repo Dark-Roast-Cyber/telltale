@@ -87,8 +87,13 @@ impl Harness {
     pub fn detail(&self) -> String {
         match self.install() {
             Install::Installed => {
-                let mut detail = capitalized(self.scopes("present").join(", "));
+                // For whom is said only where it is not simply the user.
+                let present = self.scopes("present");
                 let altered = self.scopes("altered");
+                if present == ["for you"] && altered.is_empty() {
+                    return String::new();
+                }
+                let mut detail = capitalized(present.join(", "));
                 if !altered.is_empty() {
                     detail.push_str(&format!("; altered {}", altered.join(", ")));
                 }
@@ -156,6 +161,14 @@ pub struct Name {
     pub name: String,
     /// What the CLI adds in parentheses, such as "Request-only pilot".
     pub note: Option<String>,
+}
+
+/// The CLI's remark in plain words.
+pub fn remark(note: &str) -> String {
+    if note.starts_with("Request-only") {
+        return "Checks calls, not their results".into();
+    }
+    inert_line(note)
 }
 
 /// `telltale hooks harnesses`: a name and a display name on each line.
@@ -348,14 +361,15 @@ mod tests {
         let names =
             names("pi            Pi (request-only extension)\ncodex-cli     OpenAI Codex CLI\n");
         assert_eq!(names["pi"].name, "Pi");
-        assert_eq!(names["pi"].note.as_deref(), Some("Request-only extension"));
+        let note = names["pi"].note.as_deref();
+        assert_eq!(note.map(remark).unwrap(), "Checks calls, not their results");
         assert_eq!(names["codex-cli"].name, "OpenAI Codex CLI");
     }
 
     #[test]
     fn one_file_in_two_scopes_counts_once() {
         let both = harness(&[("user", "a", "present"), ("project", "a", "present")]);
-        assert_eq!(both.detail(), "For you");
+        assert_eq!(both.detail(), "");
         let mixed = harness(&[("user", "a", "present"), ("project", "b", "altered")]);
         assert_eq!(mixed.install(), Install::Installed);
         assert_eq!(mixed.detail(), "For you; altered in this project");

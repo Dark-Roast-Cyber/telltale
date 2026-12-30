@@ -324,12 +324,8 @@ fn freshness(app: &App) -> String {
 
 fn leading_row(app: &App, k: &Kit, finding: &Arc<Finding>) -> El {
     let id = finding.id().to_owned();
-    ui::finding(k, finding, app.events.rules(), false)
+    ui::opens(k, ui::finding(k, finding, app.events.rules(), false))
         .key(format!("leading-{id}"))
-        .role("button")
-        .focusable(true)
-        .radius(k.radius.md)
-        .hover(k.c.hover)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             findings::show(app, Target::Finding(id.clone()), tx);
         })

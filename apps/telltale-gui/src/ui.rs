@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 use crate::app::App;
 use crate::config::MANAGED;
 use crate::events::{Finding, Rules, Severity, inert_line};
+use crate::harness::Install;
 
 // The only spaces. `look.rs` fails a page that uses another one.
 /// Between a line and the smaller one about it.
@@ -414,10 +415,14 @@ pub fn severity(k: &Kit, severity: Severity) -> El {
         .color(severity_color(k, severity))
 }
 
-/// A dot and what its colour means.
-pub fn status(k: &Kit, color: Color, word: &'static str) -> El {
-    let word = text(word).font(k.ty.small_medium).color(k.c.text_muted);
-    row().gap(NEAR).center_y().child(dot(color)).child(word)
+/// Whether an agent has its hooks, in the colour of a warning if that is in
+/// doubt.
+pub fn status(k: &Kit, install: Install) -> El {
+    let color = match install {
+        Install::Installed | Install::Missing => k.c.text_muted,
+        Install::Altered | Install::Unknown => k.c.warning.fg,
+    };
+    text(install.label()).font(k.ty.small_medium).color(color)
 }
 
 pub fn dot(color: Color) -> El {
@@ -494,6 +499,25 @@ pub fn selectable(k: &Kit, entry: El, selected: bool) -> El {
             Color::TRANSPARENT
         })
         .hover(k.c.hover)
+}
+
+/// An [`Entry`] that opens in its place.
+pub fn opens(k: &Kit, entry: El) -> El {
+    entry
+        .role("button")
+        .focusable(true)
+        .radius(k.radius.md)
+        .hover(k.c.hover)
+}
+
+/// Rows under a title, without a frame. Their words start where it does.
+pub fn listed(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
+    let rows = col().mx(-INSET).children(rows);
+    col()
+        .w_full()
+        .gap(TIGHT)
+        .child(heading(k, title))
+        .child(rows)
 }
 
 // For [`Kit::text_size`], too.
