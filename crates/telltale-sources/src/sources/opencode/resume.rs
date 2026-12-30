@@ -93,6 +93,11 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
     let Some(position) = parts.or(messages) else {
         return bootstrap();
     };
+    // Before every message: there is nothing to go back over or to fall behind, and a
+    // store without messages is no older one.
+    if parts.is_some() && position.checkpoint == 0 && position.continue_after.is_none() {
+        return history();
+    }
     let newest = messages.map_or(position.checkpoint, |messages| {
         position.checkpoint.max(messages.checkpoint)
     });

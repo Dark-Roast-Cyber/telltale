@@ -534,6 +534,23 @@ impl ResumeToken {
         }
     }
 
+    /// A token from before the first message of `source`, for a host that has never
+    /// read it and wants all that is stored. A scan without a token begins with the
+    /// newest messages instead, and later ones do not go back. Scan with the returned
+    /// tokens until [`SourceScan::backlog_unfinished`] is `false`. A scan that was
+    /// interrupted, or that found no message, gives this token back. `None` for a
+    /// source that has no tokens.
+    pub fn from_earliest(source: &Source) -> Option<Self> {
+        let descriptor = resume_descriptor(source)?;
+        let position = ResumePosition {
+            stream: descriptor.windowed_stream(),
+            checkpoint: 0,
+            draining: false,
+            continue_after: None,
+        };
+        Some(Self::new(descriptor, resume_binding(source), position))
+    }
+
     /// The stable text form for host persistence.
     pub fn as_str(&self) -> &str {
         &self.text
