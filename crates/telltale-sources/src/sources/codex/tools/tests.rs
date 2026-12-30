@@ -59,13 +59,25 @@ fn a_parallel_call_is_read_as_the_calls_it_holds() {
         {"recipient_name": "functions.exec", "parameters": "await tools.shell({command: 'pwd'})"},
         {"recipient_name": "mcp__box__run", "parameters": {"command": "uname"}},
         {"recipient_name": "functions.write_stdin", "parameters": {"chars": "text"}},
+        // Text that is no object, and an argv that quoting makes longer than the call.
+        {"recipient_name": "functions.exec_command", "parameters": "whoami"},
+        {"recipient_name": "functions.shell", "parameters": {"command": ["echo", "'".repeat(50)]}},
+        {"recipient_name": "functions.exec", "parameters": "uptime"},
         {"no": "call"},
     ]));
     assert_eq!(calls.kind(), Other);
     assert!(calls.replaces_command());
     assert_eq!(
         calls.commands(),
-        ["id", "bash -lc 'ls | wc'", "pwd", "uname"]
+        [
+            "id",
+            "bash -lc ls | wc",
+            "pwd",
+            "uname",
+            "whoami",
+            &format!("echo {}", "'".repeat(50)),
+            "uptime",
+        ]
     );
     assert_eq!(calls.read_paths(), ["/p/a.png"]);
     assert_eq!(calls.written_paths(), ["notes.txt"]);

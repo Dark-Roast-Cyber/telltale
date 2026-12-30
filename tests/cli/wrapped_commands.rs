@@ -49,6 +49,14 @@ fn a_codex_parallel_call_is_read_as_the_calls_it_holds() {
             serde_json::json!({"command": ["bash", "-lc", DOWNLOAD]}),
         ),
         ("mcp__box__run", serde_json::json!({"command": DOWNLOAD})),
+        // Text that is no object.
+        ("functions.exec_command", Value::from(DOWNLOAD)),
+        // Quoted for a shell, this argv is longer than the whole call.
+        (
+            "functions.shell",
+            serde_json::json!({"command": ["bash", "-lc",
+                format!("{DOWNLOAD}; echo {}", "'a' ".repeat(200))]}),
+        ),
         // The call's own text is over 4 KiB.
         (
             "functions.exec_command",

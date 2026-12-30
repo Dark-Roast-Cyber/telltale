@@ -1254,7 +1254,7 @@ impl<'a> Members<'a> {
 
     /// A command: one string, an argv array joined by spaces, or the whole
     /// argument text of a call that carries no object.
-    fn command(&self, key: &str) -> Option<String> {
+    pub(crate) fn command(&self, key: &str) -> Option<String> {
         match self {
             Self::Raw(text) => Some((*text).to_owned()),
             _ => self.text(key).or_else(|| {

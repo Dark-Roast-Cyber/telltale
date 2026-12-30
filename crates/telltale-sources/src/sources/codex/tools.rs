@@ -9,7 +9,7 @@ use serde_json::Value;
 use telltale_schema::observation::{
     JsonValue,
     ToolKind::{Delegate, FileRead, FileWrite, Other, Shell, Web},
-    ToolOperation, shell_quoted_argv,
+    ToolOperation,
 };
 
 use crate::sources::script::{Inputs, patch_contents, script_calls};
@@ -119,11 +119,11 @@ fn with_parallel_call(operation: ToolOperation, entry: &Value) -> ToolOperation 
     let name = entry["recipient_name"].as_str().unwrap_or_default();
     let name = name.strip_prefix("functions.").unwrap_or(name);
     // Text is a script or a patch, or an encoded object.
-    let (parameters, text) = match &entry["parameters"] {
-        Value::String(text) => (serde_json::from_str(text).unwrap_or_default(), text.clone()),
-        parameters => (parameters.clone(), parameters.to_string()),
-    };
-    let text = JsonValue::string(text);
+    let text = JsonValue::string(match &entry["parameters"] {
+        Value::String(text) => text.clone(),
+        parameters => parameters.to_string(),
+    });
+    let members = Members::of(Some(&text));
     let row = TOOLS
         .iter()
         .find(|spec| spec.name() == name && name != PARALLEL);
@@ -133,16 +133,18 @@ fn with_parallel_call(operation: ToolOperation, entry: &Value) -> ToolOperation 
     let mut commands = call.commands().to_vec();
     let mut authored = call.authored_contents().to_vec();
     if call.has_roles() {
-        authored.push(
-            patch_contents(&patch_text(&text).unwrap_or_default())
-                .1
-                .join("\n"),
+        let patch = patch_text(&members).unwrap_or_default();
+        authored.push(patch_contents(&patch).1.join("\n"));
+    } else if commands.is_empty()
+        && !call.replaces_command()
+        // Text that is no script is a command, as in a call of its own.
+        && (members.raw().is_none() || name == "exec")
+    {
+        commands.extend(
+            ["cmd", "command"]
+                .iter()
+                .find_map(|key| members.command(key)),
         );
-    } else if !call.replaces_command() {
-        let command = ["cmd", "command"]
-            .iter()
-            .find_map(|key| command_of(parameters.get(key)?));
-        commands = command.into_iter().collect();
     }
     let operation = commands
         .into_iter()
@@ -159,20 +161,9 @@ fn with_parallel_call(operation: ToolOperation, entry: &Value) -> ToolOperation 
     call.urls().iter().fold(operation, ToolOperation::with_url)
 }
 
-fn patch_text(arguments: &JsonValue) -> Option<String> {
-    let members = Members::of(Some(arguments));
+fn patch_text(members: &Members<'_>) -> Option<String> {
     let raw = members.raw().map(str::to_owned);
     raw.or_else(|| PATCH_KEYS.iter().find_map(|key| members.text(key)))
-}
-
-/// A command given as text or as an argv.
-fn command_of(value: &Value) -> Option<String> {
-    if let Value::String(command) = value {
-        return Some(command.clone());
-    }
-    let words = value.as_array()?.iter();
-    let words = words.map(|word| word.as_str().map(JsonValue::string));
-    shell_quoted_argv(&JsonValue::array(words.collect::<Option<_>>()?))
 }
 
 #[cfg(test)]
