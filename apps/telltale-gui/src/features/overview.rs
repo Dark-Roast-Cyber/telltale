@@ -344,8 +344,13 @@ fn freshness(app: &App) -> String {
             0 => "a problem".to_owned(),
             errors => ui::count(errors as usize, "error"),
         };
+        let scan = if app.monitor.is_on() {
+            "The last scan"
+        } else {
+            "It"
+        };
         words.push_str(&format!(
-            ". The last scan had {what}, so some activity can be missing"
+            ". {scan} had {what}, so some activity can be missing"
         ));
     }
     if !app.monitor.is_on() && OffsetDateTime::now_utc() - health.at > STALE {

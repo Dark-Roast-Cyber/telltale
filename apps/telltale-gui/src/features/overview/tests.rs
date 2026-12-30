@@ -101,9 +101,7 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             vec![],
             Some(health(3, 2, 9)),
             set(|_| {}),
-            &[
-                "The last scan had errors | Last scan 3h ago, 9 sessions. The last scan had 2 errors, so",
-            ],
+            &["The last scan had errors | Last scan 3h ago, 9 sessions. It had 2 errors, so"],
         ),
         ("never", vec![], None, set(|_| {}), &["No scans yet"]),
         (
