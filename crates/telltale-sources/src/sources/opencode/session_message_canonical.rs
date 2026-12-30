@@ -464,8 +464,14 @@ impl Context<'_> {
                             telltale_schema::observation::BoundedTarget::Result,
                             "type",
                         );
+                    let body = declare(super::tools::TOOLS, body);
+                    // Where the script and its command do not both fit, the script is kept.
+                    let script_command = match bounds {
+                        ValueBounds::Replace => script_command(&body),
+                        _ => None,
+                    };
                     let mut builder = self.builder(
-                        ObservationBody::Tool(declare(super::tools::TOOLS, body)),
+                        ObservationBody::Tool(body),
                         stage,
                         child,
                         occurred_at,
@@ -496,6 +502,9 @@ impl Context<'_> {
                                 )?
                                 .fact_metadata("resource.path", FactMetadata::parsed()?);
                         }
+                    }
+                    if let Some(command) = script_command {
+                        builder = with_command_facet(builder, command)?;
                     }
                     if let Some(executed) = tool.executed {
                         builder = builder
@@ -717,6 +726,26 @@ fn arguments(
     )?)
 }
 
+/// The command of a script that writes out exactly one. Of several, none is the command
+/// of the call.
+fn script_command(body: &ToolObservation) -> Option<String> {
+    let script = body.operation().filter(|call| call.replaces_command())?;
+    match script.commands() {
+        [command] => Some(command.clone()),
+        _ => None,
+    }
+}
+
+fn with_command_facet(
+    builder: ObservationBuilder,
+    command: String,
+) -> Result<ObservationBuilder, CanonicalError> {
+    let command = SemanticFacet::new(JsonValue::string(command));
+    Ok(builder
+        .facet("command.text", command)?
+        .fact_metadata("command.text", FactMetadata::parsed()?))
+}
+
 /// Clear command and file-path arguments become Parsed facets; they never
 /// produce File, Process, or Network observations.
 fn with_argument_facets(
@@ -734,12 +763,7 @@ fn with_argument_facets(
             .map(ToOwned::to_owned)
     };
     if let Some(command) = argument("command").or_else(|| argument("cmd")) {
-        builder = builder
-            .facet(
-                "command.text",
-                SemanticFacet::new(JsonValue::string(command)),
-            )?
-            .fact_metadata("command.text", FactMetadata::parsed()?);
+        builder = with_command_facet(builder, command)?;
     }
     if let Some(path) = argument("file_path") {
         builder = builder

@@ -82,6 +82,8 @@ pub(crate) struct ToolSpec {
     /// A tool whose argument is a script that calls other tools: the source's
     /// own reading of the calls the script names. See [`ToolSpec::script`].
     script: Option<ScriptReader>,
+    /// See [`ToolSpec::session_script`].
+    session_script: Option<ScriptReader>,
     /// See [`ToolSpec::own_server`].
     own_server: bool,
 }
@@ -109,6 +111,7 @@ impl ToolSpec {
             session_whole_text: false,
             strict_text: false,
             script: None,
+            session_script: None,
             own_server: false,
         }
     }
@@ -132,6 +135,13 @@ impl ToolSpec {
     /// call the row may not be the tool of is not read with it.
     pub(crate) const fn script(mut self, reader: ScriptReader) -> Self {
         self.script = Some(reader);
+        self
+    }
+
+    /// [`ToolSpec::script`] in a session store only: the harness asks its hooks for
+    /// each call the script makes, so a hook journal holds those calls themselves.
+    pub(crate) const fn session_script(mut self, reader: ScriptReader) -> Self {
+        self.session_script = Some(reader);
         self
     }
 
@@ -255,8 +265,14 @@ impl ToolSpec {
     /// The row read against a call's arguments. `roles` is false for a call the
     /// row may not be the tool of: it keeps the kind and operands, which only add
     /// readings, and gets no argument role, which replaces one.
-    fn operation(&self, arguments: Option<&JsonValue>, roles: bool) -> ToolOperation {
-        if roles && let Some(operation) = self.script.and_then(|reader| reader(arguments)) {
+    fn operation(
+        &self,
+        arguments: Option<&JsonValue>,
+        roles: bool,
+        journal: bool,
+    ) -> ToolOperation {
+        let script = self.script.or(self.session_script.filter(|_| !journal));
+        if roles && let Some(operation) = script.and_then(|reader| reader(arguments)) {
             return operation;
         }
         let members = Members::of(arguments);
@@ -321,6 +337,11 @@ pub(crate) fn declare(table: &[ToolSpec], body: ToolObservation) -> ToolObservat
     declare_in(table, body, None)
 }
 
+/// [`declare`] for a call of a hook journal.
+pub(crate) fn declare_hooked(table: &[ToolSpec], body: ToolObservation) -> ToolObservation {
+    declare_as(table, body, None, true)
+}
+
 /// [`declare`] for a call whose record may name the namespace the tool belongs
 /// to. A namespace an MCP server's tools carry is never declared, whatever the
 /// tool is called. Under any other namespace the name may be a built-in tool or
@@ -331,13 +352,22 @@ pub(crate) fn declare_in(
     body: ToolObservation,
     namespace: Option<&str>,
 ) -> ToolObservation {
+    declare_as(table, body, namespace, false)
+}
+
+fn declare_as(
+    table: &[ToolSpec],
+    body: ToolObservation,
+    namespace: Option<&str>,
+    journal: bool,
+) -> ToolObservation {
     if namespace.is_some_and(mcp_shaped) {
         return body;
     }
     let operation = body
         .name()
         .and_then(|name| table.iter().find(|spec| spec.is_named(name)))
-        .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none()));
+        .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none(), journal));
     match operation {
         Some(operation) => body.with_operation(operation),
         None => body,

@@ -444,6 +444,17 @@ the whole command, so a rule can match text at its end. For v2 results:
 - `data:` file URIs keep only their media type, with the dropped length as
   `tool.result.omitted_bytes`.
 
+The `code` of `execute` is JavaScript that calls other tools, and is never run or
+evaluated. OpenCode stores no entry of their own for those calls. Read of it are the
+commands of `shell` calls, as `tools.shell({ command: … })`, where each is written out
+as one string or as a text in an `// @input:` block before the code. A command that the
+script puts together, or takes from a variable or a template with values, is not read,
+nor are the files that a script writes. A script whose brackets or strings do not close
+is evaluated as command text. At v2.6.6 a script can call `shell` only with the
+`full_codemode` setting (read from its source:
+[shell](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/shell.ts#L936-L950),
+[input blocks](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/codemode/input-blocks.ts)).
+
 v2 `read`, `write` and `edit` paths become `resource.path`. A command duplicated
 in arguments and `command.text` fits up to roughly 32 KB within the
 per-observation aggregate.

@@ -20,6 +20,7 @@ use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 
 #[cfg(feature = "opencode-sqlite")]
 pub(crate) mod bounds;
+mod execute;
 mod install;
 #[cfg(feature = "opencode-sqlite")]
 pub(crate) mod native;

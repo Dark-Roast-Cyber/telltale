@@ -54,6 +54,10 @@
   evaluated where another harness has a built-in tool of the same name, such as
   `execute`, `wait` or `Monitor`. It is now read as in any other tool Telltale does not
   know.
+- Fixed, scan: the shell commands that an OpenCode `execute` script writes out are
+  evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
+  a script puts together at run time is [still not
+  read](docs/opencode-live-ingestion.md#supported-text).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

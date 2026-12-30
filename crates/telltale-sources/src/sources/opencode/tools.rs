@@ -7,6 +7,7 @@
 
 use telltale_schema::observation::ToolKind::{Delegate, FileRead, FileWrite, Other, Shell, Web};
 
+use super::execute::execute_calls;
 use crate::tool_operation::ToolSpec;
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
@@ -49,8 +50,10 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("websearch", Web),
     ToolSpec::new("task", Delegate).text(&["prompt"]),
     ToolSpec::new("subagent", Delegate).text(&["prompt"]),
-    // Runs a script that calls other tools; no operand is declared for it.
-    ToolSpec::new("execute", Other).text(&["code"]),
+    // Runs a script that calls other tools.
+    ToolSpec::new("execute", Other)
+        .text(&["code"])
+        .session_script(execute_calls),
     ToolSpec::new("question", Other),
     ToolSpec::new("todowrite", Other),
     ToolSpec::new("skill", Other),

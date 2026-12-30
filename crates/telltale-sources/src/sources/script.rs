@@ -1,14 +1,77 @@
-//! The calls that a code-mode script writes out. Codex runs the script, which is
-//! JavaScript; nothing of it is run or evaluated here. It is split into tokens, so
+//! The calls that a code-mode script writes out. The harness runs the script, which
+//! is JavaScript; nothing of it is run or evaluated here. It is split into tokens, so
 //! that strings, comments and nested values are told from calls, and a value is
-//! taken only where it is one literal.
+//! taken only where it is one literal. Which tools a script can call, and under what
+//! key they take a command, is for the table of its harness to say.
 
-use telltale_schema::observation::ToolKind;
+use std::collections::BTreeMap;
 
-use super::tools::TOOLS;
+use telltale_schema::observation::{ToolKind, ToolOperation};
+
+use crate::tool_operation::ToolSpec;
+
+/// The texts that stand in a script outside its code, by their name in the global
+/// `inputs`.
+pub(crate) type Inputs = BTreeMap<String, String>;
+
+/// The calls a code-mode script names: the command of each shell tool of `tools` it
+/// calls and the patch of each `tools.apply_patch(…)`, where they are written out.
+/// They stand in place of the script, which is JavaScript and never shell input;
+/// nothing is executed or evaluated, so a command or patch built at run time is
+/// not read.
+///
+/// `None` for a script that names no tool, and for one that cannot be read
+/// ([`literal_calls`]).
+pub(crate) fn script_calls(
+    script: &str,
+    tools: &[ToolSpec],
+    inputs: &Inputs,
+) -> Option<ToolOperation> {
+    if !names_a_tool(script) {
+        return None;
+    }
+    let mut operation = ToolOperation::new(ToolKind::Other).with_replaces_command();
+    let mut written = Vec::new();
+    for call in literal_calls(script, tools, inputs)? {
+        match call {
+            ScriptCall::Command(command) => operation = operation.with_command(command),
+            ScriptCall::Patch(patch) => {
+                let (paths, added) = patch_contents(&patch);
+                operation = paths
+                    .into_iter()
+                    .fold(operation, ToolOperation::with_written_path);
+                written.extend(added.into_iter().map(str::to_owned));
+            }
+        }
+    }
+    Some(operation.with_authored_content(written.join("\n")))
+}
+
+/// Whether `script` can call a tool at all.
+pub(crate) fn names_a_tool(script: &str) -> bool {
+    script.contains("tools.")
+}
+
+/// The files a patch names and the lines it adds.
+pub(crate) fn patch_contents(patch: &str) -> (Vec<&str>, Vec<&str>) {
+    let (mut paths, mut added) = (Vec::new(), Vec::new());
+    for line in patch.lines() {
+        if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+        {
+            paths.push(path);
+        } else if !line.starts_with("+++")
+            && let Some(line) = line.strip_prefix('+')
+        {
+            added.push(line);
+        }
+    }
+    (paths, added)
+}
 
 /// What a script calls, in its order.
-pub(super) enum ScriptCall {
+enum ScriptCall {
     /// The command of a shell tool.
     Command(String),
     /// The text that `apply_patch` starts with. An interpolated template has the
@@ -16,9 +79,10 @@ pub(super) enum ScriptCall {
     Patch(String),
 }
 
-/// The calls of `script` that state a literal. `None` if it cannot be read: its
-/// brackets do not match, or it takes more reading than [`Work`] allows.
-pub(super) fn literal_calls(script: &str) -> Option<Vec<ScriptCall>> {
+/// The calls of `script` that state a literal, or name one of `inputs`. `None` if it
+/// cannot be read: its brackets do not match, or it takes more reading than [`Work`]
+/// allows.
+fn literal_calls(script: &str, tools: &[ToolSpec], inputs: &Inputs) -> Option<Vec<ScriptCall>> {
     let mut work = Work::for_script(script);
     let tokens = Lexer::read(script, &mut work)?;
     let mut calls = Vec::new();
@@ -32,13 +96,11 @@ pub(super) fn literal_calls(script: &str) -> Option<Vec<ScriptCall>> {
             }
             continue;
         }
-        let shell = TOOLS
+        let shell = tools
             .iter()
             .find(|spec| spec.name() == name && spec.kind() == ToolKind::Shell);
-        let keys = shell.map(|spec| spec.operand_keys());
-        let keys = keys.iter().flatten().find(|(role, _)| *role == "command");
-        if let Some((_, [key])) = keys
-            && let Some(command) = literal_member(&tokens, at + 1, key, &mut work)?
+        if let Some([key]) = shell.map(ToolSpec::command_keys)
+            && let Some(command) = literal_member(&tokens, at + 1, key, inputs, &mut work)?
         {
             calls.push(ScriptCall::Command(command));
         }
@@ -129,12 +191,13 @@ fn is_global(before: &[Token<'_>]) -> bool {
     !is_member(before)
 }
 
-/// The value of the object's own member `key`, if that is one literal and no other
-/// member can replace it. The outer `None` is spent [`Work`].
+/// The value of the object's own member `key`, if that is one literal or one of
+/// `inputs`, and no other member can replace it. The outer `None` is spent [`Work`].
 fn literal_member(
     tokens: &[Token<'_>],
     object: usize,
     key: &str,
+    inputs: &Inputs,
     work: &mut Work,
 ) -> Option<Option<String>> {
     let Some(&Token::Open(b'{', Some(end))) = tokens.get(object) else {
@@ -160,11 +223,20 @@ fn literal_member(
         let has_value = tokens[at + 1] == Token::Other(b':');
         if name == Some(key) {
             stated += 1;
-            found = match tokens.get(at + 2) {
-                Some(Token::Text {
-                    value,
-                    interpolated: false,
-                }) if has_value && ends(at + 3) => Some(value),
+            found = match tokens.get(at + 2..end).unwrap_or_default() {
+                [
+                    Token::Text {
+                        value,
+                        interpolated: false,
+                    },
+                    ..,
+                ] if has_value && ends(at + 3) => Some(value),
+                [
+                    Token::Word("inputs"),
+                    Token::Other(b'.'),
+                    Token::Word(name),
+                    ..,
+                ] if has_value && ends(at + 5) => inputs.get(*name),
                 _ => None,
             };
         } else if name.is_none() || !has_value && !ends(at + 1) {

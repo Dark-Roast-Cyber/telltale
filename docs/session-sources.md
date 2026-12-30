@@ -909,6 +909,8 @@ OpenCode adapter notes:
   and not read. Any other database without both tables fails as
   `unsupported_source_schema` instead of scanning empty; see
   [OpenCode live ingestion](opencode-live-ingestion.md#native-schemas).
+- Of an `execute` script only the `shell` commands that it writes out are read, as of a
+  Codex code-mode script: see [supported text](opencode-live-ingestion.md#supported-text).
 - SQLite sources open with a 5-second `busy_timeout` so scans fail fast when OpenCode holds a write lock, surfacing a bounded `SourceReadError::Locked` failure instead of hanging indefinitely.
 - Per-source acquisition reads are sequential; a single slow or contended source blocks the current scan (known limitation).
 - OpenCode per-message model attribution reflects the model that generated each message, which may differ from the session's primary model when sub-agents are used.

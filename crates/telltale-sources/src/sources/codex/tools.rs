@@ -11,7 +11,7 @@ use telltale_schema::observation::{
     ToolOperation,
 };
 
-use super::script::{ScriptCall, literal_calls};
+use crate::sources::script::{Inputs, script_calls};
 use crate::tool_operation::{Members, ToolSpec};
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
@@ -42,11 +42,11 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("exec", Other)
         .session_text(&["command", "cmd"])
         .whole_text()
-        .script(script_calls),
+        .script(exec_calls),
     ToolSpec::new("multi_tool_use.parallel", Other)
         .session_text(&["command", "cmd"])
         .session_whole_text()
-        .script(script_calls),
+        .script(exec_calls),
     // A hosted search carries the action it ran: only opening a page has a URL.
     ToolSpec::new("web_search", Web).urls(&["url"]).optional(),
     ToolSpec::new("spawn_agent", Delegate).session_whole_text(),
@@ -81,44 +81,11 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("test_sync_tool", Other),
 ];
 
-/// The calls a code-mode script names: the command of each shell tool it calls
-/// and the patch of each `tools.apply_patch(…)`, where they are written out. They
-/// stand in place of the script, which is JavaScript and never shell input;
-/// nothing is executed or evaluated, so a command or patch built at run time is
-/// not read.
-///
-/// A script that names no tool is left to the row, as is one that cannot be read
-/// ([`literal_calls`]): its text is then read as the command, which can only add
-/// matches.
-fn script_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
-    let script = &*script_text(arguments)?;
-    if !script.contains("tools.") {
-        return None;
-    }
-    let mut operation = ToolOperation::new(Other).with_replaces_command();
-    let mut written = Vec::new();
-    for call in literal_calls(script)? {
-        let patch = match call {
-            ScriptCall::Command(command) => {
-                operation = operation.with_command(command);
-                continue;
-            }
-            ScriptCall::Patch(patch) => patch,
-        };
-        for line in patch.lines() {
-            if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
-                .iter()
-                .find_map(|prefix| line.strip_prefix(prefix))
-            {
-                operation = operation.with_written_path(path);
-            } else if !line.starts_with("+++")
-                && let Some(added) = line.strip_prefix('+')
-            {
-                written.push(added.to_owned());
-            }
-        }
-    }
-    Some(operation.with_authored_content(written.join("\n")))
+/// The calls of a code-mode script ([`script_calls`]). A script that names no tool is
+/// left to the row, as is one that cannot be read: its text is then read as the
+/// command, which can only add matches.
+fn exec_calls(arguments: Option<&JsonValue>) -> Option<ToolOperation> {
+    script_calls(&script_text(arguments)?, TOOLS, &Inputs::new())
 }
 
 /// The script: the argument text, or the command member of an argument object, which
