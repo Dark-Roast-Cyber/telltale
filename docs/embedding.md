@@ -2214,7 +2214,9 @@ source, return `None`.
   had. A host that uses `check_delivered` delivers only what is new, also a chain on a call
   it knows.
   Process-chain findings come from the selected calls alone, and their
-  `timeline_index` counts only those.
+  `timeline_index` counts only those. So a repeat that one window would leave out can be
+  reported after a cut, and a process chain with calls on both sides of a cut can be
+  missed.
   The rest of the scan, such as counts, quarantined units and the next token, says
   nothing of the earlier calls. A scan without a token does not look back, nor does the
   first one with a token from before parts were read (`session_message:`). The
@@ -2264,10 +2266,16 @@ before the first message. Scan from it, and go on with the returned tokens while
 `backlog_unfinished()`: together these scans read all that the store holds.
 
 - The first pass reads the whole store, one window for each scan, the oldest messages
-  first. That can take minutes for a large store, and the newest messages come last. A host
-  that wants these at once keeps two positions: one from a scan without a token for what
+  first. A synthetic store of 60,000 messages (365 MB) took one minute in 21 windows with
+  the bundled rules, and 4.5 minutes in 988 windows with a rule that matches every message,
+  each at a peak of at most 170 MB. The newest messages come last. A host that wants these at once keeps two positions: one from a scan without a token for what
   is new, and one from the earliest message for the rest. `check_delivered` recognizes
   what both find.
+- Go on with the `ResumeToken` value that the scan returned. In memory it also holds the
+  size of the window that fitted, so the next scan does not search for one again. Its text
+  does not hold that, nor does what `resume_token_to_store` gives. A token without it finds
+  the same, but where many messages match, a pass from the text each time took ten times as
+  long.
 - Expect findings from old sessions. Their event times are those of the messages.
 - Store the token after each window, as always. A host that ends goes on from there. A
   scan that was interrupted gives back the token it began with. Give it more time.

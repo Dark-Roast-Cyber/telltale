@@ -512,13 +512,25 @@ const RESUME_TOKEN_VERSION: &str = "resume:v1:";
 /// no path or content. Persist [`ResumeToken::as_str`] only after durably
 /// accepting that scan's findings, and pass the parsed token to
 /// [`Pipeline::scan_source_detailed_resuming`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ResumeToken {
     text: String,
     binding: String,
     source_id: &'static str,
     position: ResumePosition,
+    /// What the next window of a backlog begins with. It only saves time: it is no part
+    /// of the text, and a token without it means the same.
+    window: canonical_runtime::WindowSize,
 }
+
+/// The text holds all that a token means.
+impl PartialEq for ResumeToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for ResumeToken {}
 
 impl ResumeToken {
     fn new(descriptor: &ResumeDescriptor, binding: String, position: ResumePosition) -> Self {
@@ -531,6 +543,7 @@ impl ResumeToken {
             binding,
             source_id: descriptor.source_id(),
             position,
+            window: canonical_runtime::WindowSize::default(),
         }
     }
 
@@ -1328,6 +1341,7 @@ impl Pipeline {
                 _ => return Err(PipelineError::InvalidResumeToken),
             },
         };
+        let window = resume.map(|token| token.window).unwrap_or_default();
         let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
         if let Some(stop) = control.and_then(ScanControl::stop_reason) {
@@ -1347,17 +1361,31 @@ impl Pipeline {
             // Without one the bootstrap read is explicit, so that a selection
             // over the work allowance is cut and its token continues there.
             match resumed_from {
-                Some((descriptor, position)) => Some(descriptor.resume(&[position])),
+                Some((descriptor, position)) => {
+                    let read = descriptor.resume(&[position]);
+                    Some(read.with_window_bytes(window.bytes()))
+                }
                 None => resume_descriptor(source).map(|descriptor| descriptor.bootstrap()),
             },
             (rules, process_rules),
             control,
         );
-        Ok(SourceScan::from_result(
+        let next_window = result.as_ref().ok().and_then(|result| {
+            // Rows without a time and parts without their message are read again beside
+            // each window, in the room it has. They get all of it.
+            let beside = result.quarantined.iter().any(|unit| unit.is_damage());
+            let goes_on = result.interruption.is_none() && result.progress.is_cut();
+            (goes_on && !beside).then(|| window.after(result.window_bytes))
+        });
+        let mut scan = SourceScan::from_result(
             source.clone(),
             result,
             resumed_from.map(|(_, position)| position),
-        ))
+        );
+        if let Some(token) = &mut scan.resume_token {
+            token.window = next_window.unwrap_or_default();
+        }
+        Ok(scan)
     }
 
     /// Session-scoped Event 3 for exactly the supplied sources, without action

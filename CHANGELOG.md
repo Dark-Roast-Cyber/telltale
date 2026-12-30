@@ -45,6 +45,11 @@
   first, which can take minutes. The example host reads new stores this way, and all of a
   store again after a change of rules. See [reading a store for the first
   time](docs/embedding.md#reading-a-store-for-the-first-time).
+- Changed, embedding: a scan that goes on from the `ResumeToken` value of the scan before
+  begins with the window size that fitted there, as the CLI does. It searched for one again
+  for each window, which took most of the time where many messages match: a synthetic
+  backlog of 6,000 messages took 31 seconds instead of 323. The text of a token is
+  unchanged and does not hold the size. Windows can end at other places than before.
 - Docs, embedding: the guide gave too little for the memory of a scan and of session
   records. A 120 MiB session file of tiny tool calls took 8.9 GB in a scan and 12.4 GB in
   `read_session_records`. The guide now has these numbers and says how a host can limit

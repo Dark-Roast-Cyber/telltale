@@ -16,7 +16,8 @@ use telltale_detect::v2::{
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::event::path_hash;
 use telltale_schema::observation::{
-    CanonicalObservationV2, CorrelationId, CorrelationOrigin, ObservedAt,
+    CanonicalObservationV2, CorrelationId, CorrelationOrigin, MAX_CANONICAL_RETAINED_BYTES,
+    ObservedAt,
 };
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
@@ -341,6 +342,47 @@ fn process_source_inner(
         }
         failure
     })
+}
+
+/// Windows that fit at a shrunken size before the next one tries twice it.
+const WINDOW_GROWTH_AFTER: usize = 4;
+
+/// The size that the windows of one backlog begin with, so that the search for one that
+/// fits is not repeated for every window. By default the whole budget.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowSize {
+    bytes: Option<usize>,
+    /// How many windows in a row have fit it.
+    fitted: usize,
+}
+
+impl WindowSize {
+    pub fn bytes(self) -> Option<usize> {
+        self.bytes
+    }
+
+    /// The size for the window after one that fit in `used`
+    /// ([`SourceResult::window_bytes`]). A shrunken size that keeps fitting doubles
+    /// again, so a dense stretch does not shrink the rest of the backlog.
+    pub fn after(self, used: Option<usize>) -> Self {
+        if used != self.bytes {
+            return Self {
+                bytes: used,
+                fitted: 0,
+            };
+        }
+        if self.fitted + 1 < WINDOW_GROWTH_AFTER {
+            return Self {
+                fitted: self.fitted + 1,
+                ..self
+            };
+        }
+        let twice = self.bytes.and_then(|bytes| bytes.checked_mul(2));
+        Self {
+            bytes: twice.filter(|bytes| *bytes < MAX_CANONICAL_RETAINED_BYTES),
+            fitted: 0,
+        }
+    }
 }
 
 /// What one reading of a source selects of it.
