@@ -13,6 +13,7 @@
 use std::cell::OnceCell;
 use std::ops::Range;
 
+use super::curl_passwords::curl_passwords;
 use super::declared_values::merged;
 use super::neighbour_values::{MAX_DEPTH, can_name_a_secret, named_values};
 use super::{MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, REDACTED_SECRET, assignment_places};
@@ -155,6 +156,10 @@ impl Values {
     fn of(text: &str) -> Option<Self> {
         let (mut values, assigned) = told_values(text, &|| true)?;
         values.extend(assigned.into_iter().map(|(key, end)| key.start..end));
+        Some(Self::in_order(values))
+    }
+
+    fn in_order(mut values: Vec<Range<usize>>) -> Self {
         values.sort_unstable_by_key(|value| (value.start, value.end));
         values.dedup();
         let mut furthest = 0;
@@ -162,7 +167,7 @@ impl Values {
             furthest = furthest.max(value.end);
             (value, furthest)
         });
-        Some(Self(values.collect()))
+        Self(values.collect())
     }
 
     /// Those that `range` holds a part of.
@@ -190,7 +195,7 @@ impl FarNames {
         let in_field = self.0.get_or_init(|| match can_name_a_secret(text) {
             true if text.len() > MAX_MULTILINE_INPUT_BYTES => None,
             true => Values::of(text),
-            false => Some(Values::default()),
+            false => Some(Values::in_order(curl_passwords(text))),
         });
         let Some(in_field) = in_field else {
             return ClearPart::None;
@@ -202,10 +207,14 @@ impl FarNames {
         let is_near = |value: &Range<usize>| {
             value.start >= region.start && {
                 let place = (value.start - region.start, value.end - region.start);
-                let found = near
-                    .0
-                    .binary_search_by_key(&place, |(v, _)| (v.start, v.end));
-                found.is_ok()
+                let first = near.0.partition_point(|(v, _)| v.start < place.0);
+                let same = near.0[first..].iter().map(|(v, _)| v);
+                let mut same = same.take_while(|v| v.start == place.0);
+                let region = &text[region.clone()];
+                // One that goes on behind the region is told up to its end.
+                same.any(|v| {
+                    v.end == place.1 || place.1 > region.len() && region[v.end..].trim().is_empty()
+                })
             }
         };
         let hit = hit.cloned().unwrap_or(region.start..region.start);
@@ -254,7 +263,7 @@ impl NamedValues {
     /// nothing can be told.
     pub fn of_while(whole: &str, goes_on: &dyn Fn() -> bool) -> Self {
         Self(if !can_name_a_secret(whole) {
-            Some(Vec::new())
+            Some(merged(curl_passwords(whole)))
         } else if whole.len() <= MAX_MULTILINE_INPUT_BYTES {
             told_values(whole, goes_on).map(|(mut values, assigned)| {
                 values.extend(assigned.into_iter().map(|(key, end)| key.end..end));

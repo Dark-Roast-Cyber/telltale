@@ -20,6 +20,13 @@
   names of the cookies and attributes such as `Path` and `Expires` stay. Evidence that
   changes by this can be reported once more. Cookies in other forms are not recognized:
   the [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists the limits.
+- Changed, privacy: the password in `curl -u user:password` is masked, and so is that of
+  `--user`, `-U` and `--proxy-user`. The name of the user stays. In a command this holds
+  where every word between `curl` and the option starts with a `-`, and in a list of
+  arguments that starts with `curl` anywhere. The same options of other programs, such as
+  `docker run -u`, are not touched. Evidence that changes by this can be reported once
+  more. The [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists the limits,
+  for example an option behind the address.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to
