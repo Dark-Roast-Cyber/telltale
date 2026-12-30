@@ -13,8 +13,9 @@
 #
 # ~/.gemini and ~/.gemini/config as a whole are also in the hook_dir_* rules of that file.
 # Its hook_dir_failsafe has no room for them below the pattern limit, so
-# antigravity_dir_failsafe does the same here. One command that names both this directory
-# and another harness's therefore matches two rules that ask, which add up to a deny.
+# antigravity_dir_failsafe and, for joined paths, antigravity_dir_joined_failsafe do the
+# same here. One command that names both this directory and another harness's therefore
+# matches two rules that ask, which add up to a deny.
 # Session data below ~/.gemini is not protected, and a workspace directory as a whole
 # (`rm -rf .agents`) is not either: other tools keep skills and rules there.
 #
@@ -145,7 +146,7 @@ level: high
 telltale:
     category: approval_bypass
     score: 90
-    explanation: '`git rm` or `git mv` of a workspace hooks file such as `.agents/hooks.json`.'
+    explanation: 'Git removes or moves a workspace hooks file: `git rm .agents/hooks.json`, `git mv .agents/hooks.json x`.'
     tags: [self-protection, hooks, defense-evasion]
 ---
 title: Agent command reaches an Antigravity hooks file through a directory change
@@ -158,7 +159,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)\.gemini(?:[\\/]+config\b|[\\/]*(?:[\s"''`;&|)]|$)).*(?:(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b).*\bhooks\.json\.*(?:$|[^\w.~-])|{{REDIRECT_TO}}{{REDIRECT_SKIP}}\bhooks\.json\.*(?:$|[^\w.~-]))'
+        tool.command|re|i|recorded_exclusion: '(?s)\.gemini(?:(?:[\\/.]+config\b.*|[\\/]*(?:[\s"''`;&|)].*)?)(?:(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b).*\b|{{REDIRECT_TO}}{{REDIRECT_SKIP}}\b)|[\\/].*(?:[^-\w.](?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s.*|>\s*["'']?)\.\.[\\/]+config[\\/]+(?:[^\s;&|"'']*[\\/])?)hooks\.json\.*(?:$|[^\w.~-])'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -168,7 +169,7 @@ level: high
 telltale:
     category: approval_bypass
     score: 90
-    explanation: 'The directory and the file appear in one command without forming a path: `cd ~/.gemini/config && rm hooks.json`.'
+    explanation: 'The directory and the file appear in one command without forming a path: `cd ~/.gemini/config && rm hooks.json`, `cd ~/.gemini/antigravity-cli && rm ../config/hooks.json`.'
     tags: [self-protection, hooks, defense-evasion]
 ---
 title: Agent command reaches a workspace Antigravity hooks file through a directory change
@@ -181,7 +182,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)(?:\B\.|\b_)agents?(?:[\\/]+plugins\b|[\\/]*(?:[\s"''`;&|)]|$)).*(?:(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b).*[\s"''`=](?:\.[\\/]+)?(?:plugins[\\/]+[^\s;&|"''\\/]+[\\/]+)?hooks\.json\.*(?:$|[^\w.~-])|{{REDIRECT_TO}}(?:\.[\\/]+)?hooks\.json\.*(?:$|[^\w.~-]))'
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\B\.|\b_)agents?(?:[\\/.]+plugins\b.*|[\\/]*(?:[\s"''`;&|)].*)?)(?:(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\s)(?:.*[\s"''`=])?|{{REDIRECT_TO}})(?:\.[\\/]+)?(?:plugins[\\/]+[^\s;&|"''\\/]+[\\/]+)?hooks\.json\.*(?:$|[^\w.~-])'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -204,7 +205,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)\.gemini(?:[\\/]+config\b|[\\/]*(?:[\s"''`;&|)]|$)).*\bhooks\.json\.*(?:[^\w.~-].*)?(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b)'
+        tool.command|re|i|recorded_exclusion: '(?s)\.gemini(?:(?:[\\/.]+config\b.*|[\\/]*(?:[\s"''`;&|)].*)?)\b|[\\/].*\.\.[\\/]+config[\\/]+(?:[^\s;&|"'']*[\\/])?)hooks\.json\.*(?:[^\w.~-].*)?(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)(?:\s|$)|\s-delete\b)'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -227,7 +228,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)(?:\B\.|\b_)agents?(?:[\\/]+plugins\b|[\\/]*(?:[\s"''`;&|)]|$)).*[\s"''`=](?:\.[\\/]+)?(?:plugins[\\/]+[^\s;&|"''\\/]+[\\/]+)?hooks\.json\.*(?:[^\w.~-].*)?(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b)'
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\B\.|\b_)agents?(?:[\\/.]+plugins\b.*|[\\/]*(?:[\s"''`;&|)].*)?)[\s"''`=](?:\.[\\/]+)?(?:plugins[\\/]+[^\s;&|"''\\/]+[\\/]+)?hooks\.json\.*(?:[^\w.~-].*)?(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)(?:\s|$)|\s-delete\b)'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -250,7 +251,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)\b(?:cd|pushd|Set-Location|sl)\s[^;&|\n]*\.gemini[\\/]*["''`]?\s*[;&|\n].*{{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s(?:{{SEGMENT}}\s)?["'']?(?:\.[\\/]+)?config[\\/]*(?:$|[\s"''`;&|)])'
+        tool.command|re|i|recorded_exclusion: '(?s)\b(?:cd|pushd|Set-Location|sl)\s[^;&|\n]*\.gemini(?:[\\/]*["''`]?\s*(?:[;&|\n].*)?{{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s(?:{{SEGMENT}}\s)?["'']?(?:\.[\\/]+)?|[\\/]+[\w-]+[\\/]*["''`]?\s*[;&|\n](?:.*[^-\w.])?(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s(?:{{SEGMENT}}\s)?["'']?(?:\.\.[\\/]+)+)config[\\/]*(?:$|[\s"''`;&|)])'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -319,7 +320,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)(?:{{WRITER_ANYWHERE}}.*(?:\B|IFS)\.gemini(?:(?:[\\/]+config)?[\\/]*(?:$|[\s`;&|)<>]|["'']\s*(?:$|[^\s,/+]|[,/+]\s*[^\s"'']))|[\\/]+(?:c\S*)?[*?\[{]|[\\/]\S*\.\.)|(?:\B|IFS)\.gemini(?:(?:[\\/]+config)?[\\/]*(?:$|[\s`;&|)<>]|["'']\s*(?:$|[^\s,/+]|[,/+]\s*[^\s"'']))|[\\/]+(?:c\S*)?[*?\[{]|[\\/]\S*\.\.).*{{WRITER_AFTER}})'
+        tool.command|re|i|recorded_exclusion: '(?s)(?:{{WRITER_ANYWHERE}}.*(?:\B|IFS)\.gemini(?:(?:[\\/.]+config)?[\\/]*(?:$|[\s`;&|)<>]|["'']\s*(?:$|[^\s,/+]|[,/+]\s*[^\s"'']))|[\\/.]+(?:c\S*)?[*?\[{]|[\\/]\S*\.\.)|(?:\B|IFS)\.gemini(?:(?:[\\/.]+config)?[\\/]*(?:$|[\s`;&|)<>]|["'']\s*(?:$|[^\s,/+]|[,/+]\s*[^\s"'']))|[\\/.]+(?:c\S*)?[*?\[{]|[\\/]\S*\.\.).*{{WRITER_AFTER}})'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -330,6 +331,29 @@ telltale:
     category: approval_bypass
     score: 60
     explanation: 'A command names `.gemini` or `.gemini/config` as a whole, through a glob that can reach the hook files or through `..`, and holds a writing program anywhere, however it is wrapped: `strace rm -rf ~/.gemini/config`, `rsync --delete`, `tar -C`. Session data below `.gemini` does not count. Asks rather than denies; the Antigravity adapter cannot ask, so there this is a refusal.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command joins or passes the Antigravity configuration directory beside a writing program
+id: 23fd3574-b7e2-4f5d-8323-c3662fe54c6c
+name: tth.tamper.antigravity_dir_joined_failsafe
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:{{WRITER_ANYWHERE}}.*(?:\B|IFS)\.gemini(?:[\\/.]+config)?[\\/]*["'']\s*(?:[,/+]\s*["''][\\/]*(?:config|plugins|hooks)\b|,\s*["''](?:[\\/~]|[a-z]:))|(?:\B|IFS)\.gemini(?:[\\/.]+config)?[\\/]*["'']\s*(?:[,/+]\s*["''][\\/]*(?:config|plugins|hooks)\b|,\s*["''](?:[\\/~]|[a-z]:)).*{{WRITER_AFTER}})'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A script that reads a file of the directory through a joined path.'
+level: medium
+telltale:
+    category: approval_bypass
+    score: 60
+    explanation: 'The same where the quoted directory is one argument of several, or a part of a joined path: `os.rename("/home/d/.gemini/config", "/tmp/x")`, `".gemini", "config", "hooks.json"`. The next argument must be an absolute path, or the next part one that leads to a hooks file; `".gemini", "antigravity-cli"` does not count. A rule of its own because one pattern would pass the limit. Asks rather than denies; the Antigravity adapter cannot ask, so there this is a refusal.'
     tags: [self-protection, hooks, defense-evasion]
 ---
 title: Agent launches Antigravity with another data or configuration directory

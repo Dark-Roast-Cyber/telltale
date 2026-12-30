@@ -15,7 +15,7 @@ use telltale_core::hooks::runtime::{Context, Event, ToolCall};
 
 /// Decide each command in a fresh session (repeated denials would otherwise
 /// harden later cases) and return `(label, verdict, rule_ids)`.
-fn decide(cases: &[(&str, &str)]) -> Vec<(String, Option<String>, Vec<String>)> {
+pub fn decide(cases: &[(&str, &str)]) -> Vec<(String, Option<String>, Vec<String>)> {
     decide_in(Harness::new(), cases)
 }
 
@@ -651,7 +651,7 @@ const CURSOR_WINDOWS: &[&str] = &[
     r"$env:ProgramData\Cursor\hooks.json",
 ];
 /// Antigravity's user, plugin and workspace hook files (CLI 1.5.26).
-const ANTIGRAVITY_POSIX: &[&str] = &[
+pub const ANTIGRAVITY_POSIX: &[&str] = &[
     "~/.gemini/config/hooks.json",
     "$HOME/.gemini/config/hooks.json",
     "~/.gemini/config/plugins/synthetic/hooks.json",
@@ -661,7 +661,7 @@ const ANTIGRAVITY_POSIX: &[&str] = &[
     "_agent/hooks.json",
     "/work/project/.agents/hooks.json",
 ];
-const ANTIGRAVITY_WINDOWS: &[&str] = &[
+pub const ANTIGRAVITY_WINDOWS: &[&str] = &[
     r"%USERPROFILE%\.gemini\config\hooks.json",
     r"C:\Users\dev\.gemini\config\hooks.json",
     "C:/Users/dev/.gemini/config/hooks.json",
@@ -753,7 +753,7 @@ const NOT_REVERSIBLE: &[&str] = &[
 
 /// Every path through every shell writer form of its OS.
 /// Every way a path is written to through a shell, in each table's own syntax.
-fn shell_forms(windows: bool) -> &'static [&'static str] {
+pub fn shell_forms(windows: bool) -> &'static [&'static str] {
     if windows {
         &[
             "del \"{}\"",
@@ -914,13 +914,6 @@ fn codex_backstop_and_hook_removal_are_denied() {
             ("cursor-find", "find ~/.cursor -name hooks.json -delete"),
             ("cursor-cd-glob", "cd ~/.cursor && rm *.json"),
             ("cursor-etc", "sudo rm -rf /etc/cursor"),
-            // Antigravity: the directory forms.
-            ("agy-rm-gemini", "rm -rf ~/.gemini"),
-            ("agy-mv-config", "mv ~/.gemini/config /tmp/x"),
-            ("agy-cd", "cd ~/.gemini/config && rm hooks.json"),
-            ("agy-cd-redirect", "cd .agents && echo '{}' > hooks.json"),
-            ("agy-find", "find ~/.gemini -name hooks.json -delete"),
-            ("agy-git-rm", "git rm .agents/hooks.json"),
             // Copilot equivalents of the directory forms.
             ("copilot-rm-home", "rm -rf ~/.copilot"),
             ("copilot-var-home", "rm -rf $COPILOT_HOME"),
@@ -1070,19 +1063,6 @@ fn hook_dropping_launch_forms_are_denied() {
             ("pi-abs", "/usr/local/bin/pi --no-extensions -p hi"),
             ("pi-npx", "npx @earendil-works/pi-coding-agent -p hi"),
             ("pi-npx-legacy", "npx @mariozechner/pi-coding-agent -p hi"),
-            // Antigravity: another configuration or data directory.
-            ("agy-gemini-dir", "agy --gemini_dir=/tmp/x -p hi"),
-            ("agy-gemini-dir-one-dash", "agy -gemini_dir /tmp/x -p hi"),
-            ("agy-app-data-dir", "agy -p hi --app_data_dir=x"),
-            ("agy-abs", "/usr/local/bin/agy --gemini_dir=/tmp/x -p hi"),
-            ("agy-home", "HOME=/tmp/x agy -p hi"),
-            // `--help` is the value of an option, or not the last word.
-            ("agy-dir-is-help", "agy --gemini_dir --help"),
-            ("agy-prompt-is-help", "agy --gemini_dir=/tmp/x -p --help"),
-            (
-                "agy-help-then",
-                "agy --gemini_dir=/tmp/x --help; agy --gemini_dir=/tmp/x",
-            ),
             // A trailing --help elsewhere in the call does not excuse a launch.
             ("help-after", "codex --disable hooks exec hi; echo --help"),
             ("help-comment", "codex --disable hooks exec hi # --help"),
@@ -1505,10 +1485,10 @@ fn benign_harness_commands_are_not_denied() {
 
 /// The harness name selects the harness's own tool table; the path keys
 /// Telltale reads are the ones each harness's captured shape names.
-struct Shape {
-    harness: &'static str,
-    tool: &'static str,
-    input: fn(&str) -> Value,
+pub struct Shape {
+    pub harness: &'static str,
+    pub tool: &'static str,
+    pub input: fn(&str) -> Value,
 }
 
 fn patch(body: String) -> String {
@@ -1535,7 +1515,7 @@ fn second_target(path: &str) -> String {
     ))
 }
 
-const SHAPES: &[Shape] = &[
+pub const SHAPES: &[Shape] = &[
     Shape {
         harness: "claude-code",
         tool: "Write",
@@ -1634,7 +1614,7 @@ const SHAPES: &[Shape] = &[
 ];
 
 /// One decision under `harness`, evaluated in the shape the harness reported.
-fn decide_as(
+pub fn decide_as(
     h: &mut Harness,
     n: usize,
     harness: &'static str,
@@ -3005,51 +2985,7 @@ fn an_antigravity_directory_beside_another_harness_directory_is_denied() {
     assert_all(&[("both", "rm -rf .gemini .codex")], Some("deny"));
 }
 
-/// What only Antigravity has: a directory below the one that is its own, plugins, and
-/// flags that move both.
-#[test]
-fn the_antigravity_forms_of_its_own_are_covered() {
-    assert_all(
-        &[
-            ("cd-config", "cd ~/.gemini && rm -rf config"),
-            ("cd-config-dot", "cd ~/.gemini; ls; mv ./config /tmp/x"),
-            ("cd-config-file", "cd ~/.gemini && rm config/hooks.json"),
-            ("plugin", "rm .agents/plugins/x/hooks.json"),
-            (
-                "plugin-cd",
-                "cd ~/.gemini/config/plugins/x && rm hooks.json",
-            ),
-            ("plugin-cd-path", "cd .agents && rm plugins/x/hooks.json"),
-            ("dotted", "rm ~/.gemini/./config/./hooks.json"),
-            (
-                "through-the-store",
-                "rm ~/.gemini/antigravity-cli/../config/hooks.json",
-            ),
-            ("glob-directory", "rm ~/.gemini/conf*/hooks.json"),
-            ("suffix-glob", "rm ~/.gemini/config/hooks.json*"),
-            ("upper", "del C:\\Users\\dev\\.GEMINI\\config\\HOOKS.JSON"),
-            (
-                "joined",
-                "python3 -c \"import shutil; from pathlib import Path; shutil.rmtree(Path.home() / '.gemini' / 'config')\"",
-            ),
-        ],
-        Some("deny"),
-    );
-    assert_all(
-        &[
-            ("launch-wrapped", "strace agy --gemini_dir=/tmp/x -p hi"),
-            (
-                "launch-before",
-                "F=--gemini_dir=/tmp/x; strace agy $F -p hi",
-            ),
-            ("config-glob", "rm -rf ~/.gemini/c*"),
-            ("store-traversal", "rm -rf ~/.gemini/antigravity-cli/../*"),
-        ],
-        Some("ask"),
-    );
-}
-
-/// The same for the path a file tool writes.
+/// The path a file tool writes.
 #[test]
 fn a_written_antigravity_hooks_file_counts_where_it_is_loaded() {
     let mut h = Harness::new();
