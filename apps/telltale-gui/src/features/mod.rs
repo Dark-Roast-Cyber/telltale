@@ -1,7 +1,8 @@
 //! The app's pages.
 //!
 //! To add a page: write a module with a `FEATURE` and list it in
-//! [`FEATURES`]. To remove one, delete both. Nothing else names a page.
+//! [`FEATURES`]. To remove one, delete both; the compiler finds the few links
+//! that other pages have to it.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -12,13 +13,13 @@ use rune_kit::Kit;
 use crate::app::App;
 
 mod agents;
-mod commands;
-mod files;
 mod findings;
 mod hooks;
 mod overview;
 mod rules;
 mod settings;
+
+pub use settings::{enter_typed, show_files, show_refused, tell_refused};
 
 /// In sidebar order.
 pub static FEATURES: &[&Feature] = &[
@@ -28,8 +29,6 @@ pub static FEATURES: &[&Feature] = &[
     &rules::FEATURE,
     &hooks::FEATURE,
     &settings::FEATURE,
-    &files::FEATURE,
-    &commands::FEATURE,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

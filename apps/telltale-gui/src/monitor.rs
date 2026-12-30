@@ -53,8 +53,13 @@ impl Monitor {
             });
             ui.send(move |app, tx| {
                 app.monitor.advance(run, end);
-                // The sidebar keeps the reason.
-                if matches!(app.monitor.state, MonitorState::Failed(_)) {
+                if !matches!(app.monitor.state, MonitorState::Failed(_)) {
+                    return;
+                }
+                // The configuration can be why.
+                crate::events::check_config(app);
+                // Overview has the reason, and there it is enough.
+                if !app.shows_overview() {
                     app.fail("Live monitoring stopped with an error.", tx);
                 }
             });
@@ -101,7 +106,7 @@ fn watch(
     }
     let mut child = match start(&mut command) {
         Ok(child) => child,
-        Err(error) => return MonitorState::Failed(format!("telltale did not start: {error}")),
+        Err(error) => return MonitorState::Failed(format!("Telltale did not start: {error}")),
     };
     // `try_wait` leaves the input open; it closes here or with the app.
     let mut input = child.stdin.take();
@@ -138,7 +143,7 @@ fn watch(
             Ok(Some(status)) => {
                 let last = errors.join().unwrap_or_default();
                 return MonitorState::Failed(if last.is_empty() {
-                    format!("telltale watch ended ({status})")
+                    format!("Telltale ended ({status})")
                 } else {
                     last
                 });
