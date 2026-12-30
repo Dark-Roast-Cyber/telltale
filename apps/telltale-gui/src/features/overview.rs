@@ -224,7 +224,7 @@ fn headline(app: &App, k: &Kit, tally: &Tally) -> El {
             "Nothing urgent".to_owned(),
         )
     };
-    let coverage = if app.monitor.is_on() {
+    let coverage = if app.monitor.state == MonitorState::Watching {
         "Live monitoring is on".to_owned()
     } else if matches!(app.monitor.state, MonitorState::Failed(_)) {
         "Live monitoring stopped with an error".to_owned()

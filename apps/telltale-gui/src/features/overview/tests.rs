@@ -71,6 +71,31 @@ fn every_state_keeps_to_the_sizes() {
 }
 
 #[test]
+fn monitoring_is_on_only_once_it_watches() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path(), Some("/no/such/telltale"));
+    app.events
+        .apply(batch(vec![detection("one", "low", HOUR, |_| {})]));
+    let mut runtime = runtime(app);
+    for (state, is_on) in [
+        (MonitorState::Off, false),
+        (MonitorState::Starting, false),
+        (MonitorState::Watching, true),
+        (MonitorState::Stopping, false),
+    ] {
+        runtime.update(|app, _| app.monitor.state = state.clone());
+        runtime.frame(0.1);
+        let says = |words: &str| {
+            let elements = runtime.elements();
+            elements.iter().any(|at| at.text.as_deref() == Some(words))
+        };
+        assert_eq!(says("Live monitoring is on"), is_on, "{state:?}");
+        assert_eq!(says("No scan recorded"), !is_on, "{state:?}");
+    }
+    runtime.state.monitor.state = MonitorState::Off;
+}
+
+#[test]
 fn few_findings_look_like_few() {
     assert_eq!(bar_height(1, 1), CHART_HEIGHT / 4.0);
     assert_eq!(bar_height(3, 9), CHART_HEIGHT / 3.0);
