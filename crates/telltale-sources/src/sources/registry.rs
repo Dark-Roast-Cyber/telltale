@@ -2,10 +2,13 @@
 //!
 //! Per-client source arrays live in their source modules. This module collects
 //! them into the deterministic built-in client and install registries.
+//!
+//! A new experimental client is one entry in `EXPERIMENTAL_CLIENTS` plus its
+//! module. It has no install evidence, so install inventory does not list it.
 
 use crate::clients::ClientDef;
 use crate::install_inventory::AgentInstallDef;
-use crate::sources::{claude, codex, copilot, openclaw, opencode, pi, qwen};
+use crate::sources::{claude, claude_cowork, codex, copilot, openclaw, opencode, pi, qwen};
 use telltale_schema::clients::ClientId;
 
 const CLIENTS: &[ClientDef] = &[
@@ -48,6 +51,17 @@ const CLIENTS: &[ClientDef] = &[
 
 pub(crate) fn builtin_client_defs() -> &'static [ClientDef] {
     CLIENTS
+}
+
+/// Read only for a client the caller names (`crate::clients::selected_registry`).
+const EXPERIMENTAL_CLIENTS: &[ClientDef] = &[ClientDef {
+    id: ClientId::ClaudeCowork,
+    display_name: "Claude Cowork",
+    sources: claude_cowork::SOURCES,
+}];
+
+pub(crate) fn experimental_client_defs() -> &'static [ClientDef] {
+    EXPERIMENTAL_CLIENTS
 }
 
 /// Install inventory evidence definitions, in the same order as `CLIENTS`.

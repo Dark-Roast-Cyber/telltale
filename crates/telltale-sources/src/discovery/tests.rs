@@ -206,3 +206,48 @@ fn an_explicit_home_finds_the_files_the_default_root_finds() {
     let default = found(telltale_discover::discovery::ProfileRoots::new(home).into());
     assert_eq!(default, explicit);
 }
+
+/// A store of an experimental client is found only by a caller that names the
+/// client, and naming it hides no supported store.
+#[test]
+fn an_experimental_store_is_found_only_when_its_client_is_named() {
+    use crate::clients::{experimental_clients, selected_registry};
+    use telltale_discover::discovery::discover_sources_with_projects_for_clients;
+    use telltale_schema::clients::ClientId;
+
+    for client in experimental_clients() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let supported = home.join(".claude/projects/synthetic/session.jsonl");
+        std::fs::create_dir_all(supported.parent().unwrap()).unwrap();
+        std::fs::write(&supported, b"{}\n").unwrap();
+        let store = discovery::source_search_root(home, client.sources[0]);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("session.jsonl"), b"{}\n").unwrap();
+
+        let found = |clients: &[ClientId]| {
+            let registry = selected_registry(clients);
+            discover_sources_with_projects_for_clients(home, clients, &[], &registry)
+                .unwrap()
+                .into_iter()
+                .map(|source| source.client)
+                .collect::<Vec<_>>()
+        };
+        let everything: Vec<_> = selected_registry(&[client.id])
+            .iter()
+            .map(|def| def.id)
+            .collect();
+        assert_eq!(found(&[]), [ClientId::Claude]);
+        assert_eq!(found(&[client.id]), [client.id]);
+        assert_eq!(found(&everything).len(), 2);
+        assert_eq!(discovery::discover_sources(home).unwrap().len(), 1);
+        assert_eq!(discovery::discover_sources_best_effort(home).len(), 1);
+
+        assert!(!discovery::discover_watch_roots(home).contains(&store));
+        assert!(!discovery::discover_watch_roots_for_clients(home, &[]).contains(&store));
+        assert_eq!(
+            discovery::discover_watch_roots_for_clients(home, &[client.id]),
+            [store]
+        );
+    }
+}

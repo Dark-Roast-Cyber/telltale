@@ -126,11 +126,13 @@ fn harness_launcher_and_package_fragments_cover_all_harnesses_and_clients() {
             );
         }
     }
-    for client in crate::ClientId::ALL {
+    // An experimental client's name need not be a program's; what starts it is
+    // for its own hooks adapter to list.
+    for client in telltale_sources::clients::supported_clients() {
         assert!(
-            launchers.contains(&client.as_str()),
+            launchers.contains(&client.id.as_str()),
             "ClientId::{} is missing from hooks self-protection launchers",
-            client.as_str()
+            client.id.as_str()
         );
     }
     for (name, template) in super::host_rule_templates() {

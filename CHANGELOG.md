@@ -11,6 +11,10 @@
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell
   v0.1.7, not run against a live sandbox. There is no OpenShell client, and its policy log
   is not read.
+- Added, scan and watch: experimental clients, which are read only on opt-in with
+  `--experimental-client <id>` or `scan.experimental_clients` in `settings.d`. Without it
+  nothing looks for their stores. The first is `claude_cowork`. See [experimental
+  clients](docs/install.md#experimental-clients).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

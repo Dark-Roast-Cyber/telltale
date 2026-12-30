@@ -93,6 +93,8 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) rules: &'a RuleInputs,
     pub(crate) allowlist_path: Option<&'a Path>,
     pub(crate) baseline_deviation_scoring: bool,
+    /// The clients to read, or every supported one when empty. An experimental
+    /// client is read only when it is named here.
     pub(crate) clients: &'a [ClientId],
     pub(crate) project_config_paths: &'a [PathBuf],
     pub(crate) install_inventory_interval_seconds: Option<u64>,
@@ -112,6 +114,17 @@ pub(crate) struct ScanExecutionConfig<'a> {
     /// Event 3 severity bands from the validated settings.
     pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
     pub(crate) session_scoring: SessionScoring,
+}
+
+impl<'a> ScanExecutionConfig<'a> {
+    /// The clients the scan is limited to; empty when it reads every supported
+    /// client, with or without experimental ones added.
+    fn client_filter(&self) -> &'a [ClientId] {
+        let supported = telltale_sources::clients::supported_clients();
+        let adds_to_all = self.clients.len() > supported.len()
+            && supported.iter().all(|def| self.clients.contains(&def.id));
+        if adds_to_all { &[] } else { self.clients }
+    }
 }
 
 /// How much of the JSON scan summary a scan prints to stdout.
@@ -254,7 +267,7 @@ fn fixture_refusal(execution: ScanExecutionConfig<'_>) -> Option<String> {
     if execution.dry_run || execution.allow_fixtures {
         return None;
     }
-    fixture_root::refusal(execution.discovery_root)
+    fixture_root::refusal(execution.discovery_root, execution.clients)
 }
 
 pub(super) fn validate_scan_execution(
@@ -553,7 +566,7 @@ fn run_scan_part(
     let install_inventory_interval_seconds = config.execution.install_inventory_interval_seconds;
     let observed_at_unix_ms = unix_ms_now();
     let mut install_inventory_event = None;
-    if config.execution.clients.is_empty()
+    if config.execution.client_filter().is_empty()
         && !config.history
         && so_far.is_none()
         && let Some(interval_seconds) = install_inventory_interval_seconds
@@ -604,6 +617,7 @@ fn run_scan_part(
         discover_mcp_scan_with_workspaces(
             config.execution.root,
             &workspace_roots,
+            config.execution.clients,
             config.execution.risk_thresholds,
         )?
     } else {
@@ -1021,7 +1035,7 @@ fn run_scan_part(
     }
     if rebuild && !config.execution.dry_run && !config.backfill {
         if config.rebuild_baselines {
-            state.drop_retired_baseline_source_contributions(config.execution.clients);
+            state.drop_retired_baseline_source_contributions(config.execution.client_filter());
         }
         state.rebuild_baseline_snapshots_from_source_contributions()?;
     }
@@ -1600,7 +1614,7 @@ fn report_scan(
             "rules",
         ));
     }
-    if fixture_root::is_passed_over(config.execution.discovery_root) {
+    if fixture_root::is_passed_over(config.execution.discovery_root, config.execution.clients) {
         warnings.push(diagnostic_warning(
             "fixture_layout_not_read",
             "coverage_limitation",

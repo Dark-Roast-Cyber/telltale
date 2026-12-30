@@ -7,7 +7,7 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, IconButton, IconButtonVariant, Kit, glyphs};
 use serde::Deserialize;
 use telltale_schema::clients::ClientId;
-use telltale_sources::clients::{ClientSourceDef, PathRoot, supported_clients};
+use telltale_sources::clients::{ClientSourceDef, PathRoot, client_def};
 use time::OffsetDateTime;
 
 use super::{FEATURES, Feature, Group, Pages};
@@ -442,9 +442,8 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
 
 /// The session stores of a client that Telltale reads.
 fn sources(client: &str) -> &'static [ClientSourceDef] {
-    supported_clients()
-        .iter()
-        .find(|def| def.id.as_str() == client)
+    ClientId::from_name(client)
+        .and_then(client_def)
         .map_or(&[], |def| def.sources)
 }
 

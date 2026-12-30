@@ -1025,7 +1025,8 @@ pub(crate) fn bounded_records(
 /// The table of one source's harness.
 pub(crate) fn table(client: ClientId) -> Option<&'static [ToolSpec]> {
     Some(match client {
-        ClientId::Claude => claude::tools::TOOLS,
+        // Cowork runs Claude Code.
+        ClientId::Claude | ClientId::ClaudeCowork => claude::tools::TOOLS,
         ClientId::Codex => codex::tools::TOOLS,
         ClientId::Copilot => copilot::tools::TOOLS,
         ClientId::OpenClaw => openclaw::tools::TOOLS,

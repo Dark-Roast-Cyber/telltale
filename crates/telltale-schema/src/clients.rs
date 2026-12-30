@@ -9,7 +9,8 @@
 /// `ClientId::ALL`.
 macro_rules! client_ids {
     ($($variant:ident => $name:literal),+ $(,)?) => {
-        /// A supported agent client. Its name is the Event 3.0 `client` value.
+        /// An agent client Telltale can name: a supported one, or an experimental
+        /// one that is read only on opt-in. Its name is the Event 3.0 `client` value.
         #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
         #[non_exhaustive]
         pub enum ClientId {
@@ -46,6 +47,7 @@ client_ids! {
     OpenCode => "opencode",
     Copilot => "copilot",
     Pi => "pi",
+    ClaudeCowork => "claude_cowork",
 }
 
 impl ClientId {
@@ -106,8 +108,15 @@ impl NativeSource {
     pub const COPILOT_SESSION_EVENTS: Self =
         Self::new(ClientId::Copilot, "copilot.session_events", "copilot");
     pub const PI_SESSIONS: Self = Self::new(ClientId::Pi, "pi.sessions", "pi");
+    /// Experimental.
+    pub const CLAUDE_COWORK_PROJECTS: Self = Self::new(
+        ClientId::ClaudeCowork,
+        "claude_cowork.projects",
+        "claude_cowork",
+    );
 
-    /// Every native source, in source-registry order.
+    /// Every native source: those of the supported clients in source-registry
+    /// order, then those of the experimental clients in theirs.
     pub const ALL: &'static [Self] = &[
         Self::CODEX_SESSIONS,
         Self::CODEX_ARCHIVED_SESSIONS,
@@ -119,6 +128,7 @@ impl NativeSource {
         Self::OPENCODE_SQLITE,
         Self::COPILOT_SESSION_EVENTS,
         Self::PI_SESSIONS,
+        Self::CLAUDE_COWORK_PROJECTS,
     ];
 
     const fn new(client: ClientId, source_id: &'static str, adapter_type: &'static str) -> Self {

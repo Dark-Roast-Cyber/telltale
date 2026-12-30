@@ -49,7 +49,7 @@ fn scoped_inventory_does_not_enumerate_unselected_private_directories() {
     let music = home.path().join("Music");
     fs::create_dir(&music).unwrap();
     fs::set_permissions(&music, fs::Permissions::from_mode(0o000)).unwrap();
-    let (configs, error) = super::discover_mcp_configs_in_workspaces(home.path(), &[]);
+    let (configs, error) = super::discover_mcp_configs_in_workspaces(home.path(), &[], &[]);
     fs::set_permissions(music, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(configs.len(), 1);
     assert_eq!(error, None);

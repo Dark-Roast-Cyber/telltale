@@ -75,6 +75,8 @@ impl std::fmt::Debug for McpServerInventory {
     }
 }
 
+/// Known configuration files. One of an experimental client is read only for a
+/// caller that names the client (see [`selected_configs`]).
 const MCP_CONFIGS: &[McpConfigDef] = &[
     McpConfigDef {
         client: ClientId::Codex,
@@ -113,6 +115,16 @@ const MCP_CONFIGS: &[McpConfigDef] = &[
         format: ConfigFormat::Json,
     },
 ];
+
+/// The known files of the supported clients and of the experimental ones that
+/// `clients` names. `clients` limits no supported client: whose servers a call
+/// can reach does not depend on which sessions are read.
+fn selected_configs(clients: &[ClientId]) -> impl Iterator<Item = &'static McpConfigDef> {
+    let registry = crate::clients::selected_registry(clients);
+    MCP_CONFIGS
+        .iter()
+        .filter(move |def| registry.iter().any(|client| client.id == def.client))
+}
 
 /// Local caller configuration; paths are deliberately not serializable telemetry.
 /// `Debug` leaves the path out.
@@ -274,8 +286,7 @@ impl McpInventoryObservation {
 pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObservation> {
     let configs: Vec<McpConfigInput> = match input {
         McpInventoryInput::Configs(configs) => configs.iter().take(65).cloned().collect(),
-        McpInventoryInput::FixedRoot(root) => MCP_CONFIGS
-            .iter()
+        McpInventoryInput::FixedRoot(root) => selected_configs(&[])
             .filter_map(|def| {
                 let path = root.join(def.relative_path);
                 path.symlink_metadata()
@@ -470,8 +481,19 @@ pub fn acquire_mcp_inventory_with_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
 ) -> Vec<McpConfigInventory> {
+    acquire_mcp_inventory_for_clients(root, workspace_roots, &[])
+}
+
+/// [`acquire_mcp_inventory_with_workspaces`], with the files of each
+/// experimental client that `clients` names.
+pub fn acquire_mcp_inventory_for_clients(
+    root: &Path,
+    workspace_roots: &[PathBuf],
+    clients: &[ClientId],
+) -> Vec<McpConfigInventory> {
     let mut result = Vec::new();
-    let (configs, discovery_error) = discover_mcp_configs_in_workspaces(root, workspace_roots);
+    let (configs, discovery_error) =
+        discover_mcp_configs_in_workspaces(root, workspace_roots, clients);
     if let Some(reason) = discovery_error {
         result.push(McpConfigInventory {
             source: Source {
@@ -526,15 +548,15 @@ struct DiscoveredMcpConfig {
 
 #[cfg(test)]
 fn discover_mcp_configs(root: &Path) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    discover_mcp_configs_in_workspaces(root, &[root.to_path_buf()])
+    discover_mcp_configs_in_workspaces(root, &[root.to_path_buf()], &[])
 }
 
 fn discover_mcp_configs_in_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
+    clients: &[ClientId],
 ) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    let mut configs = MCP_CONFIGS
-        .iter()
+    let mut configs = selected_configs(clients)
         .filter_map(|definition| {
             let path = root.join(definition.relative_path);
             path.symlink_metadata()

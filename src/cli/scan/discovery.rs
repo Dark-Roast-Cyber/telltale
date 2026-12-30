@@ -9,7 +9,7 @@ use telltale_discover::discovery::{
 };
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
-use telltale_sources::clients::supported_clients;
+use telltale_sources::clients::selected_registry;
 
 #[derive(Clone)]
 pub(super) struct ProjectConfigurationAccounting {
@@ -165,7 +165,7 @@ pub(super) fn discover_operational_sources(
     project_configs: &[crate::projects::ProjectDef],
     project_configuration: &ProjectConfigurationAccounting,
 ) -> (Vec<Source>, SourceDiscoveryAccounting) {
-    let registry = supported_clients();
+    let registry = &selected_registry(clients);
     let resolution = resolve_discovery_result(
         discover_sources_with_projects_for_clients(root, clients, project_configs, registry),
         || {

@@ -13,8 +13,10 @@ use telltale_core::{
     ClientId, DEFAULT_SESSION_RECORD_MAX_BYTES, DEFAULT_SESSION_RECORD_MAX_RECORDS,
     DEFAULT_SESSION_RECORD_MAX_TOTAL_BYTES, MAX_SESSION_RECORD_SOURCE_BYTES, PipelineError,
     SessionRecordContent, SessionRecordOptions, SessionRecordPage, Source, SourceKind,
-    discover_sources, read_session_records,
+    read_session_records,
 };
+use telltale_discover::discovery::discover_sources_with_projects_for_clients;
+use telltale_sources::clients::{experimental_clients, selected_registry, supported_clients};
 
 #[derive(Args)]
 pub(super) struct InvestigateArgs {
@@ -46,6 +48,9 @@ struct TranscriptArgs {
     /// Client of the source (claude, codex, copilot, opencode, openclaw, pi, qwen).
     #[arg(long)]
     client: Option<String>,
+
+    #[command(flatten)]
+    experimental: super::ExperimentalClientArgs,
 
     /// Source identity (for example claude.projects or opencode.sqlite).
     #[arg(long)]
@@ -266,6 +271,11 @@ fn resolve_source(
         .as_deref()
         .map(|name| ClientId::from_name(name).ok_or("unsupported client"))
         .transpose()?;
+    // This command reads no settings, so only its flag opts a client in.
+    let clients = super::select_clients(
+        client.into_iter().collect(),
+        &args.experimental.experimental_clients,
+    )?;
     if let Some(path) = &args.source {
         let source_id = args
             .source_id
@@ -293,7 +303,12 @@ fn resolve_source(
     // A source that cannot be read must not hide a session another one holds.
     let mut matching = Vec::new();
     let mut unread = Vec::new();
-    for candidate in discover_sources(crate::host_environment::discovery_root(root))? {
+    for candidate in discover_sources_with_projects_for_clients(
+        crate::host_environment::discovery_root(root),
+        &clients,
+        &[],
+        &selected_registry(&clients),
+    )? {
         if client.is_some_and(|client| candidate.client != client)
             || args
                 .source_id
@@ -340,16 +355,8 @@ fn resolve_source(
 
 /// The kind of each source identity a transcript can be read from.
 fn transcript_source_kind(source_id: &str) -> Option<SourceKind> {
-    match source_id {
-        "claude.projects"
-        | "codex.sessions"
-        | "openclaw.agents"
-        | "qwen.projects"
-        | "pi.sessions"
-        | "copilot.session_events" => Some(SourceKind::Jsonl),
-        "codex.archived_sessions" => Some(SourceKind::ArchivedJsonl),
-        "codex.headless_sessions" => Some(SourceKind::HeadlessJsonl),
-        "opencode.sqlite" | "openclaw.sqlite" => Some(SourceKind::Sqlite),
-        _ => None,
-    }
+    let clients = supported_clients().iter().chain(experimental_clients());
+    let mut sources = clients.flat_map(|client| client.sources);
+    let source = sources.find(|source| source.id == source_id)?;
+    Some(source.kind)
 }

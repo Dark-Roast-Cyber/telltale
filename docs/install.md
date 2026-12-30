@@ -987,8 +987,9 @@ events:
 watch:
   debounce_ms: 500                   # watch --debounce-ms
   min_scan_interval_ms: 10000        # watch --min-scan-interval-ms
-# scan:                              # scan and watch; see Source admission below
-  # max_source_bytes: <bytes>        # 1 to 1073741824; unset adds no limit
+scan:                                # scan and watch
+  experimental_clients: []           # --experimental-client; see Experimental clients below; a later file replaces the whole list
+  # max_source_bytes: <bytes>        # 1 to 1073741824; unset adds no limit; see Source admission below
 diagnostics:                         # opt-in scan records; see docs/telemetry-output.md
   scan_phases: false                 # TELLTALE_DIAGNOSTICS_SCAN_PHASES, scan --diagnostics scan-phases
   process_resources: false           # TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES, scan --diagnostics process-resources
@@ -1185,6 +1186,34 @@ SQLite stores keep their existing handling. This is a file-size check, not a
 memory ceiling: the file may grow after the check, and [memory use](embedding.md#source-size)
 depends on its content. A file whose size cannot be observed follows normal
 acquisition and error reporting.
+
+#### Experimental clients
+
+Support for some clients is experimental: it may miss activity and can change in
+any release. Telltale does not look for, watch or read their session stores until
+you opt in, for one command or in `settings.d`:
+
+```bash
+telltale scan --once --dry-run --experimental-client claude_cowork
+```
+
+```yaml
+version: 1
+scan:
+  experimental_clients: [claude_cowork]
+```
+
+An opted-in client is read together with the supported ones. `--client` still
+limits a scan to the clients it names, and refuses an experimental client that is
+not opted in. The flag can be repeated and replaces the list in `settings.d`; no
+variable sets it. An unknown name is an error that lists the known ones.
+`investigate transcript` reads no settings, so it needs the flag. `status` and
+`export` read what was already written and need no opt-in. Install inventory does
+not list experimental clients.
+
+| Client | Reads |
+| --- | --- |
+| `claude_cowork` | Claude Cowork sessions of the Claude desktop app on macOS |
 
 ## Project Roots
 

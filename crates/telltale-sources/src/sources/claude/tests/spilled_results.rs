@@ -141,7 +141,11 @@ fn a_spilled_result_belongs_to_every_transcript_beside_its_session() {
     let session = project.join(SPILL_SESSION);
     let result = session.join("tool-results/r.txt");
     let readers = [project.to_path_buf(), session.join("subagents")];
-    let readers = readers.map(|directory| (ClientId::Claude, directory));
+    let clients = [ClientId::Claude, ClientId::ClaudeCowork];
+    let readers = readers
+        .iter()
+        .flat_map(|directory| clients.map(|client| (client, directory.clone())))
+        .collect::<Vec<_>>();
     // Also once it is gone.
     for path in [&result, &session.join("tool-results/gone.txt")] {
         assert_eq!(read_along_for(path), readers, "{path:?}");

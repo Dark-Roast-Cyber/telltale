@@ -1464,7 +1464,12 @@ pub fn reads_large_sources(source: &Source) -> bool {
     source.kind != SourceKind::Sqlite
         && matches!(
             source.client,
-            ClientId::Claude | ClientId::Codex | ClientId::OpenClaw | ClientId::Qwen | ClientId::Pi
+            ClientId::Claude
+                | ClientId::ClaudeCowork
+                | ClientId::Codex
+                | ClientId::OpenClaw
+                | ClientId::Qwen
+                | ClientId::Pi
         )
         && !source.client.owns_hook_journal(&source.source_id)
 }
@@ -1612,7 +1617,9 @@ pub fn files_read_along(
     reach: opened::Reach,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results(source, reach),
+        ClientId::Claude | ClientId::ClaudeCowork => {
+            crate::sources::claude::native::spilled_results(source, reach)
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -1626,7 +1633,9 @@ pub fn read_along_directory(
     reach: opened::Reach,
 ) -> Option<(std::path::PathBuf, opened::Reach)> {
     match client {
-        ClientId::Claude => crate::sources::claude::native::spilled_results_at(source, reach),
+        ClientId::Claude | ClientId::ClaudeCowork => {
+            crate::sources::claude::native::spilled_results_at(source, reach)
+        }
         _ => None,
     }
 }
@@ -1637,8 +1646,11 @@ pub fn read_along_directory(
 pub fn read_along_for(path: &std::path::Path) -> Vec<(ClientId, std::path::PathBuf)> {
     let claude = crate::sources::claude::native::spilled_result_readers(path);
     let directories = claude.into_iter().flatten();
+    // Which of the clients that spill like this has the transcript is not told.
     directories
-        .map(|directory| (ClientId::Claude, directory))
+        .flat_map(|directory| {
+            [ClientId::Claude, ClientId::ClaudeCowork].map(|client| (client, directory.clone()))
+        })
         .collect()
 }
 
@@ -1778,6 +1790,7 @@ fn acquire_source_impl(
     let expected_kind = match (source.client, source.source_id.as_str()) {
         _ if hook_journal => SourceKind::Jsonl,
         (ClientId::Claude, "claude.projects")
+        | (ClientId::ClaudeCowork, "claude_cowork.projects")
         | (ClientId::Codex, "codex.sessions")
         | (ClientId::Copilot, SESSION_EVENTS_ID)
         | (ClientId::OpenClaw, "openclaw.agents")
@@ -1839,8 +1852,14 @@ fn acquire_source_impl(
         strict: hook_journal,
     };
     let (acquired, source_scale) = match reader {
-        ClientId::Claude => {
+        ClientId::Claude | ClientId::ClaudeCowork => {
             let mut canonical = ClaudeCanonicalOptions::new(options.observed_at);
+            if source.client == ClientId::ClaudeCowork {
+                let identity = NativeSource::CLAUDE_COWORK_PROJECTS;
+                canonical = canonical
+                    .with_adapter(identity.adapter_type(), identity.source_id())
+                    .with_tool_table(source.client);
+            }
             if hook_journal {
                 canonical = canonical
                     .with_adapter(

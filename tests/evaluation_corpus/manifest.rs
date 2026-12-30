@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_clients_are_the_client_ids() {
+    fn manifest_clients_are_the_supported_clients() {
         let schema: serde_json::Value =
             serde_json::from_str(include_str!("../evaluation/manifest.schema.json"))
                 .expect("manifest schema JSON");
@@ -578,12 +578,16 @@ mod tests {
             .iter()
             .map(|name| name.as_str().expect("client name"))
             .collect::<Vec<_>>();
-        let ids = ClientId::ALL
+        // The corpus measures supported sources; an experimental client joins it
+        // when it becomes one.
+        let clients = supported_clients().iter().map(|client| client.id);
+        let clients = clients.collect::<Vec<_>>();
+        let ids = clients
             .iter()
             .map(|client| client.as_str())
             .collect::<Vec<_>>();
         assert_eq!(listed, ids);
-        for client in ClientId::ALL {
+        for client in &clients {
             let parsed: Client =
                 serde_json::from_value(serde_json::json!(client.as_str())).expect("client");
             assert_eq!(parsed.client_id(), *client);

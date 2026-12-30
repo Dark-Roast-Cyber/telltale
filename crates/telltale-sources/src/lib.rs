@@ -38,6 +38,7 @@ pub struct DeclaredTool {
 pub fn declared_tools() -> Vec<DeclaredTool> {
     clients::supported_clients()
         .iter()
+        .chain(clients::experimental_clients())
         .flat_map(|def| {
             let client = def.id;
             tool_operation::table(client)
