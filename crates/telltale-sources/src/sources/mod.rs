@@ -15,6 +15,7 @@
 //! identity is an uncompiled capability. They are host-fed: not in the registry,
 //! so never discovered, listed or catalogued, and not session sources.
 
+pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod claude_cowork;
 pub(crate) mod codex;

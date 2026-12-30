@@ -442,6 +442,7 @@ pub const ADAPTER: Adapter = Adapter {
             )
             },
         ],
+        hook_table: "hooks",
         plugin_wrapper: None,
     },
     // Blocks a preToolUse; other events continue (E2E `fail-exit1`).

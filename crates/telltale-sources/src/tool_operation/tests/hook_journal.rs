@@ -27,14 +27,17 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
             false,
             false,
         ),
+        ("edit_file", &["Replacement", "Target"], false, false),
         ("exec", &[], true, false),
         ("execute", &["code"], false, false),
         ("patch", &["patchText"], false, false),
         ("powershell", &["command"], false, false),
+        ("run_command", &["CommandLine"], false, false),
         ("shell", &["command"], true, false),
         ("subagent", &["prompt"], false, false),
         ("task", &["prompt"], false, false),
         ("write", &["content"], false, false),
+        ("write_file", &["Content"], false, false),
     ];
     let mut names: Vec<_> = ClientId::ALL
         .iter()

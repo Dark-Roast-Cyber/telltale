@@ -13,7 +13,9 @@ use serde_json::Value;
 
 use crate::ClientId;
 use crate::hooks::config::{AskRoute, OnError};
-use crate::hooks::harnesses::{claude_code, codex_cli, copilot_cli, cursor, opencode, payload, pi};
+use crate::hooks::harnesses::{
+    antigravity, claude_code, codex_cli, copilot_cli, cursor, opencode, payload, pi,
+};
 use crate::hooks::runtime::{Context, Event, Response};
 use crate::hooks::state::Verdict;
 
@@ -26,6 +28,7 @@ pub enum Harness {
     OpenCode,
     Pi,
     Cursor,
+    Antigravity,
 }
 
 /// A native hook payload as the adapter understood it.
@@ -118,7 +121,8 @@ pub struct Adapter {
     /// harness without installing it locally.
     pub packages: &'static [&'static str],
     /// What can block a tool call on this harness without a verdict from the
-    /// hook, one line each: what it does and how it comes to be installed.
+    /// hook, one line each: what it does and how it comes to be installed. A
+    /// harness with nothing of the kind says so.
     /// Each acts inside the harness, so neither `hooks.mode` nor
     /// `hooks.tamper_prevention` turns it on or off (`telltale hooks check`
     /// lists them).
@@ -182,6 +186,9 @@ pub struct Install {
     pub system_files: &'static [MachineInstallFile],
     /// Relative to the platform's machine-wide settings directory.
     pub managed_files: &'static [MachineInstallFile],
+    /// The top-level member of the settings document that holds the hook
+    /// events: `hooks`, or the name of our entry where a file holds named ones.
+    pub hook_table: &'static str,
     /// File-based plugins have a documented wrapper rather than generated
     /// shell-hook entries. Inspect it without loading or executing it.
     pub plugin_wrapper: Option<fn(&str) -> bool>,
@@ -244,6 +251,7 @@ impl Harness {
         Harness::OpenCode,
         Harness::Pi,
         Harness::Cursor,
+        Harness::Antigravity,
     ];
 
     /// The harness's descriptor: the only match on a harness.
@@ -255,6 +263,7 @@ impl Harness {
             Self::OpenCode => &opencode::ADAPTER,
             Self::Pi => &pi::ADAPTER,
             Self::Cursor => &cursor::ADAPTER,
+            Self::Antigravity => &antigravity::ADAPTER,
         }
     }
 

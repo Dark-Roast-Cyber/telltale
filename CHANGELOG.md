@@ -36,6 +36,11 @@
   `.cursor/hooks.json`, the managed hook files and the removal of `~/.cursor`. Cursor also
   runs the hooks in Claude Code's settings: install one of the two. See the
   [Cursor contract](docs/hooks/harnesses/cursor.md).
+- Added, hooks, experimental: `telltale hooks antigravity` for Google Antigravity. It
+  needs CLI 1.5.27 or later. Blocks are verified for CLI 1.5.30 in print mode on Linux
+  with a scripted model; the desktop app reads the same hook file and is unverified. A
+  hook that fails lets the call run, and an approval request is returned as a deny. See
+  the [contract](docs/hooks/harnesses/antigravity.md).
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

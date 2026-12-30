@@ -11,6 +11,27 @@ pub fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Valu
     Value::deserialize(deserializer).map(Some)
 }
 
+/// One correlation key of several native IDs, joined with `:`. Every byte
+/// outside `[A-Za-z0-9_-]` is percent-encoded, so the key is injective and
+/// readable and holds only characters a journal ID can safely carry. Telltale
+/// rejects a native ID with `/`, `\`, `..` or a line break and fails the whole
+/// journal source, for that call and for every later call whose window still
+/// holds it.
+pub fn composite_key<const N: usize>(parts: [&str; N]) -> String {
+    parts
+        .map(|part| {
+            let mut out = String::with_capacity(part.len());
+            for byte in part.bytes() {
+                match byte {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => out.push(byte as char),
+                    byte => out.push_str(&format!("%{byte:02X}")),
+                }
+            }
+            out
+        })
+        .join(":")
+}
+
 /// Whether the bounded prefix of an unparseable payload holds `"key":
 /// "event"`: the test for a pre-execution event on a harness that writes its
 /// event key before the tool input.

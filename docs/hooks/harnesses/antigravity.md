@@ -1,0 +1,98 @@
+# Google Antigravity: hook contract
+
+**Experimental. Needs Antigravity CLI 1.5.27 or later.** The vendor's changelog
+says that earlier versions silently ignored a hook's `deny` on some tools and ran
+the call. The hook payload does not name the version, so Telltale cannot warn
+about an older one: check `agy --version`. **For the desktop app it is not known
+which version has that fix, and no block has been verified there.**
+
+The CLI and the desktop app read the same user hook file. Evidence is **E2E**
+for CLI 1.5.30 in print mode on Linux with a scripted model
+([results](../e2e/2026-12-30-antigravity-cli-1.5.30.md)), **Capture** for CLI
+1.5.26 and 1.5.30 (`crates/telltale/tests/hooks/fixtures/antigravity/1.5.30/`),
+and otherwise **Docs/Src**: the [hooks reference](https://antigravity.google/docs/hooks.md)
+and the [changelog](https://antigravity.google/docs/changelog.md), read
+2026-12-30. Nothing has been captured from the app, the IDE or an interactive
+session.
+
+## Install
+
+```bash
+telltale hooks antigravity settings > telltale-antigravity-hooks.json
+```
+
+Save the document as `~/.gemini/config/hooks.json`, or merge its `telltale-hooks`
+entry into an existing file. Keep that name: `telltale hooks status` looks for
+it. In the CLI, `/hooks` lists the active hooks (Docs/Src).
+
+| Location | Scope |
+| --- | --- |
+| `~/.gemini/config/hooks.json` | User; the CLI and the app |
+| `.agents/hooks.json`, also `.agent/`, `_agents/`, `_agent/`, in each parent up to the repository root | Workspace; the app needs the folder to be trusted |
+| A plugin's `hooks.json`; a custom agent's `hooks:` front matter | Plugin; agent |
+
+The file maps a hook name to its events. `PreToolUse` and `PostToolUse` take
+matcher groups, and `Stop` takes handlers directly. A handler is
+`{type: "command", command, timeout}`, with the timeout in seconds (default 30).
+`settings` writes 60 for the tool events, because a timeout lets the call run and
+an evaluation can take longer than 25 seconds. The CLI honored a value of 3 (E2E).
+**Whether it honors one above its default of 30 is untested.**
+
+## Payload (Capture)
+
+Every event has `hookEventName`, `conversationId`, `rootConversationId`, `cwd`,
+`workspacePaths`, `transcriptPath`, `artifactDirectoryPath`, `modelName` and
+`lastUserInput`. `PreToolUse` and `PostToolUse` add `toolCall {id, name, args}`
+and `stepIdx`; `PostToolUse` adds `result` and `error`; `Stop` adds
+`executionNum`, `terminationReason`, `fullyIdle`, `continuationActive` and
+`error`. Nothing names the CLI version, the run mode or the permission mode.
+
+- `toolCall.id` is the same on both events of a call.
+- In a subagent, `conversationId` is the subagent's own and `rootConversationId`
+  is the conversation it belongs to.
+- `error` is empty for a command that exits non-zero.
+- An MCP call is `call_mcp_tool {ServerName, ToolName, Arguments}`. Servers set to
+  load eagerly use `mcp_<server>_<tool>` instead (Docs/Src).
+
+## Enforcement
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| Pre-execution event | `PreToolUse` | E2E |
+| Block | `{"decision": "deny", "reason": ...}` on stdout with exit 0 | E2E, main agent and subagent |
+| `--dangerously-skip-permissions` | A deny still blocks | E2E |
+| Returned `ask` in print mode | The call runs if an allow rule or that flag covers it; otherwise the CLI refuses it | E2E |
+| Returned `ask` in an interactive session | Prompts | Docs/Src |
+| Printing nothing | No opinion: the CLI's own permission check decides | E2E |
+| Non-zero exit (2 included), timeout, missing binary, invalid JSON | **The call runs.** No option changes this | E2E |
+| Post event for a denied call | None | Capture |
+
+Versions before those tested (changelog): 1.5.4 added `hookEventName`, `cwd` and
+`toolCall.id`, and older payloads cannot be read; 1.5.22 added
+`rootConversationId` and `result`; 1.5.25 made hook failures let the call run,
+where they had blocked it.
+
+## Adapter
+
+- Events: `PreToolUse`, `PostToolUse` and `Stop`. `Stop` settles a turn only when
+  `fullyIdle` is true, because a background command may still be running.
+- The session is `rootConversationId`, and a subagent's own conversation is the
+  agent ID. Session transcripts have no such link: there a subagent is a session
+  of its own.
+- A call's key is its conversation and `toolCall.id`.
+- Only a `deny` is ever printed. A policy `ask` is returned as `deny`, since the
+  payload cannot tell the hook whether an `ask` would reach anyone.
+- `settings --fail-closed` is refused, because no setting would make it true.
+- The hook takes no [grant line](../README.md#always-for-a-project-or-for-you):
+  `lastUserInput` is on every event and is not shown to be the user's.
+- Self-protection: `rules/antigravity-self-protection.yaml` covers changes to the
+  hook files and to the hook's entry, and launches that move or drop them.
+
+## Limits and remaining gates
+
+- **Desktop app and IDE:** no capture and no control/deny run. The app needs a
+  Google sign-in, so the scripted method does not reach it.
+- Interactive use, `agy acp`, macOS, Windows and a real model.
+- An MCP call's server and tool are evaluated as arguments and are not attributed
+  to the configured server.
+- Damaged payloads from a real CLI: covered by binary tests only.

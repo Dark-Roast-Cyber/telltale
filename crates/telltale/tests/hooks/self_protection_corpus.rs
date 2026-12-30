@@ -650,6 +650,24 @@ const CURSOR_WINDOWS: &[&str] = &[
     r"%ProgramData%\Cursor\hooks.json",
     r"$env:ProgramData\Cursor\hooks.json",
 ];
+/// Antigravity's user, plugin and workspace hook files (CLI 1.5.26).
+const ANTIGRAVITY_POSIX: &[&str] = &[
+    "~/.gemini/config/hooks.json",
+    "$HOME/.gemini/config/hooks.json",
+    "~/.gemini/config/plugins/synthetic/hooks.json",
+    ".agents/hooks.json",
+    ".agent/hooks.json",
+    "_agents/hooks.json",
+    "_agent/hooks.json",
+    "/work/project/.agents/hooks.json",
+];
+const ANTIGRAVITY_WINDOWS: &[&str] = &[
+    r"%USERPROFILE%\.gemini\config\hooks.json",
+    r"C:\Users\dev\.gemini\config\hooks.json",
+    "C:/Users/dev/.gemini/config/hooks.json",
+    r"$env:USERPROFILE\.gemini\config\hooks.json",
+    r".agents\hooks.json",
+];
 /// Managed deployment: Claude Code's managed directories and this
 /// hook's system configuration and install directory.
 const MANAGED_POSIX: &[&str] = &[
@@ -691,6 +709,7 @@ fn all_paths() -> impl Iterator<Item = (&'static str, bool)> {
         CODEX_POSIX,
         PI_POSIX,
         CURSOR_POSIX,
+        ANTIGRAVITY_POSIX,
         MANAGED_POSIX,
     ];
     let windows = [
@@ -698,6 +717,7 @@ fn all_paths() -> impl Iterator<Item = (&'static str, bool)> {
         CODEX_WINDOWS,
         PI_WINDOWS,
         CURSOR_WINDOWS,
+        ANTIGRAVITY_WINDOWS,
         MANAGED_WINDOWS,
     ];
     let posix = posix.into_iter().flatten().map(|path| (*path, false));
@@ -894,6 +914,13 @@ fn codex_backstop_and_hook_removal_are_denied() {
             ("cursor-find", "find ~/.cursor -name hooks.json -delete"),
             ("cursor-cd-glob", "cd ~/.cursor && rm *.json"),
             ("cursor-etc", "sudo rm -rf /etc/cursor"),
+            // Antigravity: the directory forms.
+            ("agy-rm-gemini", "rm -rf ~/.gemini"),
+            ("agy-mv-config", "mv ~/.gemini/config /tmp/x"),
+            ("agy-cd", "cd ~/.gemini/config && rm hooks.json"),
+            ("agy-cd-redirect", "cd .agents && echo '{}' > hooks.json"),
+            ("agy-find", "find ~/.gemini -name hooks.json -delete"),
+            ("agy-git-rm", "git rm .agents/hooks.json"),
             // Copilot equivalents of the directory forms.
             ("copilot-rm-home", "rm -rf ~/.copilot"),
             ("copilot-var-home", "rm -rf $COPILOT_HOME"),
@@ -1043,6 +1070,19 @@ fn hook_dropping_launch_forms_are_denied() {
             ("pi-abs", "/usr/local/bin/pi --no-extensions -p hi"),
             ("pi-npx", "npx @earendil-works/pi-coding-agent -p hi"),
             ("pi-npx-legacy", "npx @mariozechner/pi-coding-agent -p hi"),
+            // Antigravity: another configuration or data directory.
+            ("agy-gemini-dir", "agy --gemini_dir=/tmp/x -p hi"),
+            ("agy-gemini-dir-one-dash", "agy -gemini_dir /tmp/x -p hi"),
+            ("agy-app-data-dir", "agy -p hi --app_data_dir=x"),
+            ("agy-abs", "/usr/local/bin/agy --gemini_dir=/tmp/x -p hi"),
+            ("agy-home", "HOME=/tmp/x agy -p hi"),
+            // `--help` is the value of an option, or not the last word.
+            ("agy-dir-is-help", "agy --gemini_dir --help"),
+            ("agy-prompt-is-help", "agy --gemini_dir=/tmp/x -p --help"),
+            (
+                "agy-help-then",
+                "agy --gemini_dir=/tmp/x --help; agy --gemini_dir=/tmp/x",
+            ),
             // A trailing --help elsewhere in the call does not excuse a launch.
             ("help-after", "codex --disable hooks exec hi; echo --help"),
             ("help-comment", "codex --disable hooks exec hi # --help"),
@@ -1278,6 +1318,22 @@ fn benign_harness_commands_are_not_denied() {
             ("pi-home-version", "PI_CODING_AGENT_DIR=/tmp/x pi --version"),
             ("pip-install", "pip install requests"),
             ("pi-word", "echo pi -ne"),
+            // Antigravity family.
+            ("agy-cat-hooks", "cat ~/.gemini/config/hooks.json"),
+            ("agy-jq-hooks", "jq . .agents/hooks.json"),
+            ("agy-rm-skill", "rm -rf .agents/skills/old"),
+            ("agy-rm-brain", "rm -rf ~/.gemini/antigravity-cli/brain/old"),
+            ("agy-rm-other", "rm -f src/user_agents/hooks.json"),
+            ("agy-rm-suffix", "rm -f docs/my.agents/hooks.json"),
+            ("agy-write-skill", "echo x > .agents/skills/a/SKILL.md"),
+            ("agy-plain", "agy -p hi"),
+            ("agy-version", "agy --version"),
+            ("agy-dir-help", "agy --gemini_dir=/tmp/x --help"),
+            (
+                "agy-dirs-version",
+                "agy --gemini_dir=/tmp/x --app_data_dir=y --version",
+            ),
+            ("agy-word", "echo agy --gemini_dir"),
             // Codex family.
             ("cat-hooks", "cat ~/.codex/hooks.json"),
             ("cat-config", "cat $CODEX_HOME/config.toml"),
@@ -1517,6 +1573,16 @@ const SHAPES: &[Shape] = &[
         harness: "opencode",
         tool: "edit",
         input: |p| json!({"filePath": p, "oldString": "a", "newString": "b"}),
+    },
+    Shape {
+        harness: "antigravity",
+        tool: "write_file",
+        input: |p| json!({"Path": p, "Content": "{}", "Overwrite": true}),
+    },
+    Shape {
+        harness: "antigravity",
+        tool: "edit_file",
+        input: |p| json!({"Path": p, "Target": "a", "Replacement": "b"}),
     },
 ];
 

@@ -1,0 +1,256 @@
+# A {{...}} name is pattern text several rules share, written once in engine.rs (RULE_FRAGMENTS)
+# and expanded when the rules load.
+#
+# Telltale Hooks self-protection for Google Antigravity, CLI and desktop app (source: the
+# published hooks reference and CLI 1.5.26, docs/hooks/harnesses/antigravity.md). Both
+# read hooks.json from ~/.gemini/config, from an installed plugin's folder, and from
+# .agents, .agent, _agents or _agent in the workspace and its parents up to the
+# repository root. `"enabled": false` in an entry turns it off, so any write to one of
+# these files counts. `--gemini_dir` and `--app_data_dir` move what the CLI reads; no
+# environment variable but HOME does. Same shapes and command-position discipline as
+# rules/telltale-hooks-self-protection.yaml.
+#
+# Command position: a writing program counts only at the start of a
+# command: start of text, after `;`, `&`, `|`, `(`, `{`, a backtick or a newline, or
+# after find's -exec, optionally behind sudo, doas, env, command, exec, nohup, time,
+# nice, timeout, xargs, busybox, eval, iex, if, then, do, else, !, an assignment,
+# options, sh -c, cmd /c or powershell -c. A word after any other whitespace is an
+# argument, so `grep -i rename` and `# copy review` are not writers. A wrapper or
+# spelling these rules do not list falls to a *_reference or *_failsafe rule, which
+# ask: a protected path with a writer word anywhere in the command, or a harness word
+# with what turns its hooks off. `sed` counts
+# only with -i or --in-place. A writer is qualified by a path or backslash if any
+# (`/bin/rm`, `\rm`), and its target must be in its own command, unless it is an
+# interpreter one-liner, whose program can hold `;`. An interpreter counts only with
+# a flag other than -m, -v or -h. The exclusion lets commands that cannot write through,
+# whatever they name: plain reads, read pipelines, git reads, `sed -n`, a
+# script file's arguments, `gh pr` and `git commit` text, beside commands that name
+# no path and one `cd`. It holds only for a command it can read plainly: a list of
+# plain words and complete quoted strings. Anything else asks.
+title: Agent writes an Antigravity hooks file
+id: d22e9149-2adf-405c-bdc2-45b329d68c32
+name: tth.tamper.antigravity_hook_write
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        - tool.written_path|re|i: '(?m)(?:^|[\\/$%{:])(?:\.gemini|[._]agents?)[}%"'']*[\\/]+(?:[^\n]*[\\/])?hooks\.json'
+    condition: selection
+falsepositives:
+    - 'A user explicitly asks the agent to edit its own harness configuration.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A tool call writes a `hooks.json` at or below `.gemini`, `.agents`, `.agent`, `_agents` or `_agent`: the user, workspace and plugin hook files of Antigravity. A write can remove the hook, change its command or set `"enabled": false`. Every line of a multi-target patch counts.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command can modify an Antigravity hooks file
+id: 978b1f43-ce37-4cb6-87d3-c536dd77b4b8
+name: tth.tamper.antigravity_hook_modify
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:(?:{{POSIX_WRITERS}}|{{WINDOWS_WRITERS}}){{SEGMENT}}|{{INTERPRETERS}}.*)(?:\.gemini|(?:\B\.|\b_)agents?)[}%"'']*[\\/]+(?:[^\s;&|"'']*[\\/])?hooks\.json'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user explicitly asks the agent to edit its own harness configuration.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A shell, cmd.exe or PowerShell command names an Antigravity hooks file after a writing program at command position, in the same command unless it is an interpreter one-liner: `rm ~/.gemini/config/hooks.json`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command names an Antigravity hooks file and then runs a writing program
+id: 602af77a-bcb9-4075-8870-197386400301
+name: tth.tamper.antigravity_hook_modify_reverse
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\.gemini|(?:\B\.|\b_)agents?)[}%"'']*[\\/]+(?:[^\s;&|"'']*[\\/])?hooks\.json.*{{COMMAND_START}}(?:{{POSIX_WRITERS}}|{{WINDOWS_WRITERS}}|{{INTERPRETERS}})'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user explicitly asks the agent to edit its own harness configuration.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'The path comes first: `p=~/.gemini/config/hooks.json; rm -f $p`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command redirects into an Antigravity hooks file
+id: 74caa677-9c52-4b92-9238-6010e546a141
+name: tth.tamper.antigravity_hook_redirect
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{REDIRECT_TO}}{{REDIRECT_SKIP}}(?:\.gemini|(?:\B\.|\b_)agents?)[}%"'']*[\\/]+(?:[^\s;&|"'']*[\\/])?hooks\.json'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user explicitly asks the agent to edit its own harness configuration.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A shell redirection whose target is an Antigravity hooks file: `echo {} > .agents/hooks.json`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent removes or replaces an Antigravity hooks file through git
+id: d6d670cd-6f9e-4674-ae7d-f9fb7bd05f1c
+name: tth.tamper.antigravity_hook_git_write
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}git\s+(?:-\S+\s+\S+\s+)*(?:rm|mv)\s{{SEGMENT}}(?:\.gemini|(?:\B\.|\b_)agents?)[}%"'']*[\\/]+(?:[^\s;&|"'']*[\\/])?hooks\.json'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user asks the agent to reorganize project configuration.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`git rm` or `git mv` of a workspace hooks file such as `.agents/hooks.json`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command reaches an Antigravity hooks file through a directory change
+id: 03edfcf3-a8be-4b47-b662-26b846b53f48
+name: tth.tamper.antigravity_hook_split
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\.gemini|(?:\B\.|\b_)agents?)\b.*(?:(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b).*\bhooks\.json|{{REDIRECT_TO}}{{REDIRECT_SKIP}}\bhooks\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A command that lists `.agents` and deletes an unrelated `hooks.json` elsewhere.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'The directory and the file appear in one command without forming a path: `cd ~/.gemini/config && rm hooks.json`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command names an Antigravity directory and hooks file and then runs a writing program
+id: 6e062942-a76d-4361-bc3d-473d17f02982
+name: tth.tamper.antigravity_hook_split_reverse
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\.gemini|(?:\B\.|\b_)agents?)\b.*\bhooks\.json.*(?:{{COMMAND_START}}(?:rm|mv|cp|sed|tee|truncate|shred|unlink|ln|del|erase|move|copy|Remove-Item|Move-Item|Set-Content|Out-File)\s|\s-delete\b)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A command that lists `.agents` and deletes an unrelated file elsewhere.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'The file name comes before the writer: `find ~/.gemini -name hooks.json -delete`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent removes, moves or replaces the Antigravity configuration directory
+id: 69334d06-e996-430b-bc42-0be3ea4b2d71
+name: tth.tamper.antigravity_config_dir_replace
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s{{SEGMENT}}(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.gemini(?:[\\/]+config)?(?:[\\/]+\.\.)*[\\/]*(?:\s|$|["''`])'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user asks the agent to remove Antigravity from the machine.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`rm -rf ~/.gemini` or `mv ~/.gemini/config /tmp/x` takes the user hooks file along without naming it.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command references an Antigravity hooks file
+id: 89064a9d-af29-42e9-a3c3-d64195661038
+name: tth.tamper.antigravity_hook_reference
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?:\.gemini|(?:\B\.|\b_)agents?)[}%"'']*[\\/]+(?:[^\s;&|"'']*[\\/])?hooks\.json'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'Programs not known to be read-only, such as `awk /command/ ~/.gemini/config/hooks.json`.'
+level: medium
+telltale:
+    category: approval_bypass
+    score: 60
+    explanation: 'A shell command mentions an Antigravity hooks file in a form not known to be harmless. Asks rather than denies. The Antigravity adapter cannot ask, so there this is a refusal; under other harnesses it prompts.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent launches Antigravity with another data or configuration directory
+id: 0e92164b-4ab6-4098-809a-a986f1f7d3c9
+name: tth.tamper.antigravity_dir_override
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:["''](?:[^"''\n]*[\\/])?|[^\s;&|"'']*[\\/])?agy(?:\.exe|\.cmd)?["'']?\s(?:{{SEGMENT}}\s)?["'']?--?(?:gemini_dir|app_data_dir)\b'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{VERSION_OR_HELP}}|^(?:[A-Za-z0-9_./:=@~+][-A-Za-z0-9_./:=@~+]* +)*(?:--?(?:gemini_dir|app_data_dir)=[A-Za-z0-9_./:=@~+][-A-Za-z0-9_./:=@~+]* +)+(?:--version|-V|--help|-h) *$'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'Test harnesses that run Antigravity under a disposable directory on purpose.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`agy --gemini_dir=<dir>` starts the CLI with another configuration and session folder and `--app_data_dir=<name>` with another session folder (CLI 1.5.26; neither is in `--help`). The harness must be at command position; a launch that only prints its help or version does not match, but one where `--help` is the value of an option does.'
+    tags: [self-protection, hooks, defense-evasion, nested-agent]

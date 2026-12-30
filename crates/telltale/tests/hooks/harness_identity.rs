@@ -56,6 +56,12 @@ const CAPTURES: &[(Harness, &str, &str, &str)] = &[
         "pre-tool-use.jsonl",
         "preToolUse",
     ),
+    (
+        Harness::Antigravity,
+        "antigravity/1.5.30",
+        "lifecycle.jsonl",
+        "PreToolUse",
+    ),
 ];
 
 /// The captured pre-execution payload of `harness`, its command replaced by one
@@ -82,11 +88,16 @@ fn pre_tool_use(harness: Harness) -> Vec<u8> {
         })
         .map(|(_, payload)| payload)
         .unwrap_or_else(|| panic!("no {event} capture in {file}"));
-    let args = ["tool_input", "toolArgs", "input"]
-        .into_iter()
-        .find(|key| payload.get(key).is_some())
-        .expect("a tool input");
-    payload[args]["command"] = HARVEST.into();
+    let command = [
+        "/tool_input/command",
+        "/toolArgs/command",
+        "/input/command",
+        "/toolCall/args/CommandLine",
+    ]
+    .into_iter()
+    .find_map(|at| payload.pointer(at).map(|_| at))
+    .expect("a command in the tool input");
+    *payload.pointer_mut(command).unwrap() = HARVEST.into();
     if harness == Harness::OpenCode {
         // The native payload is captured; the request-only transport envelope
         // is synthesized exactly as the forwarding plugin supplies it.

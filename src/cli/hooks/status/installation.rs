@@ -179,7 +179,7 @@ fn inspect(path: &Path, install: &Install, harness: &str) -> State {
     let Ok(Value::Object(settings)) = serde_json::from_slice::<Value>(&bytes) else {
         return State::Altered;
     };
-    let Some(hooks) = settings.get("hooks") else {
+    let Some(hooks) = settings.get(install.hook_table) else {
         return State::Missing;
     };
     let Some(hooks) = hooks.as_object() else {
@@ -188,10 +188,14 @@ fn inspect(path: &Path, install: &Install, harness: &str) -> State {
     if hooks.is_empty() {
         return State::Missing;
     }
+    // A named entry can be switched off in place.
+    if hooks.get("enabled") == Some(&Value::Bool(false)) {
+        return State::Altered;
+    }
     let marker = format!("telltale hooks {harness} hook");
     let complete = [false, true].into_iter().any(|fail_closed| {
         (install.output)(&marker, fail_closed).is_ok_and(|expected| {
-            let expected_hooks = expected.document["hooks"]
+            let expected_hooks = expected.document[install.hook_table]
                 .as_object()
                 .expect("installer hook table");
             expected.document.get("version").is_none_or(|version| {

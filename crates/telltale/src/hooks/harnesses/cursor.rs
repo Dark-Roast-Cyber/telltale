@@ -307,6 +307,7 @@ pub const ADAPTER: Adapter = Adapter {
         } else {
             MachineInstallFile::Standard("cursor/hooks.json")
         }],
+        hook_table: "hooks",
         plugin_wrapper: None,
     },
     // Cursor reads exit 2 as a deny and ignores it on a post event.

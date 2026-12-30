@@ -902,6 +902,9 @@ fn scan_max_sources_preserves_full_string_nested_hyphen_order() {
 // `telltale hooks`: binary-level tests. The library-level suites are
 // `crates/telltale/tests/hooks.rs`; this shares their helpers.
 #[cfg(feature = "hooks")]
+#[path = "cli/hooks_antigravity_contract.rs"]
+mod hooks_antigravity_contract;
+#[cfg(feature = "hooks")]
 #[path = "cli/hooks_cli.rs"]
 mod hooks_cli;
 #[cfg(feature = "hooks")]

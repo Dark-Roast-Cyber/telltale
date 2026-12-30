@@ -61,6 +61,7 @@ pub const ADAPTER: Adapter = Adapter {
         project_files: &[".pi/extensions/telltale.js", ".pi/extensions/telltale.ts"],
         system_files: &[],
         managed_files: &[],
+        hook_table: "hooks",
         plugin_wrapper: Some(extension_wrapper),
     },
     // The extension takes its failure policy on any non-zero exit.

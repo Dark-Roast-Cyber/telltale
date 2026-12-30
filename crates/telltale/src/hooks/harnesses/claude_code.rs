@@ -375,6 +375,7 @@ pub const ADAPTER: Adapter = Adapter {
         } else {
             MachineInstallFile::Standard("claude-code/managed-settings.json")
         }],
+        hook_table: "hooks",
         plugin_wrapper: None,
     },
     // Exit 2 is the only block that does not need the event, but on a Stop it

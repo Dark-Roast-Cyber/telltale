@@ -57,7 +57,7 @@ version` prints the inputs and the digest.
 
 | | |
 | --- | --- |
-| Harnesses | Claude Code (2.1.318), GitHub Copilot CLI (1.0.105), OpenAI Codex CLI (0.166.0; fails open by design, see below). OpenCode v2 (2.2.5) is a request-only pilot with a manual plugin install: [contract](harnesses/opencode.md). Pi (1.7.0, source only) has a request-only forwarding extension with a manual install; no capture or real run yet: [contract](harnesses/pi.md). Cursor is experimental, written from the code of `cursor-agent` 2026.08.04; no capture or real run: [contract](harnesses/cursor.md) |
+| Harnesses | Claude Code (2.1.318), GitHub Copilot CLI (1.0.105), OpenAI Codex CLI (0.166.0; fails open by design, see below). OpenCode v2 (2.2.5) is a request-only pilot with a manual plugin install: [contract](harnesses/opencode.md). Pi (1.7.0, source only) has a request-only forwarding extension with a manual install; no capture or real run yet: [contract](harnesses/pi.md). Cursor is experimental, written from the code of `cursor-agent` 2026.08.04; no capture or real run: [contract](harnesses/cursor.md). Google Antigravity is experimental: CLI 1.5.27 or later, blocks verified at 1.5.30 in print mode on Linux, desktop app unverified, fails open: [contract](harnesses/antigravity.md) |
 | Codex evidence | **Linux only, scripted model; real-model run pending.** Deny (main agent, subagent, `apply_patch`, autostarted evaluator) and ask-as-deny, on the real Codex binary. Also under the documented install: trusted through the real TUI, `codex exec` with no bypass flag. Hook failures fail open: [results](e2e/2026-11-04-codex-cli-0.166.0.md) |
 | Real enforcement verified | Claude Code: deny (default and `bypassPermissions` modes, subagents), ask (headless declines), self-protection, download-then-execute chain, fail-open/fail-closed behavior: [results](e2e/2026-11-04-claude-code-2.1.318.md). Copilot CLI (scripted model): deny (default, `--yolo`, autopilot, PascalCase, subagents), ask (prompts interactively, refused in `-p`), fail-closed: [results](e2e/2026-11-04-copilot-cli-1.0.105.md) |
 | Latency | PreToolUse p50 19 ms in a short window and 44 to about 190 ms in a full one, depending on what it holds, with the autostarted long-lived evaluator; ~690 ms in-process fallback ([ADR 0003](adr/0003-process-model.md)) |
@@ -84,6 +84,7 @@ trusted folder, and Codex CLI a project's only in a trusted project.
 | Claude Code | `~/.claude/settings.json`; `.claude/settings.json` | Managed settings with `allowManagedHooksOnly` |
 | Copilot CLI | `~/.copilot/hooks/telltale-hooks.json`; `.github/hooks/telltale-hooks.json` | `/etc/github-copilot/policy.d/telltale-hooks.json` |
 | Codex CLI | `$CODEX_HOME/hooks.json`; `.codex/hooks.json` in a trusted project. Review and trust the handlers in either scope. | Managed hooks in `requirements.toml` with `allow_managed_hooks_only` |
+| Antigravity, experimental | `~/.gemini/config/hooks.json`; `.agents/hooks.json`: [contract](harnesses/antigravity.md#install) | None documented |
 | OpenCode v2, Pi | A wrapper installed by hand, experimental: [OpenCode](harnesses/opencode.md#install-the-pilot), [Pi](harnesses/pi.md#install-the-extension) | OpenCode managed configuration; none recorded for Pi |
 | Cursor, experimental | `~/.cursor/hooks.json`; `.cursor/hooks.json`. Not next to the Claude Code hook, which Cursor runs too: [one of the two](harnesses/cursor.md#install-one-hook-not-two) | `/etc/cursor/hooks.json` |
 
@@ -627,7 +628,7 @@ is not judged by that rule again within the hour.
   runs of the file are judged by their own rules again; others can be asked about again
   for a limited time. So can a second publish or upload after a credential read.
 - **Where a stopped call is always denied, the block repeats.** That is every harness
-  that cannot ask (Codex CLI, OpenCode, Pi), and any harness with
+  that cannot ask (Codex CLI, OpenCode, Pi, Cursor, Antigravity), and any harness with
   [`hooks.ask: model`](#how-an-ask-reaches-the-user). A denied run never finishes, so
   without a [grant](#always-for-a-project-or-for-you) each further run of the downloaded
   file is denied too, and so is each further upload after a secret read. Before 0.9.0
