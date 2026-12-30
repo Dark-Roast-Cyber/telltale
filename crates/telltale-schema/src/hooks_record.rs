@@ -190,6 +190,15 @@ vocabulary!(
     Deny
 });
 vocabulary!(
+    /// How much of the protection of a harness's own files, directory and launch is
+    /// enforced (`hooks.harness_protection`), where that is not all of it.
+    HooksHarnessProtectionLevel {
+    /// Its rules are only recorded.
+    Monitor,
+    /// Those that only ask are only recorded.
+    Standard
+});
+vocabulary!(
     /// A verdict returned in place of the one reached, as when a harness
     /// without an approval prompt is given a deny for an ask.
     HooksReturnedVerdict {
@@ -514,6 +523,28 @@ pub struct HooksDecision {
     /// The operator grant that allowed the call, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<HooksGrant>,
+    /// Present only when `hooks.harness_protection` kept matched rules out of an
+    /// enforced verdict. Absent on records written before it existed.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub harness_protection: Option<HooksHarnessProtection>,
+}
+
+/// Rules about a harness that matched and were only recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HooksHarnessProtection {
+    /// The level in effect.
+    pub level: HooksHarnessProtectionLevel,
+    /// The verdict the call's score alone reaches with every rule counted.
+    pub verdict: HooksVerdict,
+    /// The call's score without `rule_ids`; the decision's verdict is reached on it.
+    pub counted_score: u64,
+    /// The rules, and the chains that need one of them, that did not count.
+    pub rule_ids: Vec<String>,
 }
 
 /// An operator grant that allowed a call.
@@ -1129,17 +1160,22 @@ impl HooksDecision {
         {
             return Err(INCONSISTENT_VERDICT);
         }
+        // A grant covers the rules that count.
+        let recorded_only = self.harness_protection.iter();
+        let recorded_only: Vec<_> = recorded_only.flat_map(|p| &p.rule_ids).collect();
+        let counting = || {
+            self.rule_ids
+                .iter()
+                .filter(|id| !recorded_only.contains(id))
+        };
         if let Some(grant) = &self.grant
             && (self.mode != HooksMode::Enforce
                 || self.verdict == Allow
                 || !matches!(self.basis, ActionScore | SessionScore | RepeatedDenials)
                 || !evaluation
                     .is_some_and(|evaluation| evaluation.status == HooksEvaluationStatus::Complete)
-                || self.rule_ids.is_empty()
-                || self
-                    .rule_ids
-                    .iter()
-                    .any(|id| id.starts_with(HOOKS_HOST_RULE_ID_PREFIX))
+                || counting().next().is_none()
+                || counting().any(|id| id.starts_with(HOOKS_HOST_RULE_ID_PREFIX))
                 || !valid_grant_reference(grant))
         {
             return Err(INCONSISTENT_GRANT);
@@ -1149,6 +1185,23 @@ impl HooksDecision {
             .map(|action| action.record.promotion_score())
             .max()
             .unwrap_or(0);
+        // What the verdict was reached on.
+        let counted = self
+            .harness_protection
+            .as_ref()
+            .map_or(score, |left_out| left_out.counted_score);
+        if let Some(left_out) = &self.harness_protection
+            && (self.mode != HooksMode::Enforce
+                || counted > score
+                || left_out.rule_ids.is_empty()
+                || !left_out.rule_ids.is_sorted_by(|a, b| a < b)
+                || !left_out
+                    .rule_ids
+                    .iter()
+                    .all(|id| self.rule_ids.contains(id)))
+        {
+            return Err(INCONSISTENT_VERDICT);
+        }
         let before = self.session_score_before;
         let after = self.session_score_after;
         // A request reports only the increase after saturation. Test
@@ -1167,9 +1220,9 @@ impl HooksDecision {
         if let Some(window) = self.risk_window
             && (self.basis != SessionScore
                 || self.verdict == Allow
-                || score == 0
+                || counted == 0
                 || window.score < window.threshold
-                || window.score < score
+                || window.score < counted
                 || window.score > expected_after)
         {
             return Err(INCONSISTENT_VERDICT);

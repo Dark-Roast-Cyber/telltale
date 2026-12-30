@@ -30,6 +30,11 @@
 # script file's arguments, `gh pr` and `git commit` text, beside commands that name
 # no path and one `cd`. It holds only for a command it can read plainly: a list of
 # plain words and complete quoted strings. Anything else asks.
+#
+# A rule about a harness (its files, its directory, how it is launched) has the tag
+# harness-protection, and `hooks.harness_protection` decides whether an enforcing hook
+# returns it. A rule about Telltale's own binary, state or configuration has not, and one
+# rule never covers both.
 title: Agent writes harness hook settings
 id: 0466e5cd-1101-4c88-8668-8fe8a63ca6ac
 name: tth.tamper.hook_settings_write

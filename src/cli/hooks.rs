@@ -676,6 +676,7 @@ fn load_config_observing_files(
         process_chain: settings.process_chain.value,
         self_protection: settings.hooks.self_protection_rules.value,
         tamper_prevention: settings.hooks.tamper_prevention_enabled.value,
+        harness_protection: Some(settings.hooks.harness_protection.value),
         test_signatures: settings.hooks.test_signatures_enabled.value,
     };
     // Always grants are read only from the user's own root: the last
@@ -1000,6 +1001,31 @@ fn effective_rule_line(definition: &telltale_core::EffectiveDefinitionV1) -> Str
     )
 }
 
+/// The level of `hooks.harness_protection` and what it means for this configuration.
+fn harness_protection_line(config: &Config) -> String {
+    use telltale_core::hooks::config::{HarnessProtection, Mode};
+    let level = config.rules.harness_protection();
+    let meaning = match level {
+        HarnessProtection::Monitor => {
+            "rules about a harness's own files, directory and launch are recorded and never returned"
+        }
+        HarnessProtection::Standard => {
+            "rules about a harness's own files, directory and launch are returned if they deny, and recorded if they only ask"
+        }
+        HarnessProtection::Strict => {
+            "rules about a harness's own files, directory and launch are returned like any other"
+        }
+    };
+    let idle = match config.mode {
+        Mode::Enforce => "",
+        Mode::Observe => "; no effect while hooks.mode is not enforce",
+    };
+    format!(
+        "{} (hooks.harness_protection): {meaning}{idle}",
+        level.as_str()
+    )
+}
+
 /// `check --rules --json`: the rules the hook evaluates as the effective
 /// configuration document, one JSON line on stdout and nothing else. A
 /// configuration that does not load or build fails as in [`check`].
@@ -1011,13 +1037,7 @@ fn check_rules_json(config_dirs: &[PathBuf]) -> i32 {
             return 1;
         }
     };
-    let effective = Engine::new(
-        &config.rules,
-        &config.grants,
-        &config.protected_paths(),
-        &config.environment,
-    )
-    .and_then(|engine| engine.effective_configuration());
+    let effective = Engine::for_config(&config).and_then(|engine| engine.effective_configuration());
     match effective.map(|effective| serde_json::to_string(&effective)) {
         Ok(Ok(document)) => {
             println!("{document}");
@@ -1192,6 +1212,9 @@ fn check(config_dirs: &[PathBuf], list_rules: bool) -> i32 {
                     "off (hooks.tamper_prevention.enabled: false): overrides, policies and replacement rules can tune or turn off the tth.tamper.* rules"
                 }
             );
+            if config.rules.self_protection {
+                println!("harness protection: {}", harness_protection_line(&config));
+            }
             if config.rules.test_signatures {
                 println!(
                     "test signatures: on (hooks.test_signatures.enabled: true), {}",

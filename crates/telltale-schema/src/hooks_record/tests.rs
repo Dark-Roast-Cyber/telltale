@@ -154,6 +154,7 @@ const BOUNDED_ARRAYS: &[&str] = &[
     "/properties/evaluation/properties/visibility_limits",
     "/properties/decision/properties/rule_ids",
     "/properties/decision/properties/categories",
+    "/properties/decision/properties/harness_protection/properties/rule_ids",
     "/properties/lifecycle/oneOf/0/properties/pinned_over",
     "/properties/lifecycle/oneOf/5/properties/rule_ids",
     "/properties/telltale",

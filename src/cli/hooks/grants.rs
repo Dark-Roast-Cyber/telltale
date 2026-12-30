@@ -212,6 +212,10 @@ fn grantable(
                 .collect()
         })
         .unwrap_or_default();
+    // A rule that was only recorded did not stop the call.
+    if let Some(recorded) = decision["harness_protection"]["rule_ids"].as_array() {
+        rule_ids.retain(|id| !recorded.iter().any(|other| other == id));
+    }
     rule_ids.sort();
     rule_ids.dedup();
     if rule_ids.is_empty() {

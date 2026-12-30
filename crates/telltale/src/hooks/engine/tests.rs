@@ -506,6 +506,27 @@ fn the_launch_rules_match_every_launcher() {
     }
 }
 
+/// Without the tag, `hooks.harness_protection` would not hold for the rule. The shared
+/// document has rules of both kinds.
+#[test]
+fn every_rule_of_an_adapter_is_tagged_as_about_a_harness() {
+    for (name, document) in super::host_rule_documents() {
+        if *name == super::SHARED_RULE_TEMPLATE.0 {
+            continue;
+        }
+        for rule in telltale_rules::LoadedRules::parse(document)
+            .unwrap()
+            .definitions()
+        {
+            let tagged = rule
+                .tags()
+                .iter()
+                .any(|tag| tag == super::HARNESS_PROTECTION_TAG);
+            assert!(tagged, "{name}: {}", rule.id());
+        }
+    }
+}
+
 /// User content is kept out of the host rules by namespace, so no host or
 /// generated rule may be outside it.
 #[test]
