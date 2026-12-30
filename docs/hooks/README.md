@@ -92,6 +92,27 @@ cannot turn one off. Telltale prints these files and never writes them.
 After installing,
 [check that the harness runs the hook](#check-that-the-harness-runs-the-hook).
 
+### Inside OpenShell (experimental)
+
+[OpenShell](https://github.com/NVIDIA/OpenShell) runs an agent in a sandbox and
+has no hook of its own for an agent's tool calls. The agent's hooks can call
+Telltale inside the sandbox instead. This was read from OpenShell v0.1.7 source
+and documentation; no hook has been run in a sandbox. It needs:
+
+- **The binary in the image**, for example the `linux-musl` build in
+  `/usr/local/bin`. OpenShell's default policy lets the agent read `/usr` and
+  `/etc` but not write them, so put Telltale's configuration in `/etc/telltale`
+  and the harness's hook settings in its managed location where it has one.
+- **No network rule** for evaluation or for writing records.
+- **A way out for the records.** They stay in the sandbox's home, by default
+  `~/.local/state/telltale/hooks/telemetry.jsonl`, until you download them:
+  `openshell sandbox download demo .local/state/telltale/hooks/telemetry.jsonl "$HOME/sandboxes/demo-hooks.jsonl"`.
+
+The agent runs as the same user as the hook and can change or delete those
+records and the hook state, so they are not tamper-proof evidence. To scan the
+agent's sessions, see
+[agents inside OpenShell](../session-sources.md#agents-inside-openshell-experimental).
+
 ## Quick start (Claude Code)
 
 ```bash

@@ -609,6 +609,13 @@ so the wrapped agent's hooks apply; Hindsight, a
 runner whose [plugins](https://lmstudio.ai/docs/typescript/plugins) add tools;
 and Unsloth, [model training and inference](https://github.com/unslothai/unsloth).
 
+Also not a harness: NVIDIA OpenShell, a
+[sandbox runtime](https://github.com/NVIDIA/OpenShell/tree/v0.1.7) that runs
+other agents (**Docs/Src**, v0.1.7, 2026-12-30). It has no hook for an agent's
+tool calls: its supervisor middleware sees HTTP and WebSocket traffic, and its
+gateway interceptors see control-plane writes. The wrapped agent's hooks apply;
+see [what they need there](README.md#inside-openshell-experimental).
+
 Aider's hook status and Roo Code's lifecycle status lack primary citations
 in this survey; neither is a verified negative.
 
@@ -721,3 +728,4 @@ harness's entry.
 - 2026-12-19: the hooks runtime takes its environment, diagnostics and process exit from the CLI, and `hooks` is no longer a default feature of `telltale-core`. Synthetic tests only; no harness stage changed.
 - 2026-12-19: the CLI also owns the hooks temporary directory (an unset or relative one fails closed), the evaluator's Unix termination cleanup, the Windows working-directory change and the impersonation abort. Synthetic Linux tests and a Windows `cargo check`/clippy of the library only; no harness stage changed.
 - 2026-12-24: a call that was stopped, failed or was not reported as finished no longer uses up the first step of a chain; repeated tries add the chain to the rolling and lifetime risk once. Synthetic Linux tests only; no harness stage changed.
+- 2026-12-30: recorded OpenShell as a sandbox runtime, not a harness, and what an agent's hooks need inside it. Read from OpenShell v0.1.7 source and documentation; nothing was run in a sandbox and no harness stage changed.

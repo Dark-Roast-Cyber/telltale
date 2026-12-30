@@ -325,6 +325,61 @@ Options, limits, and the privacy
 boundary are those of the
 [embedding API](embedding.md#session-records).
 
+## Agents Inside OpenShell (Experimental)
+
+[OpenShell](https://github.com/NVIDIA/OpenShell) runs other agents in a
+sandbox. An agent there keeps its usual session store in the sandbox's home
+directory, and Telltale can scan a copy of it.
+
+This section was read from OpenShell v0.1.7 source and documentation. It has
+not been run against a live sandbox. Tested is only the scan of a copied home,
+with synthetic Claude and Codex stores.
+
+Not covered: there is no `openshell` client, and Telltale does not read
+OpenShell's own policy log. That log records network and policy decisions and
+names no agent session or tool call, so no Telltale rule could evaluate it.
+
+Use one directory per sandbox, here for a sandbox named `demo`, and copy the
+session stores into the places they have below a home:
+
+```sh
+mkdir -p -m 700 "$HOME/sandboxes/demo"
+openshell sandbox download demo .claude/projects "$HOME/sandboxes/demo/.claude/projects"
+openshell sandbox download demo .codex/sessions "$HOME/sandboxes/demo/.codex/sessions"
+telltale scan --once --root "$HOME/sandboxes/demo" \
+  --state-path "$HOME/sandboxes/demo-state.json" \
+  --log-path "$HOME/sandboxes/demo-events.jsonl"
+```
+
+Leave out the stores of agents the sandbox does not have. Relative sandbox
+paths start at the sandbox's working directory, which is normally also its
+`HOME` (`/sandbox` unless the image sets another). `sandbox exec --workdir`
+changes `HOME` for that command, so an agent started that way keeps its store
+there. Only paths inside the working directory can be downloaded.
+
+- **One `--root` per sandbox, at a fixed path.** The directory above the
+  sandboxes is not a home, and a scan of it finds nothing. Download to the same
+  path each time: a store's path is part of its identity, so a copy at another
+  path is reported again.
+- **Events do not name the sandbox.** They look like events of the scanning
+  host. A log path per sandbox, as above, keeps them apart; a shipper has to be
+  told of each.
+- **Session directories only.** Do not download all of `.claude`, `.codex` or
+  `.local/share/opencode`: agent homes can hold credentials. Transcripts can
+  hold secrets too, so keep the copy private.
+- **Download before you stop or delete the sandbox.** A stopped sandbox
+  transfers no files, and a deleted one has none. After the sandbox's main
+  process ends, a download works only while its supervisor stays connected.
+- **OpenCode, untested:** after OpenCode has exited, download
+  `.local/share/opencode/opencode.db`, and `opencode.db-wal` and
+  `opencode.db-shm` where they exist, one file at a time to the same place
+  below the root. First delete all three from an earlier download: an old
+  `-wal` beside a newer database does not belong to it. A copy made while
+  OpenCode writes may be inconsistent.
+
+For hooks in a sandbox, see
+[hooks inside OpenShell](hooks/README.md#inside-openshell-experimental).
+
 ## Retired Formats
 
 A retired format is a harness storage format Telltale recognizes but no

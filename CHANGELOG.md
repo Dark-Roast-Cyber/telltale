@@ -6,6 +6,11 @@
 
 ## Unreleased (since 0.9.0-rc.1)
 
+- Docs, sources and hooks: how to scan the sessions of agents that run
+  [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
+  downloaded copy, and what their hooks need there. Experimental: read from OpenShell
+  v0.1.7, not run against a live sandbox. There is no OpenShell client, and its policy log
+  is not read.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.
