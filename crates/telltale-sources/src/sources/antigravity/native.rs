@@ -10,13 +10,14 @@
 //! number, other step or surplus result the rest are left without one. Nothing
 //! else is made of the link, and no call ID is made up for it.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::Path;
 
+use crate::acquisition::containment::{UNUSABLE_RECORD_ID, add_code};
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
-    AcquisitionError, Containment, RecordReader, SessionMetadata, stated_text,
+    AcquisitionError, Containment, RecordReader, SessionMetadata, stated_session, stated_text,
 };
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
@@ -37,11 +38,15 @@ pub(crate) struct AntigravityRecord {
     pub(crate) is_object: bool,
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
     pub(crate) source_sequence: u64,
-    /// The `step_index`, which no two steps of a transcript share.
+    /// The `step_index` as it is written. It is unique in a transcript only, so it
+    /// names a step in diagnostics and is never an observation's native ID.
     pub(crate) native_id: Option<String>,
+    /// The `step_index` of a step that comes after every numbered one before it.
+    /// Another step has no number of its own and is known by its line.
+    pub(crate) step: Option<u64>,
     /// The code of what the step is evaluated without.
     pub(crate) contained: Option<&'static str>,
-    pub(crate) session_id: Option<String>,
+    pub(crate) session_id: String,
     pub(crate) timestamp: Option<String>,
     /// The step `type`.
     pub(crate) discriminator: Option<String>,
@@ -74,7 +79,19 @@ pub(crate) fn conversation_id(path: &Path) -> Option<String> {
         && id
             .bytes()
             .all(|b| matches!(b, b'-' | b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'));
-    is_uuid.then(|| id.to_ascii_lowercase())
+    is_uuid.then(|| id.to_owned())
+}
+
+/// The session of the transcript at `path`, and whether it is the harness's. For
+/// a transcript that names no conversation it is a marker, as for any unusable
+/// session ID: a one-way hash, here of the path, so that no two such files are one
+/// session or share an observation ID.
+fn session(path: &Path) -> (String, bool) {
+    let stated = match conversation_id(path) {
+        Some(id) => Value::String(id),
+        None => json!({"transcript": format!("{path:?}")}),
+    };
+    stated_session(&stated).expect("a stated value gives a session")
 }
 
 /// The calls of the last planner step whose results are still to come.
@@ -87,7 +104,9 @@ struct OpenCalls {
 #[derive(Clone)]
 pub(crate) struct AntigravityReader {
     source_sequence: u64,
-    session_id: Option<String>,
+    session: (String, bool),
+    /// The highest step number so far.
+    last_step: Option<u64>,
     open: Option<OpenCalls>,
 }
 
@@ -95,7 +114,8 @@ impl AntigravityReader {
     pub(crate) fn new(path: &Path) -> Self {
         Self {
             source_sequence: 0,
-            session_id: conversation_id(path),
+            session: session(path),
+            last_step: None,
             open: None,
         }
     }
@@ -122,9 +142,15 @@ impl RecordReader for AntigravityReader {
     type Record = AntigravityRecord;
 
     fn read(&mut self, value: &Value) -> Result<AntigravityRecord, SourceReadError> {
-        let mut record = native_record(value, self.session_id.clone(), self.source_sequence);
+        let mut record = native_record(value, &self.session, self.source_sequence);
         self.source_sequence += 1;
         let step = value.get("step_index").and_then(Value::as_u64);
+        record.step = step.filter(|step| self.last_step.is_none_or(|last| *step > last));
+        if record.step.is_some() {
+            self.last_step = record.step;
+        } else if record.native_id.is_some() {
+            add_code(&mut record.contained, UNUSABLE_RECORD_ID);
+        }
         if record.discriminator.as_deref() == Some("GENERIC") {
             record.result_tool = self.result_tool(step);
         } else {
@@ -140,6 +166,7 @@ impl RecordReader for AntigravityReader {
 
     fn rewind(&mut self, _bytes: usize) -> Result<bool, SourceReadError> {
         self.source_sequence = 0;
+        self.last_step = None;
         self.open = None;
         Ok(false)
     }
@@ -147,11 +174,11 @@ impl RecordReader for AntigravityReader {
 
 fn native_record(
     value: &Value,
-    session_id: Option<String>,
+    (session_id, is_usable): &(String, bool),
     source_sequence: u64,
 ) -> AntigravityRecord {
     let mut containment = Containment::default();
-    if session_id.is_none() {
+    if !is_usable {
         containment.unusable_session();
     }
     let text = |key: &str| value.get(key).and_then(Value::as_str);
@@ -218,8 +245,9 @@ fn native_record(
         attestation,
         source_sequence,
         native_id,
+        step: None,
         contained: containment.code(),
-        session_id,
+        session_id: session_id.clone(),
         timestamp: text("created_at").map(ToOwned::to_owned),
         discriminator: discriminator.map(ToOwned::to_owned),
         content,

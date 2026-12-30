@@ -297,7 +297,7 @@ impl NativeRecord for PiNativeRecord {
 impl NativeRecord for AntigravityRecord {
     fn facts(&self) -> RecordFacts<'_> {
         RecordFacts {
-            session_id: self.session_id.as_deref(),
+            session_id: Some(&self.session_id),
             attestation: &self.attestation,
             source_sequence: self.source_sequence,
             kind: self.accounting_kind(),
@@ -315,14 +315,6 @@ impl NativeRecord for AntigravityRecord {
 
     fn native_id(&self) -> String {
         self.native_id.clone().unwrap_or_default()
-    }
-
-    fn forget_id(&mut self) -> bool {
-        let forgotten = self.native_id.take().is_some();
-        if forgotten {
-            add_code(&mut self.contained, UNUSABLE_RECORD_ID);
-        }
-        forgotten
     }
 }
 

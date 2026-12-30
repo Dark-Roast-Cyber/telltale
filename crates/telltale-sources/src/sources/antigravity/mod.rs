@@ -12,9 +12,13 @@
 //! directory is named by the harness with the ID that its hook payloads report
 //! as `conversationId`, so the reader of these two sources, and no other, takes
 //! the session from that one path component, and only where it has the form of a
-//! UUID and everything below it is the path above. Otherwise the records have no
-//! session and each is listed as `unusable_session_id`. See
-//! `native::conversation_id`.
+//! UUID and everything below it is the path above. Otherwise the session is a
+//! marker, a hash of the path, and each record is listed as `unusable_session_id`.
+//! See `native::conversation_id`.
+//!
+//! **Observation IDs.** Every conversation numbers its steps from the start, so a
+//! step is known by its conversation and its number together. A step whose number
+//! cannot be used, or does not come after the ones before it, is known by its line.
 //!
 //! **Results have no call ID.** A result is known for its call only by its
 //! step number; see `native` for when it is, and what is made of it.

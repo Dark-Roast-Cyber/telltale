@@ -248,19 +248,21 @@ impl Step<'_> {
             Fidelity::PartialStructured,
         )?
         .with_source_sequence(record.source_sequence);
-        if let Some(native_id) = &record.native_id {
-            source = source.with_native_id(native_id)?;
-        } else if let Some(session_id) = &record.session_id {
-            source = source.with_identity_position(session_id, record.source_sequence)?;
-        }
+        // A step number says which step of its conversation, and no other. The line of
+        // a step without one is a coordinate of another kind, so that it is not
+        // taken for the step of that number.
+        let session_id = &record.session_id;
+        source = match record.step {
+            Some(step) => source.with_identity_position(session_id, step)?,
+            None => source
+                .with_identity_offset(session_id, format!("line:{}", record.source_sequence))?,
+        };
         let mut builder =
             CanonicalObservationV2::builder(body, stage, options.observed_at.clone(), source)
                 .sequence(record.source_sequence)
                 .capability_context(capabilities())
-                .child_ordinal(self.child_ordinal);
-        if let Some(session_id) = &record.session_id {
-            builder = builder.session_id(CorrelationId::source_reported(session_id)?);
-        }
+                .child_ordinal(self.child_ordinal)
+                .session_id(CorrelationId::source_reported(session_id)?);
         if let Some(timestamp) = &record.timestamp
             && let Ok(timestamp) = SourceTimestamp::new(timestamp)
         {

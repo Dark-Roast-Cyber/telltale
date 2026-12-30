@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::observation::{
-    CanonicalObservationV2, FactProvenance, JsonValue, MessageRole, ObservationBody,
-    ObservationStage, ObservedAt, ToolKind, ToolObservation,
+    CanonicalObservationV2, FactProvenance, IdentityCoordinateValue, JsonValue, MessageRole,
+    ObservationBody, ObservationStage, ObservedAt, ToolKind, ToolObservation,
 };
 use telltale_schema::source::Source;
 
@@ -73,16 +73,26 @@ fn tool(observation: &CanonicalObservationV2) -> &ToolObservation {
     }
 }
 
+/// The step number an observation is known by, or the line of a step without one.
+fn step_of(observation: &CanonicalObservationV2) -> u64 {
+    let source = observation.source();
+    assert!(source.native_id().is_none());
+    match observation.identity_basis().coordinate().unwrap().1 {
+        IdentityCoordinateValue::SourceSequence { ordinal, .. } => *ordinal,
+        IdentityCoordinateValue::Offset { value, .. } => {
+            value.strip_prefix("line:").unwrap().parse().unwrap()
+        }
+        other => panic!("known by a native ID: {other:?}"),
+    }
+}
+
 /// The step number and tool name of every result.
-fn result_tools(batch: &AcquisitionBatch) -> Vec<(&str, Option<&str>)> {
+fn result_tools(batch: &AcquisitionBatch) -> Vec<(u64, Option<&str>)> {
     batch
         .observations
         .iter()
         .filter(|observation| observation.stage() == ObservationStage::ToolResultReturned)
-        .map(|observation| {
-            let step = observation.source().native_id().unwrap();
-            (step, tool(observation).name())
-        })
+        .map(|observation| (step_of(observation), tool(observation).name()))
         .collect()
 }
 
@@ -188,10 +198,10 @@ fn results_are_known_by_position_only_in_an_unbroken_run() {
     let (shell, read) = (Some("run_command"), Some("read_file"));
     // Parallel calls, in their order.
     let batch = acquire(&[calls(1, &two), result(2, "a"), result(3, "b")]);
-    assert_eq!(result_tools(&batch), [("2", shell), ("3", read)]);
+    assert_eq!(result_tools(&batch), [(2, shell), (3, read)]);
     // The first result is missing: its number is, too, so the second has no name.
     let batch = acquire(&[calls(1, &two), result(3, "b")]);
-    assert_eq!(result_tools(&batch), [("3", None)]);
+    assert_eq!(result_tools(&batch), [(3, None)]);
     // More results than calls.
     let batch = acquire(&[
         calls(1, &two[..1]),
@@ -199,22 +209,19 @@ fn results_are_known_by_position_only_in_an_unbroken_run() {
         result(3, "b"),
         result(4, "c"),
     ]);
-    assert_eq!(
-        result_tools(&batch),
-        [("2", shell), ("3", None), ("4", None)]
-    );
+    assert_eq!(result_tools(&batch), [(2, shell), (3, None), (4, None)]);
     // Another step in between.
     let other = step(2, "SYSTEM_MESSAGE", json!({"content": "x"}));
     let batch = acquire(&[calls(1, &two), other, result(3, "b")]);
-    assert_eq!(result_tools(&batch), [("3", None)]);
-    // A planner step out of order.
+    assert_eq!(result_tools(&batch), [(3, None)]);
+    // A planner step out of order. The steps after it are known by their lines.
     let batch = acquire(&[
         calls(9, &two),
         result(2, "a"),
         calls(1, &two),
         result(3, "b"),
     ]);
-    assert_eq!(result_tools(&batch), [("2", None), ("3", None)]);
+    assert_eq!(result_tools(&batch), [(1, None), (3, None)]);
     // A line that cannot be read is listed, and costs only its own link and later ones.
     let broken = format!(
         "{}{{\"step_index\": 2, \"type\": \"GENE\n{}{}",
@@ -223,7 +230,7 @@ fn results_are_known_by_position_only_in_an_unbroken_run() {
         text(&[calls(4, &two), result(5, "c")]),
     );
     let batch = acquire_text(&broken, "antigravity.cli_transcripts", CONVERSATION);
-    assert_eq!(result_tools(&batch), [("3", None), ("5", shell)]);
+    assert_eq!(result_tools(&batch), [(3, None), (5, shell)]);
     assert_eq!(batch.quarantined.len(), 1);
 }
 
@@ -279,12 +286,8 @@ fn damage_is_listed_and_contained_to_its_step() {
             (3, "invalid_tool_request"),
         ]
     );
-    let kept: Vec<_> = batch
-        .observations
-        .iter()
-        .map(|observation| observation.source().native_id().unwrap())
-        .collect();
-    assert_eq!(kept, ["1", "2", "3", "4", "5"]);
+    let kept: Vec<_> = batch.observations.iter().map(step_of).collect();
+    assert_eq!(kept, [1, 2, 3, 4, 5]);
 }
 
 /// A subagent's transcript is its own conversation. Its task reaches it as a
@@ -298,7 +301,7 @@ fn a_subagent_transcript_has_no_user_turn() {
         result(2, "subagent"),
     ];
     let batch = acquire_text(&text(&steps), "antigravity.cli_transcripts", CHILD);
-    assert_eq!(result_tools(&batch), [("2", Some("run_command"))]);
+    assert_eq!(result_tools(&batch), [(2, Some("run_command"))]);
     assert_eq!(batch.observations.len(), 2);
     for observation in &batch.observations {
         assert_eq!(observation.session_id().unwrap().value(), CHILD);
@@ -324,7 +327,7 @@ fn only_the_directory_of_a_conversation_names_a_session() {
     ] {
         assert_eq!(id(&path), None, "{path}");
     }
-    // Its steps are still read, without a session, and each is listed.
+    // Its steps are still read, under a marker for a session, and each is listed.
     let steps = [calls(1, &[command("ls")]), result(2, "x")];
     let batch = acquire_text(
         &text(&steps),
@@ -333,5 +336,89 @@ fn only_the_directory_of_a_conversation_names_a_session() {
     );
     assert_eq!(codes(&batch), ["unusable_session_id"; 2]);
     assert_eq!(batch.observations.len(), 2);
-    assert!(batch.observations.iter().all(|o| o.session_id().is_none()));
+    let sessions = batch.observations.iter().map(|o| o.session_id().unwrap());
+    for session in sessions {
+        assert!(crate::acquisition::is_unusable_session(session.value()));
+        assert!(!session.value().contains("synthetic-name"));
+    }
+}
+
+fn ids(batch: &AcquisitionBatch) -> Vec<&str> {
+    let ids = batch.observations.iter().map(|o| o.observation_id());
+    ids.collect()
+}
+
+/// A message, two calls of one step and a result, which are the same steps in every
+/// conversation that repeats them.
+fn same_steps() -> String {
+    text(&[
+        step(0, "USER_INPUT", json!({"content": "List."})),
+        calls(1, &[command("ls"), command("ls")]),
+        result(2, "a"),
+        result(3, "b"),
+    ])
+}
+
+fn assert_disjoint(batches: &[&AcquisitionBatch]) {
+    let all: Vec<_> = batches.iter().flat_map(|batch| ids(batch)).collect();
+    let distinct: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(distinct.len(), all.len(), "{all:#?}");
+}
+
+#[test]
+fn the_same_steps_of_two_conversations_have_ids_of_their_own() {
+    const OTHER: &str = "00000000-0000-4000-8000-000000000002";
+    let read =
+        |conversation| acquire_text(&same_steps(), "antigravity.cli_transcripts", conversation);
+    let (one, other) = (read(CONVERSATION), read(OTHER));
+    assert_eq!(one.observations.len(), 5);
+    assert_disjoint(&[&one, &other]);
+    assert_eq!(ids(&one), ids(&read(CONVERSATION)));
+}
+
+/// So do those of two transcripts that name no conversation, wherever they are.
+#[test]
+fn transcripts_without_a_conversation_share_no_ids() {
+    let read = |name| acquire_text(&same_steps(), "antigravity.cli_transcripts", name);
+    let batches = [
+        read("synthetic-name"),
+        read("other-name"),
+        read("other-name"),
+    ];
+    assert_disjoint(&batches.iter().collect::<Vec<_>>());
+    for batch in &batches {
+        assert_eq!(codes(batch), ["unusable_session_id"; 4]);
+    }
+}
+
+/// A step whose number is no number, or does not come after the last one, is known by
+/// its line, which is not taken for the step of that number.
+#[test]
+fn a_step_without_a_place_of_its_own_is_known_by_its_line() {
+    let mut unnumbered = calls(0, &[command("d")]);
+    unnumbered.as_object_mut().unwrap().remove("step_index");
+    let mut misnumbered = calls(0, &[command("e")]);
+    misnumbered["step_index"] = json!("6");
+    let steps = [
+        calls(1, &[command("a")]),
+        calls(1, &[command("b")]),
+        calls(2, &[command("c")]),
+        unnumbered,
+        misnumbered,
+        calls(3, &[command("f")]),
+        calls(4, &[command("g")]),
+    ];
+    let batch = acquire(&steps);
+    assert_eq!(batch.observations.len(), steps.len());
+    assert_disjoint(&[&batch]);
+    assert_eq!(ids(&batch), ids(&acquire(&steps)));
+    let listed: Vec<_> = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect();
+    assert_eq!(
+        listed,
+        [(1, "unusable_record_id"), (4, "unusable_record_id")]
+    );
 }
