@@ -55,7 +55,9 @@ fn pieces(command: String) -> (Vec<Line>, Vec<Focus>) {
 
 /// The variants of `input`, as the runtime projects it.
 fn projected(input: serde_json::Value) -> (Vec<Line>, Vec<Focus>) {
-    let variants = crate::hooks::projection::project(&input).unwrap().variants;
+    let variants = crate::hooks::projection::project(&input, &[])
+        .unwrap()
+        .variants;
     assert!(variants.len() <= crate::hooks::projection::MAX_VARIANTS);
     let mut lines = Vec::new();
     let mut focus = Vec::new();
@@ -440,7 +442,7 @@ fn past_the_budget() -> (Vec<Line>, Vec<Focus>) {
         "command": format!("echo {}; {DENY}", "a".repeat(9000)),
         "d": "d".repeat(400_000),
     });
-    let projection = crate::hooks::projection::project(&input).unwrap();
+    let projection = crate::hooks::projection::project(&input, &[]).unwrap();
     assert!(projection.past_budget);
     projected(input)
 }

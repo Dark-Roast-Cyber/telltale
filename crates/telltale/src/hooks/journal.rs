@@ -205,7 +205,8 @@ impl Line {
 /// (too many members, leaves or variants) able to outgrow the window. Used
 /// for history only; the pending action is always evaluated unmodified.
 ///
-/// The members Telltale reads as the call's command go in first, then short
+/// The members Telltale reads as the call's command (the common ones and
+/// `own_commands`, as in the projection) go in first, then short
 /// top-level scalars, shortest first: a call's path or URL, which Telltale
 /// also reads by member name. Then the rest in order,
 /// a string cut and a member left out where the budget ends. Only an input
@@ -213,7 +214,12 @@ impl Line {
 /// and its record already says so (`pending_input_projected` or an
 /// `unevaluable_input` basis). Sizes are counted as the value is built; no
 /// second encoding.
-pub fn bound_history(value: &Value, max_string_bytes: usize, max_bytes: usize) -> Value {
+pub fn bound_history(
+    value: &Value,
+    max_string_bytes: usize,
+    max_bytes: usize,
+    own_commands: &[&str],
+) -> Value {
     let mut budget = max_bytes;
     let Value::Object(map) = value else {
         return within(value, max_string_bytes, &mut budget).unwrap_or(Value::Null);
@@ -228,7 +234,7 @@ pub fn bound_history(value: &Value, max_string_bytes: usize, max_bytes: usize) -
         .enumerate()
         .map(|(n, (key, item))| {
             let len = short(item).filter(|len| *len <= SHORT_HISTORY_BYTES);
-            (!is_command_key(key), len, n)
+            (!is_command_key(key, own_commands), len, n)
         })
         .collect();
     // Commands, then short scalars (`Some` sorts after `None`, hence the key).

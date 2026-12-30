@@ -219,6 +219,10 @@ impl ToolSpec {
         self.name
     }
 
+    pub(crate) fn command_keys(&self) -> &'static [&'static str] {
+        self.commands
+    }
+
     pub(crate) fn kind(&self) -> ToolKind {
         self.kind
     }

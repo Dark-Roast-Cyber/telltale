@@ -33,6 +33,13 @@ pub struct DeclaredTool {
     pub operand_keys: Vec<(&'static str, &'static [&'static str])>,
 }
 
+/// The argument keys that hold a command in the built-in tools of `client`.
+#[doc(hidden)]
+pub fn command_keys(client: telltale_schema::clients::ClientId) -> Vec<&'static str> {
+    let rows = tool_operation::table(client).unwrap_or_default().iter();
+    rows.flat_map(|spec| spec.command_keys()).copied().collect()
+}
+
 /// Every built-in tool each source declares.
 #[doc(hidden)]
 pub fn declared_tools() -> Vec<DeclaredTool> {
