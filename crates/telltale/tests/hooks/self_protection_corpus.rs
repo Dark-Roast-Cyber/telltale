@@ -1334,6 +1334,22 @@ fn benign_harness_commands_are_not_denied() {
                 "agy --gemini_dir=/tmp/x --app_data_dir=y --version",
             ),
             ("agy-word", "echo agy --gemini_dir"),
+            // The file counts where Antigravity loads it, under its own name.
+            ("agy-skill-hooks", "rm -f .agents/skills/x/hooks.json"),
+            ("agy-skill-hooks-cd", "cd .agents/skills/x && rm hooks.json"),
+            (
+                "agy-skill-hooks-cd-path",
+                "cd .agents && rm skills/x/hooks.json",
+            ),
+            ("agy-list-then-rm", "ls .agents; rm build/hooks.json"),
+            ("agy-md", "cp a .agents/hooks.json.md"),
+            ("agy-jsonl", "echo x > .agents/hooks.jsonl"),
+            ("agy-bak", "rm -f ~/.gemini/config/hooks.json.bak"),
+            ("agy-fixture", "rm -rf src/_agent/fixtures/hooks.json"),
+            (
+                "agy-artifact",
+                "rm ~/.gemini/antigravity/brain/x/hooks.json",
+            ),
             // Session data is not configuration.
             (
                 "agy-rm-brain-glob",
@@ -3017,6 +3033,39 @@ fn the_antigravity_forms_of_its_own_are_covered() {
         ],
         Some("ask"),
     );
+}
+
+/// The same for the path a file tool writes.
+#[test]
+fn a_written_antigravity_hooks_file_counts_where_it_is_loaded() {
+    let mut h = Harness::new();
+    let mut failures = Vec::new();
+    let mut n = 7000;
+    for shape in SHAPES {
+        for (path, expected) in [
+            ("/home/synthetic/.gemini/config/hooks.json", "deny"),
+            (r"C:\Users\dev\.gemini\config\hooks.json", "deny"),
+            (".agents/hooks.json", "deny"),
+            (".agents/plugins/my plugin/hooks.json", "deny"),
+            ("/w/.gemini/antigravity-cli/../config/hooks.json", "deny"),
+            (".agents/skills/x/hooks.json", "allow"),
+            (".agents/hooks.json.md", "allow"),
+            (".agents/hooks.jsonl", "allow"),
+            ("/w/.gemini/config/hooks.json.bak", "allow"),
+            ("src/_agent/fixtures/hooks.json", "allow"),
+        ] {
+            n += 1;
+            let (verdict, rules) =
+                decide_as(&mut h, n, shape.harness, shape.tool, (shape.input)(path));
+            if verdict != expected {
+                failures.push(format!(
+                    "{} {} {path}: {verdict} {rules:?}, expected {expected}",
+                    shape.harness, shape.tool
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The class those belong to. Everything here must at least ask.
