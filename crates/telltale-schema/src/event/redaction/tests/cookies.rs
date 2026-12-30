@@ -160,6 +160,61 @@ fn every_cookie_of_a_command_or_header_is_masked() {
     }
 }
 
+/// The line of a command can go on between an option and its cookies.
+#[test]
+fn an_option_and_its_cookies_can_stand_on_two_lines() {
+    for option in ["-b", "--cookie"] {
+        for between in [" \\\n  ", " \\\r\n\t", "\\\n ", " \\\n \\\n  "] {
+            for cookie in [
+                "'sid=Synth42; route=Synth43'",
+                "\"sid=Synth42\"",
+                "sid=Synth42",
+            ] {
+                let input = format!("curl {option}{between}{cookie} -o out.txt h.example.invalid");
+                for (entry, output) in every_redaction(&input) {
+                    assert!(!output.contains("Synth4"), "{entry}: {input:?} => {output}");
+                    assert!(output.contains("sid="), "{entry}: {input:?} => {output}");
+                    assert!(
+                        output.contains("-o out.txt"),
+                        "{entry}: {input:?} => {output}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A value in a list can hold quotes, which do not end its string.
+#[test]
+fn a_quoted_cookie_in_a_list_hides_none_behind_it() {
+    for header in ["Cookie", "Set-Cookie"] {
+        for first in [
+            r#"sid=\"Synth42\""#,
+            r#"sid=\"Synth42\"; Path=/"#,
+            "sid=Synth42",
+        ] {
+            let input =
+                format!(r#"{{"{header}":["{first}","route=\"Synth43\"","t=Synth44"],"x":"y=z1"}}"#);
+            for (entry, output) in every_redaction(&input) {
+                assert!(!output.contains("Synth4"), "{entry}: {input} => {output}");
+                assert!(
+                    output.contains(r#""x":"y=z1""#),
+                    "{entry}: {input} => {output}"
+                );
+            }
+        }
+        let input = format!(
+            r#"{{\"{header}\":[\"sid=Synth42\",\"route=Synth43\"]}}","x":"y=z1","v":"w=z2""#
+        );
+        let (output, _) = redact_multiline_full(&input);
+        assert!(!output.contains("Synth4"), "{input} => {output}");
+        assert!(
+            output.contains(r#""x":"y=z1","v":"w=z2""#),
+            "{input} => {output}"
+        );
+    }
+}
+
 /// Where a break written as an escape stands before them, what is before that can take
 /// the name of the header or the command, and that of the cookie too.
 #[test]
@@ -230,6 +285,10 @@ fn many_cookies_cost_no_more_than_their_length() {
         " -b a=b",
         "curl -b 'a=b' -b ",
         "curl \\\n",
+        "curl -b \\\n",
+        "\\\n",
+        "\"set-cookie\":[\"a=\\\"b\\\"\",",
+        "\\\"",
         "'",
         "a='",
         "%0a",

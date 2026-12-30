@@ -23,9 +23,10 @@ static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CURL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"curl\b(?:[^\\\r\n]|\\\r?\n|\\[^\r\n])*").expect("curl regex"));
 
-/// An option of it for cookies, also behind others in one word (`-sb`).
+/// An option of it for cookies, also behind others in one word (`-sb`). The line can go on
+/// between it and them.
 static OPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    let option = r#"[\s"'](?:-[a-zA-Z&&[^b]]{0,8}b|--cookie)(?P<open>(?:[\\"']*[\s,=]+)?[\\"']*)"#;
+    let option = r#"[\s"'](?:-[a-zA-Z&&[^b]]{0,8}b|--cookie)(?P<open>(?:[\\"']*[\s,=]+(?:\\\r?\n\s*)*)?[\\"']*)"#;
     Regex::new(option).expect("cookie option regex")
 });
 
@@ -79,9 +80,12 @@ impl Place {
     }
 }
 
-/// The rest of one string in a list of a header's cookies, up to the next one.
-static NEXT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^[^\r\n"]*"\s*,\s*\\*""#).expect("next cookie regex"));
+/// The rest of one string in a list of a header's cookies, up to the next one. If the list
+/// is itself in a string, each quote has a `\`. Else one with a `\` is a part of a value.
+static NEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let next = r#"^(?:[^\r\n"]*\\"\s*,\s*\\+"|(?:[^\r\n"\\]|\\[^\r\n])*"\s*,\s*")"#;
+    Regex::new(next).expect("next cookie regex")
+});
 
 /// The most that is read behind the cookies of one string in a list for the next one.
 const MAX_REST_BYTES: usize = 1024;
