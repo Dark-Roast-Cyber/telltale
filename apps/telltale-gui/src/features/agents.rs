@@ -326,7 +326,7 @@ fn agent_row(agent: &Agent, about: &str, k: &Kit) -> El {
 
 fn hooks_label(install: Install) -> &'static str {
     match install {
-        Install::Installed => "Hooks on",
+        Install::Installed => "Hooks installed",
         Install::Altered => "Hooks altered",
         Install::Missing => "No hooks",
         Install::Unknown => "Hooks unknown",
@@ -368,7 +368,12 @@ fn not_found(app: &App, title: &str, others: &[&Agent], k: &Kit) -> El {
 }
 
 /// A page of its own under a heading that leads back.
-fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App, &mut Tx)) -> El {
+fn head(k: &Kit, key: &str, title: &str, about: Option<El>, back: fn(&mut App, &mut Tx)) -> El {
+    let title = text(title.to_owned())
+        .role("heading")
+        .font(k.ty.body_medium)
+        .color(k.c.text_base)
+        .truncate();
     row()
         .w_full()
         .gap(ui::NEAR)
@@ -382,19 +387,12 @@ fn head(k: &Kit, key: &str, title: &str, back: fn(&mut App, &mut Tx)) -> El {
                 .build(k)
                 .key(key.to_owned()),
         )
-        .child(
-            text(title.to_owned())
-                .role("heading")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate(),
-        )
+        .child(col().grow(1.0).min_w(0.0).child(title).children(about))
 }
 
 fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
     let mut content = col().gap(ui::SECTION);
-    content = content.child(head(k, "agent-back", &agent.name, |app, tx| {
+    content = content.child(head(k, "agent-back", &agent.name, None, |app, tx| {
         select(app, tx, None)
     }));
     let sources = sources(&agent.id);

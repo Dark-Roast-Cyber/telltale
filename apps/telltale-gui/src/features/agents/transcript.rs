@@ -3,6 +3,7 @@
 //! from a session, so it is shown as plain text with hidden characters made
 //! visible, and nothing in it can be pressed.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ use super::{Page, folder, head, location, sources};
 use crate::app::App;
 use crate::cli::{Cancel, Output};
 use crate::events::{inert, inert_line};
+use crate::harness::agent_name;
 use crate::ui;
 
 /// The longest text `telltale` returns for a record is 4096 bytes.
@@ -169,7 +171,6 @@ struct Record {
 }
 
 struct Session {
-    title: String,
     /// The page that Back leads to.
     from: &'static str,
     request: Request,
@@ -221,16 +222,7 @@ fn submit(app: &mut App, tx: &mut Tx) {
         return;
     };
     reader.form = None;
-    let title = match (&request.session, &request.place) {
-        (Some(session), _) => session.clone(),
-        (None, Place::File { path, .. }) => path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        (None, Place::Below(_)) => String::new(),
-    };
-    show(app, &title, request, super::FEATURE.id, tx);
+    show(app, request, super::FEATURE.id, tx);
 }
 
 /// Reads the session `id` of `client`, for another page: Back leads to `from`.
@@ -248,12 +240,11 @@ pub(in crate::features) fn read_by_id(
         results: false,
     };
     app.open(super::FEATURE.id, tx);
-    show(app, id, request, from, tx);
+    show(app, request, from, tx);
 }
 
-fn show(app: &mut App, title: &str, request: Request, from: &'static str, tx: &mut Tx) {
+fn show(app: &mut App, request: Request, from: &'static str, tx: &mut Tx) {
     app.page_mut::<Page>().reader.session = Some(Session {
-        title: inert_line(title),
         from,
         request,
         records: Vec::new(),
@@ -551,7 +542,17 @@ pub(super) fn view(app: &App, k: &Kit) -> El {
         .label("Tool results")
         .on_toggle(toggle_results)
         .build(k);
-    let head = head(k, "session-back", &session.title, close).child(results);
+    let request = &session.request;
+    let (what, name) = match (&request.session, &request.place) {
+        (Some(id), _) => ("session ID", id.clone()),
+        (None, Place::File { path, .. } | Place::Below(Some(path))) => {
+            ("path", path.to_string_lossy().into_owned())
+        }
+        (None, Place::Below(None)) => Default::default(),
+    };
+    let name = ui::copyable(k, k.ty.small, "session-copy", what, &name);
+    let title = format!("{} session", agent_name(&request.client));
+    let head = head(k, "session-back", &title, Some(name), close).child(results);
     // Where the head of the agent's page is.
     let bar = ui::column(head).px(ui::EDGE).pt(ui::EDGE).pb(ui::INSET);
     let body = match &session.state {
@@ -638,7 +639,8 @@ fn record_row(record: &Record, at: Option<String>, k: &Kit) -> El {
     if let Some(at) = at {
         line = line.child(ui::small(k, at));
     }
-    let mut body = inert(&record.text, MAX_TEXT);
+    let argument = only_argument(record);
+    let mut body = inert(argument.as_deref().unwrap_or(&record.text), MAX_TEXT);
     if record.truncated {
         body.push('…');
     }
@@ -666,6 +668,18 @@ fn record_row(record: &Record, at: Option<String>, k: &Kit) -> El {
         .role("listitem")
         .px(ui::EDGE)
         .py(ui::INSET)
+}
+
+/// The string of a call that has one argument, a string: easier to read than the
+/// JSON around it, which is kept for everything else.
+fn only_argument(record: &Record) -> Option<String> {
+    let arguments: HashMap<String, String> = serde_json::from_str(&record.text)
+        .ok()
+        .filter(|arguments: &HashMap<_, _>| record.kind == "tool_call" && arguments.len() == 1)?;
+    // Not if that would leave something out, as of a name that is there twice.
+    let is_all = serde_json::to_string(&arguments).ok()? == record.text;
+    let argument = arguments.into_values().next()?;
+    (is_all && !argument.trim().is_empty()).then_some(argument)
 }
 
 impl Record {

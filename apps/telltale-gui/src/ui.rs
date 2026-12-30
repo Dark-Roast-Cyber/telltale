@@ -698,6 +698,23 @@ pub fn on_line(font: TextStyle, control: El) -> El {
     row().h(font.line_height).center_y().child(control)
 }
 
+/// A long value on one line, with a button that copies all of it: `what`.
+pub fn copyable(k: &Kit, font: TextStyle, key: &str, what: &str, value: &str) -> El {
+    let copy = CopyButton::new(value)
+        .label(format!("Copy {what}"))
+        .help(format!("Copy {what}"))
+        .build(k)
+        .key(key.to_owned());
+    let value = text(inert_line(value)).font(font).color(k.c.text_base);
+    row()
+        .w_full()
+        .min_w(0.0)
+        .gap(TIGHT)
+        .center_y()
+        .child(value.truncate_middle())
+        .child(on_line(font, copy))
+}
+
 /// A label over a value that can be selected and copied.
 pub fn field(k: &Kit, label: &str, value: &str) -> El {
     col().w_full().gap(HAIR).child(note(k, label)).child(

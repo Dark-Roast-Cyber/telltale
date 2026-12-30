@@ -29,7 +29,6 @@ fn page(records: &[&str], more: bool) -> Document {
 
 fn session(request: Request) -> Session {
     Session {
-        title: "s".into(),
         from: "agents",
         request,
         records: Vec::new(),
@@ -196,4 +195,20 @@ fn a_session_opened_from_a_finding_leads_back_to_it() {
     runtime.frame(2.0);
     assert!(runtime.find("page-findings").is_some());
     assert!(!runtime.state.page::<Page>().reader.is_open());
+}
+
+#[test]
+fn a_call_with_one_string_is_shown_as_that_string() {
+    let shown = |text: &str| only_argument(&page(&[text], false).records[0]);
+    let command = r#"{"command":"echo \"a\":b"}"#;
+    assert_eq!(shown(command).as_deref(), Some(r#"echo "a":b"#));
+    for whole in [
+        "ls",
+        r#"{"command":""}"#,
+        r#"{"limit":3}"#,
+        r#"{"command":"ls","cwd":"/"}"#,
+        r#"{"command":"rm","command":"ls"}"#,
+    ] {
+        assert_eq!(shown(whole), None, "{whole}");
+    }
 }

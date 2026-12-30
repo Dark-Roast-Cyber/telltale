@@ -2,7 +2,7 @@
 //! "Details".
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Kit};
+use rune_kit::{Button, ButtonVariant, Collapsible, Kit};
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
 use super::super::{agents, rules};
@@ -152,7 +152,7 @@ fn facts(k: &Kit, finding: &Finding) -> El {
     facts
         .item_el(
             "Session",
-            copyable(k, "copy-session", "session ID", &common.session_id),
+            ui::copyable(k, k.ty.ui, "copy-session", "session ID", &common.session_id),
         )
         .build(k)
 }
@@ -165,27 +165,6 @@ fn named(k: &Kit, name: &str) -> El {
         return shown.help(name.to_owned());
     }
     shown
-}
-
-/// A long id on one line, with a button that copies all of it.
-fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
-    let copy = CopyButton::new(value)
-        .label(format!("Copy {what}"))
-        .help(format!("Copy {what}"))
-        .build(k)
-        .key(key.to_owned());
-    row()
-        .w_full()
-        .min_w(0.0)
-        .gap(ui::TIGHT)
-        .center_y()
-        .child(
-            text(inert_line(value))
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .truncate_middle(),
-        )
-        .child(ui::on_line(k.ty.ui, copy))
 }
 
 /// What Telltale recorded about the session, as it wrote it down.
@@ -338,7 +317,7 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
         .item("Reported", ui::local_time(finding.observed))
         .item_el(
             "Finding ID",
-            copyable(k, "copy-finding", "finding ID", finding.id()),
+            ui::copyable(k, k.ty.ui, "copy-finding", "finding ID", finding.id()),
         );
     content = content.child(list.build(k));
     let common = finding.record.common();
