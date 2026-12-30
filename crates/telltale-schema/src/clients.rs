@@ -119,6 +119,18 @@ impl NativeSource {
     /// Experimental.
     pub const CURSOR_AGENT_TRANSCRIPTS: Self =
         Self::new(ClientId::Cursor, "cursor.agent_transcripts", "cursor");
+    /// Experimental, and not in [`Self::ALL`] yet.
+    pub const ANTIGRAVITY_CLI_TRANSCRIPTS: Self = Self::new(
+        ClientId::Antigravity,
+        "antigravity.cli_transcripts",
+        "antigravity",
+    );
+    /// Experimental, and not in [`Self::ALL`] yet.
+    pub const ANTIGRAVITY_APP_TRANSCRIPTS: Self = Self::new(
+        ClientId::Antigravity,
+        "antigravity.app_transcripts",
+        "antigravity",
+    );
 
     /// Every native source: those of the supported clients in source-registry
     /// order, then those of the experimental clients in theirs.

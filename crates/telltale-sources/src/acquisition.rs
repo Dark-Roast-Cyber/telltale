@@ -27,6 +27,10 @@ use telltale_schema::source::Source;
 #[cfg(feature = "opencode-sqlite")]
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use crate::sources::antigravity::canonical::{
+    AntigravityCanonicalOptions, project_antigravity_records,
+};
+use crate::sources::antigravity::native::AntigravityReader;
 use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
 use crate::sources::claude::native::ClaudeReader;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
@@ -1472,6 +1476,7 @@ pub fn reads_large_sources(source: &Source) -> bool {
                 | ClientId::Qwen
                 | ClientId::Pi
                 | ClientId::Cursor
+                | ClientId::Antigravity
         )
         && !source.client.owns_hook_journal(&source.source_id)
 }
@@ -1798,7 +1803,10 @@ fn acquire_source_impl(
         | (ClientId::OpenClaw, "openclaw.agents")
         | (ClientId::Qwen, "qwen.projects")
         | (ClientId::Pi, "pi.sessions")
-        | (ClientId::Cursor, "cursor.agent_transcripts") => SourceKind::Jsonl,
+        | (ClientId::Cursor, "cursor.agent_transcripts")
+        | (ClientId::Antigravity, "antigravity.cli_transcripts" | "antigravity.app_transcripts") => {
+            SourceKind::Jsonl
+        }
         (ClientId::Codex, "codex.archived_sessions") => SourceKind::ArchivedJsonl,
         (ClientId::Codex, "codex.headless_sessions") => SourceKind::HeadlessJsonl,
         (ClientId::OpenClaw, "openclaw.sqlite") => {
@@ -1933,6 +1941,28 @@ fn acquire_source_impl(
                 canonical.room = room;
                 project_pi_native_records(records, &canonical)
             })?
+        }
+        ClientId::Antigravity => {
+            let app = NativeSource::ANTIGRAVITY_APP_TRANSCRIPTS;
+            let mut canonical = AntigravityCanonicalOptions {
+                identity: if source.source_id == app.source_id() {
+                    app
+                } else {
+                    NativeSource::ANTIGRAVITY_CLI_TRANSCRIPTS
+                },
+                observed_at: options.observed_at,
+                room: SourceScale::FLOOR.into(),
+            };
+            acquire_jsonl_records(
+                source,
+                reading,
+                AntigravityReader::new(&source.path),
+                sink,
+                |records, room| {
+                    canonical.room = room;
+                    project_antigravity_records(records, &canonical)
+                },
+            )?
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::OpenClaw => {
