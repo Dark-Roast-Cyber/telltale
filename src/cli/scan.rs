@@ -2021,10 +2021,27 @@ fn select_source_events(
             selected.events.push(activity);
         }
     }
-    for (source, detection) in detections {
+    // Two windows can find one chain, as the second reads the end of the first again. When
+    // they were joined, the state knew of neither. So this holds what the scan told of each
+    // session, apart from what the allowlist hides. What is held back is not told.
+    let mut told = BTreeMap::<_, BTreeSet<[u8; 16]>>::new();
+    for (source, mut detection) in detections {
         let is_detection = detection.event_type == "detection";
+        let mut joined = evidence.joined.get(&detection.event_id);
+        let hidden = detection.tags.iter().any(|tag| tag == "suppressed");
+        let session = (source.path.clone(), detection.session_id.clone(), hidden);
+        if let (Some(found), Some(told)) = (joined, told.get(&session))
+            && found.links.iter().all(|link| told.contains(link))
+        {
+            let Some(replaced) = &found.replaced else {
+                selected.deduplicated_detection_count += 1;
+                continue;
+            };
+            detection = replaced.clone();
+            joined = None;
+        }
         let matches = evidence.matches.get(&detection.event_id);
-        let joined = evidence.joined.get(&detection.event_id).zip(matches);
+        let joined = joined.zip(matches);
         if let (Some((joined, matches)), false) = (joined, backfill) {
             let source_fingerprint = source_fingerprints.get(&source);
             let rules = &evidence.routine_rules;
@@ -2085,6 +2102,12 @@ fn select_source_events(
             }
         }
         if should_emit {
+            if let Some(matches) = matches {
+                let links = joined.iter().flat_map(|(joined, _)| &joined.links);
+                told.entry(session)
+                    .or_default()
+                    .extend(links.chain(&matches.shown));
+            }
             selected.scanner_error_emitted |= detection.event_type == "scanner_error";
             selected.events.push(detection);
         }

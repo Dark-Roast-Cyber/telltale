@@ -67,7 +67,7 @@ pub(crate) fn extract_opencode_native_source(
     let parts = require_session_message_schema(&snapshot)?;
     let mut admission = SqliteAdmission::default();
     let mut extraction = extract_session_messages(&snapshot, read, parts, &mut admission)?;
-    if read.is_routine() && !extraction.truncated {
+    if read.looks_back() {
         extraction.look_back = look_back(&snapshot, &extraction, &admission);
     }
     (extraction.ordered_sessions, extraction.unfound_sessions) =

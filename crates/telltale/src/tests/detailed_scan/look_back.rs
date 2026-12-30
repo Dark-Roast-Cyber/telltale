@@ -49,12 +49,16 @@ impl Host {
     }
 
     fn run(&self, session: &str, seq: i64, minute: i64, command: &str) {
+        self.run_with(session, seq, minute, command, "ok");
+    }
+
+    fn run_with(&self, session: &str, seq: i64, minute: i64, command: &str, output: &str) {
         let time = START + minute * MINUTE + seq;
         let data = serde_json::json!({"time": {"created": time}, "content": [{"type": "tool",
             "id": format!("call-{seq}"), "name": "shell",
             "time": {"created": time, "ran": time, "completed": time},
             "state": {"status": "completed", "input": {"command": command},
-                "content": [{"type": "text", "text": "ok"}]}}]});
+                "content": [{"type": "text", "text": output}]}}]});
         let id = format!("{session}-{seq}");
         self.connection
             .execute(
@@ -144,6 +148,48 @@ fn a_host_gets_the_first_step_again_beside_the_one_that_completes_its_chain() {
         host.run("steps", minute, minute, "ls");
         assert!(host.scan().1.is_empty(), "{minute}");
     }
+}
+
+/// The windows of a backlog end where they are full, also between the steps of a chain.
+/// The host then gets every action and chain that one read of it all gives, once.
+#[test]
+fn a_backlog_read_in_windows_gives_the_actions_of_one_read() {
+    let mut host = Host::new();
+    host.run("other", 0, 0, "ls");
+    host.scan();
+    let before = (host.token.clone(), host.known.clone());
+    let output = "text ".repeat(20_000);
+    host.connection.execute_batch("BEGIN").unwrap();
+    for minute in 1..400 {
+        host.run_with("other", minute, minute, "ls", &output);
+    }
+    for start in (20..320).step_by(10) {
+        let session = format!("s{start}");
+        host.run(&session, 1, start, HARVEST);
+        host.run(&session, 2, start + 60, UPLOAD);
+    }
+    host.connection.execute_batch("COMMIT").unwrap();
+    let read = |host: &mut Host, windows: std::ops::Range<usize>| {
+        (host.token, host.known) = before.clone();
+        let (scans, new) = host.scan();
+        assert!(windows.contains(&scans.len()), "{} windows", scans.len());
+        assert_eq!(new.len(), 60);
+        assert_eq!(host.scan().1, Vec::<String>::new());
+        let with_chain = scans.iter().flat_map(|scan| &scan.events);
+        let with_chain = with_chain.filter(|event| event.rule_ids.iter().any(|id| id == CHAIN));
+        let chains = with_chain.map(|event| (event.session_id.clone(), event.risk_score));
+        let mut chains = chains.collect::<Vec<_>>();
+        chains.sort();
+        (chains, host.known.clone())
+    };
+    let in_windows = read(&mut host, 3..8);
+    // The same messages in one window.
+    let shorter = "UPDATE session_message SET data = replace(data, ?1, 'ok')";
+    host.connection.execute(shorter, [&output]).unwrap();
+    let whole = read(&mut host, 1..2);
+    assert_eq!(whole.0.len(), 30);
+    assert_eq!(in_windows.0, whole.0);
+    assert!(in_windows.1 == whole.1, "other keys, rules or severities");
 }
 
 /// Without a token, or without a chain, a scan has what it selected alone.

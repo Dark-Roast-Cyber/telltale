@@ -111,7 +111,7 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
         ),
         finds_unread_parts: parts.is_none(),
         continues: false,
-        routine: parts.is_some() && !position.draining,
+        looks_back: parts.is_some(),
         ahead: false,
     }
 }
@@ -225,10 +225,10 @@ impl AcquisitionProgress {
 
 /// Window scheduling on a resumable read.
 impl SourceRead {
-    /// Whether it goes on from a position up to which everything was read.
+    /// Whether it goes on from what was read before.
     #[cfg(feature = "opencode-sqlite")]
-    pub(crate) fn is_routine(self) -> bool {
-        self.routine
+    pub(crate) fn looks_back(self) -> bool {
+        self.looks_back
     }
 
     /// Whether it goes on from a position ahead of the clock without going back, so that
@@ -256,7 +256,7 @@ impl SourceRead {
             // The first window already started at the earliest message.
             finds_unread_parts: false,
             continues: true,
-            routine: false,
+            looks_back: true,
             ..self
         }
     }

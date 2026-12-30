@@ -132,7 +132,7 @@ pub struct AcquisitionBatch {
     /// `accounting` does not hold them.
     pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
     /// What the sessions of `observations` did before and between them, for a
-    /// routine read of a store that has read it already. It is for detection
+    /// read that goes on from an earlier one. It is for detection
     /// alone: nothing else of the batch counts or names it.
     #[doc(hidden)]
     pub look_back: Vec<EarlierObservation>,
@@ -1022,8 +1022,9 @@ pub struct SourceRead {
     pub(crate) finds_unread_parts: bool,
     /// Another window of a scan that already read one.
     pub(crate) continues: bool,
-    /// It goes on from a position up to which everything was read.
-    pub(crate) routine: bool,
+    /// It goes on from what was read before, so it also takes what its sessions did
+    /// there, see [`AcquisitionBatch::look_back`].
+    pub(crate) looks_back: bool,
     /// See [`Self::is_ahead`].
     pub(crate) ahead: bool,
 }
@@ -1035,7 +1036,7 @@ impl SourceRead {
             parts_only_below: None,
             finds_unread_parts: false,
             continues: false,
-            routine: false,
+            looks_back: false,
             ahead: false,
         }
     }
@@ -2303,6 +2304,12 @@ pub(crate) fn acquire_opencode_read(
                 }
                 break (window, window_complete, projector, sessions, retained);
             };
+            // The first row of each session that was left to the next window.
+            let mut left = std::collections::BTreeMap::new();
+            for record in &extraction.records[window.len()..] {
+                let first = left.entry(record.session_id.as_str()).or_insert(record.seq);
+                *first = record.seq.min(*first);
+            }
             let high_water = if window_complete {
                 window.iter().map(|(record, ..)| record.newest).max()
             } else {
@@ -2370,20 +2377,25 @@ pub(crate) fn acquire_opencode_read(
                     .map(|(record, ..)| Some(record.session_id.as_str()))
                     .chain(extraction.equal_sessions.iter().map(|id| Some(&**id))),
             );
+            // A chain must not pass over a row that the next window has.
+            left.retain(|session, first| {
+                let mut rows = window.iter().map(|(record, _)| record);
+                rows.any(|row| row.session_id == *session && row.seq > *first)
+            });
             // Last, so that it takes only the room that the window leaves.
-            if window_complete {
-                for rows in &extraction.look_back {
-                    let session = rows.records.first().map(|row| row.session_id.as_str());
-                    if session.is_some_and(|id| sessions.contains(id) && !ambiguous.contains(id)) {
-                        let ordered = &extraction.ordered_sessions;
-                        let ordered = session.is_some_and(|id| ordered.contains(id));
-                        look_back.extend(earlier_observations(
-                            rows,
-                            &mut projector,
-                            &mut retained,
-                            ordered,
-                        ));
-                    }
+            for rows in &extraction.look_back {
+                let session = rows.records.first().map(|row| row.session_id.as_str());
+                if session.is_some_and(|id| {
+                    sessions.contains(id) && !ambiguous.contains(id) && !left.contains_key(id)
+                }) {
+                    let ordered = &extraction.ordered_sessions;
+                    let ordered = session.is_some_and(|id| ordered.contains(id));
+                    look_back.extend(earlier_observations(
+                        rows,
+                        &mut projector,
+                        &mut retained,
+                        ordered,
+                    ));
                 }
             }
             let mut collector = CanonicalCollector::default();

@@ -1,4 +1,4 @@
-//! Chains that began before what a routine read selects.
+//! Chains that began before what a read selects.
 //!
 //! What the read selected is evaluated as ever, and that result stands. Each
 //! session with earlier rows is then evaluated once more together with them, in the
