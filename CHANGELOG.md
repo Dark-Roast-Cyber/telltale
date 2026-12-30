@@ -66,8 +66,8 @@
   calls they are. Before, their commands were only read as part of one JSON text, so
   download-and-run chains and the command of a long call were missed.
 - Fixed, scan: the command of Claude Code's `Monitor` tool is read as a shell command.
-  Before, one over 4 KiB was not evaluated. Every `Monitor` call now raises
-  `execution.shell` (low), as every `Bash` call does.
+  Before, one over 4 KiB was not evaluated. Such a call now raises `execution.shell`
+  (low), as every `Bash` call does.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

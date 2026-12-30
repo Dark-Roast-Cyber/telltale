@@ -276,7 +276,16 @@ impl ToolSpec {
             return operation;
         }
         let members = Members::of(arguments);
-        let mut operation = ToolOperation::new(self.kind);
+        // A shell tool that can do without a command runs no shell then.
+        let shell_free = self.optional
+            && self.kind == ToolKind::Shell
+            && !self.commands.iter().any(|key| members.has(key));
+        let kind = if shell_free {
+            ToolKind::Other
+        } else {
+            self.kind
+        };
+        let mut operation = ToolOperation::new(kind);
         for key in self.commands {
             if let Some(command) = members.command(key) {
                 operation = operation.with_command(command);

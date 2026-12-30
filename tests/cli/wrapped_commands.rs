@@ -125,7 +125,8 @@ fn a_command_that_claude_monitors_is_a_shell_command() {
     assert_eq!(shell, BTreeSet::from(["execution.shell".to_owned()]));
     let watch = serde_json::json!({"description": "watch", "timeout_ms": 1000,
         "ws": {"url": "wss://events.example.invalid/build"}});
-    assert_eq!(claude("Monitor", &watch), shell);
+    let rules = claude("Monitor", &watch);
+    assert!(rules.is_empty(), "no shell ran: {rules:?}");
 }
 
 /// A workflow's script has no shell: the agents that it starts do, in transcripts

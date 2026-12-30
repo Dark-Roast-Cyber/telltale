@@ -1008,7 +1008,7 @@ Claude Code adapter notes:
   `prompt` get the authored-text budget, and an all-text result array is
   joined into one direct string.
 - `Monitor` watches the output of a shell command, and is read as a shell call. A
-  watch of a socket (`ws`) has no command, and still counts as a shell call. Its input keys are those of the
+  watch of a socket (`ws`) runs no command and is none. The input keys are from the
   [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript).
 - The script of a `Workflow` is not read. It
   [has no shell or file access](https://code.claude.com/docs/en/workflows): the agents
