@@ -6,12 +6,12 @@ use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Collapsible, Kit, Link, Menu, MenuItem, NumberField, ScrollBar, Select,
-    SelectOption, Switch, TextInput, glyphs,
+    Button, ButtonVariant, Collapsible, Kit, Menu, MenuItem, NumberField, ScrollBar, Select,
+    SelectOption, Switch, glyphs,
 };
 
-use super::data::{Rule, Snapshot, Source};
-use super::{CATEGORY, Page, SEVERITY, STATE, tools};
+use super::data::{Rule, Source};
+use super::{CATEGORY, COMMUNITY, Page, SEVERITY, STATE, settings, tools};
 use crate::app::App;
 use crate::events::{Severity, inert_line};
 use crate::ui::{self, GAP};
@@ -44,49 +44,46 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(report) = &page.report {
         tools::dialog(report, k, layer);
     }
-    let snapshot = match (&page.rules.value, &page.rules.error) {
-        (Some(snapshot), _) => snapshot,
-        (None, Some(error)) if !page.rules.is_loading() => return ui::failed(k, error),
+    let rules = match (&page.rules.value, &page.rules.error) {
+        (_, Some(error)) if !page.rules.is_loading() => {
+            return ui::failed(k, "The rules", error);
+        }
+        (Some(rules), _) => rules,
         (None, _) => return ui::loading(k),
     };
-    let shown: Rc<[String]> = snapshot
-        .rules
+    let shown: Rc<[String]> = rules
         .iter()
         .filter(|rule| page.is_shown(rule))
         .map(|rule| rule.entry.id.clone())
         .collect();
+    let narrow = is_narrow(page, k);
     let list = col()
-        .child(filters(page, snapshot, k, layer))
+        .child(filters(page, rules, k, layer, narrow))
         .child(list(k, shown));
     let detail = page.selected.as_deref();
     let detail = detail.map(|id| details(page, id, k, ui::is_wide(k, "rules-body")));
-    ui::split(k, "rules-body", list, detail, |app| {
-        super::select(app, None)
-    })
+    ui::split(k, "rules-body", list, detail, super::close)
 }
 
-fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El {
-    let mut search = TextInput::new(&page.filter.search)
-        .label("Search rules")
-        .placeholder("Search")
-        .leading_icon(&glyphs::SEARCH)
-        .width(None)
-        .on_edit(|app: &mut App| &mut app.page_mut::<Page>().filter.search);
-    if !page.filter.search.text.is_empty() {
-        search = search.clear_button();
-    }
-    let search = search.build(k).key("rules-search");
+fn is_narrow(page: &Page, k: &Kit) -> bool {
+    page.selected.is_some() || !ui::is_wide(k, "rules-body")
+}
+
+fn filters(page: &Page, rules: &[Rule], k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
+    let search = ui::search("Search rules", &page.filter.search)
+        .on_edit(|app: &mut App| &mut app.page_mut::<Page>().filter.search)
+        .build(k)
+        .key("rules-search");
     let states = [(ON, "On"), (OFF, "Off"), (CHANGED, "Changed")];
     let states = states.map(|(id, label)| (id.to_owned(), label.to_owned()));
     let severities = Severity::ALL
         .into_iter()
         .filter(|severity| {
-            let mut rules = snapshot.rules.iter();
+            let mut rules = rules.iter();
             rules.any(|rule| rule.severity == Some(*severity))
         })
         .map(|severity| (severity.label().to_owned(), severity.label().to_owned()));
-    let categories: BTreeSet<_> = snapshot
-        .rules
+    let categories: BTreeSet<_> = rules
         .iter()
         .map(|rule| {
             (
@@ -96,17 +93,12 @@ fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) -> El
         })
         .collect();
     let categories = categories.into_iter().map(|(label, id)| (id, label));
-    row()
-        .w_full()
-        .flex_wrap()
-        .center_y()
-        .px(ui::INSET)
-        .py(ui::NEAR)
-        .gap(ui::TIGHT)
-        .child(col().grow(1.0).min_w(200.0).child(search))
-        .child(filter(page, STATE, "Any state", states, k, layer))
-        .child(filter(page, SEVERITY, "Any severity", severities, k, layer))
-        .child(filter(page, CATEGORY, "Any category", categories, k, layer))
+    let menus = [
+        filter(page, STATE, "Any state", states, k, layer),
+        filter(page, SEVERITY, "Any severity", severities, k, layer),
+        filter(page, CATEGORY, "Any category", categories, k, layer),
+    ];
+    ui::filters(search, menus, narrow)
 }
 
 fn filter(
@@ -178,48 +170,50 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
     let Some(rule) = page.rule(id) else {
         return col().key(row_key(id));
     };
-    let category = category_name(category_id(rule));
-    let about = match rule.severity {
-        Some(severity) => format!("{} · {category}", severity.label()),
-        None => category,
+    let on = rule.now.enabled;
+    let end = match on {
+        false => "Off",
+        true if rule.changed => "Changed",
+        true => "",
     };
-    let on = page.setting(rule).enabled;
-    let dot = rule
-        .severity
-        .map_or(k.c.border_base, |severity| ui::severity_color(k, severity));
-    let ink = if on { k.c.text_base } else { k.c.text_faint };
-    let open = id.to_owned();
-    let title = rule.title().to_owned();
-    let switch = rule_switch(page, rule, "rule-switch", k);
-    let label = format!("{title}, {about}");
-    let about = ui::small(k, about).truncate();
-    let row = ui::entry(k, dot, title, ink, about).child(switch);
+    let entry = ui::Entry {
+        title: rule.title().to_owned(),
+        ink: if on { k.c.text_base } else { k.c.text_faint },
+        severity: rule.severity,
+        about: category_name(category_id(rule)),
+        code: None,
+        end,
+    };
+    let row = entry.build(k, is_narrow(page, k));
+    let (open, wide) = (id.to_owned(), ui::is_wide(k, "rules-body"));
     ui::selectable(k, row, page.selected.as_deref() == Some(id))
         .key(row_key(id))
         .role("listitem")
-        .label(label)
-        .on_press(move |app: &mut App| super::select(app, Some(open.clone())))
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            if !wide {
+                tx.focus_when_shown("rule-close", tx.by_keys());
+            }
+            super::select(app, Some(open.clone()));
+        })
 }
 
 /// The rule's switch, or a locked one that says what decides instead.
-fn rule_switch(page: &Page, rule: &Rule, key: &str, k: &Kit) -> El {
+fn rule_switch(page: &Page, rule: &Rule, k: &Kit) -> El {
     let id = rule.entry.id.clone();
     let switch = Switch::new(page.setting(rule).enabled)
-        .key(format!("{key}-{id}"))
+        .key(format!("rule-switch-{id}"))
         .label(rule.title())
         .hide_label();
-    // Arrow keys go from rule to rule; Tab reaches the switch.
-    let switch = match &rule.enabled_lock {
+    match &rule.enabled_lock {
         Some(reason) => switch.disabled(true).build(k).help(reason.clone()),
         None => switch
             .on_toggle(move |app: &mut App| super::toggle(app, &id))
             .build(k),
-    };
-    switch.focus_group_item(false)
+    }
 }
 
 fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
-    let close = ui::close_detail(k, wide, |app| super::select(app, None)).key("rule-close");
+    let close = ui::close_detail(k, wide, super::close).key("rule-close");
     let Some(rule) = page.rule(id) else {
         return col()
             .key("rule-details")
@@ -241,7 +235,6 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .w_full()
         .gap(GAP)
         .child(ui::detail_head(k, title, kind, close, wide))
-        .child(controls(page, rule, k))
         .child(ui::field(k, "What it looks for", &entry.explanation));
     if !entry.when_all_categories.is_empty() {
         let names = entry.when_all_categories.iter();
@@ -252,7 +245,7 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         let links = entry.when_all_rule_ids.iter().map(|id| {
             let label = page.rule(id).map_or(id.as_str(), Rule::title);
             let target = id.clone();
-            Link::new(label)
+            ui::link(label)
                 .wrap()
                 .on_press(move |app: &mut App, tx: &mut Tx| super::show(app, &target, tx))
                 .build(k)
@@ -260,10 +253,10 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         });
         body = body.child(links_field(k, "Needs all of", links));
     }
-    if !entry.falsepositives.is_empty() {
-        let known = entry.falsepositives.join("\n");
-        body = body.child(ui::field(k, "Known false positives", &known));
+    if let Some((first, more)) = entry.falsepositives.split_first() {
+        body = body.child(false_positives(page, k, first, more));
     }
+    body = body.child(controls(page, rule, k));
     let techniques: Vec<_> = entry
         .attack_techniques
         .iter()
@@ -300,11 +293,29 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         .child(ui::pane(k, &format!("rule-details-{id}"), body))
 }
 
+/// They can be long, and one is enough to see what they are about.
+fn false_positives(page: &Page, k: &Kit, first: &str, more: &[String]) -> El {
+    let known = if page.all_false_positives {
+        [&[first.to_owned()], more].concat().join("\n\n")
+    } else {
+        first.to_owned()
+    };
+    let field = ui::field(k, "Known false positives", &known);
+    if more.is_empty() || page.all_false_positives {
+        return field;
+    }
+    let show = ui::link(format!("Show {} more", more.len()))
+        .on_press(|app: &mut App| app.page_mut::<Page>().all_false_positives = true)
+        .build(k)
+        .key("rule-more");
+    field.items_start().child(show)
+}
+
 fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
     let id = &rule.entry.id;
     let setting = page.setting(rule);
     let state = rule.enabled_lock.as_deref().unwrap_or_default();
-    let switch = rule_switch(page, rule, "rule-detail-switch", k);
+    let switch = rule_switch(page, rule, k);
     let target = id.clone();
     let score = NumberField::new(&page.score)
         .label("Score")
@@ -330,10 +341,10 @@ fn controls(page: &Page, rule: &Rule, k: &Kit) -> El {
         None => "Added to a session's risk".into(),
     };
     let mut rows = vec![
-        ui::setting(k, "Report this", state, switch),
+        ui::setting(k, "Use this rule", state, switch),
         ui::setting(k, "Score", &about, score),
     ];
-    if page.is_changed(rule) {
+    if rule.changed {
         let id = id.clone();
         let reset = Button::new("Reset to default")
             .variant(ButtonVariant::Neutral)
@@ -366,12 +377,10 @@ fn reference(k: &Kit, index: usize, url: &str) -> El {
             .selectable(true);
     };
     let target = url.to_owned();
-    Link::new(shown)
+    ui::link(shown)
         .wrap_anywhere()
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            if tx.open_url(&target).is_err() {
-                app.fail("This link could not be opened.", tx);
-            }
+            app.browse(&target, tx);
         })
         .build(k)
         .key(format!("rule-reference-{index}"))
@@ -400,15 +409,17 @@ fn definition(page: &Page, id: &str, k: &Kit) -> El {
 pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     let mut bar = row().gap(ui::INSET).center_y();
-    // Settings has this switch too, so it can go where it would be cut off.
+    // Where the switch would be cut off it is in the menu.
     let least = k.text_size(440.0);
     let fits = rune::memo::layout_with("rules-body", move |rect| rect[2] >= least).unwrap_or(true);
-    if let (true, Some(on), Some(snapshot)) = (fits, page.community(), &page.rules.value) {
+    let community = settings::value(app, COMMUNITY).and_then(|on| on.as_bool());
+    let community = community.map(|on| (on, settings::lock(app, COMMUNITY)));
+    if let (true, Some((on, lock))) = (fits, community.clone()) {
         let switch = Switch::new(on)
             .key("rules-community")
             .label("Community rules");
-        bar = bar.child(match &snapshot.community.lock {
-            Some(reason) => switch.disabled(true).build(k).help(reason.clone()),
+        bar = bar.child(match lock {
+            Some(reason) => switch.disabled(true).build(k).help(reason),
             None => switch.on_toggle(super::toggle_community).build(k),
         });
     }
@@ -418,7 +429,7 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .expanded(page.tools.is_open())
         .build(k)
         .key("rules-tools");
-    let menu = Menu::new("rules-tools-menu")
+    let mut menu = Menu::new("rules-tools-menu")
         .label("Tools")
         .trigger(trigger)
         .open_state(&page.tools, |app: &mut App| {
@@ -439,5 +450,13 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("rules-export")
                 .on_select_tx(|_: &mut App, tx| tools::export(tx)),
         );
+    if let (false, Some((on, lock))) = (fits, community) {
+        let item = MenuItem::new("Community rules")
+            .key("rules-community")
+            .checked(on)
+            .disabled(lock.is_some())
+            .on_select_tx(|app: &mut App, _: &mut Tx| super::toggle_community(app));
+        menu = menu.item(item);
+    }
     bar.child(menu.build(k, layer))
 }

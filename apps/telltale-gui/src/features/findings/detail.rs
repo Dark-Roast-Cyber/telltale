@@ -1,17 +1,16 @@
-//! One finding: why it was raised and the evidence first, the rest behind
+//! One finding: the evidence first, then why it was raised, the rest behind
 //! "Details".
 
-use std::collections::HashSet;
-
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Kit};
+use rune_kit::{Button, ButtonVariant, Collapsible, Kit};
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
-use super::super::rules;
-use super::{Page, export, select, suppress};
+use super::super::{agents, rules};
+use super::{Page, close, export, suppress};
 use crate::app::App;
 use crate::events::{Finding, Report, inert, inert_line};
 use crate::harness::agent_name;
+use crate::inert::hidden;
 use crate::ui;
 
 /// Longest evidence value shown; `telltale export` has the rest.
@@ -22,12 +21,10 @@ const MAX_EXCERPT: usize = 400;
 const EARLIER_SHOWN: usize = 20;
 /// Evidence shown before "Details" is opened.
 const LEADING_EVIDENCE: usize = 2;
-/// Evidence about Telltale's own record keeping, not about the activity.
-const BOOKKEEPING: [&str; 3] = ["canonical_observation_id", "allowlist", "tool_kind"];
 
 /// The open finding. `beside` is false when it replaces the list.
 pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
-    let close = ui::close_detail(k, beside, |app| select(app, None)).key("finding-close");
+    let close = ui::close_detail(k, beside, close).key("finding-close");
     let state = if finding.suppressed {
         text("Suppressed")
             .font(k.ty.small_medium)
@@ -35,26 +32,26 @@ pub(super) fn pane(app: &App, k: &Kit, finding: &Finding, beside: bool) -> El {
     } else {
         ui::severity(k, finding.severity)
     };
-    let when = ui::small(k, ui::local_time(finding.at));
-    let about = row().gap(ui::NEAR).center_y().child(state).child(when);
+    let agent = agent_name(&finding.record.common().client);
+    let about = row()
+        .gap(ui::INSET)
+        .center_y()
+        .child(state)
+        .child(ui::small(k, agent).truncate())
+        .child(ui::small(k, ui::local_time(finding.at)));
     let title = finding.title(app.events.rules());
-    let why = text(reason(finding))
-        .font(k.ty.ui)
-        .color(k.c.text_muted)
-        .wrap_anywhere()
-        .selectable(true);
     let mut content = col()
         .w_full()
         .max_w(ui::READABLE)
         .gap(ui::GAP)
-        .child(ui::detail_head(k, title, about, close, beside))
-        .child(why)
-        .child(actions(app, k, finding));
+        .child(ui::detail_head(k, title, about, close, beside));
     let (leading, more) = evidence(finding, app);
     if !leading.is_empty() {
         content = content.child(shown_evidence(k, "evidence", &leading, MAX_EXCERPT));
     }
     content = content
+        .child(actions(app, k, finding))
+        .child(ui::field(k, "Why it was reported", &reason(finding)))
         .child(facts(k, finding))
         .child(details(app, k, finding, &more));
     col()
@@ -99,32 +96,20 @@ fn summary(finding: &Finding) -> Option<String> {
     Some(inert(&response.investigation_summary, MAX_VALUE))
 }
 
-/// The evidence without repeats: what the leading rule matched, and the rest.
+/// The first pieces of evidence, and the rest.
 fn evidence<'a>(
     finding: &'a Finding,
     app: &App,
 ) -> (Vec<&'a Event3Evidence>, Vec<&'a Event3Evidence>) {
-    let lead = finding.lead_rule(app.events.rules());
-    let mut known = HashSet::new();
-    let mut unique: Vec<&Event3Evidence> = finding
-        .record
-        .common()
-        .evidence
-        .iter()
-        .filter(|evidence| {
-            !BOOKKEEPING.contains(&evidence.field.as_str())
-                && known.insert((&evidence.field, &evidence.redacted_value))
-        })
-        .collect();
-    unique.sort_by_key(|evidence| evidence.rule_id.as_deref() != lead);
-    let mut more = unique.split_off(LEADING_EVIDENCE.min(unique.len()));
+    let mut leading = finding.evidence(app.events.rules());
+    let mut more = leading.split_off(LEADING_EVIDENCE.min(leading.len()));
     // "Details" repeats in full what is only an excerpt above it.
     let is_cut = |evidence: &&&Event3Evidence| {
         let shown = |max_chars| inert(&evidence.redacted_value, max_chars);
         shown(MAX_EXCERPT) != shown(MAX_VALUE)
     };
-    more.splice(0..0, unique.iter().filter(is_cut).copied());
-    (unique, more)
+    more.splice(0..0, leading.iter().filter(is_cut).copied());
+    (leading, more)
 }
 
 /// Values of one kind that follow each other share their label.
@@ -137,10 +122,15 @@ fn shown_evidence(k: &Kit, key: &str, evidence: &[&Event3Evidence], max_chars: u
             ui::code(k, &format!("{key}-{number}"), &value)
         });
         let values = col().w_full().gap(ui::NEAR).children(values);
+        // Not in the order they ran, which the finding does not say.
+        let label = match (alike[0].field.as_str(), alike.len()) {
+            ("command", 2..) => "Commands that matched".to_owned(),
+            (field, _) => ui::words(field),
+        };
         col()
             .w_full()
             .gap(ui::TIGHT)
-            .child(ui::small(k, ui::words(&alike[0].field)))
+            .child(ui::small(k, label))
             .child(values)
     });
     let kinds: Vec<El> = kinds.collect();
@@ -149,9 +139,8 @@ fn shown_evidence(k: &Kit, key: &str, evidence: &[&Event3Evidence], max_chars: u
 
 fn facts(k: &Kit, finding: &Finding) -> El {
     let common = finding.record.common();
-    let mut facts =
-        ui::facts("finding-facts").item_el("Agent", ui::value(k, agent_name(&common.client)));
-    if let Some(tool) = finding.tool() {
+    let mut facts = ui::facts("finding-facts");
+    if let Some(tool) = finding.tool().filter(|tool| hidden(tool).is_none()) {
         facts = facts.item_el("Tool", named(k, tool));
     }
     if let Some(model) = &common.model {
@@ -163,7 +152,7 @@ fn facts(k: &Kit, finding: &Finding) -> El {
     facts
         .item_el(
             "Session",
-            copyable(k, "copy-session", "session ID", &common.session_id),
+            ui::copyable(k, k.ty.ui, "copy-session", "session ID", &common.session_id),
         )
         .build(k)
 }
@@ -172,61 +161,66 @@ fn facts(k: &Kit, finding: &Finding) -> El {
 /// is the same wherever that name occurs.
 fn named(k: &Kit, name: &str) -> El {
     let shown = ui::value(k, crate::inert::name(name));
-    if crate::inert::hidden(name).is_some() {
+    if hidden(name).is_some() {
         return shown.help(name.to_owned());
     }
     shown
 }
 
-/// A long id on one line, with a button that copies all of it.
-fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
-    let copy = CopyButton::new(value)
-        .label(format!("Copy {what}"))
-        .help(format!("Copy {what}"))
-        .build(k)
-        .key(key.to_owned());
-    row()
-        .w_full()
-        .min_w(0.0)
-        .gap(ui::TIGHT)
-        .center_y()
-        .child(
-            text(inert_line(value))
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .truncate_middle(),
-        )
-        .child(ui::on_line(k.ty.ui, copy))
-}
-
-fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
-    let timeline = Button::new("Session timeline")
+/// What Telltale recorded about the session, as it wrote it down.
+fn timeline(app: &App, k: &Kit) -> El {
+    Button::new("Session timeline")
         .variant(ButtonVariant::Neutral)
         .disabled(app.cli.is_none())
         .on_press(export::open_timeline)
         .build(k)
-        .key("finding-timeline");
-    let mut actions = row().w_full().flex_wrap().gap(ui::NEAR).child(timeline);
-    if !finding.suppressed {
-        // Telltale checks its allowlist for single detections only.
-        let possible = matches!(finding.record.family(), Event3Family::Detection(_));
-        let mut button = Button::new("Suppress\u{2026}")
+        .key("finding-timeline")
+}
+
+fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
+    let common = finding.record.common();
+    let (client, id) = (common.client.clone(), common.session_id.clone());
+    let session = if agents::can_read(app, &client, &id) {
+        Button::new("Read session")
             .variant(ButtonVariant::Neutral)
-            .disabled(!possible || app.cli.is_none())
-            .on_press(suppress::open);
-        if !possible {
-            button = button.help("Telltale cannot suppress this kind of finding");
-        }
-        actions = actions.child(button.build(k).key("finding-suppress"));
-    }
+            .disabled(app.cli.is_none())
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                agents::read_session(app, &client, &id, super::FEATURE.id, tx);
+            })
+            .build(k)
+            .key("finding-read")
+    } else {
+        timeline(app, k)
+    };
     let rule = finding.lead_rule(app.events.rules()).map(str::to_owned);
-    actions.children(rule.map(|rule| {
+    let rule = rule.map(|rule| {
         Button::new("Open rule")
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Neutral)
             .on_press(move |app: &mut App, tx: &mut Tx| rules::show(app, &rule, tx))
             .build(k)
             .key("finding-rule")
-    }))
+    });
+    let looking = row().gap(ui::NEAR).child(session).children(rule);
+    let mut actions = row()
+        .w_full()
+        .flex_wrap()
+        .gap(ui::NEAR)
+        .justify_between()
+        .child(looking);
+    // Telltale checks its allowlist for single detections only.
+    let possible = matches!(finding.record.family(), Event3Family::Detection(_));
+    if !finding.suppressed && possible {
+        let suppress = Button::new("Suppress\u{2026}")
+            .variant(ButtonVariant::GhostMuted)
+            .disabled(app.cli.is_none())
+            .on_press(suppress::open)
+            .build(k)
+            .key("finding-suppress")
+            // Its word ends where the evidence does.
+            .mr(-ui::INSET);
+        actions = actions.child(suppress);
+    }
+    actions
 }
 
 fn details(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) -> El {
@@ -316,13 +310,21 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
             list = list.item_el(label, ui::value(k, values.join(", ")));
         }
     }
+    if let Some(tool) = finding.tool().filter(|tool| hidden(tool).is_some()) {
+        list = list.item_el("Tool", named(k, tool));
+    }
     let list = list
         .item("Reported", ui::local_time(finding.observed))
         .item_el(
             "Finding ID",
-            copyable(k, "copy-finding", "finding ID", finding.id()),
+            ui::copyable(k, k.ty.ui, "copy-finding", "finding ID", finding.id()),
         );
-    content.child(list.build(k))
+    content = content.child(list.build(k));
+    let common = finding.record.common();
+    if agents::can_read(app, &common.client, &common.session_id) {
+        content = content.child(row().child(timeline(app, k)));
+    }
+    content
 }
 
 /// What Telltale said when the session was shorter: "High · 2 rules".
@@ -332,10 +334,7 @@ fn earlier(k: &Kit, report: &Report) -> El {
     } else {
         report.severity.label()
     };
-    let rules = match report.rules {
-        1 => "1 rule".to_owned(),
-        count => format!("{count} rules"),
-    };
+    let rules = ui::count(report.rules, "rule");
     let line = |words: String| ui::small(k, words).color(k.c.text_muted);
     ui::item(k, ui::COMPACT)
         .child(line(format!("{standing} \u{b7} {rules}")).grow(1.0))

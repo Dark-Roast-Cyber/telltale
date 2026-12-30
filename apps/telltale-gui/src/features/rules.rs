@@ -8,17 +8,17 @@ use std::rc::Rc;
 use rune::{TextEdit, Tx};
 use rune_kit::{MenuState, NumberFieldState, SelectState};
 
-use super::{Feature, Group, Pages};
+use super::{Feature, Group, Pages, settings};
 use crate::app::{App, Confirm};
 use crate::events::inert;
 use crate::jobs::Load;
-use crate::ui::icons;
+use crate::ui::{self, icons};
 
 mod data;
 mod tools;
 mod view;
 
-use data::{Edit, Edits, Rule, Setting, Snapshot};
+use data::{Edit, Edits, Rule, Setting, merge};
 
 pub static FEATURE: Feature = Feature {
     id: "rules",
@@ -37,15 +37,18 @@ pub static FEATURE: Feature = Feature {
     badge: None,
 };
 
+/// The setting for the rules of the community, which this page shows.
+pub(super) const COMMUNITY: &str = "rules.community";
+
 pub struct Page {
-    rules: Load<Snapshot>,
+    rules: Load<Vec<Rule>>,
     selected: Option<String>,
     filter: Filter,
     score: NumberFieldState,
     /// `rules show` of one rule, by its id.
     definition: Load<(String, String)>,
     definition_open: bool,
-    /// The list's share of the width beside the details.
+    all_false_positives: bool,
     changes: Changes,
     tools: MenuState,
     report: Option<tools::Report>,
@@ -93,41 +96,25 @@ impl Changes {
 
 impl Page {
     fn rule(&self, id: &str) -> Option<&Rule> {
-        self.rules.value.as_ref()?.rule(id)
+        let mut rules = self.rules.value.iter().flatten();
+        rules.find(|rule| rule.entry.id == id)
     }
 
-    /// The rule's setting with the edits still being saved.
+    /// What the controls of a rule show: its setting with the edits still being
+    /// saved. The list says what applies.
     fn setting(&self, rule: &Rule) -> Setting {
         self.changes.all().fold(rule.now, |setting, edits| {
-            edits.rule(&rule.entry.id).on(setting)
+            let edit = edits.get(&rule.entry.id).copied();
+            edit.unwrap_or_default().on(setting)
         })
-    }
-
-    /// Whether the app's own file changes the rule, or is about to.
-    fn is_changed(&self, rule: &Rule) -> bool {
-        let pending = self
-            .changes
-            .all()
-            .any(|edits| edits.rules.contains_key(&rule.entry.id));
-        if pending {
-            self.setting(rule) != rule.base
-        } else {
-            rule.changed
-        }
-    }
-
-    fn community(&self) -> Option<bool> {
-        let loaded = self.rules.value.as_ref()?.community.on;
-        let pending = self.changes.all().filter_map(|edits| edits.community);
-        Some(pending.last().unwrap_or(loaded))
     }
 
     fn is_shown(&self, rule: &Rule) -> bool {
         let [state, severity, category] = &self.filter.choices;
         let state = match state.id.as_str() {
-            view::ON => self.setting(rule).enabled,
-            view::OFF => !self.setting(rule).enabled,
-            view::CHANGED => self.is_changed(rule),
+            view::ON => rule.now.enabled,
+            view::OFF => !rule.now.enabled,
+            view::CHANGED => rule.changed,
             _ => true,
         };
         let is = |choice: &Choice, value: &str| choice.id.is_empty() || choice.id == value;
@@ -149,6 +136,7 @@ fn init(pages: &mut Pages) {
         score: NumberFieldState::empty(),
         definition: Load::default(),
         definition_open: false,
+        all_false_positives: false,
         changes: Changes::default(),
         tools: MenuState::new(),
         report: None,
@@ -157,9 +145,10 @@ fn init(pages: &mut Pages) {
 
 fn open(app: &mut App, _: &mut Tx) {
     load(app);
+    settings::load(app);
 }
 
-fn load(app: &mut App) {
+pub(super) fn load(app: &mut App) {
     let Some(cli) = app.cli.clone() else { return };
     let environment = app.environment.clone();
     let ticket = app.page_mut::<Page>().rules.begin();
@@ -169,17 +158,10 @@ fn load(app: &mut App) {
     );
 }
 
-fn loaded(app: &mut App, ticket: u64, result: Result<Snapshot, String>, tx: &mut Tx) {
+fn loaded(app: &mut App, ticket: u64, result: Result<Vec<Rule>, String>, tx: &mut Tx) {
     let page = app.page_mut::<Page>();
-    let error = result.as_ref().err().cloned();
     page.rules.finish(ticket, result);
-    if page.rules.is_loading() {
-        return;
-    }
-    if let Some(error) = error {
-        if page.rules.value.is_some() {
-            app.fail(error, tx);
-        }
+    if page.rules.is_loading() || page.rules.error.is_some() {
         return;
     }
     // Edits saved after this load began start another one when they are done.
@@ -187,7 +169,7 @@ fn loaded(app: &mut App, ticket: u64, result: Result<Snapshot, String>, tx: &mut
         return;
     }
     let saved = std::mem::take(&mut page.changes.saved);
-    let refused = saved.rules.iter().find_map(|(id, edit)| {
+    let refused = saved.iter().find_map(|(id, edit)| {
         let rule = page.rule(id)?;
         let refused = edit.enabled == Some(true) && !rule.now.enabled;
         refused.then(|| rule.enabled_lock.clone())
@@ -214,6 +196,14 @@ pub(super) fn show(app: &mut App, id: &str, tx: &mut Tx) {
     tx.scroll_into_view(view::row_key(id));
 }
 
+/// Back to the list, on the rule that was open.
+fn close(app: &mut App, tx: &mut Tx) {
+    if let Some(id) = &app.page::<Page>().selected {
+        tx.focus_when_shown(view::row_key(id), tx.by_keys());
+    }
+    select(app, None);
+}
+
 fn select(app: &mut App, id: Option<String>) {
     let page = app.page_mut::<Page>();
     if page.selected == id {
@@ -225,6 +215,7 @@ fn select(app: &mut App, id: Option<String>) {
         .map(|rule| page.setting(rule).score as f64);
     page.score = NumberFieldState::new(score);
     page.definition_open = false;
+    page.all_false_positives = false;
     page.selected = id;
 }
 
@@ -304,45 +295,31 @@ fn reset(app: &mut App, id: &str) {
 }
 
 fn change_rule(app: &mut App, id: &str, edit: Edit) {
-    let edits = Edits {
-        rules: [(id.to_owned(), edit)].into(),
-        community: None,
-    };
-    change(app, edits);
+    let changes = &mut app.page_mut::<Page>().changes;
+    merge(&mut changes.waiting, [(id.to_owned(), edit)].into());
+    app.quit_told = false;
+    save(app);
 }
 
 fn toggle_community(app: &mut App) {
-    let page = app.page::<Page>();
-    let (Some(on), Some(snapshot)) = (page.community(), &page.rules.value) else {
+    let Some(on) = settings::value(app, COMMUNITY).and_then(|on| on.as_bool()) else {
         return;
     };
-    if snapshot.community.lock.is_some() {
-        return;
-    }
-    let edits = Edits {
-        community: Some(!on),
-        ..Edits::default()
-    };
-    let hides_severe = snapshot
-        .rules
-        .iter()
-        .any(|rule| rule.source == data::Source::Community && rule.is_severe());
-    if on && hides_severe {
+    let change = move |app: &mut App| settings::change(app, COMMUNITY, (!on).into());
+    let rules = &app.page::<Page>().rules.value;
+    let is_severe = |rule: &Rule| rule.source == data::Source::Community && rule.is_severe();
+    let hides_severe = rules.iter().flatten().any(is_severe);
+    if on && hides_severe && settings::lock(app, COMMUNITY).is_none() {
         app.ask(Confirm {
             title: "Turn off community rules?".into(),
             body: "Telltale will use only its core rules and your own.".into(),
             action: "Turn off".into(),
             danger: true,
-            run: Rc::new(move |app, _| change(app, edits.clone())),
+            run: Rc::new(move |app, _| change(app)),
         });
     } else {
-        change(app, edits);
+        change(app);
     }
-}
-
-fn change(app: &mut App, edits: Edits) {
-    app.page_mut::<Page>().changes.waiting.then(edits);
-    save(app);
 }
 
 /// Saves what is waiting, one batch at a time, so the last change wins.
@@ -353,19 +330,22 @@ fn save(app: &mut App) {
     if page.changes.saving.is_some() || page.changes.waiting.is_empty() {
         return;
     }
-    let Some(snapshot) = &page.rules.value else {
-        return;
-    };
     let edits = std::mem::take(&mut page.changes.waiting);
-    let own = data::own_of(snapshot, &edits);
+    let own = |id: &String| Some((id.clone(), page.rule(id)?.own));
+    let own = edits.keys().filter_map(own).collect();
+    let mut titles = edits.keys().filter_map(|id| Some(page.rule(id)?.title()));
+    let what = match (titles.next(), titles.next()) {
+        (Some(title), None) => format!("The change of “{title}” was"),
+        _ => "The changes of rules were".to_owned(),
+    };
     page.changes.saving = Some(edits.clone());
     app.save(
         move || data::save(&cli, &environment, &edits, &own),
-        |app, result, tx| {
+        move |app, result, tx| {
             let changes = &mut app.page_mut::<Page>().changes;
             let edits = changes.saving.take().unwrap_or_default();
             if result.is_ok() {
-                changes.saved.then(edits);
+                merge(&mut changes.saved, edits);
             }
             if changes.waiting.is_empty() {
                 if !changes.saved.is_empty() {
@@ -376,7 +356,7 @@ fn save(app: &mut App) {
                 save(app);
             }
             if let Err(error) = result {
-                app.fail(error, tx);
+                app.fail(format!("{what} not saved: {}", ui::plain(&error)), tx);
             }
         },
     );

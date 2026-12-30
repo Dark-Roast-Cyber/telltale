@@ -55,13 +55,12 @@ impl Known {
 /// The first key segments under one title, in page order. A segment that is
 /// not listed gets a group of its own at the end.
 pub static GROUPS: &[(&str, &[&str])] = &[
-    ("Detection", &["rules", "detections"]),
+    ("Detection", &["detections", "rules"]),
     ("Risk levels", &["risk_thresholds"]),
     ("Events", &["events", "install_inventory"]),
     ("Scanning", &["watch", "scan", "diagnostics"]),
     ("Event log", &["log_rotation"]),
     ("Health alerts", &["operational_alerts"]),
-    ("Hooks", &["hooks"]),
     ("Tokenization", &["tokenization"]),
 ];
 
@@ -70,7 +69,6 @@ const FAILURE: &[(&str, &str)] = &[("allow", "Allow"), ("ask", "Ask"), ("deny", 
 /// In page order within a group.
 #[rustfmt::skip]
 pub static KNOWN: &[Known] = &[
-    common("rules.community", "Community rules", "Also use the community rules that come with Telltale"),
     common("detections.process_chain", "Process chains", "Detect risky programs started one from another"),
     common("detections.related_session_scoring", "Related-step scoring", "Score a session by its strongest group of related steps. Fewer reviews, and a few attacks are missed"),
 
