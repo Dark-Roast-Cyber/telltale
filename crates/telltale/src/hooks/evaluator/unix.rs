@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use super::protocol::{CONNECT_TIMEOUT, Channel, PROBE_TIMEOUT, exchange, remaining};
 use super::{ClientOutcome, ServeError, daemon};
 use crate::hooks::config::Config;
+use crate::hooks::gate::Gate;
 use crate::hooks::harness::Harness;
 use crate::hooks::state::create_private_dir;
 
@@ -285,6 +286,7 @@ pub fn request(
     harness: Harness,
     fingerprint: &str,
     payload: &[u8],
+    gate: Gate,
     timeout: Duration,
 ) -> ClientOutcome {
     if !socket.exists() {
@@ -297,7 +299,7 @@ pub fn request(
     let Some(mut stream) = connect_within(socket, CONNECT_TIMEOUT) else {
         return ClientOutcome::NotDelivered("evaluator_unreachable");
     };
-    exchange(&mut stream, harness, fingerprint, payload, timeout)
+    exchange(&mut stream, harness, fingerprint, payload, gate, timeout)
 }
 
 /// The socket and its directory belong to this user and are not writable

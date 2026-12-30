@@ -115,6 +115,7 @@ fn ask(dir: &Path, fingerprint: &str, payload: &[u8]) -> ClientOutcome {
         Harness::ClaudeCode,
         fingerprint,
         payload,
+        Gate::Enforce,
         Duration::from_secs(10),
     )
 }

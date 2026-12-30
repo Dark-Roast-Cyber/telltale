@@ -301,8 +301,12 @@ group; failed cleanup cannot release a still-live slot.
   waits fit in it, and the wait for the evaluator is cut to leave the piece time
   limit, whatever `hooks.evaluator.request_timeout_ms` says. In detect-only mode
   the deadline is 9 s, inside the 10 s at which the hook gives up
-  (`gate::DETECT_ONLY_DEADLINE`). A call waits for its session's lock, then gets the
-  strict policy (`state_lock_timeout`). How long it waited is recorded apart
+  (`gate::DETECT_ONLY_DEADLINE`), and the wait for the evaluator is 6 s at most
+  (`gate::DETECT_ONLY_EVALUATOR_WAIT`), which leaves 3 s to evaluate in-process.
+  A lower `request_timeout_ms` shortens it, to no less than 2.5 s (6.5 s while
+  enforcing). In both modes a call may queue in the evaluator for 4 s by default,
+  so parallel calls fall back as rarely in one as in the other. A call waits for
+  its session's lock, then gets the strict policy (`state_lock_timeout`). How long it waited is recorded apart
   from its scans, in milliseconds: `evaluation.lock_wait_ms` on its decision
   or result finding (from the process that took the lock, the evaluator's
   included), and `lock_wait_ms` on the `error` record of a call that gave up

@@ -162,6 +162,7 @@ mod unsupported {
 
     use super::{ClientOutcome, ServeError};
     use crate::hooks::config::Config;
+    use crate::hooks::gate::Gate;
     use crate::hooks::harness::Harness;
 
     /// Fallback code recorded as `evaluation.evaluator_fallback`.
@@ -172,6 +173,7 @@ mod unsupported {
         _harness: Harness,
         _fingerprint: &str,
         _payload: &[u8],
+        _gate: Gate,
         _timeout: Duration,
     ) -> ClientOutcome {
         ClientOutcome::NotDelivered(UNSUPPORTED_PLATFORM)
@@ -202,6 +204,7 @@ mod unsupported {
                     Harness::ClaudeCode,
                     "fp",
                     b"{}",
+                    Gate::Enforce,
                     Duration::from_secs(1)
                 ),
                 ClientOutcome::NotDelivered(UNSUPPORTED_PLATFORM)

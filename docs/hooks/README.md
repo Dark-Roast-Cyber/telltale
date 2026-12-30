@@ -475,7 +475,7 @@ hooks:
     enabled: true        # TELLTALE_HOOKS_EVALUATOR
     autostart: true      # first evaluated hook starts it detached; hooks fall back in-process
     idle_timeout_secs: 1800
-    request_timeout_ms: 10000
+    request_timeout_ms: 10000   # longest wait for its answer; detect-only waits 6000 at most
     # socket: <path>     # default: <state dir>/evaluator.sock
 ```
 

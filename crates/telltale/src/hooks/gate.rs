@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::hooks::config::{Config, Mode};
-use crate::hooks::engine::Limits;
+use crate::hooks::engine::{HOOK_DEADLINE, Limits, PIECE_SCAN_LIMIT};
 
 /// What a hook would give the harness: stdout JSON and an exit status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +76,15 @@ pub const DETECT_ONLY_DEADLINE: Duration = Duration::from_secs(10);
 /// follows its last wait, and for the record of a call it does not evaluate.
 const DETECT_ONLY_SCAN_TIME: Duration = Duration::from_secs(1);
 
+/// The longest a detect-only hook waits for the evaluator. It leaves 3 s to
+/// build the pipeline here when no answer came. How the evaluator divides the
+/// wait is beside its own margin (`evaluator::protocol`).
+pub const DETECT_ONLY_EVALUATOR_WAIT: Duration = Duration::from_secs(6);
+const _: () = assert!(
+    DETECT_ONLY_EVALUATOR_WAIT.as_secs() + 3 + DETECT_ONLY_SCAN_TIME.as_secs()
+        <= DETECT_ONLY_DEADLINE.as_secs()
+);
+
 impl Gate {
     /// The gate for a configuration as the host loaded it. `declares_enforce`
     /// is asked only when the configuration did not load: whether what could
@@ -104,6 +113,15 @@ impl Gate {
         match self {
             Self::DetectOnly => limits.within(DETECT_ONLY_DEADLINE - DETECT_ONLY_SCAN_TIME),
             Self::Enforce => limits,
+        }
+    }
+
+    /// The longest a hook behind this gate waits for the evaluator, from the
+    /// hook's start. What is left is for evaluating in-process.
+    pub fn evaluator_wait(self) -> Duration {
+        match self {
+            Self::DetectOnly => DETECT_ONLY_EVALUATOR_WAIT,
+            Self::Enforce => HOOK_DEADLINE - PIECE_SCAN_LIMIT,
         }
     }
 

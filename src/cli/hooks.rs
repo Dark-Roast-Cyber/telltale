@@ -1696,11 +1696,11 @@ fn answer_from_runtime(
 ) -> Answer {
     // The runtime's waits are cut to what is left of the hook's deadline, and
     // so is the wait for the evaluator.
-    let limits = Gate::for_mode(config.mode).limits();
+    let gate = Gate::for_mode(config.mode);
     let runtime = |config: Config| {
         Runtime::new(config)
             .with_diagnostics(stderr_diagnostics())
-            .with_limits(limits)
+            .with_limits(gate.limits())
             .started_at(started)
     };
     // No evaluator transport here: skip the endpoint and the fingerprint
@@ -1726,12 +1726,10 @@ fn answer_from_runtime(
         && let Ok(socket) = config.resolved_socket_path()
     {
         // An evaluator that does not answer leaves time to evaluate here.
-        let remaining = limits
-            .hook_deadline
-            .saturating_sub(limits.piece_scan)
-            .saturating_sub(started.elapsed());
-        let timeout = Duration::from_millis(config.evaluator.request_timeout_ms).min(remaining);
-        match evaluator::request(&socket, harness, &config.fingerprint(), bytes, timeout) {
+        let fingerprint = config.fingerprint();
+        let longest = gate.evaluator_wait().saturating_sub(started.elapsed());
+        let timeout = Duration::from_millis(config.evaluator.request_timeout_ms).min(longest);
+        match evaluator::request(&socket, harness, &fingerprint, bytes, gate, timeout) {
             ClientOutcome::Answered(output) => return Answer::output(output),
             ClientOutcome::DeliveredNoAnswer { code, request_id } => {
                 let mut runtime = runtime(config);

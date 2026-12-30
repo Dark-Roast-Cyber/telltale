@@ -4,7 +4,9 @@
 use std::io::Read;
 
 use super::*;
-use crate::hooks::evaluator::protocol::{read_frame_by, remaining, write_frame_by};
+use crate::hooks::evaluator::protocol::{
+    DEADLINE_MARGIN, read_frame_by, remaining, write_frame_by,
+};
 
 /// A guard on the constants: the wait for the lock, the evaluation up to the
 /// limit and the reply fit the margin. What is left, about 250 ms, is for the
