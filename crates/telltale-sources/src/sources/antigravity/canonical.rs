@@ -171,14 +171,22 @@ impl Step<'_> {
                     ));
                 }
                 let body = declare_in(TOOLS, body, None);
-                // Facets are never built from an argument that was replaced.
-                let facets = [("CommandLine", "command.text"), ("Path", "resource.path")]
-                    .into_iter()
-                    .filter(|(key, _)| !body.bounded_member(BoundedTarget::Arguments, key))
-                    .filter_map(|(key, facet)| {
-                        Some((facet, call.arguments.as_ref()?.get(key)?.as_str()?))
-                    })
-                    .collect::<Vec<_>>();
+                // Facets are never built from an argument that was replaced. A tool that is
+                // not built in, an MCP server's for one, has the common keys.
+                let facets = [
+                    ("command.text", ["CommandLine", "command", "cmd"]),
+                    ("resource.path", ["Path", "file_path", "path"]),
+                ]
+                .into_iter()
+                .filter_map(|(facet, keys)| {
+                    let arguments = call.arguments.as_ref()?;
+                    let text = keys.into_iter().find_map(|key| {
+                        let is_whole = !body.bounded_member(BoundedTarget::Arguments, key);
+                        arguments.get(key)?.as_str().filter(|_| is_whole)
+                    })?;
+                    Some((facet, text))
+                })
+                .collect::<Vec<_>>();
                 let mut builder =
                     self.builder(ObservationBody::Tool(body), ObservationStage::ToolRequested)?;
                 for path in paths {

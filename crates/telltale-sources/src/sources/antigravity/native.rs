@@ -194,7 +194,10 @@ fn native_record(
                 }
                 let mut name = stated_text(call.get("name"));
                 let mut arguments = call.get("args").cloned();
-                if let (Some(called), Some(input)) = (&name, arguments.take()) {
+                // Taken only once there is a name: a call without one keeps them.
+                if let Some(called) = &name
+                    && let Some(input) = arguments.take()
+                {
                     let (tool, input) = reached_tool(called, input);
                     (name, arguments) = (Some(tool), Some(input));
                 }
@@ -236,9 +239,8 @@ fn native_record(
     let holds_no_calls = discriminator.is_some_and(|kind| {
         kind == "USER_INPUT" || is_result || METADATA_STEP_TYPES.contains(&kind)
     });
-    let lacks_arguments = |call: &AntigravityCall| {
-        call.name.is_some() && call.arguments.as_ref().is_none_or(Value::is_null)
-    };
+    let lacks_arguments =
+        |call: &AntigravityCall| call.arguments.as_ref().is_none_or(Value::is_null);
     let is_empty = calls.is_empty() && content.is_none() && value.get("thinking").is_none();
     // Such as the calls themselves. No other key of a response holds a structure.
     let hides_structure = calls.is_empty()

@@ -603,3 +603,69 @@ fn a_response_with_an_unknown_structure_and_no_calls_is_listed() {
         );
     }
 }
+
+/// A call the reader cannot name keeps its arguments, which are evaluated without the
+/// name as another source's are.
+#[test]
+fn a_call_without_a_usable_name_keeps_its_arguments() {
+    let arguments = json!({"CommandLine": "ls"});
+    for (call, code) in [
+        (json!({"args": arguments}), None),
+        (
+            json!({"name": 7, "args": arguments}),
+            Some("unusable_tool_name"),
+        ),
+    ] {
+        let batch = acquire(&[calls(1, &[call.clone(), command("pwd")]), result(2, "a")]);
+        assert_eq!(codes(&batch), Vec::from_iter(code), "{call}");
+        let requests: Vec<_> = batch
+            .observations
+            .iter()
+            .filter(|observation| observation.stage() == ObservationStage::ToolRequested)
+            .map(tool)
+            .collect();
+        assert_eq!(requests.len(), 2, "{call}");
+        let kept = JsonValue::try_from_source_value(&arguments).unwrap();
+        assert_eq!(requests[0].arguments(), Some(&kept), "{call}");
+        assert_eq!(requests[1].name(), Some("run_command"));
+    }
+}
+
+/// A call with neither is listed, and costs neither the rest of its step nor the place
+/// by which the results after it are known.
+#[test]
+fn a_call_with_nothing_in_it_is_listed_and_costs_nothing_else() {
+    for (empty, code) in [
+        (json!({}), "invalid_tool_request"),
+        (json!(7), "invalid_tool_request"),
+        (json!({"name": null, "args": null}), "unusable_content"),
+    ] {
+        let step = calls(1, &[command("ls"), empty.clone(), command("pwd")]);
+        let steps = [
+            step,
+            result(2, "a"),
+            result(3, "b"),
+            result(4, "c"),
+            calls(5, &[command("id")]),
+        ];
+        let batch = acquire(&steps);
+        assert_eq!(codes(&batch), [code], "{empty}");
+        let named = |stage| {
+            let of_stage = batch
+                .observations
+                .iter()
+                .filter(move |o| o.stage() == stage);
+            of_stage.filter(|o| tool(o).name().is_some()).count()
+        };
+        assert_eq!(named(ObservationStage::ToolRequested), 3, "{empty}");
+        assert_eq!(
+            result_tools(&batch),
+            [
+                (2, Some("run_command")),
+                (3, None),
+                (4, Some("run_command"))
+            ],
+            "{empty}"
+        );
+    }
+}
