@@ -650,7 +650,8 @@ the floors.
 
 A record, an OpenCode message or a source over its canonical retention is read
 again with less of its calls' values, those of the largest records first: the
-long text of tools that no table lists, and then more where that is not enough.
+long text of tools that the client's table does not list, and then more where that
+is not enough.
 Each replacement is recorded and reported as a `BoundedUnit`, and only a record that
 still does not fit is quarantined (`unbounded_value`).
 
@@ -835,7 +836,7 @@ from every observation. A source within them is unchanged.
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance.
-- Long text of tools that no table lists: a source that holds arguments of such
+- Long text of tools that the client's table does not list: a source that holds arguments of such
   tools over 4 KiB and has no room to evaluate them is evaluated without them,
   and only that second reading is reported, so they cost no other call its
   evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
@@ -1739,9 +1740,10 @@ replaced before redaction. A tool argument string over 4 KiB is kept whole,
 up to 64 KiB for the call, where the client's tool table declares it as
 authored text: shell commands, patches, written and replaced file text,
 notebook and script source, and prompts and messages to other agents. So are the
-words of a completed Codex command. A tool no table lists, such as an MCP
-server's, has every string argument kept that way, since its argument names say
-nothing certain about what they hold. Any
+words of a completed Codex command. A tool the client's table does not list, such
+as a plugin's or an MCP server's, has every string argument kept that way, since
+its argument names say nothing certain about what they hold. That another client
+has a tool of that name changes nothing. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced; rules read [lines from both ends of it](rule-format.md#long-results).

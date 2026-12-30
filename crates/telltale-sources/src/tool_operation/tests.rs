@@ -1,7 +1,7 @@
 use super::*;
 
-mod experimental_tables;
 mod hook_journal;
+mod other_tables;
 mod own_text;
 fn tool(name: &str, arguments: serde_json::Value) -> ToolObservation {
     ToolObservation::new()
@@ -377,10 +377,9 @@ fn qwen_declares_its_authored_text_arguments() {
     assert_eq!(text_rows(qwen::tools::TOOLS), expected);
 }
 
-/// A name's declaration joins every adapter's row of that name, wherever the
-/// name is read, including a hook journal read with a table that has no row
-/// for it. No name loses a key the one former shared list gave it. Only
-/// strictness is not shared.
+/// A name's keys join every adapter's row of that name, wherever it is read, also
+/// where no own row is. No name loses a key that the one former shared list gave it.
+/// Strictness is not shared; what else an unlisted name keeps is in [`other_tables`].
 #[test]
 fn every_formerly_shared_declaration_holds_for_every_table() {
     let expected: &[TextRow] = &[
@@ -453,9 +452,10 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             actual.sort_unstable();
             keys.sort_unstable();
             let strict = *strict && *client == ClientId::OpenCode;
+            let whole = *whole || own.iter().all(|spec| !spec.is_named(name));
             assert_eq!(
                 (actual, declared.whole(), declared.strict()),
-                (keys, *whole, strict),
+                (keys, whole, strict),
                 "{client:?} {name}"
             );
         }

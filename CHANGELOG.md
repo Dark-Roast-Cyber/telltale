@@ -50,6 +50,10 @@
 - Added, MCP inventory: Google Antigravity's `~/.gemini/config/mcp_config.json`
   (experimental), read only on opt-in. A file with comments or trailing commas is
   reported as invalid.
+- Fixed, scan: a command over 4 KiB in a plugin's or an MCP server's tool was not
+  evaluated where another harness has a built-in tool of the same name, such as
+  `execute`, `wait` or `Monitor`. It is now read as in any other tool Telltale does not
+  know.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.

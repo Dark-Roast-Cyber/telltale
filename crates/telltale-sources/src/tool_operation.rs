@@ -21,11 +21,12 @@
 //! A row also declares which argument keys hold authored text (commands, file
 //! bodies, patches, prompts, messages) and so keep the direct-text budget
 //! instead of the structured string bound when the call is converted
-//! ([`argument_text`]). A supported client's text declaration of a tool name
-//! holds wherever that exact name is read, as the one shared list it replaces
-//! did: a hook journal reports some tools under another harness's spelling. An
-//! experimental client's holds for that client only. It changes the bound only;
-//! detection reads a key as content only through `authored()`.
+//! ([`argument_text`]). A supported client's keys for a tool name hold wherever
+//! that exact name is read: a hook journal reports some tools under another
+//! harness's spelling. An experimental client's hold for that client only. That
+//! no other key of a tool holds such text is for the client's own table alone to
+//! say. All this changes the bound only; detection reads a key as content only
+//! through `authored()`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -343,18 +344,18 @@ pub(crate) fn declare_in(
     }
 }
 
-/// The authored text declared for a call named `name`: its row in `table`
-/// together with every supported client's row of that exact name, so a name
-/// keeps its declaration wherever it is read (a hook journal can report a tool
-/// under another harness's spelling). What makes the arguments invalid is
-/// `table`'s own to say. For no name, one none of these tables lists, and one
-/// MCP servers give their tools, no key is known to be a control, so every
-/// string is text, but under [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+/// The authored text declared for a call named `name`: its row in `table`, and
+/// the keys of every supported client's row of that exact name, as a hook journal
+/// can report a tool under another harness's spelling. Another client's row only
+/// adds keys: the name can be another tool's here, such as a plugin's. What makes
+/// the arguments invalid is `table`'s own to say.
 ///
-/// So a row also narrows: a name that becomes listed keeps long text under the
-/// keys its rows declare only. An experimental client's rows are therefore read
-/// for that client alone. Its opt-in, or its being built in, changes no other
-/// client's calls.
+/// No key is known to be a control for no name, for one that `table` does not list
+/// and for one MCP servers give their tools. Every string is text then, but under
+/// [`ValueBounds::Listed`] and [`ValueBounds::Small`].
+///
+/// An experimental client's rows are read for that client alone: its opt-in, or its
+/// being built in, changes no other client's calls.
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
 /// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
@@ -364,22 +365,12 @@ pub(crate) fn argument_text(
     name: Option<&str>,
     bounds: ValueBounds,
 ) -> ArgumentText {
-    let shared = crate::clients::supported_clients().iter();
-    argument_text_with(table, shared.map(|client| client.id), name, bounds)
-}
-
-/// [`argument_text`], where the tables of `sharing` are the shared ones.
-fn argument_text_with(
-    table: &[ToolSpec],
-    sharing: impl Iterator<Item = ClientId>,
-    name: Option<&str>,
-    bounds: ValueBounds,
-) -> ArgumentText {
     let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
     let own = table.iter().map(|spec| (spec, true));
-    let shared = sharing
-        .filter_map(self::table)
+    let shared = crate::clients::supported_clients()
+        .iter()
+        .filter_map(|client| self::table(client.id))
         .flatten()
         .map(|spec| (spec, false));
     let mut strict = false;
@@ -389,7 +380,7 @@ fn argument_text_with(
         .filter(|(spec, _)| name.is_some_and(|name| spec.is_named(name)));
     let mut listed = false;
     for (spec, own) in rows {
-        listed = true;
+        listed |= own;
         strict |= journal && spec.strict_text;
         let session_text = if journal { &[] } else { spec.session_text };
         for key in spec.text.iter().chain(session_text) {
@@ -427,7 +418,8 @@ fn argument_text_with(
     declared
 }
 
-/// The declaration of a tool that no table lists: every string is text.
+/// The declaration of a tool that its client's table does not list: every string
+/// is text.
 fn unlisted(declared: ArgumentText, bounds: ValueBounds) -> ArgumentText {
     match bounds {
         ValueBounds::Listed(_) | ValueBounds::Small => declared.with_less_text(),
@@ -455,8 +447,8 @@ pub(crate) enum ValueBounds {
     /// room is not known ([`ToolObservation::with_fitted_values`]).
     Fit,
     /// [`ValueBounds::OmitText`], or [`ValueBounds::FitTo`] a room, with the
-    /// structured bounds for the text of a tool no table lists: for a source
-    /// with no room for that ([`Retention::Listed`]).
+    /// structured bounds for the text of a tool its client's table does not list:
+    /// for a source with no room for that ([`Retention::Listed`]).
     Listed(Option<usize>),
     /// [`ValueBounds::FitTo`] with [`SMALL_VALUES_BYTES`], and without a text
     /// derived from arguments that are kept: for a source with no room for all
