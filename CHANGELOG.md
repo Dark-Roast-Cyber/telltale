@@ -21,16 +21,13 @@
   changes by this can be reported once more. Cookies in other forms are not recognized:
   the [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists the limits.
 - Changed, privacy: the password in `curl -u user:password` is masked, and so is that of
-  `--user`, `-U` and `--proxy-user`. The name of the user stays. This holds where only
-  options without an argument stand between `curl` and the option, in a command and in a
-  list of arguments. The password ends at the first blank, quote or sign that a shell can
-  act on, such as `;` or `$`, so that no command is hidden with it. In quotes such signs
-  are masked too where the text is that one `curl` alone, and in a list in JSON text.
-  Otherwise the part of the password behind the sign stays readable. The same options of
-  other programs, such as `docker run -u`, stay. Evidence that changes by this can be
-  reported once more. The [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists
-  the limits, for example an option with an argument before `-u`, and `cmd.exe`, where a
-  command in single quotes can be hidden.
+  `--user`, `-U` and `--proxy-user`. The name of the user stays. What is masked is one word
+  behind the first colon, up to the first blank, quote or sign that a shell can act on. A
+  password with such a sign shows the part from there on, in quotes too. Only options
+  without an argument can stand between `curl` and the option. Evidence that changes by
+  this can be reported once more. The
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what stays readable, and
+  what can be masked beside a password.
 - Known limit, scan and watch: when a chain that was reported completes again in the same
   session, there may be no new alert. For a second script that is downloaded and run, only
   the download is reported. A second credential read and upload with `azcopy`, also to

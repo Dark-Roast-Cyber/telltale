@@ -1,15 +1,13 @@
 //! The password in the `user:password` that a `curl` gets with `-u`, `--user`, `-U` or
-//! `--proxy-user`: what stands behind the first colon. The name of the user stays. A part
-//! of the last step ([`super::neighbour_values`]).
+//! `--proxy-user`: the run of plain characters behind the first colon. The name of the
+//! user stays. A part of the last step ([`super::neighbour_values`]).
+//!
+//! The run ends at the first blank, quote or sign that a shell can act on, whatever stands
+//! around it. What quotes mean depends on the whole text and on who reads it again, so
+//! they tell nothing here. The most that this can hide is one such word.
 //!
 //! Between the `curl` and the option only options without an argument can stand, as words
-//! or as items of a list. The password is then a run of plain characters: up to the first
-//! blank, quote or sign that a shell can act on. Whatever the quotes around it do, such a
-//! run is a part of that one word, so it can be no command.
-//!
-//! What stands behind such a sign counts only where nothing can run it
-//! ([`quoted_end`]): in quotes in a text that is that `curl` alone, and in a list in JSON
-//! text. A second shell, a function or a later command can run it in any other text.
+//! or as items of a list: else the option can be the argument of the one before it.
 
 use std::collections::BTreeSet;
 use std::ops::{Bound, Range};
@@ -17,16 +15,18 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::declared_values::{is_quote, shows};
+use super::declared_values::shows;
 use super::escaped_names::line_end;
-use super::neighbour_values::{beside_all_markers, blanks, marker_at, markers};
+use super::neighbour_values::{beside_all_markers, marker_at};
 use super::{
     JSON_ESCAPE, OTHER_ESCAPE, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX, TRUNCATED_TAIL_MARKER,
     floor_char_boundary,
 };
 
-/// Blanks between two words, also written as escapes, and line breaks behind a `\`.
-const GAP: &str = r"(?:\s|\\+(?:\s|[nrt]))+";
+/// Blanks between two words, and line breaks behind a `\`, also as JSON text holds both,
+/// once (`\\\n`) or twice: with more before the `n` than its own.
+const GAP: &str =
+    r"(?:[^\S\r\n]|\\+[^\S\r\n]|\\+\r?\n|\\{1,2}t|(?:\\\\(?:\\{4})+|\\(?:\\\\)+)(?:r\\{1,2})?n)+";
 /// A quote with the backslashes before it, or as JSON text can hold it.
 const QUOTE: &str = r#"(?:\\*["']|\\+u002[27])"#;
 /// The letters of the options without an argument, which can stand in one word.
@@ -44,88 +44,76 @@ const LONG: &str = "anyauth|append|basic|ca-native|cert-status|compressed|compre
     retry-all-errors|retry-connrefused|show-error|show-headers|silent|ssl|ssl-no-revoke|\
     ssl-reqd|sslv2|sslv3|styled-output|tcp-fastopen|tcp-nodelay|tlsv1|tlsv1\\.[0-3]|\
     trace-ids|trace-time|use-ascii|verbose";
-/// What ends a password that no quotes tell, and is in no name of a user.
+/// What ends a password, and is in no name of a user.
 const SIGNS: &str = "\"'`\\\\$(){}\\[\\]<>|;&,‘’‚‛“”„‟";
+/// Parameters of PowerShell's `curl` that take a value behind a colon, and read as `-U`
+/// and `-O`. Their names can be cut short.
+const PARAMETERS: [&str; 2] = ["uri", "outfile"];
+/// The most that is read of a path before a name, and compared of a password.
+const MAX_BYTES: usize = 1024;
+/// The most passwords that one with a marker in it is compared with.
+const MAX_COMPARED: usize = 64;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("curl password regex")
 }
 
-/// One of the options behind `before`, up to where its password starts.
-fn option_regex(before: &str) -> Regex {
-    let next = format!(r"(?:{GAP}|{QUOTE}\s*,(?:\s|\\+[nrt])*{QUOTE})");
-    let before = before.replace("NEXT", &next);
-    let user = user_pattern();
+/// One of the options behind `name` and `between`, up to where its password starts. Words
+/// have a gap between them, and items a comma: in `between`, `FIRST` stands for that
+/// behind the name, which can be in quotes, and `NEXT` for the others.
+fn option_regex(name: &str, between: &str) -> Regex {
+    let markers = REPLACEMENT_MARKERS.map(regex::escape).join("|");
+    let items = format!(r"{QUOTE}\s*,(?:\s|\\+[nrt])*{QUOTE}");
+    let first = format!("{QUOTE}?{GAP}");
+    let option = [(first.as_str(), GAP), (&items, &items)].map(|(first, next)| {
+        let between = between.replace("FIRST", first).replace("NEXT", next);
+        format!("{between}(?:-{LETTERS}*[uU](?:{next})?|--(?:proxy-)?user(?:=|{next}))")
+    });
     regex(&format!(
-        r"{before}(?:-{LETTERS}*[uU]{next}?|--(?:proxy-)?user(?:=|{next}))(?:\$?{QUOTE}+)?(?P<user>{user}):{QUOTE}*"
+        r"{name}(?:{})(?:\$?{QUOTE}+)?(?P<user>(?:{markers}|[^\s\pC:%{SIGNS}]|\\\\?[a-mo-qsvwyzA-Z])*):{QUOTE}*",
+        option.join("|")
     ))
 }
 
-fn marker_pattern() -> String {
-    let markers = REPLACEMENT_MARKERS.map(regex::escape);
-    format!("(?:{})", markers.join("|"))
-}
-
-fn user_pattern() -> String {
-    let marker = marker_pattern();
-    format!(r"(?:{marker}|[^\s\pC:%{SIGNS}]|\\\\?[a-mo-qsvwyzA-Z])*")
-}
-
-/// One behind a `curl`, with nothing between them but options without an argument.
+/// Those of a `curl`.
 static CURL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    option_regex(&format!(
-        r"(?:^|[^\w.\-]|{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<name>(?i:curl(?:\.exe)?)){QUOTE}??(?:NEXT(?:-{LETTERS}+|--(?:{LONG})))*NEXT"
-    ))
+    option_regex(
+        &format!(r"(?:^|[^\w.\-]|{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<name>)(?i:curl(?:\.exe)?)"),
+        &format!("FIRST(?:(?:-{LETTERS}+|--(?:{LONG}))NEXT)*"),
+    )
 });
-/// What is left where a marker or a cut took the option too, or the user.
-static LEFT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    let (marker, user) = (marker_pattern(), user_pattern());
-    regex(&format!(
-        "(?P<name>{marker}|^[^\\s:]*?)(?:{GAP})?{QUOTE}*(?P<user>{user}):{QUOTE}*"
-    ))
-});
-/// The same option of any program.
+/// Those of any program.
 static ANY_RE: LazyLock<Regex> =
-    LazyLock::new(|| option_regex(r#"(?P<name>)(?:^|[\s"'`]|\\[nrt])"#));
+    LazyLock::new(|| option_regex(r#"(?P<name>)(?:^|[\s"'`]|\\[nrt])"#, ""));
 
-/// A run of what a password can hold without quotes.
+/// A run of what a password can hold.
 static PLAIN_RE: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r"^[^\s\pC{SIGNS}]+")));
 /// The value of a variable of `cmd` in it, which can hold a blank.
 static PERCENT_RE: LazyLock<Regex> = LazyLock::new(|| regex("%[A-Za-z_][^%]*%"));
 
-/// What ends a string in double quotes, or can run something in it.
-static DOUBLE_ENDS_RE: LazyLock<Regex> = LazyLock::new(|| regex("[\"$`\\\\]"));
-/// The same in JSON text, which a shell can read too.
-static JSON_ENDS_RE: LazyLock<Regex> = LazyLock::new(|| regex(r#"["'`\\]|\$[({]"#));
-
-/// The most that is read of a value that does not end at a sign, and of a path.
-const MAX_QUOTED_BYTES: usize = 1024;
-/// The most passwords that one with a marker in it is compared with.
-const MAX_COMPARED: usize = 64;
-
-/// Where an option with a `user:password` stands.
-struct Found {
-    name: Range<usize>,
-    user: Range<usize>,
-    /// Where the password starts.
-    from: usize,
-}
-
-fn find_all<'a>(pattern: &'a Regex, text: &'a str) -> impl Iterator<Item = Found> + 'a {
-    pattern.captures_iter(text).filter_map(|found| {
-        let name = found.name("name")?.range();
+/// Where the user and the password start that `pattern` finds.
+fn find_all<'a>(
+    pattern: &'a Regex,
+    text: &'a str,
+) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
+    let is_end = |c: char| c.is_whitespace() || "\\;|&\"'".contains(c);
+    pattern.captures_iter(text).filter_map(move |found| {
+        let (user, name) = (found.name("user")?.range(), found.name("name")?.start());
+        let from = floor_char_boundary(text, name.saturating_sub(MAX_BYTES));
+        let before = text[from..name].rsplit(is_end).next()?;
         // The last part of a URL is no program.
-        let from = floor_char_boundary(text, name.start.saturating_sub(MAX_QUOTED_BYTES));
-        let ends = |c: char| c.is_whitespace() || "\\;|&\"'".contains(c);
-        let word = text[from..name.start].rsplit(ends).next()?;
-        let is_url = word
+        let is_url = before
             .rfind("://")
-            .is_some_and(|at| line_end(&word[at..]) == word.len() - at);
-        (!is_url).then_some(Found {
-            name,
-            user: found.name("user")?.range(),
-            from: found.get(0)?.end(),
-        })
+            .is_some_and(|at| line_end(&before[at..]) == before.len() - at);
+        let from = floor_char_boundary(text, user.end.saturating_sub(16));
+        let option = text[from..user.end]
+            .rsplit(is_end)
+            .next()?
+            .to_ascii_lowercase();
+        let is_parameter = option.strip_prefix('-').is_some_and(|option| {
+            option.len() > 1 && PARAMETERS.iter().any(|name| name.starts_with(option))
+        });
+        (!is_url && !is_parameter).then_some((user, found.get(0)?.end()))
     })
 }
 
@@ -133,56 +121,8 @@ fn find_all<'a>(pattern: &'a Regex, text: &'a str) -> impl Iterator<Item = Found
 fn plain_end(text: &str, from: usize) -> usize {
     let run = PLAIN_RE.find(&text[from..]).map_or("", |run| run.as_str());
     let run = &run[..line_end(run)];
-    from + PERCENT_RE
-        .find(run)
-        .map_or(run.len(), |found| found.start())
-}
-
-/// Where the password of `found` ends in its quotes, or before what can run something in
-/// them. `json_to` is where the first sign stands that a shell could read another way, if
-/// `text` is JSON text, and `is_whole` says that nothing was cut off before it.
-fn quoted_end(text: &str, found: &Found, json_to: Option<usize>, is_whole: bool) -> Option<usize> {
-    let limit = floor_char_boundary(text, found.from + MAX_QUOTED_BYTES);
-    let value = &text[found.from..limit];
-    let end_at = |ends: &Regex| Some(found.from + ends.find(value)?.start());
-    // One with a marker was read before, in a text that can have lost its line breaks.
-    let is_line = |end: &usize| {
-        let value = &text[found.from..*end];
-        !value.contains(['\n', '\r']) && markers(value).next().is_none()
-    };
-    if text[found.name.end..].starts_with('"') && json_to.is_some_and(|to| found.from <= to) {
-        return end_at(&JSON_ENDS_RE).filter(is_line);
-    }
-    let is_open = text[..found.from].ends_with(is_quote);
-    let open = if is_open {
-        found.from
-    } else {
-        found.user.start
-    } - 1;
-    let quote = text[open..].chars().next().filter(|c| is_quote(*c))?;
-    // It is the first quote, and no other sign makes it another one.
-    if text[found.name.end..open].contains(['"', '\'', '$']) || text[..open].ends_with('\\') {
-        return None;
-    }
-    let is_path = |c: char| c.is_alphanumeric() || "/._-~".contains(c);
-    let before = text[..found.name.start]
-        .trim_end_matches(is_path)
-        .trim_end();
-    let (end, rest) = if before.is_empty() && is_whole {
-        let end = match quote {
-            '"' => end_at(&DOUBLE_ENDS_RE)?,
-            _ => found.from + value.find(quote)?,
-        };
-        (end, &text[end..])
-    } else if before.ends_with('"') && json_to.is_some_and(|to| open <= to) {
-        let end = end_at(&JSON_ENDS_RE).filter(|end| text[*end..].starts_with(quote))?;
-        (end, text[end..].split('"').next()?)
-    } else {
-        return None;
-    };
-    // A command behind it could read it again, or what the `curl` writes.
-    let is_alone = !rest.contains([';', '|', '&', '(', '`', '\\', '\n', '\r']);
-    Some(end).filter(is_line).filter(|_| is_alone)
+    let variable = PERCENT_RE.find(run);
+    from + variable.map_or(run.len(), |found| found.start())
 }
 
 /// Whether `password` behind `user` is one: no ID behind an ID and no part of a URL.
@@ -202,85 +142,44 @@ fn without_cut(text: &str) -> &str {
     text
 }
 
-/// The passwords of a text, to finish those that other rules and a cut left a part of.
+/// The passwords of a text, to know them in the finished one, where a marker can have
+/// taken the name of the `curl` or a part of the password.
 #[derive(Default)]
 pub(super) struct CurlPasswords {
     /// Those that no other program gets in the same text.
     told: BTreeSet<String>,
-    /// Whether one of them has a sign in it.
-    has_quoted: bool,
-    /// Whether there is one, and what it says stands nowhere else in the text.
-    is_only: bool,
 }
 
 impl CurlPasswords {
-    /// Those of `text`, which `is_whole` if nothing was cut off before it.
-    pub(super) fn of(text: &str, is_whole: bool) -> Self {
-        let own: Vec<_> = find_all(&CURL_RE, text).collect();
-        if own.is_empty() {
-            return Self::default();
+    pub(super) fn of(text: &str) -> Self {
+        let own: BTreeSet<_> = find_all(&CURL_RE, text).map(|(_, from)| from).collect();
+        let word = |from: usize| &text[from..plain_end(text, from)];
+        let mut told: BTreeSet<_> = own.iter().map(|from| word(*from)).collect();
+        if !told.is_empty() {
+            for (_, from) in find_all(&ANY_RE, text).filter(|(_, from)| !own.contains(from)) {
+                told.remove(word(from));
+            }
         }
-        let is_json = text.starts_with(['{', '['])
-            && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
-        let json_to = is_json.then(|| text.find(['\'', '$', '`', '\\']).unwrap_or(text.len()));
-        let (mut words, mut quoted) = (BTreeSet::new(), BTreeSet::new());
-        // Those that stand where a shell can run what follows them.
-        let mut bare = BTreeSet::new();
-        for found in &own {
-            let end = plain_end(text, found.from);
-            let word = &text[found.from..end];
-            words.insert(word);
-            match quoted_end(text, found, json_to, is_whole).filter(|quoted| *quoted > end) {
-                Some(end) => quoted.insert((word, &text[found.from..end])),
-                None => bare.insert(word),
-            };
-        }
-        let places: BTreeSet<_> = own.iter().map(|found| found.from).collect();
-        for found in find_all(&ANY_RE, text).filter(|found| !places.contains(&found.from)) {
-            let word = &text[found.from..plain_end(text, found.from)];
-            words.remove(word);
-            bare.insert(word);
-        }
-        quoted.retain(|(word, _)| !bare.contains(word));
-        words.remove("");
-        let is_only = own.len() == 1
-            && words
-                .first()
-                .is_some_and(|word| text.matches(word).count() == 1);
-        let quoted_forms = quoted
-            .iter()
-            .flat_map(|(_, quoted)| [(*quoted).to_owned(), blanks(quoted)]);
+        told.remove("");
         Self {
-            has_quoted: !quoted.is_empty(),
-            is_only,
-            told: words
-                .iter()
-                .map(|word| (*word).to_owned())
-                .chain(quoted_forms)
-                .collect(),
+            told: told.into_iter().map(str::to_owned).collect(),
         }
     }
 
     /// The ranges to cover in `text`, which can be the finished one.
     pub(super) fn values(&self, text: &str) -> Vec<Range<usize>> {
         let cut = without_cut(text).len();
-        let own = find_all(&CURL_RE, text).map(|found| {
-            let end = self.told_end(text, found.from, cut);
-            let end = end.unwrap_or_else(|| plain_end(text, found.from));
-            (found, end)
+        let own = find_all(&CURL_RE, text).map(|(user, from)| {
+            let end = self.told_end(text, from, cut);
+            (user, from..end.unwrap_or_else(|| plain_end(text, from)))
         });
-        // A marker or a cut can have taken the name. Another program can stand there too,
-        // so those have to be told.
-        let marked = (!self.told.is_empty()).then(|| find_all(&ANY_RE, text));
-        let left = self.is_only.then(|| find_all(&LEFT_RE, text));
-        let marked = marked.into_iter().flatten();
-        let marked = marked
-            .chain(left.into_iter().flatten())
-            .filter_map(|found| Some((self.told_end(text, found.from, cut)?, found)))
-            .map(|(end, found)| (found, end));
-        own.chain(marked)
-            .filter(|(found, end)| is_password(&text[found.user.clone()], &text[found.from..*end]))
-            .map(|(found, end)| found.from..end)
+        let any = (!self.told.is_empty()).then(|| find_all(&ANY_RE, text));
+        let any = any.into_iter().flatten();
+        let any =
+            any.filter_map(|(user, from)| Some((user, from..self.told_end(text, from, cut)?)));
+        own.chain(any)
+            .filter(|(user, value)| is_password(&text[user.clone()], &text[value.clone()]))
+            .map(|(_, value)| value)
             .collect()
     }
 
@@ -288,47 +187,37 @@ impl CurlPasswords {
     /// `cut` left of one.
     fn told_end(&self, text: &str, from: usize, cut: usize) -> Option<usize> {
         let word = &text[from..plain_end(text, from)];
-        let mut run = from + word.len();
-        while let Some(marker) = marker_at(text, run).filter(|_| run < cut) {
-            run = plain_end(text, run + marker);
+        let mut end = from + word.len();
+        while let Some(marker) = marker_at(text, end).filter(|_| end < cut) {
+            end = plain_end(text, end + marker);
         }
-        let limit = floor_char_boundary(text, from + MAX_QUOTED_BYTES);
-        let close = |quote| Some(from + text[from..limit].find(quote)?);
-        let quotes = ['"', '\''].map(|quote| self.has_quoted.then(|| close(quote)).flatten());
-        let ends = [Some(run), quotes[0], quotes[1], Some(cut)];
-        let start = (Bound::Included(word), Bound::Unbounded);
-        let told = || {
-            let told = self.told.range::<str, _>(start);
-            told.take_while(|told| told.starts_with(word))
-                .take(MAX_COMPARED)
-        };
-        let ends = ends.into_iter().flatten();
-        ends.filter(|end| (from + 1..=limit).contains(end))
-            .filter(|end| told().any(|told| is_left_of(told, &text[from..*end], *end == cut)))
-            .max()
+        let shown = &text[from..end];
+        if self.told.contains(shown) {
+            return Some(end);
+        }
+        let from = (Bound::Included(word), Bound::Unbounded);
+        let mut told = self.told.range::<str, _>(from).take(MAX_COMPARED);
+        told.any(|told| told.len() <= MAX_BYTES && is_left_of(told, shown, end == cut))
+            .then_some(end)
     }
 }
 
-/// Whether `shown` is `told`, or what markers left of it, and a cut if it `is_cut`.
+/// Whether `shown` is what markers left of `told`, and a cut if it `is_cut`.
 fn is_left_of(told: &str, shown: &str, is_cut: bool) -> bool {
-    let mut parts: Vec<_> = beside_all_markers(shown).collect();
-    let last = parts.pop().unwrap_or_default();
-    let mut rest = told;
-    for (nth, part) in parts.iter().enumerate() {
-        let Some(at) = rest.find(part).filter(|at| nth > 0 || *at == 0) else {
-            return false;
-        };
-        rest = &rest[at + part.len()..];
+    let mut rest = Some(told);
+    for (nth, part) in beside_all_markers(shown).enumerate() {
+        rest = rest.and_then(|rest| match nth {
+            0 => rest.strip_prefix(part),
+            _ => rest.split_once(part).map(|(_, after)| after),
+        });
     }
-    match (parts.is_empty(), is_cut) {
-        (true, true) => rest.starts_with(last),
-        (true, false) => rest == last,
-        (false, true) => rest.contains(last),
-        (false, false) => rest.ends_with(last),
-    }
+    let last = beside_all_markers(shown).last().unwrap_or_default();
+    rest.is_some_and(|rest| {
+        is_cut || rest.is_empty() || last.len() < shown.len() && told.ends_with(last)
+    })
 }
 
-/// The passwords that each `curl` in the whole `text` gets.
+/// The passwords that each `curl` in `text` gets.
 pub(super) fn curl_passwords(text: &str) -> Vec<Range<usize>> {
-    CurlPasswords::of(text, true).values(text)
+    CurlPasswords::of(text).values(text)
 }

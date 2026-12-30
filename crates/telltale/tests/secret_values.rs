@@ -787,13 +787,7 @@ fn the_password_of_a_curl_is_in_no_output_of_a_command() {
 #[test]
 fn the_password_of_a_curl_in_a_list_is_in_no_output() {
     let mut body = call("call-end", "Bash", json!({"command": DOWNLOAD}));
-    let list = json!([
-        "/usr/bin/curl",
-        "-sS",
-        "-u",
-        format!("ann:{VALUE} {VALUE}"),
-        "h1"
-    ]);
+    let list = json!(["/usr/bin/curl", "-sS", "-u", format!("ann:{VALUE}"), "h1"]);
     let text = json!(["curl", "-u", format!("ann:{VALUE}"), "h1"]);
     let text = format!("subprocess.run({text})  # {DOWNLOAD}");
     for (tool, input) in [

@@ -72,8 +72,6 @@ const LITERALS: [&str; 5] = ["null", "true", "false", "none", "undefined"];
 /// What a text was before the passes, with what stood around it.
 pub(super) struct Neighbours<'a> {
     text: &'a str,
-    /// Whether nothing was cut off before it.
-    is_whole: bool,
     told: OnceCell<Told>,
     /// Those of its lines, once [`Self::values`] read them.
     of_lines: OnceCell<Told>,
@@ -99,7 +97,6 @@ impl<'a> Neighbours<'a> {
         let end = floor_char_boundary(text, range.end + MAX_NAME_DISTANCE_BYTES);
         Self {
             text: &text[start..end],
-            is_whole: start == 0,
             told: OnceCell::new(),
             of_lines: OnceCell::new(),
             escaped: OnceCell::new(),
@@ -128,11 +125,7 @@ impl<'a> Neighbours<'a> {
     fn behind_escapes(&self) -> &(EscapedNames, Cookies, CurlPasswords) {
         self.escaped.get_or_init(|| {
             let names = EscapedNames::of(self.text);
-            (
-                names,
-                Cookies::of(self.text),
-                CurlPasswords::of(self.text, self.is_whole),
-            )
+            (names, Cookies::of(self.text), CurlPasswords::of(self.text))
         })
     }
 
@@ -222,7 +215,7 @@ pub(super) fn marker_at(text: &str, at: usize) -> Option<usize> {
     marker.map(|marker| marker.len())
 }
 
-pub(super) fn blanks(text: &str) -> String {
+fn blanks(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
