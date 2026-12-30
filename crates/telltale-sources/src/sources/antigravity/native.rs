@@ -240,13 +240,25 @@ fn native_record(
         call.name.is_some() && call.arguments.as_ref().is_none_or(Value::is_null)
     };
     let is_empty = calls.is_empty() && content.is_none() && value.get("thinking").is_none();
+    // Such as the calls themselves. No other key of a response holds a structure.
+    let hides_structure = calls.is_empty()
+        && value.as_object().is_some_and(|step| {
+            step.iter().any(|(key, value)| {
+                let holds_values = match value {
+                    Value::Array(items) => !items.is_empty(),
+                    Value::Object(members) => !members.is_empty(),
+                    _ => false,
+                };
+                key != "tool_calls" && holds_values
+            })
+        });
     // The content of a failed call's result repeats its error.
     let hides_error = text("error").is_some_and(|error| {
         let content = content.as_ref().and_then(Value::as_str);
         !content.is_some_and(|content| content.contains(error))
     });
     if calls.iter().any(lacks_arguments)
-        || is_planner && is_empty
+        || is_planner && (is_empty || hides_structure)
         || holds_no_calls && !calls.is_empty()
         || hides_error
     {

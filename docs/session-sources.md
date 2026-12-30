@@ -469,6 +469,9 @@ store is not found.
   result and is not read out of it.
 - **Counted, not evaluated:** messages of the harness to the model and summaries of
   earlier steps. Reasoning is not kept.
+- **A step the reader cannot account for** is listed as `unusable_content`: a call without
+  arguments, an empty model response, or one without calls that holds a list or an object
+  under a key that is not known.
 - **MCP calls** through `call_mcp_tool` are read as the tool they reach,
   `mcp_<server>_<tool>`, with that tool's arguments. They are not attributed to a
   configured server.

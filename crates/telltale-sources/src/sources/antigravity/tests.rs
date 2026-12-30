@@ -552,6 +552,7 @@ fn a_wrapped_call_keeps_all_of_its_input() {
         ),
         whole(with(json!({"Arguments": ["a"]}))),
         whole(with(json!({"Arguments": "a"}))),
+        whole(with(json!({"Arguments": null, "command": "ls"}))),
         whole(named.clone()),
         (json!("text"), "call_mcp_tool", json!("text")),
         (
@@ -564,5 +565,41 @@ fn a_wrapped_call_keeps_all_of_its_input() {
         assert_eq!((tool.as_str(), read), (name, expected), "{input}");
         let other = super::tools::reached_tool("run_command", input.clone());
         assert_eq!(other, ("run_command".to_owned(), input));
+    }
+}
+
+/// A model response without calls is listed where it holds a structure under a key
+/// that is not known, which may be its calls. A new scalar, an empty structure or one
+/// beside calls that were read lists nothing.
+#[test]
+fn a_response_with_an_unknown_structure_and_no_calls_is_listed() {
+    let response = |more: Value| {
+        let mut rest = json!({"content": "Done.", "thinking": "Synthetic reasoning."});
+        let more = more.as_object().unwrap().clone();
+        rest.as_object_mut().unwrap().extend(more);
+        step(1, "PLANNER_RESPONSE", rest)
+    };
+    for (more, listed) in [
+        (json!({"toolCalls": [command("ls")]}), true),
+        (
+            json!({"tool_calls": [], "calls": {"0": command("ls")}}),
+            true,
+        ),
+        (json!({"toolCalls": [], "usage": {}}), false),
+        (
+            json!({"finish_reason": "stop", "latency_ms": 4, "cached": true}),
+            false,
+        ),
+        (
+            json!({"tool_calls": [command("ls")], "usage": {"a": 1}}),
+            false,
+        ),
+    ] {
+        let expected: &[&str] = if listed { &["unusable_content"] } else { &[] };
+        assert_eq!(
+            codes(&acquire(&[response(more.clone())])),
+            expected,
+            "{more}"
+        );
     }
 }
