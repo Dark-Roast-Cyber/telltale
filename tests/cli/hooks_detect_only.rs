@@ -8,17 +8,20 @@
 use crate::hooks_common as common;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use telltale_core::hooks::harness::Harness;
+use telltale_core::hooks::harness::{Harness, Parsed};
+use telltale_core::hooks::state::SessionHandle;
 
 use super::hooks_harness_matrix::{ASKED, DENIED, ENTRIES, Entry};
 
 /// The strictest failure policies, which an enforcing hook would block by.
 const STRICT: &str = "hooks:\n  on_error: deny\n  on_unevaluable: deny\n";
+/// The same with the mode spelled out.
+const STRICT_DETECT: &str = "hooks:\n  mode: detect\n  on_error: deny\n  on_unevaluable: deny\n";
 
 /// One harness's hook in directories of its own.
 struct Host {
@@ -47,9 +50,8 @@ impl Host {
         }
     }
 
-    /// One hook run on `payload`, or on input that never ends for `None`,
-    /// that must leave the harness alone.
-    fn silent(&self, case: &str, payload: Option<&[u8]>) -> Seen {
+    /// The hook command with its input and output piped.
+    fn hook(&self) -> Command {
         let mut hook = Command::new(env!("CARGO_BIN_EXE_telltale"));
         hook.args(["hooks", self.entry.harness, "hook"])
             .args(self.entry.flags);
@@ -59,24 +61,35 @@ impl Host {
         for var in ["HOME", "APPDATA", "LOCALAPPDATA"] {
             hook.env(var, "/nonexistent-home-for-test");
         }
-        let started = Instant::now();
-        let mut child = hook
-            .env_remove("XDG_CONFIG_HOME")
+        hook.env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
             .env("TELLTALE_HOOKS_EVALUATOR", self.evaluator)
             .env("TELLTALE_HOOKS_STATE_DIR", &self.state)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        hook
+    }
+
+    /// One hook run on `payload`, or on input that never ends for `None`,
+    /// that must leave the harness alone.
+    fn silent(&self, case: &str, payload: Option<&[u8]>) -> Seen {
+        self.silent_after(case, Duration::ZERO, payload)
+    }
+
+    /// [`Self::silent`] on a payload that comes `delay` after the start.
+    fn silent_after(&self, case: &str, delay: Duration, payload: Option<&[u8]>) -> Seen {
+        let started = Instant::now();
+        let mut child = self.hook().spawn().unwrap();
         let mut stdin = child.stdin.take();
         if let Some(payload) = payload {
-            // The hook reads all of its input, so the harness sees no error.
-            stdin.take().unwrap().write_all(payload).unwrap();
+            std::thread::sleep(delay);
+            // A hook that gave up reads no more; any other reads it all.
+            let written = stdin.take().unwrap().write_all(payload);
+            assert!(written.is_ok() || !delay.is_zero(), "{case}: {written:?}");
         }
         // Not `wait_with_output`, which would close stdin.
-        let status = child.wait().unwrap();
+        let status = ended(&mut child, case);
         let took = started.elapsed();
         drop(stdin);
         let out = child.wait_with_output().unwrap();
@@ -105,7 +118,26 @@ impl Host {
     }
 }
 
+/// The exit status of `child`, which is killed if it does not end.
+fn ended(child: &mut Child, case: &str) -> ExitStatus {
+    let limit = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() > limit {
+            child.kill().unwrap();
+            panic!("{case}: the hook did not end");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 impl Seen {
+    fn has_kind(&self, kind: &str) -> bool {
+        self.records.iter().any(|record| record["kind"] == kind)
+    }
+
     fn has_error(&self, code: &str) -> bool {
         self.records
             .iter()
@@ -144,14 +176,19 @@ fn on_every_harness(check: impl Fn(&'static Entry) + Sync) {
 fn no_harness_is_stopped_by_a_verdict_or_a_payload() {
     on_every_harness(|entry| {
         let harness = entry.harness;
-        for (command, verdict) in [(DENIED, "deny"), (ASKED, "ask")] {
+        for (config, command, verdict) in [
+            (STRICT, DENIED, "deny"),
+            (STRICT, ASKED, "ask"),
+            (STRICT_DETECT, DENIED, "deny"),
+        ] {
             let host = Host::new(entry);
+            common::config_root(host.dir.path(), config);
             host.silent(verdict, Some(&host.call(command)))
                 .assert_verdict(harness, verdict);
         }
         let call = Host::new(entry).call(DENIED);
         let oversized = Host::new(entry).call(&"x".repeat(33 << 20));
-        let payloads: [(&str, &[u8]); 7] = [
+        let payloads: [(&str, &[u8]); 9] = [
             ("cut", &call[..call.len() * 2 / 3]),
             ("empty", b""),
             ("nameless", br#"{"tool_input":{"command":"ls"}}"#),
@@ -164,12 +201,25 @@ fn no_harness_is_stopped_by_a_verdict_or_a_payload() {
                 "damaged stop",
                 br#"{"hook_event_name":"Stop","session_id":7}"#,
             ),
+            (
+                "cut call without an event name",
+                br#"{"toolName":"bash","toolArgs":"#,
+            ),
+            (
+                "nested call without a value",
+                br#"{"session_id":"s","transcript_path":"/t","cwd":"/w","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"mcp__x__y","tool_input":{"a":{"a":{"a":{"a":{"a":{"a":{"a":{"a":{}}}}}}}}},"tool_use_id":"toolu_h"}"#,
+            ),
             ("oversized", &oversized),
         ];
         for (case, payload) in payloads {
-            let seen = Host::new(entry).silent(case, Some(payload));
+            let mut host = Host::new(entry);
+            host.config = Some(common::config_root(host.dir.path(), STRICT_DETECT));
+            let seen = host.silent(case, Some(payload));
             assert!(
-                seen.records.iter().any(|record| record["kind"] == "error"),
+                seen.has_kind(match case {
+                    "nested call without a value" => "decision",
+                    _ => "error",
+                }),
                 "{harness}, {case}: nothing recorded: {}",
                 seen.stderr
             );
@@ -220,21 +270,13 @@ fn no_harness_is_stopped_by_a_configuration_or_state_that_cannot_be_used() {
     });
 }
 
-/// Every session lock below `state`, held until the files are dropped.
-fn hold_session_locks(state: &Path) -> Vec<std::fs::File> {
-    let held: Vec<_> = std::fs::read_dir(state.join("sessions"))
-        .unwrap()
-        .map(|session| {
-            let lock = std::fs::File::options()
-                .write(true)
-                .open(session.unwrap().path().join("lock"))
-                .unwrap();
-            lock.lock().unwrap();
-            lock
-        })
-        .collect();
-    assert!(!held.is_empty());
-    held
+/// The lock of the session that `payload` belongs to, held until it is dropped.
+fn hold_session(host: &Host, payload: &[u8]) -> SessionHandle {
+    let harness = Harness::from_name(host.entry.harness).unwrap();
+    let Parsed::Event(ctx, _) = harness.parse(payload) else {
+        panic!("{}: not an event", host.entry.harness);
+    };
+    SessionHandle::open(&host.state, ctx.harness, &ctx.session_id).unwrap()
 }
 
 /// The hook gives up after 10 s. The rest is for a loaded machine to start
@@ -253,8 +295,8 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
             });
             scope.spawn(|| {
                 let mut host = Host::new(entry);
-                host.silent("first call", Some(&host.call("ls")));
-                let _held = hold_session_locks(&host.state);
+                let call = host.call(DENIED);
+                let _held = hold_session(&host, &call);
                 // Both waits of one hook share the deadline.
                 #[cfg(unix)]
                 let _evaluator = {
@@ -265,7 +307,7 @@ fn no_harness_waits_longer_than_the_deadline_and_the_record_says_why() {
                     host.evaluator = "1";
                     silent
                 };
-                let seen = host.silent("lock held", Some(&host.call(DENIED)));
+                let seen = host.silent("lock held", Some(&call));
                 assert!(
                     seen.has_error("state_lock_timeout") || seen.has_error("hook_deadline"),
                     "{harness}: {:?}",
