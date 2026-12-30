@@ -216,10 +216,9 @@ fn no_harness_is_stopped_by_a_verdict_or_a_payload() {
             host.config = Some(common::config_root(host.dir.path(), STRICT_DETECT));
             let seen = host.silent(case, Some(payload));
             assert!(
-                seen.has_kind(match case {
-                    "nested call without a value" => "decision",
-                    _ => "error",
-                }),
+                seen.has_kind("error")
+                    // A harness that can read this one evaluates it.
+                    || case == "nested call without a value" && seen.has_kind("decision"),
                 "{harness}, {case}: nothing recorded: {}",
                 seen.stderr
             );
