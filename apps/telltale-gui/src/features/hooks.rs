@@ -40,7 +40,7 @@ pub static FEATURE: Feature = Feature {
     badge: None,
 };
 
-const MODE: &str = "hooks.mode";
+pub(super) const MODE: &str = "hooks.mode";
 const ASK: &str = "hooks.ask";
 const ON_ERROR: &str = "hooks.on_error";
 const ON_UNEVALUABLE: &str = "hooks.on_unevaluable";
@@ -215,6 +215,11 @@ fn choose_mode(app: &mut App, enforce: bool) {
     if app.page::<Page>().value(MODE).and_then(Value::as_str) == Some("enforce") {
         return;
     }
+    ask_to_enforce(app, |app| set(app, MODE, "enforce".into()));
+}
+
+/// Asks before Telltale starts to stop calls; `enforce` runs after a yes.
+pub(super) fn ask_to_enforce(app: &mut App, enforce: impl Fn(&mut App) + 'static) {
     app.ask(Confirm {
         title: "Enforce hooks?".into(),
         body:
@@ -222,7 +227,7 @@ fn choose_mode(app: &mut App, enforce: bool) {
                 .into(),
         action: "Enforce".into(),
         danger: false,
-        run: Rc::new(|app, _| set(app, MODE, "enforce".into())),
+        run: Rc::new(move |app, _| enforce(app)),
     });
 }
 

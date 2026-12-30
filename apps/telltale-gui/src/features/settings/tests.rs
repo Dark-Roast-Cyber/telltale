@@ -397,6 +397,24 @@ fn a_path_must_be_complete() {
 
 #[cfg(unix)]
 #[test]
+fn enforcing_asks_here_as_on_the_hooks_page() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = loaded(root.path());
+    let file = root
+        .path()
+        .join("config/telltale/settings.d/90-telltale-gui.yaml");
+    runtime.update(|app, _| change(app, "hooks.mode", json!("enforce")));
+    runtime.frame(0.5);
+    runtime.frame(1.0);
+    let page = runtime.state.page::<Page>();
+    assert!(page.saving.is_none() && page.drafts.is_empty() && !file.exists());
+    runtime.click("confirm-go");
+    settle(&mut runtime);
+    assert!(managed(root.path()).contains("mode: enforce"));
+}
+
+#[cfg(unix)]
+#[test]
 fn saved_changes_restart_the_monitor_once() {
     let root = tempfile::tempdir().unwrap();
     let mut runtime = loaded(root.path());

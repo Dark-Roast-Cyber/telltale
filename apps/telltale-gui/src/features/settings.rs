@@ -11,7 +11,7 @@ use rune::{TextEdit, Tx};
 use rune_kit::{NumberFieldState, SelectState};
 use serde_json::Value;
 
-use super::{Feature, Group, Pages};
+use super::{Feature, Group, Pages, hooks};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
 use crate::jobs::Load;
@@ -271,7 +271,15 @@ fn change(app: &mut App, key: &str, value: Value) {
         undo(app, key);
         return;
     }
-    page.drafts.insert(key.to_owned(), value);
+    if key == hooks::MODE && value == "enforce" {
+        hooks::ask_to_enforce(app, |app| save(app, hooks::MODE, "enforce".into()));
+        return;
+    }
+    save(app, key, value);
+}
+
+fn save(app: &mut App, key: &str, value: Value) {
+    app.page_mut::<Page>().drafts.insert(key.to_owned(), value);
     retry(app, key);
 }
 
