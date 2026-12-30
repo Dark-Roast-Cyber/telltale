@@ -277,7 +277,7 @@ authority.
   [changelog](https://antigravity.google/docs/changelog.md),
   [CLI releases](https://github.com/google-antigravity/antigravity-cli/releases).
 - Status: adapter `antigravity`, experimental. CLI: **Capture** at 1.5.26 and
-  1.5.30 and **E2E** at 1.5.30, print mode, scripted model, Linux
+  1.5.30 and **E2E** at both, print mode, scripted model, Linux
   ([report](e2e/2026-12-30-antigravity-cli-1.5.30.md)). App and IDE:
   **Docs/Src** only.
 - **Docs/Src, 2026-12-30:** no managed hook path is documented. Hooks are not
@@ -727,3 +727,4 @@ harness's entry.
 - 2026-12-30: Cursor has a contract page and an experimental adapter, written from the code of `cursor-agent` 2026.08.04 (Contract and Adapter done, Documented wip). Synthetic Linux tests only; Capture and E2E stay `todo`.
 - 2026-12-30: at the `claude-code` entry point a payload is Cursor's only when it names its event in Cursor's spelling; one that names `PreToolUse`, or is cut short before any event name, keeps Claude Code's answer. Synthetic tests only; Cursor's stages are unchanged.
 - 2026-12-30: Antigravity gained an experimental Hooks adapter (`antigravity`). `antigravity-cli-e2e.py` runs the real CLI against a scripted Gemini API model (`mock-gemini.py`), with no Google account. At CLI 1.5.30 it passed 23 of 23 scenarios (E2E; Linux x86-64, print mode): a permitted control and its denied twin joined to one call, a subagent, `--dangerously-skip-permissions`, a refused write to the hook file, and the fail-open cases. At CLI 1.5.26 the 15 stub scenarios gave the same results, and the deny the changelog says some tools ignored before 1.5.27 was honored on all 18 offered tools. The CLI and the app with the IDE now have separate rows: nothing has been run in the app.
+- 2026-12-30: Antigravity after its review. An MCP call through `call_mcp_tool` is evaluated as the tool it reaches, the rules cover the removal of `~/.gemini` and `~/.gemini/config` and match a `hooks.json` only where it is loaded, and `antigravity` is no launcher. All 26 scenarios of `antigravity-cli-e2e.py` passed at CLI 1.5.26, Telltale's hook included (E2E; Linux x86-64, print mode, scripted model); the three new ones cover the MCP call, parallel calls and argument keys the CLI does not declare. The app is unchanged: nothing captured.

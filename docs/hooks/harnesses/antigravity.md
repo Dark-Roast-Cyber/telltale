@@ -7,7 +7,7 @@ about an older one: check `agy --version`. **For the desktop app it is not known
 which version has that fix, and no block has been verified there.**
 
 The CLI and the desktop app read the same user hook file. Evidence is **E2E**
-for CLI 1.5.30 in print mode on Linux with a scripted model
+for CLI 1.5.30 and 1.5.26 in print mode on Linux with a scripted model
 ([results](../e2e/2026-12-30-antigravity-cli-1.5.30.md)), **Capture** for CLI
 1.5.26 and 1.5.30 (`crates/telltale/tests/hooks/fixtures/antigravity/1.5.30/`),
 and otherwise **Docs/Src**: the [hooks reference](https://antigravity.google/docs/hooks.md)

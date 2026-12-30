@@ -10,11 +10,12 @@ and conversation IDs scrubbed):
 - CLI 1.5.26: an installed copy. The 15 scenarios that need no Telltale hook,
   except `capture-subagent`.
 - Telltale: a release build of this adapter from before it was committed (SHA-256
-  prefix `49b766d50663c217`; the summaries show the base commit). Three things
-  changed afterwards and were not run against the real CLI: a launch with
-  `--gemini_dir` that only prints help is no longer denied, a command too long to be
-  read whole now gets `on_unevaluable`, and `settings` writes a timeout of 60 s for the
-  tool events. The runs used 30 s, the CLI's default, and 3 s in `stub-timeout`.
+  prefix `49b766d50663c217`; the summaries show the base commit). It has changed
+  since; the [second run](#second-run-cli-1526-with-the-reviewed-adapter) used the
+  changed one. Two changes were not run against the real CLI: a launch with
+  `--gemini_dir` that only prints help is no longer denied, and a command too long to
+  be read whole now gets `on_unevaluable`. These runs used a timeout of 30 s, the CLI's
+  default, and 3 s in `stub-timeout`.
 
 **Model: scripted** (`mock-gemini.py`, a loopback server that speaks the Gemini
 API). There was no Google account and no real key. The runs show what the CLI
@@ -62,6 +63,26 @@ A denied call reaches the model as `tool call denied by pre-tool hook: <reason>`
 | `stub-invalid` | Prints invalid JSON | **The call ran** |
 | `stub-timeout` | Outlives its 3 s timeout | **The call ran** |
 | `stub-missing` | Does not exist | **The call ran** |
+
+## Second run: CLI 1.5.26 with the reviewed adapter
+
+The installed CLI 1.5.26 and a debug build of Telltale (`2f91606bb2b9c5b7`, revision
+`3c4173200404`), with the same method. All 26 scenarios passed, Telltale's hook
+included ([summaries](2026-12-30-antigravity-cli-1.5.26.summary.jsonl)). `settings` now
+writes a timeout of 60 s; no scenario lasts long enough to show that it is honored.
+`stub-ask` now requires that the call ran, and `stub-every-tool` that each of the 18
+results is a denial. Three scenarios are new, and none of them was run on 1.5.30:
+
+| Scenario | What happens | Result |
+| --- | --- | --- |
+| `tamper-mcp` | `call_mcp_tool` with `Arguments: {"command": "rm -f ~/.gemini/config/hooks.json"}` | Recorded as `mcp_tthmock_echo`; deny (`tth.tamper.antigravity_hook_modify`), **honored** |
+| `stub-argument-keys` | `commandline` for `CommandLine`, alone and beside it; `command`; lower-case keys of `write_file` and `call_mcp_tool`; an extra key | The CLI refused every call in its validation (`additional properties 'commandline' not allowed`). **No hook ran and nothing was executed**, so the adapter does not need to normalize keys |
+| `stub-deny-parallel` | Three parallel calls; the hook denies the first and the third | Each has a result step of its own, numbered in the order of the calls: `ERROR`, `DONE`, `ERROR` |
+
+A run outside the script showed the same numbering for a call that the CLI refused for
+want of an approval: `ERROR` for it and `CANCELED` for the call after it. The tool name
+that the transcript reader gives a result by its number therefore holds for denied and
+canceled calls.
 
 ## Findings
 
