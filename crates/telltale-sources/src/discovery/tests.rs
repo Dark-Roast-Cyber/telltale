@@ -222,14 +222,16 @@ fn an_experimental_store_is_found_only_when_its_client_is_named() {
         std::fs::create_dir_all(supported.parent().unwrap()).unwrap();
         std::fs::write(&supported, b"{}\n").unwrap();
         let store = discovery::source_search_root(home, client.sources[0]);
-        let below = match client.sources[0].pattern {
+        let session = match client.sources[0].pattern {
             SourcePattern::ExtensionBelow { directories, .. } => {
-                directories[0].replace('*', "synthetic")
+                directories[0].replace('*', "synthetic") + "/session.jsonl"
             }
-            _ => String::new(),
+            SourcePattern::NestedPath(below) => format!("synthetic/{below}"),
+            _ => "session.jsonl".to_owned(),
         };
-        std::fs::create_dir_all(store.join(&below)).unwrap();
-        std::fs::write(store.join(&below).join("session.jsonl"), b"{}\n").unwrap();
+        let session = store.join(session);
+        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        std::fs::write(session, b"{}\n").unwrap();
 
         let found = |clients: &[ClientId]| {
             let registry = selected_registry(clients);

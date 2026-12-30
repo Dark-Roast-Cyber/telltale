@@ -61,8 +61,12 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
             .collect();
         let expected: Vec<_> = expected
             .iter()
-            // Only Cursor, which is experimental, lists it.
-            .filter(|(name, ..)| *name != "Shell" || *client == ClientId::Cursor)
+            // An experimental client's rows are its own.
+            .filter(|(name, ..)| match *name {
+                "Shell" => *client == ClientId::Cursor,
+                "edit_file" | "run_command" | "write_file" => *client == ClientId::Antigravity,
+                _ => true,
+            })
             .map(|(name, keys, whole, strict)| {
                 (
                     *name,
