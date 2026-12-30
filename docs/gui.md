@@ -81,6 +81,7 @@ On Windows, run `python scripts/package-gui` for the archive.
 
 - A Linux archive needs the glibc of the system that built it, or newer. CI
   builds on GitHub's `ubuntu-latest`. It also needs
-  `libxkbcommon` and `libwayland-client` to open a window. Without a Vulkan
-  driver the app draws on the CPU.
+  `libxkbcommon` and `libwayland-client` to open a window, and a desktop portal
+  such as `xdg-desktop-portal-gtk` for file dialogs. Without a Vulkan driver the
+  app draws on the CPU.
 - There is no installer, updater, signature or notarization.

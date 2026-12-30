@@ -20,7 +20,8 @@ tooling = ["rune/tooling"]
 [dependencies]
 # Pin every Rune crate to one URL and one `dev` revision.
 # Rune's default features without the ones the app has no use for: video, audio,
-# the spell checker, image formats other than PNG and SVG, and developer tools.
+# the spell checker, image formats other than PNG and SVG, and developer tools,
+# among others.
 rune = { git = "https://github.com/anomalyco/rune", rev = "39ea7cfc33d755bbb93afb1bf2f3effddc081d7d", default-features = false, features = [
     "aat",
     "accessibility",

@@ -38,14 +38,19 @@ const QUIT_WAIT: Duration = Duration::from_secs(14);
 /// of its defaults: no file dialog would open.
 const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
 
-/// On Linux the dialog belongs to the desktop, which can lack one.
-fn no_dialog(error: &str) -> String {
-    if cfg!(target_os = "linux") {
-        "Could not open a file dialog. Install a desktop portal, such as xdg-desktop-portal-gtk."
-            .into()
-    } else {
-        format!("Could not open a file dialog. {error}")
+/// What to say when a file dialog fails with Rune's `error`: nothing when the
+/// button was pressed twice and the first dialog is still there.
+fn no_dialog(error: &str) -> Option<String> {
+    if error.contains("already open") {
+        return None;
     }
+    // On Linux the dialog belongs to the desktop, which can lack one.
+    let hint = if error.contains("no XDG desktop portal") {
+        ". Install one, such as xdg-desktop-portal-gtk."
+    } else {
+        ""
+    };
+    Some(format!("The file dialog failed: {error}{hint}"))
 }
 
 /// What a confirmed question does.
@@ -246,11 +251,13 @@ impl App {
         self.show_notice(message.into(), true, tx);
     }
 
-    /// The path chosen in a file dialog. Says so when no dialog could open, and
+    /// The path chosen in a file dialog. Says so when the dialog failed, and
     /// nothing when the user cancelled it.
     pub fn picked(&mut self, answer: rune::FileDialogResult, tx: &mut Tx) -> Option<PathBuf> {
         answer.unwrap_or_else(|error| {
-            self.fail(no_dialog(&error.to_string()), tx);
+            if let Some(message) = no_dialog(&error.to_string()) {
+                self.fail(message, tx);
+            }
             None
         })
     }
@@ -1032,7 +1039,7 @@ pub mod testing {
     }
 
     #[test]
-    fn a_file_dialog_that_cannot_open_says_so_and_a_cancelled_one_does_not() {
+    fn a_file_dialog_that_fails_says_why_and_a_cancelled_or_second_one_does_not() {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = runtime(app(root.path(), None));
         runtime.click("choose-program");
@@ -1040,11 +1047,19 @@ pub mod testing {
         assert!(runtime.state.notice.is_none());
 
         runtime.click("choose-program");
-        runtime.refuse_file_dialog("Rune's words.");
+        runtime.refuse_file_dialog("a file dialog is already open");
+        assert!(runtime.state.notice.is_none());
+
+        runtime.click("choose-program");
+        runtime.refuse_file_dialog("no XDG desktop portal FileChooser is available");
         look::check(&mut runtime, "notice");
         let elements = runtime.elements();
         let mut texts = elements.iter().filter_map(|e| e.text.as_deref());
-        assert!(texts.any(|text| text == no_dialog("Rune's words.")));
+        assert!(texts.any(|text| text.ends_with("Install one, such as xdg-desktop-portal-gtk.")));
+        assert_eq!(
+            no_dialog("file dialog portal timed out").unwrap(),
+            "The file dialog failed: file dialog portal timed out"
+        );
     }
 
     /// Every file below `folder` with its contents.
