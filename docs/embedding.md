@@ -2199,11 +2199,12 @@ source, return `None`.
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
 - A store in which every `time_updated` is negative has no checkpoint. A scan that reads
-  such a store to its end has no failure and no token: scan again as you did. After a
+  all of such a store has no failure. From the [earliest
+  token](#reading-a-store-for-the-first-time) it gives that token back, and otherwise none:
+  scan again as you did. After a
   window that is cut at a negative time, `backlog_unfinished()` is `true` and the token
   continues in the same process, but `ResumeToken::parse` rejects its text.
-  `resume_token_to_store` then gives the [earliest
-  token](#reading-a-store-for-the-first-time), so a host that ends there begins again.
+  `resume_token_to_store` then gives the earliest token, so a host that ends there begins again.
   OpenCode does not write such times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
@@ -2277,9 +2278,11 @@ read nothing for good, and its `backlog_unfinished()` is `false` as well.
   what both find.
 - Go on with the `ResumeToken` value that the scan returned. In memory it also holds the
   size of the window that fitted, so the next scan does not search for one again. Its text
-  does not hold that, nor does what `resume_token_to_store` gives. A token without it finds
-  the same, but where many messages match, a pass from the text each time took ten times as
-  long in one run.
+  does not hold that, nor does what `resume_token_to_store` gives. Where many
+  messages match, a pass from the text each time took ten times as long in one run. The
+  size moves the places where windows end. So a pass with it and one without can differ in
+  long text that is left out because a window costs more than one scan may spend, which
+  `bounded_units()` lists, and in process chains near a cut.
 - Expect findings from old sessions. Their event times are those of the messages.
 - Store the token after each window, as always. A host that ends goes on from there. A
   scan that was interrupted gives back the token it began with. Give it more time.

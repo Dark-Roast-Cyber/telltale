@@ -705,6 +705,19 @@ fn a_dense_window_leaves_its_size_on_the_token_in_memory_alone() {
     assert!(stopped.interruption().is_some());
     assert_eq!(stopped.resume_token().unwrap().window.bytes(), size);
 
+    // Stopped after a reading that was too dense, before a smaller one.
+    use canonical_runtime::tests::scan_control::{arm_before_reread, disarm_before_reread};
+    let mut large = ResumeToken::from_earliest(&store.source).unwrap();
+    large.window = canonical_runtime::WindowSize::default().after(Some(1 << 20));
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = cancelled.clone();
+    arm_before_reread(move || flag.store(true, std::sync::atomic::Ordering::Relaxed));
+    let stopped = scan(&large, &ScanControl::new().with_cancellation(cancelled));
+    disarm_before_reread();
+    assert_eq!(stopped.interruption(), Some(ScanStop::Cancelled));
+    let kept = stopped.resume_token().unwrap();
+    assert_eq!((kept, kept.window.bytes()), (&large, Some(1 << 20)));
+
     let mut found = first.action_findings.len();
     let mut token = token.clone();
     while token.position.draining {

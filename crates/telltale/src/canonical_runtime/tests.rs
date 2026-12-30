@@ -237,7 +237,7 @@ mod failure_atomicity;
 mod long_results;
 mod many_sessions;
 mod policy_evaluation;
-pub(super) mod scan_control;
+pub(crate) mod scan_control;
 mod source_domains;
 mod tokenization;
 pub(super) mod unlisted_text;

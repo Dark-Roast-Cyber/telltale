@@ -2214,7 +2214,8 @@ pub(crate) fn acquire_opencode_read(
             let mut whole = MAX_CANONICAL_RETAINED_BYTES;
             // Long text of unlisted tools ends no window that holds every row
             // without it: a session is scored as one. A window of a smaller size
-            // ends before it instead, as the next one has room for it.
+            // ends before it instead, as the next one has room for it. None can end
+            // inside its first timestamp.
             let shrunken = window_bytes < MAX_CANONICAL_RETAINED_BYTES;
             let mut text = options.unlisted_text;
             let mut settled = !text;
@@ -2230,6 +2231,8 @@ pub(crate) fn acquire_opencode_read(
                 let mut cut = false;
                 // Rows of the first timestamp that the window has no room for.
                 let mut crowded = false;
+                // It would end inside that timestamp.
+                let mut split = false;
                 let mut sessions = std::collections::BTreeSet::new();
                 for record in &extraction.records {
                     let first_group = Some(record.time_updated) == first_time;
@@ -2255,6 +2258,7 @@ pub(crate) fn acquire_opencode_read(
                         let over = total > MAX_CANONICAL_RETAINED_BYTES;
                         if !window.is_empty() && (!first_group || over && !extraction.parts) {
                             cut = true;
+                            split = first_group;
                             break;
                         }
                         if over {
@@ -2274,7 +2278,7 @@ pub(crate) fn acquire_opencode_read(
                         matches!(outcome, Ok((observations, ..))
                             if observations.iter().any(holds_unlisted_text))
                     };
-                    let passed = crowded || cut && !(text && shrunken);
+                    let passed = crowded || split || cut && !(text && shrunken);
                     let retry = passed && (!text || window.iter().any(holds_text));
                     settled = !(retry && text);
                     if retry {
