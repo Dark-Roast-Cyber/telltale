@@ -374,6 +374,51 @@ session, or `.../agent/<session>/` one that the app started for another.
   `telltale hooks claude-code` installed for a user does not check its calls.
   Whether hooks in managed settings or a plugin reach it is not proven.
 
+## Cursor (Experimental)
+
+`cursor.agent_transcripts` is the source of the transcripts that Cursor's agent
+writes, in the desktop app and in the `cursor-agent` CLI. It is read only
+[on opt-in](install.md#experimental-clients):
+
+```sh
+telltale scan --once --dry-run --experimental-client cursor
+```
+
+The format was read in the code of `cursor-agent` 2026.08.04-aaa8809 for Linux and
+in the shape of one transcript it wrote. That the desktop app writes the same files
+is a third-party report. Telltale was tested with synthetic transcripts only. The
+vendor renamed Cursor to Grok Build on 2026-11-30; the newer `grok` CLI has a store
+of its own and is not covered.
+
+| What | Location below `~/.cursor`, or below `$CURSOR_DATA_DIR` |
+| --- | --- |
+| A conversation | `projects/<workspace>/agent-transcripts/<id>/<id>.jsonl` |
+| Its subagents | `projects/<workspace>/agent-transcripts/<id>/subagents/<id>.jsonl` |
+
+On Windows, `%USERPROFILE%\.cursor` is inferred. `CURSOR_DATA_DIR` is searched in
+addition to the default, and a `~` in it is not expanded.
+
+- **The session is the ID in the path**, a UUID: a transcript names it nowhere. It is
+  the `conversation_id` that Cursor's [hooks](hooks/harnesses/cursor.md) send. A
+  subagent has its own session, and the event does not name its parent. A transcript in any
+  other place, also the older `agent-transcripts/<id>.jsonl`, has no session: it is
+  not evaluated and is reported as a failed source.
+- **A transcript is a partial record.** It has no tool results, times, call IDs,
+  models or working directory. So Telltale cannot say whether a call ran, and finds
+  no process chain. Cursor puts a note in the place of a message over 5 MB.
+- **Tools:** `Shell` and `Read` were seen in a transcript. The argument names of
+  `Write`, `StrReplace`, `Delete`, `Grep`, `Glob`, `ApplyPatch`, `Task` and the
+  calls to MCP tools are third-party reports. If one is wrong, that call's path or
+  text is missed.
+- **Rewrites:** Cursor writes the file again when a conversation goes on. What was
+  reported stays silent and a new call is reported. If a line before a reported call
+  was added or removed, the session is reported once more, because without an ID or
+  a time a moved call could be a new one.
+- **MCP servers:** with the opt-in, `~/.cursor/mcp.json` and `.cursor/mcp.json` in a
+  workspace are part of the [MCP inventory](mcp-tool-inventory.md).
+- **Not read:** the CLI's `store.db` and the desktop app's `state.vscdb`, which hold the
+  same conversations.
+
 ## Agents Inside OpenShell (Experimental)
 
 [OpenShell](https://github.com/NVIDIA/OpenShell) runs other agents in a

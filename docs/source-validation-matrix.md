@@ -12,6 +12,10 @@ not in the tables either. `claude_cowork.projects` has synthetic fixtures (attac
 benign, damaged line, subagent and branched copy) and
 [format cases](../tests/upstream_formats/cases/claude_cowork), and no live validation:
 no transcript that Cowork wrote has been read.
+`cursor.agent_transcripts` has synthetic fixtures (attack, benign, damaged and unknown
+line, subagent) and no live validation. It has no format cases, because Cursor has no
+public source to pin one to: the version its format was read from is in
+[session sources](session-sources.md#cursor-experimental).
 
 ## Legend
 

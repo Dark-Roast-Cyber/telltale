@@ -19,6 +19,11 @@
   Windows. Built from what the Claude desktop app's code says and tested with synthetic
   stores: no transcript that Cowork wrote has been read yet. See [what is read and what is
   not](docs/session-sources.md#claude-cowork-experimental).
+- Added, experimental: Cursor agent transcripts (`cursor.agent_transcripts`) and Cursor's
+  MCP configuration, with `--experimental-client cursor`. A transcript has no tool
+  results, times or call IDs, so no process chain is found. Built from the code of
+  `cursor-agent` 2026.08.04 and tested with synthetic transcripts. See [what is read and
+  what is not](docs/session-sources.md#cursor-experimental).
 - Fixed, hooks: Cursor also runs the hooks in Claude Code's settings, with its own
   payloads. `telltale hooks claude-code hook` recorded such a call as Claude Code's,
   did not evaluate it and let it run, and after a configuration that did not load gave

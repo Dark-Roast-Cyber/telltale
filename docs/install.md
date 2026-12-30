@@ -1214,6 +1214,7 @@ not list experimental clients.
 | Client | Reads |
 | --- | --- |
 | `claude_cowork` | [Claude Cowork](session-sources.md#claude-cowork-experimental) sessions of the Claude desktop app on macOS and Windows. No transcript that Cowork wrote has been read yet; Windows is untested. |
+| `cursor` | [Cursor](session-sources.md#cursor-experimental) agent transcripts of the desktop app and the `cursor-agent` CLI, and with them Cursor's MCP configuration. They hold no results, times or call IDs. Tested with synthetic stores only. |
 
 ## Project Roots
 

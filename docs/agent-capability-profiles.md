@@ -161,6 +161,25 @@ The canonical adapter reports ToolCall and UserContext **Supported**
 and ToolExecution **Unknown**. Detailed scans produce `ActionRecordV2`
 values for Pi. The frozen `ActionRecordV1` schema predates the client.
 
+### Cursor (experimental)
+
+Source: `cursor.agent_transcripts` (JSONL), read only
+[on opt-in](install.md#experimental-clients). Tested with synthetic transcripts.
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| User and assistant messages | Full | Reasoning is part of the text. A message over 5 MB is a note. |
+| Tool calls | Partial | Name and arguments. The argument names of most tools are third-party reports. |
+| Tool results, error state, exit code | Absent | Not in the transcript. |
+| Call ID | Absent | Not in the transcript. |
+| Timestamp | Absent | So no process chain is found. |
+| Session ID | Full | From the file's path. A subagent has its own; its parent is not named. |
+| Model, provider, agent, workspace, process ID | Absent | Not in the transcript. |
+
+The canonical adapter reports ToolCall and UserContext **Supported** and
+ToolExecution **Unknown**. See
+[session sources](session-sources.md#cursor-experimental).
+
 ## Cross-source implications
 
 - Copilot user-context matching sees only main-agent original message text from session events.
