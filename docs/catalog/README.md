@@ -16,7 +16,9 @@ of identities than the registry. Regenerate with `make catalog-update` in the
 same change as the code.
 
 In `sources.json`, a source's `pattern` object names one file match:
-`extension`, `exact_file`, `nested_file`, `nested_path` or `file_name_contains`. A
+`extension`, `exact_file`, `nested_file`, `nested_path` or `file_name_contains`. An
+`extension` pattern can also carry `directories`: it then matches only below a directory
+whose path in the store is listed, where `*` is any one name. A
 `file_name_contains` pattern can also carry `excluded_suffix` and
 `excluded_hex32_after`. Discovery does not select a file whose name ends with
 the suffix, or one whose name has a listed marker followed by a `.`-separated

@@ -24,6 +24,14 @@ pub enum SourcePattern {
     /// A file at exactly this `/`-separated path inside each immediate child
     /// directory. Nothing else in a child is listed, and no link is followed.
     NestedPath(&'static str),
+    /// Every file with `extension`, at any depth, below each directory whose
+    /// path in the store is one of `directories`. Such a path is `/`-separated,
+    /// and a `*` part stands for any one directory name. No other directory is
+    /// listed than those on the way, and no link is followed.
+    ExtensionBelow {
+        directories: &'static [&'static str],
+        extension: &'static str,
+    },
     FileNameContains(&'static str),
     /// A file name that contains `contains`, except the files the harness keeps
     /// beside its sources in a form the source's reader does not read: names

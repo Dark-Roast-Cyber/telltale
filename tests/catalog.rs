@@ -73,6 +73,10 @@ fn pattern_json(pattern: SourcePattern) -> Value {
         SourcePattern::ExactFile(value) => json!({"exact_file": value}),
         SourcePattern::NestedFile(value) => json!({"nested_file": value}),
         SourcePattern::NestedPath(value) => json!({"nested_path": value}),
+        SourcePattern::ExtensionBelow {
+            directories,
+            extension,
+        } => json!({"extension": extension, "directories": directories}),
         SourcePattern::FileNameContains(value) => json!({"file_name_contains": value}),
         SourcePattern::FileNameContainsExcept {
             contains,

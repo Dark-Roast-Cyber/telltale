@@ -381,6 +381,13 @@ fn bounded_paths(
     if let SourcePattern::NestedPath(relative) = def.pattern {
         return bounded_nested_paths(&node, path, client, def, relative, remaining, sources);
     }
+    if let SourcePattern::ExtensionBelow { directories, .. } = def.pattern {
+        for directory in directories {
+            let parts: Vec<_> = directory.split('/').collect();
+            bounded_below(&node, path, client, def, &parts, remaining, depth, sources)?;
+        }
+        return Ok(());
+    }
     let depth = if matches!(def.pattern, SourcePattern::NestedFile(_)) {
         2
     } else {
@@ -389,6 +396,45 @@ fn bounded_paths(
     bounded_node(
         &node, path, client, def, remaining, depth, channels, sources,
     )
+}
+
+/// The files of [`SourcePattern::ExtensionBelow`] below the directories that the
+/// path `parts` leads to from `node`. Every name looked up on the way counts.
+#[allow(clippy::too_many_arguments)]
+fn bounded_below(
+    node: &crate::anchored::Node,
+    path: &Path,
+    client: ClientId,
+    def: ClientSourceDef,
+    parts: &[&str],
+    remaining: &mut usize,
+    depth: usize,
+    sources: &mut Vec<Source>,
+) -> Result<(), BoundedDiscoveryError> {
+    use crate::anchored::Kind;
+    if node.kind != Kind::Directory {
+        return Ok(());
+    }
+    let Some((part, rest)) = parts.split_first() else {
+        return bounded_node(node, path, client, def, remaining, depth, None, sources);
+    };
+    let mut enter = |name: &OsStr| {
+        *remaining = remaining
+            .checked_sub(1)
+            .ok_or(BoundedDiscoveryError::LimitExceeded)?;
+        let Some(child) = node.child(name)? else {
+            return Ok(());
+        };
+        let path = path.join(name);
+        bounded_below(&child, &path, client, def, rest, remaining, depth, sources)
+    };
+    if *part != "*" {
+        return enter(OsStr::new(part));
+    }
+    for name in node.entries()? {
+        enter(&name?)?;
+    }
+    Ok(())
 }
 
 /// The files of [`SourcePattern::NestedPath`] below `node`. Every name on the way
@@ -461,7 +507,10 @@ fn bounded_node(
                 && store_file_name(store, path)
         } else {
             match def.pattern {
-                SourcePattern::Extension(ext) => path.extension().is_some_and(|v| v == ext),
+                SourcePattern::Extension(extension)
+                | SourcePattern::ExtensionBelow { extension, .. } => {
+                    path.extension().is_some_and(|v| v == extension)
+                }
                 SourcePattern::ExactFile(name) => path.file_name().is_some_and(|v| v == name),
                 // Found by `bounded_nested_paths`.
                 SourcePattern::NestedPath(_) => false,
@@ -2032,6 +2081,22 @@ fn discover_matching_paths(
             paths.sort_unstable();
             Ok(paths)
         }
+        SourcePattern::ExtensionBelow {
+            directories,
+            extension,
+        } => {
+            let mut paths = Vec::new();
+            for directory in directories {
+                for below in directories_at(root, directory, context, mode)? {
+                    paths.extend(files_with_extension(
+                        &below, extension, recursive, context, mode,
+                    )?);
+                }
+            }
+            paths.sort_unstable();
+            paths.dedup();
+            Ok(paths)
+        }
         SourcePattern::FileNameContains(needle) => {
             files_with_name_containing(root, needle, recursive, context, mode)
         }
@@ -2210,6 +2275,40 @@ fn files_with_name_containing(
         .collect();
     paths.sort_unstable();
     Ok(paths)
+}
+
+/// The directories at the `/`-separated `relative` path below `root`, where a `*`
+/// part is any one name and no part of that path is a link.
+fn directories_at(
+    root: &Path,
+    relative: &str,
+    context: &DiscoveryContext<'_>,
+    mode: DiscoveryMode,
+) -> Result<Vec<PathBuf>, DiscoveryError> {
+    let mut found = vec![root.to_path_buf()];
+    for part in relative.split('/') {
+        let mut next = Vec::new();
+        for directory in found {
+            if part == "*" {
+                let children = walk_files(&directory, 1, context, mode)?.into_iter();
+                let children = children
+                    .filter(|child| child.depth() == 1 && child.file_type().is_dir())
+                    .map(walkdir::DirEntry::into_path);
+                next.extend(children);
+                continue;
+            }
+            let child = directory.join(part);
+            match fs::symlink_metadata(&child) {
+                Ok(metadata) if metadata.is_dir() => next.push(child),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) if mode.is_checked() => return Err(context.traversal_error()),
+                Err(_) => {}
+            }
+        }
+        found = next;
+    }
+    Ok(found)
 }
 
 /// The file at the `/`-separated `relative` path below `directory`, where no part
