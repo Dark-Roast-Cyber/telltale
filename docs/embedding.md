@@ -321,8 +321,10 @@ with those of `telltale scan`.
    same way each time: tokens and source-bound keys rest on the exact path.
 3. **Check the rules.** Where a stored token was made with another semantic identity,
    plan a second reading; see [replacing rule content](#replacing-rule-content).
-4. **Scan** each source with `scan_source_resuming_controlled`, the stored token or
-   `None`, and a deadline. Session files take no token and are read whole.
+4. **Scan** each source with `scan_source_resuming_controlled`, the stored token, and a
+   deadline. Without a stored token take `ResumeToken::from_earliest(&source)`, or `None`
+   to begin with [the newest messages](#reading-a-store-for-the-first-time) only. Session
+   files take no token and are read whole.
 5. **On a failure**, store nothing and keep the token. `retry()` says when to scan again.
    After `ResumeRegressed`, scan without the token and report a gap. A scan that was
    [interrupted](#bounded-work) is no failure: store what it has, and give the source
@@ -663,18 +665,27 @@ still does not fit is quarantined (`unbounded_value`).
   The whole source is re-evaluated on every scan, so throttle rescans of large,
   growing sources.
 - Memory is not bounded by these limits, except that at most 4,096 sessions of a
-  source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
-  size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
-  times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
-  calls). A 63 MiB source made of long calls of listed tools peaked at 1.7 GB;
-  long text of other tools took less. A pipeline evaluates the sources of one
-  call one after another, so these peaks add up only across calls a host runs at
-  once. Peak memory varies with record count and projected text. Measure representative sources
-  and budget for concurrent scans, or schedule large sources one at a time.
-  Standalone `scan` and `watch` can defer JSONL
-  sources over a configured file size
-  ([`scan.max_source_bytes`](install.md#source-admission)). Embedders can
-  choose which sources they pass to the pipeline.
+  source are [evaluated](#busy-sources). It follows the number of records and calls more
+  than the size: many tiny ones take the most. Peaks on synthetic files:
+
+  | File | Scan | `read_session_records` |
+  | --- | --- | --- |
+  | 64 MiB, one ordinary workload | 939 MiB, about 15 times its size | |
+  | 63 MiB, long calls of listed tools | 1.7 GB | |
+  | 51 MiB, 150,000 calls that all match | 1.9 GB, about 35 times | |
+  | 120 MiB, 919,271 messages of one letter | 2.6 GB, about 20 times | 4.0 GB, about 30 times |
+  | 120 MiB, 40 tiny tool calls in each line, 2.3 million in all | 8.9 GB, about 70 times | 12.4 GB, about 100 times |
+  | 130 MiB, the same lines, read [in parts](#large-files) | 0.41 GB | |
+
+  The last three were measured on 2026-12-30, one run each. The files are made up, and
+  nothing says that no other file takes more.
+- To limit memory, set `PipelineBuilder::max_source_bytes`: a scan does not read a larger
+  session file, which then fails with `BoundedSourceRead(LimitExceeded)`. That also leaves
+  out files over 128 MiB, which take less. To read untrusted files of any shape, scan in a
+  process of its own with a memory limit, so that only this process ends. A pipeline
+  evaluates the sources of one call one after another, so peaks add up only across calls
+  that a host runs at once. The CLI can defer JSONL sources over a configured size
+  ([`scan.max_source_bytes`](install.md#source-admission)).
 - A session's Event 3 detection event must still serialize within 1 MiB
   (`EVENT3_MAX_INPUT_BYTES`). It carries two evidence items per retained match.
   When they do not fit, the event keeps every timeline anchor and the evidence
@@ -1209,11 +1220,12 @@ either:
 - Session files are read whole each time, so the new rules see all of them. A resume
   token stays valid and goes on where it was: the new rules see nothing older than its
   ten-minute overlap, and nothing in the scan says so. Store `identity()` of the
-  provenance beside each token. Where it differs, scan the store a second time from no
-  token until `backlog_unfinished()` is `false`, with a position of its own, and keep the
-  old token for what is new. Do not drop the old one: what was written since could be
-  missed. The second scan begins with the newest 5,000 messages of the store; new rules
-  do not reach older ones.
+  provenance beside each token. Where it differs, scan the store a second time from
+  `ResumeToken::from_earliest` until a scan was not interrupted and its
+  `backlog_unfinished()` is `false`, with a position of its own, and keep the old token for what is new. Do not drop the old one: what was
+  written since could be missed. The second reading takes in the whole store; from no
+  token it would begin with the newest 5,000 messages, and the new rules would not reach
+  older ones.
 
 The builder takes the CLI's rule content tiers as text and resolves them with
 the same code, so a fleet that runs both can give them the same tuning. In
@@ -1466,6 +1478,10 @@ hashed paths; the two share only a name.
 source, in store order. It is read-only: no scanner state, checkpoint, or event
 is written.
 
+A page of a JSONL source can take more memory than a scan of it, 12.4 GB for a 120 MiB file
+of tiny tool calls ([source size](#source-size)), which a lower `max_source_bytes` or a
+process of its own with a memory limit bounds.
+
 A `SessionRecord` has `ordinal`, terminal `session_id`, `occurred_at` (source
 time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
@@ -1484,7 +1500,7 @@ then set fields.
 | `max_records` | 256 | 1..=4,096 |
 | `max_record_bytes` | 4,096 | 64..=4,096; validated in both modes, applied only with `Bounded` |
 | `max_total_bytes` | 256 KiB | `max_record_bytes`..=4 MiB; a page always holds its first record |
-| `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan (more than twice its size in some files) |
+| `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows what the source holds, as for a scan ([up to about 100 times its size](#source-size) in a file made of tiny calls) |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
 | `session_id` | none | the raw id, or the one that records, events and actions report, which is a hash unless the raw id is at most 128 lowercase letters, digits, `_`, `-`, `.` and `:` and holds nothing like a credential; text in the form of such a hash (`[session:<64 hex digits>]`) is always taken as one; required for `opencode.sqlite` and `openclaw.sqlite` |
@@ -2131,7 +2147,8 @@ moving that checkpoint. Sources without history to resume from, and every JSONL
 source, return `None`.
 
 - Start with a scan by this method (or `scan_source_resuming_controlled`) and
-  `None`. A token from `scan_sources_detailed`, `scan_root_detailed` or their
+  `ResumeToken::from_earliest(&source)`, or `None` for the newest messages only; see
+  [reading a store for the first time](#reading-a-store-for-the-first-time). A token from `scan_sources_detailed`, `scan_root_detailed` or their
   controlled forms can be past messages that were not evaluated.
 - A host that keeps no token calls `scan_sources_detailed`. A first scan by this method
   can end before the newest messages, and only its token reads them.
@@ -2182,10 +2199,13 @@ source, return `None`.
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
 - A store in which every `time_updated` is negative has no checkpoint. A scan that reads
-  such a store to its end has no failure and no token: scan again without one. If its
-  first window is cut, `backlog_unfinished()` is `true` and the token continues in the
-  same process, but `ResumeToken::parse` rejects its text. OpenCode does not write such
-  times.
+  all of such a store has no failure. From the [earliest
+  token](#reading-a-store-for-the-first-time) it gives that token back, and otherwise none:
+  scan again as you did. After a
+  window that is cut at a negative time, `backlog_unfinished()` is `true` and the token
+  continues in the same process, but `ResumeToken::parse` rejects its text.
+  `resume_token_to_store` then gives the earliest token, so a host that ends there begins again.
+  OpenCode does not write such times.
 - Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
   cursor. Cut tokens instead use strict raw-cut continuation as described
@@ -2197,7 +2217,9 @@ source, return `None`.
   had. A host that uses `check_delivered` delivers only what is new, also a chain on a call
   it knows.
   Process-chain findings come from the selected calls alone, and their
-  `timeline_index` counts only those.
+  `timeline_index` counts only those. So a repeat that one window would leave out can be
+  reported after a cut, and a process chain with calls on both sides of a cut can be
+  missed.
   The rest of the scan, such as counts, quarantined units and the next token, says
   nothing of the earlier calls. A scan without a token does not look back, nor does the
   first one with a token from before parts were read (`session_message:`). The
@@ -2212,7 +2234,7 @@ source, return `None`.
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
   | `BoundedSourceRead(LimitExceeded)` | In a store without a `session_part` table, one whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead; with the table, the messages that do not fit are quarantined and passed), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; `check_delivered` recognizes repeats. |
+  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, read the store [from its earliest message](#reading-a-store-for-the-first-time), or explicitly accept bounded tokenless rebaselining and its history gap; `check_delivered` recognizes repeats. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows
@@ -2238,6 +2260,41 @@ Finish the drain with the new reader before downgrading, or restore a coordinate
 earlier source/state/token snapshot (and matching accepted output). Dropping the
 token and bootstrapping is not an overlap-safe rollback. See the
 [migration guide](migrations/0.7.0.md#opencode-v2-changes-after-rc2).
+
+#### Reading a store for the first time
+
+A scan without a token begins with the newest 5,000 messages. Later scans go on from there
+and never read the older ones. `ResumeToken::from_earliest(&source)` gives a token from
+before the first message. Scan from it, and go on with the returned tokens until a scan was
+not interrupted and its `backlog_unfinished()` is `false`: together these scans read all
+that the store holds. Look at `interruption()` too: a first scan that was interrupted has
+read nothing for good, and its `backlog_unfinished()` is `false` as well.
+
+- The first pass reads the whole store, one window for each scan, the oldest messages
+  first. A synthetic store of 60,000 messages (365 MB) took one minute in 21 windows with
+  the bundled rules, and 4.5 minutes in 988 windows with a rule that matches every message,
+  each at a peak of at most 170 MB. These are single runs of a release build. The newest messages come last. A host that wants these at once keeps two positions: one from a scan without a token for what
+  is new, and one from the earliest message for the rest. `check_delivered` recognizes
+  what both find.
+- Go on with the `ResumeToken` value that the scan returned. In memory it also holds the
+  size of the window that fitted, so the next scan does not search for one again. Its text
+  does not hold that, nor does what `resume_token_to_store` gives. Where many
+  messages match, a pass from the text each time took ten times as long in one run. The
+  size moves the places where windows end. So a pass with it and one without can differ in
+  long text that is left out because a window costs more than one scan may spend, which
+  `bounded_units()` lists, and in process chains near a cut.
+- Expect findings from old sessions. Their event times are those of the messages.
+- Store the token after each window, as always. A host that ends goes on from there. A
+  scan that was interrupted gives back the token it began with. Give it more time.
+- A store without messages gives the same token again, without a failure. So does one in
+  which every `time_updated` is negative, if one window reads all of it.
+- `ResumeRegressed` cannot come from this token, only from those after it. After one, this
+  token reads again all that the store now holds, without the gap that a scan without a
+  token can leave.
+- A window that fails as `LimitExceeded` (see the table above) stops the pass at that
+  place. What is newer is then found only by a scan without a token.
+- It is `None` for a source without tokens, such as a session file, which is read whole
+  each time. A release without `from_earliest` rejects its text.
 
 #### Positions and the clock
 
@@ -2514,7 +2571,7 @@ Items behind optional features are classified in
 | `DetailedEvaluationOptions` | Context, linked download score and process-chain options. |
 | `ContextOptions` | Same-pass context neighbors; see [same-pass context](#same-pass-context). |
 | `DEFAULT_ACTION_DOWNLOAD_LINK_SCORE` | The canonical linked download score, 50. |
-| `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). |
+| `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). `from_earliest` gives the one to [read a whole store](#reading-a-store-for-the-first-time) from. |
 | `ResumeTokenError` | A persisted token that does not parse. |
 | `ScanControl` | Optional deadline and cancellation flag for the `*_controlled` scans; see [bounded work](#bounded-work). |
 | `ScanStop` | Why a controlled scan stopped: cancelled or deadline exceeded. |

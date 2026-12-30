@@ -210,6 +210,9 @@ impl Host {
             // New messages can have a time before this position, where it does not look.
             cycle.note(source, "clock_set_back", "position_kept");
             (token, keep) = (None, true);
+        } else if token.is_none() {
+            // Not read yet: all that the store holds, not only its newest messages.
+            token = ResumeToken::from_earliest(source);
         }
         // One time for all windows that this reads: what is written meanwhile can be dated
         // before a window that was read already. The next cycle reads that part again.

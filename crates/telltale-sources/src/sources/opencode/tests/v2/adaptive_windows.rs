@@ -110,6 +110,53 @@ fn adaptive_windows_keep_the_first_timestamp_group_within_hard_limits() {
     );
 }
 
+/// No window can end inside its first timestamp. Where only long text of unlisted tools has
+/// no room there, it alone is left out, whatever size the window has: cutting each message
+/// to an equal share would cost the first one a command of a listed tool.
+#[test]
+fn a_smaller_window_leaves_long_text_out_of_its_first_timestamp_alone() {
+    let store = Store::v2();
+    let command = |bytes: usize| json!({"command": "x ".repeat(bytes / 2)});
+    for seq in 1..=140 {
+        let mut content = vec![completed_tool(
+            "text",
+            "synthetic",
+            command(40_000),
+            "ok",
+            T0,
+        )];
+        if seq == 1 {
+            let listed = ["a", "b", "c"];
+            content.extend(listed.map(|id| completed_tool(id, "bash", command(50_000), "ok", T0)));
+        }
+        store.message(
+            &format!("msg_{seq}"),
+            seq,
+            T0,
+            assistant(content.into(), T0),
+        );
+    }
+    let read = |message_window_bytes| {
+        let read = OpenCodeSqliteReadOptions {
+            message_min_time_updated: Some(T0),
+            message_window_bytes,
+            ..Default::default()
+        };
+        store.acquire(read).unwrap()
+    };
+    let (whole, small) = (read(None), read(Some(1 << 20)));
+    assert_eq!(whole.bounded.len(), 140);
+    assert_eq!(small.bounded.len(), 140);
+    // The listed commands are whole, so both hold as much of every message.
+    let sizes = |batch: &AcquisitionBatch| {
+        let observations = batch.observations.iter();
+        let sizes = observations.map(CanonicalObservationV2::bounded_byte_len);
+        sizes.collect::<Vec<_>>()
+    };
+    assert!(sizes(&whole).iter().sum::<usize>() > 3 * 50_000);
+    assert_eq!(sizes(&whole), sizes(&small));
+}
+
 #[test]
 fn adaptive_timestamp_groups_do_not_exceed_the_production_stored_byte_budget() {
     let store = Store::v2();
