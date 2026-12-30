@@ -409,7 +409,9 @@ addition to the default, and a `~` in it is not expanded.
 
 - **The session is the ID in the path**, a UUID: a transcript names it nowhere. It is
   the `conversation_id` that Cursor's [hooks](hooks/harnesses/cursor.md) send. A
-  subagent has its own session, and the event does not name its parent. A transcript in any
+  subagent has its own session, and the event does not name its parent. If the same ID is
+  in two directories, different calls can have the same observation ID; both are still
+  reported. A transcript in any
   other place, also the older `agent-transcripts/<id>.jsonl`, has no session: it is
   not evaluated and is reported as a failed source.
 - **A transcript is a partial record.** It has no tool results, times, call IDs,
@@ -424,7 +426,8 @@ addition to the default, and a `~` in it is not expanded.
   was added or removed, the session is reported once more, because without an ID or
   a time a moved call could be a new one.
 - **MCP servers:** with the opt-in, `~/.cursor/mcp.json` and `.cursor/mcp.json` in a
-  workspace are part of the [MCP inventory](mcp-tool-inventory.md).
+  workspace are part of the [MCP inventory](mcp-tool-inventory.md). They have limits of
+  their own, so they take nothing from the files of other clients.
 - **Not read:** the CLI's `store.db` and the desktop app's `state.vscdb`, which hold the
   same conversations.
 

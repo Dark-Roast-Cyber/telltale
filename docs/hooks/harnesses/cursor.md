@@ -36,11 +36,18 @@ Use Cursor's own hook, unless one Claude Code hook for both harnesses matters
 more than failing closed.
 
 A Cursor payload that reaches `telltale hooks claude-code hook` is recognized by
-`cursor_version`, or by `conversation_id` with `generation_id` when the payload
-was cut short. Neither Claude Code nor Copilot CLI sends these. It is then
-handled as if it had reached `telltale hooks cursor hook`, also when the
+its event name in Cursor's spelling (`preToolUse`) together with `cursor_version`,
+or with `conversation_id` and `generation_id` when the payload was cut short. It
+is then handled as if it had reached `telltale hooks cursor hook`, also when the
 configuration does not load, because Cursor does not read Claude Code's older
 flat deny.
+
+A payload that names its event as Claude Code does (`PreToolUse`) stays with the
+Claude Code adapter whatever other fields it has, because Claude Code would ignore
+a deny in Cursor's form. So does one cut short before any event name, which Cursor
+writes after the tool input: it is blocked with exit status 2, which stops the call in
+both, unless `on_error` and `on_unevaluable` are both `allow`. Its record says
+`claude-code`.
 
 ## Configuration
 
@@ -90,6 +97,10 @@ tools.
 - Input to a shell that is already running (`WriteShellStdin`) reaches the hook
   as a length. What is typed there is not seen.
 - An MCP call names its tool but not its server.
+- The rules on launching another harness without its hooks know `cursor` and
+  `cursor-agent`. The CLI can also be started as `agent`, and that is not covered:
+  the word is common in commands and paths, so the rules would stop unrelated
+  commands.
 - `beforeShellExecution`, `beforeMCPExecution` and `beforeReadFile` are not
   used. The first two would decide the same call again, and have no call ID.
 - A command refused at Cursor's own prompt may still be reported as finished
