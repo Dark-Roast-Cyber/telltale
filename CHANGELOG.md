@@ -38,6 +38,17 @@
   of an unfinished backlog goes on without that overlap, so where it was near the clock or
   ahead of it, messages written after that scan could stay unread for good. See
   [positions and the clock](docs/embedding.md#positions-and-the-clock).
+- Added, embedding: `ResumeToken::from_earliest(&source)` gives a token from before the
+  first message of an OpenCode store, so that a host can evaluate all that the store holds.
+  A scan without a token begins with the newest 5,000 messages, and later scans never read
+  the older ones. The first pass reads the whole store in windows, the oldest messages
+  first, which can take minutes. The example host reads new stores this way, and all of a
+  store again after a change of rules. See [reading a store for the first
+  time](docs/embedding.md#reading-a-store-for-the-first-time).
+- Docs, embedding: the guide gave too little for the memory of a scan and of session
+  records. A 120 MiB session file of tiny tool calls took 8.9 GB in a scan and 12.4 GB in
+  `read_session_records`. The guide now has these numbers and says how a host can limit
+  memory. See [source size](docs/embedding.md#source-size).
 - Docs, embedding: after a change of rules or an upgrade, a resume token goes on where it
   was, so old OpenCode sessions are not read with the new rules. The guide now says how to
   read them, and how to tell known actions under their new keys. See

@@ -534,20 +534,17 @@ impl ResumeToken {
         }
     }
 
-    /// A token from before the first message of `source`, for a host that has never
-    /// read it and wants all that is stored. A scan without a token begins with the
-    /// newest messages instead, and later ones do not go back. Scan with the returned
-    /// tokens until [`SourceScan::backlog_unfinished`] is `false`. A scan that was
-    /// interrupted, or that found no message, gives this token back. `None` for a
-    /// source that has no tokens.
+    /// A token from before the first message of `source`, for a host that has not read
+    /// it yet and wants all that it holds. A scan without a token begins with the newest
+    /// messages, and later ones do not go back to the older ones.
+    ///
+    /// Scan with it like with any other token, and go on while
+    /// [`SourceScan::backlog_unfinished`]: that reads the whole store, one window for
+    /// each scan. A scan that was interrupted, or that found no message to go on from,
+    /// gives this token back. `None` for a source that has no tokens.
     pub fn from_earliest(source: &Source) -> Option<Self> {
         let descriptor = resume_descriptor(source)?;
-        let position = ResumePosition {
-            stream: descriptor.windowed_stream(),
-            checkpoint: 0,
-            draining: false,
-            continue_after: None,
-        };
+        let position = descriptor.earliest();
         Some(Self::new(descriptor, resume_binding(source), position))
     }
 
@@ -626,8 +623,12 @@ fn resume_token(
         })
         .map(|resumed| resumed.checkpoint);
     match high_water.max(prior) {
-        // No token can name it, and every later message is after it.
-        Some(..0) if continue_after.is_none() => None,
+        // No token can name it, and every later message is after it. The earliest
+        // position is before all of them, so it stays.
+        Some(..0) if continue_after.is_none() => {
+            let earliest = resumed_from.filter(|resumed| *resumed == descriptor.earliest());
+            unchanged_resume_token(source, earliest)
+        }
         Some(checkpoint) => Some(ResumeToken::new(
             descriptor,
             resume_binding(source),

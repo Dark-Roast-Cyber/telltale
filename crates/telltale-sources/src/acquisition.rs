@@ -1009,6 +1009,19 @@ pub struct ResumePosition {
     pub continue_after: Option<i64>,
 }
 
+impl ResumePosition {
+    /// Before every message, whatever its time: resuming it reads all history, and has
+    /// nothing that the store could have fallen behind.
+    pub(crate) const fn earliest(stream: &'static str) -> Self {
+        Self {
+            stream,
+            checkpoint: i64::MIN,
+            draining: false,
+            continue_after: None,
+        }
+    }
+}
+
 /// Read controls for one acquisition of a resumable source, opaque to
 /// callers. Its adapter builds it from stored positions and interprets it;
 /// callers only schedule windows through its methods.
@@ -1164,6 +1177,12 @@ impl ResumeDescriptor {
     /// A forensic read of the windowed streams from their earliest entry.
     pub fn history(&self) -> SourceRead {
         (self.history)()
+    }
+
+    /// The position before everything of the windowed stream. [`Self::resume`] reads
+    /// from it what [`Self::history`] does.
+    pub fn earliest(&self) -> ResumePosition {
+        ResumePosition::earliest(self.windowed_stream())
     }
 
     /// The read resuming stored positions. Each applies only to its own
