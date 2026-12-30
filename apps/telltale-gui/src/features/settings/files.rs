@@ -1,4 +1,4 @@
-//! Config files: every file Telltale reads, as text.
+//! Files: every file Telltale reads, as text.
 
 use std::path::{Path, PathBuf};
 
@@ -10,27 +10,12 @@ use rune_kit::{
     ScrollBar, Select, SelectAppearance, SelectOption, SelectState, TextInput, glyphs,
 };
 
-use super::{Feature, Group, Pages};
+use super::{FEATURE, Page as Settings, Tab, load as load_settings, load_outputs};
 use crate::app::{App, Confirm};
-use crate::cli::Cli;
 use crate::config::{self, ConfigFile, FOLDERS, Folder, Rejection};
-use crate::environment::Environment;
-use crate::events::inert_line;
+use crate::events::{self, inert_line};
 use crate::jobs::Load;
 use crate::ui::{self, icons};
-
-pub static FEATURE: Feature = Feature {
-    id: "files",
-    title: "Config files",
-    icon: &icons::FILES,
-    group: Group::Manage,
-    requires: &[&["config", "validate"]],
-    init,
-    open,
-    view,
-    actions: Some(actions),
-    badge: None,
-};
 
 const SPLIT: &str = "files-split";
 /// For [`Kit::text_size`].
@@ -41,11 +26,11 @@ pub struct Page {
     files: Load<Vec<ConfigFile>>,
     /// A folder whose files are missing from `files`.
     unreadable: Option<PathBuf>,
-    /// Its error is why Telltale refuses the configuration on disk.
-    check: Load<()>,
     selected: Option<ConfigFile>,
     content: Content,
     new: Option<NewFile>,
+    /// To open once the files are listed, as `folder/name`.
+    wanted: Option<String>,
 }
 
 #[derive(Default)]
@@ -126,11 +111,8 @@ impl Page {
     }
 }
 
-fn init(pages: &mut Pages) {
-    pages.insert(Page::default());
-}
-
-fn open(app: &mut App, _: &mut Tx) {
+/// Reads the files again, but for one that has changes.
+pub fn open(app: &mut App) {
     if app.unsaved.is_none() {
         // The user may have left and discarded a draft.
         let page = app.page::<Page>();
@@ -144,28 +126,36 @@ fn open(app: &mut App, _: &mut Tx) {
     reload(app);
 }
 
+/// Opens the file a message names, as `folder/name`.
+pub fn want(app: &mut App, named: Option<String>) {
+    app.page_mut::<Page>().wanted = named;
+}
+
 /// Lists the files and checks them again.
 fn reload(app: &mut App) {
     let environment = app.environment.clone();
     let ticket = app.page_mut::<Page>().files.begin();
     app.spawn(
         move || (config::list(&environment), config::unreadable(&environment)),
-        move |app, (files, unreadable), _| {
+        move |app, (files, unreadable), tx| {
             let page = app.page_mut::<Page>();
+            let is_wanted = |file: &&ConfigFile, wanted: &str| {
+                let wanted = Path::new(wanted);
+                wanted.starts_with(file.folder) && wanted.file_name() == file.path.file_name()
+            };
+            let wanted = page.wanted.take().and_then(|wanted| {
+                // The user's own comes last, and is the one that can be mended.
+                let mut files = files.iter().rev();
+                files.find(|file| is_wanted(file, &wanted)).cloned()
+            });
             page.files.finish(ticket, Ok(files));
             page.unreadable = unreadable;
+            if let Some(file) = wanted {
+                select(app, file, tx);
+            }
         },
     );
-    let Some(cli) = app.cli.clone() else { return };
-    let environment = app.environment.clone();
-    let ticket = app.page_mut::<Page>().check.begin();
-    app.spawn(
-        move || config::check(&cli, &environment),
-        move |app, result, _| {
-            let check = &mut app.page_mut::<Page>().check;
-            check.finish(ticket, result);
-        },
-    );
+    events::check_config(app);
 }
 
 fn close(app: &mut App) {
@@ -173,6 +163,18 @@ fn close(app: &mut App) {
     page.selected = None;
     page.content = Content::default();
     app.unsaved = None;
+}
+
+/// Back to the list, on the file that was open.
+fn go_back(app: &mut App, tx: &mut Tx) {
+    if let Some(file) = &app.page::<Page>().selected {
+        tx.focus_when_shown(row_key(file), tx.by_keys());
+    }
+    close(app);
+}
+
+fn row_key(file: &ConfigFile) -> String {
+    format!("file-{}", file.path.display())
 }
 
 fn select(app: &mut App, file: ConfigFile, tx: &mut Tx) {
@@ -253,51 +255,16 @@ fn create(app: &mut App, tx: &mut Tx) {
     tx.focus_when_shown("file-editor", false);
 }
 
-type Write = fn(&Cli, &Environment, &ConfigFile, Option<&str>, Option<&str>) -> Outcome;
-type Outcome = Result<(), Rejection>;
-
-fn if_unchanged(
-    cli: &Cli,
-    environment: &Environment,
-    file: &ConfigFile,
-    opened: Option<&str>,
-    contents: Option<&str>,
-) -> Outcome {
-    config::save_over(
-        cli,
-        environment,
-        file.folder,
-        &file.name(),
-        opened,
-        contents,
-    )
-}
-
-fn always(
-    cli: &Cli,
-    environment: &Environment,
-    file: &ConfigFile,
-    _: Option<&str>,
-    contents: Option<&str>,
-) -> Outcome {
-    Ok(config::save(
-        cli,
-        environment,
-        file.folder,
-        &file.name(),
-        contents,
-    )?)
-}
-
 fn save(app: &mut App) {
     if app.unsaved.is_some() {
         let contents = app.page::<Page>().draft().map(Draft::contents);
-        write(app, contents, if_unchanged);
+        write(app, contents, false);
     }
 }
 
-/// Writes the open file, or deletes it for `None`.
-fn write(app: &mut App, contents: Option<String>, with: Write) {
+/// Writes the open file, or deletes it for `None`. Only with `overwrite` also
+/// when someone else changed it meanwhile.
+fn write(app: &mut App, contents: Option<String>, overwrite: bool) {
     let (Some(cli), environment) = (app.cli.clone(), app.environment.clone()) else {
         return;
     };
@@ -310,15 +277,16 @@ fn write(app: &mut App, contents: Option<String>, with: Write) {
     };
     draft.saving = true;
     let opened = draft.opened.clone();
+    app.quit_told = false;
     app.save(
         move || {
-            let result = with(
-                &cli,
-                &environment,
-                &file,
-                opened.as_deref(),
-                contents.as_deref(),
-            );
+            let (folder, name, new) = (file.folder, file.name(), contents.as_deref());
+            let result = if overwrite {
+                config::save(&cli, &environment, folder, &name, new).map_err(Rejection::Refused)
+            } else {
+                let opened = opened.as_deref();
+                config::save_over(&cli, &environment, folder, &name, opened, new)
+            };
             (file, contents, result)
         },
         |app, (file, contents, result), tx| written(app, &file, contents, result, tx),
@@ -329,12 +297,17 @@ fn written(
     app: &mut App,
     file: &ConfigFile,
     contents: Option<String>,
-    result: Outcome,
+    result: Result<(), Rejection>,
     tx: &mut Tx,
 ) {
+    let here = app.is_open(&FEATURE) && app.page::<Settings>().tab == Tab::Files;
+    let is_clean = app.unsaved.is_none();
     let page = app.page_mut::<Page>();
-    let shown = page.selected.as_ref() == Some(file);
-    let draft = page.draft_mut().filter(|_| shown);
+    let selected = page.selected.as_ref() == Some(file);
+    // Another draft of the file may be open by now.
+    let draft = page.draft_mut().filter(|draft| selected && draft.saving);
+    let shown = draft.is_some();
+    let mut given_up = false;
     let deleted = contents.is_none();
     let message = match (&contents, &result) {
         (None, _) => "Deleted.",
@@ -346,6 +319,8 @@ fn written(
         _ => "Saved.",
     };
     if let Some(draft) = draft {
+        // Discarded by leaving, not just typed back to what it was.
+        given_up = is_clean && (!here || draft.is_changed());
         draft.saving = false;
         draft.problem = result.as_ref().err().cloned();
         if result.is_ok() {
@@ -354,17 +329,26 @@ fn written(
     }
     match result {
         Ok(()) => {
-            if shown && deleted {
+            if deleted && (shown || selected && is_clean) {
                 close(app);
+            } else if selected && !shown && is_clean {
+                // It may have been read before it was written.
+                load(app, file.clone());
             }
             app.restart_monitor();
             app.notify(message, tx);
             reload(app);
+            // Their tabs show what the files say.
+            load_settings(app);
+            load_outputs(app);
         }
-        Err(_) if !shown => app.fail(format!("{} was not saved.", file.name()), tx),
+        Err(_) if !shown || given_up => {
+            let what = if deleted { "deleted" } else { "saved" };
+            app.fail(format!("{} was not {what}.", file.name()), tx);
+        }
         Err(_) => {}
     }
-    if shown {
+    if shown && !given_up {
         mark(app);
     }
 }
@@ -399,7 +383,7 @@ fn ask_delete(app: &mut App, name: String) {
         body: format!("{name} is removed from your configuration."),
         action: "Delete".into(),
         danger: true,
-        run: std::rc::Rc::new(|app, _| write(app, None, if_unchanged)),
+        run: std::rc::Rc::new(|app, _| write(app, None, false)),
     });
 }
 
@@ -411,7 +395,7 @@ fn on_key(app: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
     is_save
 }
 
-fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
     if page.files.value.is_none() {
         return ui::loading(k).key("files-loading");
@@ -427,7 +411,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 format!("What {} has is not known.", tilde(folder)),
             ),
             // Telltale found something that is not listed here.
-            None if page.check.error.is_some() => (
+            None if app.events.config.current() != Some(&None) => (
                 "No config files",
                 "Add a file to change what Telltale does.".into(),
             ),
@@ -450,7 +434,8 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     // What is wrong with the open draft comes first, beside its text.
     let refused = page.draft().is_some_and(|draft| draft.problem.is_some());
-    let check = page.check.error.as_ref().filter(|_| !refused);
+    let check = app.events.refused().filter(|_| !refused);
+    let unknown = app.events.config.error.as_ref();
     col()
         .key("files")
         .w_full()
@@ -458,20 +443,26 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .min_h(0.0)
         // `on_key` would not hear keys typed in the editor.
         .on_key_preview(on_key)
+        .children(unknown.map(|error| {
+            let title = "The configuration could not be checked";
+            let problem = ui::problem(k, title, &ui::plain(error), []);
+            el().w_full().padding(ui::INSET).child(problem)
+        }))
         .children(check.map(|error| {
-            Callout::warning()
-                .banner()
-                .title(ui::CONFIG_PROBLEM)
-                .description(ui::plain(error))
-                .wrap_anywhere()
-                .role("alert")
-                .build(k)
-                .key("check-failed")
+            // Leads to the file, unless that is open.
+            let named = config::named_file(error).filter(|named| {
+                let open = page.selected.as_ref().map(ConfigFile::name);
+                open.is_none_or(|open| !named.ends_with(&open))
+            });
+            let file = named.map(|named| ui::open_files(k, "files-named", Some(named)));
+            let problem = ui::problem(k, ui::CONFIG_PROBLEM, &ui::plain(error), file);
+            let problem = problem.key("config-problem");
+            el().w_full().padding(ui::INSET).child(problem)
         }))
         .child(body)
 }
 
-fn actions(_: &App, k: &Kit, _: &mut Vec<El>) -> El {
+pub fn new_button(k: &Kit) -> El {
     Button::new("New file")
         .variant(ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, ask_new))
@@ -514,7 +505,13 @@ fn file_list(app: &App, page: &Page, k: &Kit) -> El {
             list = list.section(SidebarSection::new(folder.title).rows(rows));
         }
     }
-    col().pt(ui::NEAR).child(list.build(k))
+    let list = col().w_full().pt(ui::NEAR).child(list.build(k));
+    // Alone it is a page like the other tabs.
+    if page.selected.is_none() {
+        let list = list.grow(1.0).min_h(0.0).max_w(ui::READABLE);
+        return col().items_center().child(list);
+    }
+    list
 }
 
 fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
@@ -534,16 +531,18 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .label("Read-only"),
         );
     } else if selected && app.unsaved.is_some() {
-        row = row.trailing(
-            ui::dot(k.c.icon_accent)
-                .help("Not saved")
-                .label("Not saved"),
-        );
+        let dot = el().size(8.0, 8.0).radius(4.0).fill(k.c.icon_muted);
+        row = row.trailing(dot.help("Not saved").label("Not saved"));
     }
     let open = file.clone();
-    row.on_select(move |app: &mut App, tx| select(app, open.clone(), tx))
-        .build(k)
-        .key(format!("file-{}", file.path.display()))
+    let wide = ui::is_wide(k, SPLIT);
+    let row = row.on_select(move |app: &mut App, tx| {
+        if !wide {
+            tx.focus_when_shown("file-back", tx.by_keys());
+        }
+        select(app, open.clone(), tx);
+    });
+    ui::focus_mark(k, row.build(k)).key(row_key(file))
 }
 
 fn file_pane(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
@@ -577,7 +576,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .variant(IconButtonVariant::Ghost)
                 .label("Back to the list")
                 .help("Back")
-                .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, |app, _| close(app)))
+                .on_press(|app: &mut App, tx: &mut Tx| app.leave(tx, go_back))
                 .build(k)
                 .key("file-back"),
         );
@@ -597,9 +596,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .label("Show in folder")
                 .help("Show in folder")
                 .on_press(move |app: &mut App, tx: &mut Tx| {
-                    if tx.reveal_path(&path).is_err() {
-                        app.fail("The folder could not be shown.", tx);
-                    }
+                    app.reveal(&path, tx);
                 })
                 .build(k)
                 .key("file-reveal"),
@@ -676,7 +673,7 @@ fn problem_callout(problem: &Rejection, k: &Kit) -> El {
                     .variant(ButtonVariant::Danger)
                     .on_press(|app: &mut App| {
                         let contents = app.page::<Page>().draft().map(Draft::contents);
-                        write(app, contents, always);
+                        write(app, contents, true);
                     })
                     .build(k)
                     .key("file-overwrite"),
@@ -798,6 +795,7 @@ mod tests {
 
     use rune::{Key, Mods, Runtime};
 
+    use super::super::{show, show_files};
     use super::*;
     use crate::app::testing;
     use crate::look;
@@ -811,9 +809,9 @@ mod tests {
         fs::write(folder.join("a.yaml"), contents).unwrap();
         fs::write(folder.join("b.yaml"), "other").unwrap();
         let mut runtime = testing::runtime(testing::app(root, Some(FAKE)));
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
-        runtime.click(&row_key(root, "a.yaml"));
+        runtime.click(&key_of(root, "a.yaml"));
         testing::settle(&mut runtime, |app| app.page::<Page>().draft().is_some());
         runtime
     }
@@ -822,12 +820,12 @@ mod tests {
         testing::settle(runtime, |app| {
             let page = app.page::<Page>();
             !page.files.is_loading()
-                && !page.check.is_loading()
+                && !app.events.config.is_loading()
                 && page.draft().is_none_or(|draft| !draft.saving)
         });
     }
 
-    fn row_key(root: &Path, name: &str) -> String {
+    fn key_of(root: &Path, name: &str) -> String {
         let path = root.join("config/telltale/rules.d").join(name);
         format!("file-{}", path.display())
     }
@@ -875,7 +873,7 @@ mod tests {
     fn without_files_the_page_says_what_applies() {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = testing::runtime(testing::app(root.path(), Some(FAKE)));
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         look::check(&mut runtime, "no-file");
         assert!(runtime.find("new-file-open").is_some());
@@ -896,7 +894,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let app = testing::app(root.path(), Some("/bin/false"));
         let mut runtime = testing::runtime(app);
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         assert!(runtime.find("no-file").is_some() && !shows(&runtime, "its defaults"));
     }
@@ -958,7 +956,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = opened(root.path(), "mine");
         type_text(&mut runtime, "x");
-        runtime.click(&row_key(root.path(), "b.yaml"));
+        runtime.click(&key_of(root.path(), "b.yaml"));
         let name = |runtime: &Runtime<App>| {
             let page = runtime.state.page::<Page>();
             page.selected.as_ref().map(ConfigFile::name)
@@ -973,7 +971,7 @@ mod tests {
     fn arrow_keys_stop_at_the_last_file() {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = opened(root.path(), "mine");
-        runtime.click(&row_key(root.path(), "b.yaml"));
+        runtime.click(&key_of(root.path(), "b.yaml"));
         for step in 1..4 {
             runtime.key(Key::Down.into());
             runtime.frame(f64::from(step));
@@ -989,11 +987,49 @@ mod tests {
         type_text(&mut runtime, "x");
         runtime.update(|app, tx| app.open("rules", tx));
         runtime.click("confirm-go");
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         testing::settle(&mut runtime, |app| {
             let page = app.page::<Page>();
             page.draft().is_some_and(|draft| !draft.is_changed())
         });
+    }
+
+    #[test]
+    fn a_draft_given_up_during_its_save_is_not_unsaved_when_that_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = opened(root.path(), "mine");
+        type_text(&mut runtime, "REFUSED");
+        runtime.update(|app, tx| {
+            save(app);
+            app.open("rules", tx);
+        });
+        runtime.click("confirm-go");
+        testing::settle_all(&mut runtime);
+        assert_eq!(runtime.state.unsaved, None);
+        assert!(shows(&runtime, "a.yaml was not saved"));
+    }
+
+    #[test]
+    fn a_draft_typed_back_during_its_save_is_compared_with_what_was_saved() {
+        for (typed, saved) in [("new ", true), ("REFUSED", false)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut runtime = opened(root.path(), "mine");
+            type_text(&mut runtime, typed);
+            runtime.update(|app, _| {
+                save(app);
+                let page = app.page_mut::<Page>();
+                page.draft_mut().unwrap().edit.replace_text("mine");
+                mark(app);
+                assert_eq!(app.unsaved, None);
+            });
+            testing::settle_all(&mut runtime);
+            let draft = runtime.state.page::<Page>().draft().unwrap();
+            assert!(!draft.saving, "{typed}");
+            assert_eq!(draft.contents(), "mine");
+            // After the save the file has other text than the editor.
+            assert_eq!(draft.is_changed(), saved, "{typed}");
+            assert_eq!(runtime.state.unsaved.is_some(), saved, "{typed}");
+        }
     }
 
     #[test]
@@ -1005,7 +1041,7 @@ mod tests {
         let mut app = testing::app(root.path(), Some(FAKE));
         app.environment.system_config = Some(system.clone());
         let mut runtime = testing::runtime(app);
-        runtime.update(|app, tx| app.open("files", tx));
+        runtime.update(|app, tx| show_files(app, None, tx));
         settle(&mut runtime);
         runtime.click(&format!("file-{}", system.join("rules.d/a.yaml").display()));
         testing::settle(&mut runtime, |app| app.page::<Page>().draft().is_some());
@@ -1045,5 +1081,62 @@ mod tests {
         runtime.click("confirm-go");
         settle(&mut runtime);
         assert!(!path.exists() && runtime.state.page::<Page>().selected.is_none());
+    }
+
+    #[test]
+    fn another_tab_opens_only_after_the_draft_is_given_up() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = opened(root.path(), "mine");
+        type_text(&mut runtime, "x");
+        let changed = |runtime: &Runtime<App>| {
+            let page = runtime.state.page::<Page>();
+            page.draft().is_some_and(Draft::is_changed)
+        };
+        runtime.update(|app, tx| show(app, Tab::Scanning, tx));
+        runtime.frame(0.5);
+        assert!(runtime.find("file-editor").is_some());
+        runtime.click("confirm-cancel");
+        assert!(changed(&runtime) && runtime.state.unsaved.is_some());
+        // Nor does a link to the files, or reading them again, lose it.
+        runtime.update(|app, tx| app.refresh(tx));
+        settle(&mut runtime);
+        assert!(changed(&runtime));
+        runtime.update(|app, tx| show(app, Tab::Scanning, tx));
+        runtime.frame(1.0);
+        runtime.click("confirm-go");
+        runtime.frame(2.0);
+        assert!(runtime.find("file-editor").is_none() && runtime.state.unsaved.is_none());
+        runtime.update(|app, tx| show(app, Tab::Files, tx));
+        testing::settle_all(&mut runtime);
+        assert!(!changed(&runtime));
+    }
+
+    #[test]
+    fn a_broken_configuration_leads_to_the_file_it_names() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("config/telltale/settings.d");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["10-mine.yaml", "20-team.yaml"] {
+            fs::write(folder.join(name), "{}").unwrap();
+        }
+        let program = root.path().join("telltale");
+        let refusal = "invalid risk thresholds: low=90 (settings file settings.d/20-team.yaml)";
+        let script = format!("#!/bin/sh\necho '{refusal}' >&2; exit 1\n");
+        testing::script(&program, &script);
+        let mut runtime = testing::runtime(testing::app(root.path(), program.to_str()));
+        runtime.update(|app, tx| app.open("rules", tx));
+        testing::settle_all(&mut runtime);
+        runtime.frame(1.0);
+        assert!(shows(&runtime, "Open 20-team.yaml"));
+        runtime.click("failed-files");
+        testing::settle_all(&mut runtime);
+        runtime.frame(2.0);
+        let page = runtime.state.page::<Page>();
+        let open = page.selected.as_ref().map(ConfigFile::name);
+        assert_eq!(open.as_deref(), Some("20-team.yaml"));
+        assert!(runtime.find("file-editor").is_some());
+        // The message stays, without a button to where one is.
+        assert!(runtime.find("config-problem").is_some());
+        assert!(runtime.find("files-named").is_none());
     }
 }
