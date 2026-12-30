@@ -14,7 +14,7 @@ use rune_kit::{
 
 use super::Page;
 use crate::app::App;
-use crate::cli::{Cancel, Cli};
+use crate::cli::Cli;
 use crate::events::inert;
 use crate::harness::{self, Guide, Install};
 use crate::jobs::Load;
@@ -85,9 +85,7 @@ pub(super) fn open(app: &mut App, harness: &str) {
 fn print(cli: &Cli, harness: &str) -> Result<Printed, String> {
     let command = harness::hook_command(&cli.program().to_string_lossy(), harness, cfg!(windows))
         .ok_or("The path to Telltale has a character that is not safe in a hook. Move Telltale to another folder.")?;
-    let output = cli
-        .run(["hooks", harness, "settings", &command], &Cancel::default())
-        .map_err(|error| error.to_string())?;
+    let output = cli.run(["hooks", harness, "settings", &command])?;
     let notes: Vec<_> = output
         .stderr
         .lines()
@@ -199,9 +197,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
     let guide = ui::link("Read the guide")
         .variant(LinkVariant::Muted)
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            if tx.open_url(&docs).is_err() {
-                app.fail("The guide could not be opened.", tx);
-            }
+            app.browse(&docs, tx);
         })
         .build(k)
         .key("setup-guide");
@@ -282,7 +278,7 @@ fn steps(page: &Page, setup: &Setup, printed: &Printed, k: &Kit) -> El {
         .filter(|harness| harness.name == setup.harness)
         .any(|harness| harness.install() == Install::Installed);
     if installed {
-        body = body.child(note(k, "Already installed. Repeat this if telltale moved."));
+        body = body.child(note(k, "Already installed. Repeat this if Telltale moved."));
     }
     body.children(notes(setup, printed, k))
 }
@@ -386,9 +382,7 @@ fn place(k: &Kit, target: &Target) -> El {
             Button::new("Show folder")
                 .variant(ButtonVariant::Neutral)
                 .on_press(move |app: &mut App, tx: &mut Tx| {
-                    if tx.reveal_path(&reveal).is_err() {
-                        app.fail("The folder could not be shown.", tx);
-                    }
+                    app.reveal(&reveal, tx);
                 })
                 .build(k)
                 .key("setup-reveal"),

@@ -246,7 +246,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     let Some(agents) = listed(app) else {
         return match &page.inventory.error {
-            Some(error) => ui::failed(k, error),
+            Some(error) => ui::failed(k, "The agents", error),
             None => ui::loading(k),
         };
     };
@@ -310,27 +310,19 @@ fn list(app: &App, agents: &[Agent], k: &Kit) -> El {
 
 fn agent_row(agent: &Agent, about: &str, k: &Kit) -> El {
     let hooks = agent.hooks.filter(|_| agent.presence == Presence::Found);
+    let hooks = hooks.map(|install| format!("Hooks {}", install.label().to_lowercase()));
     let entry = ui::Entry {
         title: agent.name.clone(),
         ink: k.c.text_base,
         severity: None,
         about: about.to_owned(),
         code: None,
-        end: hooks.map_or("", hooks_label),
+        end: &hooks.unwrap_or_default(),
     };
     let id = agent.id.clone();
     ui::opens(k, entry.build(k, false))
         .key(format!("agent-{}", agent.id))
         .on_press(move |app: &mut App, tx: &mut Tx| select(app, tx, Some(id.clone())))
-}
-
-fn hooks_label(install: Install) -> &'static str {
-    match install {
-        Install::Installed => "Hooks installed",
-        Install::Altered => "Hooks altered",
-        Install::Missing => "No hooks",
-        Install::Unknown => "Hooks unknown",
-    }
 }
 
 fn not_found(app: &App, title: &str, others: &[&Agent], k: &Kit) -> El {

@@ -1,12 +1,14 @@
-//! Holds what a page draws to the sizes in [`crate::ui`].
+//! Holds what a page draws to the sizes and colours in [`crate::ui`].
 //!
 //! Page tests call [`check`] on every state they reach. It reads the elements
 //! as Rune laid them out, so it does not matter how a size got there. The
 //! insides of Rune's own controls are left out.
 
 use rune::{ElementInfo, Runtime};
+use rune_kit::Kit;
 
-use crate::ui::{COMPACT, EDGE, GAP, HAIR, INSET, NEAR, SECTION, TIGHT};
+use crate::events::Severity;
+use crate::ui::{self, COMPACT, EDGE, GAP, HAIR, INSET, NEAR, SECTION, TIGHT};
 use crate::ui::{ICON_SMALL, NAVIGATION, SETTING, TWO_LINES};
 
 const SPACES: [f32; 8] = [0.0, HAIR, TIGHT, NEAR, INSET, GAP, EDGE, SECTION];
@@ -18,7 +20,7 @@ const ICONS: [f32; 2] = [ICON_SMALL, 16.0];
 const SPINNER: [f32; 1] = [18.0];
 const ROWS: [f32; 4] = [COMPACT, NAVIGATION, SETTING, TWO_LINES];
 
-/// Fails with every size in the window that is not one of ours. `key` is of
+/// Fails with every size and colour in the window that is not one of ours. `key` is of
 /// something that only the state to check shows.
 pub fn check<S: 'static>(runtime: &mut Runtime<S>, key: &str) {
     let found = offences(runtime);
@@ -31,6 +33,7 @@ fn offences<S: 'static>(runtime: &mut Runtime<S>) -> Vec<String> {
     runtime.settle_all();
     runtime.frame(1.0);
     let elements = runtime.elements();
+    let kits = [false, true].map(ui::kit);
     let mut found = Vec::new();
     // Rune's buttons and sidebar rows name their parts, which a page never does.
     let mut has_named_part = vec![false; elements.len()];
@@ -59,6 +62,7 @@ fn offences<S: 'static>(runtime: &mut Runtime<S>) -> Vec<String> {
         }
         if !controls[at] {
             sizes(element, &mut found);
+            colors(element, &kits, &mut found);
         }
     }
     let tree = Tree {
@@ -112,6 +116,25 @@ fn sizes(element: &ElementInfo, found: &mut Vec<String>) {
         "icon" => allow("icon size", element.rect[2], &ICONS),
         "progressbar" => allow("spinner size", element.rect[2], &SPINNER),
         _ => {}
+    }
+}
+
+/// All is grey but the word of a severity, and what is wrong.
+fn colors(element: &ElementInfo, kits: &[Kit], found: &mut Vec<String>) {
+    let text = element.text.as_deref();
+    let drawn = [element.text_color, Some(element.fill), element.border_color];
+    for color in drawn.into_iter().flatten() {
+        let [_, a, b, _] = color.to_oklab();
+        let is_allowed = |k: &Kit| {
+            let mut severities = Severity::ALL.into_iter();
+            [k.c.danger.fg, k.c.warning.fg].contains(&color)
+                || severities.any(|severity| {
+                    text == Some(severity.label()) && color == ui::severity_color(k, severity)
+                })
+        };
+        if color.a > 0.0 && a.hypot(b) >= 0.02 && !kits.iter().any(is_allowed) {
+            found.push(format!("{}: colour {color:?}", name(element)));
+        }
     }
 }
 
@@ -247,11 +270,9 @@ fn lines(leaves: &[&ElementInfo], first: &ElementInfo) -> Option<Vec<f32>> {
 mod tests {
     use rune::{Cx, El, Env, TextStyle, col, el, icon, row, text};
     use rune_kit::shell::{Sidebar, SidebarRow};
-    use rune_kit::{Kit, Spinner, glyphs};
+    use rune_kit::{Spinner, glyphs};
 
     use super::*;
-    use crate::events::Severity;
-    use crate::ui;
 
     type Draw = fn(&Kit) -> El;
 
@@ -357,11 +378,13 @@ mod tests {
             ui::section(k, "Title", rows)
         };
         assert_eq!(found(section), Vec::<String>::new());
+        let word = |k: &Kit| ui::severity(k, Severity::High);
+        assert_eq!(found(word), Vec::<String>::new());
     }
 
     #[test]
     fn each_kind_of_offence_is_found() {
-        let cases: [(&str, Draw); 11] = [
+        let cases: [(&str, Draw); 13] = [
             ("gap 6", |_| row().gap(6.0)),
             ("padding 14", |_| row().px(14.0)),
             ("font size 15", |k| {
@@ -371,6 +394,13 @@ mod tests {
                 })
             }),
             ("radius 5", |_| el().size(20.0, 20.0).radius(5.0)),
+            ("colour", |k| {
+                text("7 days").color(ui::severity_color(k, Severity::High))
+            }),
+            ("colour", |k| {
+                el().size(8.0, 8.0)
+                    .fill(ui::severity_color(k, Severity::Low))
+            }),
             ("icon size 12", |_| icon(&glyphs::LOCK, 12.0)),
             ("spinner size 12", |k| Spinner::new().size(12.0).build(k)),
             ("other rows start at 12", |k| {

@@ -714,11 +714,7 @@ fn end_line(session: &Session, k: &Kit) -> El {
         line.child(ui::note(k, "End of the session"))
     };
     if session.unread > 0 {
-        let entries = if session.unread == 1 {
-            "1 entry".to_owned()
-        } else {
-            format!("{} entries", session.unread)
-        };
+        let entries = ui::count(session.unread, "entry");
         line = line.child(ui::note(k, format!("{entries} could not be read")));
     }
     line

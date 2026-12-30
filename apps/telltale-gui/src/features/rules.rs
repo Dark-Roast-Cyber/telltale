@@ -8,7 +8,7 @@ use std::rc::Rc;
 use rune::{TextEdit, Tx};
 use rune_kit::{MenuState, NumberFieldState, SelectState};
 
-use super::{Feature, Group, Pages};
+use super::{Feature, Group, Pages, settings};
 use crate::app::{App, Confirm};
 use crate::events::inert;
 use crate::jobs::Load;
@@ -18,7 +18,7 @@ mod data;
 mod tools;
 mod view;
 
-use data::{Edit, Edits, Rule, Setting, Snapshot};
+use data::{Edit, Edits, Rule, Setting, merge};
 
 pub static FEATURE: Feature = Feature {
     id: "rules",
@@ -37,8 +37,11 @@ pub static FEATURE: Feature = Feature {
     badge: None,
 };
 
+/// The setting for the rules of the community, which this page shows.
+pub(super) const COMMUNITY: &str = "rules.community";
+
 pub struct Page {
-    rules: Load<Snapshot>,
+    rules: Load<Vec<Rule>>,
     selected: Option<String>,
     filter: Filter,
     score: NumberFieldState,
@@ -93,13 +96,15 @@ impl Changes {
 
 impl Page {
     fn rule(&self, id: &str) -> Option<&Rule> {
-        self.rules.value.as_ref()?.rule(id)
+        let mut rules = self.rules.value.iter().flatten();
+        rules.find(|rule| rule.entry.id == id)
     }
 
     /// The rule's setting with the edits still being saved.
     fn setting(&self, rule: &Rule) -> Setting {
         self.changes.all().fold(rule.now, |setting, edits| {
-            edits.rule(&rule.entry.id).on(setting)
+            let edit = edits.get(&rule.entry.id).copied();
+            edit.unwrap_or_default().on(setting)
         })
     }
 
@@ -108,18 +113,12 @@ impl Page {
         let pending = self
             .changes
             .all()
-            .any(|edits| edits.rules.contains_key(&rule.entry.id));
+            .any(|edits| edits.contains_key(&rule.entry.id));
         if pending {
             self.setting(rule) != rule.base
         } else {
             rule.changed
         }
-    }
-
-    fn community(&self) -> Option<bool> {
-        let loaded = self.rules.value.as_ref()?.community.on;
-        let pending = self.changes.all().filter_map(|edits| edits.community);
-        Some(pending.last().unwrap_or(loaded))
     }
 
     fn is_shown(&self, rule: &Rule) -> bool {
@@ -158,9 +157,10 @@ fn init(pages: &mut Pages) {
 
 fn open(app: &mut App, _: &mut Tx) {
     load(app);
+    settings::load(app);
 }
 
-fn load(app: &mut App) {
+pub(super) fn load(app: &mut App) {
     let Some(cli) = app.cli.clone() else { return };
     let environment = app.environment.clone();
     let ticket = app.page_mut::<Page>().rules.begin();
@@ -170,7 +170,7 @@ fn load(app: &mut App) {
     );
 }
 
-fn loaded(app: &mut App, ticket: u64, result: Result<Snapshot, String>, tx: &mut Tx) {
+fn loaded(app: &mut App, ticket: u64, result: Result<Vec<Rule>, String>, tx: &mut Tx) {
     let page = app.page_mut::<Page>();
     let error = result.as_ref().err().cloned();
     page.rules.finish(ticket, result);
@@ -188,7 +188,7 @@ fn loaded(app: &mut App, ticket: u64, result: Result<Snapshot, String>, tx: &mut
         return;
     }
     let saved = std::mem::take(&mut page.changes.saved);
-    let refused = saved.rules.iter().find_map(|(id, edit)| {
+    let refused = saved.iter().find_map(|(id, edit)| {
         let rule = page.rule(id)?;
         let refused = edit.enabled == Some(true) && !rule.now.enabled;
         refused.then(|| rule.enabled_lock.clone())
@@ -306,45 +306,30 @@ fn reset(app: &mut App, id: &str) {
 }
 
 fn change_rule(app: &mut App, id: &str, edit: Edit) {
-    let edits = Edits {
-        rules: [(id.to_owned(), edit)].into(),
-        community: None,
-    };
-    change(app, edits);
+    let changes = &mut app.page_mut::<Page>().changes;
+    merge(&mut changes.waiting, [(id.to_owned(), edit)].into());
+    save(app);
 }
 
 fn toggle_community(app: &mut App) {
-    let page = app.page::<Page>();
-    let (Some(on), Some(snapshot)) = (page.community(), &page.rules.value) else {
+    let Some(on) = settings::value(app, COMMUNITY).and_then(|on| on.as_bool()) else {
         return;
     };
-    if snapshot.community.lock.is_some() {
-        return;
-    }
-    let edits = Edits {
-        community: Some(!on),
-        ..Edits::default()
-    };
-    let hides_severe = snapshot
-        .rules
-        .iter()
-        .any(|rule| rule.source == data::Source::Community && rule.is_severe());
-    if on && hides_severe {
+    let change = move |app: &mut App| settings::change(app, COMMUNITY, (!on).into());
+    let rules = &app.page::<Page>().rules.value;
+    let is_severe = |rule: &Rule| rule.source == data::Source::Community && rule.is_severe();
+    let hides_severe = rules.iter().flatten().any(is_severe);
+    if on && hides_severe && settings::lock(app, COMMUNITY).is_none() {
         app.ask(Confirm {
             title: "Turn off community rules?".into(),
             body: "Telltale will use only its core rules and your own.".into(),
             action: "Turn off".into(),
             danger: true,
-            run: Rc::new(move |app, _| change(app, edits.clone())),
+            run: Rc::new(move |app, _| change(app)),
         });
     } else {
-        change(app, edits);
+        change(app);
     }
-}
-
-fn change(app: &mut App, edits: Edits) {
-    app.page_mut::<Page>().changes.waiting.then(edits);
-    save(app);
 }
 
 /// Saves what is waiting, one batch at a time, so the last change wins.
@@ -355,11 +340,9 @@ fn save(app: &mut App) {
     if page.changes.saving.is_some() || page.changes.waiting.is_empty() {
         return;
     }
-    let Some(snapshot) = &page.rules.value else {
-        return;
-    };
     let edits = std::mem::take(&mut page.changes.waiting);
-    let own = data::own_of(snapshot, &edits);
+    let own = |id: &String| Some((id.clone(), page.rule(id)?.own));
+    let own = edits.keys().filter_map(own).collect();
     page.changes.saving = Some(edits.clone());
     app.save(
         move || data::save(&cli, &environment, &edits, &own),
@@ -367,7 +350,7 @@ fn save(app: &mut App) {
             let changes = &mut app.page_mut::<Page>().changes;
             let edits = changes.saving.take().unwrap_or_default();
             if result.is_ok() {
-                changes.saved.then(edits);
+                merge(&mut changes.saved, edits);
             }
             if changes.waiting.is_empty() {
                 if !changes.saved.is_empty() {

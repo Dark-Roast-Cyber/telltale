@@ -1,7 +1,7 @@
 //! Runs the installed `telltale` executable. Arguments are passed as a list,
 //! never through a shell, and output is bounded.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -55,7 +55,7 @@ impl Output {
     pub fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, String> {
         let text = self.text()?;
         serde_json::from_str(&text)
-            .map_err(|_| "telltale answered in a form this app cannot read".to_owned())
+            .map_err(|_| "Telltale answered in a form this app cannot read".to_owned())
     }
 
     fn reason(&self) -> String {
@@ -67,8 +67,8 @@ impl Output {
             .map(|line| line.strip_prefix("error: ").unwrap_or(line));
         match (line, self.code) {
             (Some(line), _) => line.to_owned(),
-            (None, Some(code)) => format!("telltale stopped with status {code}"),
-            (None, None) => "telltale was stopped".to_owned(),
+            (None, Some(code)) => format!("Telltale stopped with status {code}"),
+            (None, None) => "Telltale was stopped".to_owned(),
         }
     }
 }
@@ -135,13 +135,9 @@ impl Cli {
     }
 
     /// Runs a command to its end. Blocking: call it from a job.
-    pub fn run(
-        &self,
-        args: impl IntoIterator<Item = impl Into<OsString>>,
-        cancel: &Cancel,
-    ) -> io::Result<Output> {
-        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        self.finish(self.command(&args), cancel, None)
+    pub fn run(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Output, String> {
+        self.finish(self.command(args), &Cancel::default(), None)
+            .map_err(|error| error.to_string())
     }
 
     /// Runs `command`, made by [`Self::command`], to its end, for at most
@@ -154,7 +150,7 @@ impl Cli {
     ) -> io::Result<Output> {
         let started = Instant::now();
         let mut child = start(&mut command)
-            .map_err(|error| io::Error::other(format!("telltale did not start: {error}")))?;
+            .map_err(|error| io::Error::other(format!("Telltale did not start: {error}")))?;
         let overflow = Cancel::default();
         let stdout = drain(child.stdout.take(), overflow.clone());
         let stderr = drain(child.stderr.take(), overflow.clone());
@@ -168,7 +164,7 @@ impl Cli {
                 stop(&mut child);
                 child.wait()?;
                 if late && !stopped {
-                    return Err(io::Error::other("telltale did not answer"));
+                    return Err(io::Error::other("Telltale did not answer"));
                 }
                 // Windows gives a stopped process an exit code like any other.
                 break None;
@@ -181,7 +177,7 @@ impl Cli {
             code,
         };
         if overflow.is_cancelled() {
-            return Err(io::Error::other("telltale printed too much output"));
+            return Err(io::Error::other("Telltale printed too much output"));
         }
         Ok(output)
     }
@@ -345,9 +341,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn arguments_are_never_read_by_a_shell() {
-        let output = Cli::new("/bin/echo")
-            .run(["$(id)", "a b; c"], &Cancel::default())
-            .unwrap();
+        let output = Cli::new("/bin/echo").run(["$(id)", "a b; c"]).unwrap();
         assert_eq!(output.stdout, "$(id) a b; c\n");
     }
 
@@ -362,7 +356,7 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..12 {
-                        scope.spawn(|| slow.run(["30"], &Cancel::default()));
+                        scope.spawn(|| slow.run(["30"]));
                     }
                 });
             }
@@ -406,19 +400,15 @@ mod tests {
         let cancel = Cancel::default();
         cancel.cancel();
         let started = std::time::Instant::now();
-        let output = Cli::new(program).run(args, &cancel).unwrap();
+        let cli = Cli::new(program);
+        let output = cli.finish(cli.command(args), &cancel, None).unwrap();
         assert!(output.code.is_none() && started.elapsed().as_secs() < 5);
     }
 
     #[test]
     fn a_program_that_is_gone_is_named_in_the_error() {
-        let result = Cli::new("/no/such/telltale").run(["x"], &Cancel::default());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .starts_with("telltale did not start")
-        );
+        let result = Cli::new("/no/such/telltale").run(["x"]);
+        assert!(result.unwrap_err().starts_with("Telltale did not start"));
     }
 
     #[test]

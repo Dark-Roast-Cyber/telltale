@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use telltale_schema::event::path_hash;
 
-use crate::cli::{Cancel, Cli, Output};
+use crate::cli::Cli;
 use crate::config::{self, MANAGED};
 use crate::environment::Environment;
 use crate::ui;
@@ -90,14 +90,9 @@ impl Setting {
 pub type Settings = BTreeMap<String, Setting>;
 
 pub fn load(cli: &Cli, environment: &Environment) -> Result<Settings, String> {
-    let shown: Shown = run(cli, ["config", "show"])?.json()?;
+    let shown: Shown = cli.run(["config", "show"])?.json()?;
     let variable = |name: &str| std::env::var(name).ok();
     Ok(join(shown, &files(environment), &variable))
-}
-
-fn run<const N: usize>(cli: &Cli, args: [&str; N]) -> Result<Output, String> {
-    cli.run(args, &Cancel::default())
-        .map_err(|error| error.to_string())
 }
 
 fn files(environment: &Environment) -> Vec<SettingsFile> {
@@ -277,14 +272,14 @@ pub fn load_outputs(cli: &Cli, environment: &Environment) -> Result<Outputs, Str
     struct Report {
         outputs: Outputs,
     }
-    let report: Report = run(cli, ["config", "validate"])?.json()?;
+    let report: Report = cli.run(["config", "validate"])?.json()?;
     let mut outputs = report.outputs;
     let documents = config::list(environment)
         .into_iter()
         .filter(|file| file.folder == "outputs.d")
         .filter_map(|file| serde_yaml::from_str::<Value>(&config::read(&file.path).ok()?).ok());
     if let Some(path) = outbox_path(documents) {
-        let status = run(cli, ["status", "--outbox-path", &path]);
+        let status = cli.run(["status", "--outbox-path", &path]);
         let sinks = status.map(|output| queues(&output.stdout));
         outputs.queue = Some(Queue {
             sinks: sinks.unwrap_or_default(),

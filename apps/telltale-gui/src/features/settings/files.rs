@@ -12,9 +12,7 @@ use rune_kit::{
 
 use super::{load as load_settings, load_outputs};
 use crate::app::{App, Confirm};
-use crate::cli::Cli;
 use crate::config::{self, ConfigFile, FOLDERS, Folder, Rejection};
-use crate::environment::Environment;
 use crate::events::inert_line;
 use crate::jobs::Load;
 use crate::ui::{self, icons};
@@ -256,51 +254,16 @@ fn create(app: &mut App, tx: &mut Tx) {
     tx.focus_when_shown("file-editor", false);
 }
 
-type Write = fn(&Cli, &Environment, &ConfigFile, Option<&str>, Option<&str>) -> Outcome;
-type Outcome = Result<(), Rejection>;
-
-fn if_unchanged(
-    cli: &Cli,
-    environment: &Environment,
-    file: &ConfigFile,
-    opened: Option<&str>,
-    contents: Option<&str>,
-) -> Outcome {
-    config::save_over(
-        cli,
-        environment,
-        file.folder,
-        &file.name(),
-        opened,
-        contents,
-    )
-}
-
-fn always(
-    cli: &Cli,
-    environment: &Environment,
-    file: &ConfigFile,
-    _: Option<&str>,
-    contents: Option<&str>,
-) -> Outcome {
-    Ok(config::save(
-        cli,
-        environment,
-        file.folder,
-        &file.name(),
-        contents,
-    )?)
-}
-
 fn save(app: &mut App) {
     if app.unsaved.is_some() {
         let contents = app.page::<Page>().draft().map(Draft::contents);
-        write(app, contents, if_unchanged);
+        write(app, contents, false);
     }
 }
 
-/// Writes the open file, or deletes it for `None`.
-fn write(app: &mut App, contents: Option<String>, with: Write) {
+/// Writes the open file, or deletes it for `None`. Only with `overwrite` also
+/// when someone else changed it meanwhile.
+fn write(app: &mut App, contents: Option<String>, overwrite: bool) {
     let (Some(cli), environment) = (app.cli.clone(), app.environment.clone()) else {
         return;
     };
@@ -315,13 +278,13 @@ fn write(app: &mut App, contents: Option<String>, with: Write) {
     let opened = draft.opened.clone();
     app.save(
         move || {
-            let result = with(
-                &cli,
-                &environment,
-                &file,
-                opened.as_deref(),
-                contents.as_deref(),
-            );
+            let (folder, name, new) = (file.folder, file.name(), contents.as_deref());
+            let result = if overwrite {
+                config::save(&cli, &environment, folder, &name, new).map_err(Rejection::Refused)
+            } else {
+                let opened = opened.as_deref();
+                config::save_over(&cli, &environment, folder, &name, opened, new)
+            };
             (file, contents, result)
         },
         |app, (file, contents, result), tx| written(app, &file, contents, result, tx),
@@ -332,7 +295,7 @@ fn written(
     app: &mut App,
     file: &ConfigFile,
     contents: Option<String>,
-    result: Outcome,
+    result: Result<(), Rejection>,
     tx: &mut Tx,
 ) {
     let page = app.page_mut::<Page>();
@@ -405,7 +368,7 @@ fn ask_delete(app: &mut App, name: String) {
         body: format!("{name} is removed from your configuration."),
         action: "Delete".into(),
         danger: true,
-        run: std::rc::Rc::new(|app, _| write(app, None, if_unchanged)),
+        run: std::rc::Rc::new(|app, _| write(app, None, false)),
     });
 }
 
@@ -606,9 +569,7 @@ fn header(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .label("Show in folder")
                 .help("Show in folder")
                 .on_press(move |app: &mut App, tx: &mut Tx| {
-                    if tx.reveal_path(&path).is_err() {
-                        app.fail("The folder could not be shown.", tx);
-                    }
+                    app.reveal(&path, tx);
                 })
                 .build(k)
                 .key("file-reveal"),
@@ -685,7 +646,7 @@ fn problem_callout(problem: &Rejection, k: &Kit) -> El {
                     .variant(ButtonVariant::Danger)
                     .on_press(|app: &mut App| {
                         let contents = app.page::<Page>().draft().map(Draft::contents);
-                        write(app, contents, always);
+                        write(app, contents, true);
                     })
                     .build(k)
                     .key("file-overwrite"),

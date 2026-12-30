@@ -309,8 +309,7 @@ pub fn summary(value: &Value) -> String {
     };
     match entries {
         0 => "None".into(),
-        1 => "1 entry".into(),
-        many => format!("{many} entries"),
+        some => ui::count(some, "entry"),
     }
 }
 

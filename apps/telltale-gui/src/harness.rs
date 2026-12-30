@@ -9,9 +9,9 @@ use serde::Deserialize;
 use telltale_discover::catalog::catalog;
 use telltale_schema::clients::ClientId;
 
-use crate::events::inert_line;
-
 use crate::cli;
+use crate::events::inert_line;
+use crate::ui::capitalized;
 
 /// `telltale hooks status --json`, as far as the app shows it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -93,7 +93,7 @@ impl Harness {
                 if present == ["for you"] && altered.is_empty() {
                     return String::new();
                 }
-                let mut detail = capitalized(present.join(", "));
+                let mut detail = capitalized(&present.join(", "));
                 if !altered.is_empty() {
                     detail.push_str(&format!("; altered {}", altered.join(", ")));
                 }
@@ -147,14 +147,6 @@ pub fn agent_name(client: &str) -> String {
         .map_or_else(|| inert_line(client), |known| known.display_name.to_owned())
 }
 
-fn capitalized(text: String) -> String {
-    let mut characters = text.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().chain(characters).collect(),
-        None => text,
-    }
-}
-
 /// What people call a harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
@@ -182,7 +174,7 @@ pub fn names(output: &str) -> BTreeMap<String, Name> {
                 .strip_suffix(')')
                 .and_then(|display| display.split_once(" ("));
             let (name, note) = match split {
-                Some((name, note)) => (name, Some(capitalized(note.to_owned()))),
+                Some((name, note)) => (name, Some(capitalized(note))),
                 None => (display, None),
             };
             let name = name.to_owned();

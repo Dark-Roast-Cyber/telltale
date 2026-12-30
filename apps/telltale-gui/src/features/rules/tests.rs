@@ -64,7 +64,7 @@ fn the_whole_address_of_a_reference_is_shown() {
     let cut = format!("https://{}@evil.example/", "a".repeat(400));
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
-        let rules = &mut page.rules.value.as_mut().unwrap().rules;
+        let rules = &mut page.rules.value.as_mut().unwrap();
         let rule = rules.iter_mut().find(|rule| rule.entry.id == "a.read");
         rule.unwrap().entry.references = vec![hidden_host.clone(), reordered, cut];
         select(app, Some("a.read".into()));
@@ -114,7 +114,7 @@ fn arrow_keys_go_from_rule_to_rule() {
     };
     let shown: Vec<_> = {
         let page = runtime.state.page::<Page>();
-        let rules = page.rules.value.as_ref().unwrap().rules.iter();
+        let rules = page.rules.value.as_ref().unwrap().iter();
         rules.map(|rule| rule.entry.id.clone()).collect()
     };
     runtime.click(&view::row_key(&shown[0]));
@@ -141,7 +141,7 @@ fn turning_off_a_severe_rule_asks_first() {
     let mut runtime = page(root.path());
     runtime.update(|app, _| {
         let page = app.page_mut::<Page>();
-        page.changes.saved.rules = [("a.read".to_owned(), turn(true))].into();
+        page.changes.saved = [("a.read".to_owned(), turn(true))].into();
         toggle(app, "a.read");
     });
     runtime.frame(0.2);
@@ -160,8 +160,8 @@ fn the_last_of_several_quick_changes_wins() {
         }
         let changes = &app.page::<Page>().changes;
         let saving = changes.saving.as_ref().unwrap();
-        assert_eq!(saving.rule("chain.c"), turn(false));
-        assert_eq!(changes.waiting.rule("chain.c"), turn(false));
+        assert_eq!(saving["chain.c"], turn(false));
+        assert_eq!(changes.waiting["chain.c"], turn(false));
         assert!(!is_on(app, "chain.c"));
     });
 }
@@ -180,38 +180,87 @@ fn opening_a_rule_from_another_page_clears_a_filter_that_hides_it() {
     assert!(runtime.find("rule-a.read").is_some());
 }
 
-/// Records its arguments and answers like `telltale`.
+/// The page with a `telltale` that records its arguments and refuses a
+/// configuration without the community rules while there is a file `refuse`.
 #[cfg(unix)]
-#[test]
-fn saving_validates_writes_and_reads_the_rules_again() {
-    let root = tempfile::tempdir().unwrap();
-    let program = root.path().join("telltale");
+fn answered(root: &std::path::Path) -> Runtime<App> {
+    let program = root.join("telltale");
     let script = r#"#!/bin/sh
-echo "$1 $2" >> "$(dirname "$0")/calls"
+here="$(dirname "$0")"
+echo "$1 $2" >> "$here/calls"
+community=true
+grep -qs 'community: false' "$here"/config/telltale/settings.d/* && community=false
 case "$1 $2" in
 "rules catalog") echo '{"entries": [{"id": "chain.c", "title": "C", "category": null,
   "severity": null, "session_score": 30, "enabled": false, "package_id": null}]}' ;;
 "rules list") printf 'chain.c\t-\t-\t30\tfalse\t[s]\t\tchain\toverride\n' ;;
-"config show") echo '{"settings": {"rules.community": {"value": true, "origin": "default"}}}' ;;
+"config show") echo '{"settings": {"rules.community":
+  {"value": '$community', "default": true, "origin": "default"}}}' ;;
+"config validate")
+  for last; do :; done
+  [ -e "$here/refuse" ] && grep -qs 'community: false' "$last"/settings.d/* || exit 0
+  echo 'error: not today' >&2; exit 1 ;;
 esac
 "#;
-    crate::app::testing::script(&program, script);
-    let mut runtime = page(root.path());
-    testing::settle(&mut runtime, is_idle);
-    runtime.update(|app, _| {
+    testing::script(&program, script);
+    let mut runtime = page(root);
+    testing::settle_all(&mut runtime);
+    runtime.update(|app, tx| {
         app.cli = Some(crate::cli::Cli::new(&program));
-        change_rule(app, "chain.c", turn(false));
+        app.refresh(tx);
     });
-    testing::settle(&mut runtime, |app| {
-        is_idle(app) && app.page::<Page>().changes.saved.is_empty()
-    });
-    assert!(!is_on(&runtime.state, "chain.c"));
-    let written = root
-        .path()
-        .join("config/telltale/overrides.d")
-        .join(crate::config::MANAGED);
-    let written = std::fs::read_to_string(written).unwrap();
-    assert!(written.contains("rule_id: chain.c") && written.contains("enabled: false"));
-    let calls = std::fs::read_to_string(root.path().join("calls")).unwrap();
+    testing::settle_all(&mut runtime);
+    runtime
+}
+
+#[cfg(unix)]
+fn written(root: &std::path::Path, folder: &str) -> String {
+    let file = root.join("config/telltale").join(folder);
+    std::fs::read_to_string(file.join(crate::config::MANAGED)).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_validates_writes_and_reads_the_rules_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = answered(root.path());
+    let calls = || std::fs::read_to_string(root.path().join("calls")).unwrap();
+    let before = calls().len();
+    let edit = Edit {
+        enabled: None,
+        score: Some(7),
+    };
+    runtime.update(|app, _| change_rule(app, "chain.c", edit));
+    testing::settle_all(&mut runtime);
+    assert!(is_idle(&runtime.state));
+    let written = written(root.path(), "overrides.d");
+    assert!(written.contains("rule_id: chain.c") && written.contains("score: 7"));
+    let calls = calls().split_off(before);
     assert!(calls.starts_with("config validate\n") && calls.contains("rules catalog"));
+}
+
+#[cfg(unix)]
+#[test]
+fn community_rules_are_a_setting_and_a_refusal_puts_the_switch_back() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = answered(root.path());
+    let is_on = |runtime: &Runtime<App>| settings::value(&runtime.state, COMMUNITY).cloned();
+    let refuse = root.path().join("refuse");
+    std::fs::write(&refuse, "").unwrap();
+    look::check(&mut runtime, "rules-community");
+    runtime.click("rules-community");
+    assert_eq!(is_on(&runtime), Some(false.into()));
+    testing::settle_all(&mut runtime);
+    assert_eq!(is_on(&runtime), Some(true.into()));
+    assert!(runtime.find("notice").is_some());
+
+    std::fs::remove_file(refuse).unwrap();
+    let calls = || std::fs::read_to_string(root.path().join("calls")).unwrap();
+    let before = calls().len();
+    runtime.click("rules-community");
+    testing::settle_all(&mut runtime);
+    assert_eq!(is_on(&runtime), Some(false.into()));
+    assert!(written(root.path(), "settings.d").contains("community: false"));
+    // Which rules there are has changed.
+    assert!(calls().split_off(before).contains("rules catalog"));
 }

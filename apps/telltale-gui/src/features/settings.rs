@@ -12,7 +12,7 @@ use rune::{El, TextEdit, Tx};
 use rune_kit::{Kit, NumberFieldState, SelectState};
 use serde_json::Value;
 
-use super::{Feature, Group, Pages, hooks};
+use super::{Feature, Group, Pages, hooks, rules};
 use crate::app::{App, Confirm};
 use crate::cli::Output;
 use crate::jobs::Load;
@@ -159,7 +159,7 @@ fn load_outputs(app: &mut App) {
 
 /// Whether another page shows the setting `key`.
 fn is_elsewhere(key: &str) -> bool {
-    key == "rules.community" || key.starts_with(hooks::SETTINGS)
+    key == rules::COMMUNITY || key.starts_with(hooks::SETTINGS)
 }
 
 /// Whether the settings are read, and why not.
@@ -174,6 +174,11 @@ pub(super) fn loaded(app: &App) -> Result<bool, &str> {
 /// What a setting says that is on or one of several, with the change being made.
 pub(super) fn value<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
     app.page::<Page>().current(key)
+}
+
+/// Why a setting cannot be changed from here.
+pub(super) fn lock(app: &App, key: &str) -> Option<String> {
+    app.page::<Page>().setting(key)?.lock.clone()
 }
 
 /// The row of one setting for another page, with that page's words about it.
@@ -481,6 +486,7 @@ fn save_next(app: &mut App) {
         let is_hook = |key: &&String| key.starts_with(hooks::SETTINGS);
         let hooked = page.saved.keys().filter(is_hook).count();
         let watched = hooked < page.saved.len();
+        let ruled = page.saved.contains_key(rules::COMMUNITY);
         // A load that ended during a save was dropped.
         let stale = page.settings.is_loading();
         if watched {
@@ -488,6 +494,9 @@ fn save_next(app: &mut App) {
         }
         if hooked > 0 {
             hooks::load_state(app);
+        }
+        if ruled {
+            rules::load(app);
         }
         if changed || stale {
             load(app);
@@ -505,7 +514,7 @@ fn save_next(app: &mut App) {
     let saved = value.clone();
     app.save(
         move || data::save(&cli, &environment, &key, &value, &base).map_err(|error| (key, error)),
-        move |app, result, _| {
+        move |app, result, tx| {
             let page = app.page_mut::<Page>();
             let key = page.saving.take().unwrap_or_default();
             match result {
@@ -522,6 +531,11 @@ fn save_next(app: &mut App) {
                         page.drafts.remove(&key);
                     }
                     page.saved.insert(key, saved);
+                }
+                // It has no row to say so in.
+                Err((_, error)) if key == rules::COMMUNITY => {
+                    undo(app, &key);
+                    app.fail(error, tx);
                 }
                 Err((_, error)) if page.drafts.get(&key) == Some(&saved) => {
                     page.errors.insert(key, error);

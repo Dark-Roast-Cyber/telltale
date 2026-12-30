@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -265,10 +265,29 @@ impl App {
         })
     }
 
+    /// Opens a web page.
+    pub fn browse(&mut self, url: &str, tx: &mut Tx) {
+        if tx.open_url(url).is_err() {
+            self.fail("The web page could not be opened.", tx);
+        }
+    }
+
+    /// Shows a file or a folder where it is.
+    pub fn reveal(&mut self, path: &Path, tx: &mut Tx) {
+        if tx.reveal_path(path).is_err() {
+            self.fail("The folder could not be shown.", tx);
+        }
+    }
+
     fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
         let until = tx.clock() + NOTICE_SECONDS;
         // It can quote a file name or another program's message.
-        let text = events::inert_line(&text.replace('\n', " "));
+        let text = text.replace('\n', " ");
+        let text = if error {
+            ui::plain(&text)
+        } else {
+            events::inert_line(&text)
+        };
         self.last_notice.0 += 1;
         self.notice = Some(Notice {
             id: self.last_notice,
@@ -461,7 +480,7 @@ impl App {
                 match app.scan_problem.clone() {
                     _ if app.shows_overview() => {}
                     None => app.notify("Scan finished.", tx),
-                    Some(error) => app.fail(ui::plain(&error), tx),
+                    Some(error) => app.fail(error, tx),
                 }
             },
         );
@@ -1045,7 +1064,7 @@ pub mod testing {
     fn why_monitoring_stopped_is_said_and_leads_to_the_overview() {
         let root = tempfile::tempdir().unwrap();
         let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
-        let reason = "telltale did not start: x";
+        let reason = "Telltale did not start: x";
         runtime.update(|app, _| {
             app.current = "rules";
             app.events.ready = true;
@@ -1131,7 +1150,7 @@ pub mod testing {
     fn looking_at_every_page_changes_none_of_telltales_files() {
         let program = PathBuf::from(std::env::var_os("TELLTALE_BIN").unwrap());
         let cli = Cli::new(&program);
-        let scan = cli.run(["scan", "--once"], &Cancel::default()).unwrap();
+        let scan = cli.run(["scan", "--once"]).unwrap();
         assert_eq!(scan.code, Some(0), "{}", scan.stderr);
         let environment = Environment::from_process();
         let log = environment.log_path.clone();
@@ -1173,7 +1192,7 @@ pub mod testing {
         runtime.update(|app, _| {
             app.run(["30"], |_, _, _| {});
             let cli = app.cli.clone().unwrap();
-            let sleep = move |time| cli.run([time], &Cancel::default()).unwrap().code;
+            let sleep = move |time| cli.run([time]).unwrap().code;
             let read = sleep.clone();
             app.spawn(move || read("31"), |_, _, _| {});
             app.save(

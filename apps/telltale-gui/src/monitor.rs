@@ -101,7 +101,7 @@ fn watch(
     }
     let mut child = match start(&mut command) {
         Ok(child) => child,
-        Err(error) => return MonitorState::Failed(format!("telltale did not start: {error}")),
+        Err(error) => return MonitorState::Failed(format!("Telltale did not start: {error}")),
     };
     // `try_wait` leaves the input open; it closes here or with the app.
     let mut input = child.stdin.take();
@@ -138,7 +138,7 @@ fn watch(
             Ok(Some(status)) => {
                 let last = errors.join().unwrap_or_default();
                 return MonitorState::Failed(if last.is_empty() {
-                    format!("telltale watch ended ({status})")
+                    format!("Telltale ended ({status})")
                 } else {
                     last
                 });

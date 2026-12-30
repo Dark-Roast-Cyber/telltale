@@ -248,15 +248,20 @@ pub fn loading(k: &Kit) -> El {
     centered(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
 }
 
-/// A load that failed, with a way to try again.
-pub fn failed(k: &Kit, reason: &str) -> El {
-    let retry = Button::new("Try again")
+/// Loads what the page shows again.
+pub fn try_again(k: &Kit) -> El {
+    Button::new("Try again")
         .variant(ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| app.refresh(tx))
         .build(k)
-        .key("retry");
+}
+
+/// A load of `what` that failed, with a way to try again: "The rules".
+pub fn failed(k: &Kit, what: &str, reason: &str) -> El {
+    let retry = try_again(k).key("retry");
     if !is_about_config(reason) {
-        return empty(k, "This could not be loaded", &plain(reason), Some(retry));
+        let title = format!("{what} could not be loaded");
+        return empty(k, &title, &plain(reason), Some(retry));
     }
     let problem = config_problem(k, "failed-files", reason, Some(retry));
     col().w_full().padding(EDGE).child(column(problem))
@@ -385,7 +390,7 @@ pub fn words(name: &str) -> String {
 /// Until the event journal has been read.
 pub fn reading_events(app: &App, k: &Kit) -> El {
     if app.events.blocked {
-        failed(k, crate::events::BLOCKED).key("journal-blocked")
+        failed(k, "The findings", crate::events::BLOCKED).key("journal-blocked")
     } else {
         loading(k)
     }
@@ -804,10 +809,13 @@ pub fn local_time(at: OffsetDateTime) -> String {
     )
 }
 
-/// "1 rule", "3 rules".
+/// "1 rule", "3 rules", "2 entries".
 pub fn count(number: usize, noun: &str) -> String {
-    let plural = if number == 1 { "" } else { "s" };
-    format!("{number} {noun}{plural}")
+    match noun.strip_suffix('y') {
+        _ if number == 1 => format!("1 {noun}"),
+        Some(stem) => format!("{number} {stem}ies"),
+        None => format!("{number} {noun}s"),
+    }
 }
 
 /// Icons drawn on a 16 point grid with a 1.2 point line.
@@ -950,5 +958,6 @@ mod tests {
             (count(1, "rule"), count(2, "rule")),
             ("1 rule".into(), "2 rules".into())
         );
+        assert_eq!(count(0, "entry"), "0 entries");
     }
 }

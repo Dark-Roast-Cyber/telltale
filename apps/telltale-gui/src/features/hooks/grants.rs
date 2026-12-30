@@ -134,7 +134,7 @@ fn revoke(app: &mut App, id: &str) {
     app.run(["hooks", "revoke", id], |app, output, tx| {
         match output.and_then(Output::text) {
             Ok(_) => app.notify("Grant revoked.", tx),
-            Err(reason) => app.fail(ui::plain(&reason), tx),
+            Err(reason) => app.fail(reason, tx),
         }
         load(app);
     });

@@ -11,6 +11,15 @@ The app only reads Telltale's findings and state; just `telltale` itself writes
 them. While a session goes on, Telltale reports it again with everything found so
 far. The app shows the latest report and lists the earlier ones under its details.
 
+| Page | What it is for |
+| --- | --- |
+| Overview | Whether something is wrong now, and how new that answer is |
+| Findings | What happened, with the evidence, the agent's session and a way to suppress it |
+| Agents | Which agents are here, and what Telltale reads of them |
+| Rules | What Telltale looks for; turn a rule on or off, or change its score |
+| Hooks | Whether risky calls are only recorded or also stopped, and in which agents |
+| Settings | How scans run, where events go, your configuration files, and the app itself |
+
 In the findings search, every word must match. `session:`, `rule:` and `tool:` look
 at one field, and quotes keep words together: `tool:bash "git push"`. Control and
 hidden characters from a session are written out, such as `\u{202e}`.

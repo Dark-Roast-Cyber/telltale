@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Callout, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -139,7 +139,7 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let settings = settings::loaded(app);
     let status = match (page.status.current(), &page.status.error) {
         (Some(status), _) if settings != Ok(false) => status,
-        (None, Some(error)) => return ui::failed(k, error),
+        (None, Some(error)) => return ui::failed(k, "The hooks", error),
         _ => return ui::loading(k),
     };
     let mut content = col().gap(ui::SECTION);
@@ -148,7 +148,10 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let reason = reason.unwrap_or("Looking for the reason\u{2026}");
         content = content.child(ui::config_problem(k, "hooks-files", reason, None));
     } else if let Err(error) = settings {
-        content = content.child(unread(error, k));
+        // Instead of the last known settings, which may no longer apply.
+        let title = "The hook settings could not be loaded";
+        let retry = ui::try_again(k).key("hooks-retry");
+        content = content.child(ui::problem(k, title, &ui::plain(error), [retry]));
     }
     let mode = settings.is_ok().then(|| mode(app, status, k, layer));
     let state: Vec<El> = mode
@@ -168,21 +171,6 @@ fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .children(grants::section(app, k));
     }
     ui::page(k, "hooks-page", content)
-}
-
-/// Instead of the last known settings, which may no longer apply.
-fn unread(error: &str, k: &Kit) -> El {
-    let retry = Button::new("Try again")
-        .variant(ButtonVariant::Neutral)
-        .on_press(|app: &mut App, tx: &mut Tx| app.refresh(tx))
-        .build(k)
-        .key("hooks-retry");
-    Callout::warning()
-        .title("The hook settings could not be read")
-        .description(ui::plain(error))
-        .wrap_anywhere()
-        .action(retry)
-        .build(k)
 }
 
 /// What the mode does now, as far as it is known.

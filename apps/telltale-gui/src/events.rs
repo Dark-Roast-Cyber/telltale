@@ -441,8 +441,6 @@ pub struct Events {
     pub ready: bool,
     /// There is a journal, but this app cannot read it.
     pub blocked: bool,
-    /// Lines the feed could not read as events.
-    pub unreadable: u64,
     /// Changes with every update; a key for derived views.
     pub revision: u64,
 }
@@ -451,7 +449,6 @@ pub struct Batch {
     pub records: Vec<Event3Record>,
     pub caught_up: bool,
     pub blocked: bool,
-    pub unreadable: u64,
 }
 
 impl Events {
@@ -527,7 +524,6 @@ impl Events {
         }
         self.ready |= batch.caught_up;
         self.blocked = batch.blocked;
-        self.unreadable += batch.unreadable;
         self.revision += 1;
         fresh
     }
@@ -644,16 +640,6 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
         let mut last = (false, false);
         while !cancel.is_cancelled() {
             let Ok(polled) = feed.poll() else { return };
-            let unreadable = polled
-                .notices
-                .iter()
-                .filter(|notice| {
-                    use FeedNoticeCode::{EventIdCollision, OversizedFrame};
-                    matches!(notice.code, OversizedFrame | EventIdCollision)
-                        || notice.code.to_string().starts_with("parser_")
-                })
-                .map(|notice| notice.count)
-                .sum();
             let refused = polled.notices.iter().any(|notice| {
                 use FeedNoticeCode::{JournalUnavailable, UnsafeFile};
                 matches!(notice.code, JournalUnavailable | UnsafeFile)
@@ -666,13 +652,12 @@ pub fn follow(path: PathBuf, ui: UiSender, cancel: Cancel) {
             let idle = polled.records.is_empty() && polled.bytes_read == 0;
             let caught_up = polled.caught_up || (idle && !blocked);
             let now = (caught_up, blocked);
-            if !polled.records.is_empty() || unreadable > 0 || now != last {
+            if !polled.records.is_empty() || now != last {
                 last = now;
                 let batch = Batch {
                     records: polled.records,
                     caught_up,
                     blocked,
-                    unreadable,
                 };
                 // One batch at a time: a journal that grows faster than the
                 // window draws must not pile up in memory.
@@ -775,7 +760,6 @@ pub mod testing {
             records,
             caught_up: true,
             blocked: false,
-            unreadable: 0,
         }
     }
 }

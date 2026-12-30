@@ -10,8 +10,8 @@ use rune_kit::{
     SelectOption, Switch, glyphs,
 };
 
-use super::data::{Rule, Snapshot, Source};
-use super::{CATEGORY, Page, SEVERITY, STATE, tools};
+use super::data::{Rule, Source};
+use super::{CATEGORY, COMMUNITY, Page, SEVERITY, STATE, settings, tools};
 use crate::app::App;
 use crate::events::{Severity, inert_line};
 use crate::ui::{self, GAP};
@@ -44,20 +44,21 @@ pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(report) = &page.report {
         tools::dialog(report, k, layer);
     }
-    let snapshot = match (&page.rules.value, &page.rules.error) {
-        (Some(snapshot), _) => snapshot,
-        (None, Some(error)) if !page.rules.is_loading() => return ui::failed(k, error),
+    let rules = match (&page.rules.value, &page.rules.error) {
+        (Some(rules), _) => rules,
+        (None, Some(error)) if !page.rules.is_loading() => {
+            return ui::failed(k, "The rules", error);
+        }
         (None, _) => return ui::loading(k),
     };
-    let shown: Rc<[String]> = snapshot
-        .rules
+    let shown: Rc<[String]> = rules
         .iter()
         .filter(|rule| page.is_shown(rule))
         .map(|rule| rule.entry.id.clone())
         .collect();
     let narrow = is_narrow(page, k);
     let list = col()
-        .child(filters(page, snapshot, k, layer, narrow))
+        .child(filters(page, rules, k, layer, narrow))
         .child(list(k, shown));
     let detail = page.selected.as_deref();
     let detail = detail.map(|id| details(page, id, k, ui::is_wide(k, "rules-body")));
@@ -70,7 +71,7 @@ fn is_narrow(page: &Page, k: &Kit) -> bool {
     page.selected.is_some() || !ui::is_wide(k, "rules-body")
 }
 
-fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
+fn filters(page: &Page, rules: &[Rule], k: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
     let search = ui::search("Search rules", &page.filter.search)
         .on_edit(|app: &mut App| &mut app.page_mut::<Page>().filter.search)
         .build(k)
@@ -80,12 +81,11 @@ fn filters(page: &Page, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>, narro
     let severities = Severity::ALL
         .into_iter()
         .filter(|severity| {
-            let mut rules = snapshot.rules.iter();
+            let mut rules = rules.iter();
             rules.any(|rule| rule.severity == Some(*severity))
         })
         .map(|severity| (severity.label().to_owned(), severity.label().to_owned()));
-    let categories: BTreeSet<_> = snapshot
-        .rules
+    let categories: BTreeSet<_> = rules
         .iter()
         .map(|rule| {
             (
@@ -377,9 +377,7 @@ fn reference(k: &Kit, index: usize, url: &str) -> El {
     ui::link(shown)
         .wrap_anywhere()
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            if tx.open_url(&target).is_err() {
-                app.fail("This link could not be opened.", tx);
-            }
+            app.browse(&target, tx);
         })
         .build(k)
         .key(format!("rule-reference-{index}"))
@@ -411,16 +409,14 @@ pub fn actions(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     // Where the switch would be cut off it is in the menu.
     let least = k.text_size(440.0);
     let fits = rune::memo::layout_with("rules-body", move |rect| rect[2] >= least).unwrap_or(true);
-    let snapshot = page.rules.value.as_ref();
-    let community = page
-        .community()
-        .zip(snapshot.map(|snapshot| &snapshot.community.lock));
-    if let (true, Some((on, lock))) = (fits, community) {
+    let community = settings::value(app, COMMUNITY).and_then(|on| on.as_bool());
+    let community = community.map(|on| (on, settings::lock(app, COMMUNITY)));
+    if let (true, Some((on, lock))) = (fits, community.clone()) {
         let switch = Switch::new(on)
             .key("rules-community")
             .label("Community rules");
         bar = bar.child(match lock {
-            Some(reason) => switch.disabled(true).build(k).help(reason.clone()),
+            Some(reason) => switch.disabled(true).build(k).help(reason),
             None => switch.on_toggle(super::toggle_community).build(k),
         });
     }

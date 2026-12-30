@@ -1,7 +1,7 @@
 //! What the settings page looks like.
 
 use rune::{ColorScheme, El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch};
 
 use super::data::{Outputs, Queue, Settings, Sink, SinkQueue};
 use super::{Page, Tab, catalog, files, is_elsewhere, rows};
@@ -45,18 +45,11 @@ fn header(page: &Page, k: &Kit) -> El {
         bar = bar.child(files::new_button(k));
     }
     if page.tab == Tab::Scanning {
-        let search = TextInput::new(&page.search)
-            .label("Search settings")
+        let search = ui::search("Search settings", &page.search)
             .placeholder("Search")
-            .leading_icon(&glyphs::SEARCH)
-            .width(None)
-            .on_edit(|app: &mut App| &mut app.page_mut::<Page>().search);
-        let search = if page.search.text.is_empty() {
-            search
-        } else {
-            search.clear_button()
-        };
-        let search = search.build(k).key("settings-search");
+            .on_edit(|app: &mut App| &mut app.page_mut::<Page>().search)
+            .build(k)
+            .key("settings-search");
         // Below the tabs when what it says would not fit beside them.
         let least = k.text_size(120.0);
         bar = bar.child(col().grow(1.0).min_w(least).max_w(260.0).child(search));
@@ -74,7 +67,9 @@ fn header(page: &Page, k: &Kit) -> El {
 
 fn scanning(page: &Page, k: &Kit, layer: &mut Vec<El>) -> El {
     let settings = match (&page.settings.value, &page.settings.error) {
-        (_, Some(error)) if !page.settings.is_loading() => return ui::failed(k, error),
+        (_, Some(error)) if !page.settings.is_loading() => {
+            return ui::failed(k, "The settings", error);
+        }
         (Some(settings), _) => settings,
         _ => return ui::loading(k),
     };
@@ -127,7 +122,9 @@ pub fn groups(settings: &Settings, words: &[String]) -> Vec<(String, Vec<String>
 
 fn outputs(app: &App, page: &Page, k: &Kit) -> El {
     let outputs = match (&page.outputs.value, &page.outputs.error) {
-        (_, Some(error)) if !page.outputs.is_loading() => return ui::failed(k, error),
+        (_, Some(error)) if !page.outputs.is_loading() => {
+            return ui::failed(k, "The outputs", error);
+        }
         (Some(outputs), _) => outputs,
         _ => return ui::loading(k),
     };
@@ -150,7 +147,7 @@ fn outputs(app: &App, page: &Page, k: &Kit) -> El {
     }
     rows.push(ui::setting(
         k,
-        "Delivery",
+        "Send to Splunk or Elasticsearch",
         &posture(outputs),
         ui::open_files(k, "outputs-edit", None),
     ));
@@ -311,9 +308,7 @@ fn about(app: &App, k: &Kit) -> El {
     let telltale = version.value.as_deref().unwrap_or("Unknown");
     let link = ui::link(REPOSITORY.trim_start_matches("https://"))
         .on_press(|app: &mut App, tx: &mut Tx| {
-            if tx.open_url(REPOSITORY).is_err() {
-                app.fail("This link could not be opened.", tx);
-            }
+            app.browse(REPOSITORY, tx);
         })
         .build(k)
         .key("app-source");

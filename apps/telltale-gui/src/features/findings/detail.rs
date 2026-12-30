@@ -334,10 +334,7 @@ fn earlier(k: &Kit, report: &Report) -> El {
     } else {
         report.severity.label()
     };
-    let rules = match report.rules {
-        1 => "1 rule".to_owned(),
-        count => format!("{count} rules"),
-    };
+    let rules = ui::count(report.rules, "rule");
     let line = |words: String| ui::small(k, words).color(k.c.text_muted);
     ui::item(k, ui::COMPACT)
         .child(line(format!("{standing} \u{b7} {rules}")).grow(1.0))

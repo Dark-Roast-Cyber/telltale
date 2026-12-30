@@ -185,7 +185,7 @@ fn every_state_is_told_apart_and_keeps_to_the_sizes() {
             "stopped",
             serious(),
             Some(health(3, 0, 9)),
-            is(failed("telltale did not start: x")),
+            is(failed("Telltale did not start: x")),
             &[
                 "Live monitoring stopped, so new activity is not checked | Telltale did not start: x",
                 "Last scan 3h ago, 9 sessions",

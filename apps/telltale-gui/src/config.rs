@@ -609,11 +609,11 @@ impl Stage {
             std::path::MAIN_SEPARATOR
         );
         let Some(code) = output.code else {
-            return Err("telltale was stopped".into());
+            return Err("Telltale was stopped".into());
         };
         let reason = reason(&output.stderr).replace(&here, "");
         if code != 0 && reason.is_empty() {
-            return Err(format!("telltale stopped with status {code}"));
+            return Err(format!("Telltale stopped with status {code}"));
         }
         Ok(Answer { code, reason })
     }
