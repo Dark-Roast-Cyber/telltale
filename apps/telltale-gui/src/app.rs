@@ -34,6 +34,20 @@ const SAVE_WAIT: Duration = Duration::from_secs(10);
 /// A `telltale` that ignores being stopped is ended after two more seconds.
 const QUIT_WAIT: Duration = Duration::from_secs(14);
 
+/// Stops a build without Rune's feature `native-file-dialog`, which is not one
+/// of its defaults: no file dialog would open.
+const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
+
+/// On Linux the dialog belongs to the desktop, which can lack one.
+fn no_dialog(error: &str) -> String {
+    if cfg!(target_os = "linux") {
+        "Could not open a file dialog. Install a desktop portal, such as xdg-desktop-portal-gtk."
+            .into()
+    } else {
+        format!("Could not open a file dialog. {error}")
+    }
+}
+
 /// What a confirmed question does.
 pub type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
 
@@ -230,6 +244,15 @@ impl App {
     /// Shows a failure for a few seconds.
     pub fn fail(&mut self, message: impl Into<String>, tx: &mut Tx) {
         self.show_notice(message.into(), true, tx);
+    }
+
+    /// The path chosen in a file dialog. Says so when no dialog could open, and
+    /// nothing when the user cancelled it.
+    pub fn picked(&mut self, answer: rune::FileDialogResult, tx: &mut Tx) -> Option<PathBuf> {
+        answer.unwrap_or_else(|error| {
+            self.fail(no_dialog(&error.to_string()), tx);
+            None
+        })
     }
 
     fn show_notice(&mut self, text: String, error: bool, tx: &mut Tx) {
@@ -662,7 +685,9 @@ impl App {
         tx.open_file(
             rune::FileDialogOptions::default(),
             |app: &mut App, answer, tx| {
-                let Ok(Some(path)) = answer else { return };
+                let Some(path) = app.picked(answer, tx) else {
+                    return;
+                };
                 if Cli::locate(Some(&path)).is_none() {
                     app.fail("That file is not a program.", tx);
                     return;
@@ -1004,6 +1029,22 @@ pub mod testing {
         look::check(&mut runtime, "confirm-go");
         runtime.update(|app, _| (app.cli, app.confirm) = (None, None));
         look::check(&mut runtime, "choose-program");
+    }
+
+    #[test]
+    fn a_file_dialog_that_cannot_open_says_so_and_a_cancelled_one_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), None));
+        runtime.click("choose-program");
+        runtime.resolve_file_dialog(None).unwrap();
+        assert!(runtime.state.notice.is_none());
+
+        runtime.click("choose-program");
+        runtime.refuse_file_dialog("Rune's words.");
+        look::check(&mut runtime, "notice");
+        let elements = runtime.elements();
+        let mut texts = elements.iter().filter_map(|e| e.text.as_deref());
+        assert!(texts.any(|text| text == no_dialog("Rune's words.")));
     }
 
     /// Every file below `folder` with its contents.

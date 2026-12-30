@@ -70,16 +70,17 @@ fn save(app: &mut App, command: &str, tx: &mut Tx) {
         file_name: Some(format!("telltale-{name}.{}", shown.format.extension())),
         ..FileDialogOptions::default()
     };
-    tx.save_file(options, move |app: &mut App, answer, tx| match answer {
-        Ok(None) => {}
-        Err(error) => app.fail(error.to_string(), tx),
-        Ok(Some(path)) => app.spawn(
+    tx.save_file(options, move |app: &mut App, answer, tx| {
+        let Some(path) = app.picked(answer, tx) else {
+            return;
+        };
+        app.spawn(
             move || std::fs::write(path, raw.as_bytes()),
             |app, result, tx| match result {
                 Ok(()) => app.notify("Output saved.", tx),
                 Err(error) => app.fail(format!("The output was not saved: {error}"), tx),
             },
-        ),
+        );
     });
 }
 
