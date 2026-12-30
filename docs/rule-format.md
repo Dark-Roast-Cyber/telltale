@@ -366,7 +366,7 @@ Accepted conditions:
 | `<selection> and not <filter>` | The selection, vetoed by its filter. |
 | `<term> or <term> ...` | Any term, where each term is `<selection>` or `<selection> and not <filter>`, optionally in parentheses. |
 
-Every identifier is used exactly once. Parentheses nest at most 32 deep.
+Every identifier is used exactly once. Parentheses and `not` nest at most 32 deep.
 
 ```yaml
 detection:

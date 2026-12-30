@@ -283,3 +283,29 @@ fn compiled_patterns_are_capped_after_flags() {
         "search identifier `selection` compiles to a 1025 byte pattern",
     );
 }
+
+/// Each level is a call of the parser, so a long row of them would exhaust the stack,
+/// which ends the process.
+#[test]
+fn a_condition_nests_only_so_deep() {
+    let selection = "selection_command:\n    tool.command|re: a\n";
+    for (open, close) in [("not ", ""), ("(", ")"), ("not (", ")")] {
+        for levels in [crate::rule_v2::MAX_CONDITION_DEPTH + 1, 200_000] {
+            let condition = format!(
+                "{}selection_command{}",
+                open.repeat(levels),
+                close.repeat(levels)
+            );
+            let document = tool_rule(&format!("{selection}condition: {condition}"));
+            let error = error(&[&document]);
+            assert!(error.contains("nests too deeply"), "{open:?} {levels}");
+        }
+    }
+    let nested = format!(
+        "{}selection_command{}",
+        "(".repeat(crate::rule_v2::MAX_CONDITION_DEPTH),
+        ")".repeat(crate::rule_v2::MAX_CONDITION_DEPTH)
+    );
+    let document = tool_rule(&format!("{selection}condition: {nested}"));
+    assert_eq!(matchers(&document).len(), 1);
+}
