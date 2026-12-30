@@ -5,7 +5,7 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Collapsible, CopyButton, Kit};
 use telltale_schema::event::{Event3Evidence, Event3Family};
 
-use super::super::rules;
+use super::super::{agents, rules};
 use super::{Page, export, select, suppress};
 use crate::app::App;
 use crate::events::{Finding, Report, inert, inert_line};
@@ -188,13 +188,31 @@ fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .child(ui::on_line(k.ty.ui, copy))
 }
 
-fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
-    let timeline = Button::new("Session timeline")
+/// What Telltale recorded about the session, as it wrote it down.
+fn timeline(app: &App, k: &Kit) -> El {
+    Button::new("Session timeline")
         .variant(ButtonVariant::Neutral)
         .disabled(app.cli.is_none())
         .on_press(export::open_timeline)
         .build(k)
-        .key("finding-timeline");
+        .key("finding-timeline")
+}
+
+fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
+    let common = finding.record.common();
+    let (client, id) = (common.client.clone(), common.session_id.clone());
+    let session = if agents::can_read(app, &client, &id) {
+        Button::new("Read session")
+            .variant(ButtonVariant::Neutral)
+            .disabled(app.cli.is_none())
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                agents::read_session(app, &client, &id, super::FEATURE.id, tx);
+            })
+            .build(k)
+            .key("finding-read")
+    } else {
+        timeline(app, k)
+    };
     let rule = finding.lead_rule(app.events.rules()).map(str::to_owned);
     let rule = rule.map(|rule| {
         Button::new("Open rule")
@@ -203,7 +221,7 @@ fn actions(app: &App, k: &Kit, finding: &Finding) -> El {
             .build(k)
             .key("finding-rule")
     });
-    let looking = row().gap(ui::NEAR).child(timeline).children(rule);
+    let looking = row().gap(ui::NEAR).child(session).children(rule);
     let mut actions = row()
         .w_full()
         .flex_wrap()
@@ -322,7 +340,12 @@ fn detail_rows(app: &App, k: &Kit, finding: &Finding, more: &[&Event3Evidence]) 
             "Finding ID",
             copyable(k, "copy-finding", "finding ID", finding.id()),
         );
-    content.child(list.build(k))
+    content = content.child(list.build(k));
+    let common = finding.record.common();
+    if agents::can_read(app, &common.client, &common.session_id) {
+        content = content.child(row().child(timeline(app, k)));
+    }
+    content
 }
 
 /// What Telltale said when the session was shorter: "High · 2 rules".

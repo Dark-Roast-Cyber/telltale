@@ -458,6 +458,16 @@ fn detail(app: &App, agent: &Agent, k: &Kit) -> El {
     ui::page(k, &format!("agent-page-{}", agent.id), content)
 }
 
+/// Whether [`read_session`] can find the session `id`: Telltale reads the
+/// agent's store, and did not put a hash in place of the ID.
+pub(super) fn can_read(app: &App, client: &str, id: &str) -> bool {
+    !sources(client).is_empty()
+        && transcript::is_supported(app)
+        && crate::inert::hidden(id).is_none()
+}
+
+pub(super) use transcript::read_by_id as read_session;
+
 /// The session stores of a client that Telltale reads.
 fn sources(client: &str) -> &'static [ClientSourceDef] {
     supported_clients()

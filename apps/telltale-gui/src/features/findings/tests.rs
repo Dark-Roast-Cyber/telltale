@@ -205,12 +205,41 @@ fn every_state_keeps_to_the_sizes() {
     for (button, dialog) in [
         ("finding-suppress", "suppress-dialog"),
         ("findings-export", "export-dialog"),
-        ("finding-timeline", "timeline-dialog"),
     ] {
         runtime.click(button);
         settle_all(&mut runtime);
         look::check(&mut runtime, dialog);
         runtime.key(Key::Escape.into());
+    }
+    // The dialog before it closes with the next frame.
+    runtime.frame(1.0);
+    assert!(runtime.find("finding-timeline").is_some());
+    runtime.update(|app, _| export::open_timeline(app));
+    settle_all(&mut runtime);
+    look::check(&mut runtime, "timeline-dialog");
+}
+
+/// Where the transcript cannot be read by ID, the recorded timeline is the way.
+#[test]
+fn a_session_is_read_only_where_telltale_can_find_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+    let hash = format!("[session:{}]", "a".repeat(64));
+    let masked = move |event: &mut serde_json::Value| event["session_id"] = json!(hash);
+    runtime.update(|app, tx| {
+        let records = vec![
+            detection("known", "high", HOUR, |_| {}),
+            detection("masked", "high", HOUR, masked),
+        ];
+        app.receive(batch(records), tx);
+        app.open(FEATURE.id, tx);
+    });
+    settle(&mut runtime, |app| app.events.is_shown_whole());
+    for (name, readable) in [("known", true), ("masked", false)] {
+        runtime.update(|app, _| select(app, Some(id(name))));
+        runtime.frame(1.0);
+        assert_eq!(runtime.find("finding-read").is_some(), readable, "{name}");
+        assert_eq!(runtime.find("finding-timeline").is_some(), !readable);
     }
 }
 

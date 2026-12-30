@@ -30,6 +30,7 @@ fn page(records: &[&str], more: bool) -> Document {
 fn session(request: Request) -> Session {
     Session {
         title: "s".into(),
+        from: "agents",
         request,
         records: Vec::new(),
         next: None,
@@ -118,5 +119,81 @@ fn records_are_shown_and_an_answer_to_a_closed_session_is_dropped() {
     assert!(!shown.contains('\u{202e}') && shown.contains(r"\u{202e}"));
     runtime.click("session-back");
     runtime.frame(0.6);
+    assert!(!runtime.state.page::<Page>().reader.is_open());
+}
+
+#[test]
+fn a_file_goes_only_to_the_form_that_asked_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    let open = |app: &mut App, client: &str, tx: &mut Tx| {
+        app.page_mut::<Page>().selected = Some(client.into());
+        start(app, tx);
+    };
+    let chosen = |app: &App| {
+        let form = app.page::<Page>().reader.form.as_ref().unwrap();
+        (form.path.clone(), form.root.clone())
+    };
+    let late = Some(PathBuf::from("/late"));
+    type Meanwhile = fn(&mut App, &mut Tx);
+    let another: Meanwhile = |app, tx| {
+        close_form(app);
+        app.page_mut::<Page>().selected = Some("claude".into());
+        start(app, tx);
+    };
+    let source: Meanwhile = |app, _| choose_source(app, "codex.archived_sessions");
+    let none: Meanwhile = |_, _| {};
+    for (meanwhile, file, folder) in [
+        (none, true, true),
+        (another, false, false),
+        (source, false, false),
+    ] {
+        for (choose, applies) in [
+            (choose_file as fn(&mut App, &mut Tx), file),
+            (choose_root, folder),
+        ] {
+            runtime.update(|app, tx| {
+                open(app, "codex", tx);
+                choose(app, tx);
+            });
+            testing::settle_all(&mut runtime);
+            runtime.update(meanwhile);
+            runtime.resolve_file_dialog(late.clone()).unwrap();
+            runtime.frame(0.1);
+            let (path, root) = chosen(&runtime.state);
+            assert_eq!(path.or(root), late.clone().filter(|_| applies));
+        }
+    }
+}
+
+#[test]
+fn a_session_opened_from_a_finding_leads_back_to_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut runtime = testing::runtime(testing::app(root.path(), Some("/no/such/telltale")));
+    let by_id = request(Place::Below(None), Some("s"));
+    runtime.update(|app, tx| read_by_id(app, "codex", "s", "findings", tx));
+    let request = |app: &App| {
+        app.page::<Page>()
+            .reader
+            .session
+            .as_ref()
+            .unwrap()
+            .request
+            .clone()
+    };
+    assert_eq!(request(&runtime.state), by_id);
+    testing::settle_all(&mut runtime);
+    crate::look::check(&mut runtime, "session-results");
+    runtime.update(|app, _| toggle_results(app));
+    assert!(
+        request(&runtime.state)
+            .args(None)
+            .contains(&"--include-tool-results".into())
+    );
+    runtime.frame(1.0);
+    runtime.click("session-back");
+    testing::settle_all(&mut runtime);
+    runtime.frame(2.0);
+    assert!(runtime.find("page-findings").is_some());
     assert!(!runtime.state.page::<Page>().reader.is_open());
 }

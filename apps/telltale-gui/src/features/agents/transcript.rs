@@ -50,6 +50,9 @@ pub(super) fn is_supported(app: &App) -> bool {
 /// What the user picked to read.
 #[derive(Default)]
 struct Form {
+    /// Of this form with its agent and source. The answer of a file dialog goes
+    /// only to the one that asked.
+    id: u64,
     client: String,
     by_id: bool,
     source: String,
@@ -58,7 +61,6 @@ struct Form {
     /// Where to look for a session by its id; `None` is this user's agents.
     root: Option<PathBuf>,
     session: TextEdit,
-    results: bool,
 }
 
 /// One session, by the store that holds it or by its id.
@@ -140,7 +142,7 @@ impl Form {
             client: self.client.clone(),
             place,
             session: session.filter(|_| self.needs_session()),
-            results: self.results,
+            results: false,
         })
     }
 }
@@ -168,6 +170,8 @@ struct Record {
 
 struct Session {
     title: String,
+    /// The page that Back leads to.
+    from: &'static str,
     request: Request,
     records: Vec<Record>,
     /// Where the next page starts; `None` at the end.
@@ -192,7 +196,9 @@ pub(super) fn start(app: &mut App, _: &mut Tx) {
     let Some(source) = sources(&client).first() else {
         return;
     };
+    page.reader.run += 1;
     page.reader.form = Some(Form {
+        id: page.reader.run,
         source: source.id.to_owned(),
         client,
         ..Form::default()
@@ -224,17 +230,60 @@ fn submit(app: &mut App, tx: &mut Tx) {
             .into_owned(),
         (None, Place::Below(_)) => String::new(),
     };
-    reader.session = Some(Session {
-        title: inert_line(&title),
+    show(app, &title, request, super::FEATURE.id, tx);
+}
+
+/// Reads the session `id` of `client`, for another page: Back leads to `from`.
+pub(in crate::features) fn read_by_id(
+    app: &mut App,
+    client: &str,
+    id: &str,
+    from: &'static str,
+    tx: &mut Tx,
+) {
+    let request = Request {
+        client: client.to_owned(),
+        place: Place::Below(None),
+        session: Some(id.to_owned()),
+        results: false,
+    };
+    app.open(super::FEATURE.id, tx);
+    show(app, id, request, from, tx);
+}
+
+fn show(app: &mut App, title: &str, request: Request, from: &'static str, tx: &mut Tx) {
+    app.page_mut::<Page>().reader.session = Some(Session {
+        title: inert_line(title),
+        from,
         request,
         records: Vec::new(),
         next: None,
         unread: 0,
         state: State::Ready,
     });
-    reader.run += 1;
     tx.focus_when_shown("session-back", tx.by_keys());
+    restart(app);
+}
+
+/// Reads the open session from its start.
+fn restart(app: &mut App) {
+    let reader = &mut app.page_mut::<Page>().reader;
+    reader.run += 1;
+    if let Some(session) = &mut reader.session {
+        if let State::Loading(cancel) = &session.state {
+            cancel.cancel();
+        }
+        (session.records, session.next, session.unread) = (Vec::new(), None, 0);
+        session.state = State::Ready;
+    }
     read(app);
+}
+
+fn toggle_results(app: &mut App) {
+    if let Some(session) = &mut app.page_mut::<Page>().reader.session {
+        session.request.results = !session.request.results;
+    }
+    restart(app);
 }
 
 /// Reads the next page of the open session.
@@ -302,23 +351,35 @@ fn explain(reason: &str) -> String {
 
 fn close(app: &mut App, tx: &mut Tx) {
     let reader = &mut app.page_mut::<Page>().reader;
-    if let Some(Session {
-        state: State::Loading(cancel),
-        ..
-    }) = &reader.session
-    {
+    reader.run += 1;
+    let Some(session) = reader.session.take() else {
+        return;
+    };
+    if let State::Loading(cancel) = &session.state {
         cancel.cancel();
     }
-    reader.session = None;
-    reader.run += 1;
-    tx.focus_when_shown("agent-read", tx.by_keys());
+    if session.from == super::FEATURE.id {
+        tx.focus_when_shown("agent-read", tx.by_keys());
+    } else {
+        app.open(session.from, tx);
+        tx.focus_when_shown("finding-read", tx.by_keys());
+    }
+}
+
+/// Changes the form, unless it is gone or about something else by now.
+fn answer(app: &mut App, asked: u64, change: impl FnOnce(&mut Form)) {
+    edit(app, |form| {
+        if form.id == asked {
+            change(form);
+        }
+    });
 }
 
 fn choose_file(app: &mut App, _: &mut Tx) {
     let Some(form) = &app.page::<Page>().reader.form else {
         return;
     };
-    let chosen = form.path.clone();
+    let (asked, chosen) = (form.id, form.path.clone());
     let source = sources(&form.client)
         .iter()
         .find(|source| source.id == form.source);
@@ -330,29 +391,46 @@ fn choose_file(app: &mut App, _: &mut Tx) {
                 .find(|folder| folder.is_dir())
                 .map(Path::to_path_buf)
         },
-        |_, directory, tx| {
+        move |_, directory, tx| {
             let options = FileDialogOptions {
                 title: "Choose a session".into(),
                 directory,
                 ..FileDialogOptions::default()
             };
-            tx.open_file(options, |app: &mut App, answer, tx| {
-                if let Some(path) = app.picked(answer, tx) {
-                    edit(app, |form| form.path = Some(path));
+            tx.open_file(options, move |app: &mut App, path, tx| {
+                if let Some(path) = app.picked(path, tx) {
+                    answer(app, asked, |form| form.path = Some(path));
                 }
             });
         },
     );
 }
 
-fn choose_root(_: &mut App, tx: &mut Tx) {
+fn choose_root(app: &mut App, tx: &mut Tx) {
+    let Some(form) = &app.page::<Page>().reader.form else {
+        return;
+    };
+    let asked = form.id;
     let options = FileDialogOptions {
         title: "Choose a home folder".into(),
         ..FileDialogOptions::default()
     };
-    tx.open_folder(options, |app: &mut App, answer, tx| {
-        if let Some(path) = app.picked(answer, tx) {
-            edit(app, |form| form.root = Some(path));
+    tx.open_folder(options, move |app: &mut App, path, tx| {
+        if let Some(path) = app.picked(path, tx) {
+            answer(app, asked, |form| form.root = Some(path));
+        }
+    });
+}
+
+/// A file belongs to the source it was chosen for.
+fn choose_source(app: &mut App, source: &str) {
+    let reader = &mut app.page_mut::<Page>().reader;
+    reader.run += 1;
+    let run = reader.run;
+    edit(app, |form| {
+        if form.source != source {
+            (form.id, form.path) = (run, None);
+            form.source = source.to_owned();
         }
     });
 }
@@ -400,20 +478,6 @@ pub(super) fn form(app: &App, k: &Kit, layer: &mut Vec<El>) {
             .w_full();
         body = body.child(Field::new().label("Session ID").control(input).build(k));
     }
-    let results = Switch::new(form.results)
-        .key("read-results")
-        .label("Include tool results")
-        .hide_label()
-        .on_toggle(|app: &mut App| edit(app, |form| form.results = !form.results))
-        .build(k);
-    body = body.child(
-        row()
-            .w_full()
-            .gap(ui::NEAR)
-            .center_y()
-            .child(ui::caption(k, "Include tool results", ""))
-            .child(results),
-    );
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(close_form)
@@ -456,7 +520,7 @@ fn source_choice(form: &Form, k: &Kit, layer: &mut Vec<El>) -> El {
                 .expect("the list is only there with a form")
                 .source_select
         })
-        .on_choose(|app: &mut App, id, _| edit(app, |form| form.source = id.to_owned()))
+        .on_choose(|app: &mut App, id, _| choose_source(app, id))
         .build(k, layer);
     Field::new().label("Folder").control(select).build(k)
 }
@@ -482,11 +546,14 @@ pub(super) fn view(app: &App, k: &Kit) -> El {
     let Some(session) = &app.page::<Page>().reader.session else {
         return rune::el();
     };
+    let results = Switch::new(session.request.results)
+        .key("session-results")
+        .label("Tool results")
+        .on_toggle(toggle_results)
+        .build(k);
+    let head = head(k, "session-back", &session.title, close).child(results);
     // Where the head of the agent's page is.
-    let bar = ui::column(head(k, "session-back", &session.title, close))
-        .px(ui::EDGE)
-        .pt(ui::EDGE)
-        .pb(ui::INSET);
+    let bar = ui::column(head).px(ui::EDGE).pt(ui::EDGE).pb(ui::INSET);
     let body = match &session.state {
         State::Loading(_) if session.records.is_empty() => ui::loading(k),
         State::Failed(reason) if session.records.is_empty() => {
