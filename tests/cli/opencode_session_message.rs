@@ -784,6 +784,14 @@ fn a_command_in_an_execute_script_is_detected_once() {
             "{}await tools.shell({{ command: `{RUN}` }})",
             "// a step\n".repeat(1_000)
         ),
+        // Beside another command, and as the last line of a long one.
+        format!(
+            "await tools.shell({{ command: \"ls\" }}); await tools.shell({{ command: `set -e\n{RUN}` }})"
+        ),
+        format!(
+            "await tools.shell({{ command: `{}{RUN}` }})",
+            "echo step\n".repeat(600)
+        ),
     ] {
         assert_eq!(chains(&code), [true], "{code:.200}");
     }

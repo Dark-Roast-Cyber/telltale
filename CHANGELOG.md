@@ -58,6 +58,9 @@
   evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
   a script puts together at run time is [still not
   read](docs/opencode-live-ingestion.md#supported-text).
+- Fixed, scan: where a Codex or OpenCode script writes out several commands, rules that
+  read text see each of them in full. Before, they saw Codex's as they stand in the
+  script, so a command on a later line of a multi-line string could be missed.
 - Fixed, rules: a rule file whose condition is a very long row of `not` ended the process,
   as the parser ran out of stack. `not` now counts toward the limit of 32 levels, and such
   a file is refused like any other that is not valid.
