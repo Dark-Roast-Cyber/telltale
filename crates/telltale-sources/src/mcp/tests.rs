@@ -49,7 +49,8 @@ fn scoped_inventory_does_not_enumerate_unselected_private_directories() {
     let music = home.path().join("Music");
     fs::create_dir(&music).unwrap();
     fs::set_permissions(&music, fs::Permissions::from_mode(0o000)).unwrap();
-    let (configs, error) = super::discover_mcp_configs_in_workspaces(home.path(), &[], &[]);
+    let (configs, error) =
+        super::discover_mcp_configs_in_workspaces(home.path(), &[], super::supported_clients());
     fs::set_permissions(music, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(configs.len(), 1);
     assert_eq!(error, None);
@@ -667,4 +668,62 @@ fn cursor_configs_are_read_only_on_opt_in() {
             ("cursor.workspace_mcp_config", "project"),
         ]
     );
+}
+
+/// What is found of the supported clients does not depend on the opt-in: an
+/// experimental client's files have limits of their own.
+#[test]
+fn experimental_configs_take_nothing_from_supported_ones() {
+    let home = tempdir().unwrap();
+    let workspaces = [home.path().join("github")];
+    let write = |project: String, file: &str, servers: usize| {
+        let path = workspaces[0].join(project).join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let servers: serde_json::Map<_, _> = (0..servers)
+            .map(|at| {
+                (
+                    format!("s{at}"),
+                    serde_json::json!({"command": "synthetic"}),
+                )
+            })
+            .collect();
+        fs::write(path, serde_json::json!({"mcpServers": servers}).to_string()).unwrap();
+    };
+    let read = |clients: &[ClientId]| {
+        let found = super::acquire_mcp_inventory_for_clients(home.path(), &workspaces, clients);
+        let (cursor, others): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|config| config.source.client == ClientId::Cursor);
+        let count = others.len();
+        let others = others.into_iter().map(|config| {
+            let source = config.source;
+            (source.source_id, source.path, config.servers)
+        });
+        (cursor, others.collect::<Vec<_>>(), count)
+    };
+    fs::create_dir_all(home.path().join(".cursor")).unwrap();
+    fs::write(home.path().join(".cursor/mcp.json"), "{}").unwrap();
+    for at in 0..40 {
+        write(format!("claude-{at}"), ".mcp.json", 2);
+    }
+    let (_, supported, count) = read(&[]);
+    assert_eq!(count, 40);
+    // Together over the limit of files and of servers.
+    for at in 0..30 {
+        write(format!("cursor-{at}"), ".cursor/mcp.json", 8);
+    }
+    let (cursor, others, _) = read(&[ClientId::Cursor]);
+    assert_eq!(others, supported);
+    assert_eq!(cursor.len(), 31);
+    assert!(cursor.iter().all(|config| config.servers.is_ok()));
+    // Over it alone: only its own workspace files are dropped, and it is said.
+    for at in 30..64 {
+        write(format!("cursor-{at}"), ".cursor/mcp.json", 1);
+    }
+    let (cursor, others, _) = read(&[ClientId::Cursor]);
+    assert_eq!(others, supported);
+    assert_eq!(cursor.len(), 2);
+    assert_eq!(cursor[0].source.source_id, "cursor.workspace_mcp_config");
+    assert_eq!(cursor[0].servers, Err("mcp_inventory_limit_exceeded"));
+    assert_eq!(cursor[1].source.source_id, "cursor.mcp_config");
 }

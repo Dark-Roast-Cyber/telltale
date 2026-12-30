@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::clients::{ClientDef, experimental_clients, supported_clients};
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext, path_hash};
 use telltale_schema::source::Source;
@@ -76,7 +77,7 @@ impl std::fmt::Debug for McpServerInventory {
 }
 
 /// Known configuration files. One of an experimental client is read only for a
-/// caller that names the client (see [`selected_configs`]).
+/// caller that names the client (see [`acquire_mcp_inventory_for_clients`]).
 const MCP_CONFIGS: &[McpConfigDef] = &[
     McpConfigDef {
         client: ClientId::Codex,
@@ -139,14 +140,11 @@ const WORKSPACE_MCP_CONFIGS: &[McpConfigDef] = &[
     },
 ];
 
-/// The known files of the supported clients and of the experimental ones that
-/// `clients` names. `clients` limits no supported client: whose servers a call
-/// can reach does not depend on which sessions are read.
-fn selected_configs<'a>(
+/// The files in `configs` of the clients in `registry`.
+fn configs_of<'a>(
     configs: &'a [McpConfigDef],
-    clients: &[ClientId],
+    registry: &[ClientDef],
 ) -> impl Iterator<Item = &'a McpConfigDef> {
-    let registry = crate::clients::selected_registry(clients);
     configs
         .iter()
         .filter(move |def| registry.iter().any(|client| client.id == def.client))
@@ -312,7 +310,7 @@ impl McpInventoryObservation {
 pub fn collect_mcp_inventory(input: &McpInventoryInput) -> Vec<McpInventoryObservation> {
     let configs: Vec<McpConfigInput> = match input {
         McpInventoryInput::Configs(configs) => configs.iter().take(65).cloned().collect(),
-        McpInventoryInput::FixedRoot(root) => selected_configs(MCP_CONFIGS, &[])
+        McpInventoryInput::FixedRoot(root) => configs_of(MCP_CONFIGS, supported_clients())
             .filter_map(|def| {
                 let path = root.join(def.relative_path);
                 path.symlink_metadata()
@@ -498,22 +496,43 @@ pub fn acquire_mcp_inventory_with_workspaces(
     acquire_mcp_inventory_for_clients(root, workspace_roots, &[])
 }
 
-/// [`acquire_mcp_inventory_with_workspaces`], with the files of each
-/// experimental client that `clients` names.
+/// [`acquire_mcp_inventory_with_workspaces`], followed by the files of each
+/// experimental client that `clients` names. `clients` limits no supported
+/// client: whose servers a call can reach does not depend on which sessions are
+/// read. Each experimental client is acquired by itself, with limits of its own,
+/// so what is found of the supported ones does not depend on an opt-in.
 pub fn acquire_mcp_inventory_for_clients(
     root: &Path,
     workspace_roots: &[PathBuf],
     clients: &[ClientId],
 ) -> Vec<McpConfigInventory> {
+    let mut result = acquire_configs_of(supported_clients(), root, workspace_roots);
+    for client in experimental_clients() {
+        if clients.contains(&client.id) {
+            let registry = std::slice::from_ref(client);
+            result.extend(acquire_configs_of(registry, root, workspace_roots));
+        }
+    }
+    result
+}
+
+/// The files of the clients in `registry`, under one set of limits.
+fn acquire_configs_of(
+    registry: &[ClientDef],
+    root: &Path,
+    workspace_roots: &[PathBuf],
+) -> Vec<McpConfigInventory> {
     let mut result = Vec::new();
     let (configs, discovery_error) =
-        discover_mcp_configs_in_workspaces(root, workspace_roots, clients);
-    if let Some(reason) = discovery_error {
+        discover_mcp_configs_in_workspaces(root, workspace_roots, registry);
+    if let Some(reason) = discovery_error
+        && let Some(workspace) = configs_of(WORKSPACE_MCP_CONFIGS, registry).next()
+    {
         result.push(McpConfigInventory {
             source: Source {
-                client: ClientId::Claude,
+                client: workspace.client,
                 kind: SourceKind::Json,
-                source_id: "claude.workspace_mcp_config".into(),
+                source_id: workspace.id.into(),
                 path: root.into(),
             },
             servers: Err(reason),
@@ -562,15 +581,15 @@ struct DiscoveredMcpConfig {
 
 #[cfg(test)]
 fn discover_mcp_configs(root: &Path) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    discover_mcp_configs_in_workspaces(root, &[root.to_path_buf()], &[])
+    discover_mcp_configs_in_workspaces(root, &[root.to_path_buf()], supported_clients())
 }
 
 fn discover_mcp_configs_in_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
-    clients: &[ClientId],
+    registry: &[ClientDef],
 ) -> (Vec<DiscoveredMcpConfig>, Option<&'static str>) {
-    let mut configs = selected_configs(MCP_CONFIGS, clients)
+    let mut configs = configs_of(MCP_CONFIGS, registry)
         .filter_map(|definition| {
             let path = root.join(definition.relative_path);
             path.symlink_metadata()
@@ -588,7 +607,10 @@ fn discover_mcp_configs_in_workspaces(
     let mut workspace_roots = workspace_roots.to_vec();
     workspace_roots.sort();
     workspace_roots.dedup();
-    let workspace_configs: Vec<_> = selected_configs(WORKSPACE_MCP_CONFIGS, clients).collect();
+    let workspace_configs: Vec<_> = configs_of(WORKSPACE_MCP_CONFIGS, registry).collect();
+    if workspace_configs.is_empty() {
+        workspace_roots.clear();
+    }
     let mut visited_entries = 0;
     'workspaces: for workspace_root in workspace_roots {
         // Count every visited entry, including errors and irrelevant files. Do
