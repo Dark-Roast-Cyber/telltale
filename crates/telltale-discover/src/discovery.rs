@@ -378,6 +378,9 @@ fn bounded_paths(
     let Some(node) = crate::anchored::Node::open(path, anchors)? else {
         return Ok(());
     };
+    if let SourcePattern::NestedPath(relative) = def.pattern {
+        return bounded_nested_paths(&node, path, client, def, relative, remaining, sources);
+    }
     let depth = if matches!(def.pattern, SourcePattern::NestedFile(_)) {
         2
     } else {
@@ -386,6 +389,43 @@ fn bounded_paths(
     bounded_node(
         &node, path, client, def, remaining, depth, channels, sources,
     )
+}
+
+/// The files of [`SourcePattern::NestedPath`] below `node`. Every name on the way
+/// is looked up relative to its opened parent, and counts.
+fn bounded_nested_paths(
+    node: &crate::anchored::Node,
+    root: &Path,
+    client: ClientId,
+    def: ClientSourceDef,
+    relative: &str,
+    remaining: &mut usize,
+    sources: &mut Vec<Source>,
+) -> Result<(), BoundedDiscoveryError> {
+    use crate::anchored::Kind;
+    if node.kind != Kind::Directory {
+        return Ok(());
+    }
+    for name in node.entries()? {
+        let name = name?;
+        let mut path = root.join(&name);
+        let mut found = node.child(&name)?;
+        for part in relative.split('/') {
+            *remaining = remaining
+                .checked_sub(1)
+                .ok_or(BoundedDiscoveryError::LimitExceeded)?;
+            let Some(directory) = found.filter(|found| found.kind == Kind::Directory) else {
+                found = None;
+                break;
+            };
+            path.push(part);
+            found = directory.child(std::ffi::OsStr::new(part))?;
+        }
+        if found.is_some_and(|found| found.kind == Kind::File) {
+            sources.push(new_source(client, def, path));
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -423,6 +463,8 @@ fn bounded_node(
             match def.pattern {
                 SourcePattern::Extension(ext) => path.extension().is_some_and(|v| v == ext),
                 SourcePattern::ExactFile(name) => path.file_name().is_some_and(|v| v == name),
+                // Found by `bounded_nested_paths`.
+                SourcePattern::NestedPath(_) => false,
                 SourcePattern::NestedFile(name) => {
                     depth == 0 && path.file_name().is_some_and(|v| v == name)
                 }
@@ -1975,6 +2017,21 @@ fn discover_matching_paths(
             paths.sort_unstable();
             Ok(paths)
         }
+        SourcePattern::NestedPath(relative) => {
+            let mut paths = Vec::new();
+            for child in walk_files(root, 1, context, mode)? {
+                if child.depth() != 1 || !child.file_type().is_dir() {
+                    continue;
+                }
+                match nested_path(child.path(), relative) {
+                    Ok(path) => paths.extend(path),
+                    Err(_) if mode.is_checked() => return Err(context.traversal_error()),
+                    Err(_) => {}
+                }
+            }
+            paths.sort_unstable();
+            Ok(paths)
+        }
         SourcePattern::FileNameContains(needle) => {
             files_with_name_containing(root, needle, recursive, context, mode)
         }
@@ -2153,6 +2210,29 @@ fn files_with_name_containing(
         .collect();
     paths.sort_unstable();
     Ok(paths)
+}
+
+/// The file at the `/`-separated `relative` path below `directory`, where no part
+/// of that path is a link.
+fn nested_path(directory: &Path, relative: &str) -> std::io::Result<Option<PathBuf>> {
+    let mut path = directory.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let kind = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata.file_type(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !(if parts.peek().is_some() {
+            kind.is_dir()
+        } else {
+            kind.is_file()
+        }) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(path))
 }
 
 fn walk_depth(recursive: bool) -> usize {

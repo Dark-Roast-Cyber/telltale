@@ -21,6 +21,9 @@ pub enum SourcePattern {
     ExactFile(&'static str),
     /// An exact file name directly inside each immediate child directory.
     NestedFile(&'static str),
+    /// A file at exactly this `/`-separated path inside each immediate child
+    /// directory. Nothing else in a child is listed, and no link is followed.
+    NestedPath(&'static str),
     FileNameContains(&'static str),
     /// A file name that contains `contains`, except the files the harness keeps
     /// beside its sources in a form the source's reader does not read: names
