@@ -35,7 +35,7 @@ fn decide(mode: Mode, command: &str) -> Option<serde_json::Value> {
 
 #[test]
 fn hooks_evaluate_through_the_embedding_facade() {
-    let tamper = "rm -f ~/.claude/settings.json";
+    let tamper = "rm -rf ~/.config/telltale";
     assert!(decide(Mode::Enforce, "ls -la").is_none());
     let output = decide(Mode::Enforce, tamper).expect("a verdict");
     assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
