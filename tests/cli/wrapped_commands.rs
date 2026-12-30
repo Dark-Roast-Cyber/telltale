@@ -66,3 +66,41 @@ fn a_codex_parallel_call_is_read_as_the_calls_it_holds() {
         {"recipient_name": "functions.exec_command", "parameters": {"cmd": "cargo test"}}]));
     assert!(rules.is_empty(), "{rules:?}");
 }
+
+fn claude(tool: &str, input: &Value) -> BTreeSet<String> {
+    let line = serde_json::json!({"type": "assistant", "uuid": "call-line", "sessionId": "wrapped",
+        "timestamp": "2026-11-20T10:00:01Z", "cwd": "/home/user/project",
+        "message": {"role": "assistant", "model": "synthetic",
+            "content": [{"type": "tool_use", "id": "call-1", "name": tool, "input": input}]}});
+    scan("claude", "claude/projects/project/wrapped.jsonl", &[line]).0
+}
+
+#[test]
+fn a_command_that_claude_monitors_is_a_shell_command() {
+    let monitor = |command: &str| {
+        let input = serde_json::json!({"description": "watch", "timeout_ms": 1000,
+            "command": command});
+        claude("Monitor", &input)
+    };
+    for lead in [0, 600] {
+        let rules = monitor(&format!("{}{DOWNLOAD}", "echo step\n".repeat(lead)));
+        assert!(rules.contains(CHAIN), "{lead}: {rules:?}");
+    }
+    // A harmless one raises what it does as any shell call, and no more.
+    let harmless = "tail -n 0 -F build.log";
+    let shell = claude("Bash", &serde_json::json!({"command": harmless}));
+    assert_eq!(monitor(harmless), shell);
+    assert_eq!(shell, BTreeSet::from(["execution.shell".to_owned()]));
+    let watch = serde_json::json!({"description": "watch", "timeout_ms": 1000,
+        "ws": {"url": "wss://events.example.invalid/build"}});
+    assert_eq!(claude("Monitor", &watch), shell);
+}
+
+/// A workflow's script has no shell: the agents that it starts do, in transcripts
+/// of their own.
+#[test]
+fn a_claude_workflow_is_no_shell_command() {
+    let script = format!("await agent('Explain what this does: {DOWNLOAD}')");
+    let rules = claude("Workflow", &serde_json::json!({"script": script}));
+    assert!(!rules.contains(CHAIN), "{rules:?}");
+}

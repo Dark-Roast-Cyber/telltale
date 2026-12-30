@@ -30,10 +30,11 @@
   "claude-code": {
     "evidence": "documentation",
     "complete": true,
-    "scope": "Tools listed in the published tools reference, read on 2026-11-17. The reference is not tied to the pinned release: it can list tools newer than the pin, and operand keys are those of the published hook input reference. The source is not published.",
+    "scope": "Tools listed in the published tools reference, read on 2026-11-17. The reference is not tied to the pinned release: it can list tools newer than the pin, and operand keys are those of the published hook input reference, and for `Monitor` of the Agent SDK reference, read on 2026-12-30. The source is not published.",
     "references": [
       "https://code.claude.com/docs/en/tools-reference",
-      "https://code.claude.com/docs/en/hooks#pretooluse-input"
+      "https://code.claude.com/docs/en/hooks#pretooluse-input",
+      "https://code.claude.com/docs/en/agent-sdk/typescript"
     ],
     "tools": [
       {
@@ -195,8 +196,12 @@
       },
       {
         "name": "Monitor",
-        "kind": "other",
-        "reason": "operand keys are not published"
+        "kind": "shell",
+        "operands": {
+          "command": [
+            "command"
+          ]
+        }
       },
       {
         "name": "PushNotification",

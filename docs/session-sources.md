@@ -1003,10 +1003,18 @@ Claude Code adapter notes:
 - A message's `tool_use`/`tool_result` part keeps only its call id, name and
   error state. Arguments and results are carried once, on the linked Tool
   observation. A record that holds a call and a result counts only the call's
-  own text in activity. `Bash`/`PowerShell` `command`, `Write` `content`, `Edit`
-  `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
+  own text in activity. `Bash`/`PowerShell`/`Monitor` `command`, `Write` `content`,
+  `Edit` `old_string`/`new_string`, `NotebookEdit` `new_source` and `Task`/`Agent`
   `prompt` get the authored-text budget, and an all-text result array is
   joined into one direct string.
+- `Monitor` watches the output of a shell command, and is read as a shell call. A
+  watch of a socket (`ws`) has no command, and still counts as a shell call. Its input keys are those of the
+  [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript).
+- The script of a `Workflow` is not read. It
+  [has no shell or file access](https://code.claude.com/docs/en/workflows): the agents
+  that it starts run the commands. Those are evaluated where an agent's transcript is
+  under `<session>/subagents/`. Where Claude Code keeps the transcripts of a
+  workflow's agents is not published and has not been checked.
 - Claude Code moves a tool result over its inline limit to
   `<session>/tool-results/<name>` and leaves only a `<persisted-output>`
   notice with a short preview in the transcript. When a result is exactly one

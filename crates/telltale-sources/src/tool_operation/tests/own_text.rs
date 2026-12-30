@@ -89,3 +89,20 @@ fn antigravity_declares_its_authored_text_arguments() {
     ];
     assert_eq!(text_rows(antigravity::tools::TOOLS), expected);
 }
+
+#[test]
+fn claude_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("Bash", &["command"], false, false),
+        ("PowerShell", &["command"], false, false),
+        ("Monitor", &["command"], false, false),
+        ("Write", &["content"], false, false),
+        ("Edit", &["old_string", "new_string"], false, false),
+        ("NotebookEdit", &["new_source"], false, false),
+        ("Task", &["prompt"], false, false),
+        ("Agent", &["prompt"], false, false),
+        ("SendMessage", &["message"], false, false),
+        ("SubagentHandback", &["message"], false, false),
+    ];
+    assert_eq!(text_rows(claude::tools::TOOLS), expected);
+}
