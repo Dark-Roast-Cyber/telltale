@@ -197,9 +197,10 @@ fn content_block(value: &Value) -> PiContentBlock {
 /// A call as the tool it reaches. Cursor's model calls an MCP tool through
 /// `CallMcpTool`, whose arguments name the server and the tool and hold the
 /// tool's own; it gets the name an MCP tool has in other sources. Without
-/// `arguments` the whole input is kept, because the key is a third party's
-/// report. A tool of another namespace (`CallDynamicTool`) keeps its name beside it. Some models
-/// see the built-in tools under a `functions.` prefix.
+/// `arguments`, or with `null` there, the whole input is kept, because the key
+/// is a third party's report. A tool of another namespace (`CallDynamicTool`)
+/// keeps its name beside it. Some models see the built-in tools under a
+/// `functions.` prefix.
 fn tool_use(block: &Map<String, Value>) -> PiContentBlock {
     let name = stated_text(block.get("name"));
     let input = block.get("input");
@@ -220,7 +221,10 @@ fn tool_use(block: &Map<String, Value>) -> PiContentBlock {
     };
     let inner = || {
         let arguments = input.and_then(|input| input.get("arguments"));
-        arguments.or(input).cloned()
+        arguments
+            .filter(|arguments| !arguments.is_null())
+            .or(input)
+            .cloned()
     };
     let own = |name: &str| name.strip_prefix("functions.").unwrap_or(name).to_owned();
     match name.as_deref().map(own).as_deref() {

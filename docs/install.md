@@ -1209,7 +1209,9 @@ not opted in. The flag can be repeated and replaces the list in `settings.d`; no
 variable sets it. An unknown name is an error that lists the known ones.
 `investigate transcript` reads no settings, so it needs the flag. `status` and
 `export` read what was already written and need no opt-in. Install inventory does
-not list experimental clients.
+not list experimental clients. With an explicit `--root` that holds fixture-layout
+data beside a real store, an opted-in client's store included, the fixture data is not
+read and the summary warns `fixture_layout_not_read`.
 
 | Client | Reads |
 | --- | --- |

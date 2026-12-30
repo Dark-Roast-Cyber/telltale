@@ -133,16 +133,19 @@ fn a_call_is_named_for_the_tool_it_reaches() {
 fn a_wrapped_call_without_arguments_keeps_its_input() {
     let mcp = json!({"server":"notes","toolName":"run","args":{"command":"ls"}});
     let dynamic = json!({"namespace":"app","toolName":"run","input":"ls"});
+    let null = json!({"server":"notes","toolName":"run","arguments":null,"args":"ls"});
     let batch = acquire(&[said(
         "assistant",
         json!([
             call("CallMcpTool", mcp.clone()),
             call("CallDynamicTool", dynamic.clone()),
+            call("CallMcpTool", null.clone()),
         ]),
     )]);
     let tools = tools(&batch);
+    assert_eq!(tools.len(), 3);
     assert_eq!(tools[0].name(), Some("mcp__notes__run"));
-    for (tool, input) in tools.iter().zip([mcp, dynamic]) {
+    for (tool, input) in tools.iter().zip([mcp, dynamic, null]) {
         let input = JsonValue::try_from_source_value(&input).unwrap();
         assert_eq!(tool.arguments(), Some(&input));
     }
