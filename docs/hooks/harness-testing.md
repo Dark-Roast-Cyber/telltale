@@ -88,6 +88,7 @@ shells and the commands they run keep the user's file access.
 | `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` ahead of the machine's on `PATH` | `PATH` |
 | `copilot-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `COPILOT_HOME` | `PATH` |
 | `opencode-v2-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`; `--standalone` | `PATH` |
+| `antigravity-cli-e2e.py` | Scripted | Offline | `HOME` (which moves `~/.gemini`), XDG, `TMPDIR`; no session bus | `PATH` |
 | `capture-codex.py`, `capture-copilot.py`, `capture-opencode.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, the harness home | `PATH` |
 | `capture-codex.py real-*` | Live | SSH and Git | As above | The variables listed above; the user's Codex login, linked from `CODEX_AUTH_HOME` |
 | `claude-code-e2e.sh`, host mode | Live | SSH and Git | `HOME`; Telltale's config root and state directory | The variables listed above; the host-managed provider |
@@ -337,6 +338,20 @@ outside any sandbox that blocks them.
 
 ```bash
 CODEX_BIN=/path/to/codex scripts/hooks/harness/codex-cli-e2e.py [scenario ...]
+```
+
+## Antigravity CLI adapter
+
+`scripts/hooks/harness/antigravity-cli-e2e.py` runs the real `agy -p` in a
+disposable HOME per scenario. The model is `mock-gemini.py`, a loopback server
+that speaks the Gemini API, set with `modelProvider: gemini`, a synthetic key and
+`GOOGLE_GEMINI_BASE_URL`, so no Google account is used. The CLI's self-update is
+off. The `capture*` and `stub-*` scenarios need no Telltale binary: `capture`
+records payloads, and the others show what the CLI does with each hook answer or
+failure. Results: [2026-12-30](e2e/2026-12-30-antigravity-cli-1.5.30.md).
+
+```bash
+AGY_BIN=/path/to/agy python3 scripts/hooks/harness/antigravity-cli-e2e.py [scenario ...]
 ```
 
 ## Files

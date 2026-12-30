@@ -17,6 +17,8 @@ Usage: stub-hook.py <label> <mode>
     allow-hso     same with "allow"
     allow-updated-hso  "allow" plus updatedInput = the payload's own tool_input (Codex's only accepted allow form)
     block-legacy  {"decision":"block","reason":...}
+    deny-decision {"decision":"deny","reason":...}                                   (Antigravity)
+    ask-decision  same with "ask"
     exit2         reason on stderr, exit 2
     exit2-silent  exit 2 with empty stderr
     exit1         message on stderr, exit 1
@@ -41,6 +43,8 @@ OUTPUTS = {
                                        "permissionDecisionReason": "TTH stub ask"}},
     "allow-hso": {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}},
     "block-legacy": {"decision": "block", "reason": REASON},
+    "deny-decision": {"decision": "deny", "reason": REASON},
+    "ask-decision": {"decision": "ask", "reason": "TTH stub ask"},
 }
 ENV_PREFIXES = ("COPILOT_", "CODEX_", "OPENCODE", "CLAUDE_", "PLUGIN_")
 

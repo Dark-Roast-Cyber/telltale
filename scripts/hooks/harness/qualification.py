@@ -65,7 +65,10 @@ def command_pair_evidence(records, invocations, receipts, canary, *, denied):
                 arguments = json.loads(arguments)
             except ValueError:
                 continue
-        command = (arguments or {}).get("cmd", (arguments or {}).get("command", ""))
+        command = next(
+            (arguments[k] for k in ("cmd", "command", "CommandLine") if k in arguments),
+            "",
+        ) if arguments else ""
         if canary not in command or invocation.get("exit") != 0:
             continue
         for decision in decisions:
