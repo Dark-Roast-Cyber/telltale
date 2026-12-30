@@ -377,12 +377,25 @@ harness files, but some blocking stays:
 
 ### Upgrade or move the binary
 
-The harness files name the `telltale` binary by its path. Replace it at that
-path in one step (a rename, as package managers do). To move it, install the
-new one first, generate the settings again or change the wrapper's
-`executable`, start new harness sessions, check them as above, and remove the
-old binary last. On Codex, a changed handler runs nothing until it is trusted
-again. While the path is empty, each harness does what the next section says.
+The generated command is a bare `telltale`, which the harness finds through its
+`PATH`, unless you passed `settings` another command. An OpenCode or Pi wrapper
+names a path in `executable`.
+
+- **To upgrade**, replace the binary where it is, in one step (a rename, as
+  package managers do). On Windows a running `telltale.exe` cannot be replaced,
+  and the evaluator is one: end the harness sessions, then end the process whose
+  ID is in `evaluator.pid` in the hooks state directory
+  (`%LOCALAPPDATA%\telltale\hooks` by default), after checking that it is a
+  `telltale.exe`, since an evaluator that was ended leaves the file behind. A
+  `telltale watch` from the same file has to stop too.
+- **To move it**, install the new one first. Where a command or `executable`
+  names the old path, generate the settings again or change it; for a bare
+  `telltale`, see that the harness's `PATH` finds the new one. End the old
+  harness sessions, which may keep the hook they loaded, start new ones, check
+  them as above, and remove the old binary last. On Codex, a changed handler
+  runs nothing until it is trusted again.
+
+While the harness finds no binary, it does what the next section says.
 
 ### Remove
 
