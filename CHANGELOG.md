@@ -58,9 +58,10 @@
   evaluated. Before, no rule saw them, as OpenCode stores only the script. A command that
   a script puts together at run time is [still not
   read](docs/opencode-live-ingestion.md#supported-text).
-- Fixed, scan: where a Codex or OpenCode script writes out several commands, rules that
-  read text see each of them in full. Before, they saw Codex's as they stand in the
-  script, so a command on a later line of a multi-line string could be missed.
+- Fixed, scan: where a Codex or OpenCode call holds several commands, a rule on
+  `tool.command` is tried against [each of them by itself](docs/rule-format.md#fields).
+  Before, it saw none, and rules on `tool.arguments` saw Codex's only as they stand in
+  the script or the JSON.
 - Fixed, scan: the calls that Codex's `multi_tool_use.parallel` holds are read as the
   calls they are. Before, their commands were only read as part of one JSON text, so
   download-and-run chains and the command of a long call were missed.

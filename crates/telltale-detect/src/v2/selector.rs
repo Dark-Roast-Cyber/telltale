@@ -9,8 +9,7 @@ use std::fmt;
 
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalObservationV2, CapabilityId, CorrelationOrigin,
-    FactMetadata, FactProvenance, JsonValue, ObservationBody, ToolKind, ToolObservation,
-    ToolOperation,
+    FactMetadata, FactProvenance, JsonValue, ObservationBody, ToolKind, ToolOperation,
 };
 
 use super::tool_arguments::{
@@ -832,10 +831,8 @@ fn field_bytes(selector: SelectorId, observation: &CanonicalObservationV2) -> Op
         SelectorId::CompatToolKind => Some(tool.and_then(|tool| tool.name()).map_or(0, str::len)),
         // The searchable text, or arguments that are text themselves.
         SelectorId::CompatArguments => Some(tool.map_or(0, |tool| {
-            let held = wrapped_commands(observation, tool).map(|command| command.len() + 1);
             tool.searchable_arguments()
                 .map_or_else(|| text(tool.arguments()), str::len)
-                + held.sum::<usize>()
         })),
         SelectorId::CompatUrl | SelectorId::CompatWrittenPath => {
             Some(tool.map_or(0, |tool| argument_key_bytes(tool.arguments_or_operands())))
@@ -1402,20 +1399,6 @@ fn tool_string(
     }
 }
 
-/// The commands of a call that holds calls of other tools, as a code-mode script does,
-/// where no one command stands for the call. They are lines of its argument text: as
-/// one command, an exclusion for one of them would apply to all.
-fn wrapped_commands<'a>(
-    observation: &CanonicalObservationV2,
-    tool: &'a ToolObservation,
-) -> impl Iterator<Item = &'a str> {
-    let operation = tool.operation().filter(|operation| {
-        operation.replaces_command() && !observation.facets().contains_key("command.text")
-    });
-    let commands = operation.into_iter().flat_map(ToolOperation::commands);
-    commands.map(String::as_str)
-}
-
 fn tool_text(
     selector: SelectorId,
     observation: &CanonicalObservationV2,
@@ -1439,16 +1422,6 @@ fn tool_text(
                     body.result_or_text(),
                 )
             };
-            let mut held = wrapped_commands(observation, body).peekable();
-            if arguments && held.peek().is_some() {
-                let own = search.or(match value {
-                    Some(JsonValue::String(value)) => Some(value),
-                    _ => None,
-                });
-                let lines: Vec<_> = own.into_iter().chain(held).collect();
-                let text = JsonValue::string(lines.join("\n"));
-                return derived_field(selector, text, required_capability);
-            }
             if let Some(value) = search {
                 return field(
                     selector,

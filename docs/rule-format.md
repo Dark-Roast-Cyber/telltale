@@ -183,6 +183,16 @@ detection:
 | `message.assistant_text` | Assistant message text. |
 | `message.user_text` | User message text. |
 
+A call can hold several commands: an OpenCode `execute` script, Codex's `exec` script
+and Codex's `multi_tool_use.parallel`. `tool.command` is then read once for each command
+that the call writes out, as if it were the only one. No match goes over two commands,
+and a filter on one does not exclude another. The evidence shows all of them, one after
+the other. `tool.arguments` stays the call's own text, with every command as it is
+written there: the script or the JSON for Codex, and nothing for OpenCode, which stores
+an object. What is read of a script is under
+[Codex](session-sources.md#source-adapter-notes) and
+[OpenCode](opencode-live-ingestion.md#supported-text).
+
 `tool.result` is the result's text. A result that is a list of parts reads as
 its text parts in order, joined by newlines, up to 64 KiB in all; an image or
 other non-text part is never read as text. A part may hold text Telltale did not

@@ -450,8 +450,7 @@ commands of `shell` calls, as `tools.shell({ command: … })`, where each is wri
 as one string or as a text in an `// @input:` block before the code. A command that the
 script puts together, or takes from a variable or a template with values, is not read,
 nor are the files that a script writes. The command of a script that writes out exactly
-one is evaluated as a direct call's is, and several as lines of the call's argument
-text. A script whose brackets or strings do not close
+one is evaluated as a direct call's is, and of several each by itself. A script whose brackets or strings do not close
 is evaluated as command text. At v2.6.6 a script can call `shell` only with the
 `full_codemode` setting (read from its source:
 [shell](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/shell.ts#L936-L950),

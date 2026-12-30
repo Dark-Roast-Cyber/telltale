@@ -782,8 +782,8 @@ Codex adapter notes:
   `apply_patch` that it calls as `tools.<name>(…)`, where each is written out as one
   string. A command that the script puts together, takes from a variable or a template
   with values, or calls under another name is not read. The command of a script that
-  writes out exactly one is evaluated as a direct call's is; several are evaluated as
-  lines of the call's argument text. The script tool still counts as no shell. A script
+  writes out exactly one is evaluated as a direct call's is; of several, each is
+  evaluated by itself. The script tool still counts as no shell. A script
   whose brackets or strings do not close is evaluated as command text.
 - Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP

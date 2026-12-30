@@ -707,6 +707,15 @@ pub(super) fn read_evidence<T>(
     let resolution = super::SelectorRegistry::new().try_resolve(selector, observation, budget)?;
     match resolution.value() {
         Some(JsonValue::String(value)) => read(value, budget).map(Some),
+        // A rule matched one of the commands. Which one is not kept, so all are shown.
+        _ if selector == super::SelectorId::CompatCommand => {
+            let commands = wrapped_commands(observation).collect::<Vec<_>>();
+            if commands.is_empty() {
+                return Ok(None);
+            }
+            budget.charge(commands.iter().map(|command| command.len() + 1).sum())?;
+            read(&commands.join("\n"), budget).map(Some)
+        }
         // What no field holds, a rule that matched it took from the arguments.
         _ if selector == super::SelectorId::CompatFilePath => {
             let mut paths = given_paths(observation, budget)?;
@@ -2153,6 +2162,21 @@ pub(super) fn evaluate_content_matcher(
         .iter()
         .map(|(name, _)| format!("compat.v1.{name}"))
         .collect::<Vec<_>>();
+    // A match and what excludes it are of one field, so each command is one: no match
+    // goes over two commands, and what excludes one says nothing of the others.
+    let mut wrapped = Vec::new();
+    if targets.iter().any(|target| *target == "command") {
+        wrapped.extend(wrapped_commands(observation));
+    }
+    for command in &wrapped {
+        budget.charge(1)?;
+        let field = [("command", *command)];
+        let found = matcher.try_matching_fields(&field, &mut |bytes| budget.charge(bytes))?;
+        if !found.is_empty() {
+            paths.push("compat.v1.command".to_owned());
+            break;
+        }
+    }
     // Beside its own patterns, a bundled rule with a command reading takes the
     // action view's reading (object-storage and GitHub CLI uploads, a Python
     // one-liner's fetch that runs), which selects each command field: what an
@@ -2160,6 +2184,7 @@ pub(super) fn evaluate_content_matcher(
     let transfer_fields = fields
         .iter()
         .map(|(name, _)| *name)
+        .chain(wrapped.first().map(|_| "command"))
         .filter(|name| matches!(*name, "command" | "arguments"))
         .map(|name| format!("compat.v1.{name}"))
         .filter(|path| !paths.contains(path))
@@ -2179,6 +2204,22 @@ pub(super) fn evaluate_content_matcher(
     } else {
         Ok((MatchState::NoMatch, Vec::new()))
     }
+}
+
+/// The commands of a call that holds calls of other tools, as a code-mode script does,
+/// where none of them stands for the call.
+fn wrapped_commands(observation: &CanonicalObservationV2) -> impl Iterator<Item = &str> {
+    let operation = match observation.body() {
+        ObservationBody::Tool(tool) => tool.operation(),
+        _ => None,
+    };
+    let operation = operation.filter(|operation| {
+        operation.replaces_command() && !observation.facets().contains_key("command.text")
+    });
+    let commands = operation
+        .into_iter()
+        .flat_map(|operation| operation.commands());
+    commands.map(String::as_str)
 }
 
 /// The files a call without a command is given to read, for the rules

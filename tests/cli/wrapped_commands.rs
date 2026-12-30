@@ -18,7 +18,7 @@ fn codex(tool: &str, arguments: &Value) -> BTreeSet<String> {
         line(
             "response_item",
             serde_json::json!({"type": "function_call", "name": tool, "call_id": "call-1",
-                "arguments": arguments.to_string()}),
+                "arguments": arguments.as_str().map_or_else(|| arguments.to_string(), str::to_owned)}),
         ),
     ];
     scan(
@@ -65,6 +65,38 @@ fn a_codex_parallel_call_is_read_as_the_calls_it_holds() {
     let rules = parallel(serde_json::json!([quiet,
         {"recipient_name": "functions.exec_command", "parameters": {"cmd": "cargo test"}}]));
     assert!(rules.is_empty(), "{rules:?}");
+}
+
+/// A rule reads each command as if it were the only one of the call.
+#[test]
+fn each_command_of_a_codex_wrapper_is_matched_by_itself() {
+    let forms = |commands: &[&str]| {
+        let uses = commands.iter().map(|command| {
+            serde_json::json!({"recipient_name": "functions.exec_command",
+                "parameters": {"cmd": command}})
+        });
+        let uses: Vec<_> = uses.collect();
+        let calls = commands
+            .iter()
+            .map(|command| format!("await tools.exec_command({{cmd: {command:?}}});"));
+        [
+            codex(
+                "multi_tool_use.parallel",
+                &serde_json::json!({"tool_uses": uses}),
+            ),
+            codex("exec", &Value::String(calls.collect())),
+        ]
+    };
+    for rules in forms(&["ls", "set -e\nrm -rf ~/"]) {
+        assert!(rules.contains("destructive.filesystem_wipe"), "{rules:?}");
+    }
+    // The second is no run of what the first decodes.
+    for rules in forms(&["base64 -d logo.b64 > /tmp/logo.png", "bash scripts/test.sh"]) {
+        assert!(!rules.contains("execution.encoded_payload"), "{rules:?}");
+    }
+    for rules in forms(&["ls node_modules/npm", "run-parts x"]) {
+        assert!(!rules.contains("install.package_manager"), "{rules:?}");
+    }
 }
 
 fn claude(tool: &str, input: &Value) -> BTreeSet<String> {
