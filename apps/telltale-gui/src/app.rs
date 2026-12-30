@@ -311,22 +311,6 @@ impl App {
             .is_none_or(|catalog| feature.requires.iter().all(|command| catalog.has(command)))
     }
 
-    pub fn is_hidden(&self, id: &str) -> bool {
-        self.prefs
-            .get::<Vec<String>>("hidden_pages")
-            .is_some_and(|hidden| hidden.iter().any(|other| other == id))
-    }
-
-    /// Shows or hides a page in the sidebar.
-    pub fn set_hidden(&mut self, id: &str, hide: bool) {
-        let mut hidden: Vec<String> = self.prefs.get("hidden_pages").unwrap_or_default();
-        hidden.retain(|other| other != id);
-        if hide {
-            hidden.push(id.to_owned());
-        }
-        let _ = self.prefs.set("hidden_pages", &hidden);
-    }
-
     fn feature(&self) -> &'static Feature {
         FEATURES
             .iter()
@@ -590,7 +574,7 @@ fn shown(app: &App) -> impl Iterator<Item = &'static Feature> {
     FEATURES
         .iter()
         .copied()
-        .filter(|feature| app.available(feature) && !app.is_hidden(feature.id))
+        .filter(|feature| app.available(feature))
 }
 
 fn sidebar(app: &App, k: &Kit) -> El {
@@ -1248,15 +1232,23 @@ pub mod testing {
         assert!(app.notice.is_some());
     }
 
+    /// Earlier versions could hide pages, and had two that are gone.
     #[test]
-    fn hiding_a_page_is_remembered_and_undone() {
+    fn preferences_of_an_earlier_version_hide_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let mut app = app(root.path(), None);
-        app.set_hidden("rules", true);
-        app.set_hidden("rules", true);
-        assert!(app.is_hidden("rules") && !shown(&app).any(|feature| feature.id == "rules"));
-        app.set_hidden("rules", false);
-        assert!(!app.is_hidden("rules"));
+        let file = root.path().join("prefs.json");
+        let saved = r#"{"hidden_pages": ["overview", "findings", "rules", "files", "commands"],
+            "page": "commands", "appearance": "dark"}"#;
+        std::fs::write(&file, saved).unwrap();
+        let mut app = app(root.path(), Some("/no/such/telltale"));
+        app.prefs = Prefs::at(file);
+        assert!(matches!(saved_scheme(&app.prefs), ColorScheme::Dark));
+        assert_eq!(shown(&app).count(), FEATURES.len());
+        let mut runtime = runtime(app);
+        for gone in ["commands", "files"] {
+            runtime.update(|app, tx| app.open(gone, tx));
+            assert!(runtime.find("page-overview").is_some());
+        }
     }
 
     #[test]

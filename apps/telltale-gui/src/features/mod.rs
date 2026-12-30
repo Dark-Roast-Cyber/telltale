@@ -12,7 +12,6 @@ use rune_kit::Kit;
 use crate::app::App;
 
 mod agents;
-mod commands;
 mod findings;
 mod hooks;
 mod overview;
@@ -29,7 +28,6 @@ pub static FEATURES: &[&Feature] = &[
     &rules::FEATURE,
     &hooks::FEATURE,
     &settings::FEATURE,
-    &commands::FEATURE,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

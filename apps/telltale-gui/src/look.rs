@@ -15,7 +15,7 @@ const FONTS: [f32; 5] = [11.0, 12.0, 13.0, 14.0, 20.0];
 /// None, a dot, a list row or a box in the page, a card.
 const RADII: [f32; 4] = [0.0, 4.0, 6.0, 8.0];
 const ICONS: [f32; 2] = [ICON_SMALL, 16.0];
-const SPINNERS: [f32; 2] = [14.0, 18.0];
+const SPINNER: [f32; 1] = [18.0];
 const ROWS: [f32; 4] = [COMPACT, NAVIGATION, SETTING, TWO_LINES];
 
 /// Fails with every size in the window that is not one of ours. `key` is of
@@ -110,7 +110,7 @@ fn sizes(element: &ElementInfo, found: &mut Vec<String>) {
     allow("radius", element.radius, &RADII);
     match element.role {
         "icon" => allow("icon size", element.rect[2], &ICONS),
-        "progressbar" => allow("spinner size", element.rect[2], &SPINNERS),
+        "progressbar" => allow("spinner size", element.rect[2], &SPINNER),
         _ => {}
     }
 }
@@ -170,7 +170,7 @@ impl Tree {
             let row = &self.elements[at];
             let mut leaves = Vec::new();
             self.leaves(at, &mut leaves);
-            // What only stands in a card, such as a chart, is not a row. Nor
+            // What only stands in a card, such as a note, is not a row. Nor
             // does a row that starts with a control have to line up.
             let Some(first) = leaves.first().filter(|first| first.text_style.is_some()) else {
                 continue;
@@ -272,7 +272,7 @@ mod tests {
         ui::setting(k, label, "", el())
     }
 
-    /// A list with one row like those of the commands.
+    /// A list with one row like those of the agents that were not found.
     fn listed(k: &Kit, height: f32, change: fn(El) -> El) -> El {
         let name = text("scan").font(k.ty.mono);
         let entry = row().w_full().h(height).px(NEAR).gap(NEAR).center_y();

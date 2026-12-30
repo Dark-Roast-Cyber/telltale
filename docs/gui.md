@@ -17,9 +17,11 @@ hidden characters from a session are written out, such as `\u{202e}`.
 
 The app changes configuration only in your own folder, never the machine-wide
 one, and only after `telltale` accepts the change. A linked file or folder is
-followed, so a configuration kept elsewhere is changed there. Secrets cannot be
-typed into the Commands page, because other programs can read a command line;
-an outputs file can name an environment variable instead.
+followed, so a configuration kept elsewhere is changed there. An outputs file can
+name an environment variable instead of holding a secret.
+
+The app does not offer everything `telltale` can do. `telltale commands` lists all
+of it, for use in a terminal.
 
 ## Get an archive
 

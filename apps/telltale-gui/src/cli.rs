@@ -292,78 +292,25 @@ fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 fn hide_console(_: &mut Command) {}
 
-/// `telltale commands`: every command and flag the installed version has.
+/// `telltale commands`: what the installed version has, as far as it is asked.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Catalog {
     pub commands: Vec<CommandSpec>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Effect {
-    Read,
-    Write,
-    /// Irreversibly drops stored state.
-    Discard,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RunMode {
-    Once,
-    LongRunning,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CommandSpec {
     pub path: Vec<String>,
-    pub about: String,
-    pub effect: Effect,
-    pub run: RunMode,
-    /// Needs a person at a terminal; the app shows the command instead.
-    #[serde(default)]
-    pub terminal_only: bool,
     #[serde(default)]
     pub args: Vec<ArgSpec>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ArgKind {
-    Flag,
-    Value,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ValueHint {
-    File,
-    Directory,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct ArgSpec {
     pub id: String,
     pub long: Option<String>,
-    pub kind: ArgKind,
-    #[serde(default)]
-    pub positional: bool,
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default)]
-    pub repeatable: bool,
-    pub value_name: Option<String>,
-    pub value_hint: Option<ValueHint>,
-    pub default: Option<String>,
     #[serde(default)]
     pub choices: Vec<String>,
-    #[serde(default)]
-    pub sensitive: bool,
-    #[serde(default)]
-    pub help: String,
-    /// Ids of arguments that cannot be given together with this one.
-    #[serde(default)]
-    pub conflicts_with: Vec<String>,
 }
 
 impl Catalog {

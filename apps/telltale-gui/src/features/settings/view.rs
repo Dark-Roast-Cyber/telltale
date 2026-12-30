@@ -6,12 +6,9 @@ use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Switch, TextInput, 
 use super::data::{Outputs, Queue, Settings, Sink, SinkQueue};
 use super::{Page, Tab, catalog, files, is_elsewhere, rows};
 use crate::app::{self, App};
-use crate::features::FEATURES;
 use crate::ui;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-/// Pages that always show in the sidebar.
-const FIXED: [&str; 2] = ["overview", "settings"];
 
 pub fn page(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = app.page::<Page>();
@@ -242,11 +239,7 @@ fn posture(outputs: &Outputs) -> String {
 }
 
 fn app_sections(app: &App, k: &Kit) -> Vec<El> {
-    vec![
-        general(app, k),
-        ui::section(k, "Pages in the sidebar", pages(app, k)),
-        about(app, k),
-    ]
+    vec![general(app, k), about(app, k)]
 }
 
 fn general(app: &App, k: &Kit) -> El {
@@ -311,23 +304,6 @@ fn general(app: &App, k: &Kit) -> El {
             ),
         ],
     )
-}
-
-fn pages(app: &App, k: &Kit) -> Vec<El> {
-    FEATURES
-        .iter()
-        .filter(|feature| !FIXED.contains(&feature.id) && app.available(feature))
-        .map(|feature| {
-            let shown = !app.is_hidden(feature.id);
-            let switch = Switch::new(shown)
-                .key(format!("app-page-{}", feature.id))
-                .label(feature.title)
-                .hide_label()
-                .on_toggle(move |app: &mut App| app.set_hidden(feature.id, shown))
-                .build(k);
-            ui::setting(k, feature.title, "", switch)
-        })
-        .collect()
 }
 
 fn about(app: &App, k: &Kit) -> El {

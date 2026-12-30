@@ -245,16 +245,7 @@ pub fn empty(k: &Kit, title: &str, body: &str, action: Option<El>) -> El {
 }
 
 pub fn loading(k: &Kit) -> El {
-    centered(spinner(k, 18.0))
-}
-
-/// Beside a text; [`loading`] stands alone.
-pub fn spinner_small(k: &Kit) -> El {
-    spinner(k, 14.0)
-}
-
-fn spinner(k: &Kit, size: f32) -> El {
-    Spinner::new().size(size).color(k.c.icon_muted).build(k)
+    centered(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
 }
 
 /// A load that failed, with a way to try again.
@@ -437,10 +428,6 @@ pub fn status(k: &Kit, install: Install) -> El {
         Install::Altered | Install::Unknown => k.c.warning.fg,
     };
     text(install.label()).font(k.ty.small_medium).color(color)
-}
-
-pub fn dot(color: Color) -> El {
-    el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden()
 }
 
 /// A row of a list: a title, and below it what tells it from its neighbors.
@@ -848,7 +835,6 @@ pub mod icons {
         RULES "telltale-rules" r#"<path d="M3 4.5L4 5.5L5.75 3.5M8 4.5H13M3 8H5M8 8H13M3 11.5H5M8 11.5H13"/>"#;
         HOOKS "telltale-hooks" r#"<path d="M8 2.5L13 4.25V8C13 10.75 11 12.75 8 13.75C5 12.75 3 10.75 3 8V4.25Z"/><path d="M6 8L7.5 9.5L10.25 6.5"/>"#;
         SETTINGS "telltale-settings" r#"<path d="M3 5H8M11.5 5H13M3 11H4.5M8 11H13"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/>"#;
-        COMMANDS "telltale-commands" r#"<path d="M3 4.5L6.5 8L3 11.5M8.5 11.5H13"/>"#;
         DELETE "telltale-delete" r#"<path d="M3 4.5H13M6 4.5V3H10V4.5M4.5 4.5L5 13H11L11.5 4.5M7 7V10.5M9 7V10.5"/>"#;
     }
 }

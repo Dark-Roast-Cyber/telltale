@@ -547,7 +547,8 @@ fn file_row(app: &App, page: &Page, file: &ConfigFile, k: &Kit) -> El {
                 .label("Read-only"),
         );
     } else if selected && app.unsaved.is_some() {
-        row = row.trailing(ui::dot(k.c.icon_muted).help("Not saved").label("Not saved"));
+        let dot = el().size(8.0, 8.0).radius(4.0).fill(k.c.icon_muted);
+        row = row.trailing(dot.help("Not saved").label("Not saved"));
     }
     let open = file.clone();
     let row = row.on_select(move |app: &mut App, tx| select(app, open.clone(), tx));
