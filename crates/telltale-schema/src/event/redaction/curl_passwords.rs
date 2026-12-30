@@ -7,12 +7,14 @@
 //! between the `curl` and the option starts with a `-`. No next command does, also where
 //! the lines of a text were joined.
 //!
-//! A quote can be read the wrong way round, and then a command stands behind it. So of a
-//! value in quotes with blanks in it, only what comes before a sign that parts commands
-//! is covered, and of one that no quote closes only its first word.
+//! A quote before a value can close a string as well as open one, and then a shell runs
+//! what stands in the value. So each value is read as if it had no quotes, up to a blank
+//! or a sign that parts commands, redirects or substitutes ([`Value::word`]). The rest up
+//! to the closing quote ([`Value::quoted`]) counts only where the whole text before it
+//! tells that the quote opens a string ([`opens`]), and that of each such value there.
 
 use std::collections::BTreeSet;
-use std::ops::Range;
+use std::ops::{Bound, Range};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -52,14 +54,12 @@ static ANY_OPTION_RE: LazyLock<Regex> =
 static NEXT_ITEM_RE: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"^\\*["'](?:\s|\\+[nrt])*,(?:\s|\\+[nrt])*"#));
 
-/// A quote with the backslashes before it.
-static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\\*["']"#));
-
-/// A `'` of a command that stands in single quotes itself: `sh -c 'curl -u '\''a:x'\'`.
-static NESTED_QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| regex(r#"^'(?:\\+'|\\*"'\\*")'"#));
-
-/// A `'` in a string in single quotes, up to where that goes on.
-static OWN_QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| regex(r#"^(?:\\+'|\\*"'\\*")'"#));
+/// A quote with the backslashes before it, or as JSON text can hold it.
+const QUOTE: &str = r#"(?:\\*["']|\\+u002[27])"#;
+static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| regex(&format!("^{QUOTE}")));
+/// Several of them, as a shell's string can hold one.
+static QUOTES_RE: LazyLock<Regex> = LazyLock::new(|| regex(&format!("^{QUOTE}+")));
+static ANY_QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| regex(QUOTE));
 
 /// The value of a variable, also one that has to be set.
 const VARIABLE: &str =
@@ -72,8 +72,12 @@ const NAMING_OPTIONS: [&str; 3] = ["--entrypoint", "--name", "--hostname"];
 
 /// The most of a path that is read before the name.
 const MAX_PATH_BYTES: usize = 1024;
-/// The most that is read of a string in quotes.
-const MAX_QUOTED_BYTES: usize = 4096;
+/// The most that is read for the quote that closes a value.
+const MAX_QUOTED_BYTES: usize = 1024;
+/// The most that is read of a text to tell which quotes open a string.
+const MAX_OPENS_BYTES: usize = 4 * 1024 * 1024;
+/// The most passwords that one with a marker in it is compared with.
+const MAX_COMPARED: usize = 64;
 
 /// The length of what `pattern` finds at `at`.
 fn length_at(pattern: &Regex, text: &str, at: usize) -> Option<usize> {
@@ -85,8 +89,244 @@ fn past(pattern: &Regex, text: &str, at: usize) -> usize {
     at + length_at(pattern, text, at).unwrap_or(0)
 }
 
-/// The passwords that each `curl` in `text` gets.
-pub(super) fn curl_passwords(text: &str) -> Vec<Range<usize>> {
+/// How far the next item of a list starts behind the end of the one before, at `at`. What
+/// starts with no quote is not searched for a comma.
+fn next_item(text: &str, at: usize) -> Option<usize> {
+    let is_quote = QUOTE_RE.is_match(&text[at..]);
+    is_quote
+        .then(|| length_at(&NEXT_ITEM_RE, text, at))
+        .flatten()
+}
+
+/// Where the last one of the quotes at `at` starts. The ones before it are closed again.
+fn last_quote(text: &str, at: Range<usize>) -> Option<usize> {
+    let last = ANY_QUOTE_RE.find_iter(&text[at.clone()]).last()?;
+    Some(at.start + last.start())
+}
+
+/// A `user:password`.
+struct Value {
+    /// Where the user starts.
+    start: usize,
+    /// The password up to where it ends without quotes.
+    word: Range<usize>,
+    /// Where the quote stands that can open it.
+    quote: Option<usize>,
+    /// It up to its closing quote, or up to where the text ends in it, if that is more.
+    quoted: Option<Range<usize>>,
+}
+
+impl Value {
+    /// The one at `at`. The quote around it can stand further before, at `open`.
+    fn at(text: &str, at: usize, open: Option<usize>) -> Option<Self> {
+        let is_dollar = ["$'", "$\""]
+            .iter()
+            .any(|open| text[at..].starts_with(open));
+        let first = at + usize::from(is_dollar);
+        let start = past(&QUOTES_RE, text, first);
+        let mut quote = open.or_else(|| last_quote(text, first..start));
+        let mut colon = word_end(text, start, true);
+        if !text[colon..].starts_with(':') {
+            // The user can have quotes of its own: `"ann":x`.
+            quote.take()?;
+            colon = past(&QUOTE_RE, text, colon);
+        }
+        if !text[colon..].starts_with(':') {
+            return None;
+        }
+        let mut from = colon + 1;
+        if quote.is_none() && QUOTE_RE.is_match(&text[from..]) {
+            let start = past(&QUOTES_RE, text, from);
+            quote = last_quote(text, from..start);
+            from = start;
+            // One that closes a string around an empty password opens none.
+            if text[from..].starts_with(|c: char| ",)]}:".contains(c)) {
+                return None;
+            }
+        }
+        let word = from..word_end(text, from, false);
+        let user = text[start..colon].trim_end_matches(|c| is_quote(c) || c == '\\');
+        let quoted = quote.and_then(|quote| quoted(text, quote, from));
+        is_password(user, &text[word.clone()]).then(|| Self {
+            start,
+            quote,
+            quoted: quoted.filter(|quoted| quoted.end > word.end),
+            word,
+        })
+    }
+
+    /// The end of it that is told by the whole `text` alone: at its closing quote, if the
+    /// other one opens a string. `None` where that is not clear.
+    fn clear_end(&self, text: &str) -> Option<usize> {
+        let Some(open) = self.quote else {
+            return Some(self.word.end);
+        };
+        let quote = &text[open..past(&QUOTE_RE, text, open)];
+        let closes = |end: &usize| text[*end..].starts_with(quote);
+        if closes(&self.word.end) {
+            return Some(self.word.end);
+        }
+        let end = self
+            .quoted
+            .as_ref()
+            .map(|quoted| quoted.end)
+            .filter(closes)?;
+        let is_shown = markers(&text[self.word.start..end]).next().is_none();
+        (is_shown && opens(&text[..open], quote)).then_some(end)
+    }
+}
+
+/// The text from `from` up to the quote that closes the one at `open`, or up to a cut. None
+/// with another quote, a line break, a substitution or a URL in it.
+fn quoted(text: &str, open: usize, from: usize) -> Option<Range<usize>> {
+    let quote = &text[open..past(&QUOTE_RE, text, open)];
+    let limit = floor_char_boundary(text, from + MAX_QUOTED_BYTES);
+    let end = match ANY_QUOTE_RE.find(&text[from..limit]) {
+        Some(close) if close.as_str() == quote => from + close.start(),
+        None if limit == text.len() => from + without_cut(&text[from..]).len(),
+        _ => return None,
+    };
+    let breaks = ["`", "$(", "\n", "\r", r"\n", r"\r", "://"];
+    let has_break = breaks.iter().any(|sign| text[from..end].contains(sign));
+    (!has_break).then_some(from..end)
+}
+
+/// Whether `password` behind `user` is one: no ID behind an ID, no part of a URL and not
+/// only a variable.
+fn is_password(user: &str, password: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let is_url = password.contains("://")
+        || password.starts_with("//") && starts_url(&format!("{user}:{password}"));
+    !is_url
+        && !(is_number(user) && is_number(password))
+        && !VARIABLES_RE.is_match(password)
+        && shows(password, char::is_alphanumeric)
+}
+
+/// Whether no word goes on behind `c` without quotes.
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || ";|&<>()`".contains(c)
+}
+
+/// Where the word at `at` ends if its quotes are none: a user also at a colon and at each
+/// quote, and a password at a quote that no letter or digit follows.
+fn word_end(text: &str, mut at: usize, is_user: bool) -> usize {
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if let Some(marker) = marker_at(text, at) {
+            if [TRUNCATED_SUFFIX, TRUNCATED_TAIL_MARKER].contains(&&rest[..marker]) {
+                break;
+            }
+            at += marker;
+        } else if let Some(quotes) = length_at(&QUOTES_RE, text, at) {
+            if is_user || !rest[quotes..].starts_with(char::is_alphanumeric) {
+                break;
+            }
+            at += quotes;
+        } else if c == '\\' {
+            let slashes = rest.bytes().take_while(|b| *b == b'\\').count();
+            let escaped = &rest[slashes..];
+            let Some(next) = escaped.chars().next() else {
+                break;
+            };
+            let code = escaped.strip_prefix('u').and_then(|code| code.get(..4));
+            let code = code.and_then(|code| u32::from_str_radix(code, 16).ok());
+            // A `\` parts a user from its domain, and can stand twice.
+            let is_line = "nrt".contains(next) && !(is_user && slashes % 2 == 0);
+            if ends_word(next) || is_line || code.and_then(char::from_u32).is_some_and(ends_word) {
+                break;
+            }
+            at += slashes + if code.is_some() { 5 } else { next.len_utf8() };
+        } else if ends_word(c)
+            || rest.starts_with("$(")
+            || rest.get(..3).is_some_and(|escape| line_end(escape) == 0)
+            || is_user && c == ':'
+        {
+            break;
+        } else if is_user && let Some(variable) = length_at(&VARIABLE_RE, text, at) {
+            at += variable;
+        } else {
+            at += c.len_utf8();
+        }
+    }
+    at
+}
+
+/// Whether `quote` behind `before`, all of the text before it, opens a string. In JSON
+/// text that is asked of the string it stands in.
+fn opens(before: &str, quote: &str) -> bool {
+    if before.starts_with(['{', '['])
+        && let Some(start) = open_json_string(before)
+    {
+        let decoded = |text: &str| serde_json::from_str::<String>(&format!("\"{text}\"")).ok();
+        let both = decoded(&before[start..]).zip(decoded(quote));
+        return both.is_some_and(|(before, quote)| opens(&before, &quote));
+    }
+    if quote.len() != 1 {
+        return false;
+    }
+    match open_string(before) {
+        Some(None) => true,
+        // A string in the other quotes can be the command of another shell.
+        Some(Some((mark, start))) => {
+            !quote.starts_with(mark) && open_string(&before[start..]) == Some(None)
+        }
+        None => false,
+    }
+}
+
+/// The quote of the string that is open at the end of `before`, and where that starts.
+/// `None` where a shell can read the quotes in another way: with an escaped one, one in
+/// a string of the other ones, a comment, a document or a substitution.
+fn open_string(before: &str) -> Option<Option<(char, usize)>> {
+    let mut open = None;
+    let mut last = ' ';
+    for (at, c) in before.char_indices() {
+        let is_unclear = is_quote(c) && ['\\', '$', '^'].contains(&last)
+            || c == '`'
+            || c == '(' && last == '$'
+            || c == '<' && last == '<'
+            || c == '#' && open.is_none();
+        if is_unclear {
+            return None;
+        }
+        match open {
+            // Other shells read a quote in the other ones in another way.
+            Some((mark, start)) if mark == c => {
+                if before[start..at].contains(is_quote) {
+                    return None;
+                }
+                open = None;
+            }
+            None if is_quote(c) => open = Some((c, at + 1)),
+            _ => {}
+        }
+        last = c;
+    }
+    Some(open)
+}
+
+/// Where the string starts that is open at the end of `before`, if that is JSON text.
+fn open_json_string(before: &str) -> Option<usize> {
+    let mut open = None;
+    let mut is_escaped = false;
+    for (at, c) in before.char_indices() {
+        if open.is_some() {
+            if c == '"' && !is_escaped {
+                open = None;
+            }
+            is_escaped = c == '\\' && !is_escaped;
+        } else if c == '"' {
+            open = Some(at + 1);
+        } else if !c.is_ascii_whitespace() && !"{}[]:,+-.0123456789Eaeflnrstu".contains(c) {
+            return None;
+        }
+    }
+    open
+}
+
+/// The values that each `curl` in `text` gets.
+fn curl_values(text: &str) -> Vec<Value> {
     let mut found = Vec::new();
     let mut read_to = 0;
     for name in NAME_RE.find_iter(text) {
@@ -100,48 +340,44 @@ pub(super) fn curl_passwords(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// The word before `name` that ends in it: its path.
-fn path<'a>(text: &'a str, name: &Range<usize>) -> &'a str {
-    let from = floor_char_boundary(text, name.start.saturating_sub(MAX_PATH_BYTES));
-    let before = &text[from..name.start];
-    let ends = |c: char| c.is_whitespace() || "\"'`;|&<>()\\".contains(c);
-    &before[before.rfind(ends).map_or(0, |at| {
-        at + before[at..].chars().next().map_or(0, char::len_utf8)
-    })..]
-}
-
 /// Whether `name` is a word of its own or ends a path, and options follow it.
 fn is_command(text: &str, name: &Range<usize>) -> bool {
-    let before = &text[..name.start];
+    let from = floor_char_boundary(text, name.start.saturating_sub(MAX_PATH_BYTES));
+    let before = &text[from..name.start];
     let is_part = |c: char| c.is_alphanumeric() || "_-.".contains(c);
-    if before.ends_with(is_part) {
-        let from = floor_char_boundary(text, name.start.saturating_sub(MAX_PATH_BYTES));
-        if !ESCAPE_BEFORE_RE.is_match(&before[from..]) {
-            return false;
-        }
+    if before.ends_with(is_part) && !ESCAPE_BEFORE_RE.is_match(before) {
+        return false;
     }
-    let quote = length_at(&QUOTE_RE, text, name.end);
-    let end = name.end + quote.unwrap_or(0);
+    let end = past(&QUOTE_RE, text, name.end);
     let next = past(&GAP_RE, text, end);
     if next == end || !text[next..].starts_with('-') {
         return false;
     }
-    let path = path(text, name);
-    let start = name.start - path.len();
-    // The quote behind the name has to open before its path.
-    if quote.is_some() && !text[..start].ends_with(&text[name.end..end]) {
-        return false;
-    }
+    let ends = |c: char| c.is_whitespace() || "\"'`;|&<>()\\".contains(c);
+    let mut path = before.rsplit(ends).next().unwrap_or_default();
     let is_url = path
         .rfind("://")
         .is_some_and(|at| line_end(&path[at..]) == path.len() - at);
-    let word = text[..start].trim_end_matches(|c: char| c.is_whitespace() || "=\"'\\".contains(c));
+    let quote = &text[name.end..end];
+    if !quote.is_empty() {
+        // It has to open before the path, in which blanks can stand.
+        let Some(open) = before.rfind(quote) else {
+            return false;
+        };
+        path = &before[open + quote.len()..];
+        let is_path = path.starts_with('/') || path.get(1..2) == Some(":");
+        if !path.is_empty() && !(is_path && path.ends_with(['/', '\\'])) {
+            return false;
+        }
+    }
+    let word = before[..before.len() - path.len()]
+        .trim_end_matches(|c: char| c.is_whitespace() || "=\"'\\".contains(c));
     !is_url && !NAMING_OPTIONS.iter().any(|option| word.ends_with(option))
 }
 
-/// The passwords in the options from `at` on, up to the first word that is none. Where the
+/// The values of the options from `at` on, up to the first word that is none. Where the
 /// reading ended.
-fn read_options(text: &str, mut at: usize, found: &mut Vec<Range<usize>>) -> usize {
+fn read_options(text: &str, mut at: usize, found: &mut Vec<Value>) -> usize {
     at = past(&QUOTE_RE, text, at);
     loop {
         let next = past(&GAP_RE, text, at);
@@ -149,14 +385,18 @@ fn read_options(text: &str, mut at: usize, found: &mut Vec<Range<usize>>) -> usi
             return next;
         }
         at = past(&DASHED_RE, text, next);
-        if let Some(option) = option_at(text, next) {
-            let gap = past(&GAP_RE, text, option);
-            if gap == option {
-                // In one word with the option.
-                at = at.max(read_word(text, option, found));
-            } else if !text[gap..].starts_with('-') {
-                return read_word(text, gap, found);
-            }
+        let Some(option) = option_at(text, next) else {
+            continue;
+        };
+        let gap = past(&GAP_RE, text, option);
+        if gap > option && text[gap..].starts_with('-') {
+            continue;
+        }
+        let value = Value::at(text, gap, None);
+        at = value.as_ref().map_or(at, |value| at.max(value.word.end));
+        found.extend(value);
+        if gap > option {
+            return at;
         }
     }
 }
@@ -174,166 +414,75 @@ fn option_at(text: &str, at: usize) -> Option<usize> {
 
 /// The quote around `name` with its path, if this is the first item of a list.
 fn list_quote<'a>(text: &'a str, name: &Range<usize>) -> Option<&'a str> {
-    let quote = length_at(&QUOTE_RE, text, name.end)?;
-    length_at(&NEXT_ITEM_RE, text, name.end)?;
-    let quote = &text[name.end..name.end + quote];
+    let quote = &text[name.end..past(&QUOTE_RE, text, name.end)];
+    next_item(text, name.end)?;
     let from = floor_char_boundary(text, name.start.saturating_sub(MAX_PATH_BYTES));
     let before = &text[from..name.start];
     let open = before.rfind(is_quote)?;
     let path = &before[open + 1..];
-    let before = before[..=open].strip_suffix(quote)?;
+    let mut start = before[..=open].strip_suffix(quote)?.trim_end();
     // A line break can stand there as an escape.
-    let before = before.trim_end_matches(char::is_whitespace);
-    let mut start = before;
     while let Some(rest) = start.strip_suffix(['n', 'r', 't']) {
-        let rest = rest.strip_suffix('\\')?;
-        start = rest.trim_end_matches('\\').trim_end();
+        start = rest.strip_suffix('\\')?.trim_end_matches('\\').trim_end();
     }
-    let is_first = start.ends_with('[');
     let is_path = path.is_empty() || path.ends_with(['/', '\\']);
-    (is_first && is_path).then_some(quote)
+    (start.ends_with('[') && is_path).then_some(quote)
 }
 
-/// The passwords in the items of a list behind its first one, which ends at `at` and
-/// stands in `quote`.
-fn read_list(text: &str, mut at: usize, quote: &str, found: &mut Vec<Range<usize>>) {
-    let slashes = quote.len() - 1;
+/// The values in the items of a list behind its first one, which ends at `at` and stands
+/// in `quote`.
+fn read_list(text: &str, mut at: usize, quote: &str, found: &mut Vec<Value>) {
     let mut is_value = false;
-    while let Some(next) = length_at(&NEXT_ITEM_RE, text, at) {
-        let Some(item) = Quoted::at(text, at + next, true, usize::MAX) else {
-            return;
-        };
-        if item.slashes != slashes {
-            return;
-        }
-        let option = option_at(text, item.content.start).filter(|end| *end <= item.content.end);
-        if is_value {
-            found.extend(item.password(text, item.content.start));
-        } else if let Some(option) = option {
-            found.extend(item.password(text, option));
-        }
-        is_value = !is_value && option == Some(item.content.end);
-        if !item.is_closed {
+    while let Some(next) = next_item(text, at) {
+        let open = at + next;
+        let start = past(&QUOTE_RE, text, open);
+        if start - open != quote.len() {
             return;
         }
-        at = item.content.end;
+        let end = item_end(text, start, &text[open..start]);
+        let option = option_at(text, start).filter(|option| end.is_none_or(|end| *option <= end));
+        let value = if is_value { Some(start) } else { option };
+        found.extend(value.and_then(|value| Value::at(text, value, Some(open))));
+        let Some(end) = end else { return };
+        is_value = !is_value && option == Some(end);
+        at = end;
     }
 }
 
-/// A string in quotes.
-struct Quoted {
-    slashes: usize,
-    mark: char,
-    content: Range<usize>,
-    is_closed: bool,
-    is_item: bool,
-    end: usize,
+/// Where the item from `start` on ends, which `quote` opened.
+fn item_end(text: &str, start: usize, quote: &str) -> Option<usize> {
+    let own = quote.len() - 1;
+    for (at, _) in text[start..].match_indices(&quote[own..]) {
+        let before = text[start..start + at].bytes().rev();
+        let slashes = before.take_while(|b| *b == b'\\').count();
+        if slashes < own {
+            return None;
+        }
+        if slashes == own || own == 0 && slashes % 2 == 0 {
+            return Some(start + at - own);
+        }
+    }
+    None
 }
 
-impl Quoted {
-    /// The one that opens at `at`, of which at most `most` is read. In an item of a list
-    /// (`is_item`) and in double quotes a `\` can stand before a quote in it.
-    fn at(text: &str, at: usize, is_item: bool, most: usize) -> Option<Self> {
-        if let Some(open) = length_at(&NESTED_QUOTE_RE, text, at).filter(|_| !is_item) {
-            let start = at + open;
-            let limit = floor_char_boundary(text, start.saturating_add(most).min(text.len()));
-            let close = text[start..limit].find(&text[at..start]);
-            let end = close.map_or(limit, |close| start + close);
-            return Some(Self {
-                slashes: 0,
-                mark: '\'',
-                content: start..end,
-                is_closed: close.is_some(),
-                is_item,
-                end: close.map_or(limit, |_| end + open),
-            });
-        }
-        let open = length_at(&QUOTE_RE, text, at)?;
-        let start = at + open;
-        let slashes = open - 1;
-        let mark = text[at..start].chars().next_back()?;
-        // How many strings this one is in. The backslashes of its own text stand in pairs
-        // before those of the quote that closes it.
-        let depth = (slashes + 1).trailing_zeros();
-        let is_plain = mark == '\'' && slashes == 0 && !is_item;
-        let limit = floor_char_boundary(text, start.saturating_add(most).min(text.len()));
-        let mut end = None;
-        for (quote, _) in text[start..limit].match_indices(mark) {
-            let before = text[start..start + quote].bytes().rev();
-            let before = before.take_while(|b| *b == b'\\').count();
-            let of_it = (before + 1).trailing_zeros();
-            if is_plain {
-                end = Some((quote, 1, true));
-            } else if of_it == depth {
-                end = Some((quote + 1 - (1 << depth), 1 << depth, true));
-            } else if of_it < depth {
-                // A string around it ends.
-                end = Some((quote - before, 0, false));
-            } else {
-                continue;
-            }
-            break;
-        }
-        let (length, quote, is_closed) = end.unwrap_or((limit - start, 0, false));
-        Some(Self {
-            slashes,
-            mark,
-            content: start..start + length,
-            is_closed,
-            is_item,
-            end: start + length + quote,
-        })
-    }
-
-    /// What to cover of the password in it, if a user and a password start at `at`.
-    fn password(&self, text: &str, at: usize) -> Option<Range<usize>> {
-        let colon = at + colon(text.get(at..self.content.end)?)?;
-        let covered = self.covered(text, colon + 1)?;
-        is_password(&text[at..colon], &text[covered.clone()]).then_some(covered)
-    }
-
-    /// What to cover of it from `at` on.
-    fn covered(&self, text: &str, at: usize) -> Option<Range<usize>> {
-        let content = &text[at..self.content.end];
-        let blanks = content.len() - content.trim_start().len();
-        let (at, content) = (at + blanks, &content[blanks..]);
-        let word = content.find(char::is_whitespace).unwrap_or(content.len());
-        let is_cut = !self.is_closed && {
-            let uncut = without_cut(text);
-            uncut.len() < text.len() && self.content.end >= uncut.len()
-        };
-        let runs = content
-            .find("$(")
-            .into_iter()
-            .chain(content.find('`'))
-            .min();
-        let is_word = word == content.len();
-        let end = if !self.is_closed && !is_cut {
-            let ends = |c: char| c.is_whitespace() || ";|&`\\".contains(c);
-            content.find(ends).unwrap_or(content.len())
-        } else if self.is_closed && is_word && (self.is_item || self.mark == '\'') {
-            content.len()
-        } else if self.is_closed && is_word {
-            runs.unwrap_or(content.len())
-        } else if content.contains("://") {
-            // A URL behind the first word is no part of it.
-            word
+/// The value behind each of the options in `text`, whatever program gets it.
+fn any_values(text: &str) -> impl Iterator<Item = Value> + '_ {
+    let mut read_to = 0;
+    ANY_OPTION_RE.captures_iter(text).filter_map(move |option| {
+        let start = option.name("option")?.start();
+        let end = option_at(text, start).filter(|_| start >= read_to)?;
+        let value = if let Some(next) = next_item(text, end) {
+            let open = end + next;
+            let quote = length_at(&QUOTE_RE, text, open)?;
+            Value::at(text, open + quote, Some(open))
         } else {
-            let breaks = [
-                ";", "|", "&", "`", "$(", "<(", ">(", "\n", "\r", r"\n", r"\r", r"\u00",
-            ];
-            let others = |quote: char| {
-                let mut quotes = content.match_indices(quote).map(|(at, _)| at);
-                let first = quotes.next();
-                quotes.next().and(first)
-            };
-            let breaks = breaks.iter().filter_map(|sign| content.find(sign));
-            let breaks = breaks.chain(others('"')).chain(others('\''));
-            breaks.min().unwrap_or(content.len())
-        };
-        let shown = without_cut(&content[..end]);
-        (!shown.is_empty()).then(|| at..at + shown.len())
-    }
+            let quote = text[..start].strip_suffix(is_quote);
+            let quote = quote.map(|before| before.trim_end_matches('\\').len());
+            Value::at(text, past(&GAP_RE, text, end), quote)
+        }?;
+        read_to = value.word.end;
+        Some(value)
+    })
 }
 
 /// `text` without the marks of a cut at its end, and the blanks before them.
@@ -346,300 +495,124 @@ fn without_cut(text: &str) -> &str {
     text
 }
 
-/// The first colon of `text` that is none of a variable.
-fn colon(text: &str) -> Option<usize> {
-    let mut at = 0;
-    while let Some(sign) = text[at..].find([':', '$', '%', '{']) {
-        at += sign;
-        if text[at..].starts_with(':') {
-            return Some(at);
-        }
-        at += length_at(&VARIABLE_RE, text, at).unwrap_or(1);
-    }
-    None
-}
-
-/// Whether `password` behind `user` is one: no ID behind an ID, no part of a URL, not only
-/// a variable, and nothing behind another command.
-fn is_password(user: &str, password: &str) -> bool {
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let first = password.split(char::is_whitespace).next();
-    let first = first.unwrap_or_default();
-    let is_url =
-        first.contains("://") || first.starts_with("//") && starts_url(&format!("{user}:{first}"));
-    !is_url
-        && !user.contains(|c: char| c.is_whitespace() || is_quote(c) || ";|&<>()`".contains(c))
-        && !(is_number(user) && is_number(password))
-        && !VARIABLES_RE.is_match(password)
-        && shows(password, char::is_alphanumeric)
-}
-
-/// The password in the word of a shell at `start`, which can be made of several strings.
-/// Where the reading ended.
-fn read_word(text: &str, start: usize, found: &mut Vec<Range<usize>>) -> usize {
-    read_word_behind(text, start, None, found)
-}
-
-/// The same, where the password starts at `user` if that is known.
-fn read_word_behind(
-    text: &str,
-    start: usize,
-    mut user: Option<usize>,
-    found: &mut Vec<Range<usize>>,
-) -> usize {
-    let mut at = user.unwrap_or(start);
-    let mut parts: Vec<Range<usize>> = Vec::new();
-    loop {
-        let is_own = OWN_QUOTE_RE.is_match(&text[at..]) && at > start;
-        let is_ansi = text[at..].starts_with("$'") || text[at..].starts_with("$\"");
-        let quote = at + usize::from(is_ansi);
-        let opens = at == start || is_own || user == Some(at) || {
-            // Behind a colon that ends a string: `"ann:"'x'`.
-            user.is_some() && parts.is_empty()
-        };
-        if opens && QUOTE_RE.is_match(&text[quote..]) {
-            let quote = if is_own {
-                past(&OWN_QUOTE_RE, text, at) - 1
-            } else {
-                quote
-            };
-            // The quote that closes a string around an empty password opens none.
-            let nested = past(&NESTED_QUOTE_RE, text, quote);
-            let content = nested.max(past(&QUOTE_RE, text, quote));
-            let closes = |c: char| c.is_whitespace() || ",;|&)]}>:\"'\\".contains(c);
-            let is_outer = !is_own && at > start && text[content..].starts_with(closes);
-            if is_outer || content == text.len() {
-                break;
-            }
-            let Some(string) = Quoted::at(text, quote, is_ansi, MAX_QUOTED_BYTES) else {
-                break;
-            };
-            let from = match user {
-                Some(_) => Some(string.content.start),
-                None => colon(&text[string.content.clone()]).map(|colon| {
-                    let colon = string.content.start + colon;
-                    user = Some(colon + 1);
-                    colon + 1
-                }),
-            };
-            parts.extend(from.and_then(|from| string.covered(text, from)));
-            at = string.end;
-            if !string.is_closed {
-                break;
-            }
-            continue;
-        }
-        let end = plain_end(text, at, user.is_none());
-        if end == at {
-            break;
-        }
-        if user.is_some() {
-            parts.push(at..end);
-        } else if let Some(colon) = colon(&text[at..end]) {
-            // Read again from there, as a password.
-            user = Some(at + colon + 1);
-            at += colon + 1;
-            continue;
-        }
-        at = end;
-    }
-    let (Some(user), Some(first), Some(last)) = (user, parts.first(), parts.last()) else {
-        return at;
-    };
-    let quotes = |c: char| is_quote(c) || c == '\\';
-    let name = text[start..user - 1].trim_matches(quotes);
-    let password = if parts.len() == 1 {
-        text[first.clone()].to_owned()
-    } else {
-        parts.iter().map(|part| &text[part.clone()]).collect()
-    };
-    if last.end > user && is_password(name, &password) {
-        found.extend(parts);
-    }
-    at
-}
-
-/// Where the part without quotes at `start` of a shell's word ends. In the name of a user
-/// a `\` parts it from its domain.
-fn plain_end(text: &str, start: usize, is_user: bool) -> usize {
-    let is_word = |c: char| c.is_alphanumeric();
-    let mut at = start;
-    let mut quotes = [0usize; 2];
-    let mut has_marker = false;
-    let mut line = word_end(text, start);
-    while let Some(c) = text[at..].chars().next().filter(|_| at < line) {
-        if let Some(marker) = marker_at(text, at) {
-            if text[at..].starts_with(TRUNCATED_SUFFIX) {
-                break;
-            }
-            at += marker;
-            has_marker = true;
-            continue;
-        }
-        if is_user && let Some(variable) = length_at(&VARIABLE_RE, text, at) {
-            at += variable;
-            continue;
-        }
-        let slashes = text[at..].bytes().take_while(|b| *b == b'\\').count();
-        let next = text[at + slashes..].chars().next();
-        if is_quote(c) || slashes > 0 && next.is_some_and(is_quote) {
-            // One in the word, and not one that closes a string around it.
-            let mark = usize::from(next == Some('\''));
-            let behind = &text[at + slashes + 1..];
-            let closes_own = quotes[mark] % 2 == 1;
-            if at == start || is_user || !behind.starts_with(is_word) && !closes_own {
-                break;
-            }
-            quotes[mark] += 1;
-            at += slashes + 1;
-        } else if slashes > 0 {
-            let Some(next) = next else { break };
-            let is_escape = "nrt".contains(next) && (!is_user || slashes % 2 == 1)
-                || text[at + slashes..].starts_with("u00");
-            let is_blank = next == ' ' && !is_user && {
-                let behind = &text[at + slashes + 1..];
-                let is_next = behind.starts_with(|c: char| c.is_whitespace() || "-\\".contains(c));
-                !is_next && !starts_url(behind) && !has_marker
-            };
-            if is_escape || next.is_whitespace() && !is_blank {
-                break;
-            }
-            at += slashes + next.len_utf8();
-            if is_blank {
-                // The word goes on behind it.
-                line = word_end(text, at);
-            }
-        } else if ";|&<>()`".contains(c) {
-            break;
-        } else {
-            at += c.len_utf8();
-        }
-    }
-    at
-}
-
-/// Where the word at `start` ends: at a blank or an escaped line end.
-fn word_end(text: &str, start: usize) -> usize {
-    let rest = &text[start..];
-    let word = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-    start + line_end(word)
-}
-
-/// The passwords behind the option at `option`, whatever program gets it. Where the name
-/// of the user starts.
-fn behind_option(text: &str, option: Range<usize>, found: &mut Vec<Range<usize>>) -> usize {
-    let start = if let Some(next) = length_at(&NEXT_ITEM_RE, text, option.end) {
-        let start = option.end + next;
-        let item = Quoted::at(text, start, true, MAX_QUOTED_BYTES);
-        found.extend(item.and_then(|item| item.password(text, item.content.start)));
-        start
-    } else if let Some(item) = item_of(text, option.start)
-        && option.end < item.content.end
-    {
-        found.extend(item.password(text, option.end));
-        option.end
-    } else {
-        let start = past(&GAP_RE, text, option.end);
-        read_word(text, start, found);
-        start
-    };
-    past(&QUOTE_RE, text, start)
-}
-
-/// The string in quotes whose content starts at `at`.
-fn item_of(text: &str, at: usize) -> Option<Quoted> {
-    let before = text[..at].strip_suffix(is_quote)?;
-    let open = before.trim_end_matches('\\').len();
-    Quoted::at(text, open, true, MAX_QUOTED_BYTES)
-}
-
-/// The passwords of a text, to find them where another rule or a cut took the `curl`.
+/// The passwords of a text, to find them in what other rules and a cut made of it.
+#[derive(Default)]
 pub(super) struct CurlPasswords {
-    passwords: BTreeSet<String>,
-    /// Each with its user, for one whose option was taken too.
+    /// Each up to where it ends without quotes.
+    words: BTreeSet<String>,
+    /// The same with its user, for one whose option was taken too.
     whole: BTreeSet<String>,
+    /// Those that go on up to their closing quote.
+    quoted: BTreeSet<String>,
 }
 
 impl CurlPasswords {
-    pub(super) fn of(text: &str) -> Self {
-        let found = curl_passwords(text);
-        let own: BTreeSet<_> = found.iter().map(|at| at.start).collect();
-        let mut passwords: BTreeSet<_> = found.into_iter().map(|at| text[at].to_owned()).collect();
-        let mut whole = BTreeSet::new();
-        if !passwords.is_empty() {
-            for (start, value) in any_options(text) {
-                if own.contains(&value.start) {
-                    whole.insert(text[start..value.end].to_owned());
-                } else {
-                    // What another program gets too stays there.
-                    passwords.remove(&text[value]);
-                }
-            }
-        }
-        Self { passwords, whole }
-    }
-
-    /// The ranges to cover in the finished `text`.
-    pub(super) fn values(&self, text: &str) -> Vec<Range<usize>> {
-        let mut found = curl_passwords(text);
-        if self.passwords.is_empty() {
+    /// Those of `text`, which `is_whole` if nothing was cut off before it.
+    pub(super) fn of(text: &str, is_whole: bool) -> Self {
+        let mut found = Self::default();
+        let values = curl_values(text);
+        if values.is_empty() {
             return found;
         }
-        let behind_options = any_options(text).map(|(_, value)| value);
-        found.extend(
-            behind_options.filter(|value| holds(&self.passwords, text, value.start, value)),
-        );
-        let mut read_to = 0;
-        for marker in markers(text) {
-            // A path can end in the name of a user, or in the option.
-            let at = marker.end;
-            if text[at..].starts_with(':') {
-                let mut parts = Vec::new();
-                read_word_behind(text, at, Some(at + 1), &mut parts);
-                let first = parts.first();
-                if first.is_some_and(|part| holds(&self.passwords, text, part.start, part)) {
-                    found.extend(parts);
-                }
-            } else if at >= read_to {
-                let start = past(&GAP_RE, text, at);
-                let mut parts = Vec::new();
-                read_to = read_word(text, start, &mut parts);
-                let first = parts.first().map_or(start, |part| part.end);
-                let start = past(&QUOTE_RE, text, start);
-                if holds(&self.whole, text, start, &(start..first.max(start))) {
-                    found.extend(parts);
-                }
+        for value in &values {
+            found.words.insert(text[value.word.clone()].to_owned());
+            found
+                .whole
+                .insert(text[value.start..value.word.end].to_owned());
+        }
+        let own: BTreeSet<_> = values.iter().map(|value| value.word.start).collect();
+        for value in any_values(text) {
+            // What another program gets too stays there.
+            if !own.contains(&value.word.start) {
+                found.words.remove(&text[value.word]);
+            }
+        }
+        let mut read = 0;
+        for value in values {
+            read += value.quote.unwrap_or(0);
+            let end = if is_whole && read <= MAX_OPENS_BYTES {
+                value.clear_end(text)
+            } else {
+                None
+            };
+            let Some(end) = end else {
+                // One that a shell runs a part of can read like one that is all password.
+                found.quoted.clear();
+                break;
+            };
+            if end > value.word.end {
+                found.quoted.insert(text[value.word.start..end].to_owned());
             }
         }
         found
     }
-}
 
-/// Whether the text from `start` to the end of `value` is one of `told`, or what a marker
-/// or a cut left of one: that can go through the quote behind it.
-fn holds(told: &BTreeSet<String>, text: &str, start: usize, value: &Range<usize>) -> bool {
-    let marker = markers(&text[value.clone()]).next();
-    let end = marker.map_or(value.end, |marker| value.start + marker.start);
-    let shown = &text[start..end];
-    let is_cut = is_cut_at(text, end) || without_cut(&text[end..]).is_empty();
-    end > value.start
-        && (told.contains(shown) || is_cut && starts_one(told, shown.trim_end_matches('\\')))
-}
-
-/// What reads as a password behind each of the options in `text`, and where its user
-/// starts.
-fn any_options(text: &str) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
-    let mut read_to = 0;
-    ANY_OPTION_RE.captures_iter(text).flat_map(move |option| {
-        let mut found = Vec::new();
-        let mut user = 0;
-        let start = option.name("option").map_or(0, |option| option.start());
-        if start >= read_to
-            && let Some(end) = option_at(text, start)
-        {
-            user = behind_option(text, start..end, &mut found);
-            read_to = found.last().map_or(end, |last| last.end);
+    /// The ranges to cover in `text`, which can be the finished one.
+    pub(super) fn values(&self, text: &str) -> Vec<Range<usize>> {
+        let mut found = curl_values(text);
+        if !self.words.is_empty() {
+            let is_told = |value: &Value| holds(&self.words, text, value.word.clone());
+            found.extend(any_values(text).filter(is_told));
+            // Where the reading behind an option and behind a user ended.
+            let mut read_to = [0; 2];
+            for marker in markers(text) {
+                // A path can end in the name of a user, or in the option.
+                let is_user = text[marker.end..].starts_with(':');
+                let read_to = &mut read_to[usize::from(is_user)];
+                if marker.end < *read_to {
+                    continue;
+                }
+                let start = past(&GAP_RE, text, marker.end);
+                *read_to = word_end(text, start, false);
+                found.extend(Value::at(text, start, None).filter(|value| {
+                    is_user && is_told(value)
+                        || holds(&self.whole, text, value.start..value.word.end)
+                }));
+            }
         }
-        found.into_iter().map(move |value| (user, value))
-    })
+        let covered = |value: Value| match value.quoted {
+            Some(quoted) if self.holds_quoted(text, &quoted) => quoted,
+            _ => value.word,
+        };
+        found.into_iter().map(covered).collect()
+    }
+
+    /// Whether the one at `at` goes on up to its closing quote in the text these are of, or
+    /// is what markers and a cut left of such a one.
+    fn holds_quoted(&self, text: &str, at: &Range<usize>) -> bool {
+        let shown = &text[at.clone()];
+        let is_cut = without_cut(&text[at.end..]).is_empty();
+        let mut markers = markers(shown);
+        let (start, end) = match markers.next() {
+            None if self.quoted.contains(shown) => return true,
+            None if !is_cut => return false,
+            None => (shown.trim_end_matches('\\'), ""),
+            Some(first) => {
+                let last = markers.last().map_or(first.end, |last| last.end);
+                (
+                    &shown[..first.start],
+                    if is_cut { "" } else { &shown[last..] },
+                )
+            }
+        };
+        let from = (Bound::Included(start), Bound::Unbounded);
+        let mut told = self.quoted.range::<str, _>(from).take(MAX_COMPARED);
+        told.any(|told| told.starts_with(start) && told.ends_with(end))
+    }
+}
+
+/// The passwords that each `curl` in the whole `text` gets.
+pub(super) fn curl_passwords(text: &str) -> Vec<Range<usize>> {
+    CurlPasswords::of(text, true).values(text)
+}
+
+/// Whether the text at `at` is one of `told`, or what a marker or a cut left of one: that
+/// can go through the quote behind it.
+fn holds(told: &BTreeSet<String>, text: &str, at: Range<usize>) -> bool {
+    let marker = markers(&text[at.clone()]).next();
+    let end = marker.map_or(at.end, |marker| at.start + marker.start);
+    let shown = &text[at.start..end];
+    let is_cut = is_cut_at(text, end) || without_cut(&text[end..]).is_empty();
+    !shown.is_empty()
+        && (told.contains(shown) || is_cut && starts_one(told, shown.trim_end_matches('\\')))
 }

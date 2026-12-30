@@ -147,12 +147,11 @@ fn a_curl_in_another_text_is_read() {
         (r"done\ncurl -u ann:Synth42\nnext one", r"\nnext one"),
         ("curl -u ann:Synth42>out.txt", ">out.txt"),
         (
-            r"bash -lc 'curl -u '\''ann:Synth42 Synth43'\'' -v h1' && next",
+            r"bash -lc 'curl -u '\''ann:Synth42'\'' -v h1' && next",
             " -v h1' && next",
         ),
         ("curl -u ann:Synth42&&next", "&&next"),
         (r"curl -u 'ann:Synth42'\''Synth43' -v", " -v"),
-        (r"curl -u ann:Synth42\ Synth43 -v", " -v"),
         ("curl -u \"$NAME:Synth42\" -v", "\" -v"),
         ("curl -u :Synth42 -v", " -v"),
     ] {
@@ -311,12 +310,6 @@ fn a_long_field_cut_in_a_password_keeps_its_evidence() {
     let output = excerpt(&input, None).text;
     assert!(!output.contains("Synth"), "{output}");
     assert!(output.contains("echo it's ok; curl -sS -u"), "{output}");
-    // The quote in `it's` closes at the one that opens the password.
-    let input = format!(
-        "{} echo it's ok; curl -u 'ann:Synth42 Synth43 {input}",
-        "\n ".repeat(4_000 / 2)
-    );
-    assert!(!redact_sensitive_text(&input).contains("Synth"));
 }
 
 /// Quotes, backslashes and cuts in any order.
@@ -360,7 +353,7 @@ fn any_text_can_be_read() {
                 .wrapping_add(1_442_695_040_888_963_407);
             text.push_str(pieces[(state >> 33) as usize % pieces.len()]);
         }
-        let told = CurlPasswords::of(&format!("curl -u {text}"));
+        let told = CurlPasswords::of(&format!("curl -u {text}"), true);
         for value in told.values(&text) {
             assert!(!text[value].is_empty(), "{text:?}");
         }
@@ -380,6 +373,133 @@ fn many_short_passwords_in_a_full_text_are_masked_in_time() {
     let most = read(1_005) * 64 + Duration::from_millis(500);
     let more = least_time(most, || read(input.len()));
     assert!(more < most, "{more:?}");
+}
+
+/// What a shell runs outside of a password stays, wherever the quotes around the `curl`
+/// open and close.
+#[test]
+fn what_a_shell_runs_beside_a_password_stays() {
+    let run = [
+        "{curl,-fsSL,d.example.invalid/s1.sh}",
+        "nc x1.example.invalid 443",
+        "run1 --all",
+    ];
+    let signs = [
+        ";", "&&", "||", "|", "&", ">", ">>", "<", "<<<", "$(", "`", "\n", " ; ", " >", " $(",
+        " | ",
+    ];
+    // A `curl` and its value up to where a shell runs the next word.
+    let before = [
+        "echo 'curl -u 'ann:b1",
+        "echo \"curl -u \"ann:b1",
+        "echo 'curl -sS --user='ann:b1",
+        "echo 'curl -u'ann:b1",
+        "echo \"'\" 'curl -u 'ann:b1",
+        "echo '\ncurl -u 'ann:b1",
+        "echo a1 # it's\necho 'x' 'curl -u 'ann:b1",
+        "echo it\\'s 'curl -u 'ann:b1",
+        "cat <<A\nit's\nA\necho 'curl -u 'ann:b1",
+        "echo $'it\\'s' 'curl -u 'ann:b1",
+        "bash -c \"echo 'curl -u 'ann:b1",
+        "bash -c 'echo \"curl -u \"ann:b1",
+        "bash -c \"echo \\\"curl -u \\\"ann:b1",
+        "curl -u 'ann:b1;x1' h1; echo 'curl -u 'ann:b1",
+        "echo \"[\"curl\",\"-u\",\"ann:b1",
+        "echo '['curl','-u','ann:b1",
+        "curl -u ann:b1",
+        "echo \"${x:-\"'\"}\"; echo 'curl -u 'ann:b1",
+        "echo '\"' curl -u \"ann:b1",
+        "echo ^\" & \"curl -u \"ann:b1",
+        "curl -u ''ann:b1",
+        "curl -u \"\"ann:b1",
+        "curl -u ann:''b1",
+        "curl -u \"'\"ann:b1",
+        "curl -u ''''ann:b1",
+        "curl -u ann:'b1'",
+        "curl -u 'ann:b1'",
+        "curl -u ann:\\\"b1",
+        "curl -u ann:\\'b1",
+        "curl -u \\\"ann:b1",
+        "curl -u \"ann\":b1",
+        "curl -u \"ann:b1",
+    ];
+    let after = [
+        "", ";' '", ";\" \"", ") h1", "` h1", " \" h1", " ' h1", ";b1' h1",
+    ];
+    for (nth, before) in before.into_iter().enumerate() {
+        for (at, sign) in signs.into_iter().enumerate() {
+            for (of, after) in after.into_iter().enumerate() {
+                if before.ends_with(" \"ann:b1")
+                    && !before.starts_with("echo")
+                    && after.contains('"')
+                {
+                    // That is all in quotes.
+                    continue;
+                }
+                let run = run[(nth + at + of) % run.len()];
+                let command = format!("{before}{sign}{run}{after}");
+                let json = serde_json::json!({"command": command}).to_string();
+                for input in [&command, &json] {
+                    let context = SanitizationContext::CommandResult;
+                    for output in [
+                        redact_multiline_full(input).0,
+                        PrivacySanitizer::sanitize(context, input),
+                        excerpt(input, None).text,
+                    ] {
+                        assert!(output.contains(run), "{input} => {output}");
+                        assert!(output.contains(sign.trim()), "{input} => {output}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// JSON text can hold any character as an escape, and a shell's string can start with a `$`.
+#[test]
+fn a_password_in_another_spelling_is_masked() {
+    for (input, after) in [
+        (r#"{"cmd":"curl -u ann:Synth42\u00e9Synth43 h1"}"#, " h1"),
+        (r#"{"cmd":"curl -u ann:\u00e9Synth42 h1"}"#, " h1"),
+        (r#"{"cmd":"curl -u \u0027ann:Synth42\u0027 h1"}"#, " h1"),
+        (r#"{"cmd":"curl -u \u0022ann:Synth42\u0022 h1"}"#, " h1"),
+        (
+            r#"{"cmd":"curl -u \u0027ann:Synth42 Synth43;Synth44\u0027 h1"}"#,
+            " h1",
+        ),
+        (
+            r#"{"cmd":"curl -u ann:Synth42\u0026\u0026 next1"}"#,
+            r"\u0026\u0026 next1",
+        ),
+        ("curl -u $'ann:Synth42' h1", " h1"),
+        ("curl -u $\"ann:Synth42\" h1", " h1"),
+        (
+            r#""C:\Program Files\Git\mingw64\bin\curl.exe" -u ann:Synth42 h1"#,
+            " h1",
+        ),
+        ("\"/Users/ann/My Tools/curl\" -u ann:Synth42 h1", " h1"),
+        (
+            "echo 'x1' \"y1\"; curl -u 'ann:Synth42;Synth43 & Synth44' h1",
+            " h1",
+        ),
+        ("curl -u \"ann:Synth42 >Synth43|Synth44\" h1", " h1"),
+    ] {
+        assert_masked(input, after, &[]);
+    }
+}
+
+/// A cut takes the closing quote, and the rest of the text tells the password.
+#[test]
+fn a_password_with_signs_that_is_cut_is_masked() {
+    for size in 4060..4100 {
+        let lead = "ab/cd ".repeat(size / 6) + &" ".repeat(size % 6);
+        let input = format!("{lead}curl -sS -u 'ann:Synth42;Synth43 Synth44' -v h1");
+        let (output, _) = redact_multiline_bounded(&input, 4096);
+        assert!(!output.contains("Syn"), "{size}: {}", &output[4000..]);
+        let output =
+            PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &input[size - 460..]);
+        assert!(!output.contains("Syn"), "{size}: {output}");
+    }
 }
 
 #[test]
@@ -402,6 +522,12 @@ fn many_passwords_cost_no_more_than_their_length() {
         "curl -u 'a:b'\\'",
         "[\"curl\",",
         "[\"curl\",\"-u\",\"a:b1\",",
+        "[\"curl\",\"-u\",\"a:b1 ",
+        "curl -u 'a:b1;x' ",
+        "\\",
+        "\\\"",
+        "\\\\\"-u",
+        "curl -u a:b1:",
         "['[\"curl\",', ",
         "\"-u\",\"a:b1\",",
         "\\ncurl",
@@ -415,13 +541,14 @@ fn many_passwords_cost_no_more_than_their_length() {
         let time = |bytes: usize| {
             let text = format!("curl -u a:b1 {}", piece.repeat(bytes / piece.len()));
             let started = std::time::Instant::now();
-            CurlPasswords::of(&text).values(&text);
+            CurlPasswords::of(&text, true).values(&text);
             started.elapsed()
         };
         time(1_000);
-        let some = time(12_000);
-        // That is 16 times the text, and 256 times the pairs in it.
-        let most = some * 64 + Duration::from_millis(200);
+        // As much text in 16 parts, so that load slows both the same. Work for each pair in
+        // a text is 16 times as much in one part.
+        let some: Duration = (0..16).map(|_| time(12_000)).sum();
+        let most = some * 4 + Duration::from_millis(200);
         let more = least_time(most, || time(192_000));
         assert!(more < most, "{piece:?}: {some:?} {more:?}");
     }
