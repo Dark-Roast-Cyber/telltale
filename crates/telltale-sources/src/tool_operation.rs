@@ -24,7 +24,8 @@
 //! ([`argument_text`]). A supported client's text declaration of a tool name
 //! holds wherever that exact name is read, as the one shared list it replaces
 //! did: a hook journal reports some tools under another harness's spelling. An
-//! experimental client's holds for that client only. It changes the bound only; detection reads a key as content only through `authored()`.
+//! experimental client's holds for that client only. It changes the bound only;
+//! detection reads a key as content only through `authored()`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
