@@ -20,6 +20,10 @@ pub(crate) mod source_read;
 pub mod sources;
 pub(crate) mod tool_operation;
 
+/// How Antigravity's hook adapter reads a call as its transcripts are read.
+#[doc(hidden)]
+pub use sources::antigravity::tools::reached_tool as antigravity_reached_tool;
+
 /// One built-in tool a source's table declares, for tests that check the
 /// tables against recorded upstream tool lists and against the name lists
 /// detection keeps as its fallback.

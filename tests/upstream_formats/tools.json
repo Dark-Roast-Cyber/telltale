@@ -22,7 +22,7 @@
       {"name": "manage_subagents", "kind": "other", "reason": "Lists or stops subagents."},
       {"name": "update_steps", "kind": "other", "reason": "Edits the agent's own plan."},
       {"name": "ask_question", "kind": "other", "reason": "Asks the user a question."},
-      {"name": "call_mcp_tool", "kind": "other", "reason": "The server and tool are named in the arguments."},
+      {"name": "call_mcp_tool", "kind": "other", "reason": "Read as the MCP tool its arguments name."},
       {"name": "list_resources", "kind": "other", "reason": "Lists an MCP server's resources."},
       {"name": "read_resource", "kind": "other", "reason": "Reads an MCP resource by a server-defined URI."}
     ]

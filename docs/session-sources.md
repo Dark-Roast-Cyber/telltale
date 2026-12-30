@@ -469,8 +469,9 @@ store is not found.
   result and is not read out of it.
 - **Counted, not evaluated:** messages of the harness to the model and summaries of
   earlier steps. Reasoning is not kept.
-- **MCP calls** through `call_mcp_tool` name the server and tool in their arguments. They
-  are not attributed to a configured server.
+- **MCP calls** through `call_mcp_tool` are read as the tool they reach,
+  `mcp_<server>_<tool>`, with that tool's arguments. They are not attributed to a
+  configured server.
 - **Not known:** what `/fork` and `/rewind` write. A fork that copies earlier steps
   would report them again under its own session.
 - **MCP servers:** with the opt-in, `~/.gemini/config/mcp_config.json` is part of the

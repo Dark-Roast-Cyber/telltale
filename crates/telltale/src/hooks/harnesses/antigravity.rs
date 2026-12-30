@@ -23,6 +23,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use telltale_sources::antigravity_reached_tool;
 
 use crate::ClientId;
 use crate::hooks::harness::{Adapter, HostRules, Install, InstallOutput, NamelessBlock, Parsed};
@@ -100,7 +101,9 @@ fn tool_call(input: &HookInput) -> Result<ToolCall, &'static str> {
         .clone()
         .filter(|name| !name.trim().is_empty())
         .ok_or("toolCall.name")?;
-    let tool_input = native.args.clone().unwrap_or(Value::Null);
+    // An MCP call is evaluated as the tool it reaches, on both of its events.
+    let (tool_name, tool_input) =
+        antigravity_reached_tool(&tool_name, native.args.clone().unwrap_or(Value::Null));
     let (session_id, agent_id) = identity(input);
     let key = match native.id.as_deref().filter(|id| !id.is_empty()) {
         // Equal on both events of one call; nothing says it is unique across

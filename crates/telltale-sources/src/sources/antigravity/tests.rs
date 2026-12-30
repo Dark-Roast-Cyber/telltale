@@ -470,3 +470,99 @@ fn a_step_without_a_place_of_its_own_is_known_by_its_line() {
         [(1, "unusable_record_id"), (4, "unusable_record_id")]
     );
 }
+
+/// An MCP call is the tool it reaches, with that tool's own arguments, as a call to
+/// a server that loads eagerly is. What the wrapper holds beside them is kept.
+#[test]
+fn a_wrapped_mcp_call_is_the_tool_it_reaches() {
+    let wrapped = |args: Value| json!({"name": "call_mcp_tool", "args": args});
+    let steps = [
+        calls(
+            1,
+            &[
+                wrapped(json!({"ServerName": "notes", "ToolName": "run",
+                    "Arguments": {"command": "ls"}, "toolSummary": "Synthetic step"})),
+                wrapped(json!({"ServerName": "notes", "ToolName": "run"})),
+                wrapped(json!({"ServerName": 7, "Arguments": {"command": "ls"}})),
+            ],
+        ),
+        result(2, "synthetic"),
+    ];
+    let batch = acquire(&steps);
+    assert_eq!(codes(&batch), [] as [&str; 0]);
+    let requests: Vec<_> = batch
+        .observations
+        .iter()
+        .filter(|observation| observation.stage() == ObservationStage::ToolRequested)
+        .map(|observation| {
+            let tool = tool(observation);
+            let arguments = tool.arguments().unwrap().clone();
+            (tool.name().unwrap().to_owned(), arguments)
+        })
+        .collect();
+    let expected = [
+        (
+            "mcp_notes_run",
+            json!({"command": "ls", "toolSummary": "Synthetic step"}),
+        ),
+        (
+            "mcp_notes_run",
+            json!({"ServerName": "notes", "ToolName": "run"}),
+        ),
+        ("call_mcp_tool", json!({"ServerName": 7, "command": "ls"})),
+    ];
+    assert_eq!(
+        requests,
+        expected.map(|(name, arguments)| {
+            let arguments = JsonValue::try_from_source_value(&arguments).unwrap();
+            (name.to_owned(), arguments)
+        })
+    );
+    assert_eq!(result_tools(&batch), [(2, Some("mcp_notes_run"))]);
+}
+
+/// The shapes of a wrapped call; none loses a value.
+#[test]
+fn a_wrapped_call_keeps_all_of_its_input() {
+    let named = json!({"ServerName": "s", "ToolName": "t"});
+    let with = |more: Value| {
+        let mut input = named.clone();
+        let more = more.as_object().unwrap().clone();
+        input.as_object_mut().unwrap().extend(more);
+        input
+    };
+    let whole = |input: Value| (input.clone(), "mcp_s_t", input);
+    for (input, name, expected) in [
+        (
+            with(json!({"Arguments": {"a": 1}})),
+            "mcp_s_t",
+            json!({"a": 1}),
+        ),
+        // Text that holds an object is read as one.
+        (
+            with(json!({"Arguments": "{\"a\": 1}"})),
+            "mcp_s_t",
+            json!({"a": 1}),
+        ),
+        // A key beside them is kept, under another name if the tool has it too.
+        (
+            with(json!({"Arguments": {"a": 1}, "a": 2, "b": 3})),
+            "mcp_s_t",
+            json!({"a": 1, "call_mcp_tool.a": 2, "b": 3}),
+        ),
+        whole(with(json!({"Arguments": ["a"]}))),
+        whole(with(json!({"Arguments": "a"}))),
+        whole(named.clone()),
+        (json!("text"), "call_mcp_tool", json!("text")),
+        (
+            json!({"ServerName": " ", "ToolName": "t", "Arguments": {"a": 1}}),
+            "call_mcp_tool",
+            json!({"ServerName": " ", "ToolName": "t", "a": 1}),
+        ),
+    ] {
+        let (tool, read) = super::tools::reached_tool("call_mcp_tool", input.clone());
+        assert_eq!((tool.as_str(), read), (name, expected), "{input}");
+        let other = super::tools::reached_tool("run_command", input.clone());
+        assert_eq!(other, ("run_command".to_owned(), input));
+    }
+}

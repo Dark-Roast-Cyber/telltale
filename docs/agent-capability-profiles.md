@@ -189,7 +189,7 @@ desktop app only shell calls have been seen.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | User and assistant messages | Full | Reasoning, harness messages and summaries are not retained. |
-| Tool calls | Full | Name and arguments. An MCP call names its server and tool in the arguments. |
+| Tool calls | Full | Name and arguments. An MCP call is `mcp_<server>_<tool>` with the arguments of that tool. |
 | Tool results | Partial | Text. The tool's name is derived from the result's place, and absent where that is not certain. |
 | Error state | Partial | From the step's status. A command that exits non-zero is no error. |
 | Exit code | Partial | CLI 1.5.30; in 1.5.26 only in the text. |

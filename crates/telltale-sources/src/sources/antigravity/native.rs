@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
+use super::tools::reached_tool;
+
 use crate::acquisition::containment::{UNUSABLE_RECORD_ID, add_code};
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
@@ -192,6 +194,10 @@ fn native_record(
                 }
                 let mut name = stated_text(call.get("name"));
                 let mut arguments = call.get("args").cloned();
+                if let (Some(called), Some(input)) = (&name, arguments.take()) {
+                    let (tool, input) = reached_tool(called, input);
+                    (name, arguments) = (Some(tool), Some(input));
+                }
                 containment.optional_tool_name(&mut name);
                 containment.names(&mut arguments);
                 AntigravityCall { name, arguments }

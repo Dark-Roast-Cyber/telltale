@@ -53,6 +53,8 @@ and `stepIdx`; `PostToolUse` adds `result` and `error`; `Stop` adds
 - `error` is empty for a command that exits non-zero.
 - An MCP call is `call_mcp_tool {ServerName, ToolName, Arguments}`. Servers set to
   load eagerly use `mcp_<server>_<tool>` instead (Docs/Src).
+- The CLI refuses a call with an argument key it does not declare, one in another
+  letter case included, and no hook runs for it (Capture, 1.5.26).
 
 ## Enforcement
 
@@ -80,6 +82,10 @@ where they had blocked it.
   agent ID. Session transcripts have no such link: there a subagent is a session
   of its own.
 - A call's key is its conversation and `toolCall.id`.
+- A `call_mcp_tool` call is evaluated and recorded as the tool it reaches,
+  `mcp_<server>_<tool>`, with `Arguments` as its input. Anything beside `Arguments`
+  is kept, and without an object there the whole input is evaluated. The record has
+  no field for the native name.
 - Only a `deny` is ever printed. A policy `ask` is returned as `deny`, since the
   payload cannot tell the hook whether an `ask` would reach anyone.
 - `settings --fail-closed` is refused, because no setting would make it true.
@@ -93,6 +99,6 @@ where they had blocked it.
 - **Desktop app and IDE:** no capture and no control/deny run. The app needs a
   Google sign-in, so the scripted method does not reach it.
 - Interactive use, `agy acp`, macOS, Windows and a real model.
-- An MCP call's server and tool are evaluated as arguments and are not attributed
-  to the configured server.
+- An MCP call is not attributed to the configured server: `mcp_<server>_<tool>`
+  does not say where the server's name ends.
 - Damaged payloads from a real CLI: covered by binary tests only.

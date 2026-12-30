@@ -230,3 +230,25 @@ fn install_notes_open_with_the_limits_that_decide_whether_to_install() {
         "{head}"
     );
 }
+
+/// An MCP call is evaluated as the tool it reaches, and both of its events are one
+/// call, with or without an ID.
+#[test]
+fn a_wrapped_mcp_call_is_the_tool_it_reaches() {
+    for id in [json!("call_1"), Value::Null] {
+        let of = |event: &str| {
+            let mut payload = payload(event);
+            payload["toolCall"] = json!({"id": id, "name": "call_mcp_tool", "args": {
+                "ServerName": "srv", "ToolName": "run", "Arguments": {"command": "ls"}}});
+            payload
+        };
+        let (_, call) = requested(&of(PRE_TOOL_USE));
+        assert_eq!(call.tool_name, "mcp_srv_run");
+        assert_eq!(call.input, json!({"command": "ls"}));
+        let Parsed::Event(_, Event::ToolFinished { call: post, .. }) = parsed(&of("PostToolUse"))
+        else {
+            panic!("not a result");
+        };
+        assert_eq!(call.tool_use_id, post.tool_use_id);
+    }
+}
