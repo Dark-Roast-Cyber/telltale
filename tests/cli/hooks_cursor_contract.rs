@@ -248,3 +248,57 @@ fn cursor_settings_name_the_events_and_the_double_install() {
     let closed = run(&["--fail-closed"]);
     assert_eq!(closed["hooks"]["preToolUse"][0]["failClosed"], true);
 }
+
+/// Cursor also runs the hook in Claude Code's settings, and reads neither of
+/// the flat forms of Claude Code's and Copilot CLI's answers there.
+#[test]
+fn cursor_payload_at_the_claude_code_entry_is_answered_as_cursors() {
+    let deny = |entry: &str, settings: &str, payload: &[u8]| {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, stdout, stderr) = run(dir.path(), entry, settings, payload);
+        let reply = (!stdout.is_empty()).then(|| serde_json::from_str::<Value>(&stdout).unwrap());
+        let mut names: Vec<_> = records(dir.path())
+            .iter()
+            .map(|record| record["harness"]["name"].clone())
+            .collect();
+        names.dedup();
+        assert_eq!(names, [json!("cursor")], "{entry}: {stderr}");
+        // Each record has its own ID, which ends a reason.
+        let reply = reply.map(|mut reply| {
+            for key in ["user_message", "agent_message"] {
+                if let Some(text) = reply[key].as_str() {
+                    reply[key] = json!(text.split(" Record tth:").next());
+                }
+            }
+            reply
+        });
+        (code, reply)
+    };
+    let whole = shell("echo TTH_E2E_DENY_MARKER").to_string().into_bytes();
+    let cut = |marker: &str| {
+        let text = String::from_utf8(whole.clone()).unwrap();
+        text.as_bytes()[..text.find(marker).unwrap()].to_vec()
+    };
+    // The configuration does not load.
+    let broken = "hooks:\n  mode: enforce\n  bogus: 1\n";
+    for (name, settings, payload) in [
+        ("denied", ENFORCE, whole.clone()),
+        ("cut in the input", ENFORCE, cut("_MARKER")),
+        ("configuration", broken, whole.clone()),
+        ("both", broken, cut("_MARKER")),
+    ] {
+        let imported = deny("claude-code", settings, &payload);
+        assert_eq!(imported.0, Some(0), "{name}");
+        let reply = imported.1.as_ref().unwrap();
+        assert_eq!(reply["permission"], "deny", "{name}: {reply}");
+        assert!(reply["agent_message"].is_string(), "{name}");
+        // The same as from its own entry point.
+        assert_eq!(imported, deny("cursor", settings, &payload), "{name}");
+    }
+    let (code, reply) = deny(
+        "claude-code",
+        ENFORCE,
+        shell("echo ok").to_string().as_bytes(),
+    );
+    assert_eq!((code, reply), (Some(0), Some(json!({}))));
+}

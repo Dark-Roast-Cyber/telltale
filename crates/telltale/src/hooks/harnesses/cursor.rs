@@ -273,6 +273,7 @@ pub const ADAPTER: Adapter = Adapter {
     can_grant: CAN_GRANT,
     // Cursor makes some of these; for other calls it passes the model's on.
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse,
     render,
     // With `failClosed`, Cursor blocks a call whose hook prints nothing.

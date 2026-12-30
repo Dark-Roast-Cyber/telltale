@@ -1380,8 +1380,16 @@ fn hook(
             std::process::exit(0);
         });
     }
+    let payload = caught(read_payload);
+    // From here on the hook is the one of the harness that sent the payload,
+    // also for a payload or a configuration that cannot be used. What was
+    // declared above stays with the entry point, which is what is installed.
+    let harness = match &payload {
+        Some(Some(bytes)) => caught(|| harness.sender(bytes)).unwrap_or(harness),
+        _ => harness,
+    };
     let config = caught(|| resolve_config(harness, loaded, gate, unreadable)).unwrap_or(Err(()));
-    let answer = match caught(read_payload) {
+    let answer = match payload {
         Some(None) => unreadable_answer(harness, &config, "payload_read_failed", &[]),
         Some(Some(bytes)) => caught(|| evaluate(harness, &config, &bytes, config_dirs, started))
             .unwrap_or_else(|| unreadable_answer(harness, &config, HOOK_PANICKED, &bytes)),

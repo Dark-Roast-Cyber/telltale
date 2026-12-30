@@ -82,6 +82,11 @@ pub struct Adapter {
     /// comes. `false` for an ID that a model can give twice, and for a key that the
     /// adapter makes of the turn or of what the call does.
     pub is_unique_call_id: fn(&str) -> bool,
+    /// The harness that sent a payload to this one's entry point, when it is
+    /// another. One that runs the hooks in this harness's settings may send
+    /// its own payloads and read only its own answers. Recognition must be
+    /// strict: no payload of this harness may meet it.
+    pub sender: fn(&[u8]) -> Option<Harness>,
     /// Native hook stdin to a runtime event.
     pub parse: fn(&[u8]) -> Parsed,
     /// Native stdout JSON for a response to `hook_event`, or `None` to print
@@ -264,6 +269,13 @@ impl Harness {
             .iter()
             .copied()
             .find(|harness| harness.name() == name)
+    }
+
+    /// The harness whose payload this is, at this one's entry point
+    /// ([`Adapter::sender`]): the one that parses it and renders the answer,
+    /// and whose name the records have.
+    pub fn sender(self, bytes: &[u8]) -> Self {
+        (self.adapter().sender)(bytes).unwrap_or(self)
     }
 
     /// Native hook stdin to a runtime event.

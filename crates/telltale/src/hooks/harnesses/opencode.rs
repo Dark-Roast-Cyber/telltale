@@ -25,6 +25,7 @@ pub const ADAPTER: Adapter = Adapter {
     can_ask: false,
     can_grant: false,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse,
     render,
     no_opinion: "",

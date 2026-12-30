@@ -464,6 +464,7 @@ pub const ADAPTER: Adapter = Adapter {
     can_ask: CAN_ASK,
     can_grant: CAN_GRANT,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse: parse_payload,
     render,
     no_opinion: "",

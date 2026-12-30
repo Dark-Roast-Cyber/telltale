@@ -41,6 +41,7 @@ pub const ADAPTER: Adapter = Adapter {
     // `input` carries extension-sent text as well as the user's.
     can_grant: false,
     is_unique_call_id: |_| false,
+    sender: |_| None,
     parse,
     render,
     no_opinion: "",

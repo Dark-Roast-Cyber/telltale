@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 
 use crate::ClientId;
 use crate::hooks::harness::{
-    Adapter, HostRules, Install, InstallOutput, MachineInstallFile, NamelessBlock, Parsed,
+    Adapter, Harness, HostRules, Install, InstallOutput, MachineInstallFile, NamelessBlock, Parsed,
 };
-use crate::hooks::harnesses::{copilot_cli, payload};
+use crate::hooks::harnesses::{copilot_cli, cursor, payload};
 use crate::hooks::runtime::{Completion, Context, Event, Response, SettledCall, ToolCall};
 use crate::hooks::state::Verdict;
 
@@ -351,6 +351,8 @@ pub const ADAPTER: Adapter = Adapter {
     can_grant: CAN_GRANT,
     // The API makes these. Another model behind the harness can send its own.
     is_unique_call_id: |id| id.starts_with("toolu_"),
+    // Cursor runs the hooks in Claude Code's settings files.
+    sender: |bytes| cursor::is_cursor_payload(bytes).then_some(Harness::Cursor),
     parse: parse_payload,
     render: render_payload,
     no_opinion: "",
