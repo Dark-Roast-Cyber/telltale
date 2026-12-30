@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Collapsible, CopyButton, Dialog, Kit, Link, LinkVariant, ScrollBar,
+    Button, ButtonVariant, Collapsible, CopyButton, Dialog, Kit, LinkVariant, ScrollBar,
 };
 
 use super::Page;
@@ -196,7 +196,7 @@ pub(super) fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     let docs = format!("{DOCS}/{}.md", setup.harness);
     // A link starts where the text above it does.
-    let guide = Link::new("Read the guide")
+    let guide = ui::link("Read the guide")
         .variant(LinkVariant::Muted)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if tx.open_url(&docs).is_err() {

@@ -1,10 +1,10 @@
 //! The look the pages share. Use these before building anything new, so pages
 //! stay alike.
 
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, hex, row, text};
+use rune::{Color, El, ScrollSpec, Shadow, TextStyle, Tx, col, el, hex, row, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, CopyButton, DescriptionList, IconButton, IconButtonVariant,
-    Kit, PaletteSeed, ScrollBar, Spinner, glyphs,
+    Kit, Link, LinkUnderline, PaletteSeed, ScrollBar, Spinner, SwitchLook, glyphs,
 };
 use time::OffsetDateTime;
 
@@ -52,30 +52,46 @@ pub fn kit(dark: bool) -> Kit {
         PaletteSeed {
             bg: color("#161617"),
             fg: color("#ececec"),
-            accent: color("#e3a92b"),
+            accent: color("#7c7c80"),
         }
     } else {
         PaletteSeed {
             bg: color("#ffffff"),
             fg: color("#1c1c1e"),
-            accent: color("#9a6700"),
+            accent: color("#5c5c61"),
         }
     });
     // The seed derives the knob from the text colour, which is black on white.
     kit.c.knob = kit.c.white;
     kit.c.knob_on = kit.c.white;
-    // The derived one is too close to the background to read at small sizes.
-    kit.c.text_faint = kit
-        .c
-        .text_faint
-        .mix(kit.c.text_base, if dark { 0.12 } else { 0.5 });
-    // Most switches are on, so their colour says nothing. What the accent does
-    // mark asks for `icon_accent`.
-    kit.c.bg_accent = color(if dark { "#7c7c80" } else { "#5c5c61" });
+    // The derived ones are hard to read at small sizes, or too much alike.
+    if dark {
+        kit.c.text_faint = kit.c.text_faint.mix(kit.c.text_base, 0.12);
+    } else {
+        kit.c.text_muted = color("#5c5c61");
+        kit.c.text_faint = color("#6e6e73");
+    }
+    // Links are underlined instead of coloured, see [`link`].
+    kit.c.text_accent = kit.c.text_base;
+    // Around a field and a switch that is off, which are hard to see without.
+    let edge = color(if dark { "#77777c" } else { "#88888d" });
+    kit.metrics.switch_look = Some(SwitchLook {
+        track_border: 1.0,
+        track_border_off: edge,
+        ..SwitchLook::kit(&kit)
+    });
+    // Without a blur, the kit would draw it in `border_base`.
+    let around = Shadow {
+        spread: 1.0,
+        blur: 0.01,
+        color: edge,
+        ..Shadow::default()
+    };
+    kit.elevation = kit.elevation.with_input([around]);
     kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
     kit.c.icon_weaker = kit.c.icon_muted;
     if dark {
-        // Half a point wide around fields; the derived one cannot be seen.
+        // Half a point wide around buttons; the derived one cannot be seen.
         kit.c.border_base = kit.c.text_base.alpha(0.3);
     }
     kit.c.depth_top = Color::TRANSPARENT;
@@ -268,6 +284,12 @@ pub fn is_about_config(reason: &str) -> bool {
         .any(|start| reason.starts_with(start))
 }
 
+/// Words that lead somewhere, told from others by their line. The caller adds
+/// where to.
+pub fn link(words: impl Into<String>) -> Link {
+    Link::new(words).underline(LinkUnderline::Always)
+}
+
 /// Leads to the page where any configuration can be mended.
 pub fn open_files(k: &Kit, key: &str) -> El {
     Button::new("Open config files")
@@ -370,7 +392,7 @@ pub fn severity_color(k: &Kit, severity: Severity) -> Color {
     let color = |dark, light| hex(if k.dark { dark } else { light }).expect("a literal colour");
     match severity {
         Severity::Critical => color("#ff5c5c", "#c62828"),
-        Severity::High => color("#ff9447", "#c2570c"),
+        Severity::High => color("#ff9447", "#bc5009"),
         Severity::Medium => color("#e6c04a", "#8f6b00"),
         Severity::Low => color("#6aa9f7", "#2563b8"),
         Severity::Info => k.c.icon_muted,

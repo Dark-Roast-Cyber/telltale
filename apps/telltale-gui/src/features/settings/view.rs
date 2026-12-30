@@ -2,7 +2,7 @@
 
 use rune::{ColorScheme, El, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Link, NumberField, SegmentedControl, Select,
+    Button, ButtonVariant, ControlSize, Kit, NumberField, SegmentedControl, Select,
     SelectAppearance, SelectOption, Switch, TextInput, glyphs,
 };
 use serde_json::Value;
@@ -207,7 +207,7 @@ fn setting_row(page: &Page, key: &str, setting: &Setting, k: &Kit, layer: &mut V
                 .label(format!("Reset {label}"));
             side = side.child(reset.group_opacity(0.0, 1.0));
         }
-        side = side.child(ui::dot(k.c.icon_accent).help("Changed"));
+        side = side.child(ui::small(k, "Changed"));
     }
     let side = side.child(editor(page, key, setting, &label, k, layer));
     let mut content = col()
@@ -618,7 +618,7 @@ fn pages(app: &App, k: &Kit) -> Vec<El> {
 fn about(app: &App, k: &Kit) -> El {
     let version = &app.page::<Page>().version;
     let telltale = version.value.as_deref().unwrap_or("Unknown");
-    let link = Link::new(REPOSITORY.trim_start_matches("https://"))
+    let link = ui::link(REPOSITORY.trim_start_matches("https://"))
         .on_press(|app: &mut App, tx: &mut Tx| {
             if tx.open_url(REPOSITORY).is_err() {
                 app.fail("This link could not be opened.", tx);

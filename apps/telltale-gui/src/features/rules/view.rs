@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Collapsible, Kit, Link, Menu, MenuItem, NumberField, ScrollBar, Select,
+    Button, ButtonVariant, Collapsible, Kit, Menu, MenuItem, NumberField, ScrollBar, Select,
     SelectOption, Switch, TextInput, glyphs,
 };
 
@@ -184,9 +184,9 @@ fn rule_row(page: &Page, id: &str, k: &Kit) -> El {
         None => category,
     };
     let on = page.setting(rule).enabled;
-    let dot = rule
-        .severity
-        .map_or(k.c.border_base, |severity| ui::severity_color(k, severity));
+    let dot = rule.severity.map_or(Color::TRANSPARENT, |severity| {
+        ui::severity_color(k, severity)
+    });
     let ink = if on { k.c.text_base } else { k.c.text_faint };
     let open = id.to_owned();
     let title = rule.title().to_owned();
@@ -252,7 +252,7 @@ fn details(page: &Page, id: &str, k: &Kit, wide: bool) -> El {
         let links = entry.when_all_rule_ids.iter().map(|id| {
             let label = page.rule(id).map_or(id.as_str(), Rule::title);
             let target = id.clone();
-            Link::new(label)
+            ui::link(label)
                 .wrap()
                 .on_press(move |app: &mut App, tx: &mut Tx| super::show(app, &target, tx))
                 .build(k)
@@ -366,7 +366,7 @@ fn reference(k: &Kit, index: usize, url: &str) -> El {
             .selectable(true);
     };
     let target = url.to_owned();
-    Link::new(shown)
+    ui::link(shown)
         .wrap_anywhere()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if tx.open_url(&target).is_err() {

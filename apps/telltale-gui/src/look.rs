@@ -251,6 +251,7 @@ mod tests {
     use rune_kit::{Kit, Spinner, glyphs};
 
     use super::*;
+    use crate::events::Severity;
     use crate::ui;
 
     type Draw = fn(&Kit) -> El;
@@ -278,6 +279,57 @@ mod tests {
         let entry = row().w_full().h(height).px(NEAR).gap(NEAR).center_y();
         let entry = ui::selectable(k, change(entry.child(name)), false);
         col().w_full().role("list").child(entry.role("listitem"))
+    }
+
+    /// Words need 4.5 to 1, and what tells one state of a control from another
+    /// 3 to 1, on a page and on a card.
+    #[test]
+    fn words_and_controls_stand_out_in_both_themes() {
+        let mut low = Vec::new();
+        for dark in [false, true] {
+            let k = &ui::kit(dark);
+            let severities = Severity::ALL.map(|severity| ui::severity_color(k, severity));
+            let words = severities.into_iter().chain([
+                k.c.text_base,
+                k.c.text_muted,
+                k.c.text_faint,
+                k.c.text_accent,
+                k.c.danger.fg,
+            ]);
+            let look = k
+                .metrics
+                .switch_look
+                .unwrap_or(rune_kit::SwitchLook::kit(k));
+            let field = k.elevation.input()[0].color;
+            let controls = [look.track_border_off, k.c.bg_accent, field];
+            let least = words.map(|color| (color, 4.5));
+            for (color, least) in least.chain(controls.map(|color| (color, 3.0))) {
+                for ground in [k.c.bg_base, k.c.layer_01] {
+                    let contrast = color.contrast(ground);
+                    if color.a < 1.0 || contrast < least {
+                        low.push(format!("dark {dark}, {color:?}: {contrast} of {least}"));
+                    }
+                }
+            }
+            let [base, muted, faint] = [k.c.text_base, k.c.text_muted, k.c.text_faint]
+                .map(|color| color.contrast(k.c.bg_base));
+            if !(base > muted + 1.0 && muted > faint + 1.0) {
+                low.push(format!("dark {dark}, not in order: {base} {muted} {faint}"));
+            }
+        }
+        assert!(low.is_empty(), "{}", low.join("\n"));
+    }
+
+    /// Yellow, orange and red are for severities and for what is wrong.
+    #[test]
+    fn what_is_on_or_leads_somewhere_is_grey() {
+        for dark in [false, true] {
+            let c = ui::kit(dark).c;
+            for color in [c.bg_accent, c.icon_accent, c.text_accent] {
+                let [_, a, b, _] = color.to_oklab();
+                assert!(a.hypot(b) < 0.02, "dark {dark}: {color:?}");
+            }
+        }
     }
 
     #[test]
