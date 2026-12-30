@@ -44,6 +44,13 @@ fn an_opener_that_no_line_closes_is_a_comment() {
     }
 }
 
+#[test]
+fn a_command_that_is_named_again_is_one() {
+    let block = "// @input: cmd <<END\nid\nEND\n";
+    let call = "await tools.shell({ command: inputs.cmd });\n";
+    assert_eq!(commands(&format!("{block}{}", call.repeat(3))), ["id"]);
+}
+
 /// JavaScript does not read this character as a space, so the line is a comment and
 /// what follows it runs.
 #[test]

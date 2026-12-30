@@ -34,6 +34,8 @@ pub(crate) fn script_calls(
     let mut written = Vec::new();
     for call in literal_calls(script, tools, inputs)? {
         match call {
+            // A script can name one long input many times.
+            ScriptCall::Command(command) if operation.commands().contains(&command) => {}
             ScriptCall::Command(command) => operation = operation.with_command(command),
             ScriptCall::Patch(patch) => {
                 let (paths, added) = patch_contents(&patch);
