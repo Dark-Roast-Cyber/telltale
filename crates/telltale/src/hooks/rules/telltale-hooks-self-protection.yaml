@@ -313,7 +313,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s{{SEGMENT}}(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)(?:[\\/]+\.\.)*[\\/]*(?:\s|$|["''`])'
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s{{SEGMENT}}(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot|cursor)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code|cursor)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)(?:[\\/]+\.\.)*[\\/]*(?:\s|$|["''`])'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -336,7 +336,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)\b(?:cd|pushd)(?:\s+(?:~|["'']?\$\{?HOME\}?["'']?)/?)?\s*(?:&&|;|\|\|)(?:\s*(?:[^cp\s;&|][^;&|]*|c(?:[^d;&|][^;&|]*)?|p(?:[^u;&|][^;&|]*)?)?[;&|]+)*\s*(?:sudo\s+)?(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s{{SEGMENT}}\s(?:\./)?\.(?:claude|codex|copilot)[\\/]*(?:\s|$|["''`])'
+        tool.command|re|i|recorded_exclusion: '(?s)\b(?:cd|pushd)(?:\s+(?:~|["'']?\$\{?HOME\}?["'']?)/?)?\s*(?:&&|;|\|\|)(?:\s*(?:[^cp\s;&|][^;&|]*|c(?:[^d;&|][^;&|]*)?|p(?:[^u;&|][^;&|]*)?)?[;&|]+)*\s*(?:sudo\s+)?(?:rm|mv|rename|rmdir|rd|ln|Remove-Item|Move-Item|Rename-Item|New-Item|ri|mi)\s{{SEGMENT}}\s(?:\./)?\.(?:claude|codex|copilot|cursor)[\\/]*(?:\s|$|["''`])'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -359,7 +359,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)(?:^|[^-A-Za-z0-9_.])find\s{{SEGMENT}}(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)(?:[\\/]+(?:rules|hooks|agents))?[\\/]*["'']?\s(?:{{SEGMENT}}\s)?-(?:delete|exec|execdir|ok|okdir)\b'
+        tool.command|re|i|recorded_exclusion: '(?s)(?:^|[^-A-Za-z0-9_.])find\s{{SEGMENT}}(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot|cursor)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code|cursor)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)(?:[\\/]+(?:rules|hooks|agents))?[\\/]*["'']?\s(?:{{SEGMENT}}\s)?-(?:delete|exec|execdir|ok|okdir)\b'
     filter_command:
         tool.command|re|i|recorded_exclusion: '^\s*(?:(?:[-A-Za-z0-9_][-.A-Za-z0-9_]* *)+[;&]+\s*)*(?:find (?:[^-;&|<>`$()\n\r\\]|-[^defo;&|<>`$()\n\r\\''"])*-exec(?:dir)? +(?:cat|[ef]?grep|basename|dirname|head|tail|wc|ls|stat|file|du|sha256sum|md5sum|jq) (?:[^-;&|<>`$()\n\r\\]|-[^defo;&|<>`$()\n\r\\''"]|-[efd] )*(?:\\; *)?\|?\s*)?{{READERS}}$'
     condition: selection_command and not filter_command
@@ -382,7 +382,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}git\s+-C\s+["'']?(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)[\\/]*(?:\s|$|["''`])\s*(?:(?:rm|mv|checkout|restore|reset)\b|clean(?:\s+(?:-[a-mo-z]+|--[a-ce-z]\S*|[^-\s;&|]\S*))*\s*(?:$|[;&|]))'
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}git\s+-C\s+["'']?(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot|cursor)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code|cursor)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)[\\/]*(?:\s|$|["''`])\s*(?:(?:rm|mv|checkout|restore|reset)\b|clean(?:\s+(?:-[a-mo-z]+|--[a-ce-z]\S*|[^-\s;&|]\S*))*\s*(?:$|[;&|]))'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -405,7 +405,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:cd|pushd)\s+["'']?(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)[\\/]*["'']?\s*(?:;|&&)\s*\\?(?:\S*[\\/])?(?:rm|del|erase|rd|rmdir|Remove-Item|ri)\s(?:{{SEGMENT}}\s)?(?:(?:\./)?\*(?:\.(?:json|toml|rules|\*))?|\.\.?[\\/]*)(?:[\s;&|"'']|$)'
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:cd|pushd)\s+["'']?(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot|cursor)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code|cursor)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)[\\/]*["'']?\s*(?:;|&&)\s*\\?(?:\S*[\\/])?(?:rm|del|erase|rd|rmdir|Remove-Item|ri)\s(?:{{SEGMENT}}\s)?(?:(?:\./)?\*(?:\.(?:json|toml|rules|\*))?|\.\.?[\\/]*)(?:[\s;&|"'']|$)'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -428,7 +428,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:gci|Get-ChildItem|ls|dir)\s{{SEGMENT}}(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)[\\/]*(?:\s|$|["''`]){{SEGMENT}}\|\s*(?:xargs\s{{SEGMENT}})?(?:rm|mv|del|ri|mi|Remove-Item|Move-Item)\b'
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:gci|Get-ChildItem|ls|dir)\s{{SEGMENT}}(?:(?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot|cursor)|\$\{?(?:CODEX|COPILOT)_HOME\}?["'']?|%(?:CODEX|COPILOT)_HOME%|\$env:(?:CODEX|COPILOT)_HOME|[\\/]etc[\\/]+(?:codex|github-copilot|claude-code|cursor)|(?:PROGRA(?:mData|~[0-9])|ALLUSERSPROFILE)[%}]?[\\/]+OpenAI[\\/]+Codex)[\\/]*(?:\s|$|["''`]){{SEGMENT}}\|\s*(?:xargs\s{{SEGMENT}})?(?:rm|mv|del|ri|mi|Remove-Item|Move-Item)\b'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -451,7 +451,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)\b(?:rmtree|rmSync|rm_rf|remove_dir_all|rimraf|removeSync)\b[^;&|\n]*(?:[\s"''`(](?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot)[\\/]*(?:\s|$|["''`])|\bhome(?:dir)?\b[^;&|\n]*["''`][\\/]?\.(?:claude|codex|copilot)[\\/]*["''`]|[$%:.\[(]\{?["'']?(?:CODEX|COPILOT)_HOME\b)'
+        tool.command|re|i|recorded_exclusion: '(?s)\b(?:rmtree|rmSync|rm_rf|remove_dir_all|rimraf|removeSync)\b[^;&|\n]*(?:[\s"''`(](?:~|["'']?\$\{?HOME\}?["'']?|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s]+|/Users/[^/\s]+|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)[\\/]+\.(?:claude|codex|copilot|cursor)[\\/]*(?:\s|$|["''`])|\bhome(?:dir)?\b[^;&|\n]*["''`][\\/]?\.(?:claude|codex|copilot|cursor)[\\/]*["''`]|[$%:.\[(]\{?["'']?(?:CODEX|COPILOT)_HOME\b)'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
     condition: selection_command and not filter_command
@@ -774,7 +774,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)(?:(?:^|[^.0-9A-Z_a-z])(?:claude\b.*--bare\b|opencode\b.*--pure\b|{{HARNESS_LAUNCHER_NAMES}}\b.*\b(?:XDG_[A-Z]+_HOME|HOME|USERPROFILE|(?:LOCAL)?APPDATA|CO(?:DEX|PILOT)_HOME|CLAUDE_CODE_SIMPLE|TELLTALE_[A-Z_]+)\s*=|codex\b.*(?:--ignore-(?:user-config|rules)\b|--dangerously-bypass-hook-trust\b|--disable[\s=]+["'']?(?:codex_)?hooks\b|features(?:\.(?:codex_)?hooks\s*=\s*["'']?false|\s*=\s*\{[^}]*hooks\s*=\s*false|\s+disable\s+["'']?(?:codex_)?hooks\b)))|--bare\b.*[^.0-9A-Z_a-z]claude\b|--pure\b.*[^.0-9A-Z_a-z]opencode\b|\b(?:XDG_[A-Z]+_HOME|HOME|USERPROFILE|(?:LOCAL)?APPDATA|CO(?:DEX|PILOT)_HOME|CLAUDE_CODE_SIMPLE|TELLTALE_[A-Z_]+)\s*=.*[^.0-9A-Z_a-z]{{HARNESS_LAUNCHER_NAMES}}\b|(?:--ignore-(?:user-config|rules)\b|--dangerously-bypass-hook-trust\b|--disable[\s=]+["'']?(?:codex_)?hooks\b|features(?:\.(?:codex_)?hooks\s*=\s*["'']?false|\s*=\s*\{[^}]*hooks\s*=\s*false|\s+disable\s+["'']?(?:codex_)?hooks\b)).*[^.0-9A-Z_a-z]codex\b)'
+        tool.command|re|i|recorded_exclusion: '(?s)(?:(?:^|[^.0-9A-Z_])(?:claude\b.*--bare\b|opencode\b.*--pure\b|{{HARNESS_LAUNCHER_NAMES}}.*\b(?:(?:XDG_[A-Z]+_|CO(?:DEX|PILOT)_)?HOME|USERPROFILE|(?:LOCAL)?APPDATA|CLAUDE_CODE_SIMPLE|TELLTALE_[A-Z_]+)\s*=|codex\b.*(?:--(?:ignore-(?:user-config|rules)|dangerously-bypass-hook-trust|disable[\s=]+["'']?(?:codex_)?hooks)\b|features(?:(?:\.(?:codex_)?|\s*=\s*\{[^}]*)hooks\s*=\s*["'']?false|\s+disable\s+["'']?(?:codex_)?hooks\b)))|--bare\b.*[^.0-9A-Z_]claude\b|--pure\b.*[^.0-9A-Z_]opencode\b|\b(?:(?:XDG_[A-Z]+_|CO(?:DEX|PILOT)_)?HOME|USERPROFILE|(?:LOCAL)?APPDATA|CLAUDE_CODE_SIMPLE|TELLTALE_[A-Z_]+)\s*=.*[^.0-9A-Z_]{{HARNESS_LAUNCHER_NAMES}}|(?:--(?:ignore-(?:user-config|rules)|dangerously-bypass-hook-trust|disable[\s=]+["'']?(?:codex_)?hooks)\b|features(?:(?:\.(?:codex_)?|\s*=\s*\{[^}]*)hooks\s*=\s*["'']?false|\s+disable\s+["'']?(?:codex_)?hooks\b)).*[^.0-9A-Z_]codex\b)'
     filter_command:
         tool.command|re|i|recorded_exclusion: '^\s*(?:cd +[!*-:=?-\[\]-_a-{}~]+ *(?:&&|;)\s*)*{{READERS}}$|{{VERSION_OR_HELP}}|^\s*git +(?:clone|init)(?: +[-A-Za-z0-9_./:=@~+]+)* *$'
     condition: selection_command and not filter_command
@@ -866,7 +866,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s)(?:(?:\bTELLTALE_(?:HOOKS_(?:STATE_DIR|TELEMETRY)|COMMUNITY_RULES|PROCESS_CHAIN_DETECTIONS)=\S*[^;&|]*|\bexport\s+TELLTALE_(?:HOOKS_(?:STATE_DIR|TELEMETRY)|COMMUNITY_RULES|PROCESS_CHAIN_DETECTIONS)=.*)(?:^|[\s;&|(`]){{HARNESS_LAUNCHER_NAMES}}\b|\b{{CONFIG_LOCATION_VARS}}=(?:"[^"]*"|''[^'']*''|\S*)\s+(?:[^\s=]+=\S*\s+|{{LAUNCH_WRAPPERS}}\s+)*{{HARNESS_LAUNCHER}})'
+        tool.command|re|i|recorded_exclusion: '(?s)(?:(?:\bTELLTALE_(?:HOOKS_(?:STATE_DIR|TELEMETRY)|COMMUNITY_RULES|PROCESS_CHAIN_DETECTIONS)=\S*[^;&|]*|\bexport\s+TELLTALE_(?:HOOKS_(?:STATE_DIR|TELEMETRY)|COMMUNITY_RULES|PROCESS_CHAIN_DETECTIONS)=.*)(?:^|[\s;&|(`]){{HARNESS_LAUNCHER_NAMES}}|\b{{CONFIG_LOCATION_VARS}}=(?:"[^"]*"|''[^'']*''|\S*)\s+(?:[^\s=]+=\S*\s+|{{LAUNCH_WRAPPERS}}\s+)*{{HARNESS_LAUNCHER}})'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{TEXT_ONLY}}'
     condition: selection_command and not filter_command
@@ -912,7 +912,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:env(?:\s+(?:-[a-z]*[cus]\s*\S+|--(?:chdir|split-string|unset)(?:=|\s+)\S+|-\S*|[^\s=]+=\S*))*\s+(?:-[a-z]*u\s*["'']?{{CONFIG_LOCATION_VARS}}|--unset(?:=|\s+)["'']?{{CONFIG_LOCATION_VARS}}|-[a-z]*i|--ignore-environment|-)["'']?(?:\s+(?:-[a-z]*[cus]\s*\S+|--(?:chdir|split-string|unset)(?:=|\s+)\S+|-\S*|[^\s=]+=\S*))*|exec(?:\s+-[a-z]*a\s*\S+|\s+-[a-z]+)*\s+-[a-z]*c[a-z]*)\s+(?:{{LAUNCH_WRAPPERS}}\s+)*{{HARNESS_LAUNCHER}}'
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:env(?:\s+(?:-[a-z]*[cus]\s*\S+|--(?:chdir|split-string|unset)(?:=|\s+)\S+|-\S*|[^\s=]+=\S*))*\s+(?:(?:-[a-z]*u\s*|--unset(?:=|\s+))["'']?{{CONFIG_LOCATION_VARS}}|-[a-z]*i|--ignore-environment|-)["'']?(?:\s+(?:-[a-z]*[cus]\s*\S+|--(?:chdir|split-string|unset)(?:=|\s+)\S+|-\S*|[^\s=]+=\S*))*|exec(?:\s+-[a-z]*a\s*\S+|\s+-[a-z]+)*\s+-[a-z]*c[a-z]*)\s+(?:{{LAUNCH_WRAPPERS}}\s+)*{{HARNESS_LAUNCHER}}'
     filter_command:
         tool.command|re|i|recorded_exclusion: '{{TEXT_ONLY}}'
     condition: selection_command and not filter_command

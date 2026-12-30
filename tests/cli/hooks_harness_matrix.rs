@@ -713,7 +713,7 @@ fn check_says_how_an_ask_reaches_the_user() {
     assert!(
         stdout.contains(
             "\nasks: human (hooks.ask: human): the harness's approval prompt on claude-code, copilot-cli; \
-             through the model on codex-cli, opencode, pi (a deny that tells the model to ask the user)\n"
+             through the model on codex-cli, opencode, pi, cursor (a deny that tells the model to ask the user)\n"
         ),
         "{stdout}"
     );
@@ -1101,7 +1101,7 @@ fn check_says_whether_a_stopped_call_can_be_allowed() {
     );
     let on = "grants: on (hooks.grants.enabled: true): the user can allow";
     let how = "by typing `telltale allow` or `telltale allow session` as a prompt of its own \
-               on claude-code, copilot-cli, codex-cli; not on opencode, pi; \
+               on claude-code, copilot-cli, codex-cli; not on opencode, pi, cursor; \
                rules under tth.tamper. are never covered";
     let clause = |what: &str| {
         format!(

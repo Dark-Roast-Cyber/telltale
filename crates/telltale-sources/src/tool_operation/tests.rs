@@ -418,7 +418,7 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
         ("PowerShell", &["command"], false, false),
         (
             "Write",
-            &["content", "file_text", "new_str", "old_str"],
+            &["content", "contents", "file_text", "new_str", "old_str"],
             false,
             false,
         ),

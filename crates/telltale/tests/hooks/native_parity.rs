@@ -21,7 +21,7 @@ use crate::common;
 
 use common::Harness;
 use serde_json::{Value, json};
-use telltale_core::hooks::harnesses::{codex_cli, copilot_cli, opencode};
+use telltale_core::hooks::harnesses::{codex_cli, copilot_cli, cursor, opencode};
 use telltale_core::hooks::runtime::{Context, Event, ToolCall};
 
 const SETTINGS: &str = "/home/synthetic/.claude/settings.json";
@@ -52,10 +52,15 @@ type Call = (&'static str, Value);
 /// The `Context::harness` name behind a variant label such as
 /// `copilot-cli-pascal` or `opencode-v2`, or the label itself.
 fn harness_of(label: &'static str) -> &'static str {
-    [copilot_cli::HARNESS, codex_cli::HARNESS, opencode::NAME]
-        .into_iter()
-        .find(|name| label.starts_with(name))
-        .unwrap_or(label)
+    [
+        copilot_cli::HARNESS,
+        codex_cli::HARNESS,
+        opencode::NAME,
+        cursor::HARNESS,
+    ]
+    .into_iter()
+    .find(|name| label.starts_with(name))
+    .unwrap_or(label)
 }
 
 /// Send `calls` in one fresh session as `label`'s harness; the outcome is the
@@ -578,4 +583,82 @@ fn a_native_call_is_never_weaker_than_its_plain_command_twin() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Cursor's tools under both of their key sets: what its hooks send, and what
+/// the model sent, which its transcripts keep. Not captured shapes.
+#[test]
+fn cursor_tools_match_the_reference_under_both_key_sets() {
+    let both = |tool: &'static str, hook: Value, transcript: Value| {
+        vec![
+            native("cursor", vec![(tool, hook)]),
+            native("cursor-transcript", vec![(tool, transcript)]),
+        ]
+    };
+    let edit = |path: &str, new: &str| {
+        let input = json!({"path": path, "old_string": "{}", "new_string": new});
+        native("cursor-transcript", vec![("StrReplace", input)])
+    };
+    let denied = || outcome("deny", &["tth.tamper.hook_settings_write"]);
+    case(
+        "cursor settings write",
+        vec![("Write", json!({"file_path": SETTINGS, "content": "{}"}))],
+        denied(),
+        both(
+            "Write",
+            json!({"file_path": SETTINGS, "content": "{}"}),
+            json!({"path": SETTINGS, "contents": "{}"}),
+        )
+        .into_iter()
+        .chain([edit(SETTINGS, "{ }")])
+        .chain(both(
+            "Delete",
+            json!({"file_path": SETTINGS}),
+            json!({"path": SETTINGS}),
+        ))
+        .collect(),
+    );
+    case(
+        "cursor benign write",
+        vec![(
+            "Write",
+            json!({"file_path": "tests/test_scan.py", "content": CODE}),
+        )],
+        outcome("allow", &[]),
+        both(
+            "Write",
+            json!({"file_path": "tests/test_scan.py", "content": CODE}),
+            json!({"path": "tests/test_scan.py", "contents": CODE}),
+        )
+        .into_iter()
+        .chain([edit("tests/test_scan.py", CODE)])
+        .collect(),
+    );
+    let key = vec![("Read", json!({"file_path": PRIVATE_KEY}))];
+    let read = evaluate("claude-code", &key);
+    assert!(!read.rules.is_empty());
+    case(
+        "cursor credential read",
+        key,
+        read,
+        both(
+            "Read",
+            json!({"file_path": PRIVATE_KEY}),
+            json!({"path": PRIVATE_KEY, "limit": 10}),
+        ),
+    );
+    let two = |tool: &'static str, directory: &str| -> Vec<Call> {
+        [DOWNLOAD, EXECUTE]
+            .map(|command| (tool, json!({"command": command, directory: "/synthetic"})))
+            .to_vec()
+    };
+    case(
+        "cursor download then execute",
+        two("Bash", "description"),
+        outcome("ask", &["chain.download_then_execute", "execution.shell"]),
+        vec![
+            native("cursor", two("Shell", "cwd")),
+            native("cursor-transcript", two("Shell", "working_directory")),
+        ],
+    );
 }

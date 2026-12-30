@@ -19,6 +19,7 @@ pub(crate) mod claude;
 pub(crate) mod claude_cowork;
 pub(crate) mod codex;
 pub(crate) mod copilot;
+pub(crate) mod cursor;
 pub(crate) mod envelope;
 pub(crate) mod openclaw;
 pub(crate) mod opencode;

@@ -15,6 +15,7 @@ fn a_hook_journal_declares_only_the_text_hooks_decide_whole() {
         ("NotebookEdit", &["new_source"], false, false),
         ("PowerShell", &["command"], false, false),
         ("SendMessage", &["message"], false, false),
+        ("Shell", &["command"], false, false),
         ("SubagentHandback", &["message"], false, false),
         ("Task", &["prompt"], false, false),
         ("Write", &["content"], false, false),

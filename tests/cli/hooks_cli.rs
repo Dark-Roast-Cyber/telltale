@@ -1020,7 +1020,14 @@ fn check_rules_lists_every_rule_as_it_takes_effect() {
     ] {
         assert!(plain.contains(line), "{line:?}\n{plain}");
     }
-    for harness in ["claude-code", "copilot-cli", "codex-cli", "opencode", "pi"] {
+    for harness in [
+        "claude-code",
+        "copilot-cli",
+        "codex-cli",
+        "opencode",
+        "pi",
+        "cursor",
+    ] {
         assert!(plain.contains(&format!("\n  {harness}: ")), "{plain}");
     }
     // A changed score leaves every self-protection rule running.

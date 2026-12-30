@@ -48,6 +48,7 @@ client_ids! {
     Copilot => "copilot",
     Pi => "pi",
     ClaudeCowork => "claude_cowork",
+    Cursor => "cursor",
 }
 
 impl ClientId {

@@ -353,6 +353,7 @@ pub const ADAPTER: Adapter = Adapter {
     is_unique_call_id: |id| id.starts_with("toolu_"),
     parse: parse_payload,
     render: render_payload,
+    no_opinion: "",
     looks_like_pre_tool_use,
     install: Install {
         usage:

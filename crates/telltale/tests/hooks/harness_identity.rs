@@ -49,6 +49,13 @@ const CAPTURES: &[(Harness, &str, &str, &str)] = &[
         "tool-call.jsonl",
         "tool_call",
     ),
+    // Synthetic until a capture exists (see its README).
+    (
+        Harness::Cursor,
+        "cursor/2026.08.04-synthetic",
+        "pre-tool-use.jsonl",
+        "preToolUse",
+    ),
 ];
 
 /// The captured pre-execution payload of `harness`, its command replaced by one

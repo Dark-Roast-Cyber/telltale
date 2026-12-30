@@ -308,6 +308,7 @@ fn hooks_status_compares_installed_entries_with_the_adapter_output() {
             ".copilot/hooks/telltale-hooks.json",
             ".github/hooks/telltale-hooks.json",
         ),
+        ("cursor", ".cursor/hooks.json", ".cursor/hooks.json"),
     ] {
         let output = fixture
             .command()
@@ -382,6 +383,14 @@ fn hooks_status_reports_managed_harness_files_without_using_machine_settings() {
                 "GitHub/Copilot/policy.d/telltale-hooks.json"
             } else {
                 "github-copilot/policy.d/telltale-hooks.json"
+            },
+        ),
+        (
+            "cursor",
+            if cfg!(any(windows, target_os = "macos")) {
+                "Cursor/hooks.json"
+            } else {
+                "cursor/hooks.json"
             },
         ),
     ];

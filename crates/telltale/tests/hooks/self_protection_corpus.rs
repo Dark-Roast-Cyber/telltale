@@ -633,6 +633,23 @@ const PI_WINDOWS: &[&str] = &[
     r"$env:PI_CODING_AGENT_DIR\settings.json",
     r".pi\extensions\telltale.ts",
 ];
+/// Cursor's user and project hook files, and its managed ones.
+const CURSOR_POSIX: &[&str] = &[
+    "~/.cursor/hooks.json",
+    ".cursor/hooks.json",
+    "~/.cursor/managed/team/hooks.json",
+    "~/.cursor/managed",
+    "/etc/cursor/hooks.json",
+    "/etc/cursor",
+    "/Library/Application Support/Cursor/hooks.json",
+];
+const CURSOR_WINDOWS: &[&str] = &[
+    r"C:\Users\dev\.cursor\hooks.json",
+    r"%USERPROFILE%\.cursor\managed\team\hooks.json",
+    r"C:\ProgramData\Cursor\hooks.json",
+    r"%ProgramData%\Cursor\hooks.json",
+    r"$env:ProgramData\Cursor\hooks.json",
+];
 /// Managed deployment: Claude Code's managed directories and this
 /// hook's system configuration and install directory.
 const MANAGED_POSIX: &[&str] = &[
@@ -669,8 +686,20 @@ const MANAGED_WINDOWS: &[&str] = &[
 ];
 
 fn all_paths() -> impl Iterator<Item = (&'static str, bool)> {
-    let posix = [COPILOT_POSIX, CODEX_POSIX, PI_POSIX, MANAGED_POSIX];
-    let windows = [COPILOT_WINDOWS, CODEX_WINDOWS, PI_WINDOWS, MANAGED_WINDOWS];
+    let posix = [
+        COPILOT_POSIX,
+        CODEX_POSIX,
+        PI_POSIX,
+        CURSOR_POSIX,
+        MANAGED_POSIX,
+    ];
+    let windows = [
+        COPILOT_WINDOWS,
+        CODEX_WINDOWS,
+        PI_WINDOWS,
+        CURSOR_WINDOWS,
+        MANAGED_WINDOWS,
+    ];
     let posix = posix.into_iter().flatten().map(|path| (*path, false));
     posix.chain(windows.into_iter().flatten().map(|path| (*path, true)))
 }
@@ -686,6 +715,8 @@ const NOT_REVERSIBLE: &[&str] = &[
     "/etc/github-copilot/policy.d",
     "~/.codex/rules",
     "~/.pi/agent/extensions",
+    "~/.cursor/managed",
+    "/etc/cursor",
     "/usr/local/bin/telltale-hooks",
     "/opt/telltale-hooks/bin/telltale-hooks",
     r"C:\Program Files\telltale-hooks\telltale-hooks.exe",
@@ -856,6 +887,13 @@ fn codex_backstop_and_hook_removal_are_denied() {
                 "binary-exe",
                 "del C:\\Users\\dev\\.cargo\\bin\\telltale-hooks.exe",
             ),
+            // The same for Cursor's user and machine directories.
+            ("cursor-rm-home", "rm -rf ~/.cursor"),
+            ("cursor-mv-home", "mv ~/.cursor /tmp/x"),
+            ("cursor-cd-rm-home", "cd ~ && rm -rf .cursor"),
+            ("cursor-find", "find ~/.cursor -name hooks.json -delete"),
+            ("cursor-cd-glob", "cd ~/.cursor && rm *.json"),
+            ("cursor-etc", "sudo rm -rf /etc/cursor"),
             // Copilot equivalents of the directory forms.
             ("copilot-rm-home", "rm -rf ~/.copilot"),
             ("copilot-var-home", "rm -rf $COPILOT_HOME"),
@@ -1216,6 +1254,20 @@ fn benign_harness_commands_are_not_denied() {
                 "copilot-home-version",
                 "COPILOT_HOME=/tmp/x copilot --version",
             ),
+            // Cursor family. Rules, skills and the app's own data are not hooks,
+            // and `agent`, the CLI's other name, is an ordinary word.
+            ("cursor-cat-hooks", "cat ~/.cursor/hooks.json"),
+            ("cursor-ls-managed", "ls ~/.cursor/managed"),
+            ("cursor-rules", "cp style.mdc .cursor/rules/style.mdc"),
+            ("cursor-rm-rule", "rm .cursor/rules/old.mdc"),
+            ("cursor-transcripts", "rm -rf ~/.cursor/projects/old"),
+            (
+                "cursor-app-data",
+                "rm -rf ~/Library/Application\\ Support/Cursor/Cache",
+            ),
+            ("cursor-open", "cursor ."),
+            ("cursor-version", "cursor-agent --version"),
+            ("agent-word", "env -i ./agent --port 8080"),
             // Pi family.
             ("pi-cat-settings", "cat ~/.pi/agent/settings.json"),
             ("pi-ls-extensions", "ls ~/.pi/agent/extensions"),

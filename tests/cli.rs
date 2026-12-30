@@ -913,6 +913,9 @@ mod hooks_common;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_copilot_cli_contract.rs"]
 mod hooks_copilot_cli_contract;
+#[cfg(feature = "hooks")]
+#[path = "cli/hooks_cursor_contract.rs"]
+mod hooks_cursor_contract;
 #[cfg(all(feature = "hooks", any(unix, windows)))]
 #[path = "cli/hooks_evaluator.rs"]
 mod hooks_evaluator;

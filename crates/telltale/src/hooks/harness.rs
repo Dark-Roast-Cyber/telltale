@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::ClientId;
 use crate::hooks::config::{AskRoute, OnError};
-use crate::hooks::harnesses::{claude_code, codex_cli, copilot_cli, opencode, pi};
+use crate::hooks::harnesses::{claude_code, codex_cli, copilot_cli, cursor, opencode, payload, pi};
 use crate::hooks::runtime::{Context, Event, Response};
 use crate::hooks::state::Verdict;
 
@@ -25,6 +25,7 @@ pub enum Harness {
     CopilotCli,
     OpenCode,
     Pi,
+    Cursor,
 }
 
 /// A native hook payload as the adapter understood it.
@@ -86,6 +87,10 @@ pub struct Adapter {
     /// Native stdout JSON for a response to `hook_event`, or `None` to print
     /// nothing. Never renders a pre-execution `allow`.
     pub render: fn(&str, &Response) -> Option<Value>,
+    /// What stdout holds when the hook succeeds and has nothing to say,
+    /// detect-only included. Empty (print nothing) unless the harness can be
+    /// set to read empty output as a failed hook.
+    pub no_opinion: &'static str,
     /// Whether a payload that could not be parsed still names the
     /// pre-execution event, so it gets a verdict rather than a non-blocking
     /// error the harness would treat as allow.
@@ -117,8 +122,8 @@ pub struct Adapter {
 
 /// Program names of harnesses that have no hooks adapter in this build but can
 /// still be launched from a monitored session: the remaining source clients
-/// and two harnesses Telltale does not read.
-pub(crate) const EXTRA_HARNESS_LAUNCHERS: &[&str] = &["openclaw", "qwen", "cursor", "gemini"];
+/// and one harness Telltale does not read.
+pub(crate) const EXTRA_HARNESS_LAUNCHERS: &[&str] = &["openclaw", "qwen", "gemini"];
 
 /// Every harness launcher program name covered by hooks self-protection rules:
 /// all [`Harness::ALL`] adapters' [`Adapter::launchers`] followed by
@@ -233,6 +238,7 @@ impl Harness {
         Harness::CodexCli,
         Harness::OpenCode,
         Harness::Pi,
+        Harness::Cursor,
     ];
 
     /// The harness's descriptor: the only match on a harness.
@@ -243,6 +249,7 @@ impl Harness {
             Self::CopilotCli => &copilot_cli::ADAPTER,
             Self::OpenCode => &opencode::ADAPTER,
             Self::Pi => &pi::ADAPTER,
+            Self::Cursor => &cursor::ADAPTER,
         }
     }
 
@@ -345,56 +352,14 @@ impl Harness {
 /// another's entry point. Only the top level counts, because a tool input is
 /// agent-controlled and may nest a key of the same name.
 pub fn names_event(bytes: &[u8]) -> bool {
-    let is_event_key = |key: &[u8]| {
-        Harness::ALL
-            .iter()
-            .flat_map(|harness| harness.adapter().event_keys)
-            .any(|name| name.as_bytes() == key)
-    };
     let head = &bytes[..bytes.len().min(64 * 1024)];
-    // The quote closing the string opened at `open`, if the prefix holds it.
-    let close = |open: usize| {
-        let mut at = open + 1;
-        while at < head.len() {
-            match head[at] {
-                b'\\' => at += 2,
-                b'"' => return Some(at),
-                _ => at += 1,
-            }
-        }
-        None
-    };
-    let (mut depth, mut at) = (0usize, 0usize);
-    while at < head.len() {
-        match head[at] {
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            b'"' => {
-                let Some(end) = close(at) else {
-                    return false;
-                };
-                let key = &head[at + 1..end];
-                if depth == 1 && is_event_key(key) {
-                    let value = head[end + 1..]
-                        .trim_ascii_start()
-                        .strip_prefix(b":")
-                        .map(<[u8]>::trim_ascii_start);
-                    if let Some(value) = value
-                        && value.first() == Some(&b'"')
-                    {
-                        let open = head.len() - value.len();
-                        if close(open).is_some_and(|end| end > open + 1) {
-                            return true;
-                        }
-                    }
-                }
-                at = end;
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-    false
+    payload::top_level_members(head).any(|(key, value)| {
+        value.is_some_and(|value| !value.is_empty())
+            && Harness::ALL
+                .iter()
+                .flat_map(|harness| harness.adapter().event_keys)
+                .any(|name| name.as_bytes() == key)
+    })
 }
 
 #[cfg(test)]

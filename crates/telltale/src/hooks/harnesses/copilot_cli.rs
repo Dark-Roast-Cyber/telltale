@@ -405,6 +405,7 @@ pub const ADAPTER: Adapter = Adapter {
     is_unique_call_id: |_| false,
     parse: parse_payload,
     render,
+    no_opinion: "",
     looks_like_pre_tool_use,
     install: Install {
         usage: "  telltale hooks copilot-cli settings [--fail-closed] [COMMAND]

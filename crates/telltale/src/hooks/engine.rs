@@ -1307,7 +1307,21 @@ fn rule_fragments() -> &'static [(&'static str, String)] {
                 .map(regex::escape)
                 .collect::<Vec<_>>()
                 .join("|");
-            let harness_launcher_names = format!(r"(?:{launcher_names})");
+            // Whole words, so `cursor` is `cursor-agent` too. A rule that names
+            // this list twice has little room below the pattern limit.
+            let launchers = crate::hooks::harness::all_harness_launchers();
+            let words = launchers
+                .iter()
+                .filter(|name| {
+                    !launchers.iter().any(|other| {
+                        name.strip_prefix(other)
+                            .is_some_and(|rest| rest.starts_with('-'))
+                    })
+                })
+                .map(|name| regex::escape(name))
+                .collect::<Vec<_>>()
+                .join("|");
+            let harness_launcher_names = format!(r"(?:{words})\b");
             let harness_launcher = format!(
                 r#"(?:["'](?:[^"'\n]*[\\/])?|[^\s;&|"']*[\\/])?(?:{launcher_names})(?:\.exe|\.cmd)?["']?(?:[\s;&|)`]|$)"#
             );

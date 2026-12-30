@@ -27,6 +27,7 @@ pub const ADAPTER: Adapter = Adapter {
     is_unique_call_id: |_| false,
     parse,
     render,
+    no_opinion: "",
     looks_like_pre_tool_use: |bytes| {
         super::payload::names_event_as(bytes, "hook_event", "execute.before")
     },
