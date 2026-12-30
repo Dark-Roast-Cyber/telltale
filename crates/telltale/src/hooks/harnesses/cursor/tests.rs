@@ -162,14 +162,15 @@ fn only_the_top_level_makes_a_payload_cursors() {
     let whole = shell("preToolUse", json!({}));
     assert!(is_cursor_payload(whole.to_string().as_bytes()));
     for bytes in [
-        &br#"{"conversation_id":"c","generation_id":"g","tool_input":{"command":"x"#[..],
-        br#"{"cursor_version":"1"}"#,
+        &br#"{"conversation_id":"c","generation_id":"g","tool_input":{},"hook_event_name":"stop","x"#[..],
+        br#"{"cursor_version":"1","hook_event_name":"preToolUse"}"#,
     ] {
         assert!(is_cursor_payload(bytes));
     }
     for bytes in [
         &br#"{"tool_input":{"cursor_version":"1","conversation_id":"c","generation_id":"g"}}"#[..],
-        br#"{"cursor_version":null,"conversation_id":"c"}"#,
+        br#"{"cursor_version":null,"conversation_id":"c","hook_event_name":"stop"}"#,
+        br#"{"cursor_version":"1","tool_input":{"hook_event_name":"preToolUse"}}"#,
         br#"{"tool_input":{"command":"\"cursor_version\":\"1\""},"session_id":"s"}"#,
         br#"[{"cursor_version":"1"}]"#,
         b"",
@@ -196,4 +197,44 @@ fn the_hook_file_names_three_events_and_fails_closed_only_on_request() {
             .get("failClosed")
             .is_none()
     );
+}
+
+/// A payload that names no event, or one as Claude Code spells it, is never
+/// Cursor's: whatever its order, and wherever it is cut short.
+#[test]
+fn a_payload_with_claude_codes_event_name_is_never_cursors() {
+    let parts = [
+        r#""session_id":"s","cwd":"/w""#,
+        r#""hook_event_name":"PreToolUse""#,
+        r#""tool_name":"Bash","tool_input":{"command":"ls","hook_event_name":"preToolUse"},"tool_use_id":"toolu_1""#,
+    ];
+    for marker in [
+        r#""cursor_version":"1""#,
+        r#""conversation_id":"c","generation_id":"g""#,
+        r#""cursor_version":"1","conversation_id":"c","generation_id":"g""#,
+    ] {
+        let all = [parts[0], parts[1], parts[2], marker];
+        for order in 0..256usize {
+            let order = [order & 3, order >> 2 & 3, order >> 4 & 3, order >> 6];
+            if (0..4).any(|part| !order.contains(&part)) {
+                continue;
+            }
+            let text = format!("{{{}}}", order.map(|part| all[part]).join(","));
+            for cut in 0..=text.len() {
+                let cut = &text.as_bytes()[..cut];
+                assert!(!is_cursor_payload(cut), "{}", String::from_utf8_lossy(cut));
+            }
+            let own = text.replace(r#""PreToolUse""#, r#""preToolUse""#);
+            assert!(is_cursor_payload(own.as_bytes()), "{own}");
+            let other = text.replace("PreToolUse", "PostToolUse");
+            assert!(!is_cursor_payload(other.as_bytes()), "{other}");
+        }
+    }
+    for event in ["null", "1", r#""""#, r#""\u0050reToolUse""#] {
+        let text = format!(r#"{{"cursor_version":"1","hook_event_name":{event}}}"#);
+        assert!(!is_cursor_payload(text.as_bytes()), "{text}");
+    }
+    let twice =
+        br#"{"cursor_version":"1","hook_event_name":"preToolUse","hook_event_name":"PreToolUse"}"#;
+    assert!(!is_cursor_payload(twice));
 }

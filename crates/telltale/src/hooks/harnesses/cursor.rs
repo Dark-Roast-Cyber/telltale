@@ -70,27 +70,37 @@ struct HookInput {
 
 const MISSING: &str = "payload_missing_field";
 
-/// Whether a payload handed to another harness's entry point is Cursor's.
-/// Cursor also runs the hooks in Claude Code's settings files, with its own
-/// payloads. `cursor_version` is on every payload; the pair of IDs is what a
-/// payload cut short still holds. Neither Claude Code nor Copilot CLI sends
-/// any of the three, and only the top level counts, because a tool input is
-/// the agent's.
+/// Whether a payload handed to the Claude Code entry point is Cursor's, which
+/// also runs the hooks in Claude Code's settings files, with its own payloads.
+/// It is when it names its event as Cursor does, in camelCase, and has
+/// `cursor_version`, or both IDs where it was cut short before that.
+///
+/// The event decides, not the fields: Claude Code ignores a deny in Cursor's
+/// form, so a payload that names an event in Claude Code's spelling stays with
+/// Claude Code's adapter whatever else it has. So does one cut short before it
+/// names any, whose block is an exit status that both harnesses take. Cursor
+/// writes the event after the tool input, so the whole top level is read; what
+/// is nested is the agent's and does not count.
 pub fn is_cursor_payload(bytes: &[u8]) -> bool {
+    let (mut event, mut version) = (false, false);
     let (mut conversation, mut generation) = (false, false);
     for (key, value) in top_level_members(bytes) {
         let named = value.is_some_and(|value| !value.is_empty());
         match key {
-            b"cursor_version" if named => return true,
+            b"hook_event_name" => {
+                let first = value.and_then(<[u8]>::first);
+                if !first.is_some_and(u8::is_ascii_lowercase) {
+                    return false;
+                }
+                event = true;
+            }
+            b"cursor_version" => version |= named,
             b"conversation_id" => conversation |= named,
             b"generation_id" => generation |= named,
             _ => {}
         }
-        if conversation && generation {
-            return true;
-        }
     }
-    false
+    event && (version || conversation && generation)
 }
 
 /// Whether an unparseable payload is a pre-execution event. One cut short
