@@ -751,7 +751,7 @@ fn the_password_of_a_curl_is_in_no_output_of_a_command() {
     let url = "https://d.example.invalid/s.sh";
     for credentials in [
         "-u ann:VALUE",
-        "-u 'ann:VALUE two:VALUE'",
+        "-u 'ann:VALUE'",
         "-U \"ann:VALUE\"",
         "--user ann:VALUE",
         "--proxy-user=ann:VALUE",
@@ -789,13 +789,13 @@ fn the_password_of_a_curl_in_a_list_is_in_no_output() {
     let mut body = call("call-end", "Bash", json!({"command": DOWNLOAD}));
     let list = json!([
         "/usr/bin/curl",
-        "-H",
-        "X: y",
+        "-sS",
         "-u",
-        format!("ann:{VALUE}"),
+        format!("ann:{VALUE} {VALUE}"),
         "h1"
     ]);
-    let text = format!("subprocess.run({list})  # {DOWNLOAD}");
+    let text = json!(["curl", "-u", format!("ann:{VALUE}"), "h1"]);
+    let text = format!("subprocess.run({text})  # {DOWNLOAD}");
     for (tool, input) in [
         ("mcp__server__run", json!({"command": list})),
         ("mcp__server__run", json!({"text": text})),

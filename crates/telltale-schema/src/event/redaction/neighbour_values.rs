@@ -222,7 +222,7 @@ pub(super) fn marker_at(text: &str, at: usize) -> Option<usize> {
     marker.map(|marker| marker.len())
 }
 
-fn blanks(text: &str) -> String {
+pub(super) fn blanks(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -497,7 +497,7 @@ fn shown(text: &str) -> impl Iterator<Item = char> {
 }
 
 /// The parts of `text` between its markers.
-fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
     let mut read_to = 0;
     let markers = markers(text).chain(std::iter::once(text.len()..text.len()));
     markers.map(move |marker| {
