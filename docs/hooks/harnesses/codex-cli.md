@@ -148,6 +148,7 @@ which matches every tool; PreToolUse/PostToolUse timeout 30 s, SessionEnd
    only as [tamper prevention](../README.md#tamper-prevention); deleting the
    file removes them.
 
+With the `telltale` binary removed or moved, every call runs, unrecorded.
 `settings --fail-closed` prints nothing and exits non-zero with an
 explanation: Codex has no fail-closed option, so no `hooks.json` can make
 this hook fail closed. Managed hooks (`requirements.toml`,

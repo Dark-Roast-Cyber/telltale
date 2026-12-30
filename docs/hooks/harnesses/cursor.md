@@ -64,6 +64,11 @@ hand into a file that exists.
 
 `CURSOR_CONFIG_DIR` and `CURSOR_DATA_DIR` do not move the hook files.
 
+With the `telltale` binary removed or moved, every call runs, unrecorded; with
+`--fail-closed` Cursor blocks every call instead, in detect-only mode too. Take
+the entries out before the binary
+([upgrade](../README.md#upgrade-or-move-the-binary), [remove](../README.md#remove)).
+
 ## Payload
 
 Every event has `conversation_id`, `session_id` (the same value),

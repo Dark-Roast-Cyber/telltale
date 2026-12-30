@@ -171,6 +171,17 @@ Infrastructure failures default to deny **only in enforce mode**;
 `onError: "noop"` explicitly selects failure no-op. Detect-only never throws,
 including on transport failure. Diagnostics contain no raw arguments/replies.
 
+### What Telltale cannot control
+
+| State | OpenCode |
+| --- | --- |
+| `executable` is missing (Telltale removed or moved) | `detect_only`: every call runs, unrecorded. `enforce`: every call is denied, unless `onError: "noop"` |
+| The plugin does not load: `opencode-v2.mjs` is gone, a syntax error, an option outside its bounds | OpenCode skips it silently and every call runs, in `enforce` too |
+
+Remove `telltale.js` before the binary or `opencode-v2.mjs`. To upgrade,
+replace both files from one release, then start a new session
+([order](../README.md#upgrade-or-move-the-binary)).
+
 **Remaining gates and limits:**
 
 - Through the documented install, pair a runnable control with a denied

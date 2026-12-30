@@ -368,14 +368,24 @@ harness files, but some blocking stays:
   OpenCode or Pi wrapper with `mode: "enforce"` denies a call when it cannot
   reach the hook. Set the wrapper back to `mode: "detect_only"`.
 
+### Upgrade or move the binary
+
+The harness files name the `telltale` binary by its path. Replace it at that
+path in one step (a rename, as package managers do). To move it, install the
+new one first, generate the settings again or change the wrapper's
+`executable`, start new harness sessions, check them as above, and remove the
+old binary last. On Codex, a changed handler runs nothing until it is trusted
+again. While the path is empty, each harness does what the next section says.
+
 ### Remove
 
 Switching a harness off means removing Telltale's entries from that
 harness's files. Do that before the binary ever goes: with the binary gone
 and the entries left, Copilot CLI blocks every tool call, and so do Claude
-Code with `onFailure: block` and an OpenCode or Pi wrapper in enforce mode;
-Claude Code without it, Codex CLI and a detect-only wrapper run every call
-unchecked.
+Code with `onFailure: block`, Cursor with `failClosed` and an OpenCode or Pi
+wrapper in enforce mode; without those options, and on Codex CLI and
+Antigravity, every call runs unchecked. Sessions that are already running may
+keep the hook they loaded: end them before the binary goes.
 
 1. Take out only what Telltale generated, where you put it, and keep every
    other hook and setting:
@@ -388,6 +398,9 @@ unchecked.
      saved the exec-policy rules there. If removal shifts other handlers
      within the same event, review and trust those handlers again in `/hooks`
      before starting a headless run.
+   - Cursor: from each event in `hooks.json`, the entries whose command runs
+     `telltale hooks cursor hook`.
+   - Antigravity: Telltale's named entry in `hooks.json`.
    - OpenCode, Pi: the `telltale.js` wrapper you created.
    - A managed copy: through whatever deployed it.
 2. Run `telltale hooks status` again, from each project and with the

@@ -15,6 +15,9 @@
   Telltale when it enforces (`timeoutMs`, up to 120000), as it gave up before Telltale did.
   A call over 1 MiB is now evaluated and recorded; it was not, and ran in `detect_only`.
   Copy the new plugin file over the old one together with the binary.
+- Docs, hooks: what each harness does when the `telltale` binary is removed or moved while
+  its hook files still name it, and the order for upgrading and removing. Copilot CLI
+  blocks every tool call then, in detect-only mode too.
 - Docs, sources and hooks: how to scan the sessions of agents that run
   [inside OpenShell](docs/session-sources.md#agents-inside-openshell-experimental) from a
   downloaded copy, and what their hooks need there. Experimental: read from OpenShell
