@@ -501,10 +501,6 @@ fn what_stands_behind_a_marker_of_the_text_itself_stays() {
             "<path>x1<path>evil.sh h2",
         ),
         (
-            "curl -u a:b1zevil.sh h1; curl -u a:b1[redacted]evil.sh h2",
-            "evil.sh h2",
-        ),
-        (
             "curl -u a:b1 h1; curl -u a<path>evil:b2.sh h2",
             "a<path>evil:b2.sh h2",
         ),
@@ -513,6 +509,26 @@ fn what_stands_behind_a_marker_of_the_text_itself_stays() {
             assert!(output.contains(shown), "{entry}: {input} => {output}");
         }
     }
+}
+
+/// No other marker holds a sign, so a text that spells one keeps its passwords masked.
+#[test]
+fn a_password_in_a_text_that_spells_a_marker_is_masked() {
+    let token = format!("ghp_{}", "aB3dE6gH9j".repeat(4));
+    for marker in ["<path>", "[truncated]", "[redacted-secret]", "[redacted]"] {
+        for user in ["AKIAABCDEFGHIJKLMNOP", token.as_str(), "ann"] {
+            for before in [format!("usage: tool {marker}; "), format!("ls {marker}\n")] {
+                let input = format!("{before}curl -sS --user {user}:Synth42 h1");
+                assert_masked(&input, " h1", &[]);
+            }
+        }
+        if marker != "<path>" {
+            let input = format!("ls {marker}; /usr/bin/curl -u ann:Synth42@/home/ann/Synth43 h1");
+            assert_masked(&input, " h1", &[]);
+        }
+    }
+    let input = "curl -u a:Synth42zevil.sh h1; curl -u a:Synth42[redacted]evil.sh h2";
+    assert_masked(input, " h2", &[]);
 }
 
 /// What a shell runs outside of a password stays, wherever the quotes around the `curl`

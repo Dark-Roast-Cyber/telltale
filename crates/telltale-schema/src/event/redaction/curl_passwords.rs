@@ -17,10 +17,10 @@ use regex::Regex;
 
 use super::declared_values::shows;
 use super::escaped_names::line_end;
-use super::neighbour_values::{beside_all_markers, marker_at, markers};
+use super::neighbour_values::{beside_all_markers, marker_at};
 use super::{
-    JSON_ESCAPE, OTHER_ESCAPE, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX, TRUNCATED_TAIL_MARKER,
-    floor_char_boundary,
+    DIAGNOSTIC_PATH, JSON_ESCAPE, OTHER_ESCAPE, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX,
+    TRUNCATED_TAIL_MARKER, floor_char_boundary,
 };
 
 /// Blanks between two words, and line breaks behind a `\`, also as JSON text holds both,
@@ -148,9 +148,9 @@ fn without_cut(text: &str) -> &str {
 pub(super) struct CurlPasswords {
     /// Those that no other program gets in the same text.
     told: BTreeSet<String>,
-    /// Whether the text itself spells a marker, so that one in the finished text can be
-    /// words of it: `<path>` is two redirects.
-    has_markers: bool,
+    /// Whether the text itself has a `<path>`, which is two redirects. The other markers
+    /// hold no sign that a shell acts on.
+    has_redirects: bool,
 }
 
 impl CurlPasswords {
@@ -166,7 +166,7 @@ impl CurlPasswords {
         told.remove("");
         Self {
             told: told.into_iter().map(str::to_owned).collect(),
-            has_markers: !own.is_empty() && markers(text).next().is_some(),
+            has_redirects: text.contains(DIAGNOSTIC_PATH),
         }
     }
 
@@ -182,7 +182,9 @@ impl CurlPasswords {
         let any =
             any.filter_map(|(user, from)| Some((user, from..self.told_end(text, from, cut)?)));
         own.chain(any)
-            .filter(|(user, _)| !self.has_markers || markers(&text[user.clone()]).next().is_none())
+            .filter(|(user, _)| {
+                !(self.has_redirects && text[user.clone()].contains(DIAGNOSTIC_PATH))
+            })
             .filter(|(user, value)| is_password(&text[user.clone()], &text[value.clone()]))
             .map(|(_, value)| value)
             .collect()
@@ -193,7 +195,9 @@ impl CurlPasswords {
     fn told_end(&self, text: &str, from: usize, cut: usize) -> Option<usize> {
         let word = &text[from..plain_end(text, from)];
         let mut end = from + word.len();
-        while let Some(marker) = marker_at(text, end).filter(|_| end < cut && !self.has_markers) {
+        let is_redirect =
+            |end: usize| self.has_redirects && text[end..].starts_with(DIAGNOSTIC_PATH);
+        while let Some(marker) = marker_at(text, end).filter(|_| end < cut && !is_redirect(end)) {
             end = plain_end(text, end + marker);
         }
         let shown = &text[from..end];
