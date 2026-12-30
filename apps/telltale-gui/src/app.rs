@@ -87,6 +87,8 @@ pub struct App {
     pub events: Events,
     pub monitor: Monitor,
     pub scanning: bool,
+    /// Why the last scan of this app failed.
+    pub scan_problem: Option<String>,
     /// The last scan was started with the keyboard.
     scanned_by_keys: bool,
     /// The monitor starts again once it has stopped.
@@ -126,6 +128,7 @@ impl App {
             events: Events::default(),
             monitor: Monitor::default(),
             scanning: false,
+            scan_problem: None,
             scanned_by_keys: false,
             restarting: false,
             unsaved: None,
@@ -459,17 +462,30 @@ impl App {
         }
         self.scanning = true;
         self.scanned_by_keys = tx.by_keys();
-        self.notify("Scanning…", tx);
         self.run(
             ["scan", "--once", "--summary", "counts"],
             |app, output, tx| {
                 app.scanning = false;
-                match output.and_then(Output::text) {
-                    Ok(_) => app.notify("Scan finished.", tx),
-                    Err(error) => app.fail(ui::plain(&error), tx),
+                // After a first scan that failed, the button is in another place.
+                if tx.focused() == Some("scan-now") {
+                    tx.focus_when_shown("scan-now", app.scanned_by_keys);
+                }
+                app.scan_problem = output.and_then(Output::text).err();
+                // The configuration can be what failed, or be mended.
+                events::load_rules(app);
+                match app.scan_problem.clone() {
+                    _ if app.shows_overview() => {}
+                    None => app.notify("Scan finished.", tx),
+                    Some(error) => app.fail(ui::plain(&error), tx),
                 }
             },
         );
+    }
+
+    /// Whether the page is open that says itself how scans and live monitoring
+    /// do.
+    pub fn shows_overview(&self) -> bool {
+        self.current == FEATURES[0].id
     }
 }
 
@@ -615,16 +631,14 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
     let mut switch = switch.build(k);
     let status = match &app.monitor.state {
         MonitorState::Failed(reason) if !app.restarting => {
-            // Said, not shown.
+            // Said, not shown: Overview has the reason and what to do.
             switch = switch.description(ui::plain(reason));
             Link::new(status)
                 .font(k.ty.small)
                 .variant(LinkVariant::Danger)
                 .truncate()
-                .on_press(ask_about_monitor)
+                .on_press(|app: &mut App, tx: &mut Tx| app.open(FEATURES[0].id, tx))
                 .build(k)
-                .role("button")
-                .radius(k.radius.sm)
                 .key("monitor-problem")
         }
         _ => ui::small(k, status).truncate(),
@@ -638,31 +652,6 @@ fn monitor_switch(app: &App, k: &Kit) -> El {
         .center_y()
         .child(caption)
         .child(switch)
-}
-
-/// Says why live monitoring stopped, and offers what can be done about it.
-fn ask_about_monitor(app: &mut App, _: &mut Tx) {
-    let MonitorState::Failed(reason) = &app.monitor.state else {
-        return;
-    };
-    let about_config = ui::is_about_config(reason);
-    app.ask(Confirm {
-        title: "Live monitoring stopped".into(),
-        body: ui::plain(reason),
-        action: if about_config {
-            "Open config files".into()
-        } else {
-            "Try again".into()
-        },
-        danger: false,
-        run: Rc::new(move |app, tx| {
-            if about_config {
-                app.open("files", tx);
-            } else {
-                app.start_monitor();
-            }
-        }),
-    });
 }
 
 /// The sidebar as it is drawn and dragged: larger text needs a wider one.
@@ -768,6 +757,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .main_min_width(420.0)
+        .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     rune_kit::root(shell, layer)
@@ -1060,39 +1050,30 @@ pub mod testing {
     }
 
     #[test]
-    fn why_monitoring_stopped_can_be_read_without_a_pointer() {
-        use rune::Key;
-        let refused = "invalid rule document 'deployment:rules.d/a.yaml:0': not a rule";
-        let cases = [
-            (refused, "rules.d/a.yaml: not a rule", "files"),
-            (
-                "telltale did not start: x",
-                "Telltale did not start: x",
-                "overview",
-            ),
-        ];
-        for (reason, told, page) in cases {
-            let root = tempfile::tempdir().unwrap();
-            let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
-            runtime.update(|app, _| app.monitor.state = MonitorState::Failed(reason.into()));
-            runtime.frame(1.0);
-            let find = |runtime: &rune::Runtime<App>, key: &str| {
-                let mut elements = runtime.elements().into_iter();
-                elements.find(|element| element.key.as_deref() == Some(key))
-            };
-            let switch = find(&runtime, "monitor-switch").unwrap();
-            assert_eq!(switch.description.as_deref(), Some(told));
-            runtime.focus_by_role("button", "Stopped with an error");
-            assert!(find(&runtime, "monitor-problem").unwrap().focused);
-            runtime.key(Key::Enter.into());
-            look::check(&mut runtime, "confirm-go");
-            let elements = runtime.elements();
-            assert!(elements.iter().any(|e| e.text.as_deref() == Some(told)));
-            runtime.click("confirm-go");
-            assert_eq!(runtime.state.current, page);
-            let tried_again = !matches!(runtime.state.monitor.state, MonitorState::Failed(_));
-            assert_eq!(tried_again, page == "overview");
-        }
+    fn why_monitoring_stopped_is_said_and_leads_to_the_overview() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runtime = runtime(app(root.path(), Some("/no/such/telltale")));
+        let reason = "telltale did not start: x";
+        runtime.update(|app, _| {
+            app.current = "rules";
+            app.events.ready = true;
+            app.monitor.state = MonitorState::Failed(reason.into());
+        });
+        runtime.frame(1.0);
+        let elements = runtime.elements();
+        let mut keys = elements.iter();
+        let switch = keys.find(|at| at.key.as_deref() == Some("monitor-switch"));
+        let told = switch.unwrap().description.as_deref();
+        assert_eq!(told, Some("Telltale did not start: x"));
+        runtime.focus_by_role("link", "Stopped with an error");
+        runtime.key(rune::Key::Enter.into());
+        runtime.frame(2.0);
+        assert_eq!(runtime.state.current, "overview");
+        settle_all(&mut runtime);
+        look::check(&mut runtime, "problem");
+        runtime.click("overview-again");
+        let again = !matches!(runtime.state.monitor.state, MonitorState::Failed(_));
+        assert!(again);
     }
 
     #[test]

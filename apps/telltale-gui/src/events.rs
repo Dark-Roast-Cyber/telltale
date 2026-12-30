@@ -392,9 +392,13 @@ fn load_rules_within(app: &mut App, limit: Duration) {
     };
     app.run_within(Some(limit), ["rules", "catalog"], move |app, output, _| {
         let error = match output.and_then(Rules::read) {
-            Ok(rules) => return done(app, Ok(rules)),
+            Ok(rules) => {
+                app.events.refused = None;
+                return done(app, Ok(rules));
+            }
             Err(error) => error,
         };
+        app.events.refused = Some(error.clone()).filter(|error| crate::ui::is_about_config(error));
         let own = ["rules", "catalog", "--no-local-config"];
         app.run_within(Some(limit), own, move |app, output, _| {
             done(app, output.and_then(Rules::read).map_err(|_| error));
@@ -408,9 +412,18 @@ pub struct Health {
     pub at: OffsetDateTime,
     pub ok: bool,
     pub errors: u64,
-    pub rules: usize,
     /// Sessions read, by client.
     pub sources: BTreeMap<String, u32>,
+}
+
+impl Health {
+    pub fn has_errors(&self) -> bool {
+        !self.ok || self.errors > 0
+    }
+
+    pub fn sessions(&self) -> usize {
+        self.sources.values().sum::<u32>() as usize
+    }
 }
 
 #[derive(Default)]
@@ -422,6 +435,8 @@ pub struct Events {
     sessions: HashMap<u64, Vec<Arc<Finding>>>,
     pub rules: Load<Rules>,
     pub health: Option<Health>,
+    /// Why Telltale refuses the configuration, as of the last [`load_rules`].
+    pub refused: Option<String>,
     /// History has been read; what follows is live.
     pub ready: bool,
     /// There is a journal, but this app cannot read it.
@@ -483,7 +498,6 @@ impl Events {
                             at,
                             ok: health.status == "ok",
                             errors: health.scanner_error_count,
-                            rules: health.rule_count,
                             sources,
                         });
                     }

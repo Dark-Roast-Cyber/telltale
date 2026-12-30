@@ -10,12 +10,11 @@ use crate::ui::{COMPACT, EDGE, GAP, HAIR, INSET, NEAR, SECTION, TIGHT};
 use crate::ui::{ICON_SMALL, NAVIGATION, SETTING, TWO_LINES};
 
 const SPACES: [f32; 8] = [0.0, HAIR, TIGHT, NEAR, INSET, GAP, EDGE, SECTION];
-/// Small, code, normal, titles, and the overview's headline and counts.
+/// Small, code, normal, titles, and the overview's headline.
 const FONTS: [f32; 5] = [11.0, 12.0, 13.0, 14.0, 20.0];
 /// None, a dot, a list row or a box in the page, a card.
 const RADII: [f32; 4] = [0.0, 4.0, 6.0, 8.0];
-/// The last is for the overview's headline.
-const ICONS: [f32; 3] = [ICON_SMALL, 16.0, 24.0];
+const ICONS: [f32; 2] = [ICON_SMALL, 16.0];
 const SPINNERS: [f32; 2] = [14.0, 18.0];
 const ROWS: [f32; 4] = [COMPACT, NAVIGATION, SETTING, TWO_LINES];
 

@@ -53,8 +53,8 @@ impl Monitor {
             });
             ui.send(move |app, tx| {
                 app.monitor.advance(run, end);
-                // The sidebar keeps the reason.
-                if matches!(app.monitor.state, MonitorState::Failed(_)) {
+                // Overview has the reason, and there it is enough.
+                if matches!(app.monitor.state, MonitorState::Failed(_)) && !app.shows_overview() {
                     app.fail("Live monitoring stopped with an error.", tx);
                 }
             });

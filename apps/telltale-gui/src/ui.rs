@@ -269,13 +269,18 @@ pub fn failed(k: &Kit, reason: &str) -> El {
 
 /// Says that the configuration does not load, in the same way on every page.
 pub fn config_problem(k: &Kit, reason: &str, actions: impl IntoIterator<Item = El>) -> El {
+    problem(k, CONFIG_PROBLEM, reason, actions).key("config-problem")
+}
+
+/// Something that keeps Telltale from working, why, and what to do about it.
+pub fn problem(k: &Kit, title: &str, reason: &str, actions: impl IntoIterator<Item = El>) -> El {
     let callout = Callout::danger()
-        .title(CONFIG_PROBLEM)
+        .title(title)
         .description(reason)
         .wrap_anywhere()
         .role("alert");
     let callout = actions.into_iter().fold(callout, Callout::action);
-    callout.build(k).key("config-problem")
+    callout.build(k).key("problem")
 }
 
 /// What every page calls a configuration Telltale refuses.
